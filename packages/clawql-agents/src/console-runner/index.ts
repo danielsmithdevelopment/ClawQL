@@ -141,7 +141,14 @@ export {
   projectDisplayName,
   runnerHome,
   CustomerWorkspaceError,
+  rememberSessionWorktree,
+  removeSessionWorktree,
 } from "./customer-workspace.js";
+export {
+  diffSessionWorktree,
+  RUNNER_DIFF_MAX_FILES,
+  RUNNER_DIFF_MAX_FILE_BYTES,
+} from "./worktree-diff.js";
 export {
   clearRunnerCredentials,
   newProjectId,

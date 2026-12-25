@@ -56,6 +56,7 @@ export type AgentChatAutomation = {
   /** Shown to org admins so they can copy the paired webhook URL. */
   readonly webhookToken: string | null;
   readonly createdBy: string;
+  readonly createdByUserId: string | null;
   readonly createdAt: string;
   readonly lastFiredAt: string | null;
 };
@@ -172,6 +173,7 @@ function normalizeAutomation(raw: unknown): AgentChatAutomation | null {
     webhookTokenHash: kind === "webhook" ? asString(row.webhookTokenHash) || null : null,
     webhookToken: kind === "webhook" ? asString(row.webhookToken) || null : null,
     createdBy: asString(row.createdBy),
+    createdByUserId: asString(row.createdByUserId) || null,
     createdAt: asString(row.createdAt) || new Date().toISOString(),
     lastFiredAt: asString(row.lastFiredAt) || null,
   };
@@ -311,6 +313,7 @@ export const listAgentChatAutomationsEffect = (input: {
 export const createAgentChatAutomationEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
+  readonly actorUserId?: string | null;
   readonly kind: AgentChatAutomationKind;
   readonly name?: string | null;
   readonly repositoryId: string;
@@ -386,6 +389,7 @@ export const createAgentChatAutomationEffect = (input: {
       webhookTokenHash,
       webhookToken,
       createdBy: input.actor,
+      createdByUserId: input.actorUserId?.trim() || null,
       createdAt: now.toISOString(),
       lastFiredAt: null,
     };
@@ -501,6 +505,7 @@ export const fireAgentChatAutomationEffect = (input: {
             repositoryId: input.automation.repositoryId,
             orgId: input.orgId,
             actor: `automation:${input.automation.id}`,
+            actorUserId: input.automation.createdByUserId,
             env,
           })
         ),
@@ -574,9 +579,12 @@ export const acceptAgentChatWebhookEffect = (input: {
     const providers = yield* listAgentChatProvidersEffect(env, entry.orgId);
     const provider = providers.find((row) => row.id === automation.providerId);
     if (isHostedExecutionBlocked(env) && provider?.kind === "coding-agent") {
-      return yield* Effect.fail(
-        new HostedExecutionBlockedError({ operation: "acceptAgentChatWebhook" })
-      );
+      const creator = automation.createdByUserId?.trim() || "";
+      if (!creator) {
+        return yield* Effect.fail(
+          new HostedExecutionBlockedError({ operation: "acceptAgentChatWebhook" })
+        );
+      }
     }
     return yield* fireAgentChatAutomationEffect({
       orgId: entry.orgId,

@@ -15,6 +15,7 @@ import { Effect } from "effect";
 import type { AcpMcpServerRef } from "clawql-agents";
 import { agentChatTurnTokenSigningConfigured, mintAgentChatTurnTokenEffect } from "clawql-auth";
 import { managedGatewayBaseUrl } from "@/lib/managed/prod-shaped-route";
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import type { AgentChatPolicyDecision } from "@/lib/managed/live/agent-session-journal";
 import { OPENCLAW_MCP_SKIP_NOTE } from "@/lib/managed/agent-chat-openclaw-mcp";
 
@@ -77,12 +78,16 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
 }): Effect.Effect<AgentChatMcpInjection> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const base = managedGatewayBaseUrl(env);
+    const hosted = isHostedExecutionBlocked(env);
+    const publicGateway = env.CLAWQL_PUBLIC_GATEWAY_URL?.trim().replace(/\/$/, "") ?? "";
+    const base = hosted ? publicGateway || undefined : managedGatewayBaseUrl(env);
     if (!base) {
       return {
         servers: [],
         attached: false,
-        note: "ClawQL MCP not attached — set CLAWQL_MANAGED_GATEWAY_URL (NativeToolGate stays off for this turn).",
+        note: hosted
+          ? "Ontologiql tools were not attached because the public gateway address is missing."
+          : "ClawQL MCP not attached — set CLAWQL_MANAGED_GATEWAY_URL (NativeToolGate stays off for this turn).",
       };
     }
     const url = `${base}/mcp`;

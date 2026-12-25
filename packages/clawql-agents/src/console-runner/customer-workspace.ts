@@ -3,7 +3,7 @@
  * The customer's own checkout is never the working folder.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 
@@ -111,5 +111,114 @@ export function ensureProjectWorktree(input: {
   execFileSync("git", ["-C", folder, "worktree", "add", "-b", branch, worktree], {
     stdio: ["ignore", "pipe", "pipe"],
   });
+  rememberSessionWorktree({ sessionId, projectFolder: folder, worktree, env });
   return worktree;
+}
+
+type SessionWorktreeRecord = {
+  readonly sessionId: string;
+  readonly projectFolder: string | null;
+  readonly worktree: string;
+};
+
+function sessionWorktreePath(env: NodeJS.ProcessEnv): string {
+  return join(runnerHome(env), "runner", "session-worktrees.json");
+}
+
+function readSessionWorktrees(env: NodeJS.ProcessEnv): SessionWorktreeRecord[] {
+  const path = sessionWorktreePath(env);
+  if (!existsSync(path)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as { sessions?: SessionWorktreeRecord[] };
+    return Array.isArray(parsed.sessions) ? parsed.sessions : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSessionWorktrees(
+  rows: readonly SessionWorktreeRecord[],
+  env: NodeJS.ProcessEnv
+): void {
+  mkdirSync(join(runnerHome(env), "runner"), { recursive: true, mode: 0o700 });
+  writeFileSync(sessionWorktreePath(env), `${JSON.stringify({ sessions: rows }, null, 2)}\n`, {
+    mode: 0o600,
+  });
+}
+
+export function rememberSessionWorktree(input: {
+  readonly sessionId: string;
+  readonly projectFolder: string | null;
+  readonly worktree: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): void {
+  const env = input.env ?? process.env;
+  const next = readSessionWorktrees(env).filter((row) => row.sessionId !== input.sessionId);
+  next.push({
+    sessionId: input.sessionId,
+    projectFolder: input.projectFolder,
+    worktree: input.worktree,
+  });
+  writeSessionWorktrees(next, env);
+}
+
+function gitSafe(args: readonly string[]): void {
+  execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+/**
+ * Remove this thread's worktree and empty session folder. Never touches the
+ * customer's own checkout besides dropping the extra git worktree registration.
+ */
+export function removeSessionWorktree(input: {
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): { readonly removed: boolean; readonly detail: string | null } {
+  const env = input.env ?? process.env;
+  const sessionId = input.sessionId.trim();
+  if (
+    !sessionId ||
+    sessionId.includes("/") ||
+    sessionId.includes("..") ||
+    sessionId.includes("\\")
+  ) {
+    return { removed: false, detail: "Session id must be a single path segment." };
+  }
+  const record = readSessionWorktrees(env).find((row) => row.sessionId === sessionId);
+  const worktree = record?.worktree ?? join(runnerHome(env), "worktrees", sessionId);
+  const home = runnerHome(env);
+  if (!worktree.startsWith(home)) {
+    return { removed: false, detail: "Worktree path is outside the runner home." };
+  }
+  try {
+    if (record?.projectFolder && existsSync(record.projectFolder) && existsSync(worktree)) {
+      try {
+        gitSafe(["-C", record.projectFolder, "worktree", "remove", "--force", worktree]);
+      } catch {
+        rmSync(worktree, { recursive: true, force: true });
+        try {
+          gitSafe(["-C", record.projectFolder, "worktree", "prune"]);
+        } catch {
+          // The customer's checkout stays as it is if prune cannot run.
+        }
+      }
+    } else if (existsSync(worktree)) {
+      rmSync(worktree, { recursive: true, force: true });
+    }
+    writeSessionWorktrees(
+      readSessionWorktrees(env).filter((row) => row.sessionId !== sessionId),
+      env
+    );
+    if (existsSync(worktree)) {
+      return { removed: false, detail: "The folder could not be removed." };
+    }
+    return { removed: true, detail: null };
+  } catch (error) {
+    return {
+      removed: false,
+      detail: error instanceof Error ? error.message : "The folder could not be removed.",
+    };
+  }
 }

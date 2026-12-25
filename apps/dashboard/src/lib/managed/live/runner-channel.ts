@@ -19,6 +19,7 @@ import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import { applyRunnerEnvelopeToSession } from "@/lib/managed/live/agent-chat-turn/recovery";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
+  appendAgentChatActivity,
   getAgentChatSessionEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
@@ -85,6 +86,7 @@ type QueuedCommand = {
   readonly sessionId: string;
   readonly createdAt: string;
   readonly expiresAt: string;
+  readonly persist?: boolean;
   readonly envelope: ConsoleToRunnerEnvelope;
 };
 
@@ -271,7 +273,7 @@ export const expireRunnerCommandsEffect = (input: {
     if (!raw) return;
     const file = asCommands(raw);
     const expired = file.commands.filter(
-      (command) => Date.parse(command.expiresAt) <= now.getTime()
+      (command) => command.persist !== true && Date.parse(command.expiresAt) <= now.getTime()
     );
     if (expired.length === 0) {
       if (file.commands.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
@@ -284,7 +286,7 @@ export const expireRunnerCommandsEffect = (input: {
           return {
             nextSeq: latest.nextSeq,
             commands: latest.commands.filter(
-              (command) => Date.parse(command.expiresAt) > now.getTime()
+              (command) => command.persist === true || Date.parse(command.expiresAt) > now.getTime()
             ),
           };
         }),
@@ -328,6 +330,8 @@ export const enqueueRunnerCommandEffect = (input: {
   readonly envelope: ConsoleToRunnerEnvelope;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
+  /** Thread cleanup stays queued until the computer picks it up. */
+  readonly persist?: boolean;
 }): Effect.Effect<QueuedCommand, RunnerChannelError> =>
   Effect.gen(function* () {
     yield* expireRunnerCommandsEffect(input);
@@ -335,6 +339,7 @@ export const enqueueRunnerCommandEffect = (input: {
       id: input.envelope.sessionId,
       orgId: input.orgId,
       env: input.env,
+      includeDeleted: true,
     }).pipe(
       Effect.mapError(
         () =>
@@ -364,9 +369,10 @@ export const enqueueRunnerCommandEffect = (input: {
             commandId: `cmd_${randomBytes(8).toString("hex")}`,
             sessionId: input.envelope.sessionId,
             createdAt: now.toISOString(),
-            expiresAt: new Date(
-              now.getTime() + commandTtlMs(input.env ?? process.env)
-            ).toISOString(),
+            expiresAt: input.persist
+              ? "9999-12-31T00:00:00.000Z"
+              : new Date(now.getTime() + commandTtlMs(input.env ?? process.env)).toISOString(),
+            persist: input.persist === true,
             envelope: { ...input.envelope, seq: file.nextSeq },
           };
           return { nextSeq: file.nextSeq + 1, commands: [...file.commands, queued] };
@@ -517,6 +523,7 @@ export const applyRunnerEventsEffect = (input: {
         id: envelope.sessionId,
         orgId: input.orgId,
         env: input.env,
+        includeDeleted: true,
       }).pipe(
         Effect.mapError(
           () =>
@@ -669,8 +676,36 @@ const applyOneEventEffect = (input: {
       id: input.session.id,
       orgId: input.orgId,
       env: input.env,
+      includeDeleted: true,
     }).pipe(Effect.orElseSucceed(() => input.session));
-    const next = applyRunnerEnvelopeToSession(latest ?? input.session, input.envelope);
+    let next = applyRunnerEnvelopeToSession(latest ?? input.session, input.envelope);
+    if (latest?.deletedAt) {
+      next = {
+        ...next,
+        deletedAt: latest.deletedAt,
+        archivedAt: latest.archivedAt,
+        status: latest.status,
+      };
+      if (event.type === "session.error" && event.code === "worktree_cleanup_failed") {
+        next = appendAgentChatActivity(
+          next,
+          "status",
+          "Folder could not be removed",
+          "The folder could not be removed."
+        );
+      }
+    }
+    if (
+      event.type === "session.status" &&
+      latest?.pendingPermission?.delivery === "sent" &&
+      event.status !== "waiting_approval"
+    ) {
+      next = {
+        ...next,
+        pendingPermission: null,
+        lastPermissionDecision: latest.lastPermissionDecision,
+      };
+    }
     yield* Effect.tryPromise({
       try: () =>
         saveSession(input.orgId, input.env ?? process.env, next, false, input.envelope.seq),

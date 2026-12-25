@@ -22,7 +22,7 @@ That prints:
 
 ```text
 ontologiql runner pair --code <code> [--url https://cloud.ontologiql.com] [--label <name>]
-ontologiql runner up [--background]
+ontologiql runner up [--background] [--no-sandbox]
 ontologiql runner status
 ontologiql runner projects add <folder> | list | remove <id>
 ontologiql runner unpair
@@ -35,10 +35,10 @@ In the console, create a pairing code. Then run the command the console copies, 
 ```bash
 ontologiql runner pair --code <code> --url https://cloud.ontologiql.com --label "office-mac"
 ontologiql runner projects add /path/to/project
-ontologiql runner up
+ontologiql runner up --no-sandbox
 ```
 
-`runner up --background` starts the runner at login and restarts it after a crash.
+`runner up --background` starts the runner at login and restarts it after a crash. Until the Mac sandbox ships, start the runner with `--no-sandbox`. The console then shows "Not sandboxed" next to that computer.
 
 The pairing token is stored in `~/.ClawQL/runner/credentials.json` with mode 0600. The command never prints the token.
 

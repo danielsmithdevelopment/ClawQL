@@ -239,6 +239,7 @@ function parse(argv: string[]): {
     else if (a === "--offer-derp") flags.offerDerp = true;
     else if (a === "--http") flags.http = true;
     else if (a === "--background") flags.background = true;
+    else if (a === "--no-sandbox") flags.noSandbox = true;
     else if (a === "--help" || a === "-h") flags.help = true;
     else if (a === "--json") flags.json = true;
     else if (a === "--from-env") flags.fromEnv = argv[++i] ?? ".env";
@@ -544,7 +545,7 @@ Usage:
   clawql sandbox init | verify | status | edit --harness claude [--path DIR] [--skip-verify]
   clawql network init | verify | status [--home DIR] [--offer-derp]
   ontologiql runner pair --code <code> [--url https://cloud.ontologiql.com] [--label <name>]
-  ontologiql runner up [--background]
+  ontologiql runner up [--background] [--no-sandbox]
   ontologiql runner status
   ontologiql runner projects add <folder> | list | remove <id>
   ontologiql runner unpair

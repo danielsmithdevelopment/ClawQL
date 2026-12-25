@@ -106,6 +106,7 @@ export async function POST(req: Request) {
     createAgentChatAutomationEffect({
       orgId: admin.session.orgId,
       actor: admin.session.email || admin.session.userId,
+      actorUserId: admin.session.userId,
       kind,
       name: body.name ?? null,
       repositoryId: body.repositoryId.trim(),

@@ -157,6 +157,15 @@ export const evaluateSessionContinuityEffect = (input: {
 > =>
   Effect.gen(function* () {
     const liveTurnPresent = hasLiveTurn(input.session.id);
+    if (input.session.runnerId?.trim()) {
+      return {
+        needed: false,
+        processSurvived: false,
+        keepWorking: input.session.status === "working",
+        reason: null,
+        envelopes: [],
+      };
+    }
     if (input.session.status !== "working" || liveTurnPresent) {
       return {
         ...classifyWorkingTurnContinuity({

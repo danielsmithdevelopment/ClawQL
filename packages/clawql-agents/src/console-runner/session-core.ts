@@ -13,7 +13,13 @@ import { applyAcpSessionModelEffect } from "../acp/session-model.js";
 import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import { randomBytes } from "node:crypto";
 
-import { ensureProjectWorktree, CustomerWorkspaceError } from "./customer-workspace.js";
+import {
+  ensureProjectWorktree,
+  CustomerWorkspaceError,
+  rememberSessionWorktree,
+  removeSessionWorktree,
+} from "./customer-workspace.js";
+import { diffSessionWorktree } from "./worktree-diff.js";
 import { resolveRunnerModelSecretEnv } from "./model-secrets.js";
 import { permissionRequestDetails, permissionTimeoutMs } from "./permission-digest.js";
 import {
@@ -164,7 +170,9 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         }
         return ensureProjectWorktree({ projectFolder: folder, sessionId, env });
       }
-      return ensureRunnerSessionWorkspace({ orgId, sessionId, env });
+      const empty = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
+      rememberSessionWorktree({ sessionId, projectFolder: null, worktree: empty, env });
+      return empty;
     }
     const workspaceRoot = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
     const claimed = event.workspaceRoot.trim();
@@ -339,6 +347,17 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           text: reply,
         });
       }
+      if (mode === "customer") {
+        const diff = diffSessionWorktree(session.workspaceRoot);
+        for (const change of diff.changes) {
+          emitTo(session, {
+            type: "change.upsert",
+            path: change.path,
+            status: change.status,
+            diff: change.diff,
+          });
+        }
+      }
       emitTo(session, { type: "session.status", status: "idle", reason: null });
     } catch (error) {
       flushDelta();
@@ -424,7 +443,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             ? customerMcpServers(event.mcpServers ?? [])
             : (event.mcpServers ?? []),
         additionalDirectories: mode === "customer" ? [] : (event.additionalDirectories ?? []),
-        modelSecretRefs: event.modelSecretRefs ?? [],
+        modelSecretRefs: mode === "customer" ? [] : (event.modelSecretRefs ?? []),
         acpSessionId: null,
         closeAcp: null,
         cancelAcp: null,
@@ -457,6 +476,28 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       return;
     }
     if (!session) {
+      if (event.type === "session.close" && mode === "customer") {
+        const cleaned = removeSessionWorktree({ sessionId: envelope.sessionId, env });
+        const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
+        sink(
+          cleaned.removed
+            ? {
+                protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+                direction: "runner_to_console",
+                sessionId: envelope.sessionId,
+                seq: Math.max(1, remembered + 1),
+                at: nowIso(),
+                event: { type: "session.status", status: "done", reason: null },
+              }
+            : errorEnvelope(
+                envelope.sessionId,
+                "worktree_cleanup_failed",
+                "The folder could not be removed.",
+                Math.max(1, remembered + 1)
+              )
+        );
+        return;
+      }
       const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
       sink(
         errorEnvelope(
@@ -496,6 +537,22 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       }
       if (session.closeAcp) await session.closeAcp();
       sessions.delete(session.sessionId);
+      if (mode === "customer") {
+        const cleaned = removeSessionWorktree({ sessionId: session.sessionId, env });
+        if (!cleaned.removed) {
+          emitTo(
+            session,
+            {
+              type: "session.error",
+              code: "worktree_cleanup_failed",
+              message: "The folder could not be removed.",
+              retryable: false,
+            },
+            sink
+          );
+          return;
+        }
+      }
       emitTo(session, { type: "session.status", status: "done", reason: null }, sink);
       return;
     }

@@ -39,10 +39,7 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import { childRepositoryConflict } from "@/lib/managed/live/agent-chat-session-lifecycle";
-import {
-  HostedExecutionBlockedError,
-  isHostedExecutionBlocked,
-} from "@/lib/managed/live/hosted-execution-guard";
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import { assertActorMayRunCodingAgentOnRunnerEffect } from "@/lib/managed/live/runners";
 
 import { codingAgentPromptText } from "./coding-agent-prompt";
@@ -55,6 +52,7 @@ import {
   titleFromPrompt,
 } from "./providers";
 import { applyRunnerEnvelopeToSession, withRunnerHost } from "./recovery";
+import { childComputerConflict, sendHostedCodingAgentTurnEffect } from "./hosted-runner-turn";
 import {
   prepareAgentChatTurnWorkspaceEffect,
   runRemoteRunnerTurnEffect,
@@ -80,6 +78,8 @@ export const sendAgentChatTurnEffect = (input: {
   readonly repositoryId?: string | null;
   /** T07: paired computer. Only the owner may run coding agents on it. */
   readonly runnerId?: string | null;
+  /** T10: project on the person's computer. */
+  readonly projectId?: string | null;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -137,7 +137,7 @@ export const sendAgentChatTurnEffect = (input: {
           baseHeadSha: registered.baseState.headSha,
         }
       : requestedRepository;
-    const providers = yield* listAgentChatProvidersEffect(env, input.orgId);
+    const providers = yield* listAgentChatProvidersEffect(env, input.orgId, input.actorUserId);
     const provider = providers.find((row) => row.id === providerId);
     if (!provider) {
       return yield* Effect.fail(new Error("Unknown provider"));
@@ -163,9 +163,20 @@ export const sendAgentChatTurnEffect = (input: {
       }).pipe(Effect.mapError((err) => new Error(err.message)));
     }
     if (hosted && providerKind === "coding-agent") {
-      return yield* Effect.fail(
-        new HostedExecutionBlockedError({ operation: "sendAgentChatTurn" })
-      );
+      return yield* sendHostedCodingAgentTurnEffect({
+        prompt,
+        sessionId: input.sessionId,
+        provider,
+        modelId,
+        orgId: input.orgId,
+        actorUserId: input.actorUserId,
+        env,
+        resume: input.resume,
+        runnerId: input.runnerId,
+        projectId: input.projectId,
+        repositoryId,
+        requestedFullName: requestedRepository?.fullName ?? null,
+      });
     }
 
     let existing = input.sessionId
@@ -186,6 +197,14 @@ export const sendAgentChatTurnEffect = (input: {
       });
       if (conflict) {
         return yield* Effect.fail(new Error(conflict));
+      }
+      const computerConflict = childComputerConflict({
+        session: existing,
+        runnerId: input.runnerId,
+        projectId: input.projectId,
+      });
+      if (computerConflict) {
+        return yield* Effect.fail(new Error(computerConflict));
       }
     }
     if (existing?.providerId && existing.providerId !== providerId && input.changeAgent !== true) {
@@ -667,6 +686,9 @@ export function drainQueuedPrompt(
       modelId: session.modelId ?? input.modelId,
       orgId: input.orgId,
       actor: input.actor,
+      actorUserId: session.createdByUserId,
+      runnerId: session.runnerId,
+      projectId: session.projectId,
       env: input.env,
     }).pipe(
       Effect.catch((error) =>

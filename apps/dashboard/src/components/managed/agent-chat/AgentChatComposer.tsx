@@ -142,6 +142,13 @@ export function AgentChatComposer() {
     codingAgentSelected,
     needsRepository,
     repositoryReady,
+    hostExecution,
+    computers,
+    runnerId,
+    setRunnerId,
+    projectId,
+    setProjectId,
+    computerStatus,
     threadLocked,
     onRequestPullRequest,
   } = useAgentChatPageModel();
@@ -174,7 +181,62 @@ export function AgentChatComposer() {
             </Button>
           ) : null}
         </InputGroupAddon>
-        {composingNew && codingAgentSelected ? (
+        {composingNew && codingAgentSelected && !hostExecution ? (
+          <div
+            className="mb-2 flex flex-wrap items-end gap-2 px-0.5"
+            data-testid="agent-chat-computer-picker"
+          >
+            <label className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
+              Computer
+              <select
+                className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                data-testid="agent-chat-computer"
+                value={runnerId}
+                onChange={(event) => {
+                  setRunnerId(event.target.value);
+                  setProjectId("");
+                }}
+              >
+                <option value="">Choose a computer</option>
+                {computers
+                  .filter((row) => row.mine)
+                  .map((row) => (
+                    <option key={row.id} value={row.id}>
+                      {row.label}
+                      {row.capabilities?.sandbox === "none" ? " · Not sandboxed" : ""}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
+              Project
+              <select
+                className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                data-testid="agent-chat-project"
+                value={projectId}
+                onChange={(event) => setProjectId(event.target.value)}
+              >
+                <option value="">No project</option>
+                {(computers.find((row) => row.id === runnerId)?.capabilities?.projects ?? []).map(
+                  (project) => (
+                    <option key={project.id} value={project.id}>
+                      {project.name}
+                    </option>
+                  )
+                )}
+              </select>
+            </label>
+            {computerStatus ? (
+              <p
+                className="w-full text-xs text-muted-foreground"
+                data-testid="agent-chat-computer-status"
+              >
+                {computerStatus}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        {composingNew && codingAgentSelected && hostExecution ? (
           <div
             className="mb-2 flex flex-wrap items-end gap-2 px-0.5"
             data-testid="agent-chat-repository-picker"

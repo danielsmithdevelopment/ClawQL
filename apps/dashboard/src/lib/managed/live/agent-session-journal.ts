@@ -203,6 +203,8 @@ export type AgentChatPendingPermission = {
   readonly decidedAt: string | null;
   /** Set while a decide is in flight so two clicks apply at most once. */
   readonly decidingAt?: string | null;
+  /** Hosted runner: sent until the computer confirms, then applied. */
+  readonly delivery?: "sent" | "applied" | null;
 };
 
 export type AgentChatBrowserCapture = {
@@ -449,6 +451,7 @@ function normalizePendingPermission(raw: unknown): AgentChatPendingPermission | 
     decidedBy: normalizeOptionalString(row.decidedBy),
     decidedAt: normalizeOptionalString(row.decidedAt),
     decidingAt: normalizeOptionalString(row.decidingAt),
+    delivery: row.delivery === "sent" || row.delivery === "applied" ? row.delivery : null,
   };
 }
 
@@ -641,11 +644,15 @@ export const getAgentChatSessionEffect = (input: {
   readonly id: string;
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
+  readonly includeDeleted?: boolean;
 }): Effect.Effect<AgentChatSession | null, Error> =>
-  // Archived threads stay openable by id; soft-deleted threads are gone from get.
-  listAgentChatSessionsEffect({ ...input, includeArchived: true }).pipe(
-    Effect.map((sessions) => sessions.find((session) => session.id === input.id) ?? null)
-  );
+  // Archived threads stay openable by id; soft-deleted threads are gone from get
+  // unless the runner channel still needs the row for cleanup.
+  listAgentChatSessionsEffect({
+    ...input,
+    includeArchived: true,
+    includeDeleted: input.includeDeleted === true,
+  }).pipe(Effect.map((sessions) => sessions.find((session) => session.id === input.id) ?? null));
 
 export const mutateAgentChatJournalEffect = <A>(input: {
   readonly orgId?: string | null;
