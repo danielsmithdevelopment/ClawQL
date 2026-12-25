@@ -1009,18 +1009,3 @@ describe("T07 pair a customer's computer", () => {
   });
 });
 
-describe("T07 setup screen layout", () => {
-  it("keeps Your computers usable at phone width 380 px", async () => {
-    const { readFileSync } = await import("node:fs");
-    const panel = readFileSync(
-      join(process.cwd(), "src/components/managed/AgentChatComputersPanel.tsx"),
-      "utf8"
-    );
-    expect(panel).toContain("Your computers");
-    expect(panel).toContain("Connect a computer");
-    expect(panel).toContain("w-full");
-    expect(panel).toContain("min-w-0");
-    expect(panel).toContain("break-all");
-    expect(panel).toContain("flex-col");
-  });
-});

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Agent Chat computers panel fixture</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+        background: #f8fafc;
+      }
+      section {
+        width: 100%;
+        max-width: 380px;
+        padding: 1rem;
+        background: #fff;
+        border: 1px solid #e2e8f0;
+        border-radius: 0.75rem;
+      }
+      .header {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+      .header-row {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+      @media (min-width: 640px) {
+        .header-row {
+          flex-direction: row;
+          align-items: flex-start;
+          justify-content: space-between;
+        }
+        .btn-connect {
+          width: auto !important;
+        }
+      }
+      .min-w-0 {
+        min-width: 0;
+      }
+      .btn-connect {
+        width: 100%;
+        padding: 0.375rem 0.75rem;
+        border: 1px solid #cbd5e1;
+        border-radius: 0.375rem;
+        background: #0f172a;
+        color: #fff;
+        cursor: pointer;
+      }
+      pre {
+        margin-top: 0.5rem;
+        overflow-x: auto;
+        white-space: pre-wrap;
+        word-break: break-all;
+        border-radius: 0.375rem;
+        background: #f1f5f9;
+        padding: 0.5rem;
+        font-size: 12px;
+      }
+      .btn-outline {
+        margin-top: 0.5rem;
+        width: 100%;
+        padding: 0.375rem 0.75rem;
+        border: 1px solid #cbd5e1;
+        border-radius: 0.375rem;
+        background: #fff;
+        cursor: pointer;
+      }
+      .hidden {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <section data-testid="agent-chat-computers">
+      <div class="header">
+        <div class="header-row">
+          <div class="min-w-0">
+            <h2 style="font-size: 14px; margin: 0">Your computers</h2>
+            <p style="font-size: 12px; color: #64748b; margin: 4px 0 0">
+              Coding agents run on a computer you connect. Ontologiql servers never run that code.
+            </p>
+          </div>
+          <button
+            type="button"
+            class="btn-connect"
+            data-testid="agent-chat-connect-computer"
+            onclick="document.getElementById('pairing').classList.remove('hidden')"
+          >
+            Connect a computer
+          </button>
+        </div>
+      </div>
+      <div id="pairing" class="hidden" data-testid="agent-chat-pairing-command">
+        <p style="font-size: 12px; color: #64748b">
+          Run this command on your computer. The code expires in
+          <span data-testid="agent-chat-pairing-countdown">9:59</span>.
+        </p>
+        <pre>ontologiql runner pair --code clpair_verylongtokenvalue_0123456789abcdef --label "MacBook" --org org_live_example_org_id_0123456789abcdef</pre>
+        <button type="button" class="btn-outline" data-testid="agent-chat-copy-pairing-command">
+          Copy command
+        </button>
+      </div>
+      <ul style="list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 12px">
+        <li style="border: 1px solid #e2e8f0; border-radius: 0.5rem; padding: 12px">
+          <div style="display: flex; flex-direction: column; gap: 8px">
+            <motion-div class="min-w-0">
+              <p style="font-size: 14px; font-weight: 500; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">
+                Dana&apos;s MacBook Pro with a longer label that should still wrap actions
+              </p>
+            </motion-div>
+            <div style="display: flex; flex-direction: column; gap: 8px; width: 100%">
+              <button type="button" class="btn-outline" style="margin-top: 0">Rename</button>
+              <button type="button" class="btn-outline" style="margin-top: 0">Disconnect</button>
+            </div>
+          </div>
+        </li>
+      </ul>
+    </section>
+  </body>
+</html>
