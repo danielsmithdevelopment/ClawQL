@@ -734,38 +734,35 @@ export const removeManagedTeamMemberEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const { listPrivateNoteMetaForAdmin } = yield* Effect.promise(
-      () => import("clawql-memory/visibility/admin-private"),
+      () => import("clawql-memory/visibility/admin-private")
     );
     const { resolveOrgMemoryRootEffect } = yield* Effect.promise(
-      () => import("@/lib/managed/live/memory-vault"),
+      () => import("@/lib/managed/live/memory-vault")
     );
-    const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env }).pipe(
-      Effect.catch(() => Effect.succeed("")),
-    );
-    const privateItems = memoryRoot
-      ? yield* Effect.tryPromise({
-          try: () =>
-            listPrivateNoteMetaForAdmin({
-              memoryRoot,
-              ownerUserId: memberTenantId,
-            }),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        })
-      : [];
-    if (privateItems.length > 0 && input.privateItems !== "delete" && input.privateItems !== "transfer") {
+    const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env });
+    const privateItems = yield* Effect.tryPromise({
+      try: () =>
+        listPrivateNoteMetaForAdmin({
+          memoryRoot,
+          ownerUserId: memberTenantId,
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    if (
+      privateItems.length > 0 &&
+      input.privateItems !== "delete" &&
+      input.privateItems !== "transfer"
+    ) {
       return yield* Effect.fail(new Error("private_items_choice_required"));
     }
-    if (privateItems.length > 0) {
-      const { applyRemovedMemberPrivateItemsEffect } = yield* Effect.promise(
-        () => import("@/lib/managed/live/memory-visibility"),
-      );
-      yield* applyRemovedMemberPrivateItemsEffect({
-        orgId: input.orgId,
-        memberUserId: memberTenantId,
-        disposition: input.privateItems === "transfer" ? "transfer" : "delete",
-        transferToUserId: input.transferToUserId,
-        env,
-      });
+    if (input.privateItems === "transfer") {
+      const to = input.transferToUserId?.trim() || "";
+      if (!to) return yield* Effect.fail(new Error("transfer_target_required"));
+      if (to === memberTenantId) {
+        return yield* Effect.fail(new Error("transfer_target_invalid"));
+      }
+      const target = current?.members.find((m) => m.memberTenantId === to && m.status === "active");
+      if (!target) return yield* Effect.fail(new Error("transfer_target_not_member"));
     }
 
     yield* removeOrgMemberEffect(
@@ -776,6 +773,23 @@ export const removeManagedTeamMemberEffect = (input: {
       },
       env
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
+
+    if (
+      privateItems.length > 0 ||
+      input.privateItems === "delete" ||
+      input.privateItems === "transfer"
+    ) {
+      const { applyRemovedMemberPrivateItemsEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/memory-visibility")
+      );
+      yield* applyRemovedMemberPrivateItemsEffect({
+        orgId: input.orgId,
+        memberUserId: memberTenantId,
+        disposition: input.privateItems === "transfer" ? "transfer" : "delete",
+        transferToUserId: input.transferToUserId,
+        env,
+      });
+    }
 
     const keysPath = yield* resolveManagedStorePathEffect({
       orgId: input.orgId,

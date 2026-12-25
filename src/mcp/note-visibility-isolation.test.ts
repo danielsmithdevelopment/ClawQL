@@ -294,4 +294,195 @@ describe("note visibility isolation (T43)", () => {
     );
     expect(recallLeaked(legacy, ORG_NOTE)).toBe(true);
   });
+
+  it("hides a private note with Windows line endings or a missing closing header", async () => {
+    const vault = await vaultFor("org-a");
+    await writeFile(
+      join(vault, "Memory", "windows-secret.md"),
+      `---\r\ntitle: "Windows secret"\r\nownerUserId: "user-a"\r\nvisibility: "private"\r\n---\r\n# Windows secret\r\n\r\n${TOKEN}-win\r\n`,
+      "utf8"
+    );
+    await writeFile(
+      join(vault, "Memory", "open-header.md"),
+      `---\ntitle: "Open header"\nownerUserId: "user-a"\nvisibility: "private"\n# Open header\n\n${TOKEN}-open\n`,
+      "utf8"
+    );
+
+    const asB = await runWithMcpRequestContext(
+      { orgId: "org-a", ownerUserId: "user-b" },
+      async () =>
+        parseToolJson(
+          await handleMemoryRecallToolInput({
+            query: TOKEN,
+            limit: 10,
+            minScore: 0.01,
+            sources: ["vault"],
+          })
+        )
+    );
+    expect(recallLeaked(asB, `${TOKEN}-win`)).toBe(false);
+    expect(recallLeaked(asB, `${TOKEN}-open`)).toBe(false);
+
+    const asAWin = await runWithMcpRequestContext(
+      { orgId: "org-a", ownerUserId: "user-a" },
+      async () =>
+        parseToolJson(
+          await handleMemoryRecallToolInput({
+            query: `${TOKEN}-win`,
+            limit: 10,
+            minScore: 0.01,
+            sources: ["vault"],
+          })
+        )
+    );
+    expect(recallLeaked(asAWin, `${TOKEN}-win`)).toBe(true);
+
+    const asAOpen = await runWithMcpRequestContext(
+      { orgId: "org-a", ownerUserId: "user-a" },
+      async () =>
+        parseToolJson(
+          await handleMemoryRecallToolInput({
+            query: `${TOKEN}-open`,
+            limit: 10,
+            minScore: 0.01,
+            sources: ["vault"],
+          })
+        )
+    );
+    expect(recallLeaked(asAOpen, `${TOKEN}-open`)).toBe(false);
+  });
+
+  it("refuses a member changing a company note with no owner, and lets an admin do it", async () => {
+    const vault = await vaultFor("org-a");
+    await writeFile(
+      join(vault, "Memory", "legacy.md"),
+      `---\ntitle: "Legacy"\n---\n# Legacy\n\n${ORG_NOTE}\n`,
+      "utf8"
+    );
+    await expect(
+      Effect.runPromise(
+        changeNoteVisibilityEffect({
+          vault,
+          path: "Memory/legacy.md",
+          requesterUserId: "user-b",
+          visibility: "private",
+        })
+      )
+    ).rejects.toThrow(/admin_required/);
+
+    await Effect.runPromise(
+      changeNoteVisibilityEffect({
+        vault,
+        path: "Memory/legacy.md",
+        requesterUserId: "admin-a",
+        visibility: "private",
+        requesterIsAdmin: true,
+      })
+    );
+    const raw = await readFile(join(vault, "Memory", "legacy.md"), "utf8");
+    expect(raw).toContain('visibility: "private"');
+    expect(raw).toContain('ownerUserId: "admin-a"');
+  });
+
+  it("saves a chat note under a new file when the title already exists", async () => {
+    const vault = await vaultFor("org-a");
+    await runWithMcpRequestContext({ orgId: "org-a", ownerUserId: "user-a" }, () =>
+      handleMemoryIngestToolInput({
+        title: "Company handbook",
+        insights: ORG_NOTE,
+        visibility: "org",
+      })
+    );
+    await runWithMcpRequestContext({ orgId: "org-a", ownerUserId: "user-a" }, () =>
+      handleMemoryIngestToolInput({
+        title: "Secret plan",
+        insights: TOKEN,
+        visibility: "private",
+      })
+    );
+
+    const chatSave = await runWithMcpRequestContext(
+      {
+        orgId: "org-a",
+        ownerUserId: "user-b",
+        tokenUse: "agent-chat-turn",
+        sessionId: "acs_chat_save",
+      },
+      async () =>
+        parseToolJson(
+          await handleMemoryIngestToolInput({
+            title: "Company handbook",
+            insights: "chat-private-handbook-copy",
+          })
+        )
+    );
+    expect(chatSave.ok).toBe(true);
+    expect(String(chatSave.path)).not.toBe("Memory/company-handbook.md");
+    const company = await readFile(join(vault, "Memory", "company-handbook.md"), "utf8");
+    expect(company).not.toContain("chat-private-handbook-copy");
+    const created = await readFile(join(vault, String(chatSave.path)), "utf8");
+    expect(created).toContain('visibility: "private"');
+    expect(created).toContain("chat-private-handbook-copy");
+
+    const otherPrivate = await runWithMcpRequestContext(
+      { orgId: "org-a", ownerUserId: "user-b" },
+      async () =>
+        parseToolJson(
+          await handleMemoryIngestToolInput({
+            title: "Secret plan",
+            insights: "user-b-secret-plan",
+            visibility: "private",
+          })
+        )
+    );
+    expect(otherPrivate.ok).toBe(true);
+    expect(String(otherPrivate.error ?? "")).not.toMatch(/Note not found/);
+    expect(String(otherPrivate.path)).not.toBe("Memory/secret-plan.md");
+  });
+
+  it("marks a chat thread only for private notes that recall actually returned", async () => {
+    const vault = await vaultFor("org-a");
+    await runWithMcpRequestContext({ orgId: "org-a", ownerUserId: "user-a" }, () =>
+      handleMemoryIngestToolInput({
+        title: "Secret plan",
+        insights: TOKEN,
+        visibility: "private",
+      })
+    );
+    await runWithMcpRequestContext({ orgId: "org-a", ownerUserId: "user-a" }, () =>
+      handleMemoryIngestToolInput({
+        title: "Other secret",
+        insights: "t43-other-private-token-ccc",
+        visibility: "private",
+      })
+    );
+
+    await runWithMcpRequestContext(
+      {
+        orgId: "org-a",
+        ownerUserId: "user-a",
+        tokenUse: "agent-chat-turn",
+        sessionId: "acs_warm",
+      },
+      async () => {
+        await handleMemoryRecallToolInput({
+          query: TOKEN,
+          limit: 1,
+          minScore: 0.01,
+          sources: ["vault"],
+        });
+        return handleMemoryRecallToolInput({
+          query: TOKEN,
+          limit: 1,
+          minScore: 0.01,
+          sources: ["vault"],
+        });
+      }
+    );
+
+    const marks = JSON.parse(
+      await readFile(join(vault, "Dashboard", "agent-chat-private-threads.json"), "utf8")
+    ) as { sessions?: Record<string, { usedPrivateNote?: boolean }> };
+    expect(marks.sessions?.acs_warm?.usedPrivateNote).toBe(true);
+  });
 });

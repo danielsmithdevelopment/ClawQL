@@ -126,6 +126,11 @@
       "import": "./dist/visibility/catalog-redact.js",
       "require": "./dist/visibility/catalog-redact.cjs"
     },
+    "./visibility/note-id": {
+      "types": "./dist/visibility/note-id.d.ts",
+      "import": "./dist/visibility/note-id.js",
+      "require": "./dist/visibility/note-id.cjs"
+    },
     "./recall/onyx-recall": {
       "types": "./dist/recall/onyx-recall.d.ts",
       "import": "./dist/recall/onyx-recall.js",

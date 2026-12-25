@@ -15,3 +15,5 @@ export * from "./visibility/readable-paths.js";
 export * from "./visibility/private-thread.js";
 export * from "./visibility/change-visibility.js";
 export * from "./visibility/admin-private.js";
+export * from "./visibility/note-id.js";
+export * from "./visibility/catalog-redact.js";

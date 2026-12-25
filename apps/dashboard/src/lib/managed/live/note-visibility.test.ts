@@ -8,7 +8,8 @@ import { getManagedMemoryEffect, listManagedMemoryEffect } from "./memory";
 import { applyRemovedMemberPrivateItemsEffect } from "./memory-visibility";
 import { listOrgVaultNotesEffect } from "./memory-vault";
 import { uploadManagedMemoryFileEffect } from "./memory-upload";
-import { createOrg } from "clawql-payments";
+import { addOrgMember, createOrg } from "clawql-payments";
+import { rm, writeFile as writeFs } from "node:fs/promises";
 
 function session(orgId: string, userId: string, role = "Member") {
   return {
@@ -108,6 +109,27 @@ describe("console note visibility (T43)", () => {
       `---\ntitle: "Secret"\nownerUserId: "user-a"\nvisibility: "private"\n---\n# Secret\n\nbody\n`,
       "utf8"
     );
+    await createOrg(
+      {
+        orgId: "org_a",
+        billingAdminTenantId: "user-admin",
+        billingAdminEmail: "user-admin@example.com",
+        planId: "internal",
+      },
+      { ...process.env, CLAWQL_CREDITS_ENABLED: "1", CLAWQL_HOME: home }
+    );
+    await addOrgMember(
+      {
+        orgId: "org_a",
+        memberTenantId: "user-c",
+        actorTenantId: "user-admin",
+        allocationRoleId: "employee",
+        orgRole: "member",
+        bypassSeatCheck: true,
+        email: "user-c@example.com",
+      },
+      { ...process.env, CLAWQL_CREDITS_ENABLED: "1", CLAWQL_HOME: home }
+    );
 
     const moved = await Effect.runPromise(
       applyRemovedMemberPrivateItemsEffect({
@@ -131,5 +153,57 @@ describe("console note visibility (T43)", () => {
       listOrgVaultNotesEffect({ orgId: "org_a", env, requesterUserId: "user-b" })
     );
     expect(asB.notes.some((n) => n.id === "Memory/secret.md")).toBe(false);
+  });
+
+  it("refuses to hand notes to someone who is not a member, and stops if Memory cannot be read", async () => {
+    const home = await mkdtemp(join(tmpdir(), "t43-remove-fail-"));
+    const env = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_CREDITS_ENABLED: "1",
+    };
+    const orgHome = join(home, "orgs", "org_a");
+    await mkdir(join(orgHome, "Memory"), { recursive: true });
+    await writeFile(
+      join(orgHome, "Memory", "secret.md"),
+      `---\ntitle: "Secret"\nownerUserId: "user-a"\nvisibility: "private"\n---\n# Secret\n\nbody\n`,
+      "utf8"
+    );
+    await createOrg(
+      {
+        orgId: "org_a",
+        billingAdminTenantId: "user-admin",
+        billingAdminEmail: "user-admin@example.com",
+        planId: "internal",
+      },
+      env
+    );
+
+    await expect(
+      Effect.runPromise(
+        applyRemovedMemberPrivateItemsEffect({
+          orgId: "org_a",
+          memberUserId: "user-a",
+          disposition: "transfer",
+          transferToUserId: "not-a-member",
+          env,
+        })
+      )
+    ).rejects.toThrow(/transfer_target_not_member/);
+
+    await rm(join(orgHome, "Memory"), { recursive: true, force: true });
+    await writeFs(join(orgHome, "Memory"), "not-a-folder", "utf8");
+    await expect(
+      Effect.runPromise(
+        applyRemovedMemberPrivateItemsEffect({
+          orgId: "org_a",
+          memberUserId: "user-a",
+          disposition: "delete",
+          env,
+        })
+      )
+    ).rejects.toThrow();
   });
 });

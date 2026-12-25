@@ -3,12 +3,16 @@
  */
 import { Effect } from "effect";
 
-import { parseVaultFrontmatter, splitFrontmatter } from "../okf/frontmatter.js";
+import { splitFrontmatter } from "../okf/frontmatter.js";
 import { readVaultTextFile, writeVaultTextFileAtomic } from "../vault/utils.js";
-import { canReadNoteMarkdown, parseNoteAccess, type NoteVisibility } from "./can-read-note.js";
+import { canReadNoteMarkdown, type NoteVisibility } from "./can-read-note.js";
 
 function upsertFrontmatterField(markdown: string, key: string, value: string): string {
-  const { frontmatter, body } = splitFrontmatter(markdown);
+  const normalized = markdown
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+  const { frontmatter, body } = splitFrontmatter(normalized);
   const line = `${key}: ${JSON.stringify(value)}`;
   if (!frontmatter) {
     return `---\n${line}\n---\n${body.replace(/^\n*/, "")}`;
@@ -25,6 +29,8 @@ export const changeNoteVisibilityEffect = (input: {
   readonly path: string;
   readonly requesterUserId: string;
   readonly visibility: NoteVisibility;
+  /** Required to change a company note that has no owner. */
+  readonly requesterIsAdmin?: boolean;
 }): Effect.Effect<{ ok: true; path: string; visibility: NoteVisibility }, Error> =>
   Effect.tryPromise({
     try: async () => {
@@ -37,25 +43,19 @@ export const changeNoteVisibilityEffect = (input: {
       if (!canReadNoteMarkdown(markdown, requester)) {
         throw new Error("not_found");
       }
-      const access = parseNoteAccess({
-        ownerUserId:
-          typeof parseVaultFrontmatter(markdown).ownerUserId === "string"
-            ? String(parseVaultFrontmatter(markdown).ownerUserId)
-            : undefined,
-        visibility:
-          parseVaultFrontmatter(markdown).visibility === undefined
-            ? undefined
-            : String(parseVaultFrontmatter(markdown).visibility),
-      });
+      const { noteAccessFromMarkdown } = await import("./can-read-note.js");
+      const access = noteAccessFromMarkdown(markdown);
+      if (access.visibility === "unreadable") {
+        throw new Error("not_found");
+      }
+      if (!access.ownerUserId) {
+        if (input.requesterIsAdmin !== true) {
+          throw new Error("admin_required");
+        }
+      } else if (access.ownerUserId !== requester) {
+        throw new Error("not_owner");
+      }
       const owner = access.ownerUserId || requester;
-      if (access.ownerUserId && access.ownerUserId !== requester) {
-        throw new Error("not_owner");
-      }
-      if (!access.ownerUserId && access.visibility === "org") {
-        // Existing company notes: the person who changes the setting becomes owner.
-      } else if (access.visibility === "private" && access.ownerUserId !== requester) {
-        throw new Error("not_owner");
-      }
       let next = upsertFrontmatterField(markdown, "visibility", input.visibility);
       next = upsertFrontmatterField(next, "ownerUserId", owner);
       await writeVaultTextFileAtomic(input.vault, input.path, next);

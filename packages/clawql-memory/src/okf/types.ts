@@ -110,6 +110,8 @@ export type OkfMemoryFrontmatter = {
   okf_version?: string;
   /** T43: console user who owns the note. Missing means company-visible later. */
   ownerUserId?: string;
+  /** T43: opaque id for admin lists, audit, and export skip lists. */
+  noteId?: string;
   /**
    * T43: who can see the note. Missing means `org`.
    * Stored as written so an unreadable value stays unreadable.
@@ -143,6 +145,8 @@ export type BuildOkfFrontmatterInput = {
   sessionId?: string;
   /** T43 */
   ownerUserId?: string;
+  /** T43: opaque id. Generated on ingest when missing. */
+  noteId?: string;
   /** T43 — `org` | `private`, or a preserved unreadable value. */
   visibility?: string;
 };

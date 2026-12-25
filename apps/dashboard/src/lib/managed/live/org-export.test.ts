@@ -38,7 +38,7 @@ describe("org-export helpers", () => {
         OPENAI_API_KEY: "sk-live-xxx",
         label: "ops",
       },
-      stats,
+      stats
     ) as Record<string, unknown>;
     expect(out.secret).toBe("[REDACTED]");
     expect(out.OPENAI_API_KEY).toBe("[REDACTED]");
@@ -107,7 +107,7 @@ describe("buildOrgDataExportZipEffect", () => {
     home = await mkdtemp(join(tmpdir(), "clawql-export-"));
     process.env.CLAWQL_HOME = home;
     const err = await Effect.runPromise(
-      resolveOrgExportRootEffect({ orgId: "../etc", env: process.env }).pipe(Effect.flip),
+      resolveOrgExportRootEffect({ orgId: "../etc", env: process.env }).pipe(Effect.flip)
     );
     expect(err).toBeInstanceOf(OrgExportError);
     expect(err.code).toMatch(/org_invalid|path_escape/);
@@ -131,7 +131,7 @@ describe("buildOrgDataExportZipEffect", () => {
     };
 
     const err = await Effect.runPromise(
-      buildOrgDataExportZipEffect({ session, env: process.env }).pipe(Effect.flip),
+      buildOrgDataExportZipEffect({ session, env: process.env }).pipe(Effect.flip)
     );
     expect(err).toBeInstanceOf(OrgExportError);
     expect(err.code).toBe("reauthentication_required");
@@ -174,19 +174,19 @@ describe("buildOrgDataExportZipEffect", () => {
           ],
         },
         null,
-        2,
+        2
       ),
-      "utf8",
+      "utf8"
     );
     await writeFile(
       join(orgRoot, "Dashboard", "settings.json"),
       JSON.stringify({ name: "Export Org", token: "session-token-xyz" }, null, 2),
-      "utf8",
+      "utf8"
     );
     await writeFile(
       join(orgRoot, "Auth", "broken.json"),
       '{ "secret": "cqk_broken01_LEAKME_PLEASE", not-json',
-      "utf8",
+      "utf8"
     );
     await writeFile(join(orgRoot, "Auth", ".env"), "RAW=supersecret\n", "utf8");
     await writeFile(join(orgRoot, "note.md"), "# hello\n", "utf8");
@@ -199,7 +199,7 @@ describe("buildOrgDataExportZipEffect", () => {
     };
 
     const result = await Effect.runPromise(
-      buildOrgDataExportZipEffect({ session, env: process.env }),
+      buildOrgDataExportZipEffect({ session, env: process.env })
     );
 
     expect(result.contentType).toBe("application/zip");
@@ -207,7 +207,7 @@ describe("buildOrgDataExportZipEffect", () => {
     expect(result.fileCount).toBeGreaterThanOrEqual(4);
     expect(result.skipped.some((s) => s.path === "org-home/Auth/broken.json")).toBe(true);
     expect(result.skipped.find((s) => s.path === "org-home/Auth/broken.json")?.reason).toBe(
-      "unparseable_json",
+      "unparseable_json"
     );
 
     const unzipped = unzipSync(result.bytes);
@@ -258,5 +258,103 @@ describe("buildOrgDataExportZipEffect", () => {
     expect(allText).not.toContain("session-token-xyz");
     expect(allText).not.toContain("supersecret");
     expect(allText).not.toContain("LEAKME_PLEASE");
+  });
+
+  it("keeps a private title and sentence out of the whole zip for another member", async () => {
+    home = await mkdtemp(join(tmpdir(), "clawql-export-private-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
+
+    const orgId = "org_export_private";
+    const orgRoot = join(home, "orgs", orgId);
+    const title = "Hidden acquisition plan";
+    const sentence = "private-export-sentence-zzz unique";
+    await mkdir(join(orgRoot, "Memory"), { recursive: true });
+    await mkdir(join(orgRoot, "Auth"), { recursive: true });
+    await mkdir(join(orgRoot, "Dashboard"), { recursive: true });
+    await writeFile(
+      join(orgRoot, "Memory", "hidden-acquisition-plan.md"),
+      `---\ntitle: ${JSON.stringify(title)}\nownerUserId: "user-a"\nvisibility: "private"\n---\n# ${title}\n\n${sentence}\n`,
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Memory", "index.md"),
+      `---\ntype: "index"\ntitle: "Memory index"\n---\n# Memory index\n\n- [[${title}]] \`(Memory/hidden-acquisition-plan.md)\`\n- [[${title}]]\n`,
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Memory", "log.md"),
+      `---\ntype: "log"\ntitle: "Memory vault log"\n---\n# Memory vault log\n\n- **2026-12-25T00:00:00.000Z** — [[${title}]] (\`Memory/hidden-acquisition-plan.md\`)\n`,
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Auth", "memory-uploads.json"),
+      JSON.stringify(
+        {
+          version: 1,
+          uploads: [
+            {
+              id: "upl_1",
+              file: `${title}.txt`,
+              meta: "1 KB",
+              addedBy: "user-a",
+              uploaderUserId: "user-a",
+              pipeline: "In vault",
+              added: "now",
+              status: "Indexed",
+              tone: "ok",
+              source: "people",
+              notePath: "Memory/hidden-acquisition-plan.md",
+              labels: [],
+              sizeBytes: 12,
+              contentType: "text/plain",
+            },
+          ],
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Dashboard", "agent-sessions.json"),
+      JSON.stringify(
+        {
+          version: 2,
+          sessions: [
+            {
+              id: "acs_private",
+              title: "chat",
+              createdByUserId: "user-a",
+              usedPrivateNote: true,
+              messages: [{ id: "m1", role: "agent", text: sentence, at: "now" }],
+            },
+          ],
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    const session = {
+      ...MOCK_MANAGED_SESSION,
+      userId: "user-b",
+      orgId,
+      orgName: "Export Org",
+      role: "Billing admin",
+    };
+    const result = await Effect.runPromise(
+      buildOrgDataExportZipEffect({ session, env: process.env })
+    );
+    const unzipped = unzipSync(result.bytes);
+    const allText = Object.values(unzipped)
+      .map((u8) => strFromU8(u8))
+      .join("\n");
+    expect(allText).not.toContain(title);
+    expect(allText).not.toContain(sentence);
+    expect(allText).not.toContain("hidden-acquisition-plan");
+    expect(result.skipped.some((s) => s.reason === "private_note")).toBe(true);
+    expect(result.skipped.some((s) => s.path.includes("hidden-acquisition-plan"))).toBe(false);
   });
 });

@@ -39,4 +39,29 @@ describe("canReadNote", () => {
       visibility: "private",
     });
   });
+
+  it("accepts Windows line endings on a private header", () => {
+    const markdown = `---\r\ntitle: "Plan"\r\nownerUserId: "user-a"\r\nvisibility: "private"\r\n---\r\n\r\nbody\r\n`;
+    expect(noteAccessFromMarkdown(markdown)).toEqual({
+      ownerUserId: "user-a",
+      visibility: "private",
+    });
+    expect(canReadNote({ note: noteAccessFromMarkdown(markdown), requesterUserId: "user-b" })).toBe(
+      false
+    );
+    expect(canReadNote({ note: noteAccessFromMarkdown(markdown), requesterUserId: "user-a" })).toBe(
+      true
+    );
+  });
+
+  it("hides a note whose header starts but does not close", () => {
+    const markdown = `---\ntitle: "Plan"\nownerUserId: "user-a"\nvisibility: "private"\n\nbody\n`;
+    expect(noteAccessFromMarkdown(markdown).visibility).toBe("unreadable");
+    expect(canReadNote({ note: noteAccessFromMarkdown(markdown), requesterUserId: "user-a" })).toBe(
+      false
+    );
+    expect(canReadNote({ note: noteAccessFromMarkdown(markdown), requesterUserId: "user-b" })).toBe(
+      false
+    );
+  });
 });

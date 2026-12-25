@@ -3,18 +3,41 @@
  */
 import { Effect } from "effect";
 
-import { listPrivateNoteMetaForAdmin } from "clawql-memory/visibility/admin-private";
+import {
+  findPrivateNotePathById,
+  listPrivateNoteMetaForAdmin,
+  listPrivateNoteRecordsForAdmin,
+  opaqueNoteIdForVaultPath,
+} from "clawql-memory/visibility/admin-private";
 import { changeNoteVisibilityEffect } from "clawql-memory/visibility/change-visibility";
 import { executeMemoryEraseCore } from "clawql-memory/erase/erase";
 import { runWithVaultRoot } from "clawql-memory/vault/config";
 import { readVaultTextFile, writeVaultTextFileAtomic } from "clawql-memory/vault/utils";
-import { splitFrontmatter } from "clawql-memory/okf";
+import { getOrg } from "clawql-payments";
 
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { resolveOrgMemoryRootEffect } from "@/lib/managed/live/memory-vault";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
+
+async function sessionIsBillingAdmin(input: {
+  readonly session: ManagedSession;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  try {
+    await Effect.runPromise(
+      assertSessionBillingAdminEffect({
+        orgId: input.session.orgId,
+        session: input.session,
+        env: input.env,
+      })
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const changeManagedNoteVisibilityEffect = (input: {
   readonly session: ManagedSession;
@@ -28,17 +51,25 @@ export const changeManagedNoteVisibilityEffect = (input: {
       orgId: input.session.orgId,
       env,
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
+    const requesterIsAdmin = yield* Effect.promise(() =>
+      sessionIsBillingAdmin({ session: input.session, env })
+    );
     const result = yield* changeNoteVisibilityEffect({
       vault: home,
       path: input.path,
       requesterUserId: input.session.userId,
       visibility: input.visibility,
+      requesterIsAdmin,
+    });
+    const noteId = yield* Effect.tryPromise({
+      try: () => opaqueNoteIdForVaultPath({ vault: home, path: input.path }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.session.orgId,
       actor: input.session.displayName || input.session.email,
       action: "memory.visibility.change",
-      outcome: `path=${input.path}; visibility=${input.visibility}`,
+      outcome: `id=${noteId}; visibility=${input.visibility}`,
       tone: "neutral",
     });
     return result;
@@ -50,7 +81,7 @@ export const listAdminPrivateNotesEffect = (input: {
 }): Effect.Effect<
   {
     readonly count: number;
-    readonly items: readonly { path: string; sizeBytes: number; ownerUserId: string | null }[];
+    readonly items: readonly { id: string; sizeBytes: number; ownerUserId: string | null }[];
   },
   Error
 > =>
@@ -70,7 +101,20 @@ export const listAdminPrivateNotesEffect = (input: {
   });
 
 function rewriteOwner(markdown: string, ownerUserId: string): string {
-  const { frontmatter, body } = splitFrontmatter(markdown);
+  const normalized = markdown
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+  const start = normalized.startsWith("---\n") ? 4 : -1;
+  let frontmatter: string | null = null;
+  let body = normalized;
+  if (start !== -1) {
+    const end = normalized.indexOf("\n---\n", 4);
+    if (end !== -1) {
+      frontmatter = normalized.slice(4, end);
+      body = normalized.slice(end + 5);
+    }
+  }
   const line = `ownerUserId: ${JSON.stringify(ownerUserId)}`;
   if (!frontmatter) {
     return `---\n${line}\nvisibility: "private"\n---\n${body.replace(/^\n*/, "")}`;
@@ -84,6 +128,19 @@ function rewriteOwner(markdown: string, ownerUserId: string): string {
   return `---\n${withVis}\n---\n${body.replace(/^\n*/, "")}`;
 }
 
+async function assertTransferTargetIsMember(input: {
+  readonly orgId: string;
+  readonly transferToUserId: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const org = await getOrg(input.orgId, input.env);
+  if (!org) throw new Error("transfer_target_not_member");
+  const member = org.members.find(
+    (m) => m.memberTenantId === input.transferToUserId && m.status === "active"
+  );
+  if (!member) throw new Error("transfer_target_not_member");
+}
+
 export const applyRemovedMemberPrivateItemsEffect = (input: {
   readonly orgId: string;
   readonly memberUserId: string;
@@ -95,11 +152,11 @@ export const applyRemovedMemberPrivateItemsEffect = (input: {
     const env = input.env ?? process.env;
     const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env });
     const home = yield* resolveDashboardManagedHomeEffect({ orgId: input.orgId, env }).pipe(
-      Effect.mapError((e) => new Error(e.detail ?? e.reason)),
+      Effect.mapError((e) => new Error(e.detail ?? e.reason))
     );
     const items = yield* Effect.tryPromise({
       try: () =>
-        listPrivateNoteMetaForAdmin({
+        listPrivateNoteRecordsForAdmin({
           memoryRoot,
           ownerUserId: input.memberUserId,
         }),
@@ -111,6 +168,10 @@ export const applyRemovedMemberPrivateItemsEffect = (input: {
       if (to === input.memberUserId) {
         return yield* Effect.fail(new Error("transfer_target_invalid"));
       }
+      yield* Effect.tryPromise({
+        try: () => assertTransferTargetIsMember({ orgId: input.orgId, transferToUserId: to, env }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
       for (const item of items) {
         const raw = yield* Effect.tryPromise({
           try: () => readVaultTextFile(home, item.path),
@@ -125,8 +186,7 @@ export const applyRemovedMemberPrivateItemsEffect = (input: {
     }
     for (const item of items) {
       yield* Effect.tryPromise({
-        try: () =>
-          runWithVaultRoot(home, () => executeMemoryEraseCore({ path: item.path })),
+        try: () => runWithVaultRoot(home, () => executeMemoryEraseCore({ path: item.path })),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
     }
@@ -135,7 +195,7 @@ export const applyRemovedMemberPrivateItemsEffect = (input: {
 
 export const eraseAdminPrivateNoteEffect = (input: {
   readonly session: ManagedSession;
-  readonly path: string;
+  readonly id: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<{ ok: true }, Error> =>
   Effect.gen(function* () {
@@ -149,15 +209,21 @@ export const eraseAdminPrivateNoteEffect = (input: {
       orgId: input.session.orgId,
       env,
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
+    const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.session.orgId, env });
+    const path = yield* Effect.tryPromise({
+      try: () => findPrivateNotePathById({ memoryRoot, id: input.id }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    if (!path) return yield* Effect.fail(new Error("not_found"));
     yield* Effect.tryPromise({
-      try: () => runWithVaultRoot(home, () => executeMemoryEraseCore({ path: input.path })),
+      try: () => runWithVaultRoot(home, () => executeMemoryEraseCore({ path })),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.session.orgId,
       actor: input.session.displayName || input.session.email,
       action: "memory.private.delete",
-      outcome: `path=${input.path}`,
+      outcome: `id=${input.id}`,
       tone: "warn",
     });
     return { ok: true as const };

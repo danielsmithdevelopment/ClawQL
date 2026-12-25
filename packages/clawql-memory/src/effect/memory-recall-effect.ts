@@ -47,7 +47,7 @@ import { countVaultDocumentsInMemoryDb } from "../db/memory-db.js";
 import { rerankNormalizedHitsRrf } from "../recall/hybrid-rerank.js";
 import { canReadNoteMarkdown, requesterUserIdFromMcpContext } from "../visibility/can-read-note.js";
 import { filterReadableVaultPaths } from "../visibility/readable-paths.js";
-import { markCurrentTurnIfPrivateNote } from "../visibility/private-thread.js";
+import { markReturnedPrivateNotes } from "../visibility/private-thread.js";
 import {
   isSharedCatalogPath,
   redactCatalogMarkdownForRequester,
@@ -361,9 +361,6 @@ export function executeMemoryRecallCoreEffect(
           // OKF v0.2 — never surface retracted knowledge; down-weight stale/superseded.
           const fm = parseVaultFrontmatter(readableText);
           if (isOkfRetracted(fm)) continue;
-          yield* memoryFromPromise(() =>
-            markCurrentTurnIfPrivateNote({ vault, markdown: readableText })
-          );
           corpusTexts.push(readableText);
           files.push({ rel, text: readableText, score: 0 });
         }
@@ -665,6 +662,12 @@ export function executeMemoryRecallCoreEffect(
         }
       }
       vaultHits = merged.slice(0, limit);
+      yield* memoryFromPromise(() =>
+        markReturnedPrivateNotes({
+          vault,
+          notes: vaultHits.map((h) => ({ markdown: textByRel.get(h.path) ?? "" })),
+        })
+      );
       for (const h of vaultHits) {
         normalizedHits.push(mapVaultResultToNormalizedHit(h));
       }

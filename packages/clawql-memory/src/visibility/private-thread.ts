@@ -15,10 +15,6 @@ type PrivateThreadStore = {
   sessions: Record<string, { usedPrivateNote: true; markedAt: string }>;
 };
 
-function emptyStore(): PrivateThreadStore {
-  return { version: 1, sessions: {} };
-}
-
 function storePathForVault(vault: string): string {
   return join(vault, "Dashboard", PRIVATE_THREAD_FILE);
 }
@@ -51,13 +47,23 @@ export async function markCurrentTurnIfPrivateNote(input: {
   readonly vault: string;
   readonly markdown: string;
 }): Promise<void> {
+  await markReturnedPrivateNotes({ vault: input.vault, notes: [{ markdown: input.markdown }] });
+}
+
+/** Mark the current Agent Chat thread once, and only for private notes actually returned. */
+export async function markReturnedPrivateNotes(input: {
+  readonly vault: string;
+  readonly notes: readonly { readonly markdown: string }[];
+}): Promise<void> {
   const ctx = getMcpRequestContext();
   if (ctx?.tokenUse !== "agent-chat-turn") return;
   const sessionId = ctx.sessionId?.trim();
   if (!sessionId) return;
-  const { parseNoteAccess, noteAccessFromMarkdown } = await import("./can-read-note.js");
-  const access = parseNoteAccess(noteAccessFromMarkdown(input.markdown));
-  if (access.visibility !== "private") return;
+  const { noteAccessFromMarkdown } = await import("./can-read-note.js");
+  const usedPrivate = input.notes.some(
+    (note) => noteAccessFromMarkdown(note.markdown).visibility === "private"
+  );
+  if (!usedPrivate) return;
   await Effect.runPromise(
     markAgentChatThreadUsedPrivateNoteEffect({ vault: input.vault, sessionId })
   );

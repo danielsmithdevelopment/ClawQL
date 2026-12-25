@@ -2,7 +2,7 @@
  * memory_ingest MCP tool — writes Obsidian-compatible Markdown under the vault.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   formatEnterpriseCitationsMarkdownBlock,
   normalizeEnterpriseCitations,
@@ -25,6 +25,7 @@ import { Effect } from "effect";
 import {
   canReadNoteMarkdown,
   defaultIngestAccess,
+  noteAccessFromMarkdown,
   requesterUserIdFromMcpContext,
 } from "../visibility/can-read-note.js";
 
@@ -278,7 +279,12 @@ function buildFrontmatter(title: string, input: MemoryIngestInput, when: string)
     sources: input.sources,
     ownerUserId: input.ownerUserId,
     visibility: input.visibility,
+    noteId: randomNoteId(),
   });
+}
+
+function randomNoteId(): string {
+  return `n_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
 }
 
 export type PreparedMemoryIngest =
@@ -366,13 +372,15 @@ async function writeMemoryIngestPageImpl(
   const ext = useCqk ? ".cqk" : ".md";
   const folderRaw = effective.folder?.trim().toLowerCase() ?? "";
   const folder = folderRaw.replace(/[^a-z0-9_-]+/g, "").slice(0, 64);
-  const rel = folder ? `${MEMORY_DIR}/${folder}/${slug}${ext}` : `${MEMORY_DIR}/${slug}${ext}`;
+  const baseRel = folder ? `${MEMORY_DIR}/${folder}/${slug}${ext}` : `${MEMORY_DIR}/${slug}${ext}`;
   const append = effective.append !== false;
   const hash = hashIngestSection(effective);
   const when = new Date().toISOString();
 
   return withVaultWriteLock(vault, async () => {
+    let rel = baseRel;
     try {
+      rel = await resolveIngestRel(vault, baseRel, ext, effective);
       return await writeMemoryIngestPageUnderLock(
         vault,
         rel,
@@ -395,6 +403,42 @@ async function writeMemoryIngestPageImpl(
       throw e;
     }
   });
+}
+
+function ingestRelWithSuffix(baseRel: string, n: number, ext: string): string {
+  if (n <= 1) return baseRel;
+  const stem = baseRel.endsWith(ext) ? baseRel.slice(0, -ext.length) : baseRel;
+  return `${stem}-${n}${ext}`;
+}
+
+/**
+ * Pick a vault path for ingest. A private save must not append to a company
+ * note. A title that belongs to another person's private note uses a new file
+ * name instead of "Note not found".
+ */
+async function resolveIngestRel(
+  vault: string,
+  baseRel: string,
+  ext: string,
+  effective: MemoryIngestInput
+): Promise<string> {
+  const requester = requesterUserIdFromMcpContext();
+  const ingestPrivate = effective.visibility === "private";
+  for (let n = 1; n <= 1000; n++) {
+    const rel = ingestRelWithSuffix(baseRel, n, ext);
+    let existing: string;
+    try {
+      existing = await readVaultTextFile(vault, rel);
+    } catch {
+      return rel;
+    }
+    if (!existing) return rel;
+    if (!canReadNoteMarkdown(existing, requester)) continue;
+    const access = noteAccessFromMarkdown(existing);
+    if (ingestPrivate && access.visibility === "org") continue;
+    return rel;
+  }
+  throw new Error("ingest_path_exhausted");
 }
 
 async function writeMemoryIngestPageUnderLock(

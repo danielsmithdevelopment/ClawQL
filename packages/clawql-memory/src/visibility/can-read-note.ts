@@ -8,7 +8,7 @@
 
 import { getMcpRequestContext } from "clawql-core";
 
-import { parseVaultFrontmatter } from "../okf/frontmatter.js";
+import { parseFrontmatterBlock } from "../okf/frontmatter.js";
 
 export type NoteVisibility = "org" | "private";
 
@@ -47,9 +47,43 @@ export function parseNoteAccess(note: NoteAccessFields): ParsedNoteAccess {
   return { ownerUserId, visibility: "unreadable" };
 }
 
+function normalizeNoteNewlines(markdown: string): string {
+  return markdown
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+}
+
+/**
+ * Read the leading `---` header. Windows line endings are accepted.
+ * A file that starts with a header but has no closing line is unreadable.
+ */
+export function splitNoteHeader(
+  markdown: string
+):
+  | { readonly kind: "none" }
+  | { readonly kind: "ok"; readonly frontmatter: string }
+  | { readonly kind: "unreadable" } {
+  const text = normalizeNoteNewlines(markdown);
+  const lines = text.split("\n");
+  if ((lines[0] ?? "").trim() !== "---") return { kind: "none" };
+  let close = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if ((lines[i] ?? "").trim() === "---") {
+      close = i;
+      break;
+    }
+  }
+  if (close === -1) return { kind: "unreadable" };
+  return { kind: "ok", frontmatter: lines.slice(1, close).join("\n") };
+}
+
 export function noteAccessFromMarkdown(markdown: string): ParsedNoteAccess {
   try {
-    const fm = parseVaultFrontmatter(markdown);
+    const header = splitNoteHeader(markdown);
+    if (header.kind === "unreadable") return { visibility: "unreadable" };
+    if (header.kind === "none") return parseNoteAccess({});
+    const fm = parseFrontmatterBlock(header.frontmatter);
     const ownerRaw = fm.ownerUserId;
     const visRaw = fm.visibility;
     return parseNoteAccess({

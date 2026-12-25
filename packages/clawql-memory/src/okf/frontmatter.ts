@@ -311,6 +311,7 @@ export function buildOkfMemoryFrontmatter(input: BuildOkfFrontmatterInput): OkfM
     clawql_okf: true,
     okf_version: OKF_FORMAT_VERSION,
     ...(input.ownerUserId?.trim() ? { ownerUserId: input.ownerUserId.trim() } : {}),
+    ...(input.noteId?.trim() ? { noteId: input.noteId.trim() } : {}),
     ...(input.visibility?.trim() ? { visibility: input.visibility.trim() } : {}),
   };
 }
@@ -345,6 +346,7 @@ export function serializeOkfMemoryFrontmatter(fm: OkfMemoryFrontmatter): string 
   lines.push("clawql_okf: true");
   lines.push(`okf_version: ${yamlScalar(fm.okf_version ?? OKF_FORMAT_VERSION)}`);
   if (fm.ownerUserId) lines.push(`ownerUserId: ${yamlScalar(fm.ownerUserId)}`);
+  if (fm.noteId) lines.push(`noteId: ${yamlScalar(fm.noteId)}`);
   if (fm.visibility) lines.push(`visibility: ${yamlScalar(fm.visibility)}`);
   lines.push("---");
   lines.push("");
@@ -401,6 +403,7 @@ export function ensureOkfFrontmatter(
     supersededBy:
       parsed.superseded_by === null ? null : (asString(parsed.superseded_by) ?? undefined),
     ownerUserId: asString(parsed.ownerUserId),
+    noteId: asString(parsed.noteId),
     visibility: asString(parsed.visibility),
   });
 

@@ -37,12 +37,15 @@ export async function GET(req: Request) {
     const { listAdminPrivateNotesEffect } = await import("@/lib/managed/live/memory-visibility");
     try {
       const listed = await Effect.runPromise(
-        listAdminPrivateNotesEffect({ session: auth.session }),
+        listAdminPrivateNotesEffect({ session: auth.session })
       );
       return NextResponse.json(listed);
     } catch (cause: unknown) {
       const msg = cause instanceof Error ? cause.message : String(cause);
-      return NextResponse.json({ error: msg }, { status: msg.includes("not_billing_admin") ? 403 : 400 });
+      return NextResponse.json(
+        { error: msg },
+        { status: msg.includes("not_billing_admin") ? 403 : 400 }
+      );
     }
   }
 
@@ -51,7 +54,7 @@ export async function GET(req: Request) {
       listManagedMemoryUploadsEffect({
         orgId: auth.session.orgId,
         requesterUserId: auth.session.userId,
-      }),
+      })
     );
     return NextResponse.json(uploads);
   }
@@ -62,7 +65,7 @@ export async function GET(req: Request) {
       getManagedMemoryEffect(id, {
         orgId: auth.session.orgId,
         requesterUserId: auth.session.userId,
-      }),
+      })
     );
     if (!result.result) {
       return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -78,7 +81,7 @@ export async function GET(req: Request) {
       kind,
       orgId: auth.session.orgId,
       requesterUserId: auth.session.userId,
-    }),
+    })
   );
   return NextResponse.json(listed);
 }
@@ -107,7 +110,7 @@ export async function POST(req: Request) {
     if (isContentLengthOverUploadCap(req.headers.get("content-length"), maxBytes)) {
       return NextResponse.json(
         { error: "file_too_large", maxBytes, code: "content_length_exceeded" },
-        { status: 413 },
+        { status: 413 }
       );
     }
     try {
@@ -119,10 +122,7 @@ export async function POST(req: Request) {
       const visibilityRaw = String(form.get("visibility") ?? "org").trim();
       const visibility = visibilityRaw === "private" ? "private" : "org";
       if (file.size > maxBytes) {
-        return NextResponse.json(
-          { error: "file_too_large", maxBytes },
-          { status: 413 },
-        );
+        return NextResponse.json({ error: "file_too_large", maxBytes }, { status: 413 });
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
       const result = await Effect.runPromise(
@@ -132,7 +132,7 @@ export async function POST(req: Request) {
           bytes,
           contentType: file.type || null,
           visibility,
-        }),
+        })
       );
       return NextResponse.json(result);
     } catch (cause: unknown) {
@@ -153,32 +153,33 @@ export async function POST(req: Request) {
     acceptIrreversible?: boolean;
     acceptAuditKept?: boolean;
     path?: string;
+    id?: string;
     visibility?: string;
   };
 
   if (body.action === "upload") {
     return NextResponse.json(
       { error: "use_multipart", detail: "POST multipart/form-data with field file" },
-      { status: 400 },
+      { status: 400 }
     );
   }
 
   if (body.action === "set_visibility") {
     const path = (body.path ?? "").trim();
-    const visibility = body.visibility === "private" ? "private" : body.visibility === "org" ? "org" : null;
+    const visibility =
+      body.visibility === "private" ? "private" : body.visibility === "org" ? "org" : null;
     if (!path || !visibility) {
       return NextResponse.json({ error: "path_and_visibility_required" }, { status: 400 });
     }
     try {
-      const { changeManagedNoteVisibilityEffect } = await import(
-        "@/lib/managed/live/memory-visibility"
-      );
+      const { changeManagedNoteVisibilityEffect } =
+        await import("@/lib/managed/live/memory-visibility");
       const result = await Effect.runPromise(
         changeManagedNoteVisibilityEffect({
           session: auth.session,
           path,
           visibility,
-        }),
+        })
       );
       return NextResponse.json(result);
     } catch (cause: unknown) {
@@ -189,21 +190,21 @@ export async function POST(req: Request) {
   }
 
   if (body.action === "erase_private") {
-    const path = (body.path ?? body.subject ?? "").trim();
-    if (!path) {
-      return NextResponse.json({ error: "path_required" }, { status: 400 });
+    const id = (body.id ?? body.path ?? body.subject ?? "").trim();
+    if (!id) {
+      return NextResponse.json({ error: "id_required" }, { status: 400 });
     }
     try {
       const { eraseAdminPrivateNoteEffect } = await import("@/lib/managed/live/memory-visibility");
       const result = await Effect.runPromise(
-        eraseAdminPrivateNoteEffect({ session: auth.session, path }),
+        eraseAdminPrivateNoteEffect({ session: auth.session, id })
       );
       return NextResponse.json(result);
     } catch (cause: unknown) {
       const msg = cause instanceof Error ? cause.message : String(cause);
       return NextResponse.json(
         { error: msg },
-        { status: msg.includes("not_billing_admin") ? 403 : 400 },
+        { status: msg.includes("not_billing_admin") ? 403 : 400 }
       );
     }
   }
@@ -221,7 +222,7 @@ export async function POST(req: Request) {
         orgId: auth.session.orgId,
         actor: auth.session.displayName || auth.session.email,
         session: auth.session,
-      }),
+      })
     );
     return NextResponse.json(result);
   } catch (cause: unknown) {

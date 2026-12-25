@@ -29,6 +29,7 @@ const library = defineConfig({
     "visibility/change-visibility": "src/visibility/change-visibility.ts",
     "visibility/admin-private": "src/visibility/admin-private.ts",
     "visibility/catalog-redact": "src/visibility/catalog-redact.ts",
+    "visibility/note-id": "src/visibility/note-id.ts",
     "embedding/embedding": "src/embedding/embedding.ts",
     "db/artifacts": "src/db/artifacts.ts",
     "db/postgres-migrations": "src/db/postgres-migrations.ts",

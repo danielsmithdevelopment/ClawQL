@@ -21,7 +21,7 @@ import { listVaultMarkdownRelPaths } from "../vault/slug-index.js";
 import { keywordScore } from "./recall.js";
 import type { DocumentReleaseFilterMeta } from "./document-release.js";
 import { canReadNoteMarkdown, requesterUserIdFromMcpContext } from "../visibility/can-read-note.js";
-import { markCurrentTurnIfPrivateNote } from "../visibility/private-thread.js";
+import { markReturnedPrivateNotes } from "../visibility/private-thread.js";
 
 export type VaultNoteSearchHit = {
   readonly kind: "note";
@@ -61,7 +61,6 @@ export async function searchVaultNotesForMcp(input: {
     const score = keywordScore(input.query, text);
     if (score <= 0) continue;
     const labels = readIfcLabelsFromMarkdown(text);
-    await markCurrentTurnIfPrivateNote({ vault, markdown: text });
     scored.push({
       kind: "note",
       path: rel,
@@ -91,6 +90,18 @@ export async function searchVaultNotesForMcp(input: {
     }
     if (notes.length < limit) notes.push(hit);
   }
+  await markReturnedPrivateNotes({
+    vault,
+    notes: await Promise.all(
+      notes.map(async (hit) => {
+        try {
+          return { markdown: await readFile(join(vault, hit.path), "utf8") };
+        } catch {
+          return { markdown: hit.snippet };
+        }
+      })
+    ),
+  });
   const aiProviderUnset = destination.kind === "third-party" && !destination.provider;
   if (withheld === 0) return { notes, withheld: 0 };
   return {

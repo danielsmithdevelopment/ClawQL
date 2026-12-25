@@ -7,7 +7,9 @@ Ontologiql keeps notes and uploaded documents inside one company. Inside that co
 
 An upload asks which setting to use before it starts. The default is **Everyone in the company**. A note saved from a chat starts as **Only me**. Notes that already existed before this rule stay visible to the whole company.
 
-A missing setting is treated as **Everyone in the company**. If the setting cannot be read, the item is hidden from everyone. An admin can then delete it.
+A missing setting is treated as **Everyone in the company**. If the setting cannot be read, the item is hidden from everyone. An admin can then delete it. A note that starts with a header but whose header cannot be read, including a missing closing line, is hidden. Windows line endings are accepted.
+
+The owner can change a note they own. Only an admin may change a company note that has no owner.
 
 ## What other people see
 
@@ -17,11 +19,11 @@ An API key sees company items plus the private items of the person who created t
 
 An answer or summary made from a private item is private. A thread that used a private item cannot be shared by guest link. The console says why.
 
-The owner can change the setting. The audit log records the change without the note title.
+The owner can change the setting. The audit log records the change by id, without the note title or file name.
 
 ## Admins
 
-Admins can see that private items exist: how many, how large, and who owns them. They can delete those items. The product does not show admins the content.
+Admins can see that private items exist: how many, how large, who owns them, and an id for each item. They can delete those items. The product does not show admins the content, title, or file name.
 
 This is a **product rule, not encryption**. Someone with access to the servers or the stored files can still read the bytes. The console, search, and agent tools follow the rule above.
 
@@ -30,6 +32,10 @@ This is a **product rule, not encryption**. Someone with access to the servers o
 An admin chooses one of:
 
 - delete that person's private items
-- hand them to a named person
+- hand them to a named person who is still a member
+
+The member is removed first, then private items are deleted or handed over. If the memory folder cannot be read, removal stops. Retrying the same removal is safe.
 
 Private items are never made visible to everyone as part of removal.
+
+A note saved from a chat starts as **Only me**. If that title already exists as a company note, Ontologiql creates a new private note. If another person's private note already uses that title, Ontologiql uses a different file name.

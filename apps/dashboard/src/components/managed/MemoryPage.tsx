@@ -42,7 +42,7 @@ export function MemoryPage() {
   const [uploadVisibility, setUploadVisibility] = useState<"org" | "private">("org");
   const [adminPrivate, setAdminPrivate] = useState<{
     count: number;
-    items: { path: string; sizeBytes: number; ownerUserId: string | null }[];
+    items: { id: string; sizeBytes: number; ownerUserId: string | null }[];
   } | null>(null);
 
   const loadExplorer = (q?: string) => {
@@ -83,7 +83,7 @@ export function MemoryPage() {
         }
         const body = (await res.json()) as {
           count?: number;
-          items?: { path: string; sizeBytes: number; ownerUserId: string | null }[];
+          items?: { id: string; sizeBytes: number; ownerUserId: string | null }[];
         };
         setAdminPrivate({
           count: body.count ?? 0,
@@ -352,7 +352,10 @@ export function MemoryPage() {
                     </ul>
                   ) : null}
                   <p className="mt-3 text-sm text-slate-700">{selected.summary}</p>
-                  <div className="mt-4 flex flex-wrap gap-2" data-testid="memory-visibility-actions">
+                  <div
+                    className="mt-4 flex flex-wrap gap-2"
+                    data-testid="memory-visibility-actions"
+                  >
                     <Button
                       type="button"
                       size="sm"
@@ -483,9 +486,9 @@ export function MemoryPage() {
           </p>
           <ul className="mt-3 space-y-2 text-sm">
             {adminPrivate.items.map((item) => (
-              <li key={item.path} className="flex flex-wrap items-center justify-between gap-2">
+              <li key={item.id} className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-mono text-xs text-slate-600">
-                  {item.ownerUserId ?? "unknown owner"} · {item.sizeBytes} bytes
+                  {item.id} · {item.ownerUserId ?? "unknown owner"} · {item.sizeBytes} bytes
                 </span>
                 <Button
                   type="button"
@@ -495,7 +498,7 @@ export function MemoryPage() {
                     void fetch("/api/managed/memory", {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ action: "erase_private", path: item.path }),
+                      body: JSON.stringify({ action: "erase_private", id: item.id }),
                     }).then(() => loadAdminPrivate());
                   }}
                 >
