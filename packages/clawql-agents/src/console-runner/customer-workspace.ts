@@ -2,10 +2,19 @@
  * Folders a paired computer may open for a coding agent.
  * The customer's own checkout is never the working folder.
  */
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { runGitBeforeAgent, type SafeGitRecord } from "./safe-git.js";
-import { homedir } from "node:os";
-import { basename, join, resolve, sep } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { Effect } from "effect";
 
 export class CustomerWorkspaceError extends Error {
   readonly code: string;
@@ -74,6 +83,145 @@ function shortSessionId(sessionId: string): string {
   return cleaned || "session";
 }
 
+function assertSessionId(sessionId: string): string {
+  const id = sessionId.trim();
+  if (!id || id.includes("/") || id.includes("..") || id.includes("\\")) {
+    throw new CustomerWorkspaceError("session_id", "Session id must be a single path segment.");
+  }
+  return id;
+}
+
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+export function worktreeRecordPath(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  return join(runnerHome(env), "runner", "records", `${assertSessionId(sessionId)}.json`);
+}
+
+export function saveWorktreeRecord(
+  sessionId: string,
+  record: SafeGitRecord,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const dir = join(runnerHome(env), "runner", "records");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(worktreeRecordPath(sessionId, env), `${JSON.stringify(record, null, 2)}\n`, {
+    mode: 0o600,
+  });
+}
+
+export function loadStoredWorktreeRecord(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): SafeGitRecord {
+  const path = worktreeRecordPath(sessionId, env);
+  if (!existsSync(path)) {
+    throw new CustomerWorkspaceError(
+      "sandbox_record",
+      "The runner has no saved worktree record for this thread."
+    );
+  }
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<SafeGitRecord>;
+  if (
+    !parsed.workTree ||
+    !parsed.gitDir ||
+    !parsed.commonDir ||
+    parsed.gitFile == null ||
+    parsed.commonDirFile == null ||
+    parsed.gitDirFile == null
+  ) {
+    throw new CustomerWorkspaceError(
+      "sandbox_record",
+      "The runner has no saved worktree record for this thread."
+    );
+  }
+  return {
+    workTree: parsed.workTree,
+    gitDir: parsed.gitDir,
+    commonDir: parsed.commonDir,
+    gitFile: parsed.gitFile,
+    commonDirFile: parsed.commonDirFile,
+    gitDirFile: parsed.gitDirFile,
+  };
+}
+
+export const loadStoredWorktreeRecordEffect = (
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<SafeGitRecord, CustomerWorkspaceError> =>
+  Effect.try({
+    try: () => loadStoredWorktreeRecord(sessionId, env),
+    catch: (error) =>
+      error instanceof CustomerWorkspaceError
+        ? error
+        : new CustomerWorkspaceError(
+            "sandbox_record",
+            "The runner has no saved worktree record for this thread."
+          ),
+  });
+
+/** Compare live git pointer files with the copy saved when the worktree was made. */
+export function assertWorktreeMatchesStoredRecord(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): SafeGitRecord {
+  const stored = loadStoredWorktreeRecord(sessionId, env);
+  let live: SafeGitRecord;
+  try {
+    live = readWorktreeRecord(stored.workTree);
+  } catch {
+    throw new CustomerWorkspaceError(
+      "sandbox_record",
+      "The worktree git files are not the ones the runner saved."
+    );
+  }
+  if (
+    live.gitFile !== stored.gitFile ||
+    live.commonDirFile !== stored.commonDirFile ||
+    live.gitDirFile !== stored.gitDirFile ||
+    live.gitDir !== stored.gitDir ||
+    live.commonDir !== stored.commonDir
+  ) {
+    throw new CustomerWorkspaceError(
+      "sandbox_record",
+      "The worktree git files are not the ones the runner saved."
+    );
+  }
+  return stored;
+}
+
+export function sessionThreadTempDir(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const id = assertSessionId(sessionId);
+  const root = realPath(env.TMPDIR?.trim() || tmpdir());
+  const dir = join(root, "ontologiql-runner", id);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return realPath(dir);
+}
+
+export function sessionNpmCacheDir(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const dir = join(sessionThreadTempDir(sessionId, env), "npm-cache");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return realPath(dir);
+}
+
+function persistRecord(sessionId: string, worktree: string, env: NodeJS.ProcessEnv): void {
+  saveWorktreeRecord(sessionId, readWorktreeRecord(worktree), env);
+}
+
 /**
  * Create a git worktree for this session. The customer's branch and uncommitted
  * files stay where they are.
@@ -93,22 +241,58 @@ export function ensureProjectWorktree(input: {
       "That project is not a git repository. The runner works only in a git worktree."
     );
   }
-  const sessionId = input.sessionId.trim();
-  if (
-    !sessionId ||
-    sessionId.includes("/") ||
-    sessionId.includes("..") ||
-    sessionId.includes("\\")
-  ) {
-    throw new CustomerWorkspaceError("session_id", "Session id must be a single path segment.");
-  }
+  const sessionId = assertSessionId(input.sessionId);
   const worktree = join(runnerHome(env), "worktrees", sessionId);
   mkdirSync(join(runnerHome(env), "worktrees"), { recursive: true, mode: 0o700 });
-  if (existsSync(worktree)) return worktree;
+  if (existsSync(worktree)) {
+    if (!existsSync(worktreeRecordPath(sessionId, env))) persistRecord(sessionId, worktree, env);
+    return worktree;
+  }
   const branch = `ontologiql/${shortSessionId(sessionId)}`;
   mkdirSync(join(folder, ".git", "refs", "heads", "ontologiql"), { recursive: true });
   mkdirSync(join(folder, ".git", "logs", "refs", "heads", "ontologiql"), { recursive: true });
   runGitBeforeAgent(folder, ["worktree", "add", "-b", branch, worktree]);
+  persistRecord(sessionId, worktree, env);
+  return worktree;
+}
+
+/**
+ * A thread without a project gets a repository the runner creates. Git data
+ * stays outside the work folder.
+ */
+export function ensureStandaloneSessionRepo(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly worktree: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): string {
+  const env = input.env ?? process.env;
+  const sessionId = assertSessionId(input.sessionId);
+  const worktree = input.worktree;
+  if (existsSync(join(worktree, ".git")) && existsSync(worktreeRecordPath(sessionId, env))) {
+    return worktree;
+  }
+  const repo = join(runnerHome(env), "session-repos", sessionId);
+  mkdirSync(repo, { recursive: true, mode: 0o700 });
+  if (!existsSync(join(repo, ".git"))) {
+    runGitBeforeAgent(repo, ["init"]);
+    runGitBeforeAgent(repo, ["config", "user.email", "runner@ontologiql.local"]);
+    runGitBeforeAgent(repo, ["config", "user.name", "Ontologiql runner"]);
+    writeFileSync(join(repo, "README.md"), "thread\n");
+    runGitBeforeAgent(repo, ["add", "README.md"]);
+    runGitBeforeAgent(repo, ["commit", "-m", "init"]);
+  }
+  mkdirSync(join(repo, ".git", "refs", "heads", "ontologiql"), { recursive: true });
+  mkdirSync(join(repo, ".git", "logs", "refs", "heads", "ontologiql"), { recursive: true });
+  if (existsSync(worktree) && !existsSync(join(worktree, ".git"))) {
+    rmSync(worktree, { recursive: true, force: true });
+  }
+  if (!existsSync(worktree)) {
+    mkdirSync(dirname(worktree), { recursive: true, mode: 0o700 });
+    const branch = `ontologiql/${shortSessionId(sessionId)}`;
+    runGitBeforeAgent(repo, ["worktree", "add", "-b", branch, worktree]);
+  }
+  persistRecord(sessionId, worktree, env);
   return worktree;
 }
 

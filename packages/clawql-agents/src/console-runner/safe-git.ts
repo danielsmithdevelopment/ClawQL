@@ -22,7 +22,14 @@ export class SafeGitError extends Error {
   }
 }
 
-const SAFE_ARGS = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+const SAFE_ARGS = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "commit.gpgsign=false",
+];
 
 export function readGitPointerFiles(record: SafeGitRecord): void {
   const gitFile = join(record.workTree, ".git");
@@ -67,4 +74,16 @@ export function runGitBeforeAgent(cwd: string, args: readonly string[]): string 
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
+}
+
+/** Git env the sandboxed agent needs because the profile blocks reading the worktree `.git` file. */
+export function agentGitEnv(record: SafeGitRecord): NodeJS.ProcessEnv {
+  return {
+    GIT_DIR: record.gitDir,
+    GIT_COMMON_DIR: record.commonDir,
+    GIT_WORK_TREE: record.workTree,
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "commit.gpgsign",
+    GIT_CONFIG_VALUE_0: "false",
+  };
 }

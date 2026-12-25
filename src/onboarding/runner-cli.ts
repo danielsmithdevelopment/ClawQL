@@ -17,6 +17,7 @@ import {
   readRunnerProjects,
   runnerHome,
   runCloudClient,
+  runRunnerSandboxProbe,
   writeRunnerCredentials,
   writeRunnerProjects,
   RunnerDisconnectedError,
@@ -142,45 +143,27 @@ export function removeLaunchAgent(env: NodeJS.ProcessEnv = process.env): void {
   if (existsSync(path)) rmSync(path);
 }
 
-async function runDarwinSandboxProbe(env: NodeJS.ProcessEnv): Promise<boolean> {
-  if (platform() !== "darwin") return true;
-  const { spawnSync } = await import("node:child_process");
-  const { mkdtempSync, writeFileSync, mkdirSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { buildRunnerAgentSeatbeltProfile, sandboxExecArgv } = await import("clawql-sandbox");
-  const home = env.CLAWQL_HOME?.trim() || join(homedir(), ".ClawQL");
-  const work = mkdtempSync(join(tmpdir(), "ontologiql-sandbox-"));
-  mkdirSync(join(home, "runner"), { recursive: true });
-  const denied = join(home, "runner", "probe-denied.txt");
-  writeFileSync(denied, "secret\n");
-  const profile = buildRunnerAgentSeatbeltProfile({
-    workDir: work,
-    gitCommonDir: work,
-    sessionGitDir: work,
-    agentStateDirs: [],
-    home: homedir(),
-    clawqlHome: home,
+export function runnerBackgroundArgv(input: {
+  readonly noSandbox: boolean;
+  readonly cliPath?: string;
+}): string[] {
+  const argv = [input.cliPath ?? cliEntry(), "runner", "up"];
+  if (input.noSandbox) argv.push("--no-sandbox");
+  return argv;
+}
+
+async function waitForBackgroundStart(child: ReturnType<typeof spawn>): Promise<boolean> {
+  return await new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    child.once("exit", () => finish(false));
+    child.once("error", () => finish(false));
+    setTimeout(() => finish(child.exitCode == null && !child.killed), 400);
   });
-  const profilePath = join(home, "runner", "probe.sb");
-  writeFileSync(profilePath, profile);
-  const readDenied = spawnSync(
-    "sandbox-exec",
-    sandboxExecArgv(profilePath, {}, "/bin/cat", [denied]),
-    { encoding: "utf8" }
-  );
-  const writeOutside = spawnSync(
-    "sandbox-exec",
-    sandboxExecArgv(profilePath, {}, "/usr/bin/touch", [
-      join(homedir(), "Desktop", "ontologiql-probe"),
-    ]),
-    { encoding: "utf8" }
-  );
-  const writeInside = spawnSync(
-    "sandbox-exec",
-    sandboxExecArgv(profilePath, {}, "/usr/bin/touch", [join(work, "ok")]),
-    { encoding: "utf8" }
-  );
-  return readDenied.status !== 0 && writeOutside.status !== 0 && writeInside.status === 0;
 }
 
 export async function runRunnerCli(input: {
@@ -317,8 +300,8 @@ export async function runRunnerCli(input: {
       return 1;
     }
     if (platform() === "darwin" && input.flags.noSandbox !== true) {
-      const probe = await runDarwinSandboxProbe(env);
-      if (!probe) {
+      const probe = runRunnerSandboxProbe(env);
+      if (!probe.ok) {
         console.error("The sandbox check failed. Agents will not start.");
         return 1;
       }
@@ -331,21 +314,19 @@ export async function runRunnerCli(input: {
         console.log(`Runner started (${LAUNCH_LABEL}).`);
         return 0;
       }
-      const child = spawn(process.execPath, [cliEntry(), "runner", "up"], {
-        detached: true,
-        stdio: "ignore",
-        env,
-      });
+      const child = spawn(
+        process.execPath,
+        runnerBackgroundArgv({ noSandbox: input.flags.noSandbox === true }),
+        {
+          detached: true,
+          stdio: "ignore",
+          env,
+        }
+      );
+      const started = await waitForBackgroundStart(child);
       child.unref();
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      if (child.exitCode != null || child.pid == null) {
-        console.error("Runner did not stay running.");
-        return 1;
-      }
-      try {
-        process.kill(child.pid, 0);
-      } catch {
-        console.error("Runner did not stay running.");
+      if (!started) {
+        console.error("The runner did not stay running.");
         return 1;
       }
       mkdirSync(join(runnerHome(env), "runner"), { recursive: true, mode: 0o700 });

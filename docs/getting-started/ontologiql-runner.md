@@ -42,6 +42,8 @@ ontologiql runner up
 
 On a Mac, agents start inside a sandbox. The sandbox allows network access so the agent can reach its model. Agent commits are not signed. On Linux there is no sandbox yet, so `runner up` refuses unless you pass `--no-sandbox`. The console then shows **Not sandboxed** for that computer.
 
+Daniel's Mac check is `docs/getting-started/ontologiql-runner-mac-check.sh`. Each line prints PASS or FAIL. Linux CI skips the real `sandbox-exec` checks. Do not treat the Mac sandbox as passed until that Mac output is in the pull request.
+
 The agent can add, commit, amend, reset, and rebase on its own branch. It cannot use `git stash` or create other branches.
 
 The pairing token is stored in `~/.ClawQL/runner/credentials.json` with mode 0600. The command never prints the token.

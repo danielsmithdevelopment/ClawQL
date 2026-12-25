@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
@@ -12,6 +13,19 @@ export function expandTilde(input: string, home = homedir()): string {
 /** Resolve to an absolute path for Seatbelt `(subpath "...")` rules. */
 export function resolveSandboxPath(input: string, home = homedir()): string {
   return resolve(expandTilde(input, home));
+}
+
+/**
+ * Seatbelt matches the real path. On a Mac, `/var` is `/private/var`, and
+ * `tmpdir()` lives under `/var/folders`.
+ */
+export function realSandboxPath(input: string, home = homedir()): string {
+  const resolved = resolveSandboxPath(input, home);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
 }
 
 /** Escape a path for embedding inside a Seatbelt profile string literal. */

@@ -124,7 +124,12 @@ export {
 export type { ConsoleRunnerAgentId, ConsoleRunnerAiProvider } from "./launch-table.js";
 export {
   CONSOLE_RUNNER_AGENT_LAUNCH,
+  CONSOLE_RUNNER_AGENT_STATE_DIRS,
+  CONSOLE_RUNNER_INNER_SANDBOX,
+  applyInnerSandboxLaunch,
+  innerSandboxUnavailableReason,
   listConsoleRunnerAgentAvailability,
+  otherConsoleRunnerAgentStateDirs,
   resolveConsoleRunnerLaunch,
 } from "./launch-table.js";
 export {
@@ -137,11 +142,24 @@ export type { ConsoleRunnerCore, ConsoleRunnerCoreOptions, LiveSession } from ".
 export { RUNNER_DISCONNECTED, RunnerDisconnectedError, runCloudClient } from "./cloud-client.js";
 export {
   assertProjectFolderAllowed,
+  assertWorktreeMatchesStoredRecord,
   ensureProjectWorktree,
+  ensureStandaloneSessionRepo,
+  loadStoredWorktreeRecord,
   projectDisplayName,
   runnerHome,
+  saveWorktreeRecord,
+  sessionNpmCacheDir,
+  sessionThreadTempDir,
   CustomerWorkspaceError,
 } from "./customer-workspace.js";
+export {
+  cleanupRunnerSandboxProbe,
+  prepareRunnerSandboxProbe,
+  runRunnerSandboxProbe,
+  runWorktreeCommitProbe,
+} from "./sandbox-probe.js";
+export type { SandboxProbeResult } from "./sandbox-probe.js";
 export {
   clearRunnerCredentials,
   newProjectId,

@@ -35,7 +35,15 @@ const ACP_ENV_ALLOWLIST = new Set([
   "OPENAI_BASE_URL",
   "ANTHROPIC_BASE_URL",
   "PI_CODING_AGENT_DIR",
+  "GIT_DIR",
+  "GIT_COMMON_DIR",
+  "GIT_WORK_TREE",
+  "GIT_CONFIG_COUNT",
 ]);
+
+function keepGitConfig(key: string): boolean {
+  return /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key);
+}
 
 /**
  * Build a filtered environment for ACP agent spawns.
@@ -52,7 +60,7 @@ export function filterAcpChildEnv(
     if (v == null) continue;
     if (/^CLAWQL_.*(KEY|TOKEN|SECRET|PASSWORD)/i.test(k) && k !== "CLAWQL_HOME") continue;
     if (/^(AWS_|AZURE_|GCP_|GOOGLE_APPLICATION_|STRIPE_|GITHUB_TOKEN)/i.test(k)) continue;
-    if (ACP_ENV_ALLOWLIST.has(k) || k.startsWith("LC_")) {
+    if (ACP_ENV_ALLOWLIST.has(k) || k.startsWith("LC_") || keepGitConfig(k)) {
       childEnv[k] = v;
     }
   }

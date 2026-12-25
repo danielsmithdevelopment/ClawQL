@@ -4,7 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { ensureProjectWorktree, readWorktreeRecord } from "./customer-workspace.js";
+import {
+  assertWorktreeMatchesStoredRecord,
+  ensureProjectWorktree,
+  ensureStandaloneSessionRepo,
+  loadStoredWorktreeRecord,
+  readWorktreeRecord,
+} from "./customer-workspace.js";
+import { resolveRunnerSessionWorkspace } from "./workspace.js";
 import { runSafeGit, SafeGitError } from "./safe-git.js";
 
 function git(cwd: string, args: string[]): string {
@@ -69,5 +76,38 @@ describe("safe git", () => {
     const record = readWorktreeRecord(worktree);
     writeFileSync(join(record.gitDir, "commondir"), "/tmp/elsewhere\n");
     expect(() => runSafeGit(record, ["status"])).toThrow(/commondir/);
+  });
+
+  it("saves the worktree record under the runner folder and refuses a later change", () => {
+    const { root, project } = makeRepo();
+    const worktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_saved",
+      env: { CLAWQL_HOME: root },
+    });
+    const stored = loadStoredWorktreeRecord("acs_saved", { CLAWQL_HOME: root });
+    expect(stored.workTree).toBe(worktree);
+    writeFileSync(join(worktree, ".git"), "gitdir: /tmp/elsewhere\n");
+    expect(() => assertWorktreeMatchesStoredRecord("acs_saved", { CLAWQL_HOME: root })).toThrow(
+      /not the ones the runner saved/
+    );
+  });
+
+  it("makes a repository for a thread without a project and keeps git data outside the work folder", () => {
+    const root = mkdtempSync(join(tmpdir(), "clawql-safe-git-solo-"));
+    const env = { CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" };
+    const worktree = resolveRunnerSessionWorkspace({
+      orgId: "org_live",
+      sessionId: "acs_solo",
+      env,
+    });
+    ensureStandaloneSessionRepo({ orgId: "org_live", sessionId: "acs_solo", worktree, env });
+    const record = loadStoredWorktreeRecord("acs_solo", env);
+    expect(record.workTree).toBe(worktree);
+    expect(record.commonDir.startsWith(worktree)).toBe(false);
+    writeFileSync(join(worktree, "solo.txt"), "solo\n");
+    runSafeGit(record, ["add", "solo.txt"]);
+    runSafeGit(record, ["commit", "-m", "solo"]);
+    expect(runSafeGit(record, ["log", "-1", "--pretty=%s"]).trim()).toBe("solo");
   });
 });

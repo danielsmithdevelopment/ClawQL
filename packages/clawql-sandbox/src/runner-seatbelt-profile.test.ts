@@ -27,5 +27,27 @@ describe("runner agent seatbelt profile", () => {
     expect(profile).not.toContain("(deny network*)");
     expect(profile).toContain("refs/heads/ontologiql");
     expect(profile).toContain("/Users/dev/.ClawQL/worktrees/other");
+    expect(profile).toContain("/Users/dev/.netrc");
+    expect(profile).toContain("/Users/dev/.npmrc");
+    expect(profile).toContain("/Users/dev/.docker");
+    expect(profile).toContain("/Users/dev/Library/Keychains");
+  });
+
+  it("allows this thread's temp folder and npm cache, and denies another agent's state folder", () => {
+    const profile = buildRunnerAgentSeatbeltProfile({
+      workDir: "/Users/dev/.ClawQL/worktrees/acs",
+      gitCommonDir: "/Users/dev/app/.git",
+      sessionGitDir: "/Users/dev/app/.git/worktrees/acs",
+      agentStateDirs: ["/Users/dev/.claude"],
+      otherAgentStateDirs: ["/Users/dev/.codex", "/Users/dev/.gemini"],
+      threadTempDir: "/private/var/folders/xx/T/ontologiql-runner/acs",
+      npmCacheDir: "/private/var/folders/xx/T/ontologiql-runner/acs/npm-cache",
+      home: "/Users/dev",
+      clawqlHome: "/Users/dev/.ClawQL",
+    });
+    expect(profile).toContain("/private/var/folders/xx/T/ontologiql-runner/acs");
+    expect(profile).toContain("/Users/dev/.codex");
+    expect(profile).toContain("/Users/dev/.gemini");
+    expect(profile).not.toContain('(deny file-read* (subpath "/Users/dev/.claude"))');
   });
 });

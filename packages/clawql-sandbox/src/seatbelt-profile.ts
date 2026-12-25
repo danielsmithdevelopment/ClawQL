@@ -1,6 +1,6 @@
 import type { SandboxContainmentConfig, SandboxHarnessId } from "./seatbelt-config.js";
 import { resolvedAllowedPaths, resolvedDeniedPaths } from "./seatbelt-config.js";
-import { seatbeltSubpathLiteral } from "./seatbelt-paths.js";
+import { realSandboxPath, seatbeltSubpathLiteral } from "./seatbelt-paths.js";
 
 /** Minimal exec profile when no containment config exists (network denied). */
 export const SEATBELT_EXEC_PROFILE_V1 = `(version 1)
@@ -107,7 +107,10 @@ export type RunnerAgentSeatbeltInput = {
   readonly gitCommonDir: string;
   readonly sessionGitDir: string;
   readonly agentStateDirs: readonly string[];
+  readonly otherAgentStateDirs?: readonly string[];
   readonly otherSessionWorkDirs?: readonly string[];
+  readonly threadTempDir?: string;
+  readonly npmCacheDir?: string;
   readonly home: string;
   readonly clawqlHome: string;
 };
@@ -121,9 +124,22 @@ function q(path: string): string {
  * Last matching Seatbelt rule wins. Network stays allowed.
  */
 export function buildRunnerAgentSeatbeltProfile(input: RunnerAgentSeatbeltInput): string {
-  const home = input.home;
-  const stateAllows = input.agentStateDirs.map((dir) => `  (subpath "${q(dir)}")`).join("\n");
-  const otherDenies = (input.otherSessionWorkDirs ?? [])
+  const home = realSandboxPath(input.home);
+  const workDir = realSandboxPath(input.workDir);
+  const gitCommonDir = realSandboxPath(input.gitCommonDir);
+  const sessionGitDir = realSandboxPath(input.sessionGitDir);
+  const clawqlHome = realSandboxPath(input.clawqlHome);
+  const threadTempDir = input.threadTempDir ? realSandboxPath(input.threadTempDir) : "";
+  const npmCacheDir = input.npmCacheDir ? realSandboxPath(input.npmCacheDir) : "";
+  const agentStateDirs = input.agentStateDirs.map((dir) => realSandboxPath(dir));
+  const stateAllows = agentStateDirs.map((dir) => `  (subpath "${q(dir)}")`).join("\n");
+  const scratchAllows = [threadTempDir, npmCacheDir]
+    .filter(Boolean)
+    .map((dir) => `  (subpath "${q(dir)}")`)
+    .join("\n");
+  const otherDenies = [...(input.otherSessionWorkDirs ?? []), ...(input.otherAgentStateDirs ?? [])]
+    .map((dir) => realSandboxPath(dir))
+    .filter((dir) => !agentStateDirs.includes(dir))
     .flatMap((dir) => [
       `(deny file-read* (subpath "${q(dir)}"))`,
       `(deny file-write* (subpath "${q(dir)}"))`,
@@ -135,42 +151,47 @@ export function buildRunnerAgentSeatbeltProfile(input: RunnerAgentSeatbeltInput)
     `${home}/.gnupg`,
     `${home}/.kube`,
     `${home}/.config/gh`,
+    `${home}/.docker`,
+    `${home}/Library/Keychains`,
     `${home}/Library/Application Support/Google/Chrome`,
     `${home}/Library/Application Support/Firefox`,
-    `${home}/.claude`,
-    `${home}/.codex`,
-    `${home}/.cursor`,
-  ].filter((dir) => !input.agentStateDirs.includes(dir));
-  const sensitiveRules = sensitive
-    .flatMap((dir) => [
+  ].filter((dir) => !agentStateDirs.includes(dir));
+  const sensitiveFiles = [`${home}/.netrc`, `${home}/.npmrc`];
+  const sensitiveRules = [
+    ...sensitive.flatMap((dir) => [
       `(deny file-read* (subpath "${q(dir)}"))`,
       `(deny file-write* (subpath "${q(dir)}"))`,
-    ])
-    .join("\n");
+    ]),
+    ...sensitiveFiles.flatMap((file) => [
+      `(deny file-read* (literal "${q(file)}"))`,
+      `(deny file-write* (literal "${q(file)}"))`,
+    ]),
+  ].join("\n");
 
   return `; Ontologiql runner agent profile
 ; Network is allowed so the agent can reach its model.
 (version 1)
 (allow default)
 (deny file-write*)
-(deny file-read* (subpath "${q(input.clawqlHome)}"))
-(deny file-write* (subpath "${q(input.clawqlHome)}"))
-(allow file-read* (subpath "${q(input.workDir)}"))
-(allow file-write* (subpath "${q(input.workDir)}"))
-(allow file-read* (subpath "${q(input.gitCommonDir)}"))
+(deny file-read* (subpath "${q(clawqlHome)}"))
+(deny file-write* (subpath "${q(clawqlHome)}"))
+(allow file-read* (subpath "${q(workDir)}"))
+(allow file-write* (subpath "${q(workDir)}"))
+(allow file-read* (subpath "${q(gitCommonDir)}"))
 (allow file-write*
   (subpath "/tmp")
   (subpath "/private/tmp")
-  (subpath "${q(input.gitCommonDir)}/objects")
-  (subpath "${q(input.gitCommonDir)}/refs/heads/ontologiql")
-  (subpath "${q(input.gitCommonDir)}/logs/refs/heads/ontologiql")
-  (subpath "${q(input.sessionGitDir)}"))
+${scratchAllows}
+  (subpath "${q(gitCommonDir)}/objects")
+  (subpath "${q(gitCommonDir)}/refs/heads/ontologiql")
+  (subpath "${q(gitCommonDir)}/logs/refs/heads/ontologiql")
+  (subpath "${q(sessionGitDir)}"))
 ${stateAllows ? `(allow file-read*\n${stateAllows})\n(allow file-write*\n${stateAllows})` : ""}
-(deny file-write* (literal "${q(input.workDir)}/.git"))
-(deny file-read* (literal "${q(input.workDir)}/.git"))
-(deny file-write* (literal "${q(input.sessionGitDir)}/commondir"))
-(deny file-write* (literal "${q(input.sessionGitDir)}/gitdir"))
-(deny file-write* (literal "${q(input.sessionGitDir)}/config.worktree"))
+(deny file-write* (literal "${q(workDir)}/.git"))
+(deny file-read* (literal "${q(workDir)}/.git"))
+(deny file-write* (literal "${q(sessionGitDir)}/commondir"))
+(deny file-write* (literal "${q(sessionGitDir)}/gitdir"))
+(deny file-write* (literal "${q(sessionGitDir)}/config.worktree"))
 ${otherDenies}
 ${sensitiveRules}
 `;

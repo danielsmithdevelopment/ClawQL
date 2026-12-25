@@ -141,19 +141,102 @@ export const CONSOLE_RUNNER_AGENT_STATE_DIRS: Readonly<
   opencode: [".config/opencode"],
   pi: [".pi"],
   grok: [".grok"],
-  antigravity: [],
+  antigravity: [".antigravity"],
   gemini: [".gemini"],
-  kiro: [],
-  copilot: [],
-  goose: [],
-  cline: [],
-  qwen: [],
-  muse: [],
-  fx: [],
-  droid: [],
-  hermes: [],
-  openclaw: [],
+  kiro: [".kiro"],
+  copilot: [".copilot"],
+  goose: [".config/goose"],
+  cline: [".cline"],
+  qwen: [".qwen"],
+  muse: [".muse"],
+  fx: [".fx"],
+  droid: [".factory"],
+  hermes: [".hermes"],
+  openclaw: [".openclaw"],
 };
+
+/**
+ * Inner OS sandbox for each agent. When our sandbox is on, apply only a
+ * documented option that turns the inner sandbox off. If the agent starts its
+ * own sandbox and has no documented option, it stays unavailable.
+ */
+export type ConsoleRunnerInnerSandbox = {
+  readonly startsOwnSandbox: boolean;
+  readonly disableArgs?: readonly string[];
+  readonly disableEnv?: Readonly<Record<string, string>>;
+  readonly acpMode?: string;
+};
+
+export const CONSOLE_RUNNER_INNER_SANDBOX: Readonly<
+  Record<ConsoleRunnerAgentId, ConsoleRunnerInnerSandbox>
+> = {
+  // Claude Code's sandbox is off by default. The ACP adapter has no documented
+  // flag that turns it off, so the runner does not invent one.
+  claude: { startsOwnSandbox: false },
+  codex: {
+    startsOwnSandbox: true,
+    disableEnv: {
+      CODEX_ACP_EXTERNAL_SANDBOX: "true",
+      INITIAL_AGENT_MODE: "external-sandbox",
+    },
+    acpMode: "external-sandbox",
+  },
+  cursor: { startsOwnSandbox: false, disableArgs: ["--sandbox", "disabled"] },
+  opencode: { startsOwnSandbox: false },
+  pi: { startsOwnSandbox: false },
+  grok: { startsOwnSandbox: false },
+  antigravity: { startsOwnSandbox: false },
+  gemini: { startsOwnSandbox: false, disableEnv: { GEMINI_SANDBOX: "false" } },
+  kiro: { startsOwnSandbox: false },
+  copilot: { startsOwnSandbox: false, disableArgs: ["--no-sandbox"] },
+  goose: { startsOwnSandbox: false },
+  cline: { startsOwnSandbox: false },
+  qwen: { startsOwnSandbox: false, disableEnv: { QWEN_SANDBOX: "false" } },
+  muse: { startsOwnSandbox: false },
+  fx: { startsOwnSandbox: false },
+  droid: { startsOwnSandbox: false },
+  hermes: { startsOwnSandbox: false },
+  openclaw: { startsOwnSandbox: false },
+};
+
+export function otherConsoleRunnerAgentStateDirs(agentId: string | null): string[] {
+  const current = agentId && isConsoleRunnerAgentId(agentId) ? agentId : null;
+  const dirs = new Set<string>();
+  for (const id of CONSOLE_RUNNER_AGENT_IDS) {
+    if (id === current) continue;
+    for (const dir of CONSOLE_RUNNER_AGENT_STATE_DIRS[id]) dirs.add(dir);
+  }
+  return [...dirs];
+}
+
+export function innerSandboxUnavailableReason(
+  codingAgent: string | null,
+  ourSandboxOn: boolean
+): string | null {
+  if (!ourSandboxOn || !codingAgent || !isConsoleRunnerAgentId(codingAgent)) return null;
+  const policy = CONSOLE_RUNNER_INNER_SANDBOX[codingAgent];
+  if (!policy.startsOwnSandbox) return null;
+  const hasDisable =
+    (policy.disableArgs && policy.disableArgs.length > 0) ||
+    (policy.disableEnv && Object.keys(policy.disableEnv).length > 0);
+  if (hasDisable) return null;
+  return "This agent starts its own sandbox, and it has no documented option to turn that inner sandbox off.";
+}
+
+export function applyInnerSandboxLaunch(
+  codingAgent: string | null,
+  launch: ConsoleRunnerResolvedLaunch,
+  ourSandboxOn: boolean
+): ConsoleRunnerResolvedLaunch | null {
+  if (innerSandboxUnavailableReason(codingAgent, ourSandboxOn)) return null;
+  if (!ourSandboxOn || !codingAgent || !isConsoleRunnerAgentId(codingAgent)) return launch;
+  const policy = CONSOLE_RUNNER_INNER_SANDBOX[codingAgent];
+  return {
+    command: launch.command,
+    args: [...(policy.disableArgs ?? []), ...(launch.args ?? [])],
+    env: { ...launch.env, ...policy.disableEnv },
+  };
+}
 
 export function isKnownApiKeyAiProvider(value: string): boolean {
   return (KNOWN_API_KEY_AI_PROVIDERS as readonly string[]).includes(value.trim().toLowerCase());
@@ -350,16 +433,18 @@ export async function resolveConsoleRunnerLaunch(
 }
 
 export async function listConsoleRunnerAgentAvailability(
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  ourSandboxOn = process.platform === "darwin" && env.CLAWQL_RUNNER_NO_SANDBOX !== "1"
 ): Promise<{ id: string; label: string; available: boolean; reason: string | null }[]> {
   const rows = [];
   for (const row of CONSOLE_RUNNER_AGENT_LAUNCH) {
     const launch = await resolveConsoleRunnerLaunch(row.id, null, env);
+    const inner = innerSandboxUnavailableReason(row.id, ourSandboxOn);
     rows.push({
       id: row.id,
       label: row.label,
-      available: Boolean(launch),
-      reason: launch ? null : "Install it first",
+      available: Boolean(launch) && !inner,
+      reason: inner ?? (launch ? null : "Install it first"),
     });
   }
   return rows;
