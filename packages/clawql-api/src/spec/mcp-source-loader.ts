@@ -11,6 +11,10 @@ import type { CustomSourceEntry } from "./custom-sources-types.js";
 import { tryLoadableSourceId } from "./custom-sources-security.js";
 import { registerMcpToolBinding } from "./mcp-source-registry.js";
 import { Effect } from "effect";
+import {
+  HOSTED_GATEWAY_PROCESS_BLOCKED_MESSAGE,
+  isHostedGatewayMode,
+} from "../config/hosted-gateway-mode.js";
 
 async function connectMcpClient(entry: CustomSourceEntry): Promise<Client> {
   const client = new Client({ name: "clawql-mcp-source", version: "1.0.0" }, {});
@@ -23,6 +27,10 @@ async function connectMcpClient(entry: CustomSourceEntry): Promise<Client> {
 
   if (!entry.mcpCommand?.trim()) {
     throw new Error(`MCP source "${entry.id}" needs mcpUrl or mcpCommand`);
+  }
+
+  if (isHostedGatewayMode()) {
+    throw new Error(HOSTED_GATEWAY_PROCESS_BLOCKED_MESSAGE);
   }
 
   const transport = new StdioClientTransport({
