@@ -8,7 +8,14 @@ import {
   resetIssuedApiKeyStoreReadCountForTests,
 } from "clawql-auth";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getClawqlGatewayAuth, resetClawqlGatewayAuthForTests } from "./gateway-auth.js";
+import {
+  crashIssuedKeyIndexRebuildForTests,
+  getClawqlGatewayAuth,
+  holdIssuedKeyIndexRebuildForTests,
+  resetClawqlGatewayAuthForTests,
+} from "./gateway-auth.js";
+import { issuedApiKeyOrgIndexPath } from "clawql-auth";
+import { readJsonObjectFile } from "clawql-core";
 
 const ISSUE_SCOPE = ["execute", "search", "memory"] as const;
 
@@ -225,5 +232,54 @@ describe("gateway auth issued keys for new orgs", () => {
 
     const wrongPlain = await resolveBearer("not-a-key");
     expect(wrongPlain).toEqual({ ok: false, error: "Invalid or missing API key" });
+  });
+
+  it("accepts an older key after a new key is issued before the first request", async () => {
+    const home = setupHome();
+    const older = await issueOrgKey(home, "org-old");
+    const newer = await issueOrgKey(home, "org-new");
+    const acceptedOlder = await resolveBearer(older.secret);
+    expect(acceptedOlder.ok).toBe(true);
+    const acceptedNewer = await resolveBearer(newer.secret);
+    expect(acceptedNewer.ok).toBe(true);
+    const index = await readJsonObjectFile(issuedApiKeyOrgIndexPath());
+    expect(index?.complete).toBe(true);
+  });
+
+  it("rebuilds again after a crash before the index is saved", async () => {
+    const home = setupHome();
+    const older = await issueOrgKey(home, "org-crash");
+    crashIssuedKeyIndexRebuildForTests();
+    const failed = await resolveBearer(older.secret);
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.unavailable).toBe(true);
+    const accepted = await resolveBearer(older.secret);
+    expect(accepted.ok).toBe(true);
+  });
+
+  it("lets 20 requests wait for one rebuild instead of rejecting them", async () => {
+    const home = setupHome();
+    const older = await issueOrgKey(home, "org-wait");
+    const release = holdIssuedKeyIndexRebuildForTests();
+    const pending = Array.from({ length: 20 }, () => resolveBearer(older.secret));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    release();
+    const results = await Promise.all(pending);
+    expect(results.every((result) => result.ok)).toBe(true);
+  });
+
+  it("keeps a key revoked when it is revoked during the rebuild", async () => {
+    const home = setupHome();
+    const older = await issueOrgKey(home, "org-revoke");
+    await issueOrgKey(home, "org-revoke-new");
+    const release = holdIssuedKeyIndexRebuildForTests();
+    const pending = resolveBearer(older.secret);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const store = createIssuedApiKeyStore({ path: older.path });
+    await Effect.runPromise(store.revoke(older.keyId));
+    release();
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.unavailable).not.toBe(true);
   });
 });

@@ -104,6 +104,50 @@ describe.skipIf(!dbUrl)("gateway auth issued keys on Postgres", () => {
     await rm(home, { recursive: true, force: true });
   });
 
+  it("accepts an older Postgres key after a newer key is issued first", async () => {
+    for (const key of envKeys) saved.set(key, process.env[key]);
+    const home = await mkdtemp(join(tmpdir(), "clawql-gw-keys-upgrade-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_AUTH_MODE = "apiKey";
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    process.env.CLAWQL_STATE_DATABASE_URL = dbUrl!;
+    process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL =
+      process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ??
+      "postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state";
+    delete process.env.CLAWQL_AUTH_API_KEY_STORE_PATH;
+    delete process.env.CLAWQL_API_KEYS_PATH;
+    delete process.env.CLAWQL_API_KEY;
+    await resetStatePostgresPoolForTests();
+    await truncateStateTableForTests();
+    resetClawqlGatewayAuthForTests();
+
+    const olderPath = join(home, "orgs", "org-old-pg", "Auth", "api-keys.json");
+    const newerPath = join(home, "orgs", "org-new-pg", "Auth", "api-keys.json");
+    await mkdir(join(home, "orgs", "org-old-pg", "Auth"), { recursive: true });
+    await mkdir(join(home, "orgs", "org-new-pg", "Auth"), { recursive: true });
+    const older = await Effect.runPromise(
+      createIssuedApiKeyStore({ path: olderPath }).issue({
+        subjectId: "user-old",
+        orgId: "org-old-pg",
+        role: "operator",
+        scope: ["execute", "search", "memory"],
+      })
+    );
+    await Effect.runPromise(
+      createIssuedApiKeyStore({ path: newerPath }).issue({
+        subjectId: "user-new",
+        orgId: "org-new-pg",
+        role: "operator",
+        scope: ["execute", "search", "memory"],
+      })
+    );
+    const accepted = await getClawqlGatewayAuth().resolveClaims({
+      authorization: `Bearer ${older.secret}`,
+    });
+    expect(accepted.ok).toBe(true);
+    await rm(home, { recursive: true, force: true });
+  });
+
   it("one good or bad issued key reads one org store across 200 orgs", async () => {
     for (const key of envKeys) saved.set(key, process.env[key]);
     const home = await mkdtemp(join(tmpdir(), "clawql-gw-keys-200-"));

@@ -30,6 +30,8 @@ export {
   forgetIssuedApiKeyOrgsByOrgIdEffect,
   lookupIssuedApiKeyStorePathEffect,
   recordIssuedApiKeyOrgEffect,
+  commitIssuedApiKeyOrgIndexRebuildEffect,
+  issuedApiKeyOrgIndexIsComplete,
   issuedApiKeyOrgIndexPath,
   ISSUED_API_KEY_ORG_INDEX_REL,
   ApiKeyOrgIndexError,
