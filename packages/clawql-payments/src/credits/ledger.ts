@@ -6,7 +6,7 @@
  */
 
 import { Context, Data, Effect, Layer, Result } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolveCreditsLedgerPath } from "../config/paths.js";
 import {
   CreditHoldIllegalTransition,
@@ -108,9 +108,7 @@ async function withTenantLedgerLock<T>(tenantId: string, fn: () => Promise<T>): 
   return withTenantLedgerLockPromise(tenantId, fn);
 }
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<LedgerFile> {
-  const path = resolveCreditsLedgerPath(env);
-  const parsed = await readJsonObjectFile(path);
+function parseLedger(parsed: Record<string, unknown> | null, path: string): LedgerFile {
   if (!parsed) return { accounts: {} };
   if (!parsed.accounts || typeof parsed.accounts !== "object" || Array.isArray(parsed.accounts)) {
     throw new Error(`corrupt credits ledger (expected accounts object): ${path}`);
@@ -118,9 +116,24 @@ async function loadFile(env: NodeJS.ProcessEnv): Promise<LedgerFile> {
   return { accounts: parsed.accounts as LedgerFile["accounts"] };
 }
 
-async function saveFile(file: LedgerFile, env: NodeJS.ProcessEnv): Promise<void> {
+async function loadFile(env: NodeJS.ProcessEnv): Promise<LedgerFile> {
   const path = resolveCreditsLedgerPath(env);
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+  return parseLedger(await readJsonObjectFile(path), path);
+}
+
+/** Re-read, change, and write the ledger under the shared store lock. */
+async function mutateLedgerFile<T>(
+  env: NodeJS.ProcessEnv,
+  change: (file: LedgerFile) => Promise<T> | T
+): Promise<T> {
+  const path = resolveCreditsLedgerPath(env);
+  let result!: T;
+  await updateJsonObject(path, async (current) => {
+    const file = parseLedger(current, path);
+    result = await change(file);
+    return file;
+  });
+  return result;
 }
 
 function emptyAccount(tenantId: string): CreditAccount {
@@ -286,61 +299,61 @@ async function appendCreditEntryImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CreditLedgerEntry> {
-  return withTenantLedgerLock(input.tenantId, async () => {
-    const file = await loadFile(env);
-    let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
-    const now = new Date();
-    let grants = account.grants;
+  return withTenantLedgerLock(input.tenantId, () =>
+    mutateLedgerFile(env, async (file) => {
+      let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
+      const now = new Date();
+      let grants = account.grants;
 
-    if (input.deltaCents > 0) {
-      grants = [
-        ...grants,
-        {
-          id: newId("grant"),
-          source: input.grantSource ?? (input.kind === "topup_settled" ? "topup" : "adjust"),
-          balanceCents: input.deltaCents,
-          createdAt: now.toISOString(),
-          expiresAt: input.expiresAt,
-          note: input.note,
-        },
-      ];
-    } else if (input.deltaCents < 0) {
-      const deducted = applyWaterfallDeduct(grants, -input.deltaCents, now);
-      grants = deducted.grants;
-    }
+      if (input.deltaCents > 0) {
+        grants = [
+          ...grants,
+          {
+            id: newId("grant"),
+            source: input.grantSource ?? (input.kind === "topup_settled" ? "topup" : "adjust"),
+            balanceCents: input.deltaCents,
+            createdAt: now.toISOString(),
+            expiresAt: input.expiresAt,
+            note: input.note,
+          },
+        ];
+      } else if (input.deltaCents < 0) {
+        const deducted = applyWaterfallDeduct(grants, -input.deltaCents, now);
+        grants = deducted.grants;
+      }
 
-    const balanceAfterCents = sumGrants(grants, now);
-    if (balanceAfterCents < 0) {
-      throw new Error(
-        `Insufficient credits for tenant ${input.tenantId}: balance ${account.balanceCents}c, delta ${input.deltaCents}c`
-      );
-    }
+      const balanceAfterCents = sumGrants(grants, now);
+      if (balanceAfterCents < 0) {
+        throw new Error(
+          `Insufficient credits for tenant ${input.tenantId}: balance ${account.balanceCents}c, delta ${input.deltaCents}c`
+        );
+      }
 
-    const entry: CreditLedgerEntry = {
-      id: input.id?.trim() || newId("cred"),
-      ts: now.toISOString(),
-      tenantId: account.tenantId,
-      kind: input.kind,
-      deltaCents: input.deltaCents,
-      balanceAfterCents,
-      paymentIntentId: input.paymentIntentId,
-      financialConnectionsSessionId: input.financialConnectionsSessionId,
-      correlationId: input.correlationId,
-      note: input.note,
-      idempotencyKey: input.idempotencyKey,
-      holdId: input.holdId,
-    };
-    account = {
-      ...account,
-      grants,
-      balanceCents: balanceAfterCents,
-      updatedAt: entry.ts,
-      entries: [...account.entries, entry],
-    };
-    file.accounts[input.tenantId] = account;
-    await saveFile(file, env);
-    return entry;
-  });
+      const entry: CreditLedgerEntry = {
+        id: input.id?.trim() || newId("cred"),
+        ts: now.toISOString(),
+        tenantId: account.tenantId,
+        kind: input.kind,
+        deltaCents: input.deltaCents,
+        balanceAfterCents,
+        paymentIntentId: input.paymentIntentId,
+        financialConnectionsSessionId: input.financialConnectionsSessionId,
+        correlationId: input.correlationId,
+        note: input.note,
+        idempotencyKey: input.idempotencyKey,
+        holdId: input.holdId,
+      };
+      account = {
+        ...account,
+        grants,
+        balanceCents: balanceAfterCents,
+        updatedAt: entry.ts,
+        entries: [...account.entries, entry],
+      };
+      file.accounts[input.tenantId] = account;
+      return entry;
+    })
+  );
 }
 
 export function appendCreditEntryEffect(
@@ -405,75 +418,75 @@ async function holdCreditsImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<HoldResult> {
-  return withTenantLedgerLock(input.tenantId, async () => {
-    const file = await loadFile(env);
-    let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
-    const key = input.idempotencyKey.trim();
-    if (!key) throw new Error("idempotencyKey required");
-    if (!Number.isFinite(input.amountCents) || input.amountCents <= 0) {
-      throw new Error("amountCents must be > 0");
-    }
+  return withTenantLedgerLock(input.tenantId, () =>
+    mutateLedgerFile(env, async (file) => {
+      let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
+      const key = input.idempotencyKey.trim();
+      if (!key) throw new Error("idempotencyKey required");
+      if (!Number.isFinite(input.amountCents) || input.amountCents <= 0) {
+        throw new Error("amountCents must be > 0");
+      }
 
-    const existing = account.holds.find((h) => h.idempotencyKey === key);
-    if (existing) {
-      const entry =
-        account.entries.find((e) => e.idempotencyKey === key && e.kind === "hold") ??
-        account.entries[account.entries.length - 1]!;
+      const existing = account.holds.find((h) => h.idempotencyKey === key);
+      if (existing) {
+        const entry =
+          account.entries.find((e) => e.idempotencyKey === key && e.kind === "hold") ??
+          account.entries[account.entries.length - 1]!;
+        return {
+          hold: existing,
+          entry,
+          alreadyExisted: true,
+          spendableAfterCents: account.balanceCents,
+        };
+      }
+
+      const now = new Date();
+      const { grants, allocations } = applyWaterfallDeduct(
+        account.grants,
+        Math.round(input.amountCents),
+        now
+      );
+      const hold: CreditHold = {
+        id: newId("hold"),
+        idempotencyKey: key,
+        amountCents: Math.round(input.amountCents),
+        status: "held",
+        allocations,
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        correlationId: input.correlationId,
+        resource: input.resource,
+        note: input.note,
+      };
+      const entry: CreditLedgerEntry = {
+        id: newId("cred"),
+        ts: now.toISOString(),
+        tenantId: account.tenantId,
+        kind: "hold",
+        deltaCents: -hold.amountCents,
+        balanceAfterCents: sumGrants(grants, now),
+        correlationId: input.correlationId,
+        note: input.note ?? input.resource,
+        idempotencyKey: key,
+        holdId: hold.id,
+      };
+      account = {
+        ...account,
+        grants,
+        holds: [...account.holds, hold],
+        balanceCents: entry.balanceAfterCents,
+        updatedAt: entry.ts,
+        entries: [...account.entries, entry],
+      };
+      file.accounts[input.tenantId] = account;
       return {
-        hold: existing,
+        hold,
         entry,
-        alreadyExisted: true,
+        alreadyExisted: false,
         spendableAfterCents: account.balanceCents,
       };
-    }
-
-    const now = new Date();
-    const { grants, allocations } = applyWaterfallDeduct(
-      account.grants,
-      Math.round(input.amountCents),
-      now
-    );
-    const hold: CreditHold = {
-      id: newId("hold"),
-      idempotencyKey: key,
-      amountCents: Math.round(input.amountCents),
-      status: "held",
-      allocations,
-      createdAt: now.toISOString(),
-      updatedAt: now.toISOString(),
-      correlationId: input.correlationId,
-      resource: input.resource,
-      note: input.note,
-    };
-    const entry: CreditLedgerEntry = {
-      id: newId("cred"),
-      ts: now.toISOString(),
-      tenantId: account.tenantId,
-      kind: "hold",
-      deltaCents: -hold.amountCents,
-      balanceAfterCents: sumGrants(grants, now),
-      correlationId: input.correlationId,
-      note: input.note ?? input.resource,
-      idempotencyKey: key,
-      holdId: hold.id,
-    };
-    account = {
-      ...account,
-      grants,
-      holds: [...account.holds, hold],
-      balanceCents: entry.balanceAfterCents,
-      updatedAt: entry.ts,
-      entries: [...account.entries, entry],
-    };
-    file.accounts[input.tenantId] = account;
-    await saveFile(file, env);
-    return {
-      hold,
-      entry,
-      alreadyExisted: false,
-      spendableAfterCents: account.balanceCents,
-    };
-  });
+    })
+  );
 }
 
 export function holdCreditsEffect(
@@ -525,87 +538,87 @@ async function captureHoldImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CaptureResult> {
-  return withTenantLedgerLock(input.tenantId, async () => {
-    const file = await loadFile(env);
-    let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
-    const key = input.idempotencyKey.trim();
-    const holdIdx = account.holds.findIndex((h) => h.idempotencyKey === key);
-    if (holdIdx < 0) throw new Error(`Unknown hold idempotencyKey: ${key}`);
-    const hold = account.holds[holdIdx]!;
-    const captureTransition = Effect.runSync(
-      Effect.result(transitionCreditHold(hold.status, { _tag: "Capture" }))
-    );
-    if (Result.isFailure(captureTransition)) {
-      const err = captureTransition.failure;
-      if (err instanceof CreditHoldIllegalTransition && err.from === "released") {
-        throw new Error(`Hold ${hold.id} already released`);
+  return withTenantLedgerLock(input.tenantId, () =>
+    mutateLedgerFile(env, async (file) => {
+      let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
+      const key = input.idempotencyKey.trim();
+      const holdIdx = account.holds.findIndex((h) => h.idempotencyKey === key);
+      if (holdIdx < 0) throw new Error(`Unknown hold idempotencyKey: ${key}`);
+      const hold = account.holds[holdIdx]!;
+      const captureTransition = Effect.runSync(
+        Effect.result(transitionCreditHold(hold.status, { _tag: "Capture" }))
+      );
+      if (Result.isFailure(captureTransition)) {
+        const err = captureTransition.failure;
+        if (err instanceof CreditHoldIllegalTransition && err.from === "released") {
+          throw new Error(`Hold ${hold.id} already released`);
+        }
+        throw err instanceof Error ? err : new Error(String(err));
       }
-      throw err instanceof Error ? err : new Error(String(err));
-    }
-    if (captureTransition.success.alreadyDone) {
-      const entry =
-        account.entries.find((e) => e.holdId === hold.id && e.kind === "capture") ??
-        account.entries[account.entries.length - 1]!;
-      return { hold, entry, refundedCents: 0, alreadyCaptured: true };
-    }
-
-    const now = new Date();
-    const actual =
-      input.actualAmountCents === undefined
-        ? hold.amountCents
-        : Math.round(input.actualAmountCents);
-    if (actual < 0 || actual > hold.amountCents) {
-      throw new Error(`actualAmountCents must be 0..${hold.amountCents}`);
-    }
-    const refundedCents = hold.amountCents - actual;
-    let grants = account.grants;
-    if (refundedCents > 0) {
-      // Refund unused estimate proportionally from allocations (tail first).
-      let left = refundedCents;
-      const reverse = [...hold.allocations].reverse();
-      const refundAlloc: CreditHoldAllocation[] = [];
-      for (const a of reverse) {
-        if (left <= 0) break;
-        const give = Math.min(a.cents, left);
-        refundAlloc.push({ grantId: a.grantId, cents: give });
-        left -= give;
+      if (captureTransition.success.alreadyDone) {
+        const entry =
+          account.entries.find((e) => e.holdId === hold.id && e.kind === "capture") ??
+          account.entries[account.entries.length - 1]!;
+        return { hold, entry, refundedCents: 0, alreadyCaptured: true };
       }
-      grants = applyAllocationsCredit(grants, refundAlloc);
-    }
 
-    const nextHold: CreditHold = {
-      ...hold,
-      status: "captured",
-      amountCents: actual,
-      updatedAt: now.toISOString(),
-    };
-    const holds = [...account.holds];
-    holds[holdIdx] = nextHold;
+      const now = new Date();
+      const actual =
+        input.actualAmountCents === undefined
+          ? hold.amountCents
+          : Math.round(input.actualAmountCents);
+      if (actual < 0 || actual > hold.amountCents) {
+        throw new Error(`actualAmountCents must be 0..${hold.amountCents}`);
+      }
+      const refundedCents = hold.amountCents - actual;
+      let grants = account.grants;
+      if (refundedCents > 0) {
+        // Refund unused estimate proportionally from allocations (tail first).
+        let left = refundedCents;
+        const reverse = [...hold.allocations].reverse();
+        const refundAlloc: CreditHoldAllocation[] = [];
+        for (const a of reverse) {
+          if (left <= 0) break;
+          const give = Math.min(a.cents, left);
+          refundAlloc.push({ grantId: a.grantId, cents: give });
+          left -= give;
+        }
+        grants = applyAllocationsCredit(grants, refundAlloc);
+      }
 
-    const entry: CreditLedgerEntry = {
-      id: newId("cred"),
-      ts: now.toISOString(),
-      tenantId: account.tenantId,
-      kind: "capture",
-      deltaCents: refundedCents,
-      balanceAfterCents: sumGrants(grants, now),
-      correlationId: input.correlationId ?? hold.correlationId,
-      note: input.note ?? `capture hold ${hold.id}`,
-      idempotencyKey: key,
-      holdId: hold.id,
-    };
-    account = {
-      ...account,
-      grants,
-      holds,
-      balanceCents: entry.balanceAfterCents,
-      updatedAt: entry.ts,
-      entries: [...account.entries, entry],
-    };
-    file.accounts[input.tenantId] = account;
-    await saveFile(file, env);
-    return { hold: nextHold, entry, refundedCents, alreadyCaptured: false };
-  });
+      const nextHold: CreditHold = {
+        ...hold,
+        status: "captured",
+        amountCents: actual,
+        updatedAt: now.toISOString(),
+      };
+      const holds = [...account.holds];
+      holds[holdIdx] = nextHold;
+
+      const entry: CreditLedgerEntry = {
+        id: newId("cred"),
+        ts: now.toISOString(),
+        tenantId: account.tenantId,
+        kind: "capture",
+        deltaCents: refundedCents,
+        balanceAfterCents: sumGrants(grants, now),
+        correlationId: input.correlationId ?? hold.correlationId,
+        note: input.note ?? `capture hold ${hold.id}`,
+        idempotencyKey: key,
+        holdId: hold.id,
+      };
+      account = {
+        ...account,
+        grants,
+        holds,
+        balanceCents: entry.balanceAfterCents,
+        updatedAt: entry.ts,
+        entries: [...account.entries, entry],
+      };
+      file.accounts[input.tenantId] = account;
+      return { hold: nextHold, entry, refundedCents, alreadyCaptured: false };
+    })
+  );
 }
 
 export function captureHoldEffect(
@@ -653,63 +666,63 @@ async function releaseHoldImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<ReleaseResult> {
-  return withTenantLedgerLock(input.tenantId, async () => {
-    const file = await loadFile(env);
-    let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
-    const key = input.idempotencyKey.trim();
-    const holdIdx = account.holds.findIndex((h) => h.idempotencyKey === key);
-    if (holdIdx < 0) throw new Error(`Unknown hold idempotencyKey: ${key}`);
-    const hold = account.holds[holdIdx]!;
-    const releaseTransition = Effect.runSync(
-      Effect.result(transitionCreditHold(hold.status, { _tag: "Release" }))
-    );
-    if (Result.isFailure(releaseTransition)) {
-      const err = releaseTransition.failure;
-      if (err instanceof CreditHoldIllegalTransition && err.from === "captured") {
-        throw new Error(`Hold ${hold.id} already captured`);
+  return withTenantLedgerLock(input.tenantId, () =>
+    mutateLedgerFile(env, async (file) => {
+      let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
+      const key = input.idempotencyKey.trim();
+      const holdIdx = account.holds.findIndex((h) => h.idempotencyKey === key);
+      if (holdIdx < 0) throw new Error(`Unknown hold idempotencyKey: ${key}`);
+      const hold = account.holds[holdIdx]!;
+      const releaseTransition = Effect.runSync(
+        Effect.result(transitionCreditHold(hold.status, { _tag: "Release" }))
+      );
+      if (Result.isFailure(releaseTransition)) {
+        const err = releaseTransition.failure;
+        if (err instanceof CreditHoldIllegalTransition && err.from === "captured") {
+          throw new Error(`Hold ${hold.id} already captured`);
+        }
+        throw err instanceof Error ? err : new Error(String(err));
       }
-      throw err instanceof Error ? err : new Error(String(err));
-    }
-    if (releaseTransition.success.alreadyDone) {
-      const entry =
-        account.entries.find((e) => e.holdId === hold.id && e.kind === "release") ??
-        account.entries[account.entries.length - 1]!;
-      return { hold, entry, alreadyReleased: true };
-    }
+      if (releaseTransition.success.alreadyDone) {
+        const entry =
+          account.entries.find((e) => e.holdId === hold.id && e.kind === "release") ??
+          account.entries[account.entries.length - 1]!;
+        return { hold, entry, alreadyReleased: true };
+      }
 
-    const now = new Date();
-    const grants = applyAllocationsCredit(account.grants, hold.allocations);
-    const nextHold: CreditHold = {
-      ...hold,
-      status: "released",
-      updatedAt: now.toISOString(),
-    };
-    const holds = [...account.holds];
-    holds[holdIdx] = nextHold;
-    const entry: CreditLedgerEntry = {
-      id: newId("cred"),
-      ts: now.toISOString(),
-      tenantId: account.tenantId,
-      kind: "release",
-      deltaCents: hold.amountCents,
-      balanceAfterCents: sumGrants(grants, now),
-      correlationId: input.correlationId ?? hold.correlationId,
-      note: input.note ?? `release hold ${hold.id}`,
-      idempotencyKey: key,
-      holdId: hold.id,
-    };
-    account = {
-      ...account,
-      grants,
-      holds,
-      balanceCents: entry.balanceAfterCents,
-      updatedAt: entry.ts,
-      entries: [...account.entries, entry],
-    };
-    file.accounts[input.tenantId] = account;
-    await saveFile(file, env);
-    return { hold: nextHold, entry, alreadyReleased: false };
-  });
+      const now = new Date();
+      const grants = applyAllocationsCredit(account.grants, hold.allocations);
+      const nextHold: CreditHold = {
+        ...hold,
+        status: "released",
+        updatedAt: now.toISOString(),
+      };
+      const holds = [...account.holds];
+      holds[holdIdx] = nextHold;
+      const entry: CreditLedgerEntry = {
+        id: newId("cred"),
+        ts: now.toISOString(),
+        tenantId: account.tenantId,
+        kind: "release",
+        deltaCents: hold.amountCents,
+        balanceAfterCents: sumGrants(grants, now),
+        correlationId: input.correlationId ?? hold.correlationId,
+        note: input.note ?? `release hold ${hold.id}`,
+        idempotencyKey: key,
+        holdId: hold.id,
+      };
+      account = {
+        ...account,
+        grants,
+        holds,
+        balanceCents: entry.balanceAfterCents,
+        updatedAt: entry.ts,
+        entries: [...account.entries, entry],
+      };
+      file.accounts[input.tenantId] = account;
+      return { hold: nextHold, entry, alreadyReleased: false };
+    })
+  );
 }
 
 export function releaseHoldEffect(
@@ -750,46 +763,46 @@ async function settleTopupByPaymentIntentImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<{ entry: CreditLedgerEntry; alreadySettled: boolean }> {
-  return withTenantLedgerLock(input.tenantId, async () => {
-    const file = await loadFile(env);
-    let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
-    const existing = account.entries.find(
-      (e) => e.paymentIntentId === input.paymentIntentId && e.kind === "topup_settled"
-    );
-    if (existing) {
-      return { entry: existing, alreadySettled: true };
-    }
-    const now = new Date();
-    const grant: CreditGrant = {
-      id: `grant_pi_${input.paymentIntentId}`,
-      source: "topup",
-      balanceCents: input.amountCents,
-      createdAt: now.toISOString(),
-      note: "ACH top-up settled",
-    };
-    const grants = [...account.grants, grant];
-    const entry: CreditLedgerEntry = {
-      id: `settle_${input.paymentIntentId}`,
-      ts: now.toISOString(),
-      tenantId: account.tenantId,
-      kind: "topup_settled",
-      deltaCents: input.amountCents,
-      balanceAfterCents: sumGrants(grants, now),
-      paymentIntentId: input.paymentIntentId,
-      correlationId: input.correlationId,
-      note: "ACH top-up settled",
-    };
-    account = {
-      ...account,
-      grants,
-      balanceCents: entry.balanceAfterCents,
-      updatedAt: entry.ts,
-      entries: [...account.entries, entry],
-    };
-    file.accounts[input.tenantId] = account;
-    await saveFile(file, env);
-    return { entry, alreadySettled: false };
-  });
+  return withTenantLedgerLock(input.tenantId, () =>
+    mutateLedgerFile(env, async (file) => {
+      let account = normalizeAccount(input.tenantId, file.accounts[input.tenantId]);
+      const existing = account.entries.find(
+        (e) => e.paymentIntentId === input.paymentIntentId && e.kind === "topup_settled"
+      );
+      if (existing) {
+        return { entry: existing, alreadySettled: true };
+      }
+      const now = new Date();
+      const grant: CreditGrant = {
+        id: `grant_pi_${input.paymentIntentId}`,
+        source: "topup",
+        balanceCents: input.amountCents,
+        createdAt: now.toISOString(),
+        note: "ACH top-up settled",
+      };
+      const grants = [...account.grants, grant];
+      const entry: CreditLedgerEntry = {
+        id: `settle_${input.paymentIntentId}`,
+        ts: now.toISOString(),
+        tenantId: account.tenantId,
+        kind: "topup_settled",
+        deltaCents: input.amountCents,
+        balanceAfterCents: sumGrants(grants, now),
+        paymentIntentId: input.paymentIntentId,
+        correlationId: input.correlationId,
+        note: "ACH top-up settled",
+      };
+      account = {
+        ...account,
+        grants,
+        balanceCents: entry.balanceAfterCents,
+        updatedAt: entry.ts,
+        entries: [...account.entries, entry],
+      };
+      file.accounts[input.tenantId] = account;
+      return { entry, alreadySettled: false };
+    })
+  );
 }
 
 export function settleTopupByPaymentIntentEffect(
@@ -821,7 +834,9 @@ export async function settleTopupByPaymentIntent(
 }
 
 async function resetCreditsLedgerForTestsImpl(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await saveFile({ accounts: {} }, env);
+  await mutateLedgerFile(env, (file) => {
+    file.accounts = {};
+  });
 }
 
 export function resetCreditsLedgerForTestsEffect(
@@ -882,103 +897,103 @@ async function transferCreditsImpl(
   const second = fromTenantId < toTenantId ? toTenantId : fromTenantId;
 
   return withTenantLedgerLock(first, () =>
-    withTenantLedgerLock(second, async () => {
-      const file = await loadFile(env);
-      let from = normalizeAccount(fromTenantId, file.accounts[fromTenantId]);
-      let to = normalizeAccount(toTenantId, file.accounts[toTenantId]);
-      const key = input.idempotencyKey?.trim();
+    withTenantLedgerLock(second, () =>
+      mutateLedgerFile(env, async (file) => {
+        let from = normalizeAccount(fromTenantId, file.accounts[fromTenantId]);
+        let to = normalizeAccount(toTenantId, file.accounts[toTenantId]);
+        const key = input.idempotencyKey?.trim();
 
-      if (key) {
-        const existingOut = from.entries.find(
-          (e) => e.idempotencyKey === key && e.kind === "transfer_out"
-        );
-        if (existingOut?.transferId) {
-          const existingIn = to.entries.find(
-            (e) => e.transferId === existingOut.transferId && e.kind === "transfer_in"
+        if (key) {
+          const existingOut = from.entries.find(
+            (e) => e.idempotencyKey === key && e.kind === "transfer_out"
           );
-          if (existingIn) {
-            return {
-              transferId: existingOut.transferId,
-              amountCents,
-              fromTenantId,
-              toTenantId,
-              fromEntry: existingOut,
-              toEntry: existingIn,
-              alreadyExisted: true,
-            };
+          if (existingOut?.transferId) {
+            const existingIn = to.entries.find(
+              (e) => e.transferId === existingOut.transferId && e.kind === "transfer_in"
+            );
+            if (existingIn) {
+              return {
+                transferId: existingOut.transferId,
+                amountCents,
+                fromTenantId,
+                toTenantId,
+                fromEntry: existingOut,
+                toEntry: existingIn,
+                alreadyExisted: true,
+              };
+            }
           }
         }
-      }
 
-      const now = new Date();
-      const { grants: fromGrants } = applyWaterfallDeduct(from.grants, amountCents, now);
-      const transferId = newId("xfer");
-      const grantId = `grant_${transferId}`;
-      const toGrants: CreditGrant[] = [
-        ...to.grants,
-        {
-          id: grantId,
-          source: "transfer",
-          balanceCents: amountCents,
-          createdAt: now.toISOString(),
+        const now = new Date();
+        const { grants: fromGrants } = applyWaterfallDeduct(from.grants, amountCents, now);
+        const transferId = newId("xfer");
+        const grantId = `grant_${transferId}`;
+        const toGrants: CreditGrant[] = [
+          ...to.grants,
+          {
+            id: grantId,
+            source: "transfer",
+            balanceCents: amountCents,
+            createdAt: now.toISOString(),
+            note: input.note ?? `transfer from ${fromTenantId}`,
+          },
+        ];
+
+        const fromEntry: CreditLedgerEntry = {
+          id: newId("cred"),
+          ts: now.toISOString(),
+          tenantId: fromTenantId,
+          kind: "transfer_out",
+          deltaCents: -amountCents,
+          balanceAfterCents: sumGrants(fromGrants, now),
+          correlationId: input.correlationId,
+          note: input.note ?? `transfer to ${toTenantId}`,
+          idempotencyKey: key,
+          counterpartyTenantId: toTenantId,
+          transferId,
+        };
+        const toEntry: CreditLedgerEntry = {
+          id: newId("cred"),
+          ts: now.toISOString(),
+          tenantId: toTenantId,
+          kind: "transfer_in",
+          deltaCents: amountCents,
+          balanceAfterCents: sumGrants(toGrants, now),
+          correlationId: input.correlationId,
           note: input.note ?? `transfer from ${fromTenantId}`,
-        },
-      ];
+          idempotencyKey: key,
+          counterpartyTenantId: fromTenantId,
+          transferId,
+        };
 
-      const fromEntry: CreditLedgerEntry = {
-        id: newId("cred"),
-        ts: now.toISOString(),
-        tenantId: fromTenantId,
-        kind: "transfer_out",
-        deltaCents: -amountCents,
-        balanceAfterCents: sumGrants(fromGrants, now),
-        correlationId: input.correlationId,
-        note: input.note ?? `transfer to ${toTenantId}`,
-        idempotencyKey: key,
-        counterpartyTenantId: toTenantId,
-        transferId,
-      };
-      const toEntry: CreditLedgerEntry = {
-        id: newId("cred"),
-        ts: now.toISOString(),
-        tenantId: toTenantId,
-        kind: "transfer_in",
-        deltaCents: amountCents,
-        balanceAfterCents: sumGrants(toGrants, now),
-        correlationId: input.correlationId,
-        note: input.note ?? `transfer from ${fromTenantId}`,
-        idempotencyKey: key,
-        counterpartyTenantId: fromTenantId,
-        transferId,
-      };
-
-      from = {
-        ...from,
-        grants: fromGrants,
-        balanceCents: fromEntry.balanceAfterCents,
-        updatedAt: fromEntry.ts,
-        entries: [...from.entries, fromEntry],
-      };
-      to = {
-        ...to,
-        grants: toGrants,
-        balanceCents: toEntry.balanceAfterCents,
-        updatedAt: toEntry.ts,
-        entries: [...to.entries, toEntry],
-      };
-      file.accounts[fromTenantId] = from;
-      file.accounts[toTenantId] = to;
-      await saveFile(file, env);
-      return {
-        transferId,
-        amountCents,
-        fromTenantId,
-        toTenantId,
-        fromEntry,
-        toEntry,
-        alreadyExisted: false,
-      };
-    })
+        from = {
+          ...from,
+          grants: fromGrants,
+          balanceCents: fromEntry.balanceAfterCents,
+          updatedAt: fromEntry.ts,
+          entries: [...from.entries, fromEntry],
+        };
+        to = {
+          ...to,
+          grants: toGrants,
+          balanceCents: toEntry.balanceAfterCents,
+          updatedAt: toEntry.ts,
+          entries: [...to.entries, toEntry],
+        };
+        file.accounts[fromTenantId] = from;
+        file.accounts[toTenantId] = to;
+        return {
+          transferId,
+          amountCents,
+          fromTenantId,
+          toTenantId,
+          fromEntry,
+          toEntry,
+          alreadyExisted: false,
+        };
+      })
+    )
   );
 }
 
