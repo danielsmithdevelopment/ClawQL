@@ -33,7 +33,7 @@ import {
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
-import { readdirSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 
 import { runCloudClient, writeRunnerCredentials, writeRunnerProjects } from "clawql-agents";
 
@@ -64,6 +64,23 @@ const replyAgent = fakeAcp(`
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fake" } }) + "\\n");
     } else if (msg.method === "session/prompt") {
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "reply" } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }
+`);
+
+const manyDeltaAgent = fakeAcp(`
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } }) + "\\n");
+    } else if (msg.method === "session/new") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fake" } }) + "\\n");
+    } else if (msg.method === "session/prompt") {
+      const text = (msg.params && msg.params.prompt && msg.params.prompt[0] && msg.params.prompt[0].text) || "reply";
+      if (text === "offline") {
+        for (let i = 0; i < 20; i += 1) {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_thought_chunk", content: { text: "step " + i } } } }) + "\\n");
+        }
+      }
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "answer:" + text } } } }) + "\\n");
       process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
     }
 `);
@@ -537,5 +554,117 @@ describe("runner against the real cloud routes", () => {
     await run.catch(() => undefined);
     await routes.close();
     execFileSync("rm", ["-rf", project]);
+  }, 40_000);
+
+  it("keeps the answer after a reconnect when session.start still has the old lastSeq", async () => {
+    const agentDir = await mkdtemp(join(tmpdir(), "clawql-real-reconnect-"));
+    const agentPath = join(agentDir, "agent");
+    await writeFile(agentPath, manyDeltaAgent, "utf8");
+    await chmod(agentPath, 0o755);
+    const paired = await pair();
+    const routes = await startRouteServer();
+    const runnerHome = await mkdtemp(join(tmpdir(), "clawql-real-home-reconnect-"));
+    const env = { CLAWQL_HOME: runnerHome, PATH: process.env.PATH ?? "" };
+    writeRunnerCredentials(
+      { runnerId: paired.runnerId, token: paired.token, url: routes.url, label: "box" },
+      env
+    );
+
+    let holdEvents = false;
+    const abort = new AbortController();
+    const run = runCloudClient({
+      credentials: {
+        runnerId: paired.runnerId,
+        token: paired.token,
+        url: routes.url,
+        label: "box",
+      },
+      env,
+      runnerVersion: "8.0.0",
+      allowLoopbackHttp: true,
+      signal: abort.signal,
+      resolveLaunch: () => ({ command: agentPath, args: [] }),
+      fetchImpl: async (input, init) => {
+        const url = String(input);
+        if (holdEvents && url.includes("/api/runner/v1/events")) {
+          throw new Error("offline");
+        }
+        return fetch(input, init);
+      },
+    });
+
+    const session = await thread(paired.runnerId, "reconnect");
+    await queue(paired.runnerId, session.id, {
+      type: "session.start",
+      orgId: ORG,
+      workspaceRoot: "",
+      codingAgent: "opencode",
+      modelId: null,
+    });
+    await queue(paired.runnerId, session.id, { type: "session.prompt", text: "first" });
+    await waitFor(async () => {
+      const row = await Effect.runPromise(
+        getAgentChatSessionEffect({ id: session.id, orgId: ORG })
+      );
+      return Boolean(row?.messages.some((message) => message.text === "answer:first"));
+    });
+    const afterFirst = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: session.id, orgId: ORG })
+    );
+    const lastSeq = afterFirst?.runnerEventSeq ?? 0;
+    expect(lastSeq).toBeGreaterThan(0);
+
+    holdEvents = true;
+    await queue(paired.runnerId, session.id, { type: "session.prompt", text: "offline" });
+    const outbox = join(runnerHome, "runner", "outbox");
+    await waitFor(async () => {
+      try {
+        return readdirSync(outbox).some((name) => name.endsWith(".json"));
+      } catch {
+        return false;
+      }
+    });
+    await waitFor(async () => {
+      try {
+        const names = readdirSync(outbox).filter((name) => name.endsWith(".json"));
+        if (names.length === 0) return false;
+        return names.some((name) => {
+          const body = JSON.parse(readFileSync(join(outbox, name), "utf8")) as {
+            event?: { type?: string; status?: string };
+          };
+          return body.event?.type === "session.status" && body.event.status === "idle";
+        });
+      } catch {
+        return false;
+      }
+    });
+
+    await queue(paired.runnerId, session.id, {
+      type: "session.start",
+      orgId: ORG,
+      workspaceRoot: "",
+      codingAgent: "opencode",
+      modelId: null,
+      lastSeq,
+    });
+    await queue(paired.runnerId, session.id, { type: "session.prompt", text: "after-reconnect" });
+    holdEvents = false;
+
+    try {
+      await waitFor(async () => {
+        const row = await Effect.runPromise(
+          getAgentChatSessionEffect({ id: session.id, orgId: ORG })
+        );
+        return Boolean(row?.messages.some((message) => message.text === "answer:after-reconnect"));
+      }, 20_000);
+    } catch (error) {
+      throw new Error(
+        `${error instanceof Error ? error.message : "wait"} lastSeq=${lastSeq} ${await debugSession(session.id)}`
+      );
+    }
+
+    abort.abort();
+    await run.catch(() => undefined);
+    await routes.close();
   }, 40_000);
 });

@@ -45,6 +45,8 @@ export type ConsoleRunnerCoreOptions = {
   readonly resolveProjectFolder?: (projectId: string) => string | null;
   readonly permissionTimeoutMs?: number;
   readonly deltaFlushMs?: number;
+  /** Last seq this computer already used for the thread. Survives reconnect. */
+  readonly readLastSeq?: (sessionId: string) => number;
 };
 
 type ParkedPermission = {
@@ -365,7 +367,14 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     const sink = emit ?? options.emit;
     const event = envelope.event as ConsoleToRunnerEvent;
     if (event.type === "session.start") {
-      const startSeq = (typeof event.lastSeq === "number" ? event.lastSeq : 0) + 1;
+      const existing = sessions.get(envelope.sessionId);
+      const cloudLast = typeof event.lastSeq === "number" ? event.lastSeq : 0;
+      const remembered = Math.max(
+        options.readLastSeq?.(envelope.sessionId) ?? 0,
+        existing?.seq ?? 0
+      );
+      const startFrom = Math.max(cloudLast, remembered);
+      const startSeq = startFrom + 1;
       if (!event.orgId.trim() || event.orgId.trim() !== orgId) {
         sink(
           errorEnvelope(
@@ -377,7 +386,6 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         );
         return;
       }
-      const existing = sessions.get(envelope.sessionId);
       if (existing?.closeAcp) await existing.closeAcp();
       let workspaceRoot: string;
       try {
@@ -406,7 +414,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       const session: LiveSession = {
         sessionId: envelope.sessionId,
         orgId: event.orgId.trim(),
-        seq: typeof event.lastSeq === "number" ? event.lastSeq : 0,
+        seq: startFrom,
         envelopes: [],
         workspaceRoot,
         codingAgent: event.codingAgent,
@@ -449,12 +457,13 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       return;
     }
     if (!session) {
+      const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
       sink(
         errorEnvelope(
           envelope.sessionId,
           "unknown_session",
           "Runner has no live session for that id.",
-          1
+          Math.max(1, remembered + 1)
         )
       );
       return;

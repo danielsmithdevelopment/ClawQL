@@ -32,7 +32,10 @@ function isInside(parent: string, child: string): boolean {
   return child === parent || child.startsWith(root);
 }
 
-/** Refuse home itself and /, and anything inside ~/.ClawQL, ~/.ssh, ~/.aws, or ~/.config. */
+/**
+ * Refuse home itself, /, a folder that contains home, and anything inside
+ * ~/.ClawQL, ~/.ssh, ~/.aws, or ~/.config. A project under home stays allowed.
+ */
 export function assertProjectFolderAllowed(
   folder: string,
   env: NodeJS.ProcessEnv = process.env
@@ -44,7 +47,14 @@ export function assertProjectFolderAllowed(
   const real = realpathSync(resolved);
   const refused =
     "That folder cannot be a project. Choose a project folder, not your home folder or a secrets folder.";
-  if (real === resolve(homedir()) || real === resolve("/")) {
+  const homeResolved = resolve(homedir());
+  let home = homeResolved;
+  try {
+    home = realpathSync(homeResolved);
+  } catch {
+    home = homeResolved;
+  }
+  if (real === home || real === resolve("/") || isInside(real, home)) {
     throw new CustomerWorkspaceError("project_refused", refused);
   }
   for (const blocked of secretRoots(env)) {

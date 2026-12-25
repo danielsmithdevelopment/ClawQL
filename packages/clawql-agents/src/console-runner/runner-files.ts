@@ -131,6 +131,52 @@ export function writeRunningSessions(
   writeFileAtomic(runningPath(env), `${JSON.stringify({ sessions }, null, 2)}\n`, 0o600);
 }
 
+type LastSeqFile = {
+  readonly sessions: Record<string, number>;
+};
+
+function lastSeqPath(env: NodeJS.ProcessEnv): string {
+  return join(ensureRunnerDir(env), "thread-last-seq.json");
+}
+
+export function readThreadLastSeqs(env: NodeJS.ProcessEnv = process.env): Record<string, number> {
+  const path = join(runnerDir(env), "thread-last-seq.json");
+  if (!existsSync(path)) return {};
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as LastSeqFile;
+  return parsed.sessions ?? {};
+}
+
+/** Highest seq this computer has already assigned to the thread. */
+export function readThreadLastSeq(sessionId: string, env: NodeJS.ProcessEnv = process.env): number {
+  let last = readThreadLastSeqs(env)[sessionId] ?? 0;
+  const running = readRunningSessions(env)[sessionId];
+  if (running) last = Math.max(last, running.seq);
+  for (const row of listOutbox(env)) {
+    try {
+      const envelope = JSON.parse(row.body) as { sessionId?: string; seq?: number };
+      if (envelope.sessionId === sessionId && typeof envelope.seq === "number") {
+        last = Math.max(last, envelope.seq);
+      }
+    } catch {
+      // A damaged outbox row is skipped; the stored last seq still applies.
+    }
+  }
+  return last;
+}
+
+export function rememberThreadLastSeq(
+  sessionId: string,
+  seq: number,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  if (!sessionId.trim() || !Number.isFinite(seq) || seq < 1) return;
+  const sessions = { ...readThreadLastSeqs(env) };
+  const previous = sessions[sessionId] ?? 0;
+  if (seq <= previous) return;
+  sessions[sessionId] = seq;
+  writeFileAtomic(lastSeqPath(env), `${JSON.stringify({ sessions }, null, 2)}\n`, 0o600);
+}
+
 function finishedPath(env: NodeJS.ProcessEnv): string {
   return join(ensureRunnerDir(env), "finished-commands.json");
 }

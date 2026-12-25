@@ -17,6 +17,8 @@ import {
   readFinishedCommands,
   readRunnerProjects,
   readRunningSessions,
+  readThreadLastSeq,
+  rememberThreadLastSeq,
   removeOutbox,
   writeFinishedCommands,
   writeRunningSessions,
@@ -111,7 +113,8 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
   const postBatch = async (
     envelopes: SessionEnvelope[]
   ): Promise<
-    { ok: true } | { ok: false; status: number; expectedSeq?: number; sessionId: string }
+    | { ok: true; applied?: number }
+    | { ok: false; status: number; expectedSeq?: number; sessionId: string }
   > => {
     const response = await request("/api/runner/v1/events", {
       method: "POST",
@@ -121,16 +124,68 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     if (response.status === 503 || response.status >= 500) {
       throw new Error("channel unavailable");
     }
-    if (response.ok) return { ok: true };
     const sessionId = envelopes[0]?.sessionId ?? "";
     let expectedSeq: number | undefined;
+    let applied: number | undefined;
     try {
-      const body = (await response.json()) as { expectedSeq?: number };
+      const body = (await response.json()) as { expectedSeq?: number; applied?: number };
       if (typeof body.expectedSeq === "number") expectedSeq = body.expectedSeq;
+      if (typeof body.applied === "number") applied = body.applied;
     } catch {
       expectedSeq = undefined;
+      applied = undefined;
     }
+    if (response.ok) return { ok: true, applied };
     return { ok: false, status: response.status, expectedSeq, sessionId };
+  };
+
+  const reportRefusedEvents = async (input: {
+    readonly sessionId: string;
+    readonly expectedSeq?: number;
+    readonly fallbackSeq: number;
+  }): Promise<void> => {
+    let seq = input.expectedSeq ?? Math.max(1, input.fallbackSeq);
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      const envelope: SessionEnvelope = {
+        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+        direction: "runner_to_console",
+        sessionId: input.sessionId,
+        seq,
+        at: new Date().toISOString(),
+        event: {
+          type: "session.error",
+          code: "events_refused",
+          message: "The cloud refused this thread's events.",
+          retryable: false,
+        },
+      };
+      try {
+        const posted = await postBatch([envelope]);
+        if (posted.ok) {
+          if (posted.applied === 0) {
+            seq += 1;
+            continue;
+          }
+          rememberThreadLastSeq(input.sessionId, seq, env);
+          return;
+        }
+        if (posted.status === 409 && posted.expectedSeq != null) {
+          seq = posted.expectedSeq;
+          continue;
+        }
+        if (posted.status === 400 || posted.status === 403 || posted.status === 413) {
+          return;
+        }
+        enqueueOutbox(envelope, env);
+        rememberThreadLastSeq(input.sessionId, seq, env);
+        return;
+      } catch (error) {
+        if (error instanceof RunnerDisconnectedError) throw error;
+        enqueueOutbox(envelope, env);
+        rememberThreadLastSeq(input.sessionId, seq, env);
+        return;
+      }
+    }
   };
 
   let flushChain = Promise.resolve();
@@ -196,6 +251,18 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
           log(
             `Runner set aside ${moved} event(s) for thread ${sessionId} after status ${result.status}.`
           );
+          const onlyRefusalNotice = batch.every(
+            (item) =>
+              item.envelope.event.type === "session.error" &&
+              item.envelope.event.code === "events_refused"
+          );
+          if (!onlyRefusalNotice) {
+            await reportRefusedEvents({
+              sessionId,
+              expectedSeq: result.expectedSeq,
+              fallbackSeq: batch[0]?.envelope.seq ?? readThreadLastSeq(sessionId, env) + 1,
+            });
+          }
           attempt = 0;
           continue;
         }
@@ -219,8 +286,10 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
         : resolveConsoleRunnerLaunch(agent, orgId, env),
     resolveProjectFolder: (projectId) =>
       readRunnerProjects(env).find((project) => project.id === projectId)?.folder ?? null,
+    readLastSeq: (sessionId) => readThreadLastSeq(sessionId, env),
     emit: (envelope) => {
       enqueueOutbox(envelope, env);
+      rememberThreadLastSeq(envelope.sessionId, envelope.seq, env);
       void flushOutbox().catch(() => undefined);
       const current = readRunningSessions(env);
       if (envelope.event.type === "session.started") {
@@ -252,6 +321,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
       },
       env
     );
+    rememberThreadLastSeq(sessionId, row.seq + 1, env);
   }
   writeRunningSessions({}, env);
 
