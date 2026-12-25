@@ -945,26 +945,6 @@ export async function postManagedAgentChatBrowser(input: {
   });
 }
 
-export async function fetchManagedAgentChatRunners(): Promise<
-  readonly { id: string; label: string; url: string; reachable: boolean }[]
-> {
-  const body = await getJson<{
-    hosts?: { id: string; label: string; url: string; reachable: boolean }[];
-  }>("/api/managed/agent-chat?listRunners=1");
-  return body.hosts ?? [];
-}
-
-export async function addManagedAgentChatRunner(input: {
-  label: string;
-  url: string;
-}): Promise<void> {
-  await postAgentChatJson({
-    action: "add_runner_host",
-    runnerLabel: input.label,
-    runnerUrl: input.url,
-  });
-}
-
 export type ManagedAgentChatCheckpoint = {
   readonly id: string;
   readonly sessionId: string;

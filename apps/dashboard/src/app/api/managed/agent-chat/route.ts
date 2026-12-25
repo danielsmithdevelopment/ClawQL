@@ -14,10 +14,6 @@ import {
 import { listAgentChatRegisteredRepositoriesEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
 import {
-  listAgentChatRunnerHostsEffect,
-  probeAgentChatRunnerHosts,
-} from "@/lib/managed/live/agent-chat-runner-hosts";
-import {
   listAgentChatWorkspaceFiles,
   readAgentChatWorkspaceFile,
 } from "@/lib/managed/live/agent-chat-workspace-tools";
@@ -78,7 +74,6 @@ export async function GET(req: Request) {
   const hideWhitespace = url.searchParams.get("hideWhitespace") === "1";
   const personOnly = url.searchParams.get("personOnly") === "1";
   const listRepos = url.searchParams.get("listRepos") === "1";
-  const listRunners = url.searchParams.get("listRunners") === "1";
   const workspaceFiles = url.searchParams.get("workspaceFiles") === "1";
   const workspaceFile = url.searchParams.get("workspaceFile")?.trim();
   const browser = url.searchParams.get("browser") === "1";
@@ -101,17 +96,6 @@ export async function GET(req: Request) {
   const providers = await Effect.runPromise(
     listAgentChatProvidersEffect(process.env, auth.session.orgId)
   );
-
-  if (listRunners) {
-    const hosts = await Effect.runPromise(
-      listAgentChatRunnerHostsEffect({ orgId: auth.session.orgId, env: process.env })
-    );
-    return NextResponse.json({
-      hosts: await probeAgentChatRunnerHosts(hosts),
-      hostExecution: hostExecutionFlag(),
-      source: "live",
-    });
-  }
 
   if (browser || browserFrame) {
     if (!sessionId) {
@@ -409,6 +393,14 @@ export async function POST(req: Request) {
     userId: auth.session.userId,
   });
   if (limited) return limited;
+
+  if (
+    typeof body.action === "string" &&
+    body.action.trim() &&
+    !Object.hasOwn(AGENT_CHAT_POST_HANDLERS, body.action)
+  ) {
+    return NextResponse.json({ error: "unsupported_action" }, { status: 400 });
+  }
 
   const handler = resolveAgentChatPostHandler(body.action, AGENT_CHAT_POST_HANDLERS);
   return handler({ req, auth, body });

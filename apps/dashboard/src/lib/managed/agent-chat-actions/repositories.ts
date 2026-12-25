@@ -9,7 +9,6 @@ import {
   ensureAgentChatRepositoryBaseEffect,
   evictAgentChatRepositoryBaseEffect,
 } from "@/lib/managed/live/agent-chat-repo-materialize";
-import { addAgentChatRunnerHostEffect } from "@/lib/managed/live/agent-chat-runner-hosts";
 import {
   addAgentChatRegisteredRepositoryEffect,
   listAgentChatRegisteredRepositoriesEffect,
@@ -121,26 +120,6 @@ export async function handleSetRepositoryMcp(ctx: AgentChatActionContext): Promi
     );
   }
   return NextResponse.json({ repository: exit.value, source: "live" });
-}
-
-export async function handleAddRunnerHost(ctx: AgentChatActionContext): Promise<Response> {
-  const { req, auth, body } = ctx;
-  const admin = await requireManagedAdminSession(req);
-  if (!admin.ok) return admin.response;
-  const exit = await Effect.runPromiseExit(
-    addAgentChatRunnerHostEffect({
-      orgId: admin.session.orgId,
-      label: body.runnerLabel ?? "",
-      url: body.runnerUrl ?? "",
-    })
-  );
-  if (exit._tag === "Failure") {
-    return NextResponse.json(
-      { error: effectExitFailureMessage(exit, "Could not add runner host") },
-      { status: 400 }
-    );
-  }
-  return NextResponse.json({ host: exit.value, source: "live" });
 }
 
 export async function handleRemoveRepository(ctx: AgentChatActionContext): Promise<Response> {

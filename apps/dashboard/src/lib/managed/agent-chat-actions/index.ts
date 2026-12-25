@@ -9,7 +9,6 @@ import {
 import { handleOpenPullRequest, handleWatchPullRequest } from "./pull-requests";
 import {
   handleAddRepository,
-  handleAddRunnerHost,
   handleEnsureRepositoryBase,
   handleEvictRepositoryBase,
   handleRemoveRepository,
@@ -50,7 +49,6 @@ export const AGENT_CHAT_POST_ACTIONS = [
   "hosted_browser",
   "run_workspace_command",
   "write_workspace_file",
-  "add_runner_host",
   "remove_repository",
   "ensure_repository_base",
   "evict_repository_base",
@@ -88,7 +86,6 @@ export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = 
   hosted_browser: handleHostedBrowser,
   run_workspace_command: handleWorkspaceCommandOrWrite,
   write_workspace_file: handleWorkspaceCommandOrWrite,
-  add_runner_host: handleAddRunnerHost,
   remove_repository: handleRemoveRepository,
   ensure_repository_base: handleEnsureRepositoryBase,
   evict_repository_base: handleEvictRepositoryBase,
