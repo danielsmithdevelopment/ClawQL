@@ -77,6 +77,7 @@ const SCAN_ROOTS = [
   "README.md",
   "CONTRIBUTING.md",
   "apps/www/src",
+  "apps/docs-astro",
   "docs/gtm",
   "docs/getting-started",
   ".cursor/rules",
@@ -85,6 +86,22 @@ const SCAN_ROOTS = [
 ];
 
 const SCAN_EXTS = new Set([".md", ".mdc", ".mdx", ".ts", ".tsx"]);
+
+/** Public docs were outside the old roots. Scan every text page there for the product name. */
+const DOCS_ASTRO_EXTS = new Set([
+  ".md",
+  ".mdc",
+  ".mdx",
+  ".ts",
+  ".tsx",
+  ".js",
+  ".mjs",
+  ".json",
+  ".astro",
+  ".html",
+]);
+
+const SKIP_DIR_NAMES = new Set(["node_modules", "dist", ".git", ".astro", "coverage"]);
 
 /** Paths allowed to mention banned phrases while documenting the ban. */
 const ALLOWLIST_PATH_SUBSTR = [
@@ -118,14 +135,20 @@ function listFiles() {
     const st = statSync(abs);
     if (st.isFile()) {
       const ext = extname(rel);
-      if (SCAN_EXTS.has(ext) || ["AGENTS.md", "README.md", "CONTRIBUTING.md"].includes(rel)) {
-        files.push(rel.replace(/\\/g, "/"));
+      const normalized = rel.replace(/\\/g, "/");
+      const docsAstro =
+        normalized === "apps/docs-astro" || normalized.startsWith("apps/docs-astro/");
+      if (
+        (docsAstro ? DOCS_ASTRO_EXTS.has(ext) : SCAN_EXTS.has(ext)) ||
+        ["AGENTS.md", "README.md", "CONTRIBUTING.md"].includes(rel)
+      ) {
+        files.push(normalized);
       }
       return;
     }
     if (!st.isDirectory()) return;
     for (const name of readdirSync(abs)) {
-      if (name === "node_modules" || name === "dist" || name === ".git") continue;
+      if (SKIP_DIR_NAMES.has(name)) continue;
       walk(join(rel, name));
     }
   };
@@ -216,25 +239,28 @@ function scanFile(rel) {
   if (!existsSync(abs)) return [];
   const text = readFileSync(abs, "utf8");
   const hits = [];
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (lineIsProhibition(line)) continue;
-    for (const ban of BANNED) {
-      if (ban.skipPath?.(rel)) continue;
-      if (ban.re.test(line)) {
-        hits.push({
-          file: rel,
-          line: i + 1,
-          id: ban.id,
-          tip: ban.tip,
-          excerpt: line.trim().slice(0, 160),
-        });
+  const docsAstro = rel === "apps/docs-astro" || rel.startsWith("apps/docs-astro/");
+  if (!docsAstro) {
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (lineIsProhibition(line)) continue;
+      for (const ban of BANNED) {
+        if (ban.skipPath?.(rel)) continue;
+        if (ban.re.test(line)) {
+          hits.push({
+            file: rel,
+            line: i + 1,
+            id: ban.id,
+            tip: ban.tip,
+            excerpt: line.trim().slice(0, 160),
+          });
+        }
       }
     }
+    hits.push(...findIdpNearIdpHits(text, rel));
   }
   hits.push(...findOntologyProductHits(text, rel));
-  hits.push(...findIdpNearIdpHits(text, rel));
   return hits;
 }
 
@@ -280,7 +306,8 @@ function selfTest() {
       throw new Error("unexpected match on unrelated compound");
     }
     const compoundHits = findOntologyProductHits(`See ${stem}-rust adapter.\n`, "tmp.md");
-    if (!compoundHits.length) throw new Error("expected ontology hit from hyphenated form in prose");
+    if (!compoundHits.length)
+      throw new Error("expected ontology hit from hyphenated form in prose");
     // IdP near IDP
     const idpHits = findIdpNearIdpHits("IDP pipeline uses the broker IdP.\n", "tmp.md");
     if (!idpHits.length) throw new Error("expected IdP-near-IDP hit");
