@@ -19,6 +19,7 @@ import {
   appendAgentChatMessage,
   createAgentChatSession,
   getAgentChatSessionEffect,
+  listAgentChatSessionsEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import { childRepositoryConflict } from "@/lib/managed/live/agent-chat-session-lifecycle";
@@ -296,28 +297,37 @@ export const sendHostedCodingAgentTurnEffect = (input: {
     });
 
     const lastSeq = session.runnerEventSeq ?? 0;
+    const envelopes = input.resume
+      ? [
+          commandEnvelope(session.id, {
+            type: "session.prompt",
+            text: input.prompt,
+            queued: false,
+          }),
+        ]
+      : [
+          commandEnvelope(session.id, {
+            type: "session.start",
+            orgId: input.orgId,
+            workspaceRoot: "",
+            codingAgent: input.provider.id,
+            modelId: input.modelId,
+            hostPreference: "runner",
+            ...(projectId ? { projectId } : {}),
+            ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
+            lastSeq,
+          }),
+          commandEnvelope(session.id, {
+            type: "session.prompt",
+            text: input.prompt,
+            queued: false,
+          }),
+        ];
     yield* enqueueRunnerCommandsEffect({
       orgId: input.orgId,
       runnerId: runner.id,
       env: input.env,
-      envelopes: [
-        commandEnvelope(session.id, {
-          type: "session.start",
-          orgId: input.orgId,
-          workspaceRoot: "",
-          codingAgent: input.provider.id,
-          modelId: input.modelId,
-          hostPreference: "runner",
-          ...(projectId ? { projectId } : {}),
-          ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
-          lastSeq,
-        }),
-        commandEnvelope(session.id, {
-          type: "session.prompt",
-          text: input.prompt,
-          queued: false,
-        }),
-      ],
+      envelopes,
     }).pipe(
       Effect.catch((err) =>
         Effect.gen(function* () {
@@ -410,6 +420,31 @@ export const drainHostedQueuedPromptEffect = (input: {
       runnerId: session.runnerId,
       projectId: session.projectId,
     });
+  });
+
+/** Send any queued follow-ups left after a failed drain when the runner checks in. */
+export const drainHostedQueuedPromptsForRunnerEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const sessions = yield* listAgentChatSessionsEffect({
+      orgId: input.orgId,
+      env,
+      includeArchived: true,
+    });
+    for (const session of sessions) {
+      if (session.runnerId?.trim() !== input.runnerId) continue;
+      if ((session.queued?.length ?? 0) === 0) continue;
+      if (session.status === "working" || session.status === "waiting_approval") continue;
+      yield* drainHostedQueuedPromptEffect({
+        orgId: input.orgId,
+        sessionId: session.id,
+        env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
+    }
   });
 
 export const enqueueHostedRunnerControlEffect = (input: {

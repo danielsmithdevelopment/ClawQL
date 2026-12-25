@@ -455,6 +455,106 @@ describe("console runner session core", () => {
     ).toBe(true);
   });
 
+  it("ignores session/load replay updates before the new answer", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-load-replay-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } } }) + "\\n");
+    } else if (msg.method === "session/new") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_load" } }) + "\\n");
+    } else if (msg.method === "session/load") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "old1" } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "old2" } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", title: "Old tool", content: { text: "ran" } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId } }) + "\\n");
+    } else if (msg.method === "session/prompt") {
+      const text = (msg.params && msg.params.prompt && msg.params.prompt[0] && msg.params.prompt[0].text) || "";
+      const reply = text.includes("go") ? "fresh" : "primed";
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: reply } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({ root, agentPath });
+    await core.handle(
+      envelope("acs_load", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    await core.handle(
+      envelope("acs_load", 2, { type: "session.prompt", text: "prime" }),
+      "org_live"
+    );
+    await core.handle(
+      envelope("acs_load", 3, { type: "session.prompt", text: "go" }),
+      "org_live"
+    );
+    expect(seen.some((row) => row.event.type === "message.append" && row.event.text === "fresh")).toBe(
+      true
+    );
+    expect(
+      seen.filter(
+        (row) =>
+          row.event.type === "message.append" &&
+          (row.event.text === "old1" || row.event.text === "old2")
+      )
+    ).toHaveLength(0);
+    expect(
+      seen.filter(
+        (row) => row.event.type === "activity.append" && row.event.title === "Old tool"
+      )
+    ).toHaveLength(0);
+  });
+
+  it("emits one idle after stop even with a queued follow-up", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-stop-idle-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      global.promptId = msg.id;
+      setTimeout(() => {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } }) + "\\n");
+      }, 120);
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({ root, agentPath });
+    await core.handle(
+      envelope("acs_stop_idle", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    const prompt = core.handle(
+      envelope("acs_stop_idle", 2, { type: "session.prompt", text: "first" }),
+      "org_live"
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await core.handle(envelope("acs_stop_idle", 3, { type: "session.cancel" }), "org_live");
+    await prompt;
+    const idle = seen.filter(
+      (row) => row.event.type === "session.status" && row.event.status === "idle"
+    );
+    expect(idle).toHaveLength(1);
+    expect(idle[0]?.event.type === "session.status" && idle[0].event.reason).toBe("cancelled");
+  });
+
   it("sends unknown_session after the remembered last seq", async () => {
     const root = await mkdtemp(join(tmpdir(), "clawql-core-unknown-"));
     const agentPath = join(root, "fake-acp");

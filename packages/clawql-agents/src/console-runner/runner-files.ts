@@ -83,6 +83,8 @@ export function readRunnerCredentials(
 export function clearRunnerCredentials(env: NodeJS.ProcessEnv = process.env): void {
   const path = join(runnerDir(env), "credentials.json");
   if (existsSync(path)) rmSync(path);
+  const memory = join(runnerDir(env), "thread-memory.json");
+  if (existsSync(memory)) rmSync(memory);
 }
 
 function projectsPath(env: NodeJS.ProcessEnv): string {
@@ -345,7 +347,13 @@ export function appendThreadTranscript(
   if (!trimmed) return;
   const file = readThreadMemory(env);
   const previous = file.sessions[sessionId] ?? {};
-  const transcript = [...(previous.transcript ?? []), { role, text: trimmed }];
+  let transcript = [...(previous.transcript ?? []), { role, text: trimmed }];
+  const maxStoredChars = 48_000;
+  while (transcript.length > 1) {
+    const size = transcript.reduce((sum, row) => sum + row.text.length, 0);
+    if (size <= maxStoredChars) break;
+    transcript = transcript.slice(1);
+  }
   writeThreadMemory(
     {
       sessions: {
@@ -355,6 +363,21 @@ export function appendThreadTranscript(
     },
     env
   );
+}
+
+export function forgetThreadMemory(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const file = readThreadMemory(env);
+  if (!file.sessions[sessionId]) return;
+  const { [sessionId]: _removed, ...sessions } = file.sessions;
+  writeThreadMemory({ sessions }, env);
+}
+
+export function clearThreadMemory(env: NodeJS.ProcessEnv = process.env): void {
+  const path = threadMemoryPath(env);
+  if (existsSync(path)) rmSync(path);
 }
 
 export function readThreadChangePaths(

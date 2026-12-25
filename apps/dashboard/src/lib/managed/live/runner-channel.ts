@@ -501,6 +501,16 @@ export const waitForRunnerCommandsEffect = (input: {
           if (touchExit._tag === "Failure") {
             throw runnerAuthFailure(firstEffectFailureError(touchExit.cause));
           }
+          const { drainHostedQueuedPromptsForRunnerEffect } = await import(
+            "@/lib/managed/live/agent-chat-turn/hosted-runner-turn"
+          );
+          await Effect.runPromise(
+            drainHostedQueuedPromptsForRunnerEffect({
+              orgId: touchExit.value.orgId,
+              runnerId: touchExit.value.runner.id,
+              env,
+            })
+          ).catch(() => undefined);
           return commands;
         }
         await sleep(RUNNER_POLL_INTERVAL_MS);
@@ -628,17 +638,60 @@ export const applyRunnerEventsEffect = (input: {
         seq: envelope.seq,
         env: input.env,
       });
+      const idleEvent =
+        envelope.event.type === "session.status" && envelope.event.status === "idle";
+      if (crashBeforeDrainHostedQueueForTests && idleEvent) {
+        crashBeforeDrainHostedQueueForTests = false;
+        return yield* Effect.fail(
+          new RunnerChannelError({
+            status: 503,
+            body: { error: "The channel is temporarily unavailable" },
+          })
+        );
+      }
+      yield* drainRunnerIdleQueuedPromptsEffect({
+        orgId: input.orgId,
+        runnerId: input.runner.id,
+        sessionId: envelope.sessionId,
+        event: envelope.event,
+        env: input.env,
+      });
       applied += 1;
     }
     return { ok: true as const, applied };
   });
 
 let crashAfterRunnerEventApplyForTests = false;
+let crashBeforeDrainHostedQueueForTests = false;
 
 /** Test helper: fail after the event is saved and before the cursor is written. */
 export const crashRunnerEventAfterApplyForTests = (): void => {
   crashAfterRunnerEventApplyForTests = true;
 };
+
+/** Test helper: fail after the idle cursor is saved and before the queued follow-up sends. */
+export const crashRunnerBeforeDrainHostedQueueForTests = (): void => {
+  crashBeforeDrainHostedQueueForTests = true;
+};
+
+const drainRunnerIdleQueuedPromptsEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly sessionId: string;
+  readonly event: SessionEnvelope["event"];
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, RunnerChannelError> =>
+  Effect.gen(function* () {
+    if (input.event.type !== "session.status" || input.event.status !== "idle") return;
+    const { drainHostedQueuedPromptEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/agent-chat-turn/hosted-runner-turn")
+    );
+    yield* drainHostedQueuedPromptEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env: input.env,
+    }).pipe(Effect.orElseSucceed(() => undefined));
+  });
 
 const writeCursorEffect = (input: {
   readonly orgId: string;
@@ -745,16 +798,6 @@ const applyOneEventEffect = (input: {
           body: { error: "The channel is temporarily unavailable" },
         }),
     });
-    if (event.type === "session.status" && event.status === "idle") {
-      const { drainHostedQueuedPromptEffect } = yield* Effect.promise(
-        () => import("@/lib/managed/live/agent-chat-turn/hosted-runner-turn")
-      );
-      yield* drainHostedQueuedPromptEffect({
-        orgId: input.orgId,
-        sessionId: input.session.id,
-        env: input.env,
-      }).pipe(Effect.orElseSucceed(() => undefined));
-    }
     if (event.type === "message.append") {
       yield* clearAgentChatPartialEffect({
         orgId: input.orgId,

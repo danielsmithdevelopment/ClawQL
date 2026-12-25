@@ -26,8 +26,10 @@ import {
   replaceAgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import {
+  crashRunnerBeforeDrainHostedQueueForTests,
   expireRunnerCommandsEffect,
   resetRunnerChannelTimersForTests,
+  waitForRunnerCommandsEffect,
 } from "@/lib/managed/live/runner-channel";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import {
@@ -799,6 +801,147 @@ describe("T10 coding-agent turns on the customer's computer", () => {
       })
     );
     expect(owner.pendingPermission?.delivery).toBe("sent");
+  });
+
+  it("does not start a queued follow-up until the cancelled turn emits one idle", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const started = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "first",
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+        projectId: "proj_app",
+      })
+    );
+    await postRunnerEvents(paired.token, [
+      event(started.id, 1, {
+        type: "session.started",
+        hostLabel: "box",
+        workspaceRoot: "",
+        codingAgent: "claude",
+        runnerKind: "remote",
+      }),
+      event(started.id, 2, { type: "session.status", status: "working", reason: null }),
+    ]);
+    await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "second",
+        sessionId: started.id,
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+      })
+    );
+    await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "third",
+        sessionId: started.id,
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+      })
+    );
+    await Effect.runPromise(
+      stopAgentChatTurnEffect({
+        sessionId: started.id,
+        orgId: ORG_A,
+        actor: "a@example.test",
+      })
+    );
+  await postRunnerEvents(paired.token, [
+      event(started.id, 3, {
+        type: "session.status",
+        status: "idle",
+        reason: "cancelled",
+      }),
+    ]);
+    const cmds = await commands(ORG_A, paired.runnerId);
+    const followUps = cmds.filter(
+      (row) =>
+        row.envelope.event.type === "session.prompt" &&
+        row.envelope.sessionId === started.id &&
+        row.envelope.event.text === "second"
+    );
+    expect(followUps).toHaveLength(1);
+    expect(
+      cmds.some(
+        (row) =>
+          row.envelope.event.type === "session.prompt" &&
+          row.envelope.sessionId === started.id &&
+          row.envelope.event.text === "third"
+      )
+    ).toBe(false);
+    expect(cmds.filter((row) => row.envelope.event.type === "session.start")).toHaveLength(1);
+  });
+
+  it("sends a stuck queued follow-up on the runner's next check-in after a crash", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const started = await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "first",
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+        runnerId: paired.runnerId,
+        projectId: "proj_app",
+      })
+    );
+    await Effect.runPromise(
+      sendAgentChatTurnEffect({
+        prompt: "second",
+        sessionId: started.id,
+        providerId: "claude",
+        modelId: "Agent default",
+        orgId: ORG_A,
+        actor: "a@example.test",
+        actorUserId: "user-a",
+      })
+    );
+    crashRunnerBeforeDrainHostedQueueForTests();
+    const crashed = await postEvents(
+      runnerRequest(paired.token, "/api/runner/v1/events", {
+        method: "POST",
+        body: JSON.stringify({
+          envelopes: [
+            event(started.id, 1, {
+              type: "session.started",
+              hostLabel: "box",
+              workspaceRoot: "",
+              codingAgent: "claude",
+              runnerKind: "remote",
+            }),
+            event(started.id, 2, { type: "session.status", status: "working", reason: null }),
+            event(started.id, 3, { type: "session.status", status: "idle", reason: null }),
+          ],
+        }),
+      })
+    );
+    expect(crashed.status).toBe(503);
+    const mid = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: started.id, orgId: ORG_A })
+    );
+    expect(mid?.status).toBe("idle");
+    expect(mid?.queued?.some((row) => row.text === "second")).toBe(true);
+    await Effect.runPromise(
+      waitForRunnerCommandsEffect({ token: paired.token, ack: null, waitMs: 1_500 })
+    );
+    const cmds = await commands(ORG_A, paired.runnerId);
+    expect(
+      cmds.some(
+        (row) =>
+          row.envelope.event.type === "session.prompt" && row.envelope.event.text === "second"
+      )
+    ).toBe(true);
   });
 
   it("sends a queued follow-up once when the turn ends, even if two servers drain", async () => {

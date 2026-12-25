@@ -22,6 +22,7 @@ import {
 } from "./customer-workspace.js";
 import {
   appendThreadTranscript,
+  forgetThreadMemory,
   readThreadAcpSessionId,
   readThreadChangePaths,
   readThreadTranscript,
@@ -88,7 +89,12 @@ export type LiveSession = {
   parked: ParkedPermission | null;
   promptChain: Promise<void>;
   sink: (envelope: SessionEnvelope) => void;
+  /** Set when session.cancel stops the in-flight prompt. */
+  cancelReason: string | null;
 };
+
+/** Cap transcript replay when the agent cannot load a saved session. */
+export const THREAD_TRANSCRIPT_PROMPT_MAX_CHARS = 24_000;
 
 export type ConsoleRunnerCore = {
   readonly sessions: Map<string, LiveSession>;
@@ -147,16 +153,25 @@ function promptWithEarlierConversation(
   sessionId: string,
   text: string,
   env: NodeJS.ProcessEnv
-): string {
+): { readonly prompt: string; readonly trimmedNotice: string | null } {
   const prior = readThreadTranscript(sessionId, env);
-  if (prior.length === 0) return text;
-  return [
-    "Prior conversation in this thread:",
-    ...prior.map((row) => (row.role === "user" ? `User: ${row.text}` : `Assistant: ${row.text}`)),
-    "",
-    "Current message:",
-    text,
-  ].join("\n");
+  if (prior.length === 0) return { prompt: text, trimmedNotice: null };
+  let rows = [...prior];
+  let trimmedNotice: string | null = null;
+  const render = (list: typeof rows) =>
+    [
+      "Prior conversation in this thread:",
+      ...list.map((row) => (row.role === "user" ? `User: ${row.text}` : `Assistant: ${row.text}`)),
+      "",
+      "Current message:",
+      text,
+    ].join("\n");
+  while (rows.length > 0 && render(rows).length > THREAD_TRANSCRIPT_PROMPT_MAX_CHARS) {
+    rows.shift();
+    trimmedNotice =
+      "Older messages in this thread were omitted from the prompt because the transcript is too long.";
+  }
+  return { prompt: render(rows), trimmedNotice };
 }
 
 export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): ConsoleRunnerCore {
@@ -241,6 +256,13 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     const chunks: string[] = [];
     let pendingDelta = "";
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
+    let acceptAcpUpdates = true;
+    let turnIdleEmitted = false;
+    const emitTurnIdle = (reason: string | null) => {
+      if (turnIdleEmitted) return;
+      turnIdleEmitted = true;
+      emitTo(session, { type: "session.status", status: "idle", reason });
+    };
     const messageId = `msg_${session.sessionId}_${randomBytes(6).toString("hex")}`;
     const flushDelta = () => {
       if (deltaTimer) {
@@ -265,6 +287,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       env: { ...launch.env, ...secretEnv },
       handlers: {
         onUpdate: (update) => {
+          if (!acceptAcpUpdates) return;
           const kindName = update.sessionUpdate ?? "";
           const chunk = typeof update.content?.text === "string" ? update.content.text : "";
           if (kindName === "agent_message_chunk") {
@@ -349,6 +372,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           let created: { sessionId: string } | null = null;
           let loaded = false;
           if (savedAcpId && agentCanLoadSession(initialized)) {
+            acceptAcpUpdates = false;
             created = yield* acp
               .loadSession({
                 sessionId: savedAcpId,
@@ -357,6 +381,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
                 additionalDirectories,
               })
               .pipe(Effect.catch(() => Effect.succeed(null)));
+            acceptAcpUpdates = true;
             loaded = created != null;
           }
           if (!created) {
@@ -384,9 +409,19 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           session.cancelAcp = async () => {
             await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
           };
-          const promptText = loaded
-            ? text
-            : promptWithEarlierConversation(session.sessionId, text, env);
+          let promptText = text;
+          if (!loaded) {
+            const history = promptWithEarlierConversation(session.sessionId, text, env);
+            promptText = history.prompt;
+            if (history.trimmedNotice) {
+              emitTo(session, {
+                type: "message.append",
+                id: `msg_${session.seq + 1}`,
+                role: "system",
+                text: history.trimmedNotice,
+              });
+            }
+          }
           yield* acp.prompt({
             sessionId: created.sessionId,
             prompt: [{ type: "text", text: promptText }],
@@ -436,7 +471,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         }
         rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
       }
-      emitTo(session, { type: "session.status", status: "idle", reason: null });
+      emitTurnIdle(session.cancelReason);
+      session.cancelReason = null;
     } catch (error) {
       flushDelta();
       emitTo(session, {
@@ -445,6 +481,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         message: runnerFailureText(error),
         retryable: false,
       });
+      emitTurnIdle(session.cancelReason);
+      session.cancelReason = null;
     }
   }
 
@@ -528,6 +566,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         parked: null,
         promptChain: Promise.resolve(),
         sink,
+        cancelReason: null,
       };
       sessions.set(envelope.sessionId, session);
       emitTo(session, {
@@ -555,6 +594,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     }
     if (!session) {
       if (event.type === "session.close" && mode === "customer") {
+        forgetThreadMemory(envelope.sessionId, env);
         const cleaned = removeSessionWorktree({ sessionId: envelope.sessionId, env });
         const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
         sink(
@@ -602,8 +642,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         session.parked.resolve({ outcome: "selected", optionId: "reject-once" });
         session.parked = null;
       }
+      session.cancelReason = "cancelled";
       if (session.cancelAcp) await session.cancelAcp();
-      emitTo(session, { type: "session.status", status: "idle", reason: "cancelled" }, sink);
       return;
     }
 
@@ -615,6 +655,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       }
       if (session.closeAcp) await session.closeAcp();
       sessions.delete(session.sessionId);
+      forgetThreadMemory(session.sessionId, env);
       if (mode === "customer") {
         const cleaned = removeSessionWorktree({ sessionId: session.sessionId, env });
         if (!cleaned.removed) {
