@@ -646,6 +646,9 @@ export async function bootstrapStateSchemaAsAdmin(
                    AND pg_get_constraintdef(c.oid) = 'PRIMARY KEY (home, path)'
                )
              ) THEN
+            IF EXISTS (SELECT 1 FROM ${CLAWQL_STATE_TABLE} LIMIT 1) THEN
+              RAISE EXCEPTION 'refusing to drop clawql_state because it still has rows';
+            END IF;
             DROP TABLE ${CLAWQL_STATE_TABLE};
           END IF;
         END
@@ -1020,6 +1023,17 @@ export async function truncateStateTableForTests(
 /** Drop the state table so the next helper call must see admin bootstrap again. */
 export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   await withAdminLock(env, async (client) => {
+    const present = await client.query<{ present: boolean }>(
+      `SELECT to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL AS present`
+    );
+    if (present.rows[0]?.present) {
+      const rows = await client.query(`SELECT 1 FROM ${CLAWQL_STATE_TABLE} LIMIT 1`);
+      if ((rows.rowCount ?? 0) > 0) {
+        throw new StateDatabaseError({
+          reason: "refusing to drop clawql_state because it still has rows",
+        });
+      }
+    }
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_STATE_TABLE}`);
   });
   schemaReady = false;
