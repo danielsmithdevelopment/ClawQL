@@ -8,7 +8,6 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { runGitBeforeAgent, type SafeGitRecord } from "./safe-git.js";
@@ -285,7 +284,10 @@ export function ensureStandaloneSessionRepo(input: {
   mkdirSync(join(repo, ".git", "refs", "heads", "ontologiql"), { recursive: true });
   mkdirSync(join(repo, ".git", "logs", "refs", "heads", "ontologiql"), { recursive: true });
   if (existsSync(worktree) && !existsSync(join(worktree, ".git"))) {
-    rmSync(worktree, { recursive: true, force: true });
+    throw new CustomerWorkspaceError(
+      "worktree_incomplete",
+      "The thread work folder is missing its .git file. The runner will not delete that folder."
+    );
   }
   if (!existsSync(worktree)) {
     mkdirSync(dirname(worktree), { recursive: true, mode: 0o700 });

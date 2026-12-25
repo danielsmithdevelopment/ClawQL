@@ -107,13 +107,25 @@ export type RunnerAgentSeatbeltInput = {
   readonly gitCommonDir: string;
   readonly sessionGitDir: string;
   readonly agentStateDirs: readonly string[];
+  readonly agentStateFiles?: readonly string[];
   readonly otherAgentStateDirs?: readonly string[];
+  readonly otherAgentStateFiles?: readonly string[];
   readonly otherSessionWorkDirs?: readonly string[];
   readonly threadTempDir?: string;
   readonly npmCacheDir?: string;
   readonly home: string;
   readonly clawqlHome: string;
 };
+
+/** Keychain access uses these Mach services. The runner profile denies them. */
+export const RUNNER_KEYCHAIN_MACH_SERVICES = [
+  "com.apple.securityd",
+  "com.apple.SecurityServer",
+  "com.apple.security.agent",
+  "com.apple.security.keychain-circle-notification",
+  "com.apple.security.cloudkeychainproxy3",
+  "com.apple.security.sosaccount",
+] as const;
 
 function q(path: string): string {
   return seatbeltSubpathLiteral(path);
@@ -132,7 +144,11 @@ export function buildRunnerAgentSeatbeltProfile(input: RunnerAgentSeatbeltInput)
   const threadTempDir = input.threadTempDir ? realSandboxPath(input.threadTempDir) : "";
   const npmCacheDir = input.npmCacheDir ? realSandboxPath(input.npmCacheDir) : "";
   const agentStateDirs = input.agentStateDirs.map((dir) => realSandboxPath(dir));
-  const stateAllows = agentStateDirs.map((dir) => `  (subpath "${q(dir)}")`).join("\n");
+  const agentStateFiles = (input.agentStateFiles ?? []).map((file) => realSandboxPath(file));
+  const stateAllows = [
+    ...agentStateDirs.map((dir) => `  (subpath "${q(dir)}")`),
+    ...agentStateFiles.map((file) => `  (literal "${q(file)}")`),
+  ].join("\n");
   const scratchAllows = [threadTempDir, npmCacheDir]
     .filter(Boolean)
     .map((dir) => `  (subpath "${q(dir)}")`)
@@ -144,7 +160,19 @@ export function buildRunnerAgentSeatbeltProfile(input: RunnerAgentSeatbeltInput)
       `(deny file-read* (subpath "${q(dir)}"))`,
       `(deny file-write* (subpath "${q(dir)}"))`,
     ])
+    .concat(
+      (input.otherAgentStateFiles ?? [])
+        .map((file) => realSandboxPath(file))
+        .filter((file) => !agentStateFiles.includes(file))
+        .flatMap((file) => [
+          `(deny file-read* (literal "${q(file)}"))`,
+          `(deny file-write* (literal "${q(file)}"))`,
+        ])
+    )
     .join("\n");
+  const keychainMachDenies = RUNNER_KEYCHAIN_MACH_SERVICES.map(
+    (name) => `(deny mach-lookup (global-name "${name}"))`
+  ).join("\n");
   const sensitive = [
     `${home}/.ssh`,
     `${home}/.aws`,
@@ -194,6 +222,8 @@ ${stateAllows ? `(allow file-read*\n${stateAllows})\n(allow file-write*\n${state
 (deny file-write* (literal "${q(sessionGitDir)}/config.worktree"))
 ${otherDenies}
 ${sensitiveRules}
+${stateAllows ? `(allow file-read*\n${stateAllows})\n(allow file-write*\n${stateAllows})` : ""}
+${keychainMachDenies}
 `;
 }
 

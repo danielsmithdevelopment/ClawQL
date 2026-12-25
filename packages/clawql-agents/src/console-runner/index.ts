@@ -125,11 +125,14 @@ export type { ConsoleRunnerAgentId, ConsoleRunnerAiProvider } from "./launch-tab
 export {
   CONSOLE_RUNNER_AGENT_LAUNCH,
   CONSOLE_RUNNER_AGENT_STATE_DIRS,
+  CONSOLE_RUNNER_AGENT_STATE_FILES,
   CONSOLE_RUNNER_INNER_SANDBOX,
   applyInnerSandboxLaunch,
   innerSandboxUnavailableReason,
   listConsoleRunnerAgentAvailability,
+  macSandboxUnavailableReason,
   otherConsoleRunnerAgentStateDirs,
+  otherConsoleRunnerAgentStateFiles,
   resolveConsoleRunnerLaunch,
 } from "./launch-table.js";
 export {

@@ -4,11 +4,15 @@ import {
   CONSOLE_RUNNER_AGENT_AI_PROVIDER,
   CONSOLE_RUNNER_AGENT_IDS,
   CONSOLE_RUNNER_AGENT_STATE_DIRS,
+  CONSOLE_RUNNER_AGENT_STATE_FILES,
   CONSOLE_RUNNER_INNER_SANDBOX,
+  CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN,
   aiProviderForConsoleAgent,
   applyInnerSandboxLaunch,
   innerSandboxUnavailableReason,
+  macSandboxUnavailableReason,
   otherConsoleRunnerAgentStateDirs,
+  otherConsoleRunnerAgentStateFiles,
 } from "./launch-table.js";
 
 describe("launch-table", () => {
@@ -39,6 +43,9 @@ describe("launch-table", () => {
     expect(Object.keys(CONSOLE_RUNNER_AGENT_STATE_DIRS).sort()).toEqual(
       [...CONSOLE_RUNNER_AGENT_IDS].sort()
     );
+    expect(Object.keys(CONSOLE_RUNNER_AGENT_STATE_FILES).sort()).toEqual(
+      [...CONSOLE_RUNNER_AGENT_IDS].sort()
+    );
     expect(Object.keys(CONSOLE_RUNNER_INNER_SANDBOX).sort()).toEqual(
       [...CONSOLE_RUNNER_AGENT_IDS].sort()
     );
@@ -50,6 +57,30 @@ describe("launch-table", () => {
     }
     expect(otherConsoleRunnerAgentStateDirs("claude")).toContain(".codex");
     expect(otherConsoleRunnerAgentStateDirs("claude")).not.toContain(".claude");
+    expect(CONSOLE_RUNNER_AGENT_STATE_DIRS.opencode).toContain(".local/share/opencode");
+    expect(CONSOLE_RUNNER_AGENT_STATE_DIRS.antigravity).toContain(".gemini/antigravity-cli");
+    expect(CONSOLE_RUNNER_AGENT_STATE_DIRS.muse).toEqual([".config/muse", ".local/share/muse"]);
+    expect(CONSOLE_RUNNER_AGENT_STATE_DIRS.goose).toContain(".local/share/goose");
+    expect(CONSOLE_RUNNER_AGENT_STATE_FILES.claude).toEqual([".claude.json"]);
+    expect(otherConsoleRunnerAgentStateFiles("codex")).toContain(".claude.json");
+    expect(otherConsoleRunnerAgentStateFiles("claude")).not.toContain(".claude.json");
+  });
+
+  it("marks Claude and Antigravity unavailable on Mac while the Keychain stays blocked", () => {
+    expect(macSandboxUnavailableReason("claude", true)).toMatch(/Keychain/);
+    expect(macSandboxUnavailableReason("antigravity", true)).toMatch(/Keychain/);
+    expect(macSandboxUnavailableReason("claude", false)).toBeNull();
+    expect(
+      applyInnerSandboxLaunch("claude", { command: "claude-agent-acp", args: [] }, true)
+    ).toBeNull();
+    expect(CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN.claude).toMatch(/cannot read that login/);
+  });
+
+  it("points Goose and FX at their documented file stores instead of the Keychain", () => {
+    const goose = applyInnerSandboxLaunch("goose", { command: "goose", args: ["acp"] }, true);
+    const fx = applyInnerSandboxLaunch("fx", { command: "fx", args: ["acp"] }, true);
+    expect(goose?.env?.GOOSE_DISABLE_KEYRING).toBe("1");
+    expect(fx?.env?.FX_DISABLE_KEYCHAIN).toBe("1");
   });
 
   it("turns off Codex's inner sandbox only with the documented host-sandbox option", () => {
@@ -65,6 +96,7 @@ describe("launch-table", () => {
       (id) => innerSandboxUnavailableReason(id, true) != null
     );
     for (const id of blocked) {
+      if (CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN[id]) continue;
       expect(CONSOLE_RUNNER_INNER_SANDBOX[id].startsOwnSandbox).toBe(true);
       expect(applyInnerSandboxLaunch(id, { command: id, args: [] }, true)).toBeNull();
     }

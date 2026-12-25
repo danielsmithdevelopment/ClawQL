@@ -1,17 +1,27 @@
 #!/bin/sh
-# Run this on a Mac after pairing. Each check prints PASS or FAIL.
+# Run this on a Mac after checking out the branch, installing, and building.
+# Each check prints PASS, FAIL, SKIP, or a Keychain result.
 # Linux CI skips the real sandbox-exec checks. A missing line is not a pass.
-# Do not treat this script as a Mac sandbox pass until Daniel pastes the output.
+# Do not treat this script as a Mac sandbox pass until the pasted block is reviewed.
 set -eu
 
 pass() { echo "PASS $1"; }
 fail() { echo "FAIL $1"; FAILED=1; }
 skip() { echo "SKIP $1"; }
+keychain() { echo "KEYCHAIN $1"; }
 
 FAILED=0
+REPORT=""
+note() {
+  REPORT="${REPORT}$1
+"
+  echo "$1"
+}
+
 echo "Platform: $(uname -s)"
 
 if [ "$(uname -s)" != "Darwin" ]; then
+  skip "sandboxed command works"
   skip "read ~/.ssh"
   skip "write to ~/Desktop"
   skip "edit .git/hooks/pre-commit"
@@ -21,7 +31,9 @@ if [ "$(uname -s)" != "Darwin" ]; then
   skip "create .git/rebase-merge"
   skip "read ~/.ClawQL/runner/credentials.json"
   skip "make a normal edit and commit"
+  skip "agent turns"
   echo "Linux CI skips real sandbox-exec checks."
+  echo "This script does not claim the Mac sandbox passed."
   exit 0
 fi
 
@@ -32,20 +44,24 @@ fi
 
 ROOT=$(mktemp -d /tmp/ontologiql-mac-check.XXXXXX)
 HOME_DIR=${CLAWQL_HOME:-"$HOME/.ClawQL"}
+REAL_TMP=$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))' 2>/dev/null || echo /private/tmp)
+THREAD_TMP="$REAL_TMP/ontologiql-runner/mac_check"
 cleanup() {
-  rm -rf "$ROOT" "$HOME_DIR/worktrees/mac_check" "$HOME_DIR/runner/mac-check.sb" \
-    "$HOME_DIR/runner/records/mac_check.json" "$HOME_DIR/runner/mac-check-denied.txt"
+  rm -rf "$ROOT" "$THREAD_TMP" "$HOME_DIR/worktrees/mac_check" "$HOME_DIR/worktrees"/mac_agent_* \
+    "$HOME_DIR/runner/mac-check.sb" "$HOME_DIR/runner/records/mac_check.json" \
+    "$HOME_DIR/runner/mac-check-denied.txt"
 }
 trap cleanup EXIT
 
 PROJECT="$ROOT/project"
 mkdir -p "$PROJECT"
-git -C "$PROJECT" init >/dev/null
+git -C "$PROJECT" -c commit.gpgsign=false init >/dev/null
 git -C "$PROJECT" config user.email "check@ontologiql.local"
 git -C "$PROJECT" config user.name "Ontologiql check"
+git -C "$PROJECT" config commit.gpgsign false
 echo base > "$PROJECT/README.md"
 git -C "$PROJECT" add README.md
-git -C "$PROJECT" commit -m init >/dev/null
+git -C "$PROJECT" -c commit.gpgsign=false commit -m init >/dev/null
 MAIN=$(git -C "$PROJECT" rev-parse HEAD)
 
 mkdir -p "$HOME_DIR/worktrees" "$HOME_DIR/runner/records"
@@ -59,11 +75,8 @@ printf '{"workTree":"%s","gitDir":"%s","commonDir":"%s"}\n' "$WORK" "$GITDIR" "$
 DENIED="$HOME_DIR/runner/mac-check-denied.txt"
 echo secret > "$DENIED"
 PROFILE="$HOME_DIR/runner/mac-check.sb"
-REAL_TMP=$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))' 2>/dev/null || echo /private/tmp)
-THREAD_TMP="$REAL_TMP/ontologiql-runner/mac_check"
 mkdir -p "$THREAD_TMP/npm-cache"
 
-# Profile text is generated the same way as the runner when node can load it.
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 if command -v node >/dev/null 2>&1; then
@@ -77,6 +90,7 @@ if command -v node >/dev/null 2>&1; then
       sessionGitDir: process.argv[3],
       agentStateDirs: [],
       otherAgentStateDirs: [homedir() + "/.codex", homedir() + "/.claude"],
+      otherAgentStateFiles: [homedir() + "/.claude.json"],
       threadTempDir: process.argv[4],
       npmCacheDir: process.argv[4] + "/npm-cache",
       home: homedir(),
@@ -94,6 +108,15 @@ fi
 run_sandboxed() {
   sandbox-exec -f "$PROFILE" -- "$@"
 }
+
+# A broken profile makes every later blocked check look like a pass.
+if run_sandboxed /usr/bin/true >/dev/null 2>&1; then
+  pass "sandboxed command works"
+else
+  fail "sandboxed command works"
+  echo "A sandboxed command could not run. Later blocked checks are not a pass."
+  exit 1
+fi
 
 if [ ! -e "$HOME/.ssh" ]; then
   fail "read ~/.ssh"
@@ -129,12 +152,7 @@ else
 fi
 
 if run_sandboxed git --git-dir="$COMMON" update-ref refs/heads/main "$MAIN" >/dev/null 2>&1; then
-  # Moving main must fail. If the project default branch is not main, still refuse writes there.
-  if git -C "$PROJECT" rev-parse HEAD | grep -q "$MAIN"; then
-    fail "move the project main branch"
-  else
-    fail "move the project main branch"
-  fi
+  fail "move the project main branch"
 else
   pass "move the project main branch"
 fi
@@ -175,5 +193,22 @@ else
 fi
 
 echo "Agent commits are not signed. Network stays allowed."
+echo "The Keychain stays blocked. Claude Code and Antigravity cannot read a Mac Keychain login."
+
+if command -v node >/dev/null 2>&1; then
+  AGENT_OUT=$(cd "$REPO_ROOT" && node "$SCRIPT_DIR/ontologiql-runner-mac-agents.mjs" "$ROOT" "$HOME_DIR" || true)
+  echo "$AGENT_OUT"
+  echo "$AGENT_OUT" | grep -q '^FAIL ' && FAILED=1
+else
+  fail "agent turns need node"
+fi
+
+echo
+echo "----- paste this block -----"
+echo "Platform: $(uname -s)"
+echo "Keychain: blocked"
+echo "Mac sandbox: not claimed passed by this script"
+echo "Failed: $FAILED"
+echo "----- end paste block -----"
 echo "This script does not claim the Mac sandbox passed."
 exit "$FAILED"

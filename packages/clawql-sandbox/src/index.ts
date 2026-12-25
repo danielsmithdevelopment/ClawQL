@@ -46,6 +46,7 @@ export {
 export {
   buildRunnerAgentSeatbeltProfile,
   sandboxExecArgv,
+  RUNNER_KEYCHAIN_MACH_SERVICES,
   type RunnerAgentSeatbeltInput,
 } from "./seatbelt-profile.js";
 export { realSandboxPath, seatbeltSubpathLiteral } from "./seatbelt-paths.js";

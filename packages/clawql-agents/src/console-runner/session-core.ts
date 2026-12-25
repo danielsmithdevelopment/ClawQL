@@ -25,13 +25,16 @@ import {
   sessionNpmCacheDir,
   sessionThreadTempDir,
 } from "./customer-workspace.js";
+import { selectedAcpSessionMode } from "./acp-mode.js";
 import {
   CONSOLE_RUNNER_AGENT_STATE_DIRS,
+  CONSOLE_RUNNER_AGENT_STATE_FILES,
   CONSOLE_RUNNER_INNER_SANDBOX,
   applyInnerSandboxLaunch,
   innerSandboxUnavailableReason,
   isConsoleRunnerAgentId,
   otherConsoleRunnerAgentStateDirs,
+  otherConsoleRunnerAgentStateFiles,
 } from "./launch-table.js";
 import { agentGitEnv } from "./safe-git.js";
 import { resolveRunnerModelSecretEnv } from "./model-secrets.js";
@@ -201,6 +204,10 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       agent && isConsoleRunnerAgentId(agent)
         ? CONSOLE_RUNNER_AGENT_STATE_DIRS[agent].map((dir) => join(homedir(), dir))
         : [];
+    const stateFiles =
+      agent && isConsoleRunnerAgentId(agent)
+        ? CONSOLE_RUNNER_AGENT_STATE_FILES[agent].map((file) => join(homedir(), file))
+        : [];
     const threadTempDir = sessionThreadTempDir(session.sessionId, launchEnv);
     const npmCacheDir = sessionNpmCacheDir(session.sessionId, launchEnv);
     const profile = buildRunnerAgentSeatbeltProfile({
@@ -208,8 +215,12 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       gitCommonDir: realSandboxPath(record.commonDir),
       sessionGitDir: realSandboxPath(record.gitDir),
       agentStateDirs: stateDirs,
+      agentStateFiles: stateFiles,
       otherAgentStateDirs: otherConsoleRunnerAgentStateDirs(agent).map((dir) =>
         join(homedir(), dir)
+      ),
+      otherAgentStateFiles: otherConsoleRunnerAgentStateFiles(agent).map((file) =>
+        join(homedir(), file)
       ),
       otherSessionWorkDirs: otherSessionWorkDirs(home, session.sessionId),
       threadTempDir,
@@ -419,11 +430,20 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           ) {
             const innerMode = CONSOLE_RUNNER_INNER_SANDBOX[session.codingAgent].acpMode;
             if (innerMode) {
-              yield* acp.setConfigOption({
-                sessionId: created.sessionId,
-                configId: "mode",
-                value: innerMode,
-              });
+              let selected = selectedAcpSessionMode(created);
+              if (selected !== innerMode) {
+                const updated = yield* acp.setConfigOption({
+                  sessionId: created.sessionId,
+                  configId: "mode",
+                  value: innerMode,
+                });
+                selected = selectedAcpSessionMode(updated) ?? selectedAcpSessionMode(created);
+              }
+              if (selected !== innerMode) {
+                throw new Error(
+                  `Codex did not select ${innerMode}. The runner will not start the turn.`
+                );
+              }
             }
           }
           const applied = yield* applyAcpSessionModelEffect({

@@ -110,4 +110,23 @@ describe("safe git", () => {
     runSafeGit(record, ["commit", "-m", "solo"]);
     expect(runSafeGit(record, ["log", "-1", "--pretty=%s"]).trim()).toBe("solo");
   });
+
+  it("refuses to delete a thread work folder when its .git file is missing", () => {
+    const root = mkdtempSync(join(tmpdir(), "clawql-safe-git-keep-"));
+    const env = { CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" };
+    const worktree = resolveRunnerSessionWorkspace({
+      orgId: "org_live",
+      sessionId: "acs_keep",
+      env,
+    });
+    ensureStandaloneSessionRepo({ orgId: "org_live", sessionId: "acs_keep", worktree, env });
+    writeFileSync(join(worktree, "customer.txt"), "keep me\n");
+    const gitFile = join(worktree, ".git");
+    execFileSync("rm", ["-f", gitFile]);
+    expect(() =>
+      ensureStandaloneSessionRepo({ orgId: "org_live", sessionId: "acs_keep", worktree, env })
+    ).toThrow(/will not delete that folder/);
+    expect(existsSync(worktree)).toBe(true);
+    expect(readFileSync(join(worktree, "customer.txt"), "utf8")).toBe("keep me\n");
+  });
 });
