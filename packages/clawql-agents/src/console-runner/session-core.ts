@@ -37,6 +37,7 @@ import {
   otherConsoleRunnerAgentStateFiles,
 } from "./launch-table.js";
 import { agentGitEnv } from "./safe-git.js";
+import { claudeAuthEnv } from "./claude-auth.js";
 import { resolveRunnerModelSecretEnv } from "./model-secrets.js";
 import { permissionRequestDetails, permissionTimeoutMs } from "./permission-digest.js";
 import {
@@ -188,15 +189,20 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     launchEnv: NodeJS.ProcessEnv,
     workspaceMode: "hosted" | "customer"
   ): ConsoleRunnerLaunch => {
-    if (!ourSandboxOn(launchEnv, workspaceMode)) return launch;
+    if (!ourSandboxOn(launchEnv, workspaceMode)) {
+      if (session.codingAgent === "claude") {
+        return { ...launch, env: { ...launch.env, ...claudeAuthEnv(launchEnv) } };
+      }
+      return launch;
+    }
     const home = runnerHome(launchEnv);
     const record = assertWorktreeMatchesStoredRecord(session.sessionId, launchEnv);
     const agent = session.codingAgent;
-    const adjusted = applyInnerSandboxLaunch(agent, launch, true);
+    const adjusted = applyInnerSandboxLaunch(agent, launch, true, launchEnv);
     if (!adjusted) {
       throw new CustomerWorkspaceError(
         "agent_unavailable",
-        innerSandboxUnavailableReason(agent, true) ??
+        innerSandboxUnavailableReason(agent, true, launchEnv) ??
           "This agent cannot start inside the runner sandbox."
       );
     }
@@ -238,6 +244,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       args: argv,
       env: {
         ...adjusted.env,
+        ...(agent === "claude" ? claudeAuthEnv(launchEnv) : {}),
         ...agentGitEnv(record),
         TMPDIR: threadTempDir,
         TMP: threadTempDir,

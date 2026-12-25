@@ -136,6 +136,19 @@ export {
   resolveConsoleRunnerLaunch,
 } from "./launch-table.js";
 export {
+  ANTHROPIC_API_KEY,
+  CLAUDE_AUTH_COMMAND,
+  CLAUDE_CODE_OAUTH_TOKEN,
+  claudeAuthEnv,
+  claudeAuthPath,
+  claudeMacUnavailableReason,
+  clearClaudeAuth,
+  isClaudeAuthKind,
+  readClaudeAuth,
+  writeClaudeAuth,
+} from "./claude-auth.js";
+export type { ClaudeAuthKind, ClaudeAuthRecord } from "./claude-auth.js";
+export {
   permissionArgumentDigest,
   permissionRequestDetails,
   permissionTimeoutMs,
@@ -171,3 +184,5 @@ export {
   writeRunnerCredentials,
   writeRunnerProjects,
 } from "./runner-files.js";
+export { agentGitEnv } from "./safe-git.js";
+export { filterAcpChildEnv } from "../acp/child-env.js";

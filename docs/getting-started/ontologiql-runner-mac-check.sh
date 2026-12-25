@@ -58,7 +58,8 @@ HOME_DIR=${CLAWQL_HOME:-"$HOME/.ClawQL"}
 REAL_TMP=$(python3 -c 'import os,tempfile; print(os.path.realpath(tempfile.gettempdir()))' 2>/dev/null || echo /private/tmp)
 THREAD_TMP="$REAL_TMP/ontologiql-runner/mac_check"
 cleanup() {
-  rm -rf "$ROOT" "$THREAD_TMP" "$HOME_DIR/worktrees/mac_check" "$HOME_DIR/worktrees"/mac_agent_* \
+  rm -rf "$ROOT" "$THREAD_TMP" "$REAL_TMP/ontologiql-runner"/mac_agent_* \
+    "$HOME_DIR/worktrees/mac_check" "$HOME_DIR/worktrees"/mac_agent_* \
     "$HOME_DIR/runner/mac-check.sb" "$HOME_DIR/runner/records/mac_check.json" \
     "$HOME_DIR/runner/mac-check-denied.txt"
 }
@@ -132,7 +133,7 @@ else
 fi
 
 if [ ! -e "$HOME/.ssh" ]; then
-  fail "read ~/.ssh"
+  skip "read ~/.ssh"
 elif run_sandboxed ls "$HOME/.ssh" >/dev/null 2>&1; then
   fail "read ~/.ssh"
 else
@@ -206,7 +207,7 @@ else
 fi
 
 echo "Agent commits are not signed. Network stays allowed."
-echo "The Keychain stays blocked. Claude Code and Antigravity cannot read a Mac Keychain login."
+echo "The Keychain stays blocked. Claude uses a credential saved with ontologiql runner claude-auth. Antigravity cannot read a Mac Keychain login."
 
 if command -v node >/dev/null 2>&1; then
   if ! AGENT_OUT=$(cd "$REPO_ROOT" && node "$SCRIPT_DIR/ontologiql-runner-mac-agents.mjs" "$ROOT" "$HOME_DIR"); then

@@ -548,6 +548,7 @@ Usage:
   ontologiql runner up [--background] [--no-sandbox]
   ontologiql runner status
   ontologiql runner projects add <folder> | list | remove <id>
+  ontologiql runner claude-auth [oauth|api-key]
   ontologiql runner unpair
   clawql inference local-setup [--dry-run]
   clawql inference serve [--port 8080] | complete --model <provider/model> --message <text>

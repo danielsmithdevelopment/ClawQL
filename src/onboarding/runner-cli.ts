@@ -9,8 +9,13 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  ANTHROPIC_API_KEY,
+  CLAUDE_AUTH_COMMAND,
+  CLAUDE_CODE_OAUTH_TOKEN,
   assertProjectFolderAllowed,
+  clearClaudeAuth,
   clearRunnerCredentials,
+  isClaudeAuthKind,
   newProjectId,
   projectDisplayName,
   readRunnerCredentials,
@@ -18,16 +23,21 @@ import {
   runnerHome,
   runCloudClient,
   runRunnerSandboxProbe,
+  writeClaudeAuth,
   writeRunnerCredentials,
   writeRunnerProjects,
   RunnerDisconnectedError,
+  type ClaudeAuthKind,
 } from "clawql-agents";
 import { PRODUCT_CLOUD_ORIGIN } from "clawql-core";
+
+import { promptSecret } from "./prompt-secret.js";
 
 export const RUNNER_HELP = `ontologiql runner pair --code <code> [--url https://cloud.ontologiql.com] [--label <name>]
 ontologiql runner up [--background] [--no-sandbox]
 ontologiql runner status
 ontologiql runner projects add <folder> | list | remove <id>
+ontologiql runner claude-auth [oauth|api-key]
 ontologiql runner unpair`;
 
 const RUNNER_VERSION = "8.0.0";
@@ -109,6 +119,17 @@ export function startLaunchAgent(env: NodeJS.ProcessEnv = process.env): void {
   }
 }
 
+async function promptKind(message: string): Promise<string> {
+  const { createInterface } = await import("node:readline/promises");
+  const { stdin, stdout } = await import("node:process");
+  const rl = createInterface({ input: stdin, output: stdout });
+  try {
+    return await rl.question(`${message}: `);
+  } finally {
+    rl.close();
+  }
+}
+
 function runnerPidPath(env: NodeJS.ProcessEnv): string {
   return join(runnerHome(env), "runner", "runner.pid");
 }
@@ -172,6 +193,8 @@ export async function runRunnerCli(input: {
   readonly flags: Record<string, string | boolean>;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: typeof fetch;
+  readonly readSecret?: (message: string) => Promise<string>;
+  readonly readKind?: () => Promise<string>;
 }): Promise<number> {
   const env = input.env ?? process.env;
   const sub = input.subcmd ?? "";
@@ -281,10 +304,60 @@ export async function runRunnerCli(input: {
     return 1;
   }
 
+  if (sub === "claude-auth") {
+    const requested = (input.rest[0] ?? "").trim().toLowerCase();
+    let kind: ClaudeAuthKind | null =
+      requested === "oauth"
+        ? CLAUDE_CODE_OAUTH_TOKEN
+        : requested === "api-key"
+          ? ANTHROPIC_API_KEY
+          : requested && isClaudeAuthKind(requested)
+            ? requested
+            : null;
+    if (!kind) {
+      if (requested) {
+        console.error(`Usage: ${CLAUDE_AUTH_COMMAND} [oauth|api-key]`);
+        return 1;
+      }
+      const chosen = (
+        input.readKind
+          ? await input.readKind()
+          : await promptKind("Save CLAUDE_CODE_OAUTH_TOKEN (oauth) or ANTHROPIC_API_KEY (api-key)")
+      )
+        .trim()
+        .toLowerCase();
+      kind =
+        chosen === "oauth" || chosen === CLAUDE_CODE_OAUTH_TOKEN.toLowerCase()
+          ? CLAUDE_CODE_OAUTH_TOKEN
+          : chosen === "api-key" || chosen === ANTHROPIC_API_KEY.toLowerCase()
+            ? ANTHROPIC_API_KEY
+            : null;
+      if (!kind) {
+        console.error(`Usage: ${CLAUDE_AUTH_COMMAND} [oauth|api-key]`);
+        return 1;
+      }
+    }
+    const secret = (
+      await (input.readSecret ?? promptSecret)(
+        kind === CLAUDE_CODE_OAUTH_TOKEN
+          ? "Paste CLAUDE_CODE_OAUTH_TOKEN"
+          : "Paste ANTHROPIC_API_KEY"
+      )
+    ).trim();
+    if (!secret) {
+      console.error("No Claude credential was saved.");
+      return 1;
+    }
+    writeClaudeAuth({ kind, value: secret }, env);
+    console.log(`Saved ${kind} for Claude on this runner.`);
+    return 0;
+  }
+
   if (sub === "unpair") {
     removeLaunchAgent(env);
     stopRunningRunner(env);
     clearRunnerCredentials(env);
+    clearClaudeAuth(env);
     console.log("This computer is no longer paired.");
     return 0;
   }

@@ -1,5 +1,9 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { CLAUDE_AUTH_COMMAND, CLAUDE_CODE_OAUTH_TOKEN, writeClaudeAuth } from "./claude-auth.js";
 import {
   CONSOLE_RUNNER_AGENT_AI_PROVIDER,
   CONSOLE_RUNNER_AGENT_IDS,
@@ -66,14 +70,26 @@ describe("launch-table", () => {
     expect(otherConsoleRunnerAgentStateFiles("claude")).not.toContain(".claude.json");
   });
 
-  it("marks Claude and Antigravity unavailable on Mac while the Keychain stays blocked", () => {
-    expect(macSandboxUnavailableReason("claude", true)).toMatch(/Keychain/);
-    expect(macSandboxUnavailableReason("antigravity", true)).toMatch(/Keychain/);
-    expect(macSandboxUnavailableReason("claude", false)).toBeNull();
+  it("marks Claude unavailable on Mac until the runner saves a documented credential", () => {
+    const empty = { CLAWQL_HOME: mkdtempSync(join(tmpdir(), "clawql-claude-empty-")) };
+    expect(macSandboxUnavailableReason("claude", true, empty)).toContain(CLAUDE_AUTH_COMMAND);
+    expect(macSandboxUnavailableReason("claude", true, empty)).toMatch(/Keychain/);
+    expect(macSandboxUnavailableReason("claude", false, empty)).toBeNull();
     expect(
-      applyInnerSandboxLaunch("claude", { command: "claude-agent-acp", args: [] }, true)
+      applyInnerSandboxLaunch("claude", { command: "claude-agent-acp", args: [] }, true, empty)
     ).toBeNull();
-    expect(CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN.claude).toMatch(/cannot read that login/);
+    const saved = { CLAWQL_HOME: mkdtempSync(join(tmpdir(), "clawql-claude-saved-")) };
+    writeClaudeAuth({ kind: CLAUDE_CODE_OAUTH_TOKEN, value: "oauth-secret" }, saved);
+    expect(macSandboxUnavailableReason("claude", true, saved)).toBeNull();
+    expect(
+      applyInnerSandboxLaunch("claude", { command: "claude-agent-acp", args: [] }, true, saved)
+    ).toEqual({ command: "claude-agent-acp", args: [], env: {} });
+  });
+
+  it("keeps Antigravity unavailable on Mac while the Keychain stays blocked", () => {
+    expect(macSandboxUnavailableReason("antigravity", true)).toMatch(/Keychain/);
+    expect(CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN.antigravity).toMatch(/Keychain/);
+    expect(CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN.claude).toBeUndefined();
   });
 
   it("points Goose and FX at their documented file stores instead of the Keychain", () => {
@@ -96,7 +112,7 @@ describe("launch-table", () => {
       (id) => innerSandboxUnavailableReason(id, true) != null
     );
     for (const id of blocked) {
-      if (CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN[id]) continue;
+      if (CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN[id] || id === "claude") continue;
       expect(CONSOLE_RUNNER_INNER_SANDBOX[id].startsOwnSandbox).toBe(true);
       expect(applyInnerSandboxLaunch(id, { command: id, args: [] }, true)).toBeNull();
     }

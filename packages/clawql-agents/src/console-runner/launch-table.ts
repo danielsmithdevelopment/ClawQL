@@ -12,6 +12,8 @@ import { access, readFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { delimiter, join } from "node:path";
 
+import { claudeMacUnavailableReason, readClaudeAuth } from "./claude-auth.js";
+
 export const CONSOLE_RUNNER_AGENT_IDS = [
   "claude",
   "codex",
@@ -213,8 +215,6 @@ export const CONSOLE_RUNNER_AGENT_STATE_FILES: Readonly<
 export const CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN: Readonly<
   Partial<Record<ConsoleRunnerAgentId, string>>
 > = {
-  claude:
-    "Claude Code stores the Mac login in the Keychain. The runner keeps the Keychain blocked, including ~/Library/Keychains and the Keychain Mach services, so Claude Code cannot read that login on this Mac.",
   antigravity:
     "Antigravity CLI stores the Mac login in the Keychain. The runner keeps the Keychain blocked, so Antigravity cannot log in on this Mac.",
 };
@@ -293,17 +293,22 @@ export function otherConsoleRunnerAgentStateFiles(agentId: string | null): strin
 
 export function macSandboxUnavailableReason(
   codingAgent: string | null,
-  ourSandboxOn: boolean
+  ourSandboxOn: boolean,
+  env: NodeJS.ProcessEnv = process.env
 ): string | null {
   if (!ourSandboxOn || !codingAgent || !isConsoleRunnerAgentId(codingAgent)) return null;
+  if (codingAgent === "claude") {
+    return readClaudeAuth(env) ? null : claudeMacUnavailableReason(env);
+  }
   return CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN[codingAgent] ?? null;
 }
 
 export function innerSandboxUnavailableReason(
   codingAgent: string | null,
-  ourSandboxOn: boolean
+  ourSandboxOn: boolean,
+  env: NodeJS.ProcessEnv = process.env
 ): string | null {
-  const keychain = macSandboxUnavailableReason(codingAgent, ourSandboxOn);
+  const keychain = macSandboxUnavailableReason(codingAgent, ourSandboxOn, env);
   if (keychain) return keychain;
   if (!ourSandboxOn || !codingAgent || !isConsoleRunnerAgentId(codingAgent)) return null;
   const policy = CONSOLE_RUNNER_INNER_SANDBOX[codingAgent];
@@ -318,9 +323,10 @@ export function innerSandboxUnavailableReason(
 export function applyInnerSandboxLaunch(
   codingAgent: string | null,
   launch: ConsoleRunnerResolvedLaunch,
-  ourSandboxOn: boolean
+  ourSandboxOn: boolean,
+  env: NodeJS.ProcessEnv = process.env
 ): ConsoleRunnerResolvedLaunch | null {
-  if (innerSandboxUnavailableReason(codingAgent, ourSandboxOn)) return null;
+  if (innerSandboxUnavailableReason(codingAgent, ourSandboxOn, env)) return null;
   if (!ourSandboxOn || !codingAgent || !isConsoleRunnerAgentId(codingAgent)) return launch;
   const policy = CONSOLE_RUNNER_INNER_SANDBOX[codingAgent];
   return {
@@ -531,7 +537,7 @@ export async function listConsoleRunnerAgentAvailability(
   const rows = [];
   for (const row of CONSOLE_RUNNER_AGENT_LAUNCH) {
     const launch = await resolveConsoleRunnerLaunch(row.id, null, env);
-    const inner = innerSandboxUnavailableReason(row.id, ourSandboxOn);
+    const inner = innerSandboxUnavailableReason(row.id, ourSandboxOn, env);
     rows.push({
       id: row.id,
       label: row.label,

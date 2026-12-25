@@ -1,9 +1,9 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-import { writeRunnerCredentials } from "clawql-agents";
+import { claudeAuthPath, readClaudeAuth, writeRunnerCredentials } from "clawql-agents";
 
 import { runRunnerCli, runnerBackgroundArgv } from "./runner-cli.js";
 
@@ -47,5 +47,31 @@ describe("runner cli", () => {
     err.mockRestore();
     expect(printed).not.toContain("Runner started in the background.");
     expect(code).toBe(1);
+  });
+
+  it("saves a Claude credential at mode 0600 and never prints it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "clawql-runner-claude-"));
+    const secret = "oauth-secret-value";
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const err = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const code = await runRunnerCli({
+      subcmd: "claude-auth",
+      rest: ["oauth"],
+      flags: {},
+      env: { CLAWQL_HOME: root },
+      readSecret: async () => secret,
+    });
+    const printed = [...log.mock.calls, ...err.mock.calls].map((row) => String(row[0])).join("\n");
+    log.mockRestore();
+    err.mockRestore();
+    expect(code).toBe(0);
+    expect(printed).toContain("Saved CLAUDE_CODE_OAUTH_TOKEN for Claude on this runner.");
+    expect(printed).not.toContain(secret);
+    expect(statSync(claudeAuthPath({ CLAWQL_HOME: root })).mode & 0o777).toBe(0o600);
+    expect(readClaudeAuth({ CLAWQL_HOME: root })).toEqual({
+      kind: "CLAUDE_CODE_OAUTH_TOKEN",
+      value: secret,
+    });
+    expect(readFileSync(claudeAuthPath({ CLAWQL_HOME: root }), "utf8")).toContain(secret);
   });
 });
