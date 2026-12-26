@@ -69,6 +69,28 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
     expect(claims.aiProvider).toBe("anthropic");
   });
 
+  it("puts the thread owner on the turn token", async () => {
+    const { validateAgentChatTurnTokenEffect } = await import("clawql-auth");
+    const env = {
+      CLAWQL_MANAGED_GATEWAY_URL: "https://gw.example.com/",
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: "test-mcp-oauth-signing-secret-32b!!",
+    } as NodeJS.ProcessEnv;
+    const injection = await Effect.runPromise(
+      resolveAgentChatMcpInjectionEffect({
+        orgId: ORG,
+        sessionId: SESSION,
+        ownerUserId: "user-owner",
+        env,
+      })
+    );
+    const auth = injection.servers[0]?.headers?.Authorization ?? "";
+    const token = auth.replace(/^Bearer\s+/i, "");
+    const claims = await Effect.runPromise(
+      validateAgentChatTurnTokenEffect({ bearerToken: token, env })
+    );
+    expect(claims.ownerUserId).toBe("user-owner");
+  });
+
   it("mints a per-turn Bearer bound to org+session (not a static env token)", async () => {
     const injection = await Effect.runPromise(
       resolveAgentChatMcpInjectionEffect({

@@ -1154,6 +1154,14 @@ describe("T10 coding-agent turns on the customer's computer", () => {
     expect(providers.find((row) => row.id === "claude")?.available).toBe(true);
   });
 
+  it("passes the thread owner into hosted runner MCP injection", async () => {
+    const source = await readFile(
+      new URL("./agent-chat-turn/hosted-runner-turn.ts", import.meta.url),
+      "utf8"
+    );
+    expect(source).toContain("ownerUserId: session.createdByUserId");
+  });
+
   it("clears a change that no longer exists", async () => {
     const paired = await pair(ORG_A, "user-a");
     const started = await Effect.runPromise(
