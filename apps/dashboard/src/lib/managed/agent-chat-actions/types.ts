@@ -57,6 +57,7 @@ export type AgentChatPostBody = {
   expiresAt?: string;
   ttlHours?: number;
   linkId?: string;
+  memoryEnabled?: boolean;
 };
 
 export type AgentChatOrgAuth = Extract<

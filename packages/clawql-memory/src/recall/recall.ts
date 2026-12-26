@@ -238,14 +238,20 @@ export async function executeMemoryRecall(input: MemoryRecallInput): Promise<Mem
   return Effect.runPromise(executeMemoryRecallEffect(input));
 }
 
+export type MemoryRecallCoreOptions = {
+  /** Explicit requester for visibility filtering when no MCP request context is active. */
+  readonly requesterUserId?: string | null;
+};
+
 /** Recall body (vault path already resolved) — delegates to Effect core program. */
 export async function executeMemoryRecallCore(
   vault: string,
-  input: MemoryRecallInput
+  input: MemoryRecallInput,
+  options?: MemoryRecallCoreOptions
 ): Promise<MemoryRecallResult> {
   const { runMemoryEffect } = await import("../effect/memory-effect-runtime.js");
   const { executeMemoryRecallCoreEffect } = await import("../effect/memory-recall-effect.js");
-  return runMemoryEffect(executeMemoryRecallCoreEffect(vault, input));
+  return runMemoryEffect(executeMemoryRecallCoreEffect(vault, input, options));
 }
 
 // Re-export vault scan helpers used by integration tests

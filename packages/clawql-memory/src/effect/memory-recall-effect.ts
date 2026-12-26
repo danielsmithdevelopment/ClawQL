@@ -7,6 +7,7 @@ import { isOkfRetracted, isOkfStale, parseVaultFrontmatter } from "../okf/frontm
 import {
   mapVaultResultToNormalizedHit,
   resolveMemoryRecallSources,
+  type MemoryRecallCoreOptions,
   type MemoryRecallInput,
   type MemoryRecallResult,
   type MemoryRecallSource,
@@ -118,9 +119,14 @@ export type MemoryRecallServices = EmbeddingService | MemoryDbService;
 /** Full recall body as Effect.gen — db/embedding via infrastructure services. */
 export function executeMemoryRecallCoreEffect(
   vault: string,
-  input: MemoryRecallInput
+  input: MemoryRecallInput,
+  options?: MemoryRecallCoreOptions
 ): Effect.Effect<MemoryRecallResult, MemoryError, MemoryRecallServices> {
   return Effect.gen(function* () {
+    const requesterUserId =
+      options?.requesterUserId === undefined
+        ? requesterUserIdFromMcpContext()
+        : options.requesterUserId;
     yield* memoryFromPromise(async () => {
       const { runBeforeRecallVaultSync } = await import("../sync/vault-sync-hooks.js");
       await runBeforeRecallVaultSync();
@@ -277,7 +283,7 @@ export function executeMemoryRecallCoreEffect(
         filterReadableVaultPaths({
           vault,
           paths: mdFiles,
-          requesterUserId: requesterUserIdFromMcpContext(),
+          requesterUserId,
         })
       );
 
@@ -305,9 +311,9 @@ export function executeMemoryRecallCoreEffect(
           let text = d.text;
           if (isSharedCatalogPath(d.path)) {
             text = yield* memoryFromPromise(() =>
-              redactCatalogMarkdownForRequester({ vault, markdown: d.text })
+              redactCatalogMarkdownForRequester({ vault, markdown: d.text, requesterUserId })
             );
-          } else if (!canReadNoteMarkdown(d.text, requesterUserIdFromMcpContext())) {
+          } else if (!canReadNoteMarkdown(d.text, requesterUserId)) {
             continue;
           }
           const fm = parseVaultFrontmatter(text);
@@ -353,9 +359,9 @@ export function executeMemoryRecallCoreEffect(
           let readableText = text;
           if (isSharedCatalogPath(rel)) {
             readableText = yield* memoryFromPromise(() =>
-              redactCatalogMarkdownForRequester({ vault, markdown: text })
+              redactCatalogMarkdownForRequester({ vault, markdown: text, requesterUserId })
             );
-          } else if (!canReadNoteMarkdown(text, requesterUserIdFromMcpContext())) {
+          } else if (!canReadNoteMarkdown(text, requesterUserId)) {
             continue;
           }
           // OKF v0.2 — never surface retracted knowledge; down-weight stale/superseded.
@@ -494,7 +500,7 @@ export function executeMemoryRecallCoreEffect(
           if (text === undefined) continue;
           const fm = parseVaultFrontmatter(text);
           if (isOkfRetracted(fm)) continue;
-          if (!canReadNoteMarkdown(text, requesterUserIdFromMcpContext())) continue;
+          if (!canReadNoteMarkdown(text, requesterUserId)) continue;
           files.push({ rel: p, text, score: 0 });
           corpusTexts.push(text);
           textByRel.set(p, text);

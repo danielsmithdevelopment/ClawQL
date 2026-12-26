@@ -76,6 +76,8 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
   readonly ownerUserId?: string | null;
   readonly codingAgent?: string | null;
   readonly localModel?: boolean;
+  /** T15: untrusted IFC labels from quoted memory notes for gateway taint. */
+  readonly sessionIfcLabels?: readonly string[] | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatMcpInjection> =>
   Effect.gen(function* () {
@@ -110,6 +112,7 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
         sessionId,
         actorSub: input.actorSub,
         ownerUserId: input.ownerUserId,
+        sessionIfcLabels: input.sessionIfcLabels,
         aiProvider: aiProviderForConsoleAgent({
           agentId: input.codingAgent,
           localModel: input.localModel === true,

@@ -22,10 +22,11 @@ import {
   startSessionIdleWatcher,
 } from "./mcp-session-idle.js";
 import { createRegisteredMcpServer } from "../mcp/mcp-server-factory.js";
-import { runWithMcpRequestContext } from "../mcp/mcp-request-context.js";
+import { runWithMcpRequestContext, tenantScopedSessionId } from "../mcp/mcp-request-context.js";
 import { runWithAgentChatTurnContext } from "../mcp/agent-chat-turn-context.js";
 import { prefetchOrgConnectionSecrets } from "../provider-vault/org-connection-secrets.js";
 import {
+  accumulateNativeToolReadAfterSuccess,
   clearSessionLabelsSync,
   fireSessionEnd,
   fireSessionStart,
@@ -1078,6 +1079,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
             tokenUse?: string;
             aiProvider?: string;
             ownerUserId?: string;
+            sessionIfcLabels?: readonly string[];
           };
         }
       ).clawqlClaims;
@@ -1114,6 +1116,19 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         tokenUse: claimsForScope?.tokenUse,
         claimSessionId: claimsForScope?.sessionId,
       });
+      if (
+        claimsForScope?.tokenUse === "agent-chat-turn" &&
+        Array.isArray(claimsForScope.sessionIfcLabels) &&
+        claimsForScope.sessionIfcLabels.length > 0
+      ) {
+        const scoped = tenantScopedSessionId({ tenantId, sessionId: mcpSession });
+        accumulateNativeToolReadAfterSuccess({
+          toolName: "memory_recall",
+          success: true,
+          sessionId: scoped,
+          extraLabels: claimsForScope.sessionIfcLabels,
+        });
+      }
       try {
         await prefetchOrgConnectionSecrets(tenantId);
         await runWithOptionalX402Context(req, () =>

@@ -12,6 +12,7 @@ import {
 } from "@/lib/managed/live/agent-chat-turn";
 import { AgentChatSessionForbiddenError } from "@/lib/managed/live/agent-chat-session-lifecycle";
 
+import { authorizeActionSession } from "./session-auth";
 import type { AgentChatActionContext } from "./types";
 
 function isSessionForbiddenExit(exit: {
@@ -31,6 +32,8 @@ export async function handleClaimLocalComplete(ctx: AgentChatActionContext): Pro
   if (!body.sessionId?.trim() || !body.claimId?.trim()) {
     return NextResponse.json({ error: "sessionId and claimId are required" }, { status: 400 });
   }
+  const allowed = await authorizeActionSession({ auth, sessionId: body.sessionId.trim() });
+  if (!allowed.ok) return allowed.response;
   const claimed = await Effect.runPromiseExit(
     claimBrowserLocalCompleteEffect({
       orgId: auth.session.orgId,
@@ -50,6 +53,8 @@ export async function handleRecordLocalReply(ctx: AgentChatActionContext): Promi
   if (!body.sessionId?.trim() || !body.reply?.trim()) {
     return NextResponse.json({ error: "sessionId and reply are required" }, { status: 400 });
   }
+  const allowed = await authorizeActionSession({ auth, sessionId: body.sessionId.trim() });
+  if (!allowed.ok) return allowed.response;
   const recorded = await Effect.runPromiseExit(
     recordBrowserLocalReplyEffect({
       orgId: auth.session.orgId,
@@ -74,6 +79,8 @@ export async function handleRecordLocalFailure(ctx: AgentChatActionContext): Pro
   if (!body.sessionId?.trim() || !body.reason?.trim()) {
     return NextResponse.json({ error: "sessionId and reason are required" }, { status: 400 });
   }
+  const allowed = await authorizeActionSession({ auth, sessionId: body.sessionId.trim() });
+  if (!allowed.ok) return allowed.response;
   const recorded = await Effect.runPromiseExit(
     recordBrowserLocalFailureEffect({
       orgId: auth.session.orgId,

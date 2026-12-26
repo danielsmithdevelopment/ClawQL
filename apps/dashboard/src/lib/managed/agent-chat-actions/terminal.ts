@@ -12,6 +12,7 @@ import {
   writeAgentChatTerminalInput,
 } from "@/lib/managed/live/agent-chat-pty";
 
+import { authorizeActionSession } from "./session-auth";
 import type { AgentChatActionContext } from "./types";
 
 export async function handleAgentChatTerminalAction(
@@ -21,6 +22,8 @@ export async function handleAgentChatTerminalAction(
   if (!body.sessionId?.trim()) {
     return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
   }
+  const allowed = await authorizeActionSession({ auth, sessionId: body.sessionId.trim() });
+  if (!allowed.ok) return allowed.response;
   const actor = {
     orgId: auth.session.orgId,
     sessionId: body.sessionId.trim(),

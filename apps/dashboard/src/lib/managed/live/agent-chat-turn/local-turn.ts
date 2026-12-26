@@ -21,6 +21,7 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
+import { applyTurnContextToMessages } from "@/lib/managed/live/agent-chat-context";
 import {
   attachTurnCheckpointEffect,
   audit,
@@ -57,6 +58,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
   >;
   readonly beforeGitRef: string | null;
   readonly beforeUntrackedPaths: readonly string[] | null;
+  readonly turnContextText?: string | null;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env;
@@ -70,11 +72,12 @@ export const completeLocalAgentChatTurnEffect = (input: {
     const beforeGitRef = input.beforeGitRef;
     const beforeUntrackedPaths = input.beforeUntrackedPaths;
     try {
-      const messages = historyForLocal(session);
+      const baseMessages = historyForLocal(session);
       const meshHandoff = yield* meshLocalHandoffIfVerifiedEffect({
         orgId: input.orgId,
         model: modelId,
-        messages,
+        messages: baseMessages,
+        turnContextText: input.turnContextText,
         env,
       });
       if (meshHandoff) {
@@ -102,6 +105,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
         });
         return saved;
       }
+      const messages = applyTurnContextToMessages(baseMessages, input.turnContextText);
       const reply = yield* Effect.tryPromise({
         try: () =>
           completeLocalChat({

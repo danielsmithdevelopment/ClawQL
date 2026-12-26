@@ -3,7 +3,9 @@ import { NextResponse } from "next/server";
 
 import { Effect } from "effect";
 
+import { sessionIsAdmin } from "@/lib/api-auth";
 import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
+import { isAgentChatSessionForbiddenError } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import {
   hostedExecutionBlockedBody,
   isHostedExecutionBlockedError,
@@ -12,10 +14,16 @@ import { normalizeRepositoryInput } from "@/lib/managed/live/agent-chat-provisio
 import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
 import { peekBrowserLocalCompleteOrNullEffect } from "@/lib/managed/live/agent-chat-browser-local";
 
+import { authorizeActionSession } from "./session-auth";
 import type { AgentChatActionContext } from "./types";
 
 export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Promise<Response> {
   const { req, auth, body } = ctx;
+  const targetSessionId = body.sessionId?.trim() || "";
+  if (targetSessionId) {
+    const allowed = await authorizeActionSession({ auth, sessionId: targetSessionId });
+    if (!allowed.ok) return allowed.response;
+  }
   const repository = normalizeRepositoryInput(
     body.repository?.fullName
       ? {
@@ -35,20 +43,26 @@ export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Prom
       orgId: auth.session.orgId,
       actor: auth.session.email || auth.session.userId,
       actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
       detach: true,
       changeAgent: body.changeAgent === true,
       repository,
       repositoryId: body.repositoryId?.trim() || null,
       runnerId: body.runnerId?.trim() || null,
       projectId: body.projectId?.trim() || null,
+      ...(typeof body.memoryEnabled === "boolean" ? { memoryEnabled: body.memoryEnabled } : {}),
     })
   );
   if (exit._tag === "Failure") {
-    if (isHostedExecutionBlockedError(firstEffectFailureError(exit.cause))) {
+    const first = firstEffectFailureError(exit.cause);
+    if (isHostedExecutionBlockedError(first)) {
       return NextResponse.json(hostedExecutionBlockedBody(), { status: 409 });
     }
     const message = effectExitFailureMessage(exit, "Could not send message");
-    if (/Only the owner can run coding agents/.test(message)) {
+    if (
+      isAgentChatSessionForbiddenError(first) ||
+      /Only the owner can run coding agents/.test(message)
+    ) {
       return NextResponse.json({ error: message }, { status: 403 });
     }
     return NextResponse.json({ error: message }, { status: 400 });

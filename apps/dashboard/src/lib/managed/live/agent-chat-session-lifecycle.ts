@@ -5,11 +5,15 @@
  */
 import { randomBytes } from "node:crypto";
 
+import { agentChatThreadUsedPrivateNoteEffect } from "clawql-memory/visibility/private-thread";
 import { Effect } from "effect";
 
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
 import { clockTime } from "@/lib/managed/live/impersonation";
-import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+import {
+  resolveDashboardManagedHomeEffect,
+  resolveManagedStorePathEffect,
+} from "@/lib/managed/org-home";
 import { resolveAgentChatRepoBaseDirEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import { teardownSessionWorktreeEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
 import { postRemoteRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-host";
@@ -61,6 +65,14 @@ export class AgentChatSessionForbiddenError extends Error {
   }
 }
 
+export function isAgentChatSessionForbiddenError(error: unknown): boolean {
+  if (error instanceof AgentChatSessionForbiddenError) return true;
+  if (!error || typeof error !== "object") return false;
+  const name = "name" in error ? String((error as { name?: unknown }).name ?? "") : "";
+  const tag = "_tag" in error ? String((error as { _tag?: unknown })._tag ?? "") : "";
+  return name === "AgentChatSessionForbiddenError" || tag === "AgentChatSessionForbiddenError";
+}
+
 export function normalizeAgentChatSessionTitle(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const title = raw.trim().replace(/\s+/g, " ").slice(0, TITLE_MAX);
@@ -68,18 +80,176 @@ export function normalizeAgentChatSessionTitle(raw: unknown): string | null {
 }
 
 /**
- * Owner or org admin may mutate. Legacy rows without `createdByUserId` require admin
- * so any org member cannot rename/archive/delete/fork another person's thread.
+ * Shared thread access rule:
+ * - Private-note threads open for their owner only (T43).
+ * - Non-private threads open for their owner or an org admin.
+ * - Legacy threads without `createdByUserId` require org admin (and never open if private).
+ */
+export function canAccessAgentChatSession(input: {
+  readonly session: AgentChatSession;
+  readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
+  readonly usesPrivateNotes?: boolean;
+}): boolean {
+  const owner = input.session.createdByUserId?.trim() || "";
+  const actor = input.actorUserId?.trim() || "";
+  const isOwner = Boolean(owner && actor && owner === actor);
+  const isPrivate = input.usesPrivateNotes === true || input.session.usedPrivateNote === true;
+  if (isPrivate) {
+    return isOwner;
+  }
+  if (input.isAdmin) return true;
+  return isOwner;
+}
+
+/**
+ * True when the thread used a private note either on the journal row or in
+ * `Dashboard/agent-chat-private-threads.json`. Fails closed if the store cannot be read.
+ */
+export const agentChatSessionUsesPrivateNotesEffect = (input: {
+  readonly session: AgentChatSession;
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<boolean, never> =>
+  Effect.gen(function* () {
+    if (input.session.usedPrivateNote === true) return true;
+    const vault = yield* resolveDashboardManagedHomeEffect({
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!vault) return false;
+    return yield* agentChatThreadUsedPrivateNoteEffect({
+      vault,
+      sessionId: input.session.id,
+    }).pipe(Effect.catch(() => Effect.succeed(true)));
+  });
+
+/**
+ * One shared access check for every Agent Chat thread route and action.
+ */
+export const assertCanAccessAgentChatSessionEffect = (input: {
+  readonly session: AgentChatSession;
+  readonly orgId: string;
+  readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, AgentChatSessionForbiddenError> =>
+  Effect.gen(function* () {
+    const usesPrivateNotes = yield* agentChatSessionUsesPrivateNotesEffect({
+      session: input.session,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (
+      !canAccessAgentChatSession({
+        session: input.session,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+        usesPrivateNotes,
+      })
+    ) {
+      return yield* Effect.fail(
+        new AgentChatSessionForbiddenError(
+          usesPrivateNotes
+            ? "This thread used a private note and is only available to its owner."
+            : "You can only access your own Agent Chat threads."
+        )
+      );
+    }
+  });
+
+export const loadAuthorizedAgentChatSessionEffect = (input: {
+  readonly sessionId: string;
+  readonly orgId: string;
+  readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession | null, AgentChatSessionForbiddenError | Error> =>
+  Effect.gen(function* () {
+    const session = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (!session || session.deletedAt) return null;
+    yield* assertCanAccessAgentChatSessionEffect({
+      session,
+      orgId: input.orgId,
+      actorUserId: input.actorUserId,
+      isAdmin: input.isAdmin,
+      env: input.env,
+    });
+    return session;
+  });
+
+/** T43: admins may see that a private-note thread exists in lists, never its content. */
+export function redactPrivateSessionForAdminList(session: AgentChatSession): AgentChatSession {
+  return {
+    ...session,
+    usedPrivateNote: true,
+    messages: [],
+    activity: [],
+    changes: [],
+    queued: [],
+    pendingPermission: null,
+    lastPermissionDecision: null,
+    lastCommandResult: null,
+    lastBrowserCapture: null,
+    browserCaptures: [],
+    reason: null,
+  };
+}
+
+export const filterAgentChatSessionsForActorEffect = (input: {
+  readonly sessions: readonly AgentChatSession[];
+  readonly orgId: string;
+  readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession[], never> =>
+  Effect.gen(function* () {
+    const out: AgentChatSession[] = [];
+    for (const session of input.sessions) {
+      const usesPrivateNotes = yield* agentChatSessionUsesPrivateNotesEffect({
+        session,
+        orgId: input.orgId,
+        env: input.env,
+      });
+      if (
+        canAccessAgentChatSession({
+          session,
+          actorUserId: input.actorUserId,
+          isAdmin: input.isAdmin,
+          usesPrivateNotes,
+        })
+      ) {
+        out.push(session);
+      } else if (input.isAdmin && usesPrivateNotes) {
+        out.push(redactPrivateSessionForAdminList(session));
+      }
+    }
+    return out;
+  });
+
+/**
+ * Owner or org admin may mutate (private threads: owner only). Legacy rows without
+ * `createdByUserId` require admin so any org member cannot rename/archive/delete/fork
+ * another person's thread.
  */
 export function assertCanMutateAgentChatSession(input: {
   readonly session: AgentChatSession;
   readonly actorUserId?: string | null;
   readonly isAdmin?: boolean;
 }): void {
-  if (input.isAdmin) return;
-  const owner = input.session.createdByUserId?.trim() || "";
-  const actor = input.actorUserId?.trim() || "";
-  if (owner && actor && owner === actor) return;
+  if (
+    canAccessAgentChatSession({
+      session: input.session,
+      actorUserId: input.actorUserId,
+      isAdmin: input.isAdmin,
+    })
+  ) {
+    return;
+  }
   throw new AgentChatSessionForbiddenError();
 }
 
@@ -133,15 +303,13 @@ export const renameAgentChatSessionEffect = (input: {
     if (!existing || existing.deletedAt) {
       return yield* Effect.fail(new Error("Session not found"));
     }
-    try {
-      assertCanMutateAgentChatSession({
-        session: existing,
-        actorUserId: input.actorUserId,
-        isAdmin: input.isAdmin,
-      });
-    } catch (error) {
-      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
-    }
+    yield* assertCanAccessAgentChatSessionEffect({
+      session: existing,
+      orgId: input.orgId,
+      actorUserId: input.actorUserId,
+      isAdmin: input.isAdmin,
+      env: input.env,
+    });
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -194,15 +362,13 @@ export const archiveAgentChatSessionEffect = (input: {
     if (!existing || existing.deletedAt) {
       return yield* Effect.fail(new Error("Session not found"));
     }
-    try {
-      assertCanMutateAgentChatSession({
-        session: existing,
-        actorUserId: input.actorUserId,
-        isAdmin: input.isAdmin,
-      });
-    } catch (error) {
-      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
-    }
+    yield* assertCanAccessAgentChatSessionEffect({
+      session: existing,
+      orgId: input.orgId,
+      actorUserId: input.actorUserId,
+      isAdmin: input.isAdmin,
+      env: input.env,
+    });
     yield* Effect.promise(async () => {
       const { stopAgentChatDevServers } = await import("@/lib/managed/live/agent-chat-dev-server");
       await stopAgentChatDevServers({
@@ -266,15 +432,13 @@ export const deleteAgentChatSessionEffect = (input: {
     if (!existing || existing.deletedAt) {
       return yield* Effect.fail(new Error("Session not found"));
     }
-    try {
-      assertCanMutateAgentChatSession({
-        session: existing,
-        actorUserId: input.actorUserId,
-        isAdmin: input.isAdmin,
-      });
-    } catch (error) {
-      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
-    }
+    yield* assertCanAccessAgentChatSessionEffect({
+      session: existing,
+      orgId: input.orgId,
+      actorUserId: input.actorUserId,
+      isAdmin: input.isAdmin,
+      env: input.env,
+    });
     if (existing.runnerId && isHostedExecutionBlocked(input.env ?? process.env)) {
       yield* enqueueHostedRunnerControlEffect({
         orgId: input.orgId,
@@ -456,15 +620,13 @@ export const forkAgentChatSessionEffect = (input: {
     if (!existing || existing.deletedAt) {
       return yield* Effect.fail(new Error("Session not found"));
     }
-    try {
-      assertCanMutateAgentChatSession({
-        session: existing,
-        actorUserId: input.actorUserId,
-        isAdmin: input.isAdmin,
-      });
-    } catch (error) {
-      return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
-    }
+    yield* assertCanAccessAgentChatSessionEffect({
+      session: existing,
+      orgId: input.orgId,
+      actorUserId: input.actorUserId,
+      isAdmin: input.isAdmin,
+      env: input.env,
+    });
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -602,15 +764,13 @@ export const delegateAgentChatSessionEffect = (input: {
       return yield* Effect.fail(new Error("Session not found"));
     }
     if (input.fromBoundTurn !== true) {
-      try {
-        assertCanMutateAgentChatSession({
-          session: existing,
-          actorUserId: input.actorUserId,
-          isAdmin: input.isAdmin,
-        });
-      } catch (error) {
-        return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
-      }
+      yield* assertCanAccessAgentChatSessionEffect({
+        session: existing,
+        orgId: input.orgId,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+        env: input.env,
+      });
     }
     if (!existing.repository?.fullName?.trim() && !existing.projectId?.trim()) {
       return yield* Effect.fail(

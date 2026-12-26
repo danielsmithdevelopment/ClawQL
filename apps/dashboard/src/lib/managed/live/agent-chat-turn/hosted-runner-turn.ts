@@ -22,7 +22,10 @@ import {
   listRunnerHostedQueuedDrainSessionsEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
-import { childRepositoryConflict } from "@/lib/managed/live/agent-chat-session-lifecycle";
+import {
+  assertCanAccessAgentChatSessionEffect,
+  childRepositoryConflict,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import {
   HostedExecutionBlockedError,
   isHostedExecutionBlocked,
@@ -38,6 +41,13 @@ import {
   type RunnerRecord,
 } from "@/lib/managed/live/runners";
 
+import {
+  memoryRecallRequesterUserId,
+  mergeTurnContextIntoUserText,
+  resolveTurnMemoryContextEffect,
+  sessionTaintLabelsFromSession,
+  withheldTurnNotesNotice,
+} from "@/lib/managed/live/agent-chat-context";
 import { titleFromPrompt } from "./providers";
 import { saveSession } from "./save";
 
@@ -158,12 +168,14 @@ export const sendHostedCodingAgentTurnEffect = (input: {
   readonly modelId: string;
   readonly orgId: string;
   readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
   readonly env: NodeJS.ProcessEnv;
   readonly resume?: boolean;
   readonly runnerId?: string | null;
   readonly projectId?: string | null;
   readonly repositoryId?: string | null;
   readonly requestedFullName?: string | null;
+  readonly memoryEnabled?: boolean;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     if (!isHostedExecutionBlocked(input.env)) {
@@ -178,6 +190,19 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       : null;
     if (input.sessionId && !existing) {
       return yield* Effect.fail(new Error("Session not found"));
+    }
+    if (
+      existing &&
+      (input.isAdmin !== undefined ||
+        (Boolean(input.actorUserId?.trim()) && Boolean(existing.createdByUserId?.trim())))
+    ) {
+      yield* assertCanAccessAgentChatSessionEffect({
+        session: existing,
+        orgId: input.orgId,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+        env: input.env,
+      });
     }
     if (existing && !input.resume) {
       if (existing.status === "working" || existing.status === "waiting_approval") {
@@ -239,10 +264,56 @@ export const sendHostedCodingAgentTurnEffect = (input: {
         providerLabel: input.provider.label,
         modelId: input.modelId,
         createdByUserId: input.actorUserId?.trim() || null,
+        memoryEnabled: input.memoryEnabled,
       });
+    const effectiveMemoryEnabled =
+      typeof input.memoryEnabled === "boolean" ? input.memoryEnabled : session.memoryEnabled;
+    if (typeof input.memoryEnabled === "boolean") {
+      session = { ...session, memoryEnabled: input.memoryEnabled };
+    }
     if (!input.resume) {
       session = appendAgentChatMessage(session, "operator", input.prompt);
     }
+    const requesterUserId = memoryRecallRequesterUserId({
+      sessionOwnerUserId: session.createdByUserId,
+      actorUserId: input.actorUserId,
+    });
+    const turnMemory = yield* resolveTurnMemoryContextEffect({
+      orgId: input.orgId,
+      userId: requesterUserId,
+      sessionId: session.id,
+      query: input.prompt,
+      providerKind: "coding-agent",
+      providerId: input.provider.id,
+      env: input.env,
+      memoryEnabled: effectiveMemoryEnabled,
+    });
+    if (turnMemory.error) {
+      session = appendAgentChatMessage(session, "system", turnMemory.error);
+    }
+    const withheldNotice = withheldTurnNotesNotice(turnMemory.withheld, "runner-agent");
+    if (withheldNotice) {
+      session = appendAgentChatMessage(session, "system", withheldNotice);
+    }
+    if (turnMemory.usedLocalOnly) {
+      session = { ...session, localOnly: true };
+    }
+    if (turnMemory.usedPrivateNote) {
+      session = { ...session, usedPrivateNote: true };
+    }
+    if (turnMemory.sessionIfcLabels.length > 0) {
+      session = appendAgentChatActivity(
+        session,
+        "status",
+        "Memory notes quoted",
+        "Untrusted note text was included as quoted data for this turn.",
+        {
+          taintLabels: turnMemory.sessionIfcLabels,
+        }
+      );
+    }
+    const sessionIfcLabels = sessionTaintLabelsFromSession(session, turnMemory.sessionIfcLabels);
+    const runnerPrompt = mergeTurnContextIntoUserText(input.prompt, turnMemory.contextText);
     session = {
       ...session,
       providerId: input.provider.id,
@@ -270,6 +341,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       ownerUserId: session.createdByUserId,
       codingAgent: session.codingAgent,
       localModel: false,
+      sessionIfcLabels,
       env: injectionEnv,
     });
     const mcpInjection = mcpInjectionForCodingAgent(input.provider.id, gatewayInjection);
@@ -311,7 +383,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
     });
     const promptEvent = commandEnvelope(session.id, {
       type: "session.prompt",
-      text: input.prompt,
+      text: runnerPrompt,
       queued: false,
     });
     const envelopes = [startEvent, promptEvent];
