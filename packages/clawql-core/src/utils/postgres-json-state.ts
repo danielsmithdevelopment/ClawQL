@@ -73,6 +73,17 @@ export function resolveStateHome(env: NodeJS.ProcessEnv = process.env): string {
   return resolve(homedir(), ".ClawQL");
 }
 
+/**
+ * Postgres `clawql_state.home` key for this process. When `CLAWQL_STATE_HOME` is
+ * set, multiple hosts can share one namespace while keeping distinct `CLAWQL_HOME`
+ * trees for local path validation. Unset means the namespace equals `CLAWQL_HOME`.
+ */
+export function resolveStateNamespace(env: NodeJS.ProcessEnv = process.env): string {
+  const shared = env.CLAWQL_STATE_HOME?.trim();
+  if (shared) return resolve(shared);
+  return resolveStateHome(env);
+}
+
 export function isPathInsideHome(path: string, home: string): boolean {
   const absPath = resolve(path);
   const absHome = resolve(home);
@@ -745,13 +756,14 @@ export async function readPostgresJsonObject(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<Record<string, unknown> | null> {
   return runStatePromise(async () => {
-    const home = resolveStateHome(env);
-    const key = canonicalStatePath(path, home);
-    const orgId = orgIdFromStatePath(path, home);
+    const pathHome = resolveStateHome(env);
+    const stateHome = resolveStateNamespace(env);
+    const key = canonicalStatePath(path, pathHome);
+    const orgId = orgIdFromStatePath(path, pathHome);
     return withRoleTransaction(env, orgId, async (client) => {
       const result = await client.query<{ body: unknown }>(
         `SELECT body FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2`,
-        [home, key]
+        [stateHome, key]
       );
       if (result.rowCount === 0 || !result.rows[0]) return null;
       return parseBody(path, result.rows[0].body);
@@ -765,9 +777,10 @@ export async function writePostgresJsonObject(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
   await runStatePromise(async () => {
-    const home = resolveStateHome(env);
-    const key = canonicalStatePath(path, home);
-    const orgId = orgIdFromStatePath(path, home);
+    const pathHome = resolveStateHome(env);
+    const stateHome = resolveStateNamespace(env);
+    const key = canonicalStatePath(path, pathHome);
+    const orgId = orgIdFromStatePath(path, pathHome);
     await withRoleTransaction(env, orgId, async (client) => {
       await client.query(
         `INSERT INTO ${CLAWQL_STATE_TABLE} (home, path, org_id, version, body, updated_at)
@@ -777,7 +790,7 @@ export async function writePostgresJsonObject(
          version = ${CLAWQL_STATE_TABLE}.version + 1,
          body = EXCLUDED.body,
          updated_at = now()`,
-        [home, key, orgId, JSON.stringify(value)]
+        [stateHome, key, orgId, JSON.stringify(value)]
       );
     });
   });
@@ -789,9 +802,10 @@ export async function updatePostgresJsonObject(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<Record<string, unknown>> {
   return runStatePromise(async () => {
-    const home = resolveStateHome(env);
-    const key = canonicalStatePath(path, home);
-    const orgId = orgIdFromStatePath(path, home);
+    const pathHome = resolveStateHome(env);
+    const stateHome = resolveStateNamespace(env);
+    const key = canonicalStatePath(path, pathHome);
+    const orgId = orgIdFromStatePath(path, pathHome);
     for (let attempt = 0; attempt < 10_000; attempt++) {
       if (attempt > 0) {
         await new Promise((resolve) => setTimeout(resolve, Math.min(attempt, 20)));
@@ -799,7 +813,7 @@ export async function updatePostgresJsonObject(
       const snapshot = await withRoleTransaction(env, orgId, async (client) => {
         const existing = await client.query<{ body: unknown; version: string }>(
           `SELECT body, version FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2`,
-          [home, key]
+          [stateHome, key]
         );
         if (existing.rowCount === 0 || !existing.rows[0]) {
           return { current: null as Record<string, unknown> | null, version: 0n };
@@ -819,7 +833,7 @@ export async function updatePostgresJsonObject(
             `INSERT INTO ${CLAWQL_STATE_TABLE} (home, path, org_id, version, body, updated_at)
              VALUES ($1, $2, $3, 1, $4::jsonb, now())
              ON CONFLICT (home, path) DO NOTHING`,
-            [home, key, orgId, JSON.stringify(next)]
+            [stateHome, key, orgId, JSON.stringify(next)]
           );
           return (inserted.rowCount ?? 0) > 0;
         }
@@ -827,7 +841,7 @@ export async function updatePostgresJsonObject(
           `UPDATE ${CLAWQL_STATE_TABLE}
            SET body = $4::jsonb, version = version + 1, updated_at = now(), org_id = $3
            WHERE home = $1 AND path = $2 AND version = $5`,
-          [home, key, orgId, JSON.stringify(next), snapshot.version.toString()]
+          [stateHome, key, orgId, JSON.stringify(next), snapshot.version.toString()]
         );
         return (updated.rowCount ?? 0) > 0;
       });
@@ -853,7 +867,7 @@ export async function listPostgresJsonStatePathsForOrg(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string[]> {
   return runStatePromise(async () => {
-    const home = resolveStateHome(env);
+    const stateHome = resolveStateNamespace(env);
     const id = orgId.trim();
     if (!id) {
       throw new StateDatabaseError({
@@ -863,7 +877,7 @@ export async function listPostgresJsonStatePathsForOrg(
     return withRoleTransaction(env, id, async (client) => {
       const result = await client.query<{ path: string }>(
         `SELECT path FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 ORDER BY path`,
-        [home]
+        [stateHome]
       );
       return result.rows.map((row) => row.path);
     });
@@ -875,7 +889,7 @@ export async function listPostgresJsonStatePaths(
 ): Promise<string[]> {
   return runStatePromise(async () => {
     await ensureSchema(env);
-    const home = resolveStateHome(env);
+    const stateHome = resolveStateNamespace(env);
     const p = getSystemPool(env);
     const client = await p.connect();
     try {
@@ -884,7 +898,7 @@ export async function listPostgresJsonStatePaths(
       await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_SYSTEM_ROLE}`);
       const result = await client.query<{ path: string }>(
         `SELECT path FROM clawql_list_state_paths($1)`,
-        [home]
+        [stateHome]
       );
       await client.query("COMMIT");
       return result.rows.map((row) => row.path);
@@ -907,9 +921,10 @@ export async function readPostgresJsonStateRow(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<JsonStateRow | null> {
   return runStatePromise(async () => {
-    const home = resolveStateHome(env);
-    const key = canonicalStatePath(path, home);
-    const orgId = orgIdFromStatePath(path, home);
+    const pathHome = resolveStateHome(env);
+    const stateHome = resolveStateNamespace(env);
+    const key = canonicalStatePath(path, pathHome);
+    const orgId = orgIdFromStatePath(path, pathHome);
     return withRoleTransaction(env, orgId, async (client) => {
       const result = await client.query<{
         path: string;
@@ -918,7 +933,7 @@ export async function readPostgresJsonStateRow(
         body: unknown;
       }>(
         `SELECT path, org_id, version, body FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2`,
-        [home, key]
+        [stateHome, key]
       );
       const row = result.rows[0];
       if (!row) return null;

@@ -3,7 +3,7 @@
  * (CI job provides it).
  */
 import { spawn } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1249,9 +1249,10 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
     });
   }, 20_000);
 
-  it("persists agent-chat-cloud-turn signals in Postgres for two separate home dirs", async () => {
+  it("shares agent-chat-cloud-turn signals across hosts via CLAWQL_STATE_HOME", async () => {
     await withHome(async (homeA) => {
       const homeB = await mkdtemp(join(tmpdir(), "clawql-state-cloud-turn-b-"));
+      const clusterKey = await mkdtemp(join(tmpdir(), "clawql-state-cluster-"));
       const pathA = join(
         homeA,
         "orgs",
@@ -1268,39 +1269,64 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
         "agent-chat-cloud-turn",
         "sess-shared.json"
       );
-      await writeJsonObjectFileAtomic(pathA, {
-        sessionId: "sess-shared",
-        heartbeatAt: "2026-12-26T00:00:00.000Z",
-        server: "a",
-      });
-      const prev = process.env.CLAWQL_HOME;
-      process.env.CLAWQL_HOME = homeB;
-      await resetStatePostgresPoolForTests();
+      const relativePath = "orgs/org-a/Dashboard/agent-chat-cloud-turn/sess-shared.json";
+      const heartbeatAt = "2026-12-26T00:00:00.000Z";
+      const stopAt = "2026-12-26T00:00:05.000Z";
+
+      const prevHome = process.env.CLAWQL_HOME;
+      const prevCluster = process.env.CLAWQL_STATE_HOME;
+      process.env.CLAWQL_STATE_HOME = clusterKey;
       try {
-        await writeJsonObjectFileAtomic(pathB, {
+        process.env.CLAWQL_HOME = homeA;
+        await resetStatePostgresPoolForTests();
+        await writeJsonObjectFileAtomic(pathA, {
           sessionId: "sess-shared",
-          heartbeatAt: "2026-12-26T00:00:01.000Z",
-          server: "b",
+          heartbeatAt,
         });
-        expect(await readJsonObjectFile(pathB)).toMatchObject({ server: "b" });
+        await expect(access(pathA)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(access(pathB)).rejects.toMatchObject({ code: "ENOENT" });
+
+        process.env.CLAWQL_HOME = homeB;
+        await resetStatePostgresPoolForTests();
+        expect(await readJsonObjectFile(pathB)).toMatchObject({ heartbeatAt });
+
+        await updateJsonObject(pathB, (current) => ({
+          ...(current ?? {}),
+          sessionId: "sess-shared",
+          turnStopRequestedAt: stopAt,
+        }));
+
+        process.env.CLAWQL_HOME = homeA;
+        await resetStatePostgresPoolForTests();
+        expect(await readJsonObjectFile(pathA)).toMatchObject({
+          heartbeatAt,
+          turnStopRequestedAt: stopAt,
+        });
+
+        const orgARows = await queryStateAsRoleForTests({
+          role: "tenant",
+          orgId: "org-a",
+          sql: `SELECT home, path FROM clawql_state
+                WHERE path = $1 AND home = $2`,
+          params: [relativePath, clusterKey],
+        });
+        expect(orgARows.rows).toHaveLength(1);
+
+        const orgBRows = await queryStateAsRoleForTests({
+          role: "tenant",
+          orgId: "org-b",
+          sql: `SELECT path FROM clawql_state
+                WHERE path = $1`,
+          params: [relativePath],
+        });
+        expect(orgBRows.rows).toHaveLength(0);
       } finally {
-        process.env.CLAWQL_HOME = prev;
+        if (prevHome === undefined) delete process.env.CLAWQL_HOME;
+        else process.env.CLAWQL_HOME = prevHome;
+        if (prevCluster === undefined) delete process.env.CLAWQL_STATE_HOME;
+        else process.env.CLAWQL_STATE_HOME = prevCluster;
         await resetStatePostgresPoolForTests();
       }
-      expect(await readJsonObjectFile(pathA)).toMatchObject({ server: "a" });
-      const rows = await queryStateAsRoleForTests({
-        role: "tenant",
-        orgId: "org-a",
-        sql: `SELECT home, path, body->>'server' AS server
-              FROM clawql_state
-              WHERE path LIKE '%agent-chat-cloud-turn/sess-shared.json'
-              ORDER BY home`,
-      });
-      expect(rows.rows).toHaveLength(2);
-      expect((rows.rows as Array<{ server: string }>).map((row) => row.server).sort()).toEqual([
-        "a",
-        "b",
-      ]);
     });
   });
 
