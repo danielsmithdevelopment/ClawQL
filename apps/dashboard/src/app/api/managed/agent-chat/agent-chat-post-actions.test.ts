@@ -42,6 +42,8 @@ const PREVIOUSLY_ACCEPTED_ACTIONS = [
   "record_local_reply",
   "record_local_failure",
   "claim_local_complete",
+  "set_memory_enabled",
+  "save_to_memory",
 ] as const;
 
 describe("Agent Chat POST action lookup", () => {
