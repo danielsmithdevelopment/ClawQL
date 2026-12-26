@@ -7,9 +7,12 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import type { DocumentDataPolicy } from "clawql-core/data-policy";
 import { Effect } from "effect";
 
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
+import { redactTextForExternalShare } from "@/lib/managed/live/document-external-share";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   appendAgentChatActivity,
@@ -250,11 +253,15 @@ export function parseAgentChatGuestExpiry(input: {
   return expires.toISOString();
 }
 
-function recordedDecisions(session: AgentChatSession): AgentChatGuestDecision[] {
+function recordedDecisions(
+  session: AgentChatSession,
+  policy?: DocumentDataPolicy,
+  threadLocalOnly = false
+): AgentChatGuestDecision[] {
   const decisions: AgentChatGuestDecision[] = [];
   for (const row of session.activity ?? []) {
     if (!row.policyDecision) continue;
-    decisions.push(decisionFromActivity(row));
+    decisions.push(decisionFromActivity(row, policy, threadLocalOnly));
   }
   if (session.lastPermissionDecision) {
     const last = session.lastPermissionDecision;
@@ -362,9 +369,14 @@ export const GUEST_SECRET_REDACTIONS: ReadonlyArray<{
   },
 ];
 
-/** Drop absolute workspace paths, clone URLs, and secrets from guest-visible text. */
-export function redactAgentChatGuestText(text: string): string {
-  let next = text
+/** Drop absolute workspace paths, clone URLs, secrets, and withheld document text. */
+export function redactAgentChatGuestText(
+  text: string,
+  policy?: DocumentDataPolicy,
+  threadLocalOnly = false
+): string {
+  let next = redactTextForExternalShare(text, policy, threadLocalOnly);
+  next = next
     .replace(GUEST_CLONE_URL_RE, "[clone URL omitted]")
     .replace(GUEST_PATH_RE, "[path omitted]");
   for (const row of GUEST_SECRET_REDACTIONS) {
@@ -373,11 +385,15 @@ export function redactAgentChatGuestText(text: string): string {
   return next;
 }
 
-function decisionFromActivity(row: AgentChatActivity): AgentChatGuestDecision {
+function decisionFromActivity(
+  row: AgentChatActivity,
+  policy?: DocumentDataPolicy,
+  threadLocalOnly = false
+): AgentChatGuestDecision {
   return {
     id: row.id,
-    title: redactAgentChatGuestText(row.title),
-    detail: redactAgentChatGuestText(row.detail),
+    title: redactAgentChatGuestText(row.title, policy, threadLocalOnly),
+    detail: redactAgentChatGuestText(row.detail, policy, threadLocalOnly),
     at: row.at,
     outcome: row.policyDecision?.outcome ?? "parked",
     ruleId: row.policyDecision?.ruleId ?? null,
@@ -388,8 +404,10 @@ function decisionFromActivity(row: AgentChatActivity): AgentChatGuestDecision {
 /** Strip workspace, clone URLs, command output, pending argument JSON, and visual captures. */
 export function toAgentChatGuestView(
   session: AgentChatSession,
-  expiresAt: string
+  expiresAt: string,
+  policy?: DocumentDataPolicy
 ): AgentChatGuestView {
+  const threadLocalOnly = session.localOnly === true;
   return {
     scope: "read",
     readOnly: true,
@@ -404,13 +422,17 @@ export function toAgentChatGuestView(
     messages: session.messages.map((message) => ({
       id: message.id,
       role: message.role,
-      text: redactAgentChatGuestText(message.text),
+      text: redactAgentChatGuestText(message.text, policy, threadLocalOnly),
       at: message.at,
     })),
-    decisions: recordedDecisions(session),
+    decisions: recordedDecisions(session, policy, threadLocalOnly),
     pendingDecision: session.pendingPermission
       ? {
-          prompt: redactAgentChatGuestText(session.pendingPermission.prompt),
+          prompt: redactAgentChatGuestText(
+            session.pendingPermission.prompt,
+            policy,
+            threadLocalOnly
+          ),
           createdAt: session.pendingPermission.createdAt,
         }
       : null,
@@ -535,6 +557,14 @@ export const createAgentChatGuestLinkEffect = (input: {
     });
     if (!session || session.deletedAt) {
       return yield* Effect.fail(new AgentChatGuestLinkError("Session not found", 404));
+    }
+    if (session.localOnly) {
+      return yield* Effect.fail(
+        new AgentChatGuestLinkError(
+          "This thread used local-only document text and cannot be shared by guest link. Start a new thread.",
+          403
+        )
+      );
     }
     yield* refuseGuestLinkIfPrivateNoteUsed({
       session,
@@ -720,7 +750,11 @@ export const readAgentChatGuestViewEffect = (input: {
       orgId,
       env: input.env,
     });
-    return toAgentChatGuestView(session, record.expiresAt);
+    const policy = yield* loadManagedDocumentDataPolicyEffect({
+      orgId,
+      env: input.env,
+    });
+    return toAgentChatGuestView(session, record.expiresAt, policy);
   });
 
 export function refuseAgentChatGuestWrite(): AgentChatGuestLinkError {
