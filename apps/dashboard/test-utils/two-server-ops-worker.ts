@@ -6,7 +6,11 @@
  * directory, its own Postgres pool, and its own module-level Maps/Refs/timers.
  */
 import type { ConsoleToRunnerEnvelope } from "clawql-agents";
-import { resetStatePostgresPoolForTests, resolveStateNamespace } from "clawql-core";
+import {
+  pruneExpiredPostgresRateLimits,
+  resetStatePostgresPoolForTests,
+  resolveStateNamespace,
+} from "clawql-core";
 import { addOrgMemberEffect, createOrg } from "clawql-payments";
 import { Effect } from "effect";
 import type { Request as ExpressRequest, Response as ExpressResponse } from "express";
@@ -17,6 +21,7 @@ import {
   mutateAgentChatJournalEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+import { verifyManagedAuditChainEffect } from "@/lib/managed/live/audit-chain";
 import {
   getActiveImpersonationEffect,
   listDurableImpersonationAuditEffect,
@@ -76,6 +81,13 @@ export type OpsWorkerCall =
     }
   | { readonly op: "listSupportAuditRuntime"; readonly orgId: string }
   | { readonly op: "listDurableImpersonationAudit"; readonly orgId: string }
+  | { readonly op: "verifyAuditChain"; readonly orgId: string }
+  | { readonly op: "pruneExpiredRateLimits"; readonly nowMs: number }
+  | {
+      readonly op: "pollIdleRunnersBatch";
+      readonly orgId: string;
+      readonly runnerIds: readonly string[];
+    }
   | {
       readonly op: "enforceConsoleRateLimit";
       readonly route: ManagedRateLimitRoute;
@@ -316,6 +328,28 @@ async function handleCall(call: OpsWorkerCall): Promise<unknown> {
 
     case "listDurableImpersonationAudit":
       return Effect.runPromise(listDurableImpersonationAuditEffect({ orgId: call.orgId, env }));
+
+    case "verifyAuditChain":
+      return Effect.runPromise(verifyManagedAuditChainEffect({ orgId: call.orgId, env }));
+
+    case "pruneExpiredRateLimits":
+      return pruneExpiredPostgresRateLimits({ nowMs: call.nowMs, env });
+
+    case "pollIdleRunnersBatch": {
+      const results = await Promise.all(
+        call.runnerIds.map((runnerId) =>
+          Effect.runPromise(
+            acknowledgeAndListRunnerCommandsEffect({
+              orgId: call.orgId,
+              runnerId,
+              ack: null,
+              env,
+            })
+          )
+        )
+      );
+      return { polled: results.length, totalCommands: results.reduce((sum, r) => sum + r.length, 0) };
+    }
 
     case "enforceConsoleRateLimit": {
       const rlEnv = buildRateLimitEnv(env, call.route, call);

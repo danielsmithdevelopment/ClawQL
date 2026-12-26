@@ -273,7 +273,7 @@ describe.skipIf(!dbUrl)(
     }
 
     it("(c) support impersonation sessions and audit entries work consistently across Server A and Server B with zero disk files", async () => {
-      await withCluster(async ({ serverA, serverB, homeA, homeB }) => {
+      await withCluster(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
         const orgId = "org_ops_imp_a";
         const otherOrgId = "org_ops_imp_b";
 
@@ -366,11 +366,38 @@ describe.skipIf(!dbUrl)(
           op: "listDurableImpersonationAudit",
           orgId,
         });
-        expect(durableAuditOnA.map((e) => e.type)).toEqual([
-          "SUPPORT_IMPERSONATION_START",
-          "SUPPORT_IMPERSONATION_STOP",
+        expect(durableAuditOnA.map((e) => e.action)).toEqual([
+          "support.impersonation.start → member@imp.test",
+          "support.impersonation.stop → member@imp.test",
         ]);
-        expect(durableAuditOnA[1]?.prevHash).toBe(durableAuditOnA[0]?.contentHash);
+        expect(durableAuditOnA[0]?.seq).toBe(1);
+        expect(durableAuditOnA[1]?.seq).toBe(2);
+        expect(durableAuditOnA[1]?.prev_hash).toBe(durableAuditOnA[0]?.hash);
+
+        // Verify clawql_audit_chain hash-chain integrity from both replicas.
+        const [chainOnA, chainOnB] = await Promise.all([
+          serverA.call<{ status: string; entries: number }>({ op: "verifyAuditChain", orgId }),
+          serverB.call<{ status: string; entries: number }>({ op: "verifyAuditChain", orgId }),
+        ]);
+        expect(chainOnA).toMatchObject({ status: "verified", entries: 2 });
+        expect(chainOnB).toMatchObject({ status: "verified", entries: 2 });
+
+        // Verify append-only immutability on clawql_audit_chain and absence of editable JSON audit row.
+        await expect(
+          queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "DELETE FROM clawql_audit_chain WHERE org_id = $1",
+            params: [orgId],
+          })
+        ).rejects.toMatchObject({ reason: expect.stringMatching(/permission denied/i) });
+        const legacyAuditRow = await queryStateAsRoleForTests({
+          role: "tenant",
+          orgId,
+          sql: "SELECT path FROM clawql_state WHERE home = $1 AND path = $2",
+          params: [clusterKey, `orgs/${orgId}/Dashboard/support-impersonation-audit.json`],
+        });
+        expect(legacyAuditRow.rows).toEqual([]);
 
         // Zero files written to either replica's local disk.
         expect(await listDiskFilesRecursive(homeA)).toEqual([]);
@@ -508,45 +535,44 @@ describe.skipIf(!dbUrl)(
           body: { ok: false, error: "rate limit exceeded" },
         });
 
-        // Bounded pruning in Postgres: enforce maxBuckets=3 across 8 distinct keys and verify state stays bounded.
-        for (let i = 0; i < 8; i += 1) {
+        // Atomic per-key rows live in clawql_rate_limits (not shared JSON blobs in clawql_state),
+        // and expired rows are pruned cleanly via pruneExpiredPostgresRateLimits.
+        for (let i = 0; i < 6; i += 1) {
           await serverA.call({
             op: "enforceConsoleRateLimit",
             route: "team-invite",
             userId: `prune-user-${i}`,
             userPerMin: 10,
             ipPerMin: 10,
-            maxBuckets: 3,
             nowMs: t0 + i * 100,
           });
           await serverB.call({
             op: "enforceWebhookRateLimit",
             ip: `203.0.113.${200 + i}`,
             limitPerMin: 10,
-            maxBuckets: 3,
             nowMs: t0 + i * 100,
           });
         }
-        const [consoleRows, webhookRows] = await Promise.all([
+        const [rlRowsBeforePrune, legacyJsonRows] = await Promise.all([
           queryStateAsRoleForTests({
             role: "system",
-            sql: "SELECT body FROM clawql_state WHERE home = $1 AND path = $2",
-            params: [clusterKey, "Dashboard/rate-limit/team-invite.json"],
+            sql: "SELECT scope, bucket_key, count FROM clawql_rate_limits WHERE home = $1",
+            params: [clusterKey],
           }),
           queryStateAsRoleForTests({
             role: "system",
-            sql: "SELECT body FROM clawql_state WHERE home = $1 AND path = $2",
-            params: [clusterKey, "Web/webhook-rate-limit.json"],
+            sql: "SELECT path FROM clawql_state WHERE home = $1 AND (path LIKE 'Dashboard/rate-limit/%' OR path = 'Web/webhook-rate-limit.json')",
+            params: [clusterKey],
           }),
         ]);
-        const consoleBucketMap = (
-          consoleRows.rows[0] as { body: { buckets: Record<string, unknown> } }
-        ).body.buckets;
-        const webhookBucketMap = (
-          webhookRows.rows[0] as { body: { buckets: Record<string, unknown> } }
-        ).body.buckets;
-        expect(Object.keys(consoleBucketMap).length).toBeLessThanOrEqual(4);
-        expect(Object.keys(webhookBucketMap).length).toBeLessThanOrEqual(4);
+        expect(rlRowsBeforePrune.rows.length).toBeGreaterThanOrEqual(12);
+        expect(legacyJsonRows.rows).toEqual([]);
+
+        const prunedCount = await serverA.call<number>({
+          op: "pruneExpiredRateLimits",
+          nowMs: t0 + 180_000,
+        });
+        expect(prunedCount).toBeGreaterThanOrEqual(12);
 
         // Zero local disk files written on either server.
         expect(await listDiskFilesRecursive(homeA)).toEqual([]);
@@ -823,5 +849,101 @@ describe.skipIf(!dbUrl)(
         expect(await listDiskFilesRecursive(homeB)).toEqual([]);
       });
     }, 45_000);
+
+    it("(e-load) 200 idle runners polling every 300ms across two servers produce 0 Postgres writes/sec", async () => {
+      await withCluster(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+        const orgId = "org_ops_idle_200";
+        const runnerIds = Array.from(
+          { length: 200 },
+          (_, i) => `rnr_${i.toString(16).padStart(16, "0")}`
+        );
+        const halfA = runnerIds.slice(0, 100);
+        const halfB = runnerIds.slice(100);
+
+        // Snapshot Postgres clawql_state (both system and tenant rows) and clawql_rate_limits before idle polling.
+        const readWriteCounters = async () => {
+          const [sysSnap, tenantSnap, watchSnap, rlSnap] = await Promise.all([
+            queryStateAsRoleForTests({
+              role: "system",
+              sql: "SELECT COUNT(*)::int AS rows, COALESCE(SUM(version), 0)::bigint AS version_sum FROM clawql_state WHERE home = $1",
+              params: [clusterKey],
+            }),
+            queryStateAsRoleForTests({
+              role: "tenant",
+              orgId,
+              sql: "SELECT COUNT(*)::int AS rows, COALESCE(SUM(version), 0)::bigint AS version_sum FROM clawql_state WHERE home = $1",
+              params: [clusterKey],
+            }),
+            queryStateAsRoleForTests({
+              role: "system",
+              sql: "SELECT COUNT(*)::int AS watch_rows FROM clawql_state WHERE home = $1 AND path LIKE 'Dashboard/runner-channel-watch/%'",
+              params: [clusterKey],
+            }),
+            queryStateAsRoleForTests({
+              role: "system",
+              sql: "SELECT COUNT(*)::int AS rl_rows FROM clawql_rate_limits WHERE home = $1",
+              params: [clusterKey],
+            }),
+          ]);
+          const sRow = sysSnap.rows[0] as { rows: number; version_sum: string };
+          const tRow = tenantSnap.rows[0] as { rows: number; version_sum: string };
+          const wRow = watchSnap.rows[0] as { watch_rows: number };
+          const rRow = rlSnap.rows[0] as { rl_rows: number };
+          return {
+            rows: Number(sRow.rows) + Number(tRow.rows),
+            versionSum: BigInt(sRow.version_sum) + BigInt(tRow.version_sum),
+            watchRows: Number(wRow.watch_rows),
+            rlRows: Number(rRow.rl_rows),
+          };
+        };
+
+        const before = await readWriteCounters();
+        const rounds = 6;
+        const startMs = Date.now();
+
+        for (let round = 0; round < rounds; round += 1) {
+          const [resA, resB] = await Promise.all([
+            serverA.call<{ polled: number; totalCommands: number }>({
+              op: "pollIdleRunnersBatch",
+              orgId,
+              runnerIds: halfA,
+            }),
+            serverB.call<{ polled: number; totalCommands: number }>({
+              op: "pollIdleRunnersBatch",
+              orgId,
+              runnerIds: halfB,
+            }),
+          ]);
+          expect(resA).toEqual({ polled: 100, totalCommands: 0 });
+          expect(resB).toEqual({ polled: 100, totalCommands: 0 });
+
+          // Also run the periodic sweeper on both replicas during idle polling.
+          await Promise.all([
+            serverA.call({ op: "sweepExpiredRunnerCommands" }),
+            serverB.call({ op: "sweepExpiredRunnerCommands" }),
+          ]);
+
+          if (round < rounds - 1) {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+          }
+        }
+
+        const elapsedSec = Math.max(0.001, (Date.now() - startMs) / 1000);
+        const after = await readWriteCounters();
+        const deltaWrites = Number(after.versionSum - before.versionSum);
+        const writesPerSec = deltaWrites / elapsedSec;
+
+        console.log(
+          `[200-idle-runners] 200 runners x ${rounds} rounds (${200 * rounds} polls) in ${elapsedSec.toFixed(2)}s -> ${deltaWrites} Postgres writes (${writesPerSec.toFixed(2)} writes/sec), watchRows=${after.watchRows}`
+        );
+
+        expect(after.watchRows).toBe(0);
+        expect(after.rows).toBe(before.rows);
+        expect(deltaWrites).toBe(0);
+        expect(writesPerSec).toBe(0);
+        expect(await listDiskFilesRecursive(homeA)).toEqual([]);
+        expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+      });
+    }, 60_000);
   }
 );
