@@ -965,13 +965,17 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
       });
       expect(freshRead?.ok).toBe(true);
 
-      // Regular background sweep on Server B deletes an unread result older than 5 minutes
-      // written on Server A even when NO new control result arrives.
-      const bgExpiredId = "ctrl_bg_sweep_srv_01";
+      // Regular background sweep on Server B deletes unread results older than 5 minutes
+      // across multiple orgs written on Server A WITHOUT calling listPostgresJsonStatePaths,
+      // while leaving fresh control results and other state rows untouched.
+      const orgIdB = "org_two_srv_ctrl_b";
+      const bgExpiredA = "ctrl_bg_sweep_srv_01";
+      const bgExpiredB = "ctrl_bg_sweep_srv_02";
+      const bgFreshB = "ctrl_bg_fresh_srv_03";
       await serverA.call({
         op: "rememberControlResult",
         orgId,
-        requestId: bgExpiredId,
+        requestId: bgExpiredA,
         runnerId,
         sessionId: "acs_two_srv_ctrl",
         ok: true,
@@ -979,25 +983,79 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         payloadJson,
         nowIso: "2026-12-26T17:00:00.000Z",
       });
-      const swept = await serverB.call<{
-        checked: number;
-        expiredRunners: number;
-        expiredControlResults: number;
-      }>({
-        op: "sweepExpiredRunnerCommands",
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId: orgIdB,
+        requestId: bgExpiredB,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl_b",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: "2026-12-26T17:00:00.000Z",
+      });
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId: orgIdB,
+        requestId: bgFreshB,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl_b",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: "2026-12-26T17:04:00.000Z",
+      });
+      await serverA.call({
+        op: "saveDataPolicy",
+        orgId,
+        userId: "user_ctrl_admin",
+        documents: "local_only",
+        allowedProviders: [],
+      });
+
+      // Direct sweepExpiredControlResults proves 0 calls to listPostgresJsonStatePaths.
+      const directSweep = await serverB.call<{ deleted: number; listPathsCalls: number }>({
+        op: "sweepExpiredControlResults",
         nowIso: "2026-12-26T17:05:01.000Z",
       });
-      expect(swept.expiredControlResults).toBe(1);
+      expect(directSweep).toEqual({ deleted: 2, listPathsCalls: 0 });
+
       const bgRowsAfterSweep = await queryStateAsRoleForTests({
         role: "tenant",
         orgId,
         sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
         params: [
           clusterKey,
-          `orgs/${orgId}/Dashboard/agent-chat-control-results/${bgExpiredId}.json`,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${bgExpiredA}.json`,
         ],
       });
       expect(bgRowsAfterSweep.rows).toHaveLength(0);
+      const bgRowsBAfterSweep = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgIdB,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path LIKE '%agent-chat-control-results%' ORDER BY path`,
+        params: [clusterKey],
+      });
+      expect(bgRowsBAfterSweep.rows).toEqual([
+        { path: `orgs/${orgIdB}/Dashboard/agent-chat-control-results/${bgFreshB}.json` },
+      ]);
+      // Other org state rows remain untouched.
+      const policyAfterSweep = await serverB.call<{ documents: string }>({
+        op: "loadDataPolicy",
+        orgId,
+      });
+      expect(policyAfterSweep.documents).toBe("local_only");
+
+      // And sweepExpiredRunnerCommands also cleans up newly-expired control results end-to-end.
+      const swept = await serverB.call<{
+        checked: number;
+        expiredRunners: number;
+        expiredControlResults: number;
+      }>({
+        op: "sweepExpiredRunnerCommands",
+        nowIso: "2026-12-26T17:10:01.000Z",
+      });
+      expect(swept.expiredControlResults).toBe(1);
     });
   }, 45_000);
 
