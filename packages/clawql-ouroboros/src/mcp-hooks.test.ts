@@ -145,7 +145,9 @@ describe("ouroborosMcpTools", () => {
       {
         seedId: "seed-drift",
         currentOutput: "GitHub Actions workflow without secrets in git",
+        constraintViolations: [],
         currentConcepts: ["workflow"],
+        persistEvent: true,
       },
       context
     );

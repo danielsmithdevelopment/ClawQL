@@ -1,10 +1,11 @@
-import { Effect } from "effect";
+import { Effect, type Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   decodeExecuteInput,
   decodeResumeInput,
   decodeSearchInput,
   ExecuteInputSchema,
+  SearchInputSchema,
 } from "./search-execute-schema.js";
 
 describe("SearchInputSchema / ExecuteInputSchema", () => {

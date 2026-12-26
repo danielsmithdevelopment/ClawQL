@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   isPathInsideHome,
   orgIdFromStatePath,
+  resolveStateNamespace,
   shouldUsePostgresJsonState,
 } from "./postgres-json-state.js";
 
@@ -218,5 +219,21 @@ describe("postgres json state path helpers", () => {
     expect(shouldUsePostgresJsonState("/home/clawql/Dashboard/pi-agent/models.json", env)).toBe(
       false
     );
+  });
+
+  it("uses CLAWQL_STATE_HOME when set and falls back to CLAWQL_HOME", () => {
+    expect(resolveStateNamespace({ CLAWQL_HOME: "/tmp/server-a" })).toBe("/tmp/server-a");
+    expect(
+      resolveStateNamespace({
+        CLAWQL_HOME: "/tmp/server-a",
+        CLAWQL_STATE_HOME: "cluster-shared",
+      })
+    ).toBe("cluster-shared");
+    expect(
+      resolveStateNamespace({
+        CLAWQL_HOME: "/tmp/server-b",
+        CLAWQL_STATE_HOME: "cluster-shared",
+      })
+    ).toBe("cluster-shared");
   });
 });

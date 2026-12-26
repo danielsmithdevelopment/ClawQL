@@ -6,7 +6,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import type { DocumentDataPolicy } from "clawql-core/data-policy";
 import { Effect } from "effect";
 
@@ -89,8 +89,6 @@ type GuestLinksFile = {
   links: Record<string, AgentChatGuestLinkRecord>;
 };
 
-const locks = new Map<string, Promise<void>>();
-
 export class AgentChatGuestLinkError extends Error {
   readonly _tag = "AgentChatGuestLinkError" as const;
   readonly status: number;
@@ -111,25 +109,6 @@ function newId(prefix: string): string {
 
 function nowIso(now?: Date): string {
   return (now ?? new Date()).toISOString();
-}
-
-async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
-  const prev = locks.get(key) ?? Promise.resolve();
-  let release: () => void = () => undefined;
-  const next = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  locks.set(
-    key,
-    prev.then(() => next)
-  );
-  await prev;
-  try {
-    return await fn();
-  } finally {
-    release();
-    if (locks.get(key) === next) locks.delete(key);
-  }
 }
 
 export function hashAgentChatGuestToken(token: string): string {
@@ -198,10 +177,6 @@ async function readGuestLinks(path: string): Promise<GuestLinksFile> {
   const parsed = await readJsonObjectFile(path);
   if (!parsed) return emptyFile();
   return parseGuestLinksFile(parsed);
-}
-
-async function writeGuestLinks(path: string, file: GuestLinksFile): Promise<void> {
-  await writeJsonObjectFileAtomic(path, { version: 1, links: file.links });
 }
 
 function guestLinkStatus(record: AgentChatGuestLinkRecord, now: Date): AgentChatGuestLinkStatus {
@@ -602,10 +577,10 @@ export const createAgentChatGuestLinkEffect = (input: {
     const path = yield* resolveAgentChatGuestLinkPathEffect(input);
     yield* Effect.tryPromise({
       try: () =>
-        withLock(path, async () => {
-          const file = await readGuestLinks(path);
+        updateJsonObject(path, (current) => {
+          const file = parseGuestLinksFile(current);
           file.links[record.linkId] = record;
-          await writeGuestLinks(path, file);
+          return { version: 1, links: file.links };
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
@@ -660,10 +635,11 @@ export const revokeAgentChatGuestLinkEffect = (input: {
     }
     const now = input.now ?? new Date();
     const path = yield* resolveAgentChatGuestLinkPathEffect(input);
-    const revoked = yield* Effect.tryPromise({
+    let revokedRecord: AgentChatGuestLinkRecord | null = null;
+    yield* Effect.tryPromise({
       try: () =>
-        withLock(path, async () => {
-          const file = await readGuestLinks(path);
+        updateJsonObject(path, (current) => {
+          const file = parseGuestLinksFile(current);
           const record = file.links[input.linkId];
           if (!record || record.orgId !== input.orgId || record.sessionId !== input.sessionId) {
             throw new AgentChatGuestLinkError("Guest link not found", 404);
@@ -671,13 +647,17 @@ export const revokeAgentChatGuestLinkEffect = (input: {
           if (!record.revokedAt) {
             record.revokedAt = nowIso(now);
             record.revokedByUserId = input.actorUserId;
-            file.links[record.linkId] = record;
-            await writeGuestLinks(path, file);
+            file.links[input.linkId] = record;
           }
-          return record;
+          revokedRecord = record;
+          return { version: 1, links: file.links };
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    if (!revokedRecord) {
+      return yield* Effect.fail(new AgentChatGuestLinkError("Guest link not found", 404));
+    }
+    const revoked: AgentChatGuestLinkRecord = revokedRecord;
 
     const wormEntryId = yield* sealGuestLinkAuditEffect({
       orgId: input.orgId,

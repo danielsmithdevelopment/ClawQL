@@ -28,9 +28,10 @@ describe("IssuedApiKeyStore", () => {
     const store = createIssuedApiKeyStore({
       path,
       eventSink: events
-        ? (e) => {
-            events.push(e);
-          }
+        ? (e) =>
+            Effect.sync(() => {
+              events.push(e);
+            })
         : undefined,
     });
     return { store, path, events };

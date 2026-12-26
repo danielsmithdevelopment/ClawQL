@@ -47,7 +47,7 @@ function toOpenAiUsage(usage?: InferenceResponse["usage"]) {
 /** Build OpenAI-compatible SSE chunk stream from token chunks. */
 export function openAiCompletionChunkStream(
   input: OpenAiCompletionStreamInput
-): Stream.Stream<OpenAiSseChunk> {
+): Stream.Stream<OpenAiSseChunk, unknown> {
   const meta = chunkMeta(input);
   const start = Stream.succeed({
     ...meta,

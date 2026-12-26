@@ -10,6 +10,11 @@ import { join } from "node:path";
 import { attachGatewayRegistryRoutes } from "./http.js";
 import { GatewayRegistryService, gatewayRegistryLiveLayer } from "./gateway-registry-service.js";
 
+type Res = {
+  status: (code: number) => Res;
+  json: (body: unknown) => void;
+};
+
 type Handler = (
   req: {
     headers: Record<string, string | string[] | undefined>;
@@ -17,10 +22,7 @@ type Handler = (
     query: Record<string, unknown>;
     body?: Record<string, unknown>;
   },
-  res: {
-    status: (code: number) => { json: (body: unknown) => void };
-    json: (body: unknown) => void;
-  }
+  res: Res
 ) => void | Promise<void>;
 
 function miniApp() {
@@ -67,26 +69,23 @@ describe("attachGatewayRegistryRoutes", () => {
 
     let statusCode = 0;
     let body: unknown;
+    const res: Res = {
+      status(code) {
+        statusCode = code;
+        return res;
+      },
+      json(b) {
+        statusCode = statusCode || 200;
+        body = b;
+      },
+    };
     await handler!(
       {
         headers: { authorization: `Bearer ${token}` },
         params: { orgId: "acme" },
         query: {},
       },
-      {
-        status(code) {
-          statusCode = code;
-          return {
-            json(b) {
-              body = b;
-            },
-          };
-        },
-        json(b) {
-          statusCode = statusCode || 200;
-          body = b;
-        },
-      }
+      res
     );
 
     expect(statusCode).toBe(200);
@@ -109,16 +108,14 @@ describe("attachGatewayRegistryRoutes", () => {
 
     const handler = app._gets.get("/network/orgs/:orgId/gateways")!;
     let statusCode = 0;
-    await handler(
-      { headers: {}, params: { orgId: "acme" }, query: {} },
-      {
-        status(code) {
-          statusCode = code;
-          return { json() {} };
-        },
-        json() {},
-      }
-    );
+    const res: Res = {
+      status(code) {
+        statusCode = code;
+        return res;
+      },
+      json() {},
+    };
+    await handler({ headers: {}, params: { orgId: "acme" }, query: {} }, res);
     expect(statusCode).toBe(401);
     await rm(home, { recursive: true, force: true });
   });

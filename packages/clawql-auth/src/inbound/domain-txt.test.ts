@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import type { AuthEvent } from "../audit/auth-events.js";
@@ -55,9 +55,10 @@ describe("domain TXT challenge", () => {
       })
     );
     expect(mismatch._tag).toBe("Failure");
-    if (mismatch._tag === "Failure" && mismatch.cause._tag === "Fail") {
-      expect(mismatch.cause.error).toBeInstanceOf(DomainTxtError);
-      expect((mismatch.cause.error as DomainTxtError).reason).toBe("txt_mismatch");
+    if (mismatch._tag === "Failure") {
+      const err = Cause.squash(mismatch.cause);
+      expect(err).toBeInstanceOf(DomainTxtError);
+      expect((err as DomainTxtError).reason).toBe("txt_mismatch");
     }
 
     const expired = await Effect.runPromiseExit(
@@ -67,8 +68,8 @@ describe("domain TXT challenge", () => {
       })
     );
     expect(expired._tag).toBe("Failure");
-    if (expired._tag === "Failure" && expired.cause._tag === "Fail") {
-      expect((expired.cause.error as DomainTxtError).reason).toBe("challenge_expired");
+    if (expired._tag === "Failure") {
+      expect((Cause.squash(expired.cause) as DomainTxtError).reason).toBe("challenge_expired");
     }
   });
 

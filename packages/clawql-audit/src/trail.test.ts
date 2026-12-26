@@ -392,7 +392,7 @@ describe("S3Backend", () => {
       bucket: "test-bucket",
       client: {
         send: async (cmd) => {
-          puts.push(cmd.input);
+          puts.push((cmd as { input: { Key?: string } }).input);
           return {};
         },
       },

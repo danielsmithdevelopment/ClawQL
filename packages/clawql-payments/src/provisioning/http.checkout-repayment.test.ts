@@ -17,14 +17,14 @@ import {
 } from "../runtime/payments-effect-runtime.js";
 
 const mockCheckoutCreate = vi.hoisted(() =>
-  vi.fn(async () => ({
+  vi.fn(async (_params?: Record<string, unknown>) => ({
     id: "cs_http_repay",
     url: "https://checkout.stripe.com/c/pay/cs_http_repay",
   }))
 );
 
 const mockPortalCreate = vi.hoisted(() =>
-  vi.fn(async () => ({
+  vi.fn(async (_params?: { return_url?: string }) => ({
     url: "https://billing.stripe.com/session/portal_http",
   }))
 );

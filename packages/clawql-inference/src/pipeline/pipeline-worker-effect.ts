@@ -30,7 +30,7 @@ export function startPipelineWorkerFiberEffect(
       yield* Effect.tryPromise({
         try: () => tick(),
         catch: () => undefined as void,
-      }).pipe(Effect.ensuring(Ref.set(busy, false)));
+      }).pipe(Effect.ignore, Effect.ensuring(Ref.set(busy, false)));
     });
 
     const loop = Effect.forever(

@@ -79,6 +79,7 @@ describe("pending execute park + resume", () => {
     const loadSpecFn = async () =>
       ({
         operations: [writeOp],
+        rawSource: {},
         openapi: {
           openapi: "3.0.0",
           info: { title: "t", version: "1" },
@@ -90,6 +91,7 @@ describe("pending execute park + resume", () => {
               },
             },
           },
+          components: { schemas: {} },
         },
         multi: false,
       }) as Awaited<ReturnType<typeof import("../spec/spec-loader.js").loadSpec>>;
@@ -213,7 +215,7 @@ describe("pending execute park + resume", () => {
     const json = JSON.parse(body[0]!.text) as {
       status: string;
       executionId: string;
-      approval: { tool: string };
+      approval: { tool?: string; declineTool?: string; cli?: string };
     };
     expect(json.status).toBe("mandate_required");
     expect(json.executionId).toMatch(/^pex_/);

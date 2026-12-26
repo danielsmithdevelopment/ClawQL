@@ -8,6 +8,7 @@ import { RUNNER_DISCONNECTED, runCloudClient } from "./cloud-client.js";
 import { writeRunnerCredentials, writeRunningSessions } from "./runner-files.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+  type ConsoleToRunnerEnvelope,
   type SessionEnvelope,
 } from "./session-protocol.js";
 
@@ -90,7 +91,7 @@ async function fakeCloud(): Promise<FakeCloud> {
   };
 }
 
-function startEnvelope(sessionId: string): SessionEnvelope {
+function startEnvelope(sessionId: string): ConsoleToRunnerEnvelope {
   return {
     protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
     direction: "console_to_runner",

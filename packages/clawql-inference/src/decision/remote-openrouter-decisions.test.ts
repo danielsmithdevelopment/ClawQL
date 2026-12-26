@@ -107,7 +107,7 @@ describe("OpenRouter Decision-1 helpers", () => {
   });
 
   it("posts System One map to OpenRouter decisions endpoint", async () => {
-    const fetchImpl = (async (input, init) => {
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
       expect(String(input)).toContain("/decisions");
       const body = JSON.parse(String(init?.body)) as {
         model: string;

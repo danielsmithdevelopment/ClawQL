@@ -29,14 +29,14 @@ describe("deleteOntologyRowsByVaultNotePath", () => {
   function countWhere(
     db: {
       prepare: (sql: string) => {
-        bind: (v: unknown[]) => void;
+        bind: (v: Array<string | number | null | Uint8Array>) => void;
         step: () => boolean;
         getAsObject: () => Record<string, unknown>;
         free: () => void;
       };
     },
     sql: string,
-    values: unknown[]
+    values: Array<string | number | null | Uint8Array>
   ): number {
     const stmt = db.prepare(sql);
     stmt.bind(values);

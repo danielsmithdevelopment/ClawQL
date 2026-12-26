@@ -91,7 +91,35 @@ export type LiveSession = {
   sink: (envelope: SessionEnvelope) => void;
   /** Set when session.cancel stops the in-flight prompt. */
   cancelReason: string | null;
+  /** Ends the in-flight prompt with idle when Stop cannot reach the agent. */
+  promptFinishIdle: ((reason: string | null) => void) | null;
+  cancelForceTimer: ReturnType<typeof setTimeout> | null;
 };
+
+export const RUNNER_CANCEL_FORCE_MS = 10_000;
+
+function clearCancelForce(session: LiveSession): void {
+  if (session.cancelForceTimer) {
+    clearTimeout(session.cancelForceTimer);
+    session.cancelForceTimer = null;
+  }
+}
+
+function scheduleCancelForce(session: LiveSession): void {
+  clearCancelForce(session);
+  session.cancelForceTimer = setTimeout(() => {
+    session.cancelForceTimer = null;
+    const finish = session.promptFinishIdle;
+    if (!finish) return;
+    void (async () => {
+      if (session.closeAcp) await session.closeAcp();
+      session.closeAcp = null;
+      session.cancelAcp = null;
+      finish(session.cancelReason);
+      session.cancelReason = null;
+    })();
+  }, RUNNER_CANCEL_FORCE_MS);
+}
 
 /** Cap transcript replay when the agent cannot load a saved session. */
 export const THREAD_TRANSCRIPT_PROMPT_MAX_CHARS = 24_000;
@@ -233,6 +261,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
   };
 
   async function runPrompt(session: LiveSession, text: string): Promise<void> {
+    clearCancelForce(session);
     emitTo(session, { type: "session.status", status: "working", reason: null });
     const launch = await options.resolveLaunch(session.codingAgent, session.orgId);
     if (!launch) {
@@ -258,11 +287,63 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
     let acceptAcpUpdates = true;
     let turnIdleEmitted = false;
+    let turnProgressSaved = false;
+    const finalizeTurnProgress = (): void => {
+      if (turnProgressSaved) return;
+      turnProgressSaved = true;
+      flushDelta();
+      appendThreadTranscript(session.sessionId, "user", text, env);
+      const reply = chunks.join("").trim();
+      if (reply) {
+        emitTo(session, {
+          type: "message.append",
+          id: messageId,
+          role: "agent",
+          text: reply,
+        });
+        appendThreadTranscript(session.sessionId, "assistant", reply, env);
+      }
+      if (mode === "customer") {
+        const startCommit = readSessionStartCommit({
+          sessionId: session.sessionId,
+          worktree: session.workspaceRoot,
+          env,
+        });
+        const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env);
+        const nextPaths = new Set(diff.changes.map((change) => change.path));
+        for (const previous of readThreadChangePaths(session.sessionId, env)) {
+          if (!nextPaths.has(previous)) {
+            emitTo(session, { type: "change.remove", path: previous });
+          }
+        }
+        for (const change of diff.changes) {
+          const clipped = clipDiffForEncodedEvent({
+            sessionId: session.sessionId,
+            seq: session.seq + 1,
+            at: nowIso(),
+            path: change.path,
+            status: change.status,
+            diff: change.diff,
+          });
+          emitTo(session, {
+            type: "change.upsert",
+            path: change.path,
+            status: change.status,
+            diff: clipped,
+          });
+        }
+        rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
+      }
+    };
     const emitTurnIdle = (reason: string | null) => {
       if (turnIdleEmitted) return;
       turnIdleEmitted = true;
+      clearCancelForce(session);
+      session.promptFinishIdle = null;
+      finalizeTurnProgress();
       emitTo(session, { type: "session.status", status: "idle", reason });
     };
+    session.promptFinishIdle = (reason) => emitTurnIdle(reason);
     const messageId = `msg_${session.sessionId}_${randomBytes(6).toString("hex")}`;
     const flushDelta = () => {
       if (deltaTimer) {
@@ -409,6 +490,9 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           session.cancelAcp = async () => {
             await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
           };
+          if (session.cancelReason) {
+            return;
+          }
           let promptText = text;
           if (!loaded) {
             const history = promptWithEarlierConversation(session.sessionId, text, env);
@@ -422,67 +506,37 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
               });
             }
           }
+          if (session.cancelReason) {
+            return;
+          }
           yield* acp.prompt({
             sessionId: created.sessionId,
             prompt: [{ type: "text", text: promptText }],
           });
         }).pipe(Effect.provide(layer))
       );
-      flushDelta();
-      const reply = chunks.join("").trim();
-      appendThreadTranscript(session.sessionId, "user", text, env);
-      if (reply) {
-        emitTo(session, {
-          type: "message.append",
-          id: messageId,
-          role: "agent",
-          text: reply,
-        });
-        appendThreadTranscript(session.sessionId, "assistant", reply, env);
+      if (turnIdleEmitted) {
+        session.cancelReason = null;
+        return;
       }
-      if (mode === "customer") {
-        const startCommit = readSessionStartCommit({
-          sessionId: session.sessionId,
-          worktree: session.workspaceRoot,
-          env,
-        });
-        const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env);
-        const nextPaths = new Set(diff.changes.map((change) => change.path));
-        for (const previous of readThreadChangePaths(session.sessionId, env)) {
-          if (!nextPaths.has(previous)) {
-            emitTo(session, { type: "change.remove", path: previous });
-          }
-        }
-        for (const change of diff.changes) {
-          const clipped = clipDiffForEncodedEvent({
-            sessionId: session.sessionId,
-            seq: session.seq + 1,
-            at: nowIso(),
-            path: change.path,
-            status: change.status,
-            diff: change.diff,
-          });
-          emitTo(session, {
-            type: "change.upsert",
-            path: change.path,
-            status: change.status,
-            diff: clipped,
-          });
-        }
-        rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
-      }
-      emitTurnIdle(session.cancelReason);
+      const idleReason = session.cancelReason;
+      emitTurnIdle(idleReason);
       session.cancelReason = null;
     } catch (error) {
-      flushDelta();
-      emitTo(session, {
-        type: "session.error",
-        code: "acp_failed",
-        message: runnerFailureText(error),
-        retryable: false,
-      });
-      emitTurnIdle(session.cancelReason);
+      if (!turnIdleEmitted) {
+        emitTo(session, {
+          type: "session.error",
+          code: "acp_failed",
+          message: runnerFailureText(error),
+          retryable: false,
+        });
+      }
+      const idleReason = session.cancelReason;
+      emitTurnIdle(idleReason);
       session.cancelReason = null;
+    } finally {
+      session.promptFinishIdle = null;
+      clearCancelForce(session);
     }
   }
 
@@ -519,6 +573,26 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             startSeq
           )
         );
+        return;
+      }
+      if (existing && existing.orgId === orgId) {
+        existing.sink = sink;
+        existing.codingAgent = event.codingAgent;
+        existing.modelId = event.modelId;
+        existing.mcpServers =
+          mode === "customer"
+            ? customerMcpServers(event.mcpServers ?? [])
+            : (event.mcpServers ?? []);
+        existing.additionalDirectories =
+          mode === "customer" ? [] : (event.additionalDirectories ?? []);
+        existing.modelSecretRefs = mode === "customer" ? [] : (event.modelSecretRefs ?? []);
+        emitTo(existing, {
+          type: "session.started",
+          hostLabel,
+          workspaceRoot: existing.workspaceRoot,
+          codingAgent: event.codingAgent,
+          runnerKind: "remote",
+        });
         return;
       }
       if (existing?.closeAcp) await existing.closeAcp();
@@ -567,6 +641,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         promptChain: Promise.resolve(),
         sink,
         cancelReason: null,
+        promptFinishIdle: null,
+        cancelForceTimer: null,
       };
       sessions.set(envelope.sessionId, session);
       emitTo(session, {
@@ -644,6 +720,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       }
       session.cancelReason = "cancelled";
       if (session.cancelAcp) await session.cancelAcp();
+      scheduleCancelForce(session);
       return;
     }
 
@@ -716,6 +793,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
 
     if (event.type === "session.prompt") {
       session.sink = sink;
+      session.cancelReason = null;
       const run = session.promptChain.then(() => runPrompt(session, event.text));
       session.promptChain = run.then(
         () => undefined,

@@ -7,7 +7,7 @@ vi.mock("../workflow/env.js", () => ({
 }));
 
 const { resumeMock } = vi.hoisted(() => ({
-  resumeMock: vi.fn(async () => ({
+  resumeMock: vi.fn(async (_hitl?: unknown) => ({
     attempted: true,
     ok: true,
     resumed_nodes: ["hitl-review"],

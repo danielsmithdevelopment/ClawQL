@@ -771,6 +771,97 @@ export const listAgentChatSessionsEffect = (input: {
     return sortAgentChatSessionsByAttention(visible);
   });
 
+function runnerQueuedDrainRowLooksEligible(
+  row: Record<string, unknown>,
+  runnerId: string
+): boolean {
+  const bound = typeof row.runnerId === "string" ? row.runnerId.trim() : "";
+  if (!bound || bound !== runnerId.trim()) return false;
+  const status = normalizeAgentChatSessionStatus(row.status);
+  if (status === "working" || status === "waiting_approval") return false;
+  if (typeof row.queuedCount === "number" && Number.isFinite(row.queuedCount)) {
+    return row.queuedCount > 0;
+  }
+  if (Array.isArray(row.queued)) {
+    return row.queued.length > 0;
+  }
+  return typeof row.encryptedSecrets === "string";
+}
+
+async function listRunnerHostedQueuedDrainSessions(
+  journalPath: string,
+  runnerId: string,
+  env: NodeJS.ProcessEnv,
+  opts: { readonly includeArchived?: boolean }
+): Promise<AgentChatSession[]> {
+  const target = runnerId.trim();
+  if (!target) return [];
+  const orgId = journalOrgId(journalPath, env);
+  const sessions: AgentChatSession[] = [];
+  if (shouldUsePostgresJsonState(journalPath, env)) {
+    const ids = await listThreadIds(journalPath, env);
+    for (const id of ids) {
+      const row = await readJsonObjectFile(threadPathFor(journalPath, id));
+      if (!row || isThreadTombstone(row)) continue;
+      const record = row as Record<string, unknown>;
+      if (!runnerQueuedDrainRowLooksEligible(record, target)) continue;
+      const session = await readThreadSession(journalPath, id, env);
+      if (!session) continue;
+      if (
+        !isAgentChatSessionListed(session, {
+          includeArchived: opts.includeArchived === true,
+        })
+      ) {
+        continue;
+      }
+      if ((session.queued?.length ?? 0) === 0) continue;
+      sessions.push(session);
+    }
+    return sessions;
+  }
+  const parsed = await readJsonObjectFile(journalPath);
+  if (!parsed || !Array.isArray(parsed.sessions)) return [];
+  for (const raw of parsed.sessions) {
+    const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+    if (!row) continue;
+    if (!runnerQueuedDrainRowLooksEligible(row, target)) continue;
+    const session = normalizeAgentChatSession(
+      typeof row.encryptedSecrets === "string"
+        ? decryptAgentSessionThread(row, orgId, env)
+        : row
+    );
+    if (
+      !isAgentChatSessionListed(session, {
+        includeArchived: opts.includeArchived === true,
+      })
+    ) {
+      continue;
+    }
+    if ((session.queued?.length ?? 0) === 0) continue;
+    sessions.push(session);
+  }
+  return sessions;
+}
+
+/** Runner check-in drain: load only this computer's threads that still have queued prompts. */
+export const listRunnerHostedQueuedDrainSessionsEffect = (input: {
+  readonly orgId?: string | null;
+  readonly runnerId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly includeArchived?: boolean;
+}): Effect.Effect<readonly AgentChatSession[], Error> =>
+  Effect.gen(function* () {
+    const path = yield* resolveAgentSessionJournalPathEffect(input);
+    const rows = yield* Effect.tryPromise({
+      try: () =>
+        listRunnerHostedQueuedDrainSessions(path, input.runnerId, journalEnv(input.env), {
+          includeArchived: input.includeArchived === true,
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return sortAgentChatSessionsByAttention(rows);
+  });
+
 export const getAgentChatSessionEffect = (input: {
   readonly id: string;
   readonly orgId?: string | null;

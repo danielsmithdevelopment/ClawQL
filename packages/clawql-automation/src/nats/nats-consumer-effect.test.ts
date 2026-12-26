@@ -1,8 +1,8 @@
 import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const startHitlCompletedConsumer = vi.fn(async () => undefined);
-const stopNatsClient = vi.fn(async () => undefined);
+const startHitlCompletedConsumer = vi.fn(async (..._args: unknown[]) => undefined);
+const stopNatsClient = vi.fn(async (..._args: unknown[]) => undefined);
 
 vi.mock("./client.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./client.js")>();
