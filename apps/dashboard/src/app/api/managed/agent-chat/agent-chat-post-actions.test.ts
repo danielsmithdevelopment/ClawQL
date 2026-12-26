@@ -21,6 +21,7 @@ const PREVIOUSLY_ACCEPTED_ACTIONS = [
   "pty_input",
   "pty_resize",
   "pty_read",
+  "pty_close",
   "start_dev_server",
   "hosted_browser",
   "run_workspace_command",
