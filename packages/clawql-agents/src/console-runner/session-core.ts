@@ -492,7 +492,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           messageId,
           env,
         });
-        if (created) {
+        if (created?.type === "checkpoint.created") {
           emitTo(session, created);
           emitTo(session, {
             type: "activity.append",

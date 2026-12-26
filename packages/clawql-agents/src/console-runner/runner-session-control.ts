@@ -26,6 +26,12 @@ import { runGitInDir, runGitPushInDir } from "./safe-git.js";
 import type { LiveSession } from "./session-core.js";
 import type { ConsoleToRunnerEvent, RunnerToConsoleEvent } from "./session-protocol.js";
 
+type ControlInvokeEvent = Extract<ConsoleToRunnerEvent, { type: "control.invoke" }>;
+type RunnerControlCommand = ControlInvokeEvent["command"];
+type WorkspaceDiffCommand = Extract<RunnerControlCommand, { kind: "workspace.diff" }>;
+type PullRequestPushCommand = Extract<RunnerControlCommand, { kind: "pull_request.push" }>;
+type WorkspaceFileWriteCommand = Extract<RunnerControlCommand, { kind: "workspace.file.write" }>;
+
 export const RUNNER_CONTROL_PAYLOAD_MAX_BYTES = 256 * 1024;
 
 export function newRunnerCheckpointId(): string {
@@ -132,7 +138,7 @@ export function finishRunnerTurnCheckpoint(input: {
 
 export async function handleRunnerControlInvoke(
   session: LiveSession,
-  event: Extract<ConsoleToRunnerEvent, { type: "control.invoke" }>,
+  event: ControlInvokeEvent,
   env: NodeJS.ProcessEnv
 ): Promise<RunnerToConsoleEvent> {
   const { requestId, ownerUserId, command } = event;
@@ -154,7 +160,7 @@ export async function handleRunnerControlInvoke(
       case "pull_request.push":
         return controlResult(requestId, true, null, await pushBranch(session, command, env));
       case "workspace.files.list":
-        return controlResult(requestId, true, null, listFiles(session));
+        return controlResult(requestId, true, null, await listFiles(session));
       case "workspace.file.read":
         return controlResult(requestId, true, null, await readFile(session, command.path));
       case "workspace.file.write":
@@ -204,10 +210,7 @@ async function listChangedPathsAgainstRef(
 
 async function workspaceDiff(
   session: LiveSession,
-  command: Extract<
-    ConsoleToRunnerEvent & { type: "control.invoke" },
-    { command: { kind: "workspace.diff" } }
-  >["command"],
+  command: WorkspaceDiffCommand,
   env: NodeJS.ProcessEnv
 ): Promise<{ readonly changes: readonly RunnerGitChange[]; readonly truncated: boolean }> {
   const scope = command.scope;
@@ -229,10 +232,7 @@ async function workspaceDiff(
 
 async function pushBranch(
   session: LiveSession,
-  command: Extract<
-    ConsoleToRunnerEvent & { type: "control.invoke" },
-    { command: { kind: "pull_request.push" } }
-  >["command"],
+  command: PullRequestPushCommand,
   env: NodeJS.ProcessEnv
 ): Promise<{ readonly pushed: true; readonly branch: string }> {
   const branch = command.branch.trim();
@@ -271,10 +271,7 @@ async function readFile(
 
 async function writeFile(
   session: LiveSession,
-  command: Extract<
-    ConsoleToRunnerEvent & { type: "control.invoke" },
-    { command: { kind: "workspace.file.write" } }
-  >["command"]
+  command: WorkspaceFileWriteCommand
 ): Promise<{ readonly path: string; readonly contentHash: string }> {
   const path = command.path.trim();
   const expected = command.ifMatchContentHash.trim();

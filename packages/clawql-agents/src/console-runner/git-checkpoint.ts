@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { access, lstat, readFile, unlink } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
 
-import { runGitInDir, gitBin } from "./safe-git.js";
+import { runGitInDir } from "./safe-git.js";
 
 export type RunnerGitChange = {
   readonly path: string;
@@ -21,6 +21,14 @@ const GIT_OBJECT_NAME = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 export const GIT_DIFF_MAX_CHANGES = 500;
 
 const MAX_DIFF_BYTES = 64_000;
+
+async function runGit(
+  env: NodeJS.ProcessEnv | undefined,
+  cwd: string,
+  args: readonly string[]
+): Promise<{ stdout: string; stderr: string }> {
+  return runGitInDir(cwd, args, env);
+}
 
 /**
  * True when `root` has a `.git` entry — either a directory (regular clone / CoW

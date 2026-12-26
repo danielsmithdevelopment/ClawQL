@@ -28,15 +28,22 @@ export async function runGitInDir(
   const extra: ExecFileOptions = {
     cwd,
     env: env ?? process.env,
+    encoding: "utf8",
     maxBuffer: 8 * 1024 * 1024,
     timeout: 120_000,
   };
   try {
-    return await execFileAsync(bin, [...GIT_SAFE_PREFIX, ...args], extra);
+    const result = await execFileAsync(bin, [...GIT_SAFE_PREFIX, ...args], extra);
+    return {
+      stdout: String(result.stdout ?? ""),
+      stderr: String(result.stderr ?? ""),
+    };
   } catch (cause) {
     const err = cause as { stdout?: string; stderr?: string; message?: string };
     const detail = [err.stderr, err.stdout, err.message].filter(Boolean).join("\n").trim();
-    throw new Error(detail || `git ${args.join(" ")} failed`);
+    const wrapped = new Error(detail || `git ${args.join(" ")} failed`);
+    if (cause instanceof Error) wrapped.cause = cause;
+    throw wrapped;
   }
 }
 
@@ -49,15 +56,22 @@ export async function runGitPushInDir(
   const bin = gitBin(env);
   const hookSafe = ["-c", "core.hooksPath=/dev/null"] as const;
   try {
-    return await execFileAsync(bin, [...hookSafe, ...args], {
+    const result = await execFileAsync(bin, [...hookSafe, ...args], {
       cwd,
       env: env ?? process.env,
+      encoding: "utf8",
       maxBuffer: 8 * 1024 * 1024,
       timeout: 180_000,
     });
+    return {
+      stdout: String(result.stdout ?? ""),
+      stderr: String(result.stderr ?? ""),
+    };
   } catch (cause) {
     const err = cause as { stdout?: string; stderr?: string; message?: string };
     const detail = [err.stderr, err.stdout, err.message].filter(Boolean).join("\n").trim();
-    throw new Error(detail || `git ${args.join(" ")} failed`);
+    const wrapped = new Error(detail || `git ${args.join(" ")} failed`);
+    if (cause instanceof Error) wrapped.cause = cause;
+    throw wrapped;
   }
 }
