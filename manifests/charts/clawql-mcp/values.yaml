@@ -16,6 +16,8 @@ image:
   repository: ghcr.io/danielsmithdevelopment/clawql-mcp
   # Empty → templates use Chart.AppVersion (audit 7.05). Avoid floating `latest`.
   tag: ""
+  # Optional immutable digest (sha256:...) — when set, deploys repository@digest.
+  digest: ""
   pullPolicy: IfNotPresent
 
 # Runtime security tier (`CLAWQL_TIER`). Override to `regulated` via values-regulated.yaml.
