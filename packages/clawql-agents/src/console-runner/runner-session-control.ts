@@ -143,7 +143,12 @@ export async function handleRunnerControlInvoke(
     }
     switch (command.kind) {
       case "checkpoint.rewind":
-        return controlResult(requestId, true, null, await rewindCheckpoint(session, command.checkpointId, env));
+        return controlResult(
+          requestId,
+          true,
+          null,
+          await rewindCheckpoint(session, command.checkpointId, env)
+        );
       case "workspace.diff":
         return controlResult(requestId, true, null, await workspaceDiff(session, command, env));
       case "pull_request.push":
@@ -176,7 +181,11 @@ async function rewindCheckpoint(
   } catch {
     throw new Error("This checkpoint no longer matches the worktree and cannot be rewound.");
   }
-  const beforePaths = await listChangedPathsAgainstRef(session.workspaceRoot, row.beforeGitRef, env);
+  const beforePaths = await listChangedPathsAgainstRef(
+    session.workspaceRoot,
+    row.beforeGitRef,
+    env
+  );
   await applyGitBeforeRef(session.workspaceRoot, row.beforeGitRef, {
     beforeUntrackedPaths: row.beforeUntrackedPaths ?? [],
     env,

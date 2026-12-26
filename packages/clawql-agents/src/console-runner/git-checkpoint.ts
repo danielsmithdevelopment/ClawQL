@@ -341,7 +341,6 @@ export async function captureGitBeforeState(
   }
 }
 
-
 function truncateDiffText(text: string): { text: string; kind: "text" | "too_large" } {
   if (Buffer.byteLength(text, "utf8") <= MAX_DIFF_BYTES) {
     return { text, kind: "text" };

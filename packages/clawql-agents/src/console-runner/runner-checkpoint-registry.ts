@@ -36,7 +36,9 @@ export function readRunnerCheckpointFile(
   env: NodeJS.ProcessEnv = process.env
 ): RunnerCheckpointFile {
   try {
-    const raw = JSON.parse(readFileSync(registryPath(sessionId, env), "utf8")) as RunnerCheckpointFile;
+    const raw = JSON.parse(
+      readFileSync(registryPath(sessionId, env), "utf8")
+    ) as RunnerCheckpointFile;
     if (raw?.sessionId === sessionId && raw.checkpoints && typeof raw.checkpoints === "object") {
       return raw;
     }
