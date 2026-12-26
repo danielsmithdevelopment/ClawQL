@@ -8,6 +8,10 @@
  *
  * Skips cleanly when `CLAWQL_STATE_DATABASE_URL` is unset.
  */
+import { readdir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+
 import {
   acquireStatePostgresTestLock,
   queryStateAsRoleForTests,
@@ -18,6 +22,13 @@ import {
 } from "clawql-core";
 import type { DocumentDataPolicy, DocumentReleaseDecision } from "clawql-core/data-policy";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import type { ManagedAuditEntry } from "@/lib/managed/live/audit";
+import type {
+  ManagedAuditChainRecord,
+  ManagedAuditChainStatus,
+} from "@/lib/managed/live/audit-chain";
+import type { AddConnectionAccountResult } from "@/lib/managed/live/connection-accounts";
 
 import type {
   AgentChatGuestLinkPublic,
@@ -41,7 +52,7 @@ const defaultAdminDbUrl =
   "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state";
 
 const ALLOWLISTED_STATE_FILE_RE =
-  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json)/;
+  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json|audit-chain\.jsonl|secrets-generation\.json|connection-secrets\.generation)/;
 
 function runnerEnvelope(
   sessionId: string,
@@ -77,7 +88,18 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
     await acquireStatePostgresTestLock();
   }, 90_000);
 
+  let sharedCluster: TwoServerCluster | null = null;
+
+  async function clearDirContents(dir: string): Promise<void> {
+    const entries = await readdir(dir);
+    await Promise.all(entries.map((entry) => rm(join(dir, entry), { recursive: true, force: true })));
+  }
+
   afterAll(async () => {
+    if (sharedCluster) {
+      await sharedCluster.close();
+      sharedCluster = null;
+    }
     await resetStatePostgresPoolForTests();
     await releaseStatePostgresTestLock();
     for (const [key, value] of Object.entries(saved)) {
@@ -86,14 +108,38 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
     }
   });
 
-  async function withTwoServers<T>(fn: (cluster: TwoServerCluster) => Promise<T>): Promise<T> {
+  async function withTwoServers<T>(
+    fn: (cluster: TwoServerCluster) => Promise<T>,
+    opts?: { readonly extraEnv?: NodeJS.ProcessEnv }
+  ): Promise<T> {
     await resetStatePostgresPoolForTests();
     await truncateStateTableForTests();
-    const cluster = await createTwoServerCluster({
-      dbUrl: dbUrl!,
-      systemDbUrl: process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ?? defaultSystemDbUrl,
-      adminDbUrl: process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ?? defaultAdminDbUrl,
-    });
+    const ephemeral = Boolean(opts?.extraEnv);
+    let cluster: TwoServerCluster;
+    if (ephemeral) {
+      cluster = await createTwoServerCluster({
+        dbUrl: dbUrl!,
+        systemDbUrl: process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ?? defaultSystemDbUrl,
+        adminDbUrl: process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ?? defaultAdminDbUrl,
+        extraEnv: opts?.extraEnv,
+      });
+    } else {
+      if (!sharedCluster) {
+        sharedCluster = await createTwoServerCluster({
+          dbUrl: dbUrl!,
+          systemDbUrl: process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ?? defaultSystemDbUrl,
+          adminDbUrl: process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ?? defaultAdminDbUrl,
+        });
+      } else {
+        await Promise.all([
+          sharedCluster.serverA.call({ op: "reset" }),
+          sharedCluster.serverB.call({ op: "reset" }),
+          clearDirContents(sharedCluster.homeA),
+          clearDirContents(sharedCluster.homeB),
+        ]);
+      }
+      cluster = sharedCluster;
+    }
     try {
       const [pingA, pingB] = await Promise.all([
         cluster.serverA.call<{ pid: number; home: string; homeKey: string }>({ op: "ping" }),
@@ -107,7 +153,9 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
       expect(pingB.homeKey).toBe(cluster.clusterKey);
       return await fn(cluster);
     } finally {
-      await cluster.close();
+      if (ephemeral) {
+        await cluster.close();
+      }
       await resetStatePostgresPoolForTests();
     }
   }
@@ -771,5 +819,351 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
       ).toEqual([]);
       expect(await listDiskFilesRecursive(homeB)).toEqual([]);
     });
+  }, 45_000);
+
+  it("Managed audit chain alternating and concurrent appends across Server A and Server B form one linear verified chain with zero local audit-chain.jsonl", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB }) => {
+      const orgId = "org_two_srv_audit";
+      const otherOrgId = "org_two_srv_audit_other";
+
+      // Alternating appends across Server A and Server B.
+      const alt1 = await serverA.call<ManagedAuditChainRecord>({
+        op: "appendAuditChainEntry",
+        entry: {
+          id: "aud_alt_1",
+          orgId,
+          time: "10:00:01",
+          actor: "alice@two-srv.test",
+          action: "key.issue",
+          outcome: "Issued on Server A",
+          tone: "ok",
+        },
+      });
+      const alt2 = await serverB.call<ManagedAuditChainRecord>({
+        op: "appendAuditChainEntry",
+        entry: {
+          id: "aud_alt_2",
+          orgId,
+          time: "10:00:02",
+          actor: "bob@two-srv.test",
+          action: "policy.update",
+          outcome: "Updated on Server B",
+          tone: "warn",
+        },
+      });
+      const alt3 = await serverA.call<ManagedAuditChainRecord>({
+        op: "appendAuditChainEntry",
+        entry: {
+          id: "aud_alt_3",
+          orgId,
+          time: "10:00:03",
+          actor: "alice@two-srv.test",
+          action: "runner.pair",
+          outcome: "Paired on Server A",
+          tone: "ok",
+        },
+      });
+      expect(alt1.seq).toBe(1);
+      expect(alt2.seq).toBe(2);
+      expect(alt2.prev_hash).toBe(alt1.hash);
+      expect(alt3.seq).toBe(3);
+      expect(alt3.prev_hash).toBe(alt2.hash);
+
+      // Cross-replica retry with same id returns the existing sealed record without duplicating.
+      const retriedOnB = await serverB.call<ManagedAuditChainRecord>({
+        op: "appendAuditChainEntry",
+        retry: true,
+        entry: {
+          id: "aud_alt_3",
+          orgId,
+          time: "10:00:03",
+          actor: "alice@two-srv.test",
+          action: "runner.pair",
+          outcome: "Paired on Server A",
+          tone: "ok",
+        },
+      });
+      expect(retriedOnB.seq).toBe(alt3.seq);
+      expect(retriedOnB.hash).toBe(alt3.hash);
+
+      // Concurrent appends from BOTH Server A and Server B simultaneously (20 total) + isolated org.
+      const concurrentPerServer = 10;
+      await Promise.all([
+        ...Array.from({ length: concurrentPerServer }, (_, i) =>
+          serverA.call<ManagedAuditChainRecord>({
+            op: "appendAuditChainEntry",
+            entry: {
+              id: `aud_conc_a_${i}`,
+              orgId,
+              time: `10:01:${String(i).padStart(2, "0")}`,
+              actor: "server-a@two-srv.test",
+              action: "audit.concurrent",
+              outcome: `from-a-${i}`,
+              tone: "ok",
+            },
+          })
+        ),
+        ...Array.from({ length: concurrentPerServer }, (_, i) =>
+          serverB.call<ManagedAuditChainRecord>({
+            op: "appendAuditChainEntry",
+            entry: {
+              id: `aud_conc_b_${i}`,
+              orgId,
+              time: `10:02:${String(i).padStart(2, "0")}`,
+              actor: "server-b@two-srv.test",
+              action: "audit.concurrent",
+              outcome: `from-b-${i}`,
+              tone: "ok",
+            },
+          })
+        ),
+        serverB.call<ManagedAuditChainRecord>({
+          op: "appendAuditChainEntry",
+          entry: {
+            id: "aud_other_org_1",
+            orgId: otherOrgId,
+            time: "10:03:00",
+            actor: "other@two-srv.test",
+            action: "tenant.check",
+            outcome: "Isolated tenant",
+            tone: "neutral",
+          },
+        }),
+      ]);
+
+      const expectedCount = 3 + concurrentPerServer * 2;
+      const [recordsA, recordsB, verifyA, verifyB, listOnB, otherRecordsOnA] = await Promise.all([
+        serverA.call<ManagedAuditChainRecord[]>({ op: "loadAuditChainRecords", orgId }),
+        serverB.call<ManagedAuditChainRecord[]>({ op: "loadAuditChainRecords", orgId }),
+        serverA.call<ManagedAuditChainStatus>({ op: "verifyAuditChain", orgId }),
+        serverB.call<ManagedAuditChainStatus>({ op: "verifyAuditChain", orgId }),
+        serverB.call<{
+          entries: ManagedAuditEntry[];
+          chain: ManagedAuditChainStatus;
+          source: "live" | "fixture";
+        }>({ op: "listManagedAudit", orgId }),
+        serverA.call<ManagedAuditChainRecord[]>({
+          op: "loadAuditChainRecords",
+          orgId: otherOrgId,
+        }),
+      ]);
+
+      expect(recordsA).toHaveLength(expectedCount);
+      expect(recordsB).toEqual(recordsA);
+      expect(recordsA.map((r) => r.seq)).toEqual(
+        Array.from({ length: expectedCount }, (_, i) => i + 1)
+      );
+      for (let i = 1; i < recordsA.length; i++) {
+        expect(recordsA[i]!.prev_hash).toBe(recordsA[i - 1]!.hash);
+      }
+
+      expect(verifyA.status).toBe("verified");
+      expect(verifyA.entries).toBe(expectedCount);
+      expect(verifyB.status).toBe("verified");
+      expect(verifyB.entries).toBe(expectedCount);
+      expect(verifyB.latestRoot).toBe(verifyA.latestRoot);
+
+      expect(listOnB.source).toBe("live");
+      expect(listOnB.chain.status).toBe("verified");
+      expect(listOnB.entries).toHaveLength(expectedCount);
+      expect(listOnB.entries.map((e) => e.id)).toEqual(
+        expect.arrayContaining(["aud_alt_1", "aud_alt_2", "aud_conc_a_0", "aud_conc_b_0"])
+      );
+
+      // Tenant isolation: second org has its own independent chain starting at seq 1.
+      expect(otherRecordsOnA).toHaveLength(1);
+      expect(otherRecordsOnA[0]?.seq).toBe(1);
+      expect(otherRecordsOnA[0]?.id).toBe("aud_other_org_1");
+
+      // Zero audit-chain.jsonl (or any files) on Server A or Server B disk.
+      expect(await listDiskFilesRecursive(homeA)).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+    });
+  }, 45_000);
+
+  it("Connection secret rotate and delete on Server A immediately invalidates Server B cache with zero secret plaintext in Postgres", async () => {
+    const vaultStore = new Map<string, { version: number; secrets: Record<string, string> }>();
+    let vaultGetCount = 0;
+    const vaultToken = "two-server-mock-vault-token";
+
+    const vaultServer = createServer((req, res) => {
+      if (req.headers["x-vault-token"] !== vaultToken) {
+        res.statusCode = 403;
+        res.end(JSON.stringify({ errors: ["permission denied"] }));
+        return;
+      }
+      const key = req.url ?? "";
+      if (req.method === "GET") {
+        vaultGetCount += 1;
+        const entry = vaultStore.get(key);
+        res.setHeader("content-type", "application/json");
+        if (!entry) {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ errors: [] }));
+          return;
+        }
+        res.end(JSON.stringify({ data: { data: { version: 1, secrets: entry.secrets } } }));
+        return;
+      }
+      if (req.method === "POST") {
+        let raw = "";
+        req.on("data", (chunk: Buffer) => {
+          raw += chunk.toString("utf8");
+        });
+        req.on("end", () => {
+          const parsed = JSON.parse(raw) as { data?: { secrets?: Record<string, string> } };
+          const prev = vaultStore.get(key)?.version ?? 0;
+          const nextVersion = prev + 1;
+          vaultStore.set(key, { version: nextVersion, secrets: parsed.data?.secrets ?? {} });
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ data: { version: nextVersion } }));
+        });
+        return;
+      }
+      res.statusCode = 405;
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => vaultServer.listen(0, "127.0.0.1", resolve));
+    const address = vaultServer.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Mock Vault server did not bind");
+    }
+
+    try {
+      await withTwoServers(
+        async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+          const orgId = "org_two_srv_conn_secrets";
+          const initialSecret = "ghp_two_server_initial_secret_1111";
+          const rotatedSecret = "ghp_two_server_rotated_secret_2222";
+          const longTtlMs = 60_000;
+
+          await serverA.call({
+            op: "provisionOrg",
+            orgId,
+            adminUserId: "admin-conn",
+            adminEmail: "admin@conn.test",
+            memberUserId: "member-conn",
+            memberEmail: "member@conn.test",
+          });
+
+          // 1. Server A writes a connection secret (bumps shared generation to 1).
+          const added = await serverA.call<AddConnectionAccountResult>({
+            op: "addOrRotateConnectionAccount",
+            orgId,
+            userId: "admin-conn",
+            providerId: "github",
+            secret: initialSecret,
+          });
+          expect(added.lastFour).toBe("1111");
+
+          // 2. Server B resolves and caches the secret (60s TTL).
+          const envOnB1 = await serverB.call<Record<string, string>>({
+            op: "resolveConnectionProviderEnv",
+            orgId,
+            ttlMs: longTtlMs,
+          });
+          expect(envOnB1.CLAWQL_GITHUB_TOKEN).toBe(initialSecret);
+          const getsAfterWarm = vaultGetCount;
+
+          // Repeated lookup on Server B at same generation serves from in-memory cache.
+          const envOnB1Cached = await serverB.call<Record<string, string>>({
+            op: "resolveConnectionProviderEnv",
+            orgId,
+            ttlMs: longTtlMs,
+          });
+          expect(envOnB1Cached.CLAWQL_GITHUB_TOKEN).toBe(initialSecret);
+          expect(vaultGetCount).toBe(getsAfterWarm);
+
+          // 3. Server A rotates the secret (bumps shared generation to 2).
+          await serverA.call<AddConnectionAccountResult>({
+            op: "addOrRotateConnectionAccount",
+            orgId,
+            userId: "admin-conn",
+            providerId: "github",
+            secret: rotatedSecret,
+            accountId: added.account.id,
+          });
+
+          // Server B IMMEDIATELY sees the rotated secret (well inside its 60s TTL!).
+          const envOnB2 = await serverB.call<Record<string, string>>({
+            op: "resolveConnectionProviderEnv",
+            orgId,
+            ttlMs: longTtlMs,
+          });
+          expect(envOnB2.CLAWQL_GITHUB_TOKEN).toBe(rotatedSecret);
+
+          // 4. Server A deletes the connection account (bumps shared generation to 3).
+          await serverA.call({
+            op: "removeConnectionAccount",
+            orgId,
+            userId: "admin-conn",
+            accountId: added.account.id,
+          });
+
+          // Server B IMMEDIATELY stops serving the deleted secret (never returns stale key!).
+          const envOnB3 = await serverB.call<Record<string, string>>({
+            op: "resolveConnectionProviderEnv",
+            orgId,
+            ttlMs: longTtlMs,
+          });
+          expect(envOnB3.CLAWQL_GITHUB_TOKEN).toBeUndefined();
+
+          // 5. Verify Postgres holds ONLY the generation counter and ZERO secret values.
+          const genRows = await queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "SELECT path, body FROM clawql_state WHERE home = $1 AND path = $2",
+            params: [clusterKey, `orgs/${orgId}/Connections/secrets-generation.json`],
+          });
+          expect(genRows.rows).toHaveLength(1);
+          const genBody = (genRows.rows[0] as { body: Record<string, unknown> }).body;
+          expect(Object.keys(genBody).sort()).toEqual(["generation", "updatedAt", "version"]);
+          expect(genBody.version).toBe(1);
+          expect(genBody.generation).toBe(3);
+
+          const allTenantState = await queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "SELECT path, body FROM clawql_state WHERE home = $1",
+            params: [clusterKey],
+          });
+          const allTenantAudit = await queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "SELECT record FROM clawql_audit_chain WHERE home = $1",
+            params: [clusterKey],
+          });
+          const pgDump = JSON.stringify({
+            state: allTenantState.rows,
+            audit: allTenantAudit.rows,
+          });
+          expect(pgDump).not.toContain(initialSecret);
+          expect(pgDump).not.toContain(rotatedSecret);
+          expect(pgDump).not.toContain("clawql-conn-v1:");
+          expect(
+            (allTenantState.rows as Array<{ path: string }>).filter((r) =>
+              r.path.includes("vault/")
+            )
+          ).toEqual([]);
+
+          // Zero fallback disk files on Server B and zero connection/audit files on Server A.
+          expect(
+            (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+          ).toEqual([]);
+          expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+        },
+        {
+          extraEnv: {
+            VAULT_ADDR: `http://127.0.0.1:${address.port}`,
+            VAULT_TOKEN: vaultToken,
+          },
+        }
+      );
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        vaultServer.close((err) => (err ? reject(err) : resolve()))
+      );
+    }
   }, 45_000);
 });

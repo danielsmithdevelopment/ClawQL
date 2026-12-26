@@ -17,15 +17,23 @@ import {
 } from "./atomic-json-file.js";
 import {
   acquireStatePostgresTestLock,
+  appendPostgresAuditChainRecord,
   bootstrapStateSchemaAsAdmin,
   dropStateTableForTests,
   listPostgresJsonStatePaths,
+  loadPostgresAuditChainRecords,
   queryStateAsRoleForTests,
+  readPostgresAuditChainTip,
   releaseStatePostgresTestLock,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
   truncateStateTableForTests,
 } from "./postgres-json-state.js";
+import {
+  bumpConnectionSecretsGenerationState,
+  readConnectionSecretsGeneration,
+} from "./connection-secrets-generation.js";
+import { sealHashChainRecord, verifyHashChain } from "../hash-chain/index.js";
 import { hashJsonObject, migrateJsonStateFromFiles } from "./state-migrate.js";
 
 const dbUrl = stateDatabaseUrl();
@@ -1448,6 +1456,165 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
         if (prevKey === undefined) delete process.env.CLAWQL_STATE_HOME;
         else process.env.CLAWQL_STATE_HOME = prevKey;
       }
+    });
+  });
+
+  it("enforces tenant RLS, append-only grants/triggers, and linear concurrent appends on clawql_audit_chain", async () => {
+    await withHome(async () => {
+      const env = { ...process.env, CLAWQL_STATE_HOME: "audit-chain-rls-cluster" };
+      const sealEntry = (orgId: string, id: string, outcome: string) =>
+        appendPostgresAuditChainRecord({
+          orgId,
+          recordId: id,
+          env,
+          seal: (prev) =>
+            sealHashChainRecord(
+              {
+                id,
+                orgId,
+                time: "12:00:00",
+                actor: "tester@example.com",
+                action: "audit.test",
+                outcome,
+                tone: "ok",
+                writtenAt: new Date().toISOString(),
+              },
+              prev.seq + 1,
+              prev.hash
+            ),
+        });
+
+      await Promise.all([
+        ...Array.from({ length: 8 }, (_, i) => sealEntry("org-audit-a", `a_${i}`, `val-${i}`)),
+        sealEntry("org-audit-b", "b_0", "other-tenant"),
+      ]);
+
+      // Idempotent retry returns the original sealed record without duplicating.
+      const firstA = (await loadPostgresAuditChainRecords({ orgId: "org-audit-a", env }))[0]!;
+      const retried = await appendPostgresAuditChainRecord({
+        orgId: "org-audit-a",
+        recordId: String(firstA.id),
+        retry: true,
+        env,
+        seal: (prev) =>
+          sealHashChainRecord(
+            {
+              id: String(firstA.id),
+              orgId: "org-audit-a",
+              time: "12:00:00",
+              actor: "tester@example.com",
+              action: "audit.test",
+              outcome: "should-not-insert",
+              tone: "ok",
+              writtenAt: new Date().toISOString(),
+            },
+            prev.seq + 1,
+            prev.hash
+          ),
+      });
+      expect(retried.seq).toBe(firstA.seq);
+      expect(retried.hash).toBe(firstA.hash);
+
+      const chainA = await loadPostgresAuditChainRecords({ orgId: "org-audit-a", env });
+      expect(chainA).toHaveLength(8);
+      const verifiedA = verifyHashChain(
+        chainA as unknown as ReadonlyArray<
+          Record<string, unknown> & { seq: number; prev_hash: string; hash: string }
+        >,
+        { requireGenesis: true }
+      );
+      expect(verifiedA.ok).toBe(true);
+      const tipA = await readPostgresAuditChainTip({ orgId: "org-audit-a", env });
+      expect(tipA.seq).toBe(8);
+      expect(tipA.hash).toBe(verifiedA.head_hash);
+
+      // Tenant RLS: org-audit-a cannot read org-audit-b rows; login without org sees none.
+      const rowsForA = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-audit-a",
+        sql: "SELECT org_id, seq FROM clawql_audit_chain ORDER BY seq",
+        env,
+      });
+      expect(rowsForA.rows).toHaveLength(8);
+      expect(rowsForA.rows.every((r) => (r as { org_id: string }).org_id === "org-audit-a")).toBe(
+        true
+      );
+      const rowsNoOrg = await queryStateAsRoleForTests({
+        role: "login",
+        sql: "SELECT org_id FROM clawql_audit_chain",
+        env,
+      });
+      expect(rowsNoOrg.rows).toEqual([]);
+
+      // Least-privilege: tenant role cannot UPDATE or DELETE rows.
+      await expect(
+        queryStateAsRoleForTests({
+          role: "tenant",
+          orgId: "org-audit-a",
+          sql: "UPDATE clawql_audit_chain SET hash = 'tampered' WHERE seq = 1",
+          env,
+        })
+      ).rejects.toMatchObject({ reason: expect.stringMatching(/permission denied/i) });
+      await expect(
+        queryStateAsRoleForTests({
+          role: "tenant",
+          orgId: "org-audit-a",
+          sql: "DELETE FROM clawql_audit_chain WHERE seq = 1",
+          env,
+        })
+      ).rejects.toMatchObject({ reason: expect.stringMatching(/permission denied/i) });
+
+      // Append-only triggers block UPDATE and DELETE even for the table owner (admin).
+      const adminUrl = process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
+      expect(adminUrl).toBeTruthy();
+      const { Client } = await import("pg");
+      const admin = new Client({ connectionString: adminUrl });
+      await admin.connect();
+      try {
+        await expect(
+          admin.query(
+            "UPDATE clawql_audit_chain SET hash = 'tampered' WHERE org_id = 'org-audit-a'"
+          )
+        ).rejects.toThrow(/append-only/i);
+        await expect(
+          admin.query("DELETE FROM clawql_audit_chain WHERE org_id = 'org-audit-a'")
+        ).rejects.toThrow(/append-only/i);
+      } finally {
+        await admin.end();
+      }
+    });
+  });
+
+  it("shares monotonic connection-secrets generation across distinct disks with zero secrets in Postgres", async () => {
+    await withHome(async (homeA) => {
+      const homeB = await mkdtemp(join(tmpdir(), "clawql-gen-home-b-"));
+      const clusterKey = "shared-conn-gen-cluster";
+      const envA = { ...process.env, CLAWQL_HOME: homeA, CLAWQL_STATE_HOME: clusterKey };
+      const envB = { ...process.env, CLAWQL_HOME: homeB, CLAWQL_STATE_HOME: clusterKey };
+      const orgHomeA = join(homeA, "orgs", "org-gen");
+      const orgHomeB = join(homeB, "orgs", "org-gen");
+
+      expect(await readConnectionSecretsGeneration({ orgHome: orgHomeB, env: envB })).toBe(0);
+      const first = await bumpConnectionSecretsGenerationState({ orgHome: orgHomeA, env: envA });
+      expect(first.generation).toBe(1);
+      expect(await readConnectionSecretsGeneration({ orgHome: orgHomeB, env: envB })).toBe(1);
+
+      const second = await bumpConnectionSecretsGenerationState({ orgHome: orgHomeB, env: envB });
+      expect(second.generation).toBe(2);
+      expect(await readConnectionSecretsGeneration({ orgHome: orgHomeA, env: envA })).toBe(2);
+
+      const raw = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-gen",
+        sql: "SELECT path, body FROM clawql_state WHERE home = $1 AND path = $2",
+        params: [clusterKey, "orgs/org-gen/Connections/secrets-generation.json"],
+        env: envA,
+      });
+      expect(raw.rows).toHaveLength(1);
+      const body = (raw.rows[0] as { body: Record<string, unknown> }).body;
+      expect(Object.keys(body).sort()).toEqual(["generation", "updatedAt", "version"]);
+      expect(body.version).toBe(1);
+      expect(body.generation).toBe(2);
     });
   });
 });
