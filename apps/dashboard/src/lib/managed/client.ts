@@ -474,8 +474,12 @@ export type ManagedAgentChatSession = {
   readonly runnerKind?: "remote" | "local_fallback" | null;
   /** Track D2: host label shown in the thread header. */
   readonly hostLabel?: string | null;
+  /** T24: thread used local-only document text. */
+  readonly localOnly?: boolean;
   /** T43: thread used a private note. Guest links are refused. */
   readonly usedPrivateNote?: boolean;
+  /** T15: whether Ontologiql memory is searched on turns in this thread (defaults to true). */
+  readonly memoryEnabled?: boolean;
   /** Track C4: pull request opened from this thread. */
   readonly pullRequest?: {
     readonly url: string;
@@ -1272,6 +1276,7 @@ export async function sendManagedAgentChat(input: {
   repositoryId?: string | null;
   runnerId?: string | null;
   projectId?: string | null;
+  memoryEnabled?: boolean;
 }): Promise<{
   session: ManagedAgentChatSession;
   source: "live";
@@ -1303,6 +1308,74 @@ export async function sendManagedAgentChat(input: {
     session: body.session,
     source: "live",
     browserComplete: body.browserComplete ?? null,
+  };
+}
+
+export async function setManagedAgentChatMemoryEnabled(input: {
+  sessionId: string;
+  memoryEnabled: boolean;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "set_memory_enabled",
+      sessionId: input.sessionId,
+      memoryEnabled: input.memoryEnabled,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Could not update memory setting (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
+export async function saveManagedAgentChatToMemory(input: {
+  sessionId: string;
+  title: string;
+  content: string;
+  visibility?: "private" | "org";
+}): Promise<{
+  ok: true;
+  path: string;
+  title: string;
+  visibility: "private" | "org";
+  localOnly: boolean;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "save_to_memory",
+      sessionId: input.sessionId,
+      title: input.title,
+      content: input.content,
+      visibility: input.visibility ?? "private",
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    path?: string;
+    title?: string;
+    visibility?: "private" | "org";
+    localOnly?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !body.ok || !body.path) {
+    throw new Error(body.error || `Could not save note to memory (${res.status})`);
+  }
+  return {
+    ok: true,
+    path: body.path,
+    title: body.title ?? input.title,
+    visibility: body.visibility === "org" ? "org" : "private",
+    localOnly: body.localOnly === true,
+    source: "live",
   };
 }
 

@@ -42,6 +42,7 @@ import {
   appendAgentChatMessage,
   getAgentChatSessionEffect,
   type AgentChatSession,
+  type TurnSource,
 } from "@/lib/managed/live/agent-session-journal";
 
 import {
@@ -764,6 +765,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
   readonly provider: AgentChatProvider;
   readonly modelId: string;
   readonly turnContextText?: string | null;
+  readonly turnSources?: readonly TurnSource[];
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const spec = specFor(input.provider.id);
@@ -1192,7 +1194,9 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       const stoppedSession = {
         ...appendAgentChatActivity(
           appendAgentChatMessage(
-            reply ? appendAgentChatMessage(current, "agent", reply) : current,
+            reply
+              ? appendAgentChatMessage(current, "agent", reply, { sources: input.turnSources })
+              : current,
             "system",
             "Stopped"
           ),
@@ -1203,6 +1207,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         status: "idle" as const,
         reason: null,
         pendingPermission: null,
+        pendingTurnSources: null,
         keySource: "org" as const,
         turnStopRequestedAt: null,
         updatedAt: new Date().toISOString(),
@@ -1242,7 +1247,10 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       return yield* Effect.fail(new Error(reason));
     }
 
-    let withReply = appendAgentChatMessage(current, "agent", reply);
+    let withReply = appendAgentChatMessage(current, "agent", reply, {
+      sources: input.turnSources,
+    });
+    withReply = { ...withReply, pendingTurnSources: null };
     if (cutOff) {
       if (streamErrorReason && streamFinish.reason === "error") {
         withReply = appendAgentChatMessage(withReply, "system", streamErrorReason);

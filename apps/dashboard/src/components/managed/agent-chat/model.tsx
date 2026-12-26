@@ -19,6 +19,20 @@ export type AgentChatPendingConfirm = null | {
   readonly message: string;
 };
 
+export type AgentChatSaveMemoryDraft = null | {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly content: string;
+  readonly visibility: "private" | "org";
+  readonly localOnly: boolean;
+};
+
+export type AgentChatSavedMemoryNotice = null | {
+  readonly path: string;
+  readonly title: string;
+  readonly localOnly: boolean;
+};
+
 export type AgentChatPageModel = {
   readonly managedSession: { readonly role: string };
   readonly canRunShell: boolean;
@@ -139,6 +153,15 @@ export type AgentChatPageModel = {
     decision: "allow-once" | "reject-once",
     session?: ManagedAgentChatSession
   ) => Promise<void>;
+  readonly newThreadMemoryEnabled: boolean;
+  readonly setNewThreadMemoryEnabled: Dispatch<SetStateAction<boolean>>;
+  readonly onToggleMemory: (enabled: boolean) => Promise<void>;
+  readonly saveMemoryDraft: AgentChatSaveMemoryDraft;
+  readonly setSaveMemoryDraft: Dispatch<SetStateAction<AgentChatSaveMemoryDraft>>;
+  readonly savedMemoryNotice: AgentChatSavedMemoryNotice;
+  readonly setSavedMemoryNotice: Dispatch<SetStateAction<AgentChatSavedMemoryNotice>>;
+  readonly onOpenSaveToMemory: (message: ManagedAgentChatSession["messages"][number]) => void;
+  readonly onConfirmSaveToMemory: () => Promise<void>;
 };
 
 const AgentChatPageModelContext = createContext<AgentChatPageModel | null>(null);

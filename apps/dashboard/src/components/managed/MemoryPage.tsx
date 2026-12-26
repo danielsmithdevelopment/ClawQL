@@ -32,13 +32,14 @@ export function MemoryPage() {
   const isAdmin = /admin|owner/i.test(session.role);
   const searchParams = useSearchParams();
   const initialQ = searchParams.get("q")?.trim() ?? "";
+  const initialNote = searchParams.get("note")?.trim() ?? "";
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<Tab>("explorer");
   const [query, setQuery] = useState(initialQ);
   const [results, setResults] = useState<ManagedMemoryResult[]>([]);
   const [uploads, setUploads] = useState<ManagedMemoryUpload[]>([]);
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialNote || null);
   const [busy, setBusy] = useState(false);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [eraseBusy, setEraseBusy] = useState(false);
@@ -61,13 +62,16 @@ export function MemoryPage() {
     items: { id: string; sizeBytes: number; ownerUserId: string | null }[];
   } | null>(null);
 
-  const loadExplorer = (q?: string) => {
+  const loadExplorer = (q?: string, preferredId?: string | null) => {
     setBusy(true);
     void fetchManagedMemory({ query: q ?? query })
       .then((res) => {
-        setResults([...(res.results ?? [])]);
+        const rows = [...(res.results ?? [])];
+        setResults(rows);
         setSource(res.source);
-        setSelectedId(res.results?.[0]?.id ?? null);
+        const match =
+          preferredId && rows.some((row) => row.id === preferredId) ? preferredId : null;
+        setSelectedId(match ?? rows[0]?.id ?? null);
         setCapMessage(res.capMessage ?? (res.capped ? "Showing first 500 notes" : null));
       })
       .catch(() => {
@@ -110,7 +114,7 @@ export function MemoryPage() {
   };
 
   useEffect(() => {
-    loadExplorer(initialQ);
+    loadExplorer(initialQ, initialNote || null);
     loadUploads();
     void fetchManagedDocumentDataPolicy()
       .then((bundle) => {
@@ -562,9 +566,7 @@ export function MemoryPage() {
                                   );
                                 })
                                 .catch((err: unknown) => {
-                                  setActionError(
-                                    err instanceof Error ? err.message : String(err)
-                                  );
+                                  setActionError(err instanceof Error ? err.message : String(err));
                                 })
                                 .finally(() => setLocalOnlyBusyId(null));
                             }}

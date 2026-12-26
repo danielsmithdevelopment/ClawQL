@@ -118,6 +118,8 @@ export function AgentChatComposer() {
     selectedRunning,
     selectedHostBadge,
     anyRunning,
+    newThreadMemoryEnabled,
+    setNewThreadMemoryEnabled,
     anyProviderAvailable,
     selectedProvider,
     boundModelId,
@@ -478,6 +480,21 @@ export function AgentChatComposer() {
             </div>
           </div>
           <div className="flex items-center gap-1.5">
+            {composingNew || !selected ? (
+              <label
+                className="mr-1 flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground"
+                data-testid="agent-chat-new-thread-memory-toggle-label"
+              >
+                <input
+                  type="checkbox"
+                  checked={newThreadMemoryEnabled}
+                  disabled={busy}
+                  data-testid="agent-chat-memory-toggle"
+                  onChange={(event) => setNewThreadMemoryEnabled(event.target.checked)}
+                />
+                <span>Memory</span>
+              </label>
+            ) : null}
             {selectedRunning ? (
               <InputGroupButton
                 type="button"

@@ -673,6 +673,10 @@ export const sendAgentChatTurnEffect = (input: {
     }
     const sessionIfcLabels = sessionTaintLabelsFromSession(session, turnMemory.sessionIfcLabels);
     const augmentedTurnPrompt = mergeTurnContextIntoUserText(turnPrompt, turnMemory.contextText);
+    session = {
+      ...session,
+      pendingTurnSources: turnMemory.sources.length > 0 ? [...turnMemory.sources] : null,
+    };
 
     // Track D2: when a runner is reachable, the console is a view over it
     // for coding-agent turns. A local-model turn has no ACP session for the
@@ -751,6 +755,7 @@ export const sendAgentChatTurnEffect = (input: {
         beforeGitRef,
         beforeUntrackedPaths,
         turnContextText: turnMemory.contextText,
+        turnSources: turnMemory.sources,
       });
       return yield* drainQueuedPrompt(metered, input);
     }
@@ -764,6 +769,7 @@ export const sendAgentChatTurnEffect = (input: {
         provider,
         modelId,
         turnContextText: turnMemory.contextText,
+        turnSources: turnMemory.sources,
       });
       return yield* drainQueuedPrompt(cloud, input);
     }
@@ -789,6 +795,7 @@ export const sendAgentChatTurnEffect = (input: {
       beforeGitRef,
       beforeUntrackedPaths,
       sessionIfcLabels,
+      turnSources: turnMemory.sources,
     });
     if (!coding.drain) return coding.session;
     return yield* drainQueuedPrompt(coding.session, input);
