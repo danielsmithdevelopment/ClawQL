@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -250,6 +251,43 @@ describe("console runner session core", () => {
     expect(execFileSync("git", ["status", "--porcelain"], { cwd: project }).toString()).toContain(
       "README.md"
     );
+  });
+
+  it("refuses a prompt when the saved worktree record is missing", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-record-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({ root, agentPath });
+    await core.handle(
+      envelope("acs_record", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    rmSync(join(root, "runner", "records", "acs_record.json"));
+    await core.handle(
+      envelope("acs_record", 2, { type: "session.prompt", text: "go" }),
+      "org_live"
+    );
+    expect(
+      seen.some(
+        (row) =>
+          row.event.type === "session.error" &&
+          row.event.message.includes("no saved worktree record")
+      )
+    ).toBe(true);
   });
 
   it("refuses dangerous project folders", async () => {

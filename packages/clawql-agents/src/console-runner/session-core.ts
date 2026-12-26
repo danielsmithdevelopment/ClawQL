@@ -2,24 +2,49 @@
  * Console runner session logic, separate from the HTTP host.
  * `emit` is called as soon as each envelope is ready.
  */
-import { hostname } from "node:os";
-import { resolve } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { join, resolve } from "node:path";
+import { buildRunnerAgentSeatbeltProfile, realSandboxPath, sandboxExecArgv } from "clawql-sandbox";
 
 import { readableErrorText } from "clawql-core";
 import { Effect } from "effect";
 
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
 import { applyAcpSessionModelEffect } from "../acp/session-model.js";
-import type { AcpInitializeResult, AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
+import type {
+  AcpInitializeResult,
+  AcpMcpServerRef,
+  AcpNewSessionResult,
+  AcpPermissionOutcome,
+} from "../acp/types.js";
 import { randomBytes } from "node:crypto";
 
 import {
+  assertWorktreeMatchesStoredRecord,
   ensureProjectWorktree,
+  ensureStandaloneSessionRepo,
   CustomerWorkspaceError,
-  rememberSessionWorktree,
+  otherSessionWorkDirs,
+  runnerHome,
+  sessionNpmCacheDir,
+  sessionThreadTempDir,
   removeSessionWorktree,
   readSessionStartCommit,
 } from "./customer-workspace.js";
+import { selectedAcpSessionMode } from "./acp-mode.js";
+import {
+  CONSOLE_RUNNER_AGENT_STATE_DIRS,
+  CONSOLE_RUNNER_AGENT_STATE_FILES,
+  CONSOLE_RUNNER_INNER_SANDBOX,
+  applyInnerSandboxLaunch,
+  innerSandboxUnavailableReason,
+  isConsoleRunnerAgentId,
+  otherConsoleRunnerAgentStateDirs,
+  otherConsoleRunnerAgentStateFiles,
+} from "./launch-table.js";
+import { agentGitEnv } from "./safe-git.js";
+import { claudeAuthEnv } from "./claude-auth.js";
 import {
   appendThreadTranscript,
   forgetThreadMemory,
@@ -40,7 +65,11 @@ import {
   type SessionEnvelope,
   type SessionMcpServer,
 } from "./session-protocol.js";
-import { ensureRunnerSessionWorkspace, RunnerWorkspaceError } from "./workspace.js";
+import {
+  ensureRunnerSessionWorkspace,
+  resolveRunnerSessionWorkspace,
+  RunnerWorkspaceError,
+} from "./workspace.js";
 
 export type ConsoleRunnerLaunch = {
   readonly command: string;
@@ -201,6 +230,85 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     return envelope;
   };
 
+  const ourSandboxOn = (
+    launchEnv: NodeJS.ProcessEnv,
+    workspaceMode: "hosted" | "customer"
+  ): boolean =>
+    workspaceMode === "customer" &&
+    process.platform === "darwin" &&
+    launchEnv.CLAWQL_RUNNER_NO_SANDBOX !== "1";
+
+  const wrapLaunchForSandbox = (
+    launch: ConsoleRunnerLaunch,
+    session: LiveSession,
+    launchEnv: NodeJS.ProcessEnv,
+    workspaceMode: "hosted" | "customer"
+  ): ConsoleRunnerLaunch => {
+    if (!ourSandboxOn(launchEnv, workspaceMode)) {
+      if (session.codingAgent === "claude") {
+        return { ...launch, env: { ...launch.env, ...claudeAuthEnv(launchEnv) } };
+      }
+      return launch;
+    }
+    const home = runnerHome(launchEnv);
+    const record = assertWorktreeMatchesStoredRecord(session.sessionId, launchEnv);
+    const agent = session.codingAgent;
+    const adjusted = applyInnerSandboxLaunch(agent, launch, true, launchEnv);
+    if (!adjusted) {
+      throw new CustomerWorkspaceError(
+        "agent_unavailable",
+        innerSandboxUnavailableReason(agent, true, launchEnv) ??
+          "This agent cannot start inside the runner sandbox."
+      );
+    }
+    const stateDirs =
+      agent && isConsoleRunnerAgentId(agent)
+        ? CONSOLE_RUNNER_AGENT_STATE_DIRS[agent].map((dir) => join(homedir(), dir))
+        : [];
+    const stateFiles =
+      agent && isConsoleRunnerAgentId(agent)
+        ? CONSOLE_RUNNER_AGENT_STATE_FILES[agent].map((file) => join(homedir(), file))
+        : [];
+    const threadTempDir = sessionThreadTempDir(session.sessionId, launchEnv);
+    const npmCacheDir = sessionNpmCacheDir(session.sessionId, launchEnv);
+    const profile = buildRunnerAgentSeatbeltProfile({
+      workDir: realSandboxPath(session.workspaceRoot),
+      gitCommonDir: realSandboxPath(record.commonDir),
+      sessionGitDir: realSandboxPath(record.gitDir),
+      agentStateDirs: stateDirs,
+      agentStateFiles: stateFiles,
+      otherAgentStateDirs: otherConsoleRunnerAgentStateDirs(agent).map((dir) =>
+        join(homedir(), dir)
+      ),
+      otherAgentStateFiles: otherConsoleRunnerAgentStateFiles(agent).map((file) =>
+        join(homedir(), file)
+      ),
+      otherSessionWorkDirs: otherSessionWorkDirs(home, session.sessionId),
+      threadTempDir,
+      npmCacheDir,
+      home: homedir(),
+      clawqlHome: home,
+    });
+    const dir = join(home, "runner", "profiles");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const profilePath = join(dir, `${session.sessionId}.sb`);
+    writeFileSync(profilePath, profile);
+    const argv = sandboxExecArgv(profilePath, {}, adjusted.command, [...(adjusted.args ?? [])]);
+    return {
+      command: "sandbox-exec",
+      args: argv,
+      env: {
+        ...adjusted.env,
+        ...(agent === "claude" ? claudeAuthEnv(launchEnv) : {}),
+        ...agentGitEnv(record),
+        TMPDIR: threadTempDir,
+        TMP: threadTempDir,
+        TEMP: threadTempDir,
+        npm_config_cache: npmCacheDir,
+      },
+    };
+  };
+
   const resolveWorkspace = (
     event: Extract<ConsoleToRunnerEvent, { type: "session.start" }>,
     sessionId: string,
@@ -218,9 +326,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         }
         return ensureProjectWorktree({ projectFolder: folder, sessionId, env });
       }
-      const empty = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
-      rememberSessionWorktree({ sessionId, projectFolder: null, worktree: empty, env });
-      return empty;
+      const worktree = resolveRunnerSessionWorkspace({ orgId, sessionId, env });
+      return ensureStandaloneSessionRepo({ orgId, sessionId, worktree, env });
     }
     const workspaceRoot = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
     const claimed = event.workspaceRoot.trim();
@@ -234,7 +341,23 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
 
   async function runPrompt(session: LiveSession, text: string): Promise<void> {
     emitTo(session, { type: "session.status", status: "working", reason: null });
-    const launch = await options.resolveLaunch(session.codingAgent, session.orgId);
+    const resolved = await options.resolveLaunch(session.codingAgent, session.orgId);
+    let launch: ConsoleRunnerLaunch | null;
+    try {
+      if (mode === "customer") assertWorktreeMatchesStoredRecord(session.sessionId, env);
+      launch = resolved ? wrapLaunchForSandbox(resolved, session, env, mode) : null;
+    } catch (error) {
+      emitTo(session, {
+        type: "session.error",
+        code: error instanceof CustomerWorkspaceError ? error.code : "sandbox_record",
+        message:
+          error instanceof Error
+            ? error.message
+            : "The runner refused to start this agent without a saved worktree record.",
+        retryable: false,
+      });
+      return;
+    }
     if (!launch) {
       emitTo(session, {
         type: "session.error",
@@ -369,7 +492,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           const additionalDirectories = mode === "customer" ? [] : session.additionalDirectories;
           const savedAcpId =
             session.acpSessionId?.trim() || readThreadAcpSessionId(session.sessionId, env);
-          let created: { sessionId: string } | null = null;
+          let created: AcpNewSessionResult | null = null;
           let loaded = false;
           if (savedAcpId && agentCanLoadSession(initialized)) {
             acceptAcpUpdates = false;
@@ -390,6 +513,29 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
               mcpServers,
               additionalDirectories,
             });
+          }
+          if (
+            ourSandboxOn(env, mode) &&
+            session.codingAgent &&
+            isConsoleRunnerAgentId(session.codingAgent)
+          ) {
+            const innerMode = CONSOLE_RUNNER_INNER_SANDBOX[session.codingAgent].acpMode;
+            if (innerMode) {
+              let selected = selectedAcpSessionMode(created);
+              if (selected !== innerMode) {
+                const updated = yield* acp.setConfigOption({
+                  sessionId: created.sessionId,
+                  configId: "mode",
+                  value: innerMode,
+                });
+                selected = selectedAcpSessionMode(updated) ?? selectedAcpSessionMode(created);
+              }
+              if (selected !== innerMode) {
+                throw new Error(
+                  `Codex did not select ${innerMode}. The runner will not start the turn.`
+                );
+              }
+            }
           }
           const applied = yield* applyAcpSessionModelEffect({
             sessionId: created.sessionId,
@@ -446,7 +592,12 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           worktree: session.workspaceRoot,
           env,
         });
-        const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env);
+        const diff = diffSessionWorktree(
+          session.workspaceRoot,
+          startCommit,
+          env,
+          session.sessionId
+        );
         const nextPaths = new Set(diff.changes.map((change) => change.path));
         for (const previous of readThreadChangePaths(session.sessionId, env)) {
           if (!nextPaths.has(previous)) {

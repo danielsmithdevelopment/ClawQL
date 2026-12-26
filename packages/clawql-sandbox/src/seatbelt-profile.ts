@@ -1,6 +1,6 @@
 import type { SandboxContainmentConfig, SandboxHarnessId } from "./seatbelt-config.js";
 import { resolvedAllowedPaths, resolvedDeniedPaths } from "./seatbelt-config.js";
-import { seatbeltSubpathLiteral } from "./seatbelt-paths.js";
+import { realSandboxPath, seatbeltSubpathLiteral } from "./seatbelt-paths.js";
 
 /** Minimal exec profile when no containment config exists (network denied). */
 export const SEATBELT_EXEC_PROFILE_V1 = `(version 1)
@@ -99,6 +99,149 @@ ${extraWriteAllows}
   (subpath (param "HOME_CONFIG")))
 ${extraDeny}
 (deny network*)
+`;
+}
+
+export type RunnerAgentSeatbeltInput = {
+  readonly workDir: string;
+  readonly gitCommonDir: string;
+  readonly sessionGitDir: string;
+  readonly agentStateDirs: readonly string[];
+  readonly agentStateFiles?: readonly string[];
+  readonly otherAgentStateDirs?: readonly string[];
+  readonly otherAgentStateFiles?: readonly string[];
+  readonly otherSessionWorkDirs?: readonly string[];
+  readonly threadTempDir?: string;
+  readonly npmCacheDir?: string;
+  readonly home: string;
+  readonly clawqlHome: string;
+};
+
+/**
+ * Keychain access uses these Mach services. The runner profile denies them.
+ * Current macOS reaches the Keychain through securityd.xpc, secd, and
+ * securityd.general. secd also registers the iCloud Keychain, sharing,
+ * and recovery services listed here. security.authhost is the Keychain
+ * authorization helper. The other names cover the older SecurityServer path.
+ */
+export const RUNNER_KEYCHAIN_MACH_SERVICES = [
+  "com.apple.securityd",
+  "com.apple.SecurityServer",
+  "com.apple.securityd.xpc",
+  "com.apple.secd",
+  "com.apple.security.agent",
+  "com.apple.security.authhost",
+  "com.apple.security.keychaind",
+  "com.apple.securityd.general",
+  "com.apple.securityd.systemkeychain",
+  "com.apple.securityd.aps",
+  "com.apple.securityd.ckks",
+  "com.apple.securityd.sos",
+  "com.apple.securityd.octagon",
+  "com.apple.security.escrow-update",
+  "com.apple.security.kcsharing",
+  "com.apple.security.keychain-circle-notification",
+  "com.apple.security.cloudkeychainproxy3",
+  "com.apple.security.sosaccount",
+] as const;
+
+function q(path: string): string {
+  return seatbeltSubpathLiteral(path);
+}
+
+/**
+ * Runner profile for a coding agent on a customer's Mac.
+ * Last matching Seatbelt rule wins. Network stays allowed.
+ */
+export function buildRunnerAgentSeatbeltProfile(input: RunnerAgentSeatbeltInput): string {
+  const home = realSandboxPath(input.home);
+  const workDir = realSandboxPath(input.workDir);
+  const gitCommonDir = realSandboxPath(input.gitCommonDir);
+  const sessionGitDir = realSandboxPath(input.sessionGitDir);
+  const clawqlHome = realSandboxPath(input.clawqlHome);
+  const threadTempDir = input.threadTempDir ? realSandboxPath(input.threadTempDir) : "";
+  const npmCacheDir = input.npmCacheDir ? realSandboxPath(input.npmCacheDir) : "";
+  const agentStateDirs = input.agentStateDirs.map((dir) => realSandboxPath(dir));
+  const agentStateFiles = (input.agentStateFiles ?? []).map((file) => realSandboxPath(file));
+  const stateAllows = [
+    ...agentStateDirs.map((dir) => `  (subpath "${q(dir)}")`),
+    ...agentStateFiles.map((file) => `  (literal "${q(file)}")`),
+  ].join("\n");
+  const scratchAllows = [threadTempDir, npmCacheDir]
+    .filter(Boolean)
+    .map((dir) => `  (subpath "${q(dir)}")`)
+    .join("\n");
+  const otherDenies = [...(input.otherSessionWorkDirs ?? []), ...(input.otherAgentStateDirs ?? [])]
+    .map((dir) => realSandboxPath(dir))
+    .filter((dir) => !agentStateDirs.includes(dir))
+    .flatMap((dir) => [
+      `(deny file-read* (subpath "${q(dir)}"))`,
+      `(deny file-write* (subpath "${q(dir)}"))`,
+    ])
+    .concat(
+      (input.otherAgentStateFiles ?? [])
+        .map((file) => realSandboxPath(file))
+        .filter((file) => !agentStateFiles.includes(file))
+        .flatMap((file) => [
+          `(deny file-read* (literal "${q(file)}"))`,
+          `(deny file-write* (literal "${q(file)}"))`,
+        ])
+    )
+    .join("\n");
+  const keychainMachDenies = RUNNER_KEYCHAIN_MACH_SERVICES.map(
+    (name) => `(deny mach-lookup (global-name "${name}"))`
+  ).join("\n");
+  const sensitive = [
+    `${home}/.ssh`,
+    `${home}/.aws`,
+    `${home}/.gnupg`,
+    `${home}/.kube`,
+    `${home}/.config/gh`,
+    `${home}/.docker`,
+    `${home}/Library/Keychains`,
+    `${home}/Library/Application Support/Google/Chrome`,
+    `${home}/Library/Application Support/Firefox`,
+  ].filter((dir) => !agentStateDirs.includes(dir));
+  const sensitiveFiles = [`${home}/.netrc`, `${home}/.npmrc`];
+  const sensitiveRules = [
+    ...sensitive.flatMap((dir) => [
+      `(deny file-read* (subpath "${q(dir)}"))`,
+      `(deny file-write* (subpath "${q(dir)}"))`,
+    ]),
+    ...sensitiveFiles.flatMap((file) => [
+      `(deny file-read* (literal "${q(file)}"))`,
+      `(deny file-write* (literal "${q(file)}"))`,
+    ]),
+  ].join("\n");
+
+  return `; Ontologiql runner agent profile
+; Network is allowed so the agent can reach its model.
+(version 1)
+(allow default)
+(deny file-write*)
+(deny file-read* (subpath "${q(clawqlHome)}"))
+(deny file-write* (subpath "${q(clawqlHome)}"))
+(allow file-read* (subpath "${q(workDir)}"))
+(allow file-write* (subpath "${q(workDir)}"))
+(allow file-read* (subpath "${q(gitCommonDir)}"))
+(allow file-write*
+  (subpath "/tmp")
+  (subpath "/private/tmp")
+${scratchAllows}
+  (subpath "${q(gitCommonDir)}/objects")
+  (subpath "${q(gitCommonDir)}/refs/heads/ontologiql")
+  (subpath "${q(gitCommonDir)}/logs/refs/heads/ontologiql")
+  (subpath "${q(sessionGitDir)}"))
+${stateAllows ? `(allow file-read*\n${stateAllows})\n(allow file-write*\n${stateAllows})` : ""}
+(deny file-write* (literal "${q(workDir)}/.git"))
+(deny file-read* (literal "${q(workDir)}/.git"))
+(deny file-write* (literal "${q(sessionGitDir)}/commondir"))
+(deny file-write* (literal "${q(sessionGitDir)}/gitdir"))
+(deny file-write* (literal "${q(sessionGitDir)}/config.worktree"))
+${otherDenies}
+${sensitiveRules}
+${stateAllows ? `(allow file-read*\n${stateAllows})\n(allow file-write*\n${stateAllows})` : ""}
+${keychainMachDenies}
 `;
 }
 

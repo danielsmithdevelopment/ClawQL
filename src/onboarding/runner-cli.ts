@@ -9,24 +9,35 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  ANTHROPIC_API_KEY,
+  CLAUDE_AUTH_COMMAND,
+  CLAUDE_CODE_OAUTH_TOKEN,
   assertProjectFolderAllowed,
+  clearClaudeAuth,
   clearRunnerCredentials,
+  isClaudeAuthKind,
   newProjectId,
   projectDisplayName,
   readRunnerCredentials,
   readRunnerProjects,
   runnerHome,
   runCloudClient,
+  runRunnerSandboxProbe,
+  writeClaudeAuth,
   writeRunnerCredentials,
   writeRunnerProjects,
   RunnerDisconnectedError,
+  type ClaudeAuthKind,
 } from "clawql-agents";
 import { PRODUCT_CLOUD_ORIGIN } from "clawql-core";
+
+import { promptSecret } from "./prompt-secret.js";
 
 export const RUNNER_HELP = `ontologiql runner pair --code <code> [--url https://cloud.ontologiql.com] [--label <name>]
 ontologiql runner up [--background] [--no-sandbox]
 ontologiql runner status
 ontologiql runner projects add <folder> | list | remove <id>
+ontologiql runner claude-auth [oauth|api-key]
 ontologiql runner unpair`;
 
 const RUNNER_VERSION = "8.0.0";
@@ -73,8 +84,9 @@ export function writeLaunchAgent(env: NodeJS.ProcessEnv = process.env): string {
     <string>${xmlEscape(process.execPath)}</string>
     <string>${xmlEscape(cliEntry())}</string>
     <string>runner</string>
-    <string>up</string>
-    <string>--no-sandbox</string>
+    <string>up</string>${
+      env.CLAWQL_RUNNER_NO_SANDBOX === "1" ? "\n    <string>--no-sandbox</string>" : ""
+    }
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -106,6 +118,17 @@ export function startLaunchAgent(env: NodeJS.ProcessEnv = process.env): void {
   });
   if (loaded.status !== 0) {
     throw new Error("The runner login item was saved, but it did not start.");
+  }
+}
+
+async function promptKind(message: string): Promise<string> {
+  const { createInterface } = await import("node:readline/promises");
+  const { stdin, stdout } = await import("node:process");
+  const rl = createInterface({ input: stdin, output: stdout });
+  try {
+    return await rl.question(`${message}: `);
+  } finally {
+    rl.close();
   }
 }
 
@@ -143,12 +166,37 @@ export function removeLaunchAgent(env: NodeJS.ProcessEnv = process.env): void {
   if (existsSync(path)) rmSync(path);
 }
 
+export function runnerBackgroundArgv(input: {
+  readonly noSandbox: boolean;
+  readonly cliPath?: string;
+}): string[] {
+  const argv = [input.cliPath ?? cliEntry(), "runner", "up"];
+  if (input.noSandbox) argv.push("--no-sandbox");
+  return argv;
+}
+
+async function waitForBackgroundStart(child: ReturnType<typeof spawn>): Promise<boolean> {
+  return await new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(ok);
+    };
+    child.once("exit", () => finish(false));
+    child.once("error", () => finish(false));
+    setTimeout(() => finish(child.exitCode == null && !child.killed), 400);
+  });
+}
+
 export async function runRunnerCli(input: {
   readonly subcmd: string | undefined;
   readonly rest: readonly string[];
   readonly flags: Record<string, string | boolean>;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchImpl?: typeof fetch;
+  readonly readSecret?: (message: string) => Promise<string>;
+  readonly readKind?: () => Promise<string>;
 }): Promise<number> {
   const env = input.env ?? process.env;
   const sub = input.subcmd ?? "";
@@ -258,10 +306,60 @@ export async function runRunnerCli(input: {
     return 1;
   }
 
+  if (sub === "claude-auth") {
+    const requested = (input.rest[0] ?? "").trim().toLowerCase();
+    let kind: ClaudeAuthKind | null =
+      requested === "oauth"
+        ? CLAUDE_CODE_OAUTH_TOKEN
+        : requested === "api-key"
+          ? ANTHROPIC_API_KEY
+          : requested && isClaudeAuthKind(requested)
+            ? requested
+            : null;
+    if (!kind) {
+      if (requested) {
+        console.error(`Usage: ${CLAUDE_AUTH_COMMAND} [oauth|api-key]`);
+        return 1;
+      }
+      const chosen = (
+        input.readKind
+          ? await input.readKind()
+          : await promptKind("Save CLAUDE_CODE_OAUTH_TOKEN (oauth) or ANTHROPIC_API_KEY (api-key)")
+      )
+        .trim()
+        .toLowerCase();
+      kind =
+        chosen === "oauth" || chosen === CLAUDE_CODE_OAUTH_TOKEN.toLowerCase()
+          ? CLAUDE_CODE_OAUTH_TOKEN
+          : chosen === "api-key" || chosen === ANTHROPIC_API_KEY.toLowerCase()
+            ? ANTHROPIC_API_KEY
+            : null;
+      if (!kind) {
+        console.error(`Usage: ${CLAUDE_AUTH_COMMAND} [oauth|api-key]`);
+        return 1;
+      }
+    }
+    const secret = (
+      await (input.readSecret ?? promptSecret)(
+        kind === CLAUDE_CODE_OAUTH_TOKEN
+          ? "Paste CLAUDE_CODE_OAUTH_TOKEN"
+          : "Paste ANTHROPIC_API_KEY"
+      )
+    ).trim();
+    if (!secret) {
+      console.error("No Claude credential was saved.");
+      return 1;
+    }
+    writeClaudeAuth({ kind, value: secret }, env);
+    console.log(`Saved ${kind} for Claude on this runner.`);
+    return 0;
+  }
+
   if (sub === "unpair") {
     removeLaunchAgent(env);
     stopRunningRunner(env);
     clearRunnerCredentials(env);
+    clearClaudeAuth(env);
     console.log("This computer is no longer paired.");
     return 0;
   }
@@ -272,13 +370,18 @@ export async function runRunnerCli(input: {
       console.error("This computer is not paired. Run `ontologiql runner pair` first.");
       return 1;
     }
-    // T11 is not merged. Until the Mac sandbox ships, agents run only with this flag.
-    if (input.flags.noSandbox !== true) {
-      console.error(
-        "This runner accepts agents only with --no-sandbox until the sandbox is ready."
-      );
+    if (platform() === "linux" && input.flags.noSandbox !== true) {
+      console.error("On Linux there is no sandbox yet. Start with --no-sandbox.");
       return 1;
     }
+    if (platform() === "darwin" && input.flags.noSandbox !== true) {
+      const probe = runRunnerSandboxProbe(env);
+      if (!probe.ok) {
+        console.error("The sandbox check failed. Agents will not start.");
+        return 1;
+      }
+    }
+    if (input.flags.noSandbox === true) env.CLAWQL_RUNNER_NO_SANDBOX = "1";
     if (input.flags.background === true) {
       if (platform() === "darwin" || env.CLAWQL_RUNNER_LAUNCH_AGENTS_DIR) {
         writeLaunchAgent(env);
@@ -286,21 +389,19 @@ export async function runRunnerCli(input: {
         console.log(`Runner started (${LAUNCH_LABEL}).`);
         return 0;
       }
-      const child = spawn(process.execPath, [cliEntry(), "runner", "up", "--no-sandbox"], {
-        detached: true,
-        stdio: "ignore",
-        env,
-      });
+      const child = spawn(
+        process.execPath,
+        runnerBackgroundArgv({ noSandbox: input.flags.noSandbox === true }),
+        {
+          detached: true,
+          stdio: "ignore",
+          env,
+        }
+      );
+      const started = await waitForBackgroundStart(child);
       child.unref();
-      await new Promise((resolve) => setTimeout(resolve, 400));
-      if (child.exitCode != null || child.pid == null) {
-        console.error("Runner did not stay running.");
-        return 1;
-      }
-      try {
-        process.kill(child.pid, 0);
-      } catch {
-        console.error("Runner did not stay running.");
+      if (!started) {
+        console.error("The runner did not stay running.");
         return 1;
       }
       mkdirSync(join(runnerHome(env), "runner"), { recursive: true, mode: 0o700 });

@@ -73,7 +73,7 @@ jobs:
       - name: Build clawql-agents dist (binary scan target)
         run: |
           npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core \
-            -w clawql-audit -w clawql-auth -w clawql-api -w clawql-agents
+            -w clawql-audit -w clawql-auth -w clawql-api -w clawql-sandbox -w clawql-agents
 
       - name: Privacy suite + e2e wrapper
         run: npm run test:agent-chat-privacy

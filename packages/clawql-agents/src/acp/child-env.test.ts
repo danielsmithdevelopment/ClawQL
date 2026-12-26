@@ -77,6 +77,28 @@ describe("filterAcpChildEnv (audit 5.05)", () => {
     expect(filtered.CODEX_API_KEY).toBe("codex-from-vault");
     expect(filtered.CUSTOM_FLAG).toBe("1");
   });
+
+  it("keeps GIT_DIR, GIT_COMMON_DIR, GIT_WORK_TREE, and GIT_CONFIG_*", () => {
+    const filtered = filterAcpChildEnv({
+      PATH: "/bin",
+      GIT_DIR: "/repo/.git/worktrees/acs",
+      GIT_COMMON_DIR: "/repo/.git",
+      GIT_WORK_TREE: "/work",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "commit.gpgsign",
+      GIT_CONFIG_VALUE_0: "false",
+      GIT_CONFIG_KEY_1: "core.hooksPath",
+      OPENAI_API_KEY: "sk-host",
+    });
+    expect(filtered.GIT_DIR).toBe("/repo/.git/worktrees/acs");
+    expect(filtered.GIT_COMMON_DIR).toBe("/repo/.git");
+    expect(filtered.GIT_WORK_TREE).toBe("/work");
+    expect(filtered.GIT_CONFIG_COUNT).toBe("1");
+    expect(filtered.GIT_CONFIG_KEY_0).toBe("commit.gpgsign");
+    expect(filtered.GIT_CONFIG_VALUE_0).toBe("false");
+    expect(filtered.GIT_CONFIG_KEY_1).toBe("core.hooksPath");
+    expect(filtered.OPENAI_API_KEY).toBeUndefined();
+  });
 });
 
 describe("filterBuildChildEnv", () => {

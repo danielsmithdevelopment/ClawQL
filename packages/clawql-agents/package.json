@@ -18,7 +18,7 @@
   },
   "scripts": {
     "clean": "rm -rf dist",
-    "build": "npm run clean && tsup",
+    "build": "npm run build --prefix ../clawql-sandbox && npm run clean && tsup",
     "prepublishOnly": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -28,11 +28,12 @@
     "clawql-audit": "0.1.0",
     "clawql-auth": "0.1.0",
     "clawql-core": "0.1.0",
+    "clawql-sandbox": "0.1.0",
     "effect": "4.0.0"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.4.0",
-    "hermes-agent": ">=0.14.0"
+    "hermes-agent": ">=0.14.0",
+    "openclaw": ">=2026.4.0"
   },
   "peerDependenciesMeta": {
     "openclaw": {

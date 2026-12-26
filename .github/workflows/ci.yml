@@ -994,8 +994,9 @@ jobs:
           npm run build -w clawql-analytics &&
           npm run build -w clawql-tee &&
           npm run build -w clawql-network &&
-          npm run build -w clawql-agents &&
           npm run build -w clawql-api &&
+          npm run build -w clawql-sandbox &&
+          npm run build -w clawql-agents &&
           npm run build -w clawql-observability &&
           NODE_OPTIONS='--max-old-space-size=8192' npm run build -w clawql-memory &&
           npm run build -w clawql-mcp-events &&

@@ -124,9 +124,31 @@ export {
 export type { ConsoleRunnerAgentId, ConsoleRunnerAiProvider } from "./launch-table.js";
 export {
   CONSOLE_RUNNER_AGENT_LAUNCH,
+  CONSOLE_RUNNER_AGENT_STATE_DIRS,
+  CONSOLE_RUNNER_AGENT_STATE_FILES,
+  CONSOLE_RUNNER_INNER_SANDBOX,
+  applyInnerSandboxLaunch,
+  innerSandboxUnavailableReason,
   listConsoleRunnerAgentAvailability,
+  macSandboxUnavailableReason,
+  otherConsoleRunnerAgentStateDirs,
+  otherConsoleRunnerAgentStateFiles,
   resolveConsoleRunnerLaunch,
 } from "./launch-table.js";
+export {
+  ANTHROPIC_API_KEY,
+  CLAUDE_AUTH_COMMAND,
+  CLAUDE_AUTH_CHECKOUT_COMMAND,
+  CLAUDE_CODE_OAUTH_TOKEN,
+  claudeAuthEnv,
+  claudeAuthPath,
+  claudeMacUnavailableReason,
+  clearClaudeAuth,
+  isClaudeAuthKind,
+  readClaudeAuth,
+  writeClaudeAuth,
+} from "./claude-auth.js";
+export type { ClaudeAuthKind, ClaudeAuthRecord } from "./claude-auth.js";
 export {
   permissionArgumentDigest,
   permissionRequestDetails,
@@ -137,14 +159,27 @@ export type { ConsoleRunnerCore, ConsoleRunnerCoreOptions, LiveSession } from ".
 export { RUNNER_DISCONNECTED, RunnerDisconnectedError, runCloudClient } from "./cloud-client.js";
 export {
   assertProjectFolderAllowed,
+  assertWorktreeMatchesStoredRecord,
   ensureProjectWorktree,
+  ensureStandaloneSessionRepo,
+  loadStoredWorktreeRecord,
   projectDisplayName,
   runnerHome,
+  saveWorktreeRecord,
+  sessionNpmCacheDir,
+  sessionThreadTempDir,
   CustomerWorkspaceError,
   rememberSessionWorktree,
   removeSessionWorktree,
   readSessionStartCommit,
 } from "./customer-workspace.js";
+export {
+  cleanupRunnerSandboxProbe,
+  prepareRunnerSandboxProbe,
+  runRunnerSandboxProbe,
+  runWorktreeCommitProbe,
+} from "./sandbox-probe.js";
+export type { SandboxProbeResult } from "./sandbox-probe.js";
 export {
   diffSessionWorktree,
   clipDiffForEncodedEvent,
@@ -161,3 +196,5 @@ export {
   writeRunnerCredentials,
   writeRunnerProjects,
 } from "./runner-files.js";
+export { agentGitEnv } from "./safe-git.js";
+export { filterAcpChildEnv } from "../acp/child-env.js";

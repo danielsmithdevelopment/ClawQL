@@ -12,6 +12,8 @@ import { access, readFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { delimiter, join } from "node:path";
 
+import { claudeMacUnavailableReason, readClaudeAuth } from "./claude-auth.js";
+
 export const CONSOLE_RUNNER_AGENT_IDS = [
   "claude",
   "codex",
@@ -130,6 +132,209 @@ export const KNOWN_API_KEY_AI_PROVIDERS = [
   "pi",
   "local",
 ] as const;
+
+/**
+ * Agent state folders the sandbox may write. Paths are relative to the home folder.
+ * Each added folder is named in that agent's own docs.
+ */
+export const CONSOLE_RUNNER_AGENT_STATE_DIRS: Readonly<
+  Record<ConsoleRunnerAgentId, readonly string[]>
+> = {
+  // https://code.claude.com/docs/en/authentication and settings
+  claude: [".claude"],
+  // https://developers.openai.com/codex/auth
+  codex: [".codex"],
+  // Cursor CLI keeps config under ~/.cursor
+  cursor: [".cursor"],
+  // https://opencode.ai/docs/config/ and https://opencode.ai/docs/troubleshooting/
+  opencode: [".config/opencode", ".local/share/opencode", ".local/state/opencode"],
+  // https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/configuration.md
+  pi: [".pi"],
+  // https://docs.grok.com/build/settings
+  grok: [".grok"],
+  // https://antigravity.google/docs/cli/using/ and https://antigravity.google/docs/install/
+  antigravity: [".gemini/antigravity-cli", ".gemini/config"],
+  // https://geminicli.com/docs/get-started/authentication/
+  gemini: [".gemini"],
+  // https://kiro.dev/docs/configuration/
+  kiro: [".kiro"],
+  // https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-config-dir-reference
+  copilot: [".copilot"],
+  // https://goose-docs.ai/docs/guides/config-files/ and logs
+  goose: [
+    ".config/goose",
+    ".local/share/goose",
+    ".local/state/goose",
+    "Library/Application Support/Goose",
+  ],
+  // https://docs.cline.bot/getting-started/config
+  cline: [".cline"],
+  // https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/
+  qwen: [".qwen"],
+  // https://dev.meta.ai/docs/muse-code/configuration and host operations
+  muse: [".config/muse", ".local/share/muse"],
+  // https://fx.sh/docs/configure-fx/configuration
+  fx: [".fx"],
+  // https://docs.factory.com/droid-cli/settings
+  droid: [".factory"],
+  // https://hermesagent.com/docs/user-guide/configuration
+  hermes: [".hermes"],
+  // https://docs.openclaw.ai/help/faq/where-things-live-on-disk
+  openclaw: [".openclaw"],
+};
+
+/** Home files the sandbox may write for one agent. Paths are relative to the home folder. */
+export const CONSOLE_RUNNER_AGENT_STATE_FILES: Readonly<
+  Record<ConsoleRunnerAgentId, readonly string[]>
+> = {
+  // https://code.claude.com/docs/en/settings — Claude writes ~/.claude.json
+  claude: [".claude.json"],
+  codex: [],
+  cursor: [],
+  opencode: [],
+  pi: [],
+  grok: [],
+  antigravity: [],
+  gemini: [],
+  kiro: [],
+  copilot: [],
+  goose: [],
+  cline: [],
+  qwen: [],
+  muse: [],
+  fx: [],
+  droid: [],
+  hermes: [],
+  openclaw: [],
+};
+
+/**
+ * Mac login that lives in the Keychain, with no documented file store the
+ * runner can open without unblocking the Keychain.
+ */
+export const CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN: Readonly<
+  Partial<Record<ConsoleRunnerAgentId, string>>
+> = {
+  antigravity:
+    "Antigravity CLI stores the Mac login in the Keychain. The runner keeps the Keychain blocked, so Antigravity cannot log in on this Mac.",
+};
+
+/**
+ * Inner OS sandbox for each agent. When our sandbox is on, apply only a
+ * documented option that turns the inner sandbox off. If the agent starts its
+ * own sandbox and has no documented option, it stays unavailable.
+ */
+export type ConsoleRunnerInnerSandbox = {
+  readonly startsOwnSandbox: boolean;
+  readonly disableArgs?: readonly string[];
+  readonly disableEnv?: Readonly<Record<string, string>>;
+  readonly acpMode?: string;
+};
+
+export const CONSOLE_RUNNER_INNER_SANDBOX: Readonly<
+  Record<ConsoleRunnerAgentId, ConsoleRunnerInnerSandbox>
+> = {
+  // Claude Code's sandbox is off by default. The ACP adapter has no documented
+  // flag that turns it off, so the runner does not invent one.
+  claude: { startsOwnSandbox: false },
+  codex: {
+    startsOwnSandbox: true,
+    disableEnv: {
+      CODEX_ACP_EXTERNAL_SANDBOX: "true",
+      INITIAL_AGENT_MODE: "external-sandbox",
+    },
+    acpMode: "external-sandbox",
+  },
+  cursor: { startsOwnSandbox: false, disableArgs: ["--sandbox", "disabled"] },
+  opencode: { startsOwnSandbox: false },
+  pi: { startsOwnSandbox: false },
+  grok: { startsOwnSandbox: false },
+  antigravity: { startsOwnSandbox: false },
+  gemini: { startsOwnSandbox: false, disableEnv: { GEMINI_SANDBOX: "false" } },
+  kiro: { startsOwnSandbox: false },
+  copilot: { startsOwnSandbox: false, disableArgs: ["--no-sandbox"] },
+  goose: {
+    startsOwnSandbox: false,
+    // https://goose-docs.ai/docs/guides/environment-variables/ — file secrets, Keychain stays blocked
+    disableEnv: { GOOSE_DISABLE_KEYRING: "1" },
+  },
+  cline: { startsOwnSandbox: false },
+  qwen: { startsOwnSandbox: false, disableEnv: { QWEN_SANDBOX: "false" } },
+  muse: { startsOwnSandbox: false },
+  fx: {
+    startsOwnSandbox: false,
+    // https://fx.sh/docs/configure-fx/configuration — Vercel and Google credentials fall back to ~/.fx files
+    disableEnv: { FX_DISABLE_KEYCHAIN: "1" },
+  },
+  droid: { startsOwnSandbox: false },
+  hermes: { startsOwnSandbox: false },
+  openclaw: { startsOwnSandbox: false },
+};
+
+export function otherConsoleRunnerAgentStateDirs(agentId: string | null): string[] {
+  const current = agentId && isConsoleRunnerAgentId(agentId) ? agentId : null;
+  const dirs = new Set<string>();
+  for (const id of CONSOLE_RUNNER_AGENT_IDS) {
+    if (id === current) continue;
+    for (const dir of CONSOLE_RUNNER_AGENT_STATE_DIRS[id]) dirs.add(dir);
+  }
+  return [...dirs];
+}
+
+export function otherConsoleRunnerAgentStateFiles(agentId: string | null): string[] {
+  const current = agentId && isConsoleRunnerAgentId(agentId) ? agentId : null;
+  const files = new Set<string>();
+  for (const id of CONSOLE_RUNNER_AGENT_IDS) {
+    if (id === current) continue;
+    for (const file of CONSOLE_RUNNER_AGENT_STATE_FILES[id]) files.add(file);
+  }
+  return [...files];
+}
+
+export function macSandboxUnavailableReason(
+  codingAgent: string | null,
+  ourSandboxOn: boolean,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  if (!ourSandboxOn || !codingAgent || !isConsoleRunnerAgentId(codingAgent)) return null;
+  if (codingAgent === "claude") {
+    return readClaudeAuth(env) ? null : claudeMacUnavailableReason(env);
+  }
+  return CONSOLE_RUNNER_MAC_KEYCHAIN_LOGIN[codingAgent] ?? null;
+}
+
+export function innerSandboxUnavailableReason(
+  codingAgent: string | null,
+  ourSandboxOn: boolean,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const keychain = macSandboxUnavailableReason(codingAgent, ourSandboxOn, env);
+  if (keychain) return keychain;
+  if (!ourSandboxOn || !codingAgent || !isConsoleRunnerAgentId(codingAgent)) return null;
+  const policy = CONSOLE_RUNNER_INNER_SANDBOX[codingAgent];
+  if (!policy.startsOwnSandbox) return null;
+  const hasDisable =
+    (policy.disableArgs && policy.disableArgs.length > 0) ||
+    (policy.disableEnv && Object.keys(policy.disableEnv).length > 0);
+  if (hasDisable) return null;
+  return "This agent starts its own sandbox, and it has no documented option to turn that inner sandbox off.";
+}
+
+export function applyInnerSandboxLaunch(
+  codingAgent: string | null,
+  launch: ConsoleRunnerResolvedLaunch,
+  ourSandboxOn: boolean,
+  env: NodeJS.ProcessEnv = process.env
+): ConsoleRunnerResolvedLaunch | null {
+  if (innerSandboxUnavailableReason(codingAgent, ourSandboxOn, env)) return null;
+  if (!ourSandboxOn || !codingAgent || !isConsoleRunnerAgentId(codingAgent)) return launch;
+  const policy = CONSOLE_RUNNER_INNER_SANDBOX[codingAgent];
+  return {
+    command: launch.command,
+    args: [...(policy.disableArgs ?? []), ...(launch.args ?? [])],
+    env: { ...launch.env, ...policy.disableEnv },
+  };
+}
 
 export function isKnownApiKeyAiProvider(value: string): boolean {
   return (KNOWN_API_KEY_AI_PROVIDERS as readonly string[]).includes(value.trim().toLowerCase());
@@ -326,16 +531,18 @@ export async function resolveConsoleRunnerLaunch(
 }
 
 export async function listConsoleRunnerAgentAvailability(
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  ourSandboxOn = process.platform === "darwin" && env.CLAWQL_RUNNER_NO_SANDBOX !== "1"
 ): Promise<{ id: string; label: string; available: boolean; reason: string | null }[]> {
   const rows = [];
   for (const row of CONSOLE_RUNNER_AGENT_LAUNCH) {
     const launch = await resolveConsoleRunnerLaunch(row.id, null, env);
+    const inner = innerSandboxUnavailableReason(row.id, ourSandboxOn, env);
     rows.push({
       id: row.id,
       label: row.label,
-      available: Boolean(launch),
-      reason: launch ? null : "Install it first",
+      available: Boolean(launch) && !inner,
+      reason: inner ?? (launch ? null : "Install it first"),
     });
   }
   return rows;
