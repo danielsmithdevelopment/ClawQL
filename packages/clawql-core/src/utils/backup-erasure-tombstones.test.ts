@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   applyBackupErasureTombstones,
+  assertOutOfBandErasureTombstonesPath,
   readBackupErasureTombstones,
   recordErasedNoteTombstone,
   recordErasedOrgTombstone,
@@ -254,5 +255,189 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
       env,
     });
     expect(second.diskPathsRemoved).toEqual([]);
+  });
+
+  it("timestamp-scoped replay preserves a live note recreated after an earlier erasure when restoring a newer backup, while still deleting it on an older backup", async () => {
+    const dir = await makeTempDir("clawql-tomb-ts-");
+    const tombstonesPath = join(dir, "tombstones.enc.json");
+    const baseEnv: NodeJS.ProcessEnv = {
+      CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+      CLAWQL_ERASURE_TOMBSTONES_KEY: "timestamp-scope-key",
+    };
+
+    const tBackupA = "2026-12-26T10:00:00.000Z";
+    const tErase = "2026-12-26T11:00:00.000Z";
+    const tBackupB = "2026-12-26T12:00:00.000Z";
+
+    // Erase summary.md at T1 (11:00Z)
+    await recordErasedNoteTombstone({
+      orgId: "org_acme",
+      notePath: "Memory/uploads/summary.md",
+      erasedAt: tErase,
+      env: baseEnv,
+    });
+
+    // Scenario 1: User creates a NEW live summary.md, takes Backup B (12:00Z), and restores Backup B.
+    const restoredB = join(dir, "restored-backup-b");
+    await mkdir(join(restoredB, "orgs", "org_acme", "Memory", "uploads"), { recursive: true });
+    const summaryB = join(restoredB, "orgs", "org_acme", "Memory", "uploads", "summary.md");
+    await writeFile(summaryB, "# Brand new live summary created after erasure\n", "utf8");
+
+    const reportB = await applyBackupErasureTombstones({
+      tombstonesPath,
+      targetHome: restoredB,
+      backupCreatedAt: tBackupB,
+      env: { ...baseEnv, CLAWQL_HOME: restoredB },
+    });
+    expect(reportB.backupCreatedAt).toBe(tBackupB);
+    expect(reportB.skippedPriorToBackupCount).toBe(1);
+    expect(reportB.erasedNotesApplied).toEqual([]);
+    expect(await exists(summaryB)).toBe(true);
+    expect(await readFile(summaryB, "utf8")).toBe(
+      "# Brand new live summary created after erasure\n"
+    );
+
+    // Scenario 2: Restore earlier Backup A (10:00Z, taken BEFORE the 11:00Z erasure).
+    const restoredA = join(dir, "restored-backup-a");
+    await mkdir(join(restoredA, "orgs", "org_acme", "Memory", "uploads"), { recursive: true });
+    const summaryA = join(restoredA, "orgs", "org_acme", "Memory", "uploads", "summary.md");
+    await writeFile(summaryA, "# Old pre-erasure summary that must stay deleted\n", "utf8");
+
+    const reportA = await applyBackupErasureTombstones({
+      tombstonesPath,
+      targetHome: restoredA,
+      backupCreatedAt: tBackupA,
+      env: { ...baseEnv, CLAWQL_HOME: restoredA },
+    });
+    expect(reportA.backupCreatedAt).toBe(tBackupA);
+    expect(reportA.skippedPriorToBackupCount).toBe(0);
+    expect(reportA.erasedNotesApplied).toEqual([
+      { orgId: "org_acme", notePath: "Memory/uploads/summary.md", originalRelPath: undefined },
+    ]);
+    expect(await exists(summaryA)).toBe(false);
+  });
+
+  it("removes unreferenced Documents/<sha256>.pdf originals on note replay while keeping shared referenced originals", async () => {
+    const dir = await makeTempDir("clawql-tomb-orig-");
+    const restoredHome = join(dir, "restored-home");
+    const tombstonesPath = join(dir, "tombstones.json");
+    const env: NodeJS.ProcessEnv = {
+      CLAWQL_HOME: restoredHome,
+      CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+    };
+
+    const unrefOrig =
+      "Documents/1111111111111111111111111111111111111111111111111111111111111111.pdf";
+    const sharedOrig =
+      "Documents/2222222222222222222222222222222222222222222222222222222222222222.pdf";
+
+    await mkdir(join(restoredHome, "orgs", "org_docs", "Memory", "uploads"), { recursive: true });
+    await mkdir(join(restoredHome, "orgs", "org_docs", "Documents"), { recursive: true });
+    await mkdir(join(restoredHome, "orgs", "org_docs", "Auth"), { recursive: true });
+
+    await writeFile(
+      join(restoredHome, "orgs", "org_docs", "Memory", "uploads", "solo.md"),
+      "# solo\n",
+      "utf8"
+    );
+    await writeFile(join(restoredHome, "orgs", "org_docs", unrefOrig), "%PDF solo\n", "utf8");
+    await writeFile(
+      join(restoredHome, "orgs", "org_docs", "Memory", "uploads", "shared-a.md"),
+      "# shared a\n",
+      "utf8"
+    );
+    await writeFile(
+      join(restoredHome, "orgs", "org_docs", "Memory", "uploads", "shared-b.md"),
+      "# shared b\n",
+      "utf8"
+    );
+    await writeFile(join(restoredHome, "orgs", "org_docs", sharedOrig), "%PDF shared\n", "utf8");
+    await writeFile(
+      join(restoredHome, "orgs", "org_docs", "Auth", "memory-uploads.json"),
+      JSON.stringify({
+        version: 1,
+        uploads: [
+          {
+            id: "Memory/uploads/solo.md",
+            notePath: "Memory/uploads/solo.md",
+            originalRelPath: unrefOrig,
+            erased: false,
+          },
+          {
+            id: "Memory/uploads/shared-a.md",
+            notePath: "Memory/uploads/shared-a.md",
+            originalRelPath: sharedOrig,
+            erased: false,
+          },
+          {
+            id: "Memory/uploads/shared-b.md",
+            notePath: "Memory/uploads/shared-b.md",
+            originalRelPath: sharedOrig,
+            erased: false,
+          },
+        ],
+      }),
+      "utf8"
+    );
+
+    await recordErasedNoteTombstone({
+      orgId: "org_docs",
+      notePath: "Memory/uploads/solo.md",
+      originalRelPath: unrefOrig,
+      env,
+    });
+    await recordErasedNoteTombstone({
+      orgId: "org_docs",
+      notePath: "Memory/uploads/shared-a.md",
+      originalRelPath: sharedOrig,
+      env,
+    });
+
+    const report = await applyBackupErasureTombstones({
+      tombstonesPath,
+      targetHome: restoredHome,
+      env,
+    });
+
+    expect(
+      await exists(join(restoredHome, "orgs", "org_docs", "Memory", "uploads", "solo.md"))
+    ).toBe(false);
+    expect(await exists(join(restoredHome, "orgs", "org_docs", unrefOrig))).toBe(false);
+    expect(report.originalsRemoved).toContain(join(restoredHome, "orgs", "org_docs", unrefOrig));
+    // shared-b still references sharedOrig, so sharedOrig must remain intact
+    expect(
+      await exists(join(restoredHome, "orgs", "org_docs", "Memory", "uploads", "shared-a.md"))
+    ).toBe(false);
+    expect(
+      await exists(join(restoredHome, "orgs", "org_docs", "Memory", "uploads", "shared-b.md"))
+    ).toBe(true);
+    expect(await exists(join(restoredHome, "orgs", "org_docs", sharedOrig))).toBe(true);
+  });
+
+  it("refuses missing or inside-CLAWQL_HOME tombstones path in hosted startup guard", () => {
+    expect(() => assertOutOfBandErasureTombstonesPath({ CLAWQL_HOME: "/app/.clawql" })).toThrow(
+      /CLAWQL_ERASURE_TOMBSTONES_PATH/
+    );
+
+    expect(() =>
+      assertOutOfBandErasureTombstonesPath({
+        CLAWQL_HOME: "/app/.clawql",
+        CLAWQL_ERASURE_TOMBSTONES_PATH: "/app/.clawql",
+      })
+    ).toThrow(/must not be inside CLAWQL_HOME/);
+
+    expect(() =>
+      assertOutOfBandErasureTombstonesPath({
+        CLAWQL_HOME: "/app/.clawql",
+        CLAWQL_ERASURE_TOMBSTONES_PATH: "/app/.clawql/.clawql/tombstones.json",
+      })
+    ).toThrow(/must not be inside CLAWQL_HOME/);
+
+    expect(
+      assertOutOfBandErasureTombstonesPath({
+        CLAWQL_HOME: "/app/.clawql",
+        CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/clawql-tombstones/tombstones.enc.json",
+      })
+    ).toBe("/var/lib/clawql-tombstones/tombstones.enc.json");
   });
 });

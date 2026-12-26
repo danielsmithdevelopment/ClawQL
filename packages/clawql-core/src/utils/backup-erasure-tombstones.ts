@@ -3,16 +3,21 @@
  *
  * "Deleted customers must stay deleted."
  *
- * When an org or note is erased, a minimal tombstone record (zero customer document
- * text) is persisted to a durable tombstones store (`CLAWQL_ERASURE_TOMBSTONES_PATH`,
- * optionally encrypted at rest with AES-256-GCM via `CLAWQL_ERASURE_TOMBSTONES_KEY`
- * or `CLAWQL_BACKUP_ENCRYPTION_KEY`).
- *
- * After restoring a pre-erasure backup into a fresh environment, replaying this store
- * removes any resurrected org data (disk + `clawql_state` tenant/system rows) and any
- * resurrected erased notes (disk + upload/index metadata), while preserving the
- * append-only `clawql_audit_chain` invariant (UPDATE/DELETE blocked by DB triggers;
- * retained per T35 90-day / compliance retention policy).
+ * Durability model:
+ *   - When Postgres state is enabled (`CLAWQL_STATE_DATABASE_URL` +
+ *     `CLAWQL_STATE_SYSTEM_DATABASE_URL`), every erasure tombstone is upserted
+ *     into the shared `clawql_erasure_tombstones` Postgres table (so multiple
+ *     servers with separate disks share one view) AND mirrored to the
+ *     out-of-band backup file (`CLAWQL_ERASURE_TOMBSTONES_PATH`, optionally
+ *     encrypted at rest with AES-256-GCM via `CLAWQL_ERASURE_TOMBSTONES_KEY` or
+ *     `CLAWQL_BACKUP_ENCRYPTION_KEY`) so a full Postgres + `$CLAWQL_HOME`
+ *     restore cannot roll back post-backup erasures.
+ *   - Replay is timestamp-scoped: passing `backupCreatedAt` applies ONLY
+ *     tombstones where `erasedAt > backupCreatedAt` so a note that was erased
+ *     and later recreated before a newer backup survives restoring that newer
+ *     backup.
+ *   - Preserves the append-only `clawql_audit_chain` invariant (UPDATE/DELETE
+ *     blocked by DB triggers; retained per T35 90-day / compliance retention).
  */
 
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
@@ -28,10 +33,15 @@ import {
 import { readJsonObjectFile, updateJsonObject } from "./atomic-json-file.js";
 import {
   deletePostgresOrgStateRowsEffect,
+  isPathInsideHome,
+  listPostgresErasureTombstonesEffect,
   resolveStateHome,
   scrubPostgresSystemStateForErasedOrgEffect,
   stateDatabaseUrl,
+  stateSystemDatabaseUrl,
+  upsertPostgresErasureTombstoneEffect,
   verifyPostgresAuditChainAppendOnlyInvariantsEffect,
+  type PostgresErasureTombstoneRow,
 } from "./postgres-json-state.js";
 import { withWxFileLock } from "./wx-file-lock.js";
 
@@ -65,6 +75,8 @@ export type ErasedNoteTombstone = {
   readonly kind: "note";
   readonly orgId: string | null;
   readonly notePath: string;
+  /** Optional original document path (e.g. `Documents/<sha256>.pdf`) to remove when unreferenced. */
+  readonly originalRelPath?: string;
   readonly pathId?: string;
   readonly contentHash?: string;
   readonly erasedAt: string;
@@ -92,12 +104,16 @@ type EncryptedTombstoneEnvelope = {
 export type BackupTombstoneReplayReport = {
   readonly tombstonesPath: string;
   readonly targetHome: string;
+  readonly backupCreatedAt: string | null;
   readonly tombstonesRead: number;
+  readonly skippedPriorToBackupCount: number;
   readonly erasedOrgsApplied: readonly string[];
   readonly erasedNotesApplied: readonly {
     readonly orgId: string | null;
     readonly notePath: string;
+    readonly originalRelPath?: string;
   }[];
+  readonly originalsRemoved: readonly string[];
   readonly postgresEnabled: boolean;
   readonly postgresOrgRowsDeleted: number;
   readonly postgresSystemRowsDeleted: number;
@@ -117,11 +133,165 @@ export function resolveBackupErasureTombstonesPath(env: NodeJS.ProcessEnv = proc
   return join(resolveStateHome(env), ".clawql", "backup-erasure-tombstones.json");
 }
 
+/**
+ * Hosted / Cloud startup guard: `CLAWQL_ERASURE_TOMBSTONES_PATH` must be set
+ * and must resolve OUTSIDE `CLAWQL_HOME` so restoring `$CLAWQL_HOME` does not
+ * wipe the very tombstones store required to keep erased customers deleted.
+ */
+export function assertOutOfBandErasureTombstonesPathEffect(
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<string, BackupErasureTombstoneError> {
+  return Effect.try({
+    try: () => {
+      const raw = env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
+      if (!raw) {
+        throw wrapError(
+          "CLAWQL_ERASURE_TOMBSTONES_PATH is required in hosted mode and must live outside CLAWQL_HOME. Refusing to start."
+        );
+      }
+      const resolvedTombstones = resolve(raw);
+      const resolvedHome = resolveStateHome(env);
+      if (isPathInsideHome(resolvedTombstones, resolvedHome)) {
+        throw wrapError(
+          `CLAWQL_ERASURE_TOMBSTONES_PATH (${resolvedTombstones}) must not be inside CLAWQL_HOME (${resolvedHome}); restoring CLAWQL_HOME would wipe it. Refusing to start.`
+        );
+      }
+      return resolvedTombstones;
+    },
+    catch: (cause) =>
+      cause instanceof BackupErasureTombstoneError
+        ? cause
+        : wrapError("invalid CLAWQL_ERASURE_TOMBSTONES_PATH", cause),
+  });
+}
+
+export function assertOutOfBandErasureTombstonesPath(env: NodeJS.ProcessEnv = process.env): string {
+  return Effect.runSync(
+    assertOutOfBandErasureTombstonesPathEffect(env).pipe(
+      Effect.catchTag("BackupErasureTombstoneError", (err) => Effect.die(new Error(err.reason)))
+    )
+  );
+}
+
 function resolveTombstoneEncryptionKey(env: NodeJS.ProcessEnv = process.env): string | null {
   const dedicated = env.CLAWQL_ERASURE_TOMBSTONES_KEY?.trim();
   if (dedicated) return dedicated;
   const shared = env.CLAWQL_BACKUP_ENCRYPTION_KEY?.trim();
   return shared || null;
+}
+
+function hasPostgresTombstoneStore(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(stateDatabaseUrl(env) && stateSystemDatabaseUrl(env));
+}
+
+function tombstoneKeyForEntry(entry: BackupErasureTombstoneEntry): string {
+  if (entry.kind === "org") {
+    return `org:${entry.orgId.toLowerCase()}`;
+  }
+  const orgScope = entry.orgId ? entry.orgId.toLowerCase() : "_host_";
+  return `note:${orgScope}:${entry.notePath}`;
+}
+
+function toPostgresRow(entry: BackupErasureTombstoneEntry): PostgresErasureTombstoneRow {
+  if (entry.kind === "org") {
+    return {
+      tombstoneKey: tombstoneKeyForEntry(entry),
+      kind: "org",
+      orgId: entry.orgId,
+      notePath: null,
+      originalRelPath: null,
+      pathId: null,
+      contentHash: null,
+      deletionRef: entry.deletionRef ?? null,
+      reason: entry.reason ?? null,
+      erasedAt: entry.erasedAt,
+    };
+  }
+  return {
+    tombstoneKey: tombstoneKeyForEntry(entry),
+    kind: "note",
+    orgId: entry.orgId,
+    notePath: entry.notePath,
+    originalRelPath: entry.originalRelPath ?? null,
+    pathId: entry.pathId ?? null,
+    contentHash: entry.contentHash ?? null,
+    deletionRef: null,
+    reason: entry.reason ?? null,
+    erasedAt: entry.erasedAt,
+  };
+}
+
+function fromPostgresRow(row: PostgresErasureTombstoneRow): BackupErasureTombstoneEntry | null {
+  if (row.kind === "org" && row.orgId) {
+    return {
+      kind: "org",
+      orgId: row.orgId,
+      erasedAt: row.erasedAt,
+      deletionRef: row.deletionRef ?? undefined,
+      reason: row.reason ?? undefined,
+    };
+  }
+  if (row.kind === "note" && row.notePath) {
+    return {
+      kind: "note",
+      orgId: row.orgId,
+      notePath: row.notePath,
+      originalRelPath: row.originalRelPath ?? undefined,
+      pathId: row.pathId ?? undefined,
+      contentHash: row.contentHash ?? undefined,
+      erasedAt: row.erasedAt,
+      reason: row.reason ?? undefined,
+    };
+  }
+  return null;
+}
+
+function mergeTombstoneEntry(
+  existing: BackupErasureTombstoneEntry,
+  incoming: BackupErasureTombstoneEntry
+): BackupErasureTombstoneEntry {
+  const existingMs = Date.parse(existing.erasedAt);
+  const incomingMs = Date.parse(incoming.erasedAt);
+  const latestErasedAt =
+    Number.isFinite(incomingMs) && (!Number.isFinite(existingMs) || incomingMs >= existingMs)
+      ? incoming.erasedAt
+      : existing.erasedAt;
+
+  if (existing.kind === "org" && incoming.kind === "org") {
+    return {
+      kind: "org",
+      orgId: incoming.orgId,
+      erasedAt: latestErasedAt,
+      deletionRef: incoming.deletionRef ?? existing.deletionRef,
+      reason: incoming.reason ?? existing.reason,
+    };
+  }
+  if (existing.kind === "note" && incoming.kind === "note") {
+    return {
+      kind: "note",
+      orgId: incoming.orgId,
+      notePath: incoming.notePath,
+      originalRelPath: incoming.originalRelPath ?? existing.originalRelPath,
+      pathId: incoming.pathId ?? existing.pathId,
+      contentHash: incoming.contentHash ?? existing.contentHash,
+      erasedAt: latestErasedAt,
+      reason: incoming.reason ?? existing.reason,
+    };
+  }
+  return incoming;
+}
+
+function mergeTombstoneLists(
+  a: readonly BackupErasureTombstoneEntry[],
+  b: readonly BackupErasureTombstoneEntry[]
+): BackupErasureTombstoneEntry[] {
+  const byKey = new Map<string, BackupErasureTombstoneEntry>();
+  for (const entry of [...a, ...b]) {
+    const key = tombstoneKeyForEntry(entry);
+    const prev = byKey.get(key);
+    byKey.set(key, prev ? mergeTombstoneEntry(prev, entry) : entry);
+  }
+  return Array.from(byKey.values());
 }
 
 function normalizeNoteRelPath(raw: string): string {
@@ -235,6 +405,10 @@ function parseStorePayload(raw: unknown, filePath: string): BackupErasureTombsto
         kind: "note",
         orgId,
         notePath: entry.notePath.trim().replace(/\\/g, "/"),
+        originalRelPath:
+          typeof entry.originalRelPath === "string" && entry.originalRelPath.trim()
+            ? entry.originalRelPath.trim().replace(/\\/g, "/")
+            : undefined,
         pathId: typeof entry.pathId === "string" ? entry.pathId : undefined,
         contentHash: typeof entry.contentHash === "string" ? entry.contentHash : undefined,
         erasedAt: entry.erasedAt,
@@ -338,10 +512,11 @@ async function pathExists(absPath: string): Promise<boolean> {
   }
 }
 
-async function removeDiskPathIfExists(absPath: string, removed: string[]): Promise<void> {
-  if (!(await pathExists(absPath))) return;
+async function removeDiskPathIfExists(absPath: string, removed: string[]): Promise<boolean> {
+  if (!(await pathExists(absPath))) return false;
   await rm(absPath, { recursive: true, force: true });
   removed.push(absPath);
+  return true;
 }
 
 async function scrubDiskSystemJsonForErasedOrg(targetHome: string, orgId: string): Promise<void> {
@@ -452,6 +627,19 @@ async function scrubMarkdownCatalogLines(filePath: string, notePath: string): Pr
   }
 }
 
+function uploadReferencesOriginal(rec: Record<string, unknown>, originalRelPath: string): boolean {
+  const candidates = [
+    rec.originalRelPath,
+    rec.originalPath,
+    rec.documentPath,
+    rec.sourceOriginalPath,
+  ];
+  return candidates.some(
+    (v) =>
+      typeof v === "string" && v.trim().replace(/\\/g, "/").replace(/^\/+/, "") === originalRelPath
+  );
+}
+
 export function recordErasedOrgTombstoneEffect(input: {
   readonly orgId: string;
   readonly deletionRef?: string;
@@ -476,15 +664,18 @@ export function recordErasedOrgTombstoneEffect(input: {
       deletionRef: input.deletionRef?.trim() || undefined,
       reason: input.reason?.trim() || undefined,
     };
+
+    // 1. Shared Postgres store first when Postgres state is active (two-server durability).
+    if (hasPostgresTombstoneStore(env)) {
+      yield* upsertPostgresErasureTombstoneEffect(toPostgresRow(entry), env).pipe(
+        Effect.mapError((err) => wrapError(err.reason, err))
+      );
+    }
+
+    // 2. Out-of-band backup mirror (survives full Postgres + CLAWQL_HOME restore).
     return yield* Effect.tryPromise({
       try: () =>
-        mutateStore(filePath, key, (current) => [
-          ...current.entries.filter(
-            (existing) =>
-              !(existing.kind === "org" && existing.orgId.toLowerCase() === orgId.toLowerCase())
-          ),
-          entry,
-        ]),
+        mutateStore(filePath, key, (current) => mergeTombstoneLists(current.entries, [entry])),
       catch: (cause) =>
         cause instanceof BackupErasureTombstoneError
           ? cause
@@ -496,6 +687,7 @@ export function recordErasedOrgTombstoneEffect(input: {
 export function recordErasedNoteTombstoneEffect(input: {
   readonly orgId?: string | null;
   readonly notePath: string;
+  readonly originalRelPath?: string;
   readonly pathId?: string;
   readonly contentHash?: string;
   readonly reason?: string;
@@ -518,6 +710,15 @@ export function recordErasedNoteTombstoneEffect(input: {
           ? cause
           : wrapError(`invalid note path: ${input.notePath}`, cause),
     });
+    const originalRelPath = input.originalRelPath?.trim()
+      ? yield* Effect.try({
+          try: () => normalizeNoteRelPath(input.originalRelPath!),
+          catch: (cause) =>
+            cause instanceof BackupErasureTombstoneError
+              ? cause
+              : wrapError(`invalid original document path: ${input.originalRelPath}`, cause),
+        })
+      : undefined;
     const filePath = input.tombstonesPath
       ? resolve(input.tombstonesPath)
       : resolveBackupErasureTombstonesPath(env);
@@ -526,24 +727,24 @@ export function recordErasedNoteTombstoneEffect(input: {
       kind: "note",
       orgId,
       notePath,
+      originalRelPath,
       pathId: input.pathId?.trim() || undefined,
       contentHash: input.contentHash?.trim() || undefined,
       erasedAt: input.erasedAt ?? new Date().toISOString(),
       reason: input.reason?.trim() || undefined,
     };
+
+    // 1. Shared Postgres store first when Postgres state is active (two-server durability).
+    if (hasPostgresTombstoneStore(env)) {
+      yield* upsertPostgresErasureTombstoneEffect(toPostgresRow(entry), env).pipe(
+        Effect.mapError((err) => wrapError(err.reason, err))
+      );
+    }
+
+    // 2. Out-of-band backup mirror (survives full Postgres + CLAWQL_HOME restore).
     return yield* Effect.tryPromise({
       try: () =>
-        mutateStore(filePath, key, (current) => [
-          ...current.entries.filter(
-            (existing) =>
-              !(
-                existing.kind === "note" &&
-                (existing.orgId?.toLowerCase() ?? null) === (orgId?.toLowerCase() ?? null) &&
-                existing.notePath === notePath
-              )
-          ),
-          entry,
-        ]),
+        mutateStore(filePath, key, (current) => mergeTombstoneLists(current.entries, [entry])),
       catch: (cause) =>
         cause instanceof BackupErasureTombstoneError
           ? cause
@@ -554,6 +755,7 @@ export function recordErasedNoteTombstoneEffect(input: {
 
 export function readBackupErasureTombstonesEffect(input?: {
   readonly tombstonesPath?: string;
+  readonly fileOnly?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<BackupErasureTombstoneStoreFile, BackupErasureTombstoneError> {
   return Effect.gen(function* () {
@@ -562,13 +764,29 @@ export function readBackupErasureTombstonesEffect(input?: {
       ? resolve(input.tombstonesPath)
       : resolveBackupErasureTombstonesPath(env);
     const key = resolveTombstoneEncryptionKey(env);
-    return yield* Effect.tryPromise({
+    const fileStore = yield* Effect.tryPromise({
       try: () => readStoreRaw(filePath, key),
       catch: (cause) =>
         cause instanceof BackupErasureTombstoneError
           ? cause
           : wrapError(`failed to read erasure tombstones store: ${filePath}`, cause),
     });
+
+    if (!input?.fileOnly && hasPostgresTombstoneStore(env)) {
+      const pgRows = yield* listPostgresErasureTombstonesEffect(env).pipe(
+        Effect.mapError((err) => wrapError(err.reason, err))
+      );
+      const pgEntries = pgRows
+        .map(fromPostgresRow)
+        .filter((e): e is BackupErasureTombstoneEntry => e !== null);
+      return {
+        version: TOMBSTONE_STORE_VERSION,
+        updatedAt: fileStore.updatedAt,
+        entries: mergeTombstoneLists(fileStore.entries, pgEntries),
+      };
+    }
+
+    return fileStore;
   });
 }
 
@@ -576,12 +794,18 @@ export function readBackupErasureTombstonesEffect(input?: {
  * Replay the durable erased-orgs and erased-notes tombstones list against a
  * restored environment (disk `$CLAWQL_HOME` + optional Postgres `clawql_state`).
  *
+ * When `backupCreatedAt` (ISO-8601) is supplied, ONLY tombstones recorded AFTER
+ * `backupCreatedAt` (`erasedAt > backupCreatedAt`) are applied — preventing
+ * post-restore replay from deleting a live note that was recreated after an
+ * earlier erasure and included in a newer backup.
+ *
  * Never mutates `clawql_audit_chain` — verifies its RLS and append-only triggers
  * remain intact when Postgres is configured.
  */
 export function applyBackupErasureTombstonesEffect(input?: {
   readonly tombstonesPath?: string;
   readonly targetHome?: string;
+  readonly backupCreatedAt?: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<BackupTombstoneReplayReport, BackupErasureTombstoneError> {
   return Effect.gen(function* () {
@@ -592,24 +816,60 @@ export function applyBackupErasureTombstonesEffect(input?: {
       ? resolve(input.tombstonesPath)
       : resolveBackupErasureTombstonesPath(baseEnv);
 
+    let backupCreatedAtIso: string | null = null;
+    let backupCreatedAtMs: number | null = null;
+    if (input?.backupCreatedAt !== undefined && input.backupCreatedAt.trim() !== "") {
+      const parsedMs = Date.parse(input.backupCreatedAt.trim());
+      if (!Number.isFinite(parsedMs)) {
+        return yield* Effect.fail(
+          wrapError(`invalid backupCreatedAt timestamp: ${input.backupCreatedAt}`)
+        );
+      }
+      backupCreatedAtMs = parsedMs;
+      backupCreatedAtIso = new Date(parsedMs).toISOString();
+    }
+
     const store = yield* readBackupErasureTombstonesEffect({
       tombstonesPath,
       env: baseEnv,
     });
+
+    const applicableEntries: BackupErasureTombstoneEntry[] = [];
+    let skippedPriorToBackupCount = 0;
+    for (const entry of store.entries) {
+      if (backupCreatedAtMs !== null) {
+        const erasedAtMs = Date.parse(entry.erasedAt);
+        if (!Number.isFinite(erasedAtMs)) {
+          return yield* Effect.fail(
+            wrapError(`tombstone entry has invalid erasedAt timestamp: ${entry.erasedAt}`)
+          );
+        }
+        if (erasedAtMs <= backupCreatedAtMs) {
+          skippedPriorToBackupCount += 1;
+          continue;
+        }
+      }
+      applicableEntries.push(entry);
+    }
 
     const postgresEnabled = Boolean(stateDatabaseUrl(env));
     let postgresOrgRowsDeleted = 0;
     let postgresSystemRowsDeleted = 0;
     let postgresSystemRowsScrubbed = 0;
     const diskPathsRemoved: string[] = [];
+    const originalsRemoved: string[] = [];
     const erasedOrgsApplied: string[] = [];
-    const erasedNotesApplied: { readonly orgId: string | null; readonly notePath: string }[] = [];
+    const erasedNotesApplied: {
+      readonly orgId: string | null;
+      readonly notePath: string;
+      readonly originalRelPath?: string;
+    }[] = [];
 
-    const orgTombstones = store.entries.filter(
+    const orgTombstones = applicableEntries.filter(
       (entry): entry is ErasedOrgTombstone => entry.kind === "org"
     );
     const erasedOrgSet = new Set(orgTombstones.map((entry) => entry.orgId.toLowerCase()));
-    const noteTombstones = store.entries.filter(
+    const noteTombstones = applicableEntries.filter(
       (entry): entry is ErasedNoteTombstone => entry.kind === "note"
     );
 
@@ -695,10 +955,19 @@ export function applyBackupErasureTombstonesEffect(input?: {
             ? cause
             : wrapError(`invalid note path: ${noteEntry.notePath}`, cause),
       });
+      const originalRelPath = noteEntry.originalRelPath?.trim()
+        ? yield* Effect.try({
+            try: () => normalizeNoteRelPath(noteEntry.originalRelPath!),
+            catch: (cause) =>
+              cause instanceof BackupErasureTombstoneError
+                ? cause
+                : wrapError(`invalid original path: ${noteEntry.originalRelPath}`, cause),
+          })
+        : undefined;
 
       // Whole org was already erased — skip per-note metadata writes that would recreate org state.
       if (orgId && erasedOrgSet.has(orgId.toLowerCase())) {
-        erasedNotesApplied.push({ orgId, notePath });
+        erasedNotesApplied.push({ orgId, notePath, originalRelPath });
         continue;
       }
 
@@ -717,6 +986,15 @@ export function applyBackupErasureTombstonesEffect(input?: {
             ? cause
             : wrapError(`invalid note target path: ${notePath}`, cause),
       });
+      const originalAbs = originalRelPath
+        ? yield* Effect.try({
+            try: () => resolveContainedSubpath(vaultRoot, originalRelPath),
+            catch: (cause) =>
+              cause instanceof BackupErasureTombstoneError
+                ? cause
+                : wrapError(`invalid original target path: ${originalRelPath}`, cause),
+          })
+        : null;
 
       yield* Effect.tryPromise({
         try: async () => {
@@ -742,10 +1020,11 @@ export function applyBackupErasureTombstonesEffect(input?: {
           await scrubMarkdownCatalogLines(join(vaultRoot, "Memory", "index.md"), notePath);
 
           // Update Auth/memory-uploads.json (Postgres or disk) when present.
+          let updatedUploads: Array<Record<string, unknown>> = [];
           const uploadsPath = join(vaultRoot, "Auth", "memory-uploads.json");
           const existingUploads = await readJsonObjectFile(uploadsPath, env);
           if (existingUploads && Array.isArray(existingUploads.uploads)) {
-            await updateJsonObject(
+            const nextDoc = await updateJsonObject(
               uploadsPath,
               async (current) => {
                 const list = Array.isArray(current?.uploads) ? current.uploads : [];
@@ -771,6 +1050,24 @@ export function applyBackupErasureTombstonesEffect(input?: {
               },
               env
             );
+            updatedUploads = Array.isArray(nextDoc.uploads)
+              ? (nextDoc.uploads as Array<Record<string, unknown>>)
+              : [];
+          }
+
+          // Remove Documents/<sha256>.<ext> original when no surviving upload references it.
+          if (originalRelPath && originalAbs) {
+            const stillReferenced = updatedUploads.some(
+              (rec) =>
+                rec &&
+                typeof rec === "object" &&
+                rec.erased !== true &&
+                uploadReferencesOriginal(rec, originalRelPath)
+            );
+            if (!stillReferenced) {
+              const removed = await removeDiskPathIfExists(originalAbs, diskPathsRemoved);
+              if (removed) originalsRemoved.push(originalAbs);
+            }
           }
 
           // Persist erased subject marker in Auth/memory-erasure.json (Postgres or disk).
@@ -847,12 +1144,20 @@ export function applyBackupErasureTombstonesEffect(input?: {
         catch: (cause) => wrapError(`failed to replay erased note tombstone (${notePath})`, cause),
       });
 
-      erasedNotesApplied.push({ orgId, notePath });
+      erasedNotesApplied.push({ orgId, notePath, originalRelPath });
     }
 
-    // 3. Verify clawql_audit_chain append-only invariants remained intact (never mutated).
+    // 3. Re-sync applied tombstones into restored Postgres `clawql_erasure_tombstones`
+    // and verify `clawql_audit_chain` append-only invariants remained intact (never mutated).
     let auditChainPreserved = true;
     if (postgresEnabled) {
+      if (hasPostgresTombstoneStore(env)) {
+        for (const entry of applicableEntries) {
+          yield* upsertPostgresErasureTombstoneEffect(toPostgresRow(entry), env).pipe(
+            Effect.mapError((err) => wrapError(err.reason, err))
+          );
+        }
+      }
       const invariants = yield* verifyPostgresAuditChainAppendOnlyInvariantsEffect(env).pipe(
         Effect.mapError((err) => wrapError(err.reason, err))
       );
@@ -869,9 +1174,12 @@ export function applyBackupErasureTombstonesEffect(input?: {
     return {
       tombstonesPath,
       targetHome,
+      backupCreatedAt: backupCreatedAtIso,
       tombstonesRead: store.entries.length,
+      skippedPriorToBackupCount,
       erasedOrgsApplied,
       erasedNotesApplied,
+      originalsRemoved,
       postgresEnabled,
       postgresOrgRowsDeleted,
       postgresSystemRowsDeleted,
@@ -897,6 +1205,7 @@ export async function recordErasedOrgTombstone(input: {
 export async function recordErasedNoteTombstone(input: {
   readonly orgId?: string | null;
   readonly notePath: string;
+  readonly originalRelPath?: string;
   readonly pathId?: string;
   readonly contentHash?: string;
   readonly reason?: string;
@@ -909,6 +1218,7 @@ export async function recordErasedNoteTombstone(input: {
 
 export async function readBackupErasureTombstones(input?: {
   readonly tombstonesPath?: string;
+  readonly fileOnly?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<BackupErasureTombstoneStoreFile> {
   return Effect.runPromise(readBackupErasureTombstonesEffect(input));
@@ -917,6 +1227,7 @@ export async function readBackupErasureTombstones(input?: {
 export async function applyBackupErasureTombstones(input?: {
   readonly tombstonesPath?: string;
   readonly targetHome?: string;
+  readonly backupCreatedAt?: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<BackupTombstoneReplayReport> {
   return Effect.runPromise(applyBackupErasureTombstonesEffect(input));
@@ -929,6 +1240,7 @@ export class BackupErasureTombstoneStoreService extends Context.Service<
     readonly recordErasedNote: typeof recordErasedNoteTombstoneEffect;
     readonly read: typeof readBackupErasureTombstonesEffect;
     readonly applyPostRestore: typeof applyBackupErasureTombstonesEffect;
+    readonly assertOutOfBandPath: typeof assertOutOfBandErasureTombstonesPathEffect;
   }
 >()("clawql/BackupErasureTombstoneStoreService") {}
 
@@ -937,6 +1249,7 @@ export const BackupErasureTombstoneStoreLive = Layer.succeed(BackupErasureTombst
   recordErasedNote: recordErasedNoteTombstoneEffect,
   read: readBackupErasureTombstonesEffect,
   applyPostRestore: applyBackupErasureTombstonesEffect,
+  assertOutOfBandPath: assertOutOfBandErasureTombstonesPathEffect,
 });
 
 export function inferOrgIdFromVaultRoot(

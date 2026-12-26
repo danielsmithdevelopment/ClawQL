@@ -472,6 +472,31 @@ export const eraseManagedMemorySubjectEffect = (input: {
 
     const principalId = (input.actor?.trim() || orgId).slice(0, 200);
 
+    // Inspect upload metadata for any stored original file under Documents/ so
+    // post-restore tombstone replay can also remove unreferenced originals.
+    const uploadRecords = yield* readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
+      Effect.catch(() => Effect.succeed([]))
+    );
+    const matchingUpload = uploadRecords.find(
+      (u) => u.notePath === notePath || u.id === notePath
+    ) as (Record<string, unknown> & { notePath?: string }) | undefined;
+    const originalRelPath =
+      typeof matchingUpload?.originalRelPath === "string" && matchingUpload.originalRelPath.trim()
+        ? matchingUpload.originalRelPath.trim()
+        : typeof matchingUpload?.originalPath === "string" && matchingUpload.originalPath.trim()
+          ? matchingUpload.originalPath.trim()
+          : undefined;
+
+    // T32 step 4: record the durable backup erasure tombstone BEFORE erasing the note.
+    // Fail closed if recording fails so the note stays intact.
+    yield* recordErasedNoteTombstoneEffect({
+      orgId,
+      notePath,
+      originalRelPath,
+      reason: "console_memory_erase",
+      env,
+    }).pipe(Effect.mapError((cause) => new Error(cause.reason)));
+
     const eraseResult = yield* Effect.tryPromise({
       try: async () => {
         return await runWithVaultRoot(vault, () =>
@@ -489,6 +514,7 @@ export const eraseManagedMemorySubjectEffect = (input: {
                 }
                 return yield* executeMemoryEraseAuthorizedEffect(namedPrincipal, namedPath, proof, {
                   path: notePath,
+                  originalRelPath,
                   correlationId: jobId,
                 });
               })
@@ -515,6 +541,7 @@ export const eraseManagedMemorySubjectEffect = (input: {
     yield* recordErasedNoteTombstoneEffect({
       orgId,
       notePath,
+      originalRelPath,
       pathId: eraseResult.pathId,
       contentHash: eraseResult.contentHash,
       reason: "console_memory_erase",

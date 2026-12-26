@@ -584,6 +584,23 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           for (const orgId of job.orgIds) {
             const erased = yield* Effect.result(
               Effect.gen(function* () {
+                // T32 step 4: record the durable org erasure tombstone BEFORE wiping
+                // any org disk tree or Postgres state; fail closed if recording fails.
+                yield* recordErasedOrgTombstoneEffect({
+                  orgId,
+                  deletionRef: job.jobId,
+                  reason: "account_deletion",
+                  env: vaultEnv,
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new AccountDeletionError({
+                        reason: `failed to record erasure tombstone for org ${orgId}: ${cause.reason}`,
+                        cause,
+                      })
+                  )
+                );
+
                 const orgRoot = yield* resolveOrgDataRootEffect({ orgId, env: vaultEnv });
                 // Fail closed: wipe the whole org home (notes, memory.db, managed stores).
                 yield* wipePathEffect(orgRoot);
@@ -613,20 +630,6 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                     )
                   );
                 }
-                yield* recordErasedOrgTombstoneEffect({
-                  orgId,
-                  deletionRef: job.jobId,
-                  reason: "account_deletion",
-                  env: vaultEnv,
-                }).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new AccountDeletionError({
-                        reason: `failed to record erasure tombstone for org ${orgId}: ${cause.reason}`,
-                        cause,
-                      })
-                  )
-                );
               })
             );
             if (erased._tag === "Failure") {

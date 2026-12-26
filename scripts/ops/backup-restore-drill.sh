@@ -44,6 +44,7 @@ ENCRYPT_BACKUP=0
 PG_NO_OWNER=0
 EXISTING_ARCHIVE=""
 TOMBSTONES_PATH="${CLAWQL_ERASURE_TOMBSTONES_PATH:-}"
+BACKUP_CREATED_AT="${CLAWQL_DRILL_BACKUP_CREATED_AT:-}"
 
 usage() {
   sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
@@ -71,6 +72,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --tombstones)
       TOMBSTONES_PATH="${2:-}"
+      shift
+      ;;
+    --backup-created-at)
+      BACKUP_CREATED_AT="${2:-}"
       shift
       ;;
     --scratch)
@@ -260,11 +265,21 @@ backup_home() {
   if [[ -n "$EXISTING_ARCHIVE" ]]; then
     [[ -f "$EXISTING_ARCHIVE" ]] || die "archive not found: $EXISTING_ARCHIVE"
     ARCHIVE_OUT="$(cd / && realpath -m "$EXISTING_ARCHIVE")"
+    if [[ -z "$BACKUP_CREATED_AT" && -f "${ARCHIVE_OUT}.meta.json" ]]; then
+      BACKUP_CREATED_AT="$(node -e '
+        const fs = require("node:fs");
+        const meta = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+        if (typeof meta.createdAt === "string") process.stdout.write(meta.createdAt);
+      ' "${ARCHIVE_OUT}.meta.json")"
+    fi
     log "reusing archive: $ARCHIVE_OUT"
     return 0
   fi
   [[ -d "$HOME_SRC" ]] || die "CLAWQL_HOME does not exist: $HOME_SRC"
-  log "creating archive from $HOME_SRC"
+  if [[ -z "$BACKUP_CREATED_AT" ]]; then
+    BACKUP_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  fi
+  log "creating archive from $HOME_SRC (backupCreatedAt=${BACKUP_CREATED_AT})"
   tar -C "$(dirname "$HOME_SRC")" -czf "$ARCHIVE_OUT" "$(basename "$HOME_SRC")"
   log "wrote $ARCHIVE_OUT ($(du -h "$ARCHIVE_OUT" | awk '{print $1}'))"
 
@@ -276,6 +291,7 @@ backup_home() {
     sha256sum "$ARCHIVE_OUT" >"${ARCHIVE_OUT}.sha256"
     log "encrypted archive at rest (AES-256-GCM) → $ARCHIVE_OUT"
   fi
+  printf '{"version":1,"createdAt":"%s"}\n' "$BACKUP_CREATED_AT" >"${ARCHIVE_OUT}.meta.json"
 }
 
 snapshot_vault_and_nats() {
@@ -486,10 +502,12 @@ verify_postgres_scratch() {
 replay_tombstones() {
   [[ -n "$TOMBSTONES_PATH" ]] || return 0
   [[ -f "$TOMBSTONES_PATH" ]] || die "tombstones store not found: $TOMBSTONES_PATH"
-  log "replaying erasure tombstones ($TOMBSTONES_PATH) against restored scratch target"
-  CLAWQL_HOME="$RESTORE_HOME" npx tsx scripts/ops/apply-erasure-tombstones.ts \
-    --home "$RESTORE_HOME" \
-    --tombstones "$TOMBSTONES_PATH"
+  log "replaying erasure tombstones ($TOMBSTONES_PATH, backupCreatedAt=${BACKUP_CREATED_AT:-"(all)"}) against restored scratch target"
+  local replay_args=(--home "$RESTORE_HOME" --tombstones "$TOMBSTONES_PATH")
+  if [[ -n "$BACKUP_CREATED_AT" ]]; then
+    replay_args+=(--backup-created-at "$BACKUP_CREATED_AT")
+  fi
+  CLAWQL_HOME="$RESTORE_HOME" npx tsx scripts/ops/apply-erasure-tombstones.ts "${replay_args[@]}"
 }
 
 write_report() {

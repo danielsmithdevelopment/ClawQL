@@ -1,6 +1,7 @@
 /**
  * Hosted console boot checks. Fail closed before serving traffic.
  */
+import { assertOutOfBandErasureTombstonesPathEffect } from "clawql-core";
 import { Data, Effect } from "effect";
 
 import { envTruthy, isHostedMultiTenant } from "@/lib/managed/hosted-mode";
@@ -42,6 +43,15 @@ export const assertHostedConsoleStartupEffect = (
         })
       );
     }
+    yield* assertOutOfBandErasureTombstonesPathEffect(env).pipe(
+      Effect.mapError(
+        (err) =>
+          new HostedConsoleStartupError({
+            setting: "CLAWQL_ERASURE_TOMBSTONES_PATH",
+            message: err.reason,
+          })
+      )
+    );
   });
 
 export function assertHostedConsoleStartup(env: NodeJS.ProcessEnv = process.env): void {

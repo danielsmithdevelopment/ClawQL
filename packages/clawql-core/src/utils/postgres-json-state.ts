@@ -21,6 +21,7 @@ const { Pool } = pg;
 export const CLAWQL_STATE_TABLE = "clawql_state";
 export const CLAWQL_AUDIT_CHAIN_TABLE = "clawql_audit_chain";
 export const CLAWQL_RATE_LIMITS_TABLE = "clawql_rate_limits";
+export const CLAWQL_ERASURE_TOMBSTONES_TABLE = "clawql_erasure_tombstones";
 export const CLAWQL_STATE_TENANT_ROLE = "clawql_state_tenant";
 export const CLAWQL_STATE_SYSTEM_ROLE = "clawql_state_system";
 /** NOLOGIN owner of the path-list function. FORCE RLS still applies to this role. */
@@ -625,6 +626,58 @@ BEGIN
   END IF;
 END
 $$;
+
+CREATE TABLE IF NOT EXISTS ${CLAWQL_ERASURE_TOMBSTONES_TABLE} (
+  home text NOT NULL,
+  tombstone_key text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('org', 'note')),
+  org_id text,
+  note_path text,
+  original_rel_path text,
+  path_id text,
+  content_hash text,
+  deletion_ref text,
+  reason text,
+  erased_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (home, tombstone_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_clawql_erasure_tombstones_erased_at
+  ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} (home, erased_at);
+
+REVOKE ALL ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} TO ${CLAWQL_STATE_SYSTEM_ROLE};
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = '${CLAWQL_ERASURE_TOMBSTONES_TABLE}'
+      AND c.relrowsecurity
+      AND c.relforcerowsecurity
+  ) THEN
+    ALTER TABLE ${CLAWQL_ERASURE_TOMBSTONES_TABLE} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE ${CLAWQL_ERASURE_TOMBSTONES_TABLE} FORCE ROW LEVEL SECURITY;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_ERASURE_TOMBSTONES_TABLE}'
+      AND policyname = 'clawql_erasure_tombstones_system_iso'
+  ) THEN
+    CREATE POLICY clawql_erasure_tombstones_system_iso ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_SYSTEM_ROLE}
+      USING (true)
+      WITH CHECK (true);
+  END IF;
+END
+$$;
 `;
 
 async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
@@ -648,11 +701,12 @@ async function assertLoginCannotOwnOrAssumeSystem(
     `SELECT c.relname AS name, pg_get_userbyid(c.relowner) AS owner, current_user AS login
      FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}', '${CLAWQL_RATE_LIMITS_TABLE}')
+     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}', '${CLAWQL_RATE_LIMITS_TABLE}', '${CLAWQL_ERASURE_TOMBSTONES_TABLE}')
      ORDER BY CASE
        WHEN c.relname = '${CLAWQL_STATE_TABLE}' THEN 0
        WHEN c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}' THEN 1
-       ELSE 2
+       WHEN c.relname = '${CLAWQL_RATE_LIMITS_TABLE}' THEN 2
+       ELSE 3
      END`
   );
   for (const row of owner.rows) {
@@ -692,6 +746,7 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
        to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_AUDIT_CHAIN_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_RATE_LIMITS_TABLE}') IS NOT NULL
+         AND to_regclass('public.${CLAWQL_ERASURE_TOMBSTONES_TABLE}') IS NOT NULL
          AND EXISTS (
            SELECT 1 FROM information_schema.columns
            WHERE table_schema = 'public'
@@ -722,6 +777,14 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
            AND c.relname = '${CLAWQL_RATE_LIMITS_TABLE}'
            AND c.relrowsecurity
            AND c.relforcerowsecurity
+       ) AND EXISTS (
+         SELECT 1
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_ERASURE_TOMBSTONES_TABLE}'
+           AND c.relrowsecurity
+           AND c.relforcerowsecurity
        ) AS rls_forced,
        EXISTS (
          SELECT 1 FROM pg_policies
@@ -748,6 +811,11 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          WHERE schemaname = 'public'
            AND tablename = '${CLAWQL_RATE_LIMITS_TABLE}'
            AND policyname = 'clawql_rate_limits_system_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_ERASURE_TOMBSTONES_TABLE}'
+           AND policyname = 'clawql_erasure_tombstones_system_iso'
        ) AND EXISTS (
          SELECT 1 FROM pg_trigger t
          JOIN pg_class c ON c.oid = t.tgrelid
@@ -1316,7 +1384,7 @@ export async function truncateStateTableForTests(
   await bootstrapStateSchemaAsAdmin(env);
   await withAdminLock(env, async (client) => {
     await client.query(
-      `TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}, ${CLAWQL_RATE_LIMITS_TABLE}`
+      `TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}, ${CLAWQL_RATE_LIMITS_TABLE}, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}`
     );
   });
 }
@@ -1324,7 +1392,12 @@ export async function truncateStateTableForTests(
 /** Drop the state tables so the next helper call must see admin bootstrap again. */
 export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   await withAdminLock(env, async (client) => {
-    for (const table of [CLAWQL_STATE_TABLE, CLAWQL_AUDIT_CHAIN_TABLE, CLAWQL_RATE_LIMITS_TABLE]) {
+    for (const table of [
+      CLAWQL_STATE_TABLE,
+      CLAWQL_AUDIT_CHAIN_TABLE,
+      CLAWQL_RATE_LIMITS_TABLE,
+      CLAWQL_ERASURE_TOMBSTONES_TABLE,
+    ]) {
       const present = await client.query<{ present: boolean }>(
         `SELECT to_regclass('public.${table}') IS NOT NULL AS present`
       );
@@ -1337,6 +1410,7 @@ export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.en
         }
       }
     }
+    await client.query(`DROP TABLE IF EXISTS ${CLAWQL_ERASURE_TOMBSTONES_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_RATE_LIMITS_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_AUDIT_CHAIN_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_STATE_TABLE}`);
@@ -2083,3 +2157,122 @@ export const JsonStateStoreLive = Layer.succeed(JsonStateStoreService, {
       catch: (cause) => (cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "write")),
     }),
 });
+
+export type PostgresErasureTombstoneRow = {
+  readonly tombstoneKey: string;
+  readonly kind: "org" | "note";
+  readonly orgId: string | null;
+  readonly notePath: string | null;
+  readonly originalRelPath: string | null;
+  readonly pathId: string | null;
+  readonly contentHash: string | null;
+  readonly deletionRef: string | null;
+  readonly reason: string | null;
+  readonly erasedAt: string;
+};
+
+/**
+ * Atomically upsert an erasure tombstone in `clawql_erasure_tombstones` via the
+ * shared `clawql_state_system` role so multiple console/gateway replicas with
+ * separate disks share one consistent tombstone log.
+ */
+export async function upsertPostgresErasureTombstone(
+  row: PostgresErasureTombstoneRow,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  await runStatePromise(async () => {
+    const homeKey = resolveStateNamespace(env);
+    await withRoleTransaction(env, null, async (client) => {
+      await client.query(
+        `INSERT INTO ${CLAWQL_ERASURE_TOMBSTONES_TABLE}
+           (home, tombstone_key, kind, org_id, note_path, original_rel_path, path_id, content_hash, deletion_ref, reason, erased_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, now())
+         ON CONFLICT (home, tombstone_key) DO UPDATE SET
+           kind = EXCLUDED.kind,
+           org_id = EXCLUDED.org_id,
+           note_path = EXCLUDED.note_path,
+           original_rel_path = COALESCE(EXCLUDED.original_rel_path, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}.original_rel_path),
+           path_id = COALESCE(EXCLUDED.path_id, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}.path_id),
+           content_hash = COALESCE(EXCLUDED.content_hash, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}.content_hash),
+           deletion_ref = COALESCE(EXCLUDED.deletion_ref, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}.deletion_ref),
+           reason = COALESCE(EXCLUDED.reason, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}.reason),
+           erased_at = GREATEST(${CLAWQL_ERASURE_TOMBSTONES_TABLE}.erased_at, EXCLUDED.erased_at),
+           updated_at = now()`,
+        [
+          homeKey,
+          row.tombstoneKey,
+          row.kind,
+          row.orgId,
+          row.notePath,
+          row.originalRelPath,
+          row.pathId,
+          row.contentHash,
+          row.deletionRef,
+          row.reason,
+          row.erasedAt,
+        ]
+      );
+    });
+  });
+}
+
+export async function listPostgresErasureTombstones(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<PostgresErasureTombstoneRow[]> {
+  return runStatePromise(async () => {
+    const homeKey = resolveStateNamespace(env);
+    return withRoleTransaction(env, null, async (client) => {
+      const result = await client.query<{
+        tombstone_key: string;
+        kind: "org" | "note";
+        org_id: string | null;
+        note_path: string | null;
+        original_rel_path: string | null;
+        path_id: string | null;
+        content_hash: string | null;
+        deletion_ref: string | null;
+        reason: string | null;
+        erased_at: Date | string;
+      }>(
+        `SELECT tombstone_key, kind, org_id, note_path, original_rel_path, path_id, content_hash, deletion_ref, reason, erased_at
+         FROM ${CLAWQL_ERASURE_TOMBSTONES_TABLE}
+         WHERE home = $1
+         ORDER BY erased_at ASC, tombstone_key ASC`,
+        [homeKey]
+      );
+      return result.rows.map((r) => ({
+        tombstoneKey: r.tombstone_key,
+        kind: r.kind,
+        orgId: r.org_id,
+        notePath: r.note_path,
+        originalRelPath: r.original_rel_path,
+        pathId: r.path_id,
+        contentHash: r.content_hash,
+        deletionRef: r.deletion_ref,
+        reason: r.reason,
+        erasedAt: r.erased_at instanceof Date ? r.erased_at.toISOString() : String(r.erased_at),
+      }));
+    });
+  });
+}
+
+export function upsertPostgresErasureTombstoneEffect(
+  row: PostgresErasureTombstoneRow,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<void, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => upsertPostgresErasureTombstone(row, env),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "erasure-tombstone-upsert"),
+  });
+}
+
+export function listPostgresErasureTombstonesEffect(
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<readonly PostgresErasureTombstoneRow[], StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => listPostgresErasureTombstones(env),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "erasure-tombstone-list"),
+  });
+}

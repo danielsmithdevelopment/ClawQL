@@ -303,6 +303,14 @@ export const runOrgAccountDeletionEffect = (input: {
     const completed = result as DeleteAccountResult;
     const finished = completed.status === "completed" && completed.wormWritten;
     if (finished) {
+      yield* recordErasedOrgTombstoneEffect({
+        orgId: input.session.orgId,
+        deletionRef: completed.deletionRef,
+        reason: "org_delete",
+        env,
+      }).pipe(
+        Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed"))
+      );
       yield* appendManagedAuditRuntimeEffect({
         orgId: input.session.orgId,
         actor: input.session.displayName || input.session.email,
@@ -324,14 +332,6 @@ export const runOrgAccountDeletionEffect = (input: {
             "deletion_failed"
           ),
       });
-      yield* recordErasedOrgTombstoneEffect({
-        orgId: input.session.orgId,
-        deletionRef: completed.deletionRef,
-        reason: "org_delete",
-        env,
-      }).pipe(
-        Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed"))
-      );
     }
 
     return {

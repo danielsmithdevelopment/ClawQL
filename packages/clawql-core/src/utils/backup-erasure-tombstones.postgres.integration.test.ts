@@ -20,6 +20,7 @@ import { sealHashChainRecord, verifyHashChain, type HashChainLink } from "../has
 import { readJsonObjectFile, writeJsonObjectFileAtomic } from "./atomic-json-file.js";
 import {
   applyBackupErasureTombstones,
+  readBackupErasureTombstones,
   recordErasedNoteTombstone,
   recordErasedOrgTombstone,
 } from "./backup-erasure-tombstones.js";
@@ -329,6 +330,89 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
           env,
         })
       ).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("shares erasure tombstones across two separate-disk servers via Postgres clawql_erasure_tombstones and mirrors to out-of-band backup", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-t32-two-srv-tomb-"));
+    const homeA = join(dir, "server-a-home");
+    const homeB = join(dir, "server-b-home");
+    const outOfBandMirrorA = join(dir, "out-of-band-backup", "tombstones.enc.json");
+    const emptyLocalPathB = join(dir, "server-b-local-empty", "tombstones.enc.json");
+    const sharedNamespace = `two-server-tomb-${Date.now().toString(36)}`;
+
+    const commonPgEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_STATE_HOME: sharedNamespace,
+      CLAWQL_STATE_DATABASE_URL: dbUrl!,
+      CLAWQL_STATE_SYSTEM_DATABASE_URL:
+        process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ??
+        "postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state",
+      CLAWQL_STATE_DATABASE_ADMIN_URL:
+        process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ??
+        "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state",
+      CLAWQL_ERASURE_TOMBSTONES_KEY: "two-server-tombstone-key",
+    };
+
+    const envServerA: NodeJS.ProcessEnv = {
+      ...commonPgEnv,
+      CLAWQL_HOME: homeA,
+      CLAWQL_ERASURE_TOMBSTONES_PATH: outOfBandMirrorA,
+    };
+    const envServerB: NodeJS.ProcessEnv = {
+      ...commonPgEnv,
+      CLAWQL_HOME: homeB,
+      CLAWQL_ERASURE_TOMBSTONES_PATH: emptyLocalPathB,
+    };
+
+    try {
+      await resetStatePostgresPoolForTests();
+      await truncateStateTableForTests(envServerA);
+
+      // Server A records org + note tombstones (writes to Postgres clawql_erasure_tombstones AND out-of-band mirror)
+      await recordErasedOrgTombstone({
+        orgId: "org_two_srv_gone",
+        deletionRef: "del_two_srv_1",
+        env: envServerA,
+      });
+      await recordErasedNoteTombstone({
+        orgId: "org_two_srv_keep",
+        notePath: "Memory/uploads/two-srv-doc.md",
+        originalRelPath:
+          "Documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf",
+        pathId: "pid_two_srv_1",
+        env: envServerA,
+      });
+
+      // Server B (completely separate disk, empty local tombstone path!) sees BOTH entries from Postgres!
+      const seenByServerB = await readBackupErasureTombstones({ env: envServerB });
+      expect(
+        seenByServerB.entries.some((e) => e.kind === "org" && e.orgId === "org_two_srv_gone")
+      ).toBe(true);
+      expect(
+        seenByServerB.entries.some(
+          (e) =>
+            e.kind === "note" &&
+            e.orgId === "org_two_srv_keep" &&
+            e.notePath === "Memory/uploads/two-srv-doc.md" &&
+            e.originalRelPath ===
+              "Documents/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf"
+        )
+      ).toBe(true);
+
+      // Out-of-band encrypted backup mirror ALSO has both entries (surviving full DB restore)!
+      const fromOutOfBandOnly = await readBackupErasureTombstones({
+        tombstonesPath: outOfBandMirrorA,
+        fileOnly: true,
+        env: envServerA,
+      });
+      expect(fromOutOfBandOnly.entries).toHaveLength(2);
+      const rawMirror = await readFile(outOfBandMirrorA, "utf8");
+      expect(rawMirror).toContain("clawql-tombstones-enc-v1");
+      expect(rawMirror).not.toContain("org_two_srv_gone");
+      expect(rawMirror).not.toContain("two-srv-doc.md");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

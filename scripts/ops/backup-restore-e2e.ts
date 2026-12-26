@@ -62,7 +62,12 @@ const KEEP_ORG = "org_drill_keep";
 const ERASE_ORG = "org_drill_erase";
 const KEEP_NOTE_REL = "Memory/uploads/quarterly-plan.md";
 const KEEP_DOC_REL = "Documents/quarterly-plan.txt";
+const KEEP_ORIGINAL_REL =
+  "Documents/fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210.pdf";
+const RECREATED_NOTE_REL = "Memory/uploads/recreated-summary.md";
 const ERASE_NOTE_REL = "Memory/uploads/to-be-erased-note.md";
+const ERASE_ORIGINAL_REL =
+  "Documents/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.pdf";
 const ERASE_ORG_NOTE_REL = "Memory/uploads/secret-memo.md";
 const ERASE_ORG_DOC_REL = "Documents/secret-brief.txt";
 const ERASE_NOTE_SENTINEL = "T32_ERASED_NOTE_SENTINEL_9f3c2d";
@@ -601,23 +606,42 @@ async function main(): Promise<void> {
     // Notes & original documents on disk
     const keepNoteContent = `---\ntitle: "Quarterly Recovery Plan"\n---\n# Quarterly Plan\n\nSurviving org plan for T32 restore verification.\n`;
     const keepDocContent = "Original Quarterly Plan document payload (T32 surviving org).\n";
+    const keepOriginalContent = "%PDF-1.4\nSurviving original PDF payload.\n";
+    const recreatedNoteContent = `---\ntitle: "Recreated Live Summary"\n---\n# Recreated Live Summary\n\nCreated AFTER an earlier erasure and BEFORE this backup; must survive restore.\n`;
     const eraseNoteContent = `---\ntitle: "Confidential Note To Erase"\n---\n# To Be Erased\n\nSentinel: ${ERASE_NOTE_SENTINEL}\n`;
+    const eraseOriginalContent = `%PDF-1.4\nOriginal PDF for doomed note: ${ERASE_NOTE_SENTINEL}\n`;
     const eraseOrgNoteContent = `---\ntitle: "Doomed Org Note"\n---\n# Secret Memo\n\nSentinel: ${ERASE_ORG_SENTINEL}\n`;
     const eraseOrgDocContent = `Original document for doomed org: ${ERASE_ORG_SENTINEL}\n`;
 
     const keepNoteAbs = join(sourceHome, "orgs", KEEP_ORG, KEEP_NOTE_REL);
     const keepDocAbs = join(sourceHome, "orgs", KEEP_ORG, KEEP_DOC_REL);
+    const keepOriginalAbs = join(sourceHome, "orgs", KEEP_ORG, KEEP_ORIGINAL_REL);
+    const recreatedNoteAbs = join(sourceHome, "orgs", KEEP_ORG, RECREATED_NOTE_REL);
     const eraseNoteAbs = join(sourceHome, "orgs", KEEP_ORG, ERASE_NOTE_REL);
+    const eraseOriginalAbs = join(sourceHome, "orgs", KEEP_ORG, ERASE_ORIGINAL_REL);
     const keepLogAbs = join(sourceHome, "orgs", KEEP_ORG, "Memory", "log.md");
     const eraseOrgNoteAbs = join(sourceHome, "orgs", ERASE_ORG, ERASE_ORG_NOTE_REL);
     const eraseOrgDocAbs = join(sourceHome, "orgs", ERASE_ORG, ERASE_ORG_DOC_REL);
 
-    for (const target of [keepNoteAbs, keepDocAbs, eraseNoteAbs, keepLogAbs, eraseOrgNoteAbs, eraseOrgDocAbs]) {
+    for (const target of [
+      keepNoteAbs,
+      keepDocAbs,
+      keepOriginalAbs,
+      recreatedNoteAbs,
+      eraseNoteAbs,
+      eraseOriginalAbs,
+      keepLogAbs,
+      eraseOrgNoteAbs,
+      eraseOrgDocAbs,
+    ]) {
       await mkdir(dirname(target), { recursive: true });
     }
     await writeFile(keepNoteAbs, keepNoteContent, "utf8");
     await writeFile(keepDocAbs, keepDocContent, "utf8");
+    await writeFile(keepOriginalAbs, keepOriginalContent, "utf8");
+    await writeFile(recreatedNoteAbs, recreatedNoteContent, "utf8");
     await writeFile(eraseNoteAbs, eraseNoteContent, "utf8");
+    await writeFile(eraseOriginalAbs, eraseOriginalContent, "utf8");
     await writeFile(
       keepLogAbs,
       `# Memory log\n\n- Kept (\`${KEEP_NOTE_REL}\`)\n- Doomed (\`${ERASE_NOTE_REL}\`)\n`,
@@ -625,6 +649,17 @@ async function main(): Promise<void> {
     );
     await writeFile(eraseOrgNoteAbs, eraseOrgNoteContent, "utf8");
     await writeFile(eraseOrgDocAbs, eraseOrgDocContent, "utf8");
+
+    // Record an EARLIER erasure tombstone for `recreated-summary.md` (T0 < backupCreatedAt)
+    // to prove restoring a backup taken AFTER it was recreated does NOT delete the live note!
+    await recordErasedNoteTombstone({
+      orgId: KEEP_ORG,
+      notePath: RECREATED_NOTE_REL,
+      pathId: "pid_t32_old_recreated_note",
+      erasedAt: new Date(Date.now() - 60_000).toISOString(),
+      reason: "drill_prior_erasure_before_recreate",
+      env: srcEnv,
+    });
 
     // Vault, NATS config, and settings snapshots
     const vaultSnapshotAbs = join(sourceHome, "vault", "provider-manifest.json");
@@ -669,6 +704,7 @@ async function main(): Promise<void> {
             id: KEEP_NOTE_REL,
             file: "quarterly-plan.md",
             notePath: KEEP_NOTE_REL,
+            originalRelPath: KEEP_ORIGINAL_REL,
             status: "Indexed",
             tone: "ok",
             erased: false,
@@ -677,6 +713,7 @@ async function main(): Promise<void> {
             id: ERASE_NOTE_REL,
             file: "to-be-erased-note.md",
             notePath: ERASE_NOTE_REL,
+            originalRelPath: ERASE_ORIGINAL_REL,
             status: "Indexed",
             tone: "ok",
             erased: false,
@@ -785,16 +822,18 @@ async function main(): Promise<void> {
     await execFileAsync("pg_dumpall", ["--roles-only", "--file", pgRolesSql, "--dbname", srcBootstrapUrl]);
     await execFileAsync("pg_dump", ["--format=plain", "--file", pgDumpSql, srcBootstrapUrl]);
     await execFileAsync("tar", ["-C", sourceHome, "-czf", homeTar, "."]);
+    const backupCreatedAt = new Date().toISOString();
     await writeFile(
       join(backupStage, "manifest.json"),
       `${JSON.stringify(
         {
           version: 1,
-          createdAt: new Date().toISOString(),
+          createdAt: backupCreatedAt,
           stateNamespace,
           stores: [
             "postgres:clawql_state",
             "postgres:clawql_audit_chain",
+            "postgres:clawql_erasure_tombstones",
             "postgres:roles-rls-triggers",
             "home:orgs/*/Memory",
             "home:orgs/*/Documents",
@@ -842,20 +881,25 @@ async function main(): Promise<void> {
     log(`Encrypted backup written (${encStats.outputBytes} bytes, sha256=${encSha.slice(0, 16)}…, tamper check passed)`);
 
     // ── Phase 3: Post-backup erasures (T3 — AFTER T2 backup) ─────────────
-    log("Phase 3: Erasing doomed org and doomed note AFTER backup and recording out-of-band encrypted tombstones");
+    log("Phase 3: Erasing doomed org and doomed note (+ original PDF) AFTER backup and recording out-of-band encrypted tombstones");
+    const postBackupErasedAt = new Date(Date.parse(backupCreatedAt) + 1_000).toISOString();
     await recordErasedNoteTombstone({
       orgId: KEEP_ORG,
       notePath: ERASE_NOTE_REL,
+      originalRelPath: ERASE_ORIGINAL_REL,
       pathId: "pid_t32_doomed_note",
       contentHash: sha256Buffer(Buffer.from(eraseNoteContent, "utf8")),
+      erasedAt: postBackupErasedAt,
       reason: "drill_post_backup_note_erase",
       env: srcEnv,
     });
     await rm(eraseNoteAbs, { force: true });
+    await rm(eraseOriginalAbs, { force: true });
 
     await recordErasedOrgTombstone({
       orgId: ERASE_ORG,
       deletionRef: `del_${suffix}`,
+      erasedAt: postBackupErasedAt,
       reason: "drill_post_backup_org_delete",
       env: srcEnv,
     });
@@ -915,17 +959,25 @@ async function main(): Promise<void> {
       throw new Error("Pre-replay check failed: expected doomed note to be present in pre-erasure backup");
     }
 
-    // 4d. Apply out-of-band encrypted tombstones list AFTER restore!
-    log("Phase 4d: Replaying out-of-band encrypted erasure tombstones against restored environment");
+    // 4d. Apply out-of-band encrypted tombstones list AFTER restore (scoped to backupCreatedAt)!
+    const restoredManifest = JSON.parse(
+      await readFile(join(restoreStage, "manifest.json"), "utf8")
+    ) as { createdAt?: string };
+    const restoredBackupCreatedAt = restoredManifest.createdAt;
+    if (!restoredBackupCreatedAt) {
+      throw new Error("Restored backup manifest.json is missing createdAt timestamp");
+    }
+    log(`Phase 4d: Replaying out-of-band encrypted erasure tombstones (backupCreatedAt=${restoredBackupCreatedAt})`);
     const replayStartMs = Date.now();
     const replayReport = await applyBackupErasureTombstones({
       tombstonesPath,
       targetHome: restoredHome,
+      backupCreatedAt: restoredBackupCreatedAt,
       env: dstEnv,
     });
     const tombstoneReplayDurationMs = Date.now() - replayStartMs;
     log(
-      `Tombstone replay complete: orgs=${replayReport.erasedOrgsApplied.length}, notes=${replayReport.erasedNotesApplied.length}, pgOrgRowsDeleted=${replayReport.postgresOrgRowsDeleted}, pgSysScrubbed=${replayReport.postgresSystemRowsScrubbed}`
+      `Tombstone replay complete: orgs=${replayReport.erasedOrgsApplied.length}, notes=${replayReport.erasedNotesApplied.length}, originalsRemoved=${replayReport.originalsRemoved.length}, skippedPrior=${replayReport.skippedPriorToBackupCount}, pgOrgRowsDeleted=${replayReport.postgresOrgRowsDeleted}, pgSysScrubbed=${replayReport.postgresSystemRowsScrubbed}`
     );
 
     // 4e. Verify EVERYTHING
@@ -1056,9 +1108,24 @@ async function main(): Promise<void> {
       throw new Error(`Unexpected Auth/issued-api-key-orgs.json after replay: ${JSON.stringify(keysMap)}`);
     }
 
-    // Deleted note MUST STAY DELETED
+    // Deleted note & its unreferenced Documents/ original MUST STAY DELETED,
+    // while recreated note (erased before backupCreatedAt) and surviving original MUST SURVIVE!
     if (await fileExists(join(restoredHome, "orgs", KEEP_ORG, ERASE_NOTE_REL))) {
       throw new Error("Erased note still exists on disk after tombstone replay");
+    }
+    if (await fileExists(join(restoredHome, "orgs", KEEP_ORG, ERASE_ORIGINAL_REL))) {
+      throw new Error("Erased note's unreferenced Documents/ original still exists after replay");
+    }
+    if (!(await fileExists(join(restoredHome, "orgs", KEEP_ORG, KEEP_ORIGINAL_REL)))) {
+      throw new Error("Surviving org's Documents/ original PDF was unexpectedly removed");
+    }
+    if (!(await fileExists(join(restoredHome, "orgs", KEEP_ORG, RECREATED_NOTE_REL)))) {
+      throw new Error(
+        "Live note recreated after an earlier erasure was wrongly deleted by timestamp-scoped replay"
+      );
+    }
+    if (replayReport.skippedPriorToBackupCount < 1) {
+      throw new Error("Expected prior-to-backup erasure tombstone to be skipped by timestamp scope");
     }
     const restoredLog = await readFile(join(restoredHome, "orgs", KEEP_ORG, "Memory", "log.md"), "utf8");
     if (restoredLog.includes(ERASE_NOTE_REL) || !restoredLog.includes(KEEP_NOTE_REL)) {
@@ -1096,6 +1163,7 @@ async function main(): Promise<void> {
     const secondReplay = await applyBackupErasureTombstones({
       tombstonesPath,
       targetHome: restoredHome,
+      backupCreatedAt: restoredBackupCreatedAt,
       env: dstEnv,
     });
     if (secondReplay.postgresOrgRowsDeleted !== 0 || secondReplay.diskPathsRemoved.length !== 0) {
