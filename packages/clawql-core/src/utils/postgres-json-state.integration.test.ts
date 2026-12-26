@@ -23,14 +23,17 @@ import {
   appendPostgresAuditChainRecord,
   bootstrapStateSchemaAsAdmin,
   consumePostgresRateLimit,
+  deleteExpiredControlResultRows,
   deleteExpiredPostgresJsonObjectsByPrefix,
   dropStateTableForTests,
   listPostgresJsonStatePaths,
+  listPostgresJsonStatePathsCallCountForTests,
   loadPostgresAuditChainRecords,
   pruneExpiredPostgresRateLimits,
   queryStateAsRoleForTests,
   readPostgresAuditChainTip,
   releaseStatePostgresTestLock,
+  resetListPostgresJsonStatePathsCallCountForTests,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
   truncateStateTableForTests,
@@ -1607,6 +1610,121 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
             join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", `${freshId}.json`)
           )
         ).not.toBeNull();
+
+        // Cross-org prefix+expiry sweep deletes expired control-result rows across orgs + host
+        // without calling listPostgresJsonStatePaths and without touching non-expired or other stores.
+        const orgB = "org-ctrl-b";
+        await writeJsonObjectFileAtomic(
+          join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", "ctrl_exp_a.json"),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: "ctrl_exp_a",
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:00:00.000Z",
+            expiresAt: "2026-12-26T16:05:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        await writeJsonObjectFileAtomic(
+          join(homeA, "orgs", orgB, "Dashboard", "agent-chat-control-results", "ctrl_exp_b.json"),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: "ctrl_exp_b",
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:00:00.000Z",
+            expiresAt: "2026-12-26T16:05:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        await writeJsonObjectFileAtomic(
+          join(homeA, "Dashboard", "agent-chat-control-results", "ctrl_exp_host.json"),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: "ctrl_exp_host",
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:00:00.000Z",
+            expiresAt: "2026-12-26T16:05:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        await writeJsonObjectFileAtomic(
+          join(homeA, "orgs", orgB, "Dashboard", "agent-chat-control-results", "ctrl_fresh_b.json"),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: "ctrl_fresh_b",
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:09:00.000Z",
+            expiresAt: "2026-12-26T16:14:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        // Other store rows that happen to carry an expired `expiresAt` must NEVER be deleted.
+        await writeJsonObjectFileAtomic(join(homeA, "orgs", orgId, "Dashboard", "settings.json"), {
+          keep: true,
+          expiresAt: "2026-12-26T16:01:00.000Z",
+        });
+
+        resetListPostgresJsonStatePathsCallCountForTests();
+        const sweptCount = await deleteExpiredControlResultRows({
+          nowIso: now.toISOString(),
+        });
+        expect(sweptCount).toBe(3);
+        expect(listPostgresJsonStatePathsCallCountForTests()).toBe(0);
+
+        expect(
+          await readJsonObjectFile(
+            join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", "ctrl_exp_a.json")
+          )
+        ).toBeNull();
+        expect(
+          await readJsonObjectFile(
+            join(homeA, "orgs", orgB, "Dashboard", "agent-chat-control-results", "ctrl_exp_b.json")
+          )
+        ).toBeNull();
+        expect(
+          await readJsonObjectFile(
+            join(homeA, "Dashboard", "agent-chat-control-results", "ctrl_exp_host.json")
+          )
+        ).toBeNull();
+        expect(
+          await readJsonObjectFile(
+            join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", `${freshId}.json`)
+          )
+        ).not.toBeNull();
+        expect(
+          await readJsonObjectFile(
+            join(
+              homeA,
+              "orgs",
+              orgB,
+              "Dashboard",
+              "agent-chat-control-results",
+              "ctrl_fresh_b.json"
+            )
+          )
+        ).not.toBeNull();
+        expect(
+          await readJsonObjectFile(join(homeA, "orgs", orgId, "Dashboard", "settings.json"))
+        ).toEqual({
+          keep: true,
+          expiresAt: "2026-12-26T16:01:00.000Z",
+        });
+
+        // Tenant app login cannot call clawql_delete_expired_control_results directly.
+        await expect(
+          queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: `SELECT clawql_delete_expired_control_results($1, $2)`,
+            params: [process.env.CLAWQL_STATE_HOME, now.toISOString()],
+          })
+        ).rejects.toMatchObject({
+          reason: expect.stringMatching(/permission denied/i),
+        });
       } finally {
         if (prevHome === undefined) delete process.env.CLAWQL_HOME;
         else process.env.CLAWQL_HOME = prevHome;
