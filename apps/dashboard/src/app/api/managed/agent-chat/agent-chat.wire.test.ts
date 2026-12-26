@@ -97,7 +97,10 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
     }
   }
 
-  async function parkHighTierPermission(permissionId: string): Promise<string> {
+  async function parkHighTierPermission(
+    permissionId: string,
+    ownerUserId: string
+  ): Promise<string> {
     const digest = permissionArgumentDigest({ path: "src/app.ts" });
     await Effect.runPromise(
       mutateAgentChatJournalEffect({
@@ -112,6 +115,7 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
             providerId: "cursor",
             providerLabel: "Cursor",
             modelId: "Agent default",
+            createdByUserId: ownerUserId,
             reason: null,
             createdAt: "2026-12-17T08:00:00.000Z",
             updatedAt: "2026-12-17T08:01:00.000Z",
@@ -150,7 +154,7 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
       email: "approver@example.com",
       app_metadata: { role: "Approver", org_id: ORG, org_name: "B3" },
     });
-    await parkHighTierPermission("perm_b3_noproof");
+    await parkHighTierPermission("perm_b3_noproof", "user-b3-noproof");
     const { POST } = await import("./route");
     const res = await POST(
       managedRequest(token, {
@@ -190,7 +194,7 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
         process.env
       )
     );
-    const digest = await parkHighTierPermission("perm_b3_ok");
+    const digest = await parkHighTierPermission("perm_b3_ok", userId);
     const { POST } = await import("./route");
     const challengeRes = await POST(
       managedRequest(token, {
@@ -259,7 +263,7 @@ describe("Agent Chat high-tier passkey wire (B3)", () => {
         process.env
       )
     );
-    await parkHighTierPermission("perm_b3_bad");
+    await parkHighTierPermission("perm_b3_bad", userId);
     const { POST } = await import("./route");
     const challengeRes = await POST(
       managedRequest(token, {
