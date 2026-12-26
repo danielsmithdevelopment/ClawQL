@@ -569,54 +569,53 @@ describe("T42 PR 1 hosted Files control over runner channel (wire)", () => {
       expect(secretText).toMatch(/secret/i);
       expect(secretText).not.toContain(fakeSecret);
 
-      // >200 files: API returns truncated=true + totalSeen + directories, folder browsing via dir, and search via query beyond 200.
+      // 250 files inside apps/ + top-level package.json:
+      // Top folder listing returns apps/ (dir) + package.json without hiding package.json,
+      // opening dir=apps reports truncated=true (200 of 251), and query searches recursively past 200.
       const worktreeRoot = join(runnerHomeDir, "worktrees", sessionId);
-      await mkdir(join(worktreeRoot, "alpha"), { recursive: true });
-      await mkdir(join(worktreeRoot, "zeta"), { recursive: true });
-      for (let i = 1; i <= 150; i += 1) {
+      await mkdir(join(worktreeRoot, "apps"), { recursive: true });
+      await writeFile(join(worktreeRoot, "package.json"), '{"name":"demo"}\n', "utf8");
+      for (let i = 1; i <= 250; i += 1) {
         const n = String(i).padStart(3, "0");
-        await writeFile(join(worktreeRoot, "alpha", `a-${n}.txt`), `a${n}\n`, "utf8");
-      }
-      for (let i = 1; i <= 110; i += 1) {
-        const n = String(i).padStart(3, "0");
-        await writeFile(join(worktreeRoot, "zeta", `z-${n}.txt`), `z${n}\n`, "utf8");
+        await writeFile(join(worktreeRoot, "apps", `f-${n}.txt`), `f${n}\n`, "utf8");
       }
       await writeFile(
-        join(worktreeRoot, "zeta", "beyond-200-target.ts"),
+        join(worktreeRoot, "apps", "beyond-200-target.ts"),
         "export const x = 1;\n",
         "utf8"
       );
 
-      const bigListRes = await GET(
+      const topListRes = await GET(
         makeReq("tok-owner", {
           method: "GET",
           path: `/api/managed/agent-chat?sessionId=${sessionId}&workspaceFiles=1`,
         })
       );
-      expect(bigListRes.status).toBe(200);
-      const bigList = (await bigListRes.json()) as {
+      expect(topListRes.status).toBe(200);
+      const topList = (await topListRes.json()) as {
         files: string[];
         directories: string[];
         dir: string;
         truncated: boolean;
         totalSeen: number;
       };
-      expect(bigList.files).toHaveLength(200);
-      expect(bigList.truncated).toBe(true);
-      expect(bigList.totalSeen).toBeGreaterThan(200);
-      expect(bigList.directories).toEqual(["alpha", "zeta"]);
+      expect(topList.dir).toBe("");
+      expect(topList.directories).toEqual(["apps"]);
+      expect(topList.files).toContain("package.json");
+      expect(topList.truncated).toBe(false);
 
       const dirListRes = await GET(
         makeReq("tok-owner", {
           method: "GET",
-          path: `/api/managed/agent-chat?sessionId=${sessionId}&workspaceFiles=1&dir=zeta`,
+          path: `/api/managed/agent-chat?sessionId=${sessionId}&workspaceFiles=1&dir=apps`,
         })
       );
       expect(dirListRes.status).toBe(200);
-      const dirList = (await dirListRes.json()) as typeof bigList;
-      expect(dirList.dir).toBe("zeta");
-      expect(dirList.truncated).toBe(false);
-      expect(dirList.files).toContain("zeta/beyond-200-target.ts");
+      const dirList = (await dirListRes.json()) as typeof topList;
+      expect(dirList.dir).toBe("apps");
+      expect(dirList.files).toHaveLength(200);
+      expect(dirList.truncated).toBe(true);
+      expect(dirList.totalSeen).toBe(251);
 
       const queryListRes = await GET(
         makeReq("tok-owner", {
@@ -625,9 +624,9 @@ describe("T42 PR 1 hosted Files control over runner channel (wire)", () => {
         })
       );
       expect(queryListRes.status).toBe(200);
-      const queryList = (await queryListRes.json()) as typeof bigList;
+      const queryList = (await queryListRes.json()) as typeof topList;
       expect(queryList.truncated).toBe(false);
-      expect(queryList.files).toEqual(["zeta/beyond-200-target.ts"]);
+      expect(queryList.files).toEqual(["apps/beyond-200-target.ts"]);
 
       // Runner restart #1: persisted worktree reloads immediately without hanging.
       activeCore = makeCore();

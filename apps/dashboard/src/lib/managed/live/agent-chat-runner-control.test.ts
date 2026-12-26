@@ -22,6 +22,7 @@ import {
   bindAgentChatSessionToRunnerEffect,
   enqueueRunnerCommandEffect,
   parseRunnerCapabilities,
+  sweepExpiredRunnerCommandsEffect,
 } from "@/lib/managed/live/runner-channel";
 import {
   createAgentChatSession,
@@ -139,7 +140,24 @@ describe("agent-chat runner control hardening (T42 review items)", () => {
     );
     expect(Date.parse(queued.expiresAt) - t0.getTime()).toBe(CONTROL_WAIT_TIMEOUT_MS);
 
-    // At 89s the command is still deliverable.
+    // At +12s the command is deliverable and carries exact server-computed ttlRemainingMs (78s).
+    const at12s = await Effect.runPromise(
+      acknowledgeAndListRunnerCommandsEffect({
+        orgId,
+        runnerId,
+        ack: null,
+        env,
+        now: new Date(t0.getTime() + 12_000),
+      })
+    );
+    expect(at12s).toHaveLength(1);
+    const deliveredEvent = at12s[0]?.envelope.event;
+    expect(deliveredEvent?.type).toBe("control.invoke");
+    if (deliveredEvent?.type === "control.invoke") {
+      expect(deliveredEvent.ttlRemainingMs).toBe(CONTROL_WAIT_TIMEOUT_MS - 12_000);
+    }
+
+    // At 89s the command is still deliverable with 1_000ms remaining.
     const beforeExpiry = await Effect.runPromise(
       acknowledgeAndListRunnerCommandsEffect({
         orgId,
@@ -150,6 +168,9 @@ describe("agent-chat runner control hardening (T42 review items)", () => {
       })
     );
     expect(beforeExpiry).toHaveLength(1);
+    if (beforeExpiry[0]?.envelope.event.type === "control.invoke") {
+      expect(beforeExpiry[0].envelope.event.ttlRemainingMs).toBe(1_000);
+    }
 
     // At 90s+1ms the command is expired and NOT delivered to the runner.
     const afterExpiry = await Effect.runPromise(
@@ -247,5 +268,58 @@ describe("agent-chat runner control hardening (T42 review items)", () => {
     );
     expect(fresh?.ok).toBe(true);
     expect(fresh?.payloadJson).toBe(JSON.stringify({ paths: ["fresh.txt"] }));
+  });
+
+  it("regular background sweep deletes expired unread control results even when no new result arrives", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-ctrl-bg-sweep-"));
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_CONNECTION_SECRETS_KEY: "f".repeat(64),
+    };
+    const orgId = "org_ctrl_bg_sweep";
+    const runnerId = "rnr_0123456789abcdef";
+    const t0 = new Date("2026-12-26T16:00:00.000Z");
+
+    await Effect.runPromise(
+      rememberRunnerControlResultEffect({
+        orgId,
+        env,
+        now: t0,
+        row: {
+          requestId: "ctrl_bg_unread_00001",
+          runnerId,
+          sessionId: "acs_bg_sweep",
+          at: t0.toISOString(),
+          ok: true,
+          error: null,
+          payloadJson: JSON.stringify({ paths: ["stale.txt"] }),
+        },
+      })
+    );
+
+    // No new control result arrives — only the regular sweep runs after 5 minutes.
+    const tAfter = new Date(t0.getTime() + RUNNER_CONTROL_RESULT_TTL_MS + 1_000);
+    const swept = await Effect.runPromise(
+      sweepExpiredRunnerCommandsEffect({
+        env,
+        now: tAfter,
+      })
+    );
+    expect(swept.expiredControlResults).toBe(1);
+
+    // Verify the unread row was deleted on disk.
+    expect(
+      await Effect.runPromise(
+        takeRunnerControlResultEffect({
+          orgId,
+          runnerId,
+          requestId: "ctrl_bg_unread_00001",
+          env,
+          now: t0,
+        })
+      )
+    ).toBeNull();
   });
 });

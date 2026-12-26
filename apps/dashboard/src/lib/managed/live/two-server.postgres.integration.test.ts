@@ -95,7 +95,9 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
 
   async function clearDirContents(dir: string): Promise<void> {
     const entries = await readdir(dir);
-    await Promise.all(entries.map((entry) => rm(join(dir, entry), { recursive: true, force: true })));
+    await Promise.all(
+      entries.map((entry) => rm(join(dir, entry), { recursive: true, force: true }))
+    );
   }
 
   afterAll(async () => {
@@ -962,6 +964,40 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         nowIso: tAfter5m,
       });
       expect(freshRead?.ok).toBe(true);
+
+      // Regular background sweep on Server B deletes an unread result older than 5 minutes
+      // written on Server A even when NO new control result arrives.
+      const bgExpiredId = "ctrl_bg_sweep_srv_01";
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId: bgExpiredId,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: "2026-12-26T17:00:00.000Z",
+      });
+      const swept = await serverB.call<{
+        checked: number;
+        expiredRunners: number;
+        expiredControlResults: number;
+      }>({
+        op: "sweepExpiredRunnerCommands",
+        nowIso: "2026-12-26T17:05:01.000Z",
+      });
+      expect(swept.expiredControlResults).toBe(1);
+      const bgRowsAfterSweep = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${bgExpiredId}.json`,
+        ],
+      });
+      expect(bgRowsAfterSweep.rows).toHaveLength(0);
     });
   }, 45_000);
 
