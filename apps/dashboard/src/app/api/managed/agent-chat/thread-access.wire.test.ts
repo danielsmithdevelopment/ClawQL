@@ -58,6 +58,7 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
     "CLAWQL_MANAGED_MULTI_TENANT",
     "CLAWQL_CONSOLE_ORIGIN",
     "CLAWQL_AGENT_CHAT_RUNNER_DISABLED",
+    "CLAWQL_MEMORY_DB",
   ] as const;
 
   beforeEach(async () => {
@@ -71,6 +72,7 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
         CLAWQL_MANAGED_MULTI_TENANT: "1",
         CLAWQL_CONSOLE_ORIGIN: "http://localhost:3040",
         CLAWQL_AGENT_CHAT_RUNNER_DISABLED: "1",
+        CLAWQL_MEMORY_DB: "0",
       },
     });
     await provisionInternalWireOrg(ORG);
@@ -336,6 +338,32 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
       )
     );
     expect(streamRes.status).toBe(403);
+
+    // 8. Memory toggle + Save to memory
+    const memToggleRes = await POST(
+      chatRequest(token, "/api/managed/agent-chat", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "set_memory_enabled",
+          sessionId: target.sessionId,
+          memoryEnabled: false,
+        }),
+      })
+    );
+    expect(memToggleRes.status).toBe(403);
+
+    const saveMemRes = await POST(
+      chatRequest(token, "/api/managed/agent-chat", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "save_to_memory",
+          sessionId: target.sessionId,
+          title: "Unauthorized save",
+          content: "Should be denied",
+        }),
+      })
+    );
+    expect(saveMemRes.status).toBe(403);
   }
 
   it("denies a second non-admin member on every route for a non-private thread while allowing owner and org admin", async () => {
@@ -439,6 +467,42 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
       })
     );
     expect(adminGuestRevoke.status).toBe(200);
+
+    // Owner can toggle memory and save an edited answer to memory via HTTP POST actions.
+    const ownerMemOff = await POST(
+      chatRequest(OWNER_TOKEN, "/api/managed/agent-chat", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "set_memory_enabled",
+          sessionId: target.sessionId,
+          memoryEnabled: false,
+        }),
+      })
+    );
+    expect(ownerMemOff.status).toBe(200);
+    const ownerMemBody = (await ownerMemOff.json()) as { session?: { memoryEnabled?: boolean } };
+    expect(ownerMemBody.session?.memoryEnabled).toBe(false);
+
+    const ownerSaveMem = await POST(
+      chatRequest(OWNER_TOKEN, "/api/managed/agent-chat", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "save_to_memory",
+          sessionId: target.sessionId,
+          title: "Saved wire summary",
+          content: "Owner edited note body",
+        }),
+      })
+    );
+    expect(ownerSaveMem.status).toBe(200);
+    const savedMemBody = (await ownerSaveMem.json()) as {
+      ok?: boolean;
+      visibility?: string;
+      path?: string;
+    };
+    expect(savedMemBody.ok).toBe(true);
+    expect(savedMemBody.visibility).toBe("private");
+    expect(savedMemBody.path).toMatch(/^Memory\//);
   });
 
   it("denies BOTH a second member AND an org admin on every route when usedPrivateNote is true, and redacts content in admin lists", async () => {

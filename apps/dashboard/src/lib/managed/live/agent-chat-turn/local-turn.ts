@@ -19,6 +19,7 @@ import {
   appendAgentChatMessage,
   getAgentChatSessionEffect,
   type AgentChatSession,
+  type TurnSource,
 } from "@/lib/managed/live/agent-session-journal";
 
 import { applyTurnContextToMessages } from "@/lib/managed/live/agent-chat-context";
@@ -59,6 +60,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
   readonly beforeGitRef: string | null;
   readonly beforeUntrackedPaths: readonly string[] | null;
   readonly turnContextText?: string | null;
+  readonly turnSources?: readonly TurnSource[];
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env;
@@ -97,6 +99,8 @@ export const completeLocalAgentChatTurnEffect = (input: {
           ),
           status: "working" as const,
           reason: null,
+          pendingTurnSources:
+            input.turnSources && input.turnSources.length > 0 ? [...input.turnSources] : null,
           updatedAt: new Date().toISOString(),
         };
         const saved = yield* Effect.tryPromise({
@@ -151,7 +155,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
       const changesTruncated = diff.truncated;
       const finishedBase = {
         ...appendAgentChatActivity(
-          appendAgentChatMessage(session, "agent", reply),
+          appendAgentChatMessage(session, "agent", reply, { sources: input.turnSources }),
           "status",
           "Local turn completed",
           `${provider.label} · ${modelId}`,
@@ -166,6 +170,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
         status: "idle" as const,
         reason: null,
         pendingPermission: null,
+        pendingTurnSources: null,
       };
       const finished = skipHostedDisk
         ? finishedBase

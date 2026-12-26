@@ -8,7 +8,7 @@
  */
 import { Effect } from "effect";
 import { readdir, readFile } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, resolve, sep } from "node:path";
 
 import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -62,7 +62,9 @@ function splitFrontmatter(raw: string): { frontmatter: string | null; body: stri
 
 function asStringList(value: unknown): string[] {
   if (Array.isArray(value)) {
-    return value.filter((t): t is string => typeof t === "string" && !!t.trim()).map((t) => t.trim());
+    return value
+      .filter((t): t is string => typeof t === "string" && !!t.trim())
+      .map((t) => t.trim());
   }
   if (typeof value === "string" && value.trim()) return [value.trim()];
   return [];
@@ -189,7 +191,10 @@ function noteFromFile(pathUnderMemory: string, raw: string): VaultMemoryNote {
   const body = stripped.trim();
   const labels = readNoteLabelsFromFrontmatter(raw);
   const tainted = labels.some(
-    (l) => l === CLAWQL_TAINTED_TAG || l.toLowerCase().includes("untrusted") || l.toLowerCase().includes("tainted"),
+    (l) =>
+      l === CLAWQL_TAINTED_TAG ||
+      l.toLowerCase().includes("untrusted") ||
+      l.toLowerCase().includes("tainted")
   );
   return {
     id: vaultRel,
@@ -221,9 +226,8 @@ export const listOrgVaultNotesEffect = (input: {
       const note = yield* Effect.tryPromise({
         try: async () => {
           const raw = await readFile(join(root, rel), "utf8");
-          const { isSharedCatalogPath, redactCatalogMarkdownForRequester } = await import(
-            "clawql-memory/visibility/catalog-redact"
-          );
+          const { isSharedCatalogPath, redactCatalogMarkdownForRequester } =
+            await import("clawql-memory/visibility/catalog-redact");
           if (isSharedCatalogPath(rel)) {
             const redacted = await redactCatalogMarkdownForRequester({
               vault: join(root, ".."),
@@ -244,7 +248,7 @@ export const listOrgVaultNotesEffect = (input: {
 
 export function filterVaultNotes(
   notes: readonly VaultMemoryNote[],
-  input?: { readonly query?: string; readonly kind?: string },
+  input?: { readonly query?: string; readonly kind?: string }
 ): VaultMemoryNote[] {
   const q = (input?.query ?? "").trim().toLowerCase();
   const kind = (input?.kind ?? "all").trim().toUpperCase();
@@ -267,15 +271,37 @@ export const getOrgVaultNoteEffect = (
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
     readonly requesterUserId?: string | null;
-  },
+  }
 ): Effect.Effect<VaultMemoryNote | null, Error> =>
   Effect.gen(function* () {
-    const wanted = id.trim().replace(/\\/g, "/");
-    if (!wanted || wanted.includes("..")) return null;
-    const listed = yield* listOrgVaultNotesEffect(input);
-    return (
-      listed.notes.find((n) => n.id === wanted || n.path === wanted) ??
-      listed.notes.find((n) => n.id.endsWith(`/${wanted}`) || n.path.endsWith(`/${wanted}`)) ??
-      null
-    );
+    const wanted = id.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!wanted || wanted.includes("..") || wanted.includes("\0")) return null;
+    const relUnderMemory = wanted.startsWith("Memory/") ? wanted.slice("Memory/".length) : wanted;
+    if (!relUnderMemory) return null;
+    const ext = extname(relUnderMemory).toLowerCase();
+    if (ext !== ".md" && ext !== ".cqk") return null;
+
+    const root = yield* resolveOrgMemoryRootEffect(input);
+    const rootAbs = resolve(root);
+    const noteAbs = resolve(rootAbs, relUnderMemory);
+    if (!noteAbs.startsWith(`${rootAbs}${sep}`)) return null;
+
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const raw = await readFile(noteAbs, "utf8");
+        const { isSharedCatalogPath, redactCatalogMarkdownForRequester } =
+          await import("clawql-memory/visibility/catalog-redact");
+        if (isSharedCatalogPath(relUnderMemory)) {
+          const redacted = await redactCatalogMarkdownForRequester({
+            vault: join(rootAbs, ".."),
+            markdown: raw,
+            requesterUserId: input.requesterUserId ?? null,
+          });
+          return noteFromFile(relUnderMemory, redacted);
+        }
+        if (!canReadNoteMarkdown(raw, input.requesterUserId ?? null)) return null;
+        return noteFromFile(relUnderMemory, raw);
+      },
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null as VaultMemoryNote | null)));
   });

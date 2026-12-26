@@ -56,9 +56,16 @@ import {
   prepareDiffLines,
   type AgentChatDiffLayout,
 } from "@/lib/managed/agent-chat-diff-view";
+import {
+  memorySourceHref,
+  NOTES_GIVEN_TO_MODEL_LABEL,
+  parseMessageCitations,
+  sourcesToggleLabel,
+} from "@/lib/managed/agent-chat-sources-view";
 import type {
   ManagedAgentChatActivity,
   ManagedAgentChatChange,
+  ManagedAgentChatMessage,
   ManagedAgentChatSession,
 } from "@/lib/managed/client";
 import { cn } from "@/lib/utils";
@@ -66,10 +73,14 @@ import { cn } from "@/lib/utils";
 export function ThreadMessage({
   message,
   agentLabel,
+  onSaveToMemory,
 }: {
-  message: ManagedAgentChatSession["messages"][number];
+  message: ManagedAgentChatMessage;
   agentLabel: string;
+  onSaveToMemory?: (message: ManagedAgentChatMessage) => void;
 }) {
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+
   if (message.role === "operator") {
     return (
       <Message align="end" className="ms-auto max-w-[min(100%,40rem)]">
@@ -96,6 +107,9 @@ export function ThreadMessage({
     );
   }
 
+  const sources = message.sources ?? [];
+  const segments = parseMessageCitations(message.text, sources);
+
   return (
     <Message align="start" className="max-w-[min(100%,42rem)]">
       <MessageAvatar>
@@ -106,10 +120,74 @@ export function ThreadMessage({
       <MessageContent>
         <MessageHeader className="px-0">{agentLabel}</MessageHeader>
         <Bubble variant="ghost" className="max-w-full">
-          <BubbleContent className="whitespace-pre-wrap px-0">{message.text}</BubbleContent>
+          <BubbleContent className="whitespace-pre-wrap px-0">
+            {segments.map((segment, index) =>
+              segment.kind === "citation" ? (
+                <Link
+                  key={`${message.id}-cite-${index}`}
+                  href={segment.href}
+                  title={segment.source.title}
+                  data-testid={`agent-chat-citation-${segment.source.n}`}
+                  className="mx-0.5 inline-flex items-center rounded bg-muted px-1 text-xs font-medium text-sky-700 hover:underline"
+                >
+                  {segment.text}
+                </Link>
+              ) : (
+                <span key={`${message.id}-txt-${index}`}>{segment.text}</span>
+              )
+            )}
+          </BubbleContent>
         </Bubble>
-        <MessageFooter className="px-0">
+        {sources.length > 0 ? (
+          <div className="mt-1.5" data-testid="agent-chat-message-sources">
+            <button
+              type="button"
+              className="text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
+              data-testid="agent-chat-sources-toggle"
+              aria-expanded={sourcesOpen}
+              onClick={() => setSourcesOpen((prev) => !prev)}
+            >
+              {sourcesToggleLabel(sources.length)}
+            </button>
+            {sourcesOpen ? (
+              <div
+                className="mt-1.5 rounded-md border bg-muted/30 px-3 py-2 text-xs"
+                data-testid="agent-chat-sources-list"
+              >
+                <p className="font-medium text-foreground">{NOTES_GIVEN_TO_MODEL_LABEL}</p>
+                <ul className="mt-1 space-y-1">
+                  {sources.map((source) => (
+                    <li key={`${message.id}-src-${source.n}`}>
+                      <Link
+                        href={memorySourceHref(source)}
+                        className="text-sky-700 hover:underline"
+                        data-testid={`agent-chat-source-link-${source.n}`}
+                      >
+                        [{source.n}] {source.title || source.notePath}
+                      </Link>
+                      {source.snippet ? (
+                        <p className="truncate text-muted-foreground">{source.snippet}</p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        <MessageFooter className="flex items-center gap-2 px-0">
           <CopyReply text={message.text} />
+          {onSaveToMemory ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              data-testid="agent-chat-save-memory"
+              onClick={() => onSaveToMemory(message)}
+            >
+              Save to memory
+            </Button>
+          ) : null}
         </MessageFooter>
       </MessageContent>
     </Message>

@@ -329,6 +329,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       status: "working",
       reason: null,
       pendingPermission: null,
+      pendingTurnSources: turnMemory.sources.length > 0 ? [...turnMemory.sources] : null,
       updatedAt: new Date().toISOString(),
     };
 

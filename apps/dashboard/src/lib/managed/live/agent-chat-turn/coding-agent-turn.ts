@@ -60,6 +60,7 @@ import {
   appendAgentChatMessage,
   getAgentChatSessionEffect,
   type AgentChatSession,
+  type TurnSource,
 } from "@/lib/managed/live/agent-session-journal";
 
 import { journalProjectTurnAttachments } from "./remote-runner-turn";
@@ -98,6 +99,7 @@ export const runCodingAgentTurnEffect = (input: {
   readonly beforeGitRef: string | null;
   readonly beforeUntrackedPaths: readonly string[] | null;
   readonly sessionIfcLabels?: readonly string[];
+  readonly turnSources?: readonly TurnSource[];
 }): Effect.Effect<{ readonly session: AgentChatSession; readonly drain: boolean }, Error> =>
   Effect.gen(function* () {
     const env = input.env;
@@ -516,11 +518,13 @@ export const runCodingAgentTurnEffect = (input: {
       ...appendAgentChatMessage(
         latest,
         reply ? "agent" : "system",
-        reply || "The coding agent finished without a text reply."
+        reply || "The coding agent finished without a text reply.",
+        reply ? { sources: input.turnSources } : undefined
       ),
       status: "idle" as const,
       reason: null,
       pendingPermission: null,
+      pendingTurnSources: null,
       queued,
     };
     const finished = yield* attachTurnCheckpointEffect({

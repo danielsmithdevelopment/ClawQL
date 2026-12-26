@@ -108,6 +108,7 @@ import {
   prepareDiffLines,
   type AgentChatDiffLayout,
 } from "@/lib/managed/agent-chat-diff-view";
+import { defaultSaveMemoryTitle } from "@/lib/managed/agent-chat-sources-view";
 import {
   addManagedAgentChatRepository,
   archiveManagedAgentChatSession,
@@ -125,7 +126,9 @@ import {
   requestManagedAgentChatPullRequest,
   watchManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
+  saveManagedAgentChatToMemory,
   sendManagedAgentChat,
+  setManagedAgentChatMemoryEnabled,
   fetchManagedPairedComputers,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
@@ -148,6 +151,8 @@ import { AgentChatThreadList } from "@/components/managed/agent-chat/AgentChatTh
 import {
   AgentChatPageModelProvider,
   type AgentChatPageModel,
+  type AgentChatSavedMemoryNotice,
+  type AgentChatSaveMemoryDraft,
 } from "@/components/managed/agent-chat/model";
 
 function mergeStreamRows<T extends { readonly id: string }>(
@@ -197,6 +202,9 @@ export function AgentChatPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [partialReply, setPartialReply] = useState<string | null>(null);
   const [streamLive, setStreamLive] = useState(false);
+  const [newThreadMemoryEnabled, setNewThreadMemoryEnabled] = useState(true);
+  const [saveMemoryDraft, setSaveMemoryDraft] = useState<AgentChatSaveMemoryDraft>(null);
+  const [savedMemoryNotice, setSavedMemoryNotice] = useState<AgentChatSavedMemoryNotice>(null);
   const [partialSessionId, setPartialSessionId] = useState<string | null>(null);
   if (partialSessionId !== selectedId) {
     setPartialSessionId(selectedId);
@@ -681,6 +689,62 @@ export function AgentChatPage() {
     }
   }
 
+  async function onToggleMemory(enabled: boolean) {
+    if (!selected) {
+      setNewThreadMemoryEnabled(enabled);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await setManagedAgentChatMemoryEnabled({
+        sessionId: selected.id,
+        memoryEnabled: enabled,
+      });
+      setSessions((prev) => [res.session, ...prev.filter((row) => row.id !== res.session.id)]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update memory setting");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onOpenSaveToMemory(message: ManagedAgentChatSession["messages"][number]) {
+    if (!selected) return;
+    setSavedMemoryNotice(null);
+    setSaveMemoryDraft({
+      sessionId: selected.id,
+      title: defaultSaveMemoryTitle(message.text, selected.title),
+      content: message.text,
+      visibility: "private",
+      localOnly: selected.localOnly === true,
+    });
+  }
+
+  async function onConfirmSaveToMemory() {
+    if (!saveMemoryDraft) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await saveManagedAgentChatToMemory({
+        sessionId: saveMemoryDraft.sessionId,
+        title: saveMemoryDraft.title,
+        content: saveMemoryDraft.content,
+        visibility: saveMemoryDraft.visibility,
+      });
+      setSaveMemoryDraft(null);
+      setSavedMemoryNotice({
+        path: saved.path,
+        title: saved.title,
+        localOnly: saved.localOnly,
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save note to memory");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const boundProviderId =
     selected?.providerId && !composingNew && !changeAgent ? selected.providerId : providerId;
   const selectedProvider = providers.find((provider) => provider.id === boundProviderId) ?? null;
@@ -755,6 +819,7 @@ export function AgentChatPage() {
         repositoryId: composingNew && repositoryReady ? repoId : null,
         runnerId: hostExecution ? null : runnerId || selected?.runnerId || null,
         projectId: hostExecution ? null : projectId || selected?.projectId || null,
+        ...(composingNew || !selected ? { memoryEnabled: newThreadMemoryEnabled } : {}),
       });
       let session = res.session;
       if (res.browserComplete) {
@@ -1092,6 +1157,15 @@ export function AgentChatPage() {
     onSend,
     onStop,
     onDecide,
+    newThreadMemoryEnabled,
+    setNewThreadMemoryEnabled,
+    onToggleMemory,
+    saveMemoryDraft,
+    setSaveMemoryDraft,
+    savedMemoryNotice,
+    setSavedMemoryNotice,
+    onOpenSaveToMemory,
+    onConfirmSaveToMemory,
   };
 
   return (

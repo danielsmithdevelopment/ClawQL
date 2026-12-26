@@ -64,19 +64,34 @@ export function applyRunnerEnvelopeToSession(
         ...session,
         status: event.status,
         reason: event.reason,
+        ...(event.status === "idle" || event.status === "done" || event.status === "blocked"
+          ? { pendingTurnSources: null }
+          : {}),
         updatedAt: envelope.at,
       };
     case "message.append": {
       if (session.messages.some((message) => message.id === event.id)) {
         return { ...session, updatedAt: envelope.at };
       }
-      const appended = appendAgentChatMessage(session, event.role, event.text);
+      const attachSources =
+        event.role === "agent" &&
+        session.pendingTurnSources &&
+        session.pendingTurnSources.length > 0
+          ? session.pendingTurnSources
+          : undefined;
+      const appended = appendAgentChatMessage(
+        session,
+        event.role,
+        event.text,
+        attachSources ? { sources: attachSources } : undefined
+      );
       const last = appended.messages[appended.messages.length - 1];
       return {
         ...appended,
         messages: last
           ? [...appended.messages.slice(0, -1), { ...last, id: event.id }]
           : appended.messages,
+        ...(attachSources ? { pendingTurnSources: null } : {}),
         updatedAt: envelope.at,
       };
     }

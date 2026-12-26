@@ -52,8 +52,16 @@ import {
 } from "@/lib/managed/live/agent-chat-automations";
 import { peekBrowserLocalCompleteEffect } from "@/lib/managed/live/agent-chat-browser-local";
 import { createAgentChatGuestLinkEffect } from "@/lib/managed/live/agent-chat-guest-links";
-import { AgentChatSessionForbiddenError } from "@/lib/managed/live/agent-chat-session-lifecycle";
-import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
+import { saveAgentChatMessageToMemoryEffect } from "@/lib/managed/live/agent-chat-save-memory";
+import {
+  AgentChatSessionForbiddenError,
+  setAgentChatSessionMemoryEnabledEffect,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
+import {
+  recordBrowserLocalReplyEffect,
+  sendAgentChatTurnEffect,
+} from "@/lib/managed/live/agent-chat-turn";
+import { applyRunnerEnvelopeToSession } from "@/lib/managed/live/agent-chat-turn/recovery";
 import { beginLiveTurn, endLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
 import { drainQueuedPrompt } from "@/lib/managed/live/agent-chat-turn/send";
 import { sendHostedCodingAgentTurnEffect } from "@/lib/managed/live/agent-chat-turn/hosted-runner-turn";
@@ -1431,6 +1439,368 @@ describe("T15 turn memory context integration matrix", () => {
       const ownerDrainedPrompt = lastUserPromptSent(seen);
       expect(ownerDrainedPrompt).toContain("QUEUE_ORG_SHARED_9402");
       expect(ownerDrainedPrompt).toContain("QUEUE_PRIVATE_ALICE_9401");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("persists turn sources on assistant replies across cloud, local, phone handoff, and runner turns, and matches cloud vs local sources", async () => {
+    const home = await makeHome();
+    const seen: CapturedRequest[] = [];
+    const server = await startFakeModelServer(seen);
+    try {
+      await writeOrgKeys(home, ORG_A);
+      await writeDataPolicy(home, ORG_A, {
+        documents: "cloud_allowed",
+        allowedProviders: ["openai", "anthropic"],
+      });
+      await writeNote(
+        home,
+        ORG_A,
+        "Memory/uploads/solstice-spec.md",
+        '---\ntitle: Solstice Spec\nifc_labels: ["source:untrusted-upload"]\n---\n# Solstice Spec\nSolstice launch target is April 4: SOLSTICE_SOURCE_1101.\n'
+      );
+      const env = buildEnv(home, server);
+
+      // 1. Cloud model: sources saved and survive reload.
+      const cloudSession = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "What is the Solstice launch target?",
+          providerId: "openai",
+          modelId: "fake-cloud-model",
+          orgId: ORG_A,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          env,
+        })
+      );
+      const cloudReloaded = await Effect.runPromise(
+        getAgentChatSessionEffect({ id: cloudSession.id, orgId: ORG_A, env })
+      );
+      const cloudAgentMsg = cloudReloaded?.messages.find((m) => m.role === "agent");
+      expect(cloudAgentMsg?.sources).toHaveLength(1);
+      expect(cloudAgentMsg?.sources?.[0]?.notePath).toBe("Memory/uploads/solstice-spec.md");
+      expect(cloudAgentMsg?.sources?.[0]?.title).toBe("Solstice Spec");
+
+      // 2. Local model on server: same question gives the exact same sources as cloud!
+      const localSession = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "What is the Solstice launch target?",
+          providerId: "local",
+          modelId: "fake-local-model",
+          orgId: ORG_A,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          env,
+        })
+      );
+      const localReloaded = await Effect.runPromise(
+        getAgentChatSessionEffect({ id: localSession.id, orgId: ORG_A, env })
+      );
+      const localAgentMsg = localReloaded?.messages.find((m) => m.role === "agent");
+      expect(
+        localAgentMsg?.sources?.map((s) => ({ n: s.n, notePath: s.notePath, title: s.title }))
+      ).toEqual(
+        cloudAgentMsg?.sources?.map((s) => ({ n: s.n, notePath: s.notePath, title: s.title }))
+      );
+
+      // 3. Phone / mesh handoff: pendingTurnSources attaches onto reply when browser posts reply.
+      const phoneEnv = buildEnv(home, server, {
+        CLAWQL_AGENT_CHAT_LOCAL_BASE_URL: "http://127.0.0.1:9",
+      });
+      await Effect.runPromise(
+        saveLocalInferenceEffect({
+          orgId: ORG_A,
+          env: phoneEnv,
+          next: {
+            ...EMPTY_LOCAL_INFERENCE,
+            httpsUrl: "https://gpu-box.tailnet.ts.net",
+            phoneVerify: {
+              status: "ok",
+              at: new Date().toISOString(),
+              detail: "phone ok",
+              reporter: "phone",
+              attestation: true,
+            },
+            selectedModel: "phone-local-model",
+          },
+        })
+      );
+      const phoneSession = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "What is the Solstice launch target?",
+          providerId: "local",
+          modelId: "phone-local-model",
+          orgId: ORG_A,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          env: phoneEnv,
+        })
+      );
+      expect(phoneSession.pendingTurnSources?.[0]?.notePath).toBe(
+        "Memory/uploads/solstice-spec.md"
+      );
+      const phoneCompleted = await Effect.runPromise(
+        recordBrowserLocalReplyEffect({
+          orgId: ORG_A,
+          sessionId: phoneSession.id,
+          reply: "April 4 [1].",
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          env: phoneEnv,
+        })
+      );
+      const phoneAgentMsg = phoneCompleted.messages.find((m) => m.role === "agent");
+      expect(phoneAgentMsg?.sources?.[0]?.notePath).toBe("Memory/uploads/solstice-spec.md");
+      expect(phoneCompleted.pendingTurnSources).toBeNull();
+
+      // 4. Hosted runner turn: stores pendingTurnSources and attaches when runner sends message.append.
+      const hostedEnv = buildEnv(home, server, {
+        CLAWQL_CONSOLE_SURFACE: "hosted",
+        CLAWQL_PUBLIC_GATEWAY_URL: "https://gw.example.test",
+        CLAWQL_MCP_OAUTH_SIGNING_SECRET: "t15-test-signing-secret-32-bytes-minimum",
+      });
+      const runnerId = await writeOnlineRunner(home, ORG_A, OWNER_USER, "rnr_5555555555555555");
+      const runnerSession = await Effect.runPromise(
+        sendHostedCodingAgentTurnEffect({
+          prompt: "What is the Solstice launch target?",
+          provider: {
+            id: "claude",
+            label: "Claude Code",
+            kind: "coding-agent",
+            available: true,
+            models: ["Agent default"],
+            reason: null,
+          },
+          modelId: "Agent default",
+          orgId: ORG_A,
+          actorUserId: OWNER_USER,
+          runnerId,
+          env: hostedEnv,
+        })
+      );
+      expect(runnerSession.pendingTurnSources?.[0]?.notePath).toBe(
+        "Memory/uploads/solstice-spec.md"
+      );
+      const withRunnerReply = applyRunnerEnvelopeToSession(runnerSession, {
+        protocolVersion: 1,
+        direction: "runner_to_console",
+        sessionId: runnerSession.id,
+        seq: 1,
+        at: new Date().toISOString(),
+        event: {
+          type: "message.append",
+          id: "msg_runner_1",
+          role: "agent",
+          text: "The Solstice launch target is April 4 [1].",
+        },
+      });
+      const runnerAgentMsg = withRunnerReply.messages.find((m) => m.id === "msg_runner_1");
+      expect(runnerAgentMsg?.sources?.[0]?.notePath).toBe("Memory/uploads/solstice-spec.md");
+      expect(withRunnerReply.pendingTurnSources).toBeNull();
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("toggles memory on/off per thread with access control and skips recall when off", async () => {
+    const home = await makeHome();
+    const seen: CapturedRequest[] = [];
+    const server = await startFakeModelServer(seen);
+    try {
+      await writeOrgKeys(home, ORG_A);
+      await writeNote(
+        home,
+        ORG_A,
+        "Memory/toggle-note.md",
+        "---\ntitle: Toggle Note\n---\nVega deadline is Friday: VEGA_TOGGLE_1201.\n"
+      );
+      const env = buildEnv(home, server);
+
+      const started = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "What is the Vega deadline?",
+          providerId: "openai",
+          modelId: "fake-cloud-model",
+          orgId: ORG_A,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          env,
+        })
+      );
+      expect(started.memoryEnabled).toBe(true);
+      expect(recallHook.calls).toBe(1);
+
+      // Second non-admin member is forbidden from toggling Alice's thread.
+      await expect(
+        Effect.runPromise(
+          setAgentChatSessionMemoryEnabledEffect({
+            sessionId: started.id,
+            memoryEnabled: false,
+            orgId: ORG_A,
+            actor: "bob@org-a.test",
+            actorUserId: COLLEAGUE_USER,
+            isAdmin: false,
+            env,
+          })
+        )
+      ).rejects.toThrow(AgentChatSessionForbiddenError);
+
+      // Owner turns memory off -> persists and subsequent turn makes 0 recall calls.
+      const turnedOff = await Effect.runPromise(
+        setAgentChatSessionMemoryEnabledEffect({
+          sessionId: started.id,
+          memoryEnabled: false,
+          orgId: ORG_A,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          isAdmin: false,
+          env,
+        })
+      );
+      expect(turnedOff.memoryEnabled).toBe(false);
+
+      recallHook.calls = 0;
+      await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Remind me of the Vega deadline",
+          sessionId: started.id,
+          providerId: "openai",
+          modelId: "fake-cloud-model",
+          orgId: ORG_A,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          env,
+        })
+      );
+      expect(recallHook.calls).toBe(0);
+      expect(lastUserPromptSent(seen)).toBe("Remind me of the Vega deadline");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("saves edited answers to memory as private by default, stamps data:local-only on localOnly threads, and enforces thread access", async () => {
+    const home = await makeHome();
+    const seen: CapturedRequest[] = [];
+    const server = await startFakeModelServer(seen);
+    try {
+      await writeOrgKeys(home, ORG_A);
+      const env = buildEnv(home, server);
+
+      const session = await Effect.runPromise(
+        mutateAgentChatJournalEffect({
+          orgId: ORG_A,
+          env,
+          mutate: (sessions) => {
+            const next = {
+              ...createAgentChatSession({
+                title: "Local private chat",
+                codingAgent: null,
+                providerId: "local",
+                providerLabel: "Local model",
+                modelId: "fake-local-model",
+                createdByUserId: OWNER_USER,
+              }),
+              localOnly: true,
+              usedPrivateNote: true,
+            };
+            return { sessions: replaceAgentChatSession(sessions, next), result: next };
+          },
+        })
+      );
+
+      // Second member and non-owner admin are both forbidden from saving on a private thread.
+      await expect(
+        Effect.runPromise(
+          saveAgentChatMessageToMemoryEffect({
+            orgId: ORG_A,
+            sessionId: session.id,
+            actor: "bob@org-a.test",
+            actorUserId: COLLEAGUE_USER,
+            isAdmin: false,
+            title: "Stolen",
+            content: "Should fail",
+            env,
+          })
+        )
+      ).rejects.toThrow(AgentChatSessionForbiddenError);
+
+      await expect(
+        Effect.runPromise(
+          saveAgentChatMessageToMemoryEffect({
+            orgId: ORG_A,
+            sessionId: session.id,
+            actor: "admin@org-a.test",
+            actorUserId: "user_admin",
+            isAdmin: true,
+            title: "Admin attempt",
+            content: "Should fail on private thread",
+            env,
+          })
+        )
+      ).rejects.toThrow(AgentChatSessionForbiddenError);
+
+      // Owner saves edited answer -> private ("Only me") by default AND labeled data:local-only.
+      const saved = await Effect.runPromise(
+        saveAgentChatMessageToMemoryEffect({
+          orgId: ORG_A,
+          sessionId: session.id,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          isAdmin: false,
+          title: "Edited Board Summary",
+          content: "Final edited decision: SAVED_CHAT_DECISION_7788.",
+          env,
+        })
+      );
+      expect(saved.ok).toBe(true);
+      expect(saved.visibility).toBe("private");
+      expect(saved.localOnly).toBe(true);
+
+      const written = await readFile(join(orgVaultRoot(home, ORG_A), saved.path), "utf8");
+      expect(written).toContain("SAVED_CHAT_DECISION_7788");
+      expect(written).toContain('visibility: "private"');
+      expect(written).toContain(`ownerUserId: "${OWNER_USER}"`);
+      expect(written).toContain("data:local-only");
+      expect(written).toMatch(/ifc_labels:\s*\[.*"data:local-only".*\]/);
+
+      // Saving "Summary" with "org" visibility twice creates two distinct files and preserves both.
+      const firstOrg = await Effect.runPromise(
+        saveAgentChatMessageToMemoryEffect({
+          orgId: ORG_A,
+          sessionId: session.id,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          isAdmin: false,
+          title: "Summary",
+          content: "First org summary body: FIRST_SUMMARY_9101.",
+          visibility: "org",
+          env,
+        })
+      );
+      const secondOrg = await Effect.runPromise(
+        saveAgentChatMessageToMemoryEffect({
+          orgId: ORG_A,
+          sessionId: session.id,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          isAdmin: false,
+          title: "Summary",
+          content: "Second org summary body: SECOND_SUMMARY_9102.",
+          visibility: "org",
+          env,
+        })
+      );
+      expect(firstOrg.path).not.toBe(secondOrg.path);
+      const firstText = await readFile(join(orgVaultRoot(home, ORG_A), firstOrg.path), "utf8");
+      const secondText = await readFile(join(orgVaultRoot(home, ORG_A), secondOrg.path), "utf8");
+      expect(firstText).toContain("FIRST_SUMMARY_9101");
+      expect(firstText).not.toContain("SECOND_SUMMARY_9102");
+      expect(secondText).toContain("SECOND_SUMMARY_9102");
+      expect(secondText).not.toContain("FIRST_SUMMARY_9101");
+      expect(firstText).toMatch(/ifc_labels:\s*\[.*"data:local-only".*\]/);
+      expect(secondText).toMatch(/ifc_labels:\s*\[.*"data:local-only".*\]/);
     } finally {
       await server.close();
     }
