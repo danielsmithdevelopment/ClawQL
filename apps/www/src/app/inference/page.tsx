@@ -7,7 +7,7 @@ import { site } from '@/lib/site'
 export const metadata = pageMetadata({
   title: 'Inference',
   description:
-    'ClawQL inference control plane: OpenAI-compatible /v1, OpenRouter or BYOK providers, policy, cache, and audit lineage. Pair with MCP and vault memory.',
+    'Ontologiql inference control plane: OpenAI-compatible /v1, OpenRouter or BYOK providers, policy, cache, and audit lineage. Pair with MCP and vault memory.',
   path: '/inference',
 })
 
@@ -18,7 +18,7 @@ export default function Page() {
       headline="Inference"
       subheadline={
         <p>
-          An OpenAI-compatible control plane in front of the models you already pay for — with ClawQL policy, memory,
+          An OpenAI-compatible control plane in front of the models you already pay for — with Ontologiql policy, memory,
           and audit on the path.
         </p>
       }
@@ -77,7 +77,7 @@ export default function Page() {
       <h2>Start</h2>
       <p>
         Follow{' '}
-        <Link href={`${site.urls.docs}/getting-started/inference`}>docs.clawql.com/getting-started/inference</Link>.
+        <Link href={`${site.urls.docs}/getting-started/inference`}>docs.ontologiql.com/getting-started/inference</Link>.
         Hosted pricing is not announced yet. See <Link href={site.urls.pricing}>/pricing</Link>.
       </p>
     </DocumentCentered>

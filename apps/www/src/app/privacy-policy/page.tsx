@@ -8,7 +8,7 @@ import { site } from '@/lib/site'
 export const metadata = pageMetadata({
   title: 'Privacy Policy',
   description:
-    'How ClawQL collects, uses, and protects information on the marketing site, waitlist, and managed Cloud — and what self-hosted ClawQL does not collect.',
+    'How Ontologiql collects, uses, and protects information on the marketing site, waitlist, and managed Cloud — and what self-hosted Ontologiql does not collect.',
   path: '/privacy-policy',
 })
 
@@ -17,15 +17,15 @@ export default function Page() {
     <>
       <DocumentCentered id="document" headline="Privacy Policy" subheadline={<p>Last updated on December 13, 2026.</p>}>
         <p>
-          ClawQL (&quot;<strong>we</strong>,&quot; &quot;<strong>us</strong>,&quot; or &quot;<strong>our</strong>&quot;)
+          Ontologiql (&quot;<strong>we</strong>,&quot; &quot;<strong>us</strong>,&quot; or &quot;<strong>our</strong>&quot;)
           respects your privacy. This policy describes how we collect, use, and protect information when you use the
-          ClawQL marketing site, docs site, waitlists, contact forms, or managed Cloud hosting (collectively, the &quot;
+          Ontologiql marketing site, docs site, waitlists, contact forms, or managed Cloud hosting (collectively, the &quot;
           <strong>Services</strong>&quot;).
         </p>
 
-        <h2>Self-hosted ClawQL (designed for no product telemetry)</h2>
+        <h2>Self-hosted Ontologiql (designed for no product telemetry)</h2>
         <p>
-          When you run ClawQL yourself (npm, Docker, Helm), the gateway is designed not to phone home. We do not
+          When you run Ontologiql yourself (npm, Docker, Helm), the gateway is designed not to phone home. We do not
           intentionally collect usage telemetry, crash reports, or vault contents from self-hosted deployments.
           Operators control their own logs, WORM trails, and observability exporters.
         </p>
@@ -83,7 +83,7 @@ export default function Page() {
         </p>
         <ul>
           <li>
-            <strong>Cloudflare</strong> — site hosting / CDN for clawql.com and docs.clawql.com; hosted edge design
+            <strong>Cloudflare</strong> — site hosting / CDN for ontologiql.com and docs.ontologiql.com; hosted edge design
             (Workers, R2, KV, D1)
           </li>
           <li>
@@ -111,16 +111,16 @@ export default function Page() {
 
         <h2>Managed accounts and API data</h2>
         <p>
-          When you use a managed ClawQL account, API tokens and vault content you configure remain yours. We process
+          When you use a managed Ontologiql account, API tokens and vault content you configure remain yours. We process
           this data only to provide the hosted MCP service. We do not sell your personal information or use your API
           credentials for purposes unrelated to operating your account.
         </p>
 
         <h2>Payments on managed hosting</h2>
         <p>
-          Managed ClawQL plans are billed through <strong>Stripe</strong> (and related payment processors). ClawQL is
+          Managed Ontologiql plans are billed through <strong>Stripe</strong> (and related payment processors). Ontologiql is
           not a bank and does not offer FDIC-insured balances. Optional prepaid credits on managed plans are{' '}
-          <strong>closed-loop platform credits</strong> redeemable only for ClawQL services.
+          <strong>closed-loop platform credits</strong> redeemable only for Ontologiql services.
         </p>
 
         <h2>Your rights (EEA/UK and similar)</h2>
@@ -130,7 +130,7 @@ export default function Page() {
           from the console (Settings → Data &amp; privacy → Export org data) after a fresh sign-in: a zip of the org
           home with secrets removed, plus API key metadata (id/prefix/scopes/timestamps only — never hashes or salt)
           and the console audit log view, capped at 5,000 files / 100 MiB uncompressed. You can also contact{' '}
-          <a href={site.urls.contactEmail}>hello@clawql.com</a> to exercise those rights.
+          <a href={site.urls.contactEmail}>hello@ontologiql.com</a> to exercise those rights.
         </p>
 
         <h2>Deletion requests</h2>
@@ -144,7 +144,7 @@ export default function Page() {
           finishes successfully.
         </p>
         <p>
-          You can also email <a href={site.urls.contactEmail}>hello@clawql.com</a> with subject{' '}
+          You can also email <a href={site.urls.contactEmail}>hello@ontologiql.com</a> with subject{' '}
           <strong>Account deletion request</strong> for support-assisted deletion. We acknowledge verified deletion
           requests and share next steps (full erasure timing depends on verification and system steps). A{' '}
           <strong>5 business days</strong> acknowledgment target remains{' '}
@@ -159,9 +159,9 @@ export default function Page() {
 
         <h2>Contact</h2>
         <p>
-          <strong>ClawQL</strong>
+          <strong>Ontologiql</strong>
           <br />
-          Email: <a href={site.urls.contactEmail}>hello@clawql.com</a> ·{' '}
+          Email: <a href={site.urls.contactEmail}>hello@ontologiql.com</a> ·{' '}
           <Link href={site.urls.contact}>Contact page</Link>
         </p>
       </DocumentCentered>

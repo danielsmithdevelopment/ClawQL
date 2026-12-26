@@ -34,7 +34,7 @@ function paymentRequired(requestUrl: string) {
     resource: {
       url: requestUrl,
       description:
-        "ClawQL docs commerce discovery probe — demonstrates x402 v2 PAYMENT-REQUIRED for agent scanners.",
+        "Ontologiql docs commerce discovery probe — demonstrates x402 v2 PAYMENT-REQUIRED for agent scanners.",
       mimeType: "application/json",
     },
     accepts: [
@@ -67,7 +67,7 @@ function commerce402Headers(requestUrl: string, origin: string): HeadersInit {
       method: "stripe",
       amount: null,
       currency: "usd",
-      description: "Stripe subscription or metered billing for ClawQL plans.",
+      description: "Stripe subscription or metered billing for Ontologiql plans.",
     },
   ];
   const challenges = offers.map((offer, index) => ({
@@ -113,7 +113,7 @@ function paymentRequiredBody(origin: string, requestUrl: string) {
       amount: null,
       currency: "usd",
       resource: "/api/v1",
-      description: "Stripe subscription or metered billing for ClawQL plans.",
+      description: "Stripe subscription or metered billing for Ontologiql plans.",
     },
   ];
   return {
@@ -124,7 +124,7 @@ function paymentRequiredBody(origin: string, requestUrl: string) {
     protocol: "x402",
     error: "payment_required",
     message:
-      "ClawQL docs commerce discovery probe — retry with PAYMENT-SIGNATURE or Authorization: Payment after settling.",
+      "Ontologiql docs commerce discovery probe — retry with PAYMENT-SIGNATURE or Authorization: Payment after settling.",
     x402Probe: {
       tier: "discovery",
       amountUsd: "0.001",

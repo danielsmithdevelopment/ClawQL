@@ -12,8 +12,8 @@ Deploy the shared MCP first, then enable team vault sync, then optionally golden
 | ----------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | **Shared memory** | Same `Memory/` notes for every agent and engineer via `memory_recall` | [Team vault sync](#team-vault-sync)                                                                                                  |
 | **Managed hosts** | Packer golden VMs + Pulumi that pull the team bucket at boot          | [Golden host images](#golden-host-images)                                                                                            |
-| **Metrics**       | Throughput, errors, audit counters on `/metrics`                      | [IDP trace & metrics guide](https://docs.clawql.com/learn/audit-tool-and-observability)                                              |
-| **Audit logs**    | Structured MCP tool events for grep and dashboards                    | [Audit tool & observability](https://docs.clawql.com/learn/audit-tool-and-observability)                                             |
+| **Metrics**       | Throughput, errors, audit counters on `/metrics`                      | [IDP trace & metrics guide](https://docs.ontologiql.com/learn/audit-tool-and-observability)                                          |
+| **Audit logs**    | Structured MCP tool events for grep and dashboards                    | [Audit tool & observability](https://docs.ontologiql.com/learn/audit-tool-and-observability)                                         |
 | **Traces**        | Request latency across tools and mesh hops                            | OTEL → Tempo (lab) or your collector                                                                                                 |
 | **Work traces**   | Token savings, eval scores, LLM spans                                 | Langfuse ([ADR 0005](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0005-langfuse-default-work-trace-store.md)) |
 
@@ -23,7 +23,7 @@ Deploy the shared MCP first, then enable team vault sync, then optionally golden
 Teammates / agents                Shared backend
 ─────────────────                 ──────────────
 Cursor / Claude Desktop    ──►    clawql-mcp-http (Helm)
-clawql sync pull/push      ◄──►   Object storage bucket
+ontologiql sync pull/push      ◄──►   Object storage bucket
 Golden hosts (boot pull)   ◄──►   Memory/ + sources/ (synced)
                                   Vault KV → ESO → pod env
                                   Prometheus / Loki / Tempo / Langfuse
@@ -45,13 +45,13 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
   --wait
 ```
 
-Wire provider keys through HashiCorp Vault → External Secrets → `envFromSecret`. See [Vault provider secrets](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/deployment/vault-provider-secrets.md) and the [Operations guide](https://docs.clawql.com/deployment/operations-guide).
+Wire provider keys through HashiCorp Vault → External Secrets → `envFromSecret`. See [Vault provider secrets](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/deployment/vault-provider-secrets.md) and the [Operations guide](https://docs.ontologiql.com/deployment/operations-guide).
 
 **Local lab:** `make local-k8s-up` on Docker Desktop — MCP at `http://clawql-mcp.localhost/mcp`, bundled Vault, Kyverno, ingress.
 
 ### Solo dev with team bucket
 
-Engineers can run `npx clawql-mcp` locally and use `clawql sync pull` before `memory_recall` and `clawql sync push` after `memory_ingest` — same bucket as the cluster. Details under [Team vault sync](#team-vault-sync).
+Engineers can run `npx clawql-mcp` locally and use `ontologiql sync pull` before `memory_recall` and `ontologiql sync push` after `memory_ingest` — same bucket as the cluster. Details under [Team vault sync](#team-vault-sync).
 
 ---
 
@@ -59,7 +59,7 @@ Engineers can run `npx clawql-mcp` locally and use `clawql sync pull` before `me
 
 Share `~/.ClawQL` memory notes across your team via a centralized object-storage bucket. Cloudflare R2 is the default provider because Cloudflare is in the bundled default stack.
 
-Ontology entity definitions and static knowledge belong in Git (small, PR-reviewed). Dynamic `Memory/` instances and generated indexes belong in the bucket (unbounded growth, not tracked in GitHub). See [Enterprise Ontology — Git vs R2](https://docs.clawql.com/architecture/enterprise-ontology#git-vs-r2--what-lives-where) and [ADR 0009](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0009-enterprise-ontology.md).
+Ontology entity definitions and static knowledge belong in Git (small, PR-reviewed). Dynamic `Memory/` instances and generated indexes belong in the bucket (unbounded growth, not tracked in GitHub). See [Enterprise Ontology — Git vs R2](https://docs.ontologiql.com/architecture/enterprise-ontology#git-vs-r2--what-lives-where) and [ADR 0009](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0009-enterprise-ontology.md).
 
 ### What syncs
 
@@ -78,7 +78,7 @@ Ontology entity definitions and static knowledge belong in Git (small, PR-review
 3. Configure sync:
 
 ```bash
-clawql sync init --interactive
+ontologiql sync init --interactive
 # provider: r2 (default)
 # bucket: acme-clawql-team
 # prefix: teams/engineering/
@@ -91,23 +91,23 @@ export CLAWQL_SYNC_SECRET_ACCESS_KEY="<r2-secret>"
 Or store credentials in the local vault (loaded at MCP/CLI startup):
 
 ```bash
-clawql secrets set r2AccessKeyId
-clawql secrets set r2SecretAccessKey
-clawql secrets set cloudflareAccountId
+ontologiql secrets set r2AccessKeyId
+ontologiql secrets set r2SecretAccessKey
+ontologiql secrets set cloudflareAccountId
 ```
 
 4. Push your notes:
 
 ```bash
-clawql sync push
+ontologiql sync push
 ```
 
 5. Teammates pull:
 
 ```bash
-clawql sync init --bucket acme-clawql-team --prefix teams/engineering/
-clawql sync pull
-clawql doctor
+ontologiql sync init --bucket acme-clawql-team --prefix teams/engineering/
+ontologiql sync pull
+ontologiql doctor
 ```
 
 ### Quick start (S3)
@@ -116,7 +116,7 @@ clawql doctor
 2. Configure sync:
 
 ```bash
-clawql sync init --provider s3 --bucket acme-clawql-team --prefix teams/engineering/
+ontologiql sync init --provider s3 --bucket acme-clawql-team --prefix teams/engineering/
 
 export CLAWQL_AWS_ACCESS_KEY_ID="<iam-access-key>"
 export CLAWQL_AWS_SECRET_ACCESS_KEY="<iam-secret>"
@@ -126,11 +126,11 @@ export CLAWQL_AWS_REGION="us-east-1"   # or CLAWQL_SYNC_REGION
 Or store credentials in the local vault:
 
 ```bash
-clawql secrets set awsAccessKeyId
-clawql secrets set awsSecretAccessKey
+ontologiql secrets set awsAccessKeyId
+ontologiql secrets set awsSecretAccessKey
 ```
 
-3. Push and pull as with R2 (`clawql sync push`, `clawql sync pull`).
+3. Push and pull as with R2 (`ontologiql sync push`, `ontologiql sync pull`).
 
 ### Quick start (GCS)
 
@@ -141,7 +141,7 @@ Google Cloud Storage uses the S3-compatible interoperability API (HMAC keys), no
 3. Configure sync:
 
 ```bash
-clawql sync init --provider gcs --bucket acme-clawql-team --prefix teams/engineering/
+ontologiql sync init --provider gcs --bucket acme-clawql-team --prefix teams/engineering/
 # interactive: provider accepts gcs or gcp
 
 export CLAWQL_GCS_HMAC_ACCESS_ID="<hmac-access-id>"
@@ -152,44 +152,44 @@ export CLAWQL_GCS_HMAC_SECRET="<hmac-secret>"
 Or store credentials in the local vault:
 
 ```bash
-clawql secrets set gcsHmacAccessId
-clawql secrets set gcsHmacSecret
+ontologiql secrets set gcsHmacAccessId
+ontologiql secrets set gcsHmacSecret
 ```
 
 4. Push your notes:
 
 ```bash
-clawql sync push
+ontologiql sync push
 ```
 
 5. Teammates pull:
 
 ```bash
-clawql sync init --provider gcs --bucket acme-clawql-team --prefix teams/engineering/
-clawql sync pull
-clawql doctor
+ontologiql sync init --provider gcs --bucket acme-clawql-team --prefix teams/engineering/
+ontologiql sync pull
+ontologiql doctor
 ```
 
 **Helm:** set `teamSync.provider: gcs` — the chart injects `CLAWQL_SYNC_ENDPOINT=https://storage.googleapis.com`. Put `gcsHmacAccessId` and `gcsHmacSecret` in the provider secret (via `envFromSecret`).
 
 ### Commands
 
-| Command              | Purpose                                                                               |
-| -------------------- | ------------------------------------------------------------------------------------- |
-| `clawql sync init`   | Write `~/.ClawQL/sync.json` (no secrets)                                              |
-| `clawql sync push`   | Upload changed local files + **merge** into remote manifest (keeps remote-only paths) |
-| `clawql sync pull`   | Download files listed in the remote **manifest** (not a raw bucket listing)           |
-| `clawql sync status` | Compare local vs **manifest** (conflicts listed)                                      |
-| `--dry-run`          | Show plan without I/O                                                                 |
-| `--force`            | Overwrite on conflict (push → remote wins locally; pull → remote wins)                |
+| Command                  | Purpose                                                                               |
+| ------------------------ | ------------------------------------------------------------------------------------- |
+| `ontologiql sync init`   | Write `~/.ClawQL/sync.json` (no secrets)                                              |
+| `ontologiql sync push`   | Upload changed local files + **merge** into remote manifest (keeps remote-only paths) |
+| `ontologiql sync pull`   | Download files listed in the remote **manifest** (not a raw bucket listing)           |
+| `ontologiql sync status` | Compare local vs **manifest** (conflicts listed)                                      |
+| `--dry-run`              | Show plan without I/O                                                                 |
+| `--force`                | Overwrite on conflict (push → remote wins locally; pull → remote wins)                |
 
 Deep dive (manifest key, sparse-vault hazard, restore): **[Team vault sync](./team-vault-sync.md)**.
 
 ### memory_sync (MCP tool)
 
-Registered with `memory_ingest` / `memory_recall` (hide all with `CLAWQL_ENABLE_MEMORY=0`). Requires sync bucket + credentials. Use from Cursor Cloud Agents (including iOS) instead of shell `clawql sync`.
+Registered with `memory_ingest` / `memory_recall` (hide all with `CLAWQL_ENABLE_MEMORY=0`). Requires sync bucket + credentials. Use from Cursor Cloud Agents (including iOS) instead of shell `ontologiql sync`.
 
-**Cursor iOS:** Cloud Agents have no local `~/.ClawQL` on the phone — configure dashboard Secrets, stdio MCP, and end-of-session `memory_sync`. Full walkthrough: [Agent setup — Cursor iOS](https://docs.clawql.com/agent-setup#cursor-ios-cloud-agent).
+**Cursor iOS:** Cloud Agents have no local `~/.ClawQL` on the phone — configure dashboard Secrets, stdio MCP, and end-of-session `memory_sync`. Full walkthrough: [Agent setup — Cursor iOS](https://docs.ontologiql.com/agent-setup#cursor-ios-cloud-agent).
 
 | Field       | Default | Meaning                                                                |
 | ----------- | ------- | ---------------------------------------------------------------------- |
@@ -310,7 +310,7 @@ Template smoke: `make helm-team-sync-template-tests`.
 
 ### After pull
 
-Run `clawql doctor` or trigger `memory_recall` with `CLAWQL_MEMORY_DB_SYNC_ON_RECALL=1` to refresh `memory.db` from new Markdown. When two teammates edit the same note, `sync status` lists conflicts; use `sync push --force` or `sync pull --force` deliberately.
+Run `ontologiql doctor` or trigger `memory_recall` with `CLAWQL_MEMORY_DB_SYNC_ON_RECALL=1` to refresh `memory.db` from new Markdown. When two teammates edit the same note, `sync status` lists conflicts; use `sync push --force` or `sync pull --force` deliberately.
 
 ---
 
@@ -324,15 +324,15 @@ Security constraints (credentials never baked; SHA-256 verify of pulled vault fi
 
 ### What you get
 
-| Component                   | Bake time (image)      | Boot time (runtime)                              |
-| --------------------------- | ---------------------- | ------------------------------------------------ |
-| ClawQL + Node 22            | Yes                    | —                                                |
-| `~/.ClawQL` skeleton        | Yes                    | —                                                |
-| `sync.json` (bucket/prefix) | Template only          | Overridden from metadata/env                     |
-| Sync credentials            | Never baked            | Injected (Vault, instance role, secrets manager) |
-| Team `Memory/` notes        | —                      | `clawql sync pull`                               |
-| Health gate                 | `clawql doctor` (bake) | `clawql doctor --smoke` (boot)                   |
-| Managed Edge Gateway        | —                      | `/mcp` + `/v1` after vault                       |
+| Component                   | Bake time (image)          | Boot time (runtime)                              |
+| --------------------------- | -------------------------- | ------------------------------------------------ |
+| ClawQL + Node 22            | Yes                        | —                                                |
+| `~/.ClawQL` skeleton        | Yes                        | —                                                |
+| `sync.json` (bucket/prefix) | Template only              | Overridden from metadata/env                     |
+| Sync credentials            | Never baked                | Injected (Vault, instance role, secrets manager) |
+| Team `Memory/` notes        | —                          | `ontologiql sync pull`                           |
+| Health gate                 | `ontologiql doctor` (bake) | `ontologiql doctor --smoke` (boot)               |
+| Managed Edge Gateway        | —                          | `/mcp` + `/v1` after vault                       |
 
 ### Quick start (operators)
 
@@ -344,7 +344,7 @@ packer init .
 packer build -only=aws-ami.amazon-ebs.clawql -var 'clawql_version=7.2.0' .
 ```
 
-See [`infra/packer/README.md`](../../infra/packer/README.md) for GCP and CI validate targets. Use a **clawql-mcp** version that includes `clawql gateway` (Managed Edge Gateway).
+See [`infra/packer/README.md`](../../infra/packer/README.md) for GCP and CI validate targets. Use a **clawql-mcp** version that includes `ontologiql gateway` (Managed Edge Gateway).
 
 #### 2. Provision infrastructure (Pulumi)
 
@@ -395,11 +395,11 @@ Or use the repo script paths under `scripts/packer/`.
 #### 4. Verify
 
 ```bash
-clawql doctor --smoke
-clawql sync status
+ontologiql doctor --smoke
+ontologiql sync status
 # Dedicated VG alpha:
 curl -sS http://127.0.0.1:8080/healthz
-clawql gateway status
+ontologiql gateway status
 ```
 
 Alpha scope: vault sync + Managed Edge Gateway (`/mcp` + `/v1` + memory). **Not yet:** full WORM/NATS/Valkey Dedicated VG fabric, native JWT ATR on create, or Regional Hub metering.
@@ -426,7 +426,7 @@ In-cluster MCP uses Helm `teamSync` (`autoPullOnStart`, `autoPull`) — same sem
 
 - **PR / main:** `scripts/packer/test-golden-host-scripts.sh` (ShellCheck + `packer validate`)
 - **PR / main:** `scripts/pulumi/test-provision-unit.sh` (tier/user-data unit tests + TS build)
-- **Release:** [`.github/workflows/packer-publish.yml`](https://docs.clawql.com/.github/workflows/packer-publish.yml) — matrix AWS/GCP on dispatch; docker validate on every run
+- **Release:** [`.github/workflows/packer-publish.yml`](https://docs.ontologiql.com/.github/workflows/packer-publish.yml) — matrix AWS/GCP on dispatch; docker validate on every run
 
 ---
 
@@ -457,7 +457,7 @@ metrics:
       release: kube-prometheus-stack
 ```
 
-Key series today: `clawql_audit_*`, `clawql_native_protocol_*`. Import dashboards from [`docs/grafana/`](https://docs.clawql.com/learn/audit-tool-and-observability).
+Key series today: `clawql_audit_*`, `clawql_native_protocol_*`. Import dashboards from [`docs/grafana/`](https://docs.ontologiql.com/learn/audit-tool-and-observability).
 
 **Verify:**
 
@@ -474,7 +474,7 @@ The MCP `audit` tool appends structured events. Push to Loki for team grep and G
 CLAWQL_LOKI_PUSH_URL=http://loki:3100/loki/api/v1/push
 ```
 
-See [Audit tool & observability](https://docs.clawql.com/learn/audit-tool-and-observability) and [Bring your own observability](https://docs.clawql.com/learn/audit-tool-and-observability).
+See [Audit tool & observability](https://docs.ontologiql.com/learn/audit-tool-and-observability) and [Bring your own observability](https://docs.ontologiql.com/learn/audit-tool-and-observability).
 
 ### Infra traces (OTLP → Tempo)
 
@@ -484,23 +484,23 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
 OTEL_SERVICE_NAME=clawql-mcp
 ```
 
-**Lab stack:** [Docker Desktop observability](https://docs.clawql.com/docker-desktop-observability) — Prometheus, Loki, Tempo, Grafana, OTEL collector in one profile.
+**Lab stack:** [Docker Desktop observability](https://docs.ontologiql.com/docker-desktop-observability) — Prometheus, Loki, Tempo, Grafana, OTEL collector in one profile.
 
 ### Work traces (Langfuse)
 
-Langfuse is the default work-trace ledger for token savings and eval — opt out with `CLAWQL_ENABLE_LANGFUSE=0`. See [ADR 0005](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0005-langfuse-default-work-trace-store.md) and [Bundled observability](https://docs.clawql.com/docker-desktop-observability).
+Langfuse is the default work-trace ledger for token savings and eval — opt out with `CLAWQL_ENABLE_LANGFUSE=0`. See [ADR 0005](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0005-langfuse-default-work-trace-store.md) and [Bundled observability](https://docs.ontologiql.com/docker-desktop-observability).
 
 Set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST` via Vault / `envFromSecret`.
 
 ### Observability profiles
 
-| Profile    | Use case                                                                                                  |
-| ---------- | --------------------------------------------------------------------------------------------------------- |
-| `bundled`  | Tier 1 Compose lab — Prometheus, Loki, Tempo, Grafana, Langfuse                                           |
-| `external` | Point at existing backends — [bring-your-own](https://docs.clawql.com/learn/audit-tool-and-observability) |
-| `minimal`  | Metrics only; disable Langfuse and optional push                                                          |
+| Profile    | Use case                                                                                                      |
+| ---------- | ------------------------------------------------------------------------------------------------------------- |
+| `bundled`  | Tier 1 Compose lab — Prometheus, Loki, Tempo, Grafana, Langfuse                                               |
+| `external` | Point at existing backends — [bring-your-own](https://docs.ontologiql.com/learn/audit-tool-and-observability) |
+| `minimal`  | Metrics only; disable Langfuse and optional push                                                              |
 
-Index: [Observability bundle](https://docs.clawql.com/docker-desktop-observability).
+Index: [Observability bundle](https://docs.ontologiql.com/docker-desktop-observability).
 
 ---
 
@@ -517,27 +517,27 @@ curl -s http://clawql-mcp.localhost/healthz
 curl -s http://clawql-mcp.localhost/metrics | grep clawql_audit
 
 # Team memory (from a machine with sync configured)
-clawql sync status
-clawql doctor
+ontologiql sync status
+ontologiql doctor
 
 # MCP memory round-trip
 # memory_ingest a test note → auto-push (if CLAWQL_SYNC_AUTO=1)
-# Teammate: clawql sync pull → memory_recall with the new note
+# Teammate: ontologiql sync pull → memory_recall with the new note
 ```
 
-**Grafana:** import [`clawql-core-observability.json`](https://docs.clawql.com/grafana/clawql-core-observability.json) and [`clawql-idp-observability.json`](https://docs.clawql.com/grafana/clawql-idp-observability.json).
+**Grafana:** import [`clawql-core-observability.json`](https://docs.ontologiql.com/grafana/clawql-core-observability.json) and [`clawql-idp-observability.json`](https://docs.ontologiql.com/grafana/clawql-idp-observability.json).
 
-After pull, run `clawql doctor` or set `CLAWQL_MEMORY_DB_SYNC_ON_RECALL=1` so `memory.db` reflects new Markdown.
+After pull, run `ontologiql doctor` or set `CLAWQL_MEMORY_DB_SYNC_ON_RECALL=1` so `memory.db` reflects new Markdown.
 
 ---
 
 ## Next steps
 
-- [Agent setup](https://docs.clawql.com/agent-setup) — desktop, Cursor iOS Cloud Agents, local sandbox
+- [Agent setup](https://docs.ontologiql.com/agent-setup) — desktop, Cursor iOS Cloud Agents, local sandbox
 - [Local provider vault](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/getting-started/local-provider-vault.md) — `~/.ClawQL` layout and secrets
-- [Deployment & Operations guide](https://docs.clawql.com/deployment/operations-guide) — upgrades, secrets, day-2
-- [Helm chart](https://docs.clawql.com/helm) — full `values.yaml` reference
-- [Memory / Obsidian](https://docs.clawql.com/learn/memory) — `memory_ingest` / `memory_recall`
+- [Deployment & Operations guide](https://docs.ontologiql.com/deployment/operations-guide) — upgrades, secrets, day-2
+- [Helm chart](https://docs.ontologiql.com/helm) — full `values.yaml` reference
+- [Memory / Obsidian](https://docs.ontologiql.com/learn/memory) — `memory_ingest` / `memory_recall`
 - [Golden image pipeline](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/security/golden-image-pipeline.md) — container + Packer VM security gates
 - [ADR 0006](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0006-golden-host-images-packer.md) · [ADR 0007](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0007-pulumi-provisioning-managed-tiers.md)
 

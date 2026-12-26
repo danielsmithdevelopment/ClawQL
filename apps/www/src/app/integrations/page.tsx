@@ -7,7 +7,7 @@ import { site } from '@/lib/site'
 export const metadata = pageMetadata({
   title: 'Integrations',
   description:
-    'ClawQL sits underneath the tools you already use: MCP clients, API providers you opt into, IDP pipelines, and ops hooks — each with an honest status.',
+    'Ontologiql sits underneath the tools you already use: MCP clients, API providers you opt into, IDP pipelines, and ops hooks — each with an honest status.',
   path: '/integrations',
 })
 
@@ -17,7 +17,7 @@ export default function Page() {
       id="document"
       headline="Integrations"
       subheadline={
-        <p>Point your agent at ClawQL. APIs, documents, and actions then run through the same governance and audit.</p>
+        <p>Point your agent at Ontologiql. APIs, documents, and actions then run through the same governance and audit.</p>
       }
     >
       <p className="text-sm text-mist-600 dark:text-mist-400">
@@ -35,7 +35,7 @@ export default function Page() {
 
       <h2>Agents and editors</h2>
       <p>
-        ClawQL is an MCP server. Any MCP-capable client can connect — Cursor, Claude Code, Codex, and other MCP hosts
+        Ontologiql is an MCP server. Any MCP-capable client can connect — Cursor, Claude Code, Codex, and other MCP hosts
         are shipped paths. OpenClaw and similar agent hosts work when configured as MCP clients. One-click Cloud starter
         installs remain planned.
       </p>

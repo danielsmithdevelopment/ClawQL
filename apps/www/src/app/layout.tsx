@@ -26,18 +26,18 @@ import { getSiteOrigin } from '@/lib/site-url'
 import type { Metadata, Viewport } from 'next'
 import './globals.css'
 
-const defaultTitle = 'ClawQL — Agentic Infrastructure for Regulated Industries'
+const defaultTitle = 'Ontologiql — Agentic Infrastructure for Regulated Industries'
 
 export const metadata: Metadata = {
   metadataBase: getSiteOrigin(),
   title: {
     default: defaultTitle,
-    template: '%s · ClawQL',
+    template: '%s · Ontologiql',
   },
   description: site.description,
-  applicationName: 'ClawQL',
-  authors: [{ name: 'ClawQL', url: site.urls.github }],
-  creator: 'ClawQL',
+  applicationName: 'Ontologiql',
+  authors: [{ name: 'Ontologiql', url: site.urls.github }],
+  creator: 'Ontologiql',
   robots: {
     index: true,
     follow: true,
@@ -51,7 +51,7 @@ export const metadata: Metadata = {
   },
   openGraph: {
     type: 'website',
-    siteName: 'ClawQL',
+    siteName: 'Ontologiql',
     locale: 'en_US',
     title: defaultTitle,
     description: site.description,
@@ -237,7 +237,7 @@ export default function RootLayout({
                 </FooterCategory>
               </>
             }
-            fineprint={`© ${new Date().getFullYear()} ClawQL`}
+            fineprint={`© ${new Date().getFullYear()} Ontologiql (built on ClawQL)`}
             socialLinks={
               <>
                 <SocialLink href={site.urls.github} name="GitHub">

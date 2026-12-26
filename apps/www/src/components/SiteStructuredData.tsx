@@ -13,20 +13,20 @@ export function SiteStructuredData() {
     url: origin,
     logo: `${origin}${LOGO}`,
     description: site.description,
-    email: 'hello@clawql.com',
+    email: 'hello@ontologiql.com',
     sameAs: [site.urls.github, site.urls.npm, site.urls.twitter],
     contactPoint: [
       {
         '@type': 'ContactPoint',
         contactType: 'customer support',
-        email: 'hello@clawql.com',
+        email: 'hello@ontologiql.com',
         url: `${origin}/contact/`,
         availableLanguage: ['English'],
       },
       {
         '@type': 'ContactPoint',
         contactType: 'sales',
-        email: 'hello@clawql.com',
+        email: 'hello@ontologiql.com',
         url: `${origin}/signup/`,
       },
     ],

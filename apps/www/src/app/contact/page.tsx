@@ -9,7 +9,7 @@ import { site } from '@/lib/site'
 export const metadata = pageMetadata({
   title: 'Contact',
   description:
-    'Contact ClawQL — email hello@clawql.com for product questions, early access, and security. Self-host free with npx clawql-mcp.',
+    'Contact Ontologiql — email hello@ontologiql.com for product questions, early access, and security. Self-host free with npx clawql-mcp.',
   path: '/contact',
 })
 
@@ -18,20 +18,20 @@ export default function Page() {
     <>
       <HeroSimpleCentered
         id="hero"
-        headline="Contact ClawQL"
+        headline="Contact Ontologiql"
         subheadline={
           <p>
             Email{' '}
-            <a className="underline decoration-mist-400 underline-offset-4" href="mailto:hello@clawql.com">
-              hello@clawql.com
+            <a className="underline decoration-mist-400 underline-offset-4" href="mailto:hello@ontologiql.com">
+              hello@ontologiql.com
             </a>{' '}
             for product questions, early access, partnerships, and security reports. Self-host anytime with{' '}
             <code className="text-sm">npx clawql-mcp</code>.
           </p>
         }
         cta={
-          <Link href="mailto:hello@clawql.com">
-            Email hello@clawql.com <ArrowNarrowRightIcon />
+          <Link href="mailto:hello@ontologiql.com">
+            Email hello@ontologiql.com <ArrowNarrowRightIcon />
           </Link>
         }
       />
@@ -50,7 +50,7 @@ export default function Page() {
         <ul className="mx-auto max-w-2xl space-y-4 text-sm/7 text-mist-700 dark:text-mist-400">
           <li>
             <strong className="text-mist-950 dark:text-white">General / product:</strong>{' '}
-            <a href="mailto:hello@clawql.com">hello@clawql.com</a>
+            <a href="mailto:hello@ontologiql.com">hello@ontologiql.com</a>
           </li>
           <li>
             <strong className="text-mist-950 dark:text-white">Early access waitlist:</strong>{' '}
@@ -66,7 +66,7 @@ export default function Page() {
           </li>
           <li>
             <strong className="text-mist-950 dark:text-white">Security:</strong>{' '}
-            <Link href={site.urls.security}>Security overview</Link> · email hello@clawql.com with subject prefix
+            <Link href={site.urls.security}>Security overview</Link> · email hello@ontologiql.com with subject prefix
             [security]
           </li>
         </ul>

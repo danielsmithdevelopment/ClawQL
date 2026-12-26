@@ -11,7 +11,7 @@ type Props = {
 
 const { title, description, absoluteTitle } = Astro.props
 const origin = getSiteOrigin()
-const pageTitle = absoluteTitle ?? `${title} - ClawQL`
+const pageTitle = absoluteTitle ?? `${title} - Ontologiql`
 const canonical = new URL(Astro.url.pathname, origin).toString()
 ---
 
@@ -23,9 +23,9 @@ const canonical = new URL(Astro.url.pathname, origin).toString()
     <title>{pageTitle}</title>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonical} />
-    <meta name="application-name" content="ClawQL" />
+    <meta name="application-name" content="Ontologiql" />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="ClawQL" />
+    <meta property="og:site_name" content="Ontologiql" />
     <meta property="og:title" content={pageTitle} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
@@ -72,7 +72,7 @@ const canonical = new URL(Astro.url.pathname, origin).toString()
         <a
           href="/"
           class="inline-flex items-center gap-2 no-underline"
-          aria-label="ClawQL home"
+          aria-label="Ontologiql home"
         >
           {/* Soft-matted from originals: white plate removed, Q glow stripped; @2x for retina.
               Raw JPGs can't drop in as-is — both have opaque white backgrounds, and the
@@ -103,7 +103,7 @@ const canonical = new URL(Astro.url.pathname, origin).toString()
         </a>
         <div class="flex items-center gap-4 font-sans text-sm">
           <a href={site.marketing} class="no-underline hover:underline"
-            >clawql.com</a
+            >ontologiql.com</a
           >
           <a
             href={site.github}
@@ -129,7 +129,7 @@ const canonical = new URL(Astro.url.pathname, origin).toString()
       class="docs-chrome border-t border-zinc-900/10 py-8 text-center font-sans text-sm text-zinc-500 dark:border-claw-graph/40"
     >
       <p>
-        © {new Date().getFullYear()} ClawQL · Static Astro docs (ADR 0018) ·
+        © {new Date().getFullYear()} Ontologiql (built on ClawQL) · Static Astro docs (ADR 0018) ·
         <a
           href={site.github}
           class="no-underline hover:underline"

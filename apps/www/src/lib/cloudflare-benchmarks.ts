@@ -17,7 +17,7 @@ export const cfTokenBoardProvenance = {
 export const cfBenchmarkHeadline = 'Cloudflare boards — zone-audit, fan-out/join, concurrency.'
 
 export const cfBenchmarkSummary =
-  'Zone-audit: ClawQL known-op leads tokens on a curated OpenAPI → replay mock — post–compact-execute remasure 2026-10-17: known_op 1 710 weighted (−123). Fan-out/join: scripted program claim cleared; blind real-model gate is frontier-only so far. Executor v2 β is the promoted Executor column (remeasure on 2.0.0 in progress). HTTP concurrency is multiplex; stdio is process-per-client.'
+  'Zone-audit: Ontologiql known-op leads tokens on a curated OpenAPI → replay mock — post–compact-execute remasure 2026-10-17: known_op 1 710 weighted (−123). Fan-out/join: scripted program claim cleared; blind real-model gate is frontier-only so far. Executor v2 β is the promoted Executor column (remeasure on 2.0.0 in progress). HTTP concurrency is multiplex; stdio is process-per-client.'
 
 export const cfBenchmarkMeta = {
   measuredLabel:
@@ -42,17 +42,17 @@ export type CfTokenRow = {
 /** Tokens + session latency + single-process memory (headline board). */
 export const cfTokenRows: CfTokenRow[] = [
   {
-    arm: 'ClawQL known-op',
+    arm: 'Ontologiql known-op',
     highlight: true,
     weighted: '1 710',
     taskSuccess: '1.0',
     sessionP50: '24.6 ms',
     transport: 'HTTP',
     anonMb: '~121*',
-    note: 'Execute by operationId + where — primary ClawQL path (−123 vs pre-compact). *Anon MB: October 15 build',
+    note: 'Execute by operationId + where — primary Ontologiql path (−123 vs pre-compact). *Anon MB: October 15 build',
   },
   {
-    arm: 'ClawQL program',
+    arm: 'Ontologiql program',
     highlight: true,
     weighted: '5 187',
     taskSuccess: '1.0',
@@ -62,7 +62,7 @@ export const cfTokenRows: CfTokenRow[] = [
     note: 'One execute_program plan (ADR 0015 v0). *Anon MB: October 15 build',
   },
   {
-    arm: 'ClawQL compact search',
+    arm: 'Ontologiql compact search',
     weighted: '5 802',
     taskSuccess: '1.0',
     sessionP50: '46.8 ms',
@@ -71,7 +71,7 @@ export const cfTokenRows: CfTokenRow[] = [
     note: '−123 vs pre-compact 5 925. *Anon MB: October 15 build',
   },
   {
-    arm: 'ClawQL default search',
+    arm: 'Ontologiql default search',
     weighted: '17 698',
     taskSuccess: '1.0',
     sessionP50: '58.9 ms',
@@ -146,7 +146,7 @@ export type CfConcRow = {
 /** Streamable HTTP multiplex — N clients sharing one server. */
 export const cfHttpConcRows: CfConcRow[] = [
   {
-    arm: 'ClawQL Bun --smol',
+    arm: 'Ontologiql Bun --smol',
     highlight: true,
     at100: '82',
     at250: '211',
@@ -154,7 +154,7 @@ export const cfHttpConcRows: CfConcRow[] = [
     peakRps: '1 854',
   },
   {
-    arm: 'ClawQL Node 256',
+    arm: 'Ontologiql Node 256',
     highlight: true,
     at100: '33',
     at250: '112',
@@ -189,7 +189,7 @@ export const cfHttpConcRows: CfConcRow[] = [
 /** Stdio process-per-client — fair topology for historical Executor v1. */
 export const cfStdioConcRows: CfConcRow[] = [
   {
-    arm: 'ClawQL known-op (stdio)',
+    arm: 'Ontologiql known-op (stdio)',
     highlight: true,
     at100: '31',
     at250: '74',
@@ -210,7 +210,7 @@ export const cfStdioConcRows: CfConcRow[] = [
 export const cfBenchmarkHonesty = [
   {
     title: 'What we claim',
-    body: 'On this Cloudflare board, ClawQL known-op has the fewest weighted tokens (1 710 after compact execute, −123 vs 1 833) with ~121 MB anon on the Node-256 fill. The promoted Executor peer is a v2 β build (5 328 tokens, ~2.1 GB; β version unstated in the artifact) — remeasure on 2.0.0 in progress. Historical Executor v1.6.10 on the same mock is 8 236 tokens and ~535 MB.',
+    body: 'On this Cloudflare board, Ontologiql known-op has the fewest weighted tokens (1 710 after compact execute, −123 vs 1 833) with ~121 MB anon on the Node-256 fill. The promoted Executor peer is a v2 β build (5 328 tokens, ~2.1 GB; β version unstated in the artifact) — remeasure on 2.0.0 in progress. Historical Executor v1.6.10 on the same mock is 8 236 tokens and ~535 MB.',
   },
   {
     title: 'Two concurrency topologies',
@@ -218,7 +218,7 @@ export const cfBenchmarkHonesty = [
   },
   {
     title: 'Session latency transports',
-    body: 'ClawQL known-op 24.6 ms and program 11.8 ms are HTTP board figures (2026-10-17 remasure). Historical Executor v1 ~84 ms is stdio. Executor v2 β ~218 ms is HTTP. Label the transport when comparing; remasure Executor latency on 2.0.0.',
+    body: 'Ontologiql known-op 24.6 ms and program 11.8 ms are HTTP board figures (2026-10-17 remasure). Historical Executor v1 ~84 ms is stdio. Executor v2 β ~218 ms is HTTP. Label the transport when comparing; remasure Executor latency on 2.0.0.',
   },
 ] as const
 
@@ -246,14 +246,14 @@ export type FanoutScriptedRow = {
 /** Scripted 3×10k fan-out board — program clears turns + token promotion. */
 export const fanoutScriptedRows: FanoutScriptedRow[] = [
   {
-    arm: 'ClawQL known-op',
+    arm: 'Ontologiql known-op',
     weighted: '2 694',
     turns: '6',
     taskSuccess: '1.0',
     note: 'Six sequential execute + client-side workers⋈routes join',
   },
   {
-    arm: 'ClawQL program',
+    arm: 'Ontologiql program',
     highlight: true,
     weighted: '2 651',
     turns: '1',

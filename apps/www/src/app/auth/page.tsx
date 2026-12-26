@@ -6,7 +6,7 @@ import { pageMetadata } from '@/lib/seo'
 export const metadata = pageMetadata({
   title: 'Authentication',
   description:
-    'ClawQL inbound and outbound auth: proactive OAuth refresh with a mutex, API keys, EMA / ID-JAG (consumer and issuer), signing, and audit.',
+    'Ontologiql inbound and outbound auth: proactive OAuth refresh with a mutex, API keys, EMA / ID-JAG (consumer and issuer), signing, and audit.',
   path: '/auth',
 })
 
@@ -17,8 +17,8 @@ export default function Page() {
       headline="Authentication"
       subheadline={
         <p>
-          ClawQL handles two distinct authentication problems. <strong>Inbound</strong> is how clients and human
-          operators authenticate to ClawQL&apos;s own MCP gateway. <strong>Outbound</strong> is how ClawQL authenticates
+          Ontologiql handles two distinct authentication problems. <strong>Inbound</strong> is how clients and human
+          operators authenticate to Ontologiql&apos;s own MCP gateway. <strong>Outbound</strong> is how Ontologiql authenticates
           to upstream services — Slack, Google, GitHub, and anything else an agent needs to call — on an agent&apos;s
           behalf. Most confusion about MCP auth comes from treating these as one problem. They are handled separately
           here.
@@ -44,7 +44,7 @@ export default function Page() {
         for one of two reasons: the token expired before anything tried to refresh it, or multiple concurrent sessions
         raced to refresh the same token and invalidated each other.
       </p>
-      <p>ClawQL&apos;s outbound token store addresses both directly.</p>
+      <p>Ontologiql&apos;s outbound token store addresses both directly.</p>
       <p>
         <strong>Refresh is proactive, not reactive.</strong> A token is refreshed once it comes within 60 seconds of
         expiry, not after a call fails with a 401. Nothing in a normal session should ever hit an expired token.
@@ -55,7 +55,7 @@ export default function Page() {
         in-flight refresh instead of calling the provider&apos;s token endpoint independently. This matters because most
         OAuth providers issue single-use refresh tokens — two simultaneous refresh attempts against the same refresh
         token typically means one succeeds and the other fails with <code>invalid_grant</code>, taking a session down
-        for no reason other than timing. ClawQL&apos;s token store makes that race structurally impossible rather than
+        for no reason other than timing. Ontologiql&apos;s token store makes that race structurally impossible rather than
         relying on retry logic to paper over it.
       </p>
       <pre>
@@ -71,14 +71,14 @@ export default function Page() {
         keep retrying in the background.
       </p>
       <p>
-        This covers any provider ClawQL calls on an agent&apos;s behalf: Google, Microsoft, Slack, GitHub, and others.
-        All of it applies whether ClawQL is calling one provider from one session or many sessions calling many
+        This covers any provider Ontologiql calls on an agent&apos;s behalf: Google, Microsoft, Slack, GitHub, and others.
+        All of it applies whether Ontologiql is calling one provider from one session or many sessions calling many
         providers concurrently.
       </p>
 
-      <h2>Inbound: connecting to ClawQL itself</h2>
+      <h2>Inbound: connecting to Ontologiql itself</h2>
       <p>
-        Inbound authentication is how something connects to ClawQL&apos;s MCP gateway — a human operator, a CI pipeline,
+        Inbound authentication is how something connects to Ontologiql&apos;s MCP gateway — a human operator, a CI pipeline,
         or a client like Claude Desktop, Cursor, or Cline.
       </p>
 
@@ -92,24 +92,24 @@ export default function Page() {
 
       <h3>Enterprise-Managed Authorization (EMA)</h3>
       <p>
-        ClawQL implements the open ID-JAG (Identity Assertion JWT Authorization Grant) extension to OAuth — the same
+        Ontologiql implements the open ID-JAG (Identity Assertion JWT Authorization Grant) extension to OAuth — the same
         mechanism behind Claude&apos;s, VS Code&apos;s, and other MCP hosts&apos; Enterprise-Managed Authorization. This
         is not a proprietary integration; it&apos;s an open, IETF-track specification that any identity provider or MCP
         server can implement.
       </p>
-      <p>ClawQL supports both roles independently:</p>
+      <p>Ontologiql supports both roles independently:</p>
       <p>
         <strong>As a Resource App Authorization Server (consumer role).</strong> An enterprise&apos;s identity provider
-        — Okta today, others as they add support — mints an ID-JAG assertion when an employee logs in. ClawQL verifies
+        — Okta today, others as they add support — mints an ID-JAG assertion when an employee logs in. Ontologiql verifies
         that assertion against the org&apos;s JWKS, maps the employee&apos;s identity-provider groups to a scoped access token, and
         the employee gets access with no individual OAuth consent screen. This is the standard EMA flow: the org&apos;s
-        existing identity provider stays the source of truth, ClawQL is the connector accepting its assertions.
+        existing identity provider stays the source of truth, Ontologiql is the connector accepting its assertions.
       </p>
       <p>
-        <strong>As an Enterprise Identity Provider (issuer role).</strong> ClawQL can also mint ID-JAG assertions
+        <strong>As an Enterprise Identity Provider (issuer role).</strong> Ontologiql can also mint ID-JAG assertions
         itself, for organizations that want zero-touch provisioning without routing session-token custody through a
-        third-party identity SaaS. In this mode, ClawQL acts as the identity provider for MCP connector access —
-        any EMA-compliant connector, not just ClawQL&apos;s own, can accept assertions ClawQL issues.
+        third-party identity SaaS. In this mode, Ontologiql acts as the identity provider for MCP connector access —
+        any EMA-compliant connector, not just Ontologiql&apos;s own, can accept assertions Ontologiql issues.
       </p>
       <p>
         An organization can run either role alone or both simultaneously, with no third-party identity provider involved
@@ -121,7 +121,7 @@ export default function Page() {
         ID-JAG assumes the underlying enterprise SSO already produced a standard identity assertion by the time it
         reaches an MCP connector. If an organization&apos;s internal SSO is SAML rather than OIDC, that exchange — SAML
         assertion to OAuth token to ID-JAG — happens entirely on the identity provider&apos;s side, before anything
-        reaches ClawQL. ClawQL does not implement a SAML server itself; this is a deliberate scope boundary, not a
+        reaches Ontologiql. Ontologiql does not implement a SAML server itself; this is a deliberate scope boundary, not a
         missing feature.
       </p>
 
@@ -137,20 +137,20 @@ export default function Page() {
       <p>
         Managed Cloud and self-hosted installs sign tokens with RS256 and publish a JWKS endpoint, so a resource
         server can verify tokens without holding the signing key. A development-only HS256 fallback exists for local
-        testing and is not intended for live use; ClawQL warns at startup if a production-shaped install is running on
+        testing and is not intended for live use; Ontologiql warns at startup if a production-shaped install is running on
         the development signing path.
       </p>
       <p>
-        Where ClawQL acts as both a Resource App Authorization Server and an Enterprise Identity Provider in the same
+        Where Ontologiql acts as both a Resource App Authorization Server and an Enterprise Identity Provider in the same
         deployment, each role should use its own signing key. Sharing one key between the two roles is supported for
-        convenience but means a compromise of either role compromises both; ClawQL warns at startup when this
+        convenience but means a compromise of either role compromises both; Ontologiql warns at startup when this
         configuration is in use.
       </p>
 
       <h2>Audit</h2>
       <p>
         Every authentication event — a token issued, a token refused, a refresh that succeeded or failed, a
-        re-authorization requested — is emitted through ClawQL&apos;s auth event sink into the append-only audit trail
+        re-authorization requested — is emitted through Ontologiql&apos;s auth event sink into the append-only audit trail
         when a host has connected one (for example process WORM via <code>clawql-audit</code>). See{' '}
         <Link href="/audit">Audit Trail</Link> for how that trail is structured and verified.
       </p>
@@ -179,11 +179,11 @@ export default function Page() {
             </tr>
             <tr>
               <td>Third-party identity provider holding session-token custody</td>
-              <td>EMA / ID-JAG, issuer role — ClawQL as the identity provider</td>
+              <td>EMA / ID-JAG, issuer role — Ontologiql as the identity provider</td>
             </tr>
             <tr>
               <td>Legacy SAML-based internal SSO</td>
-              <td>Out of scope — handled upstream by the org&apos;s identity provider before reaching ClawQL</td>
+              <td>Out of scope — handled upstream by the org&apos;s identity provider before reaching Ontologiql</td>
             </tr>
             <tr>
               <td>Verifying who did what, when</td>

@@ -41,7 +41,7 @@ export const gatewayTokenBoardProvenance = {
     status: 'current' as const,
     measuredAt: '2026-10-17',
     artifact: 'docs/benchmarks/gateway-multi-comparison/gateway-multi-multiturn-bifrost.json',
-    note: 'Code Mode 2.25× / classic 3.95× vs ClawQL combined @12 (same-run remasure)',
+    note: 'Code Mode 2.25× / classic 3.95× vs Ontologiql combined @12 (same-run remasure)',
   },
   obotEqualArm: {
     status: 'current' as const,
@@ -53,13 +53,13 @@ export const gatewayTokenBoardProvenance = {
     status: 'current' as const,
     measuredAt: '2026-10-17',
     artifact: 'docs/benchmarks/gateway-multi-comparison/gateway-multi-cmp-10k.json',
-    note: 'ClawQL best p50 e2e/cost; Executor row is v2 β (build unstated) — remeasure on 2.0.0 in progress; p99/p999 host-bound — no tail-latency win claim',
+    note: 'Ontologiql best p50 e2e/cost; Executor row is v2 β (build unstated) — remeasure on 2.0.0 in progress; p99/p999 host-bound — no tail-latency win claim',
   },
   chaosTopologyA: {
     status: 'current' as const,
     measuredAt: '2026-10-17',
     artifact: 'docs/benchmarks/gateway-multi-comparison/gateway-multi-cmp-chaos-slim.json',
-    note: 'ClawQL 79/80 · MCPJungle 151/152 · agentgateway 63/64 · Executor HTTP /mcp 29/30 on β (β build unstated in artifact; remeasure on 2.0.0 in progress; stdio still blocked)',
+    note: 'Ontologiql 79/80 · MCPJungle 151/152 · agentgateway 63/64 · Executor HTTP /mcp 29/30 on β (β build unstated in artifact; remeasure on 2.0.0 in progress; stdio still blocked)',
   },
   transportMatrixLatencyRss: {
     status: 'stale_host_run' as const,
@@ -69,7 +69,7 @@ export const gatewayTokenBoardProvenance = {
     status: 'pending_stable_remeasure' as const,
     measuredAt: '2026-10-17',
     artifact: 'docs/benchmarks/gateway-multi-comparison/gateway-multi-multiturn-executor-v2.json',
-    note: 'HTTP /mcp on 2.0.0-β.15: combined 29 927 — 3.38× vs publish ClawQL 8 866 · remeasure on 2.0.0 in progress',
+    note: 'HTTP /mcp on 2.0.0-β.15: combined 29 927 — 3.38× vs publish Ontologiql 8 866 · remeasure on 2.0.0 in progress',
   },
   cloudflareMultiturn: {
     status: 'current' as const,
@@ -82,13 +82,13 @@ export const gatewayTokenBoardProvenance = {
 export const gatewayBenchmarkHeadline = 'Most efficient governed MCP gateway — measured, not marketed.'
 
 export const gatewayBenchmarkSummary =
-  'Equal-arm board: same multiturn harness, same 40-tool fat catalog, same task success. Full remasure 2026-10-17: ClawQL 8 866 combined @12 — ~4× leaner than aggregators / Obot / Bifrost classic, 2.25× leaner than Bifrost Code Mode, 3.38× leaner than Executor 2.0.0-β.15 (remeasure on 2.0.0 in progress), 6× leaner than historical Executor v1.6.10, equal task success. vs fair direct-HTTP baseline: −26 136 (−75%). Interleaved n=10k: ClawQL best p50 e2e (1.02 ms) and gateway cost (0.70 ms). Topology-A chaos: ClawQL 79 · Executor HTTP 29 (β) · MCPJungle still leads (151).'
+  'Equal-arm board: same multiturn harness, same 40-tool fat catalog, same task success. Full remasure 2026-10-17: Ontologiql 8 866 combined @12 — ~4× leaner than aggregators / Obot / Bifrost classic, 2.25× leaner than Bifrost Code Mode, 3.38× leaner than Executor 2.0.0-β.15 (remeasure on 2.0.0 in progress), 6× leaner than historical Executor v1.6.10, equal task success. vs fair direct-HTTP baseline: −26 136 (−75%). Interleaved n=10k: Ontologiql best p50 e2e (1.02 ms) and gateway cost (0.70 ms). Topology-A chaos: Ontologiql 79 · Executor HTTP 29 (β) · MCPJungle still leads (151).'
 
 export const gatewayBenchmarkClaim =
   'Fewest I/O tokens among measured MCP aggregators and live Executor (v1 historical + v2 β.15), same harness, equal task success. Executor v2 cells: remeasure on 2.0.0 in progress.'
-export type GatewayCompetitorColumn = 'ClawQL' | 'Executor' | 'MCPJungle' | 'agentgateway'
+export type GatewayCompetitorColumn = 'Ontologiql' | 'Executor' | 'MCPJungle' | 'agentgateway'
 
-export const gatewayCompetitorColumns: GatewayCompetitorColumn[] = ['ClawQL', 'Executor', 'MCPJungle', 'agentgateway']
+export const gatewayCompetitorColumns: GatewayCompetitorColumn[] = ['Ontologiql', 'Executor', 'MCPJungle', 'agentgateway']
 
 export type GatewayFeatureRow = {
   feature: string
@@ -101,7 +101,7 @@ export const gatewayFeatureRows: GatewayFeatureRow[] = [
   {
     feature: 'Auth / capability gate on the hot path',
     values: {
-      ClawQL: true,
+      Ontologiql: true,
       Executor: 'Per-tool policy',
       MCPJungle: 'Optional',
       agentgateway: 'Optional',
@@ -111,33 +111,33 @@ export const gatewayFeatureRows: GatewayFeatureRow[] = [
   },
   {
     feature: 'Operation risk / policy',
-    values: { ClawQL: true, Executor: true, MCPJungle: false, agentgateway: false },
+    values: { Ontologiql: true, Executor: true, MCPJungle: false, agentgateway: false },
     footnote:
-      'Executor ships policies.block, per-tool approvals, and a stock destructive-write pause — consistent with the governance cells. ClawQL bench runs ALLOW_NO_ENFORCEMENT; the gate is still present.',
+      'Executor ships policies.block, per-tool approvals, and a stock destructive-write pause — consistent with the governance cells. Ontologiql bench runs ALLOW_NO_ENFORCEMENT; the gate is still present.',
   },
   {
     feature: 'Ephemeral audit ring',
-    values: { ClawQL: true, Executor: false, MCPJungle: false, agentgateway: false },
+    values: { Ontologiql: true, Executor: false, MCPJungle: false, agentgateway: false },
   },
   {
     feature: 'Output redaction hooks',
-    values: { ClawQL: true, Executor: false, MCPJungle: false, agentgateway: false },
-    footnote: 'Available in ClawQL; unused on the pets fixture.',
+    values: { Ontologiql: true, Executor: false, MCPJungle: false, agentgateway: false },
+    footnote: 'Available in Ontologiql; unused on the pets fixture.',
   },
   {
     feature: 'Result projection (where / fields)',
     values: {
-      ClawQL: 'Gateway-enforced',
+      Ontologiql: 'Gateway-enforced',
       Executor: 'Pass-through',
       MCPJungle: false,
       agentgateway: false,
     },
-    footnote: 'Primary token win on this board — ClawQL shrinks fat results at the gateway.',
+    footnote: 'Primary token win on this board — Ontologiql shrinks fat results at the gateway.',
   },
   {
     feature: 'Multi-tool catalog discovery',
     values: {
-      ClawQL: 'Server-side search',
+      Ontologiql: 'Server-side search',
       Executor: 'Code / N/A',
       MCPJungle: 'Full tools/list',
       agentgateway: 'Full tools/list',
@@ -145,25 +145,25 @@ export const gatewayFeatureRows: GatewayFeatureRow[] = [
   },
   {
     feature: 'Upstream HTTP to equal mock',
-    values: { ClawQL: true, Executor: 'Sandbox (upstream=0)', MCPJungle: true, agentgateway: true },
+    values: { Ontologiql: true, Executor: 'Sandbox (upstream=0)', MCPJungle: true, agentgateway: true },
   },
   {
     feature: 'Persistent agent memory (vault)',
-    values: { ClawQL: true, Executor: false, MCPJungle: false, agentgateway: false },
+    values: { Ontologiql: true, Executor: false, MCPJungle: false, agentgateway: false },
   },
   {
     feature: 'Semantic enterprise search',
-    values: { ClawQL: 'Onyx', Executor: false, MCPJungle: false, agentgateway: false },
+    values: { Ontologiql: 'Onyx', Executor: false, MCPJungle: false, agentgateway: false },
   },
   {
     feature: 'WORM / Merkle audit trail',
-    values: { ClawQL: true, Executor: 'Unverified for v2', MCPJungle: false, agentgateway: false },
+    values: { Ontologiql: true, Executor: 'Unverified for v2', MCPJungle: false, agentgateway: false },
     footnote: 'Prior “Basic log” claim not re-verified against Executor 2 docs — leave unverified until remasure.',
   },
   {
     feature: 'Unlimited executions (no meter)',
     values: {
-      ClawQL: true,
+      Ontologiql: true,
       Executor: 'Unverified for v2',
       MCPJungle: 'Self-host',
       agentgateway: 'Self-host',
@@ -173,7 +173,7 @@ export const gatewayFeatureRows: GatewayFeatureRow[] = [
   {
     feature: '12-turn I/O tokens vs fair baseline',
     values: {
-      ClawQL: '−26 136 (−75%)',
+      Ontologiql: '−26 136 (−75%)',
       Executor: '+18 704 (v1 hist.) / −5 075 (β.15†)',
       MCPJungle: '+320',
       agentgateway: 'Match',
@@ -218,7 +218,7 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     note: 'No gateway process. Defs = agentgateway serialization of the same 40 ops.',
   },
   {
-    arm: 'ClawQL Node stdio',
+    arm: 'Ontologiql Node stdio',
     highlight: true,
     definitions: '348',
     discovery: '3 732',
@@ -232,7 +232,7 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     note: 'stdio · compact search+execute · transport latency/RSS from matrix artifact',
   },
   {
-    arm: 'ClawQL Bun stdio',
+    arm: 'Ontologiql Bun stdio',
     highlight: true,
     definitions: '348',
     discovery: '3 732',
@@ -243,10 +243,10 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     flowP999: '39.5',
     rssMed: '344',
     taskSuccess: 'PASS',
-    note: 'stdio · same tokens; lowest ClawQL flow p50 on this host',
+    note: 'stdio · same tokens; lowest Ontologiql flow p50 on this host',
   },
   {
-    arm: 'ClawQL Node HTTP',
+    arm: 'Ontologiql Node HTTP',
     highlight: true,
     definitions: '348',
     discovery: '3 732',
@@ -260,7 +260,7 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     note: 'Streamable HTTP · fair latency peer for Executor v2',
   },
   {
-    arm: 'ClawQL Bun HTTP',
+    arm: 'Ontologiql Bun HTTP',
     highlight: true,
     definitions: '348',
     discovery: '3 732',
@@ -274,7 +274,7 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     note: 'Streamable HTTP · Bun RSS ≈ Bun stdio',
   },
   {
-    arm: 'ClawQL Node gRPC',
+    arm: 'Ontologiql Node gRPC',
     definitions: '348',
     discovery: '3 732',
     results: '4 786',
@@ -284,10 +284,10 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     flowP999: '292.2',
     rssMed: '700',
     taskSuccess: 'PASS',
-    note: 'gRPC MCP · ClawQL-only on this board (peers have no gRPC MCP). Same compact token recipe; slower than HTTP for small tool calls.',
+    note: 'gRPC MCP · Ontologiql-only on this board (peers have no gRPC MCP). Same compact token recipe; slower than HTTP for small tool calls.',
   },
   {
-    arm: 'ClawQL Bun gRPC',
+    arm: 'Ontologiql Bun gRPC',
     definitions: '348',
     discovery: '3 732',
     results: '4 786',
@@ -323,7 +323,7 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     flowP999: '143.2',
     rssMed: '927',
     taskSuccess: 'PASS',
-    note: `${executorV2BetaMeasureNote} · HTTP /mcp remasured 2026-10-17 · 3.38× vs ClawQL 8 866 (−21 061 tokens) · vsDirect −5 075 · compare latency to ClawQL Node/Bun HTTP`,
+    note: `${executorV2BetaMeasureNote} · HTTP /mcp remasured 2026-10-17 · 3.38× vs Ontologiql 8 866 (−21 061 tokens) · vsDirect −5 075 · compare latency to Ontologiql Node/Bun HTTP`,
   },
   {
     arm: 'MCPJungle',
@@ -336,7 +336,7 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     flowP999: '135.0',
     rssMed: '153',
     taskSuccess: 'PASS',
-    note: '3.98× vs ClawQL combined @12',
+    note: '3.98× vs Ontologiql combined @12',
   },
   {
     arm: 'agentgateway',
@@ -349,7 +349,7 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     flowP999: '330.9',
     rssMed: '214',
     taskSuccess: 'PASS',
-    note: '3.95× vs ClawQL combined @12 · same fat path as Bifrost classic / Obot',
+    note: '3.95× vs Ontologiql combined @12 · same fat path as Bifrost classic / Obot',
   },
   {
     arm: 'Bifrost classic',
@@ -362,7 +362,7 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     flowP999: '—',
     rssMed: '—',
     taskSuccess: 'PASS',
-    note: '3.95× vs ClawQL @12 · full tools/list + fat callTool via /mcp · mean flow from remasure',
+    note: '3.95× vs Ontologiql @12 · full tools/list + fat callTool via /mcp · mean flow from remasure',
   },
   {
     arm: 'Bifrost Code Mode',
@@ -375,7 +375,7 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     flowP999: '—',
     rssMed: '—',
     taskSuccess: 'PASS',
-    note: '2.25× vs ClawQL @12 (weighted 2.04×) · Layer2 includes TOOL print dump',
+    note: '2.25× vs Ontologiql @12 (weighted 2.04×) · Layer2 includes TOOL print dump',
   },
   {
     arm: 'Obot',
@@ -388,7 +388,7 @@ export const tokenScorecardRows: TokenScorecardRow[] = [
     flowP999: '—',
     rssMed: '—',
     taskSuccess: 'PASS',
-    note: '3.95× vs ClawQL @12 · equal-arm catalog via Obot mcp-connect (remote multi-user entry)',
+    note: '3.95× vs Ontologiql @12 · equal-arm catalog via Obot mcp-connect (remote multi-user entry)',
   },
 ]
 
@@ -406,7 +406,7 @@ export type LatencyScorecardRow = {
 /** Interleaved n=10 000 single-call board — remasured 2026-10-17. */
 export const latencyScorecardRows: LatencyScorecardRow[] = [
   {
-    arm: 'ClawQL',
+    arm: 'Ontologiql',
     highlight: true,
     e2e: '1.02 / 2.33 / 7.80 / 11.27',
     gatewayCost: '0.70 / 6.70 / 10.93',
@@ -447,27 +447,27 @@ export const latencyScorecardRows: LatencyScorecardRow[] = [
 export const gatewayBenchmarkHonesty = [
   {
     title: 'What we claim',
-    body: 'Fewest tokens among measured MCP aggregators, Bifrost (classic + Code Mode), Obot, and Executor 2.0.0-β.15 with equal task success — ClawQL 8 866 combined @12 (3.38× vs that β build; remeasure on 2.0.0 in progress). Best p50 e2e and governed gateway cost on the remasured n=10 000 interleaved board.',
+    body: 'Fewest tokens among measured MCP aggregators, Bifrost (classic + Code Mode), Obot, and Executor 2.0.0-β.15 with equal task success — Ontologiql 8 866 combined @12 (3.38× vs that β build; remeasure on 2.0.0 in progress). Best p50 e2e and governed gateway cost on the remasured n=10 000 interleaved board.',
   },
   {
     title: 'What we do not claim',
-    body: 'Scale-out concurrency wins. Memory wins. p999 latency wins (tails moved up on the remasure host). Mixing Executor v2 β latency with ClawQL Bun stdio. Category-wide supremacy until remaining roadmap peers (TrueFoundry, Uber technique, …) clear the equal-arm minimum set — see /benchmarks#dominance. Bifrost 2.25× / 3.95×, Obot 3.95×, and Executor β.15 3.38× are measured on the dated boards above.',
+    body: 'Scale-out concurrency wins. Memory wins. p999 latency wins (tails moved up on the remasure host). Mixing Executor v2 β latency with Ontologiql Bun stdio. Category-wide supremacy until remaining roadmap peers (TrueFoundry, Uber technique, …) clear the equal-arm minimum set — see /benchmarks#dominance. Bifrost 2.25× / 3.95×, Obot 3.95×, and Executor β.15 3.38× are measured on the dated boards above.',
   },
   {
     title: 'Executor version scope',
-    body: 'Historical v1.6.10: fat return, +18 704 vs baseline (53 706 combined) — retained as a labeled historical row, not a live peer. v2 β.15 HTTP remasure: 29 927 combined (−5 075 vs baseline) — 3.38× vs ClawQL 8 866; compact envelope credited. Remeasure on 2.0.0 in progress. Topology-A Executor chaos: HTTP /mcp 29/30 on a β build (β version unstated in artifact; p99 110 ms); stdio remasure still blocked (daemon Unauthorized) — historical 23/24 retained.',
+    body: 'Historical v1.6.10: fat return, +18 704 vs baseline (53 706 combined) — retained as a labeled historical row, not a live peer. v2 β.15 HTTP remasure: 29 927 combined (−5 075 vs baseline) — 3.38× vs Ontologiql 8 866; compact envelope credited. Remeasure on 2.0.0 in progress. Topology-A Executor chaos: HTTP /mcp 29/30 on a β build (β version unstated in artifact; p99 110 ms); stdio remasure still blocked (daemon Unauthorized) — historical 23/24 retained.',
   },
   {
-    title: 'ClawQL transport matrix',
-    body: 'Node/Bun × stdio/HTTP/gRPC on the same search→execute recipe. Tokens match across transports (8 866 after compact JSON). Fastest: Bun stdio (16.0 ms p50). HTTP is the fair peer for Executor v2 β (ClawQL Node HTTP 45.9 vs Executor β.15 73.5). gRPC is ClawQL-only here and slower on this small-payload board (~138 ms) — prefer it for large CallTool bodies.',
+    title: 'Ontologiql transport matrix',
+    body: 'Node/Bun × stdio/HTTP/gRPC on the same search→execute recipe. Tokens match across transports (8 866 after compact JSON). Fastest: Bun stdio (16.0 ms p50). HTTP is the fair peer for Executor v2 β (Ontologiql Node HTTP 45.9 vs Executor β.15 73.5). gRPC is Ontologiql-only here and slower on this small-payload board (~138 ms) — prefer it for large CallTool bodies.',
   },
   {
     title: 'Concurrency (topology A)',
-    body: 'Until-break remasure: ClawQL 79/80, Executor HTTP 29/30 (β), MCPJungle 151/152 (still leads), agentgateway 63/64. Publishable chaos observation vs that β build — not a scale-out win; remeasure on 2.0.0 in progress. Topology B (4× behind LB) still required before any scale-out claim.',
+    body: 'Until-break remasure: Ontologiql 79/80, Executor HTTP 29/30 (β), MCPJungle 151/152 (still leads), agentgateway 63/64. Publishable chaos observation vs that β build — not a scale-out win; remeasure on 2.0.0 in progress. Topology B (4× behind LB) still required before any scale-out claim.',
   },
   {
-    title: 'Next ClawQL lever',
-    body: 'Discovery is ~42% of ClawQL’s combined @12 (3 732 / 8 866). Skip-search when the agent already knows the operationId (MT_CLAWQL_DISCOVERY=once / known-op path) cuts more without touching projection. Cloudflare zone-audit tokens remasured post–compact-execute (known_op 1 710).',
+    title: 'Next Ontologiql lever',
+    body: 'Discovery is ~42% of Ontologiql’s combined @12 (3 732 / 8 866). Skip-search when the agent already knows the operationId (MT_CLAWQL_DISCOVERY=once / known-op path) cuts more without touching projection. Cloudflare zone-audit tokens remasured post–compact-execute (known_op 1 710).',
   },
 ] as const
 
@@ -475,7 +475,7 @@ export const gatewayBenchmarkLinks = [
   {
     label: 'Fail-closed security (governance)',
     href: '/benchmarks/#governance',
-    detail: 'Panguard vault-write deny — ClawQL 5/5 vs Obot 2/5 on equal-arm fixture',
+    detail: 'Panguard vault-write deny — Ontologiql 5/5 vs Obot 2/5 on equal-arm fixture',
   },
   {
     label: 'Durability · crash boards',
@@ -509,7 +509,7 @@ export const gatewayBenchmarkLinks = [
   },
   {
     label: 'Multi-gateway method (docs)',
-    href: 'https://docs.clawql.com/benchmarks/gateway-multi-comparison',
+    href: 'https://docs.ontologiql.com/benchmarks/gateway-multi-comparison',
     detail: 'Equal-arm pets catalog contract, regenerate commands',
   },
   {

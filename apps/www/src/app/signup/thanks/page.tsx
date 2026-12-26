@@ -7,7 +7,7 @@ import { site } from '@/lib/site'
 export const metadata = pageMetadata({
   title: 'You’re on the list',
   description:
-    'Thanks for requesting early access to managed ClawQL — or continue to the console after Checkout.',
+    'Thanks for requesting early access to managed Ontologiql — or continue to the console after Checkout.',
   path: '/signup/thanks',
 })
 
@@ -20,7 +20,7 @@ export default function Page() {
       subheadline={
         <p>
           If you just finished Stripe Checkout, sign in on the managed console with the account you created — your org
-          provisions from the payment webhook. Waitlist requests are reviewed at hello@clawql.com; self-host anytime
+          provisions from the payment webhook. Waitlist requests are reviewed at hello@ontologiql.com; self-host anytime
           with <code className="text-sm">npx clawql-mcp</code>.
         </p>
       }

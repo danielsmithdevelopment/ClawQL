@@ -7,7 +7,7 @@ export function ClawQLHeroLogo({ className, ...props }: ComponentProps<'div'>) {
     <div className={clsx('flex w-full max-w-xl items-center justify-center px-2', className)} {...props}>
       <Image
         src="/brand/clawql-wordmark-light.png"
-        alt="ClawQL"
+        alt="Ontologiql"
         width={1005}
         height={342}
         className="h-auto w-full dark:hidden"

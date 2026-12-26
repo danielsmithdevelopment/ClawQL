@@ -32,9 +32,9 @@ export function wwwJsonLdScriptBodies(origin) {
   const base = origin.replace(/\/$/, '')
   const LOGO = '/brand/clawql-wordmark-light.png'
   const site = {
-    name: 'ClawQL',
+    name: 'Ontologiql',
     description:
-      'ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven agents, structured institutional knowledge recall, optional hardware attestation (clawql-tee; software-simulated today, hardware adapters planned), and a hash-chained WORM audit trail on every action (local trail on by default; remote durable copies default on Cloud paid tiers and the regulated profile). Apache 2.0.',
+      'Ontologiql (built on ClawQL) is agentic infrastructure for production work in regulated industries. Autonomous event-driven agents, structured institutional knowledge recall, optional hardware attestation (clawql-tee; software-simulated today, hardware adapters planned), and a hash-chained WORM audit trail on every action (local trail on by default; remote durable copies default on Cloud paid tiers and the regulated profile). Apache 2.0.',
     urls: {
       github: 'https://github.com/danielsmithdevelopment/ClawQL',
       npm: 'https://www.npmjs.com/package/clawql-mcp',
@@ -49,20 +49,20 @@ export function wwwJsonLdScriptBodies(origin) {
     url: base,
     logo: `${base}${LOGO}`,
     description: site.description,
-    email: 'hello@clawql.com',
+    email: 'hello@ontologiql.com',
     sameAs: [site.urls.github, site.urls.npm, site.urls.twitter],
     contactPoint: [
       {
         '@type': 'ContactPoint',
         contactType: 'customer support',
-        email: 'hello@clawql.com',
+        email: 'hello@ontologiql.com',
         url: `${base}/contact/`,
         availableLanguage: ['English'],
       },
       {
         '@type': 'ContactPoint',
         contactType: 'sales',
-        email: 'hello@clawql.com',
+        email: 'hello@ontologiql.com',
         url: `${base}/signup/`,
       },
     ],

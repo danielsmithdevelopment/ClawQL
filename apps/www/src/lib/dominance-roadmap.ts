@@ -22,7 +22,7 @@ export type DominanceCompetitor = {
 export const dominanceRoadmapHeadline = 'Path to category dominance — equal-arm only.'
 
 export const dominanceRoadmapSummary =
-  'Published strengths are why each peer matters. A conclusive claim still requires the minimum set below on a shared fixture — not a collage of vendor blogs. Status reflects what ClawQL has already measured on equal-arm boards.'
+  'Published strengths are why each peer matters. A conclusive claim still requires the minimum set below on a shared fixture — not a collage of vendor blogs. Status reflects what Ontologiql has already measured on equal-arm boards.'
 
 export const dominanceMinimumCriteria = [
   'Equal-arm multi-turn workflow (same OpenAPI / pets fixture)',
@@ -70,7 +70,7 @@ export const dominanceCompetitors: readonly DominanceCompetitor[] = [
     whyItMatters: 'Entire ~2.5k-endpoint API in ~1k tokens via code execution.',
     criteriaToBeat: 'Known-ops / filtered path tokens on realistic zone-audit style workflow; real-model turns.',
     howToProve:
-      'Replay identical Cloudflare fixture; report weighted tokens + turns; show ClawQL known-ops or program mode still lower.',
+      'Replay identical Cloudflare fixture; report weighted tokens + turns; show Ontologiql known-ops or program mode still lower.',
     status: 'partial',
     statusLabel: 'Partial (fan-out)',
     nextStep:
@@ -83,7 +83,7 @@ export const dominanceCompetitors: readonly DominanceCompetitor[] = [
       'Production scale (800+ servers / 5k tools); tool search + GraphQL-style response projection + Code Mode default.',
     criteriaToBeat: 'Result projection + search efficiency on multi-turn; scale-out concurrency.',
     howToProve:
-      'Adapt their published techniques to the shared fixture; measure projection savings and session cost vs ClawQL JMESPath + known-ops.',
+      'Adapt their published techniques to the shared fixture; measure projection savings and session cost vs Ontologiql JMESPath + known-ops.',
     status: 'not_on_board',
     statusLabel: 'Not on board',
     nextStep: 'Projection-technique bake-off once pets board can host a Code Mode peer.',
@@ -145,7 +145,7 @@ export const dominanceCompetitors: readonly DominanceCompetitor[] = [
     status: 'partial',
     statusLabel: 'Lab Yes · fleet Yes (R2)',
     nextStep:
-      'Public: /benchmarks#durability (N=1000, 0 dups, ~12s on celld 0.4.0; not the 0.6.3 lab remeasure). Dual-column ClawQL arms; Pi Durable/Golem pending invite. Not durable execution.',
+      'Public: /benchmarks#durability (N=1000, 0 dups, ~12s on celld 0.4.0; not the 0.6.3 lab remeasure). Dual-column Ontologiql arms; Pi Durable/Golem pending invite. Not durable execution.',
   },
   {
     id: 'infinity-density',

@@ -46,7 +46,7 @@ const SYNC_PAGES = [
   ["docs/getting-started/immutable-releases.md", "getting-started/immutable-releases"],
   ["docs/getting-started/migrate-to-8.0.md", "getting-started/migrate-to-8.0"],
   ["docs/getting-started/cloud.md", "getting-started/cloud"],
-  // The runner install page stays unpublished until T41b.
+  ["docs/getting-started/ontologiql-runner.md", "getting-started/ontologiql-runner"],
   ["docs/getting-started/agent-setup.md", "agent-setup"],
   ["docs/design/operator-target-architecture.md", "design/operator-target-architecture"],
   ["docs/ouroboros/daos-unified-architecture-specification-v2.7.md", "ouroboros/daos"],
@@ -119,7 +119,7 @@ function extractDescription(md, title) {
   if (para) {
     return para.replace(/[*_`[\]]/g, "").slice(0, 220);
   }
-  return `${title} — ClawQL documentation`;
+  return `${title} — Ontologiql documentation`;
 }
 
 function formatAstroDoc(body, fallbackTitle) {
@@ -130,7 +130,7 @@ function formatAstroDoc(body, fallbackTitle) {
   }
   // Drop Next-era wrapper export if a source still has it.
   prose = prose.replace(/\nexport function wrapper\([\s\S]*$/, "").trimEnd();
-  prose = prose.replace(/https:\/\/docs\.clawql\.com\//g, "/");
+  prose = prose.replace(/https:\/\/docs\.(?:clawql|ontologiql)\.com\//g, "/");
   const title = extractTitle(prose, fallbackTitle);
   const description = extractDescription(prose, title);
   return `---\ntitle: ${yamlEscape(title)}\ndescription: ${yamlEscape(description)}\n---\n\n${prose}\n`;
@@ -421,7 +421,7 @@ function syncPluginPages() {
     const slugFromFile = file.replace(/\.md$/, "");
     const slug = (fm.slug || slugFromFile).trim();
     const title = fm.title || slug;
-    const description = fm.description || `${title} — ClawQL plugin documentation`;
+    const description = fm.description || `${title} — Ontologiql plugin documentation`;
     const prose = rewritePluginLinks(body.trimStart());
     writeDoc(
       `plugins/${slug}`,

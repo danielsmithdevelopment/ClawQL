@@ -26,7 +26,7 @@ function normalizePath(pathname: string): string {
 }
 
 function linkHeader(origin: string): string {
-  const docs = 'https://docs.clawql.com'
+  const docs = 'https://docs.ontologiql.com'
   return [
     `<${origin}/sitemap.xml>; rel="sitemap"`,
     `</llms.txt>; rel="alternate"; type="text/plain"`,
@@ -64,7 +64,7 @@ export async function onRequestGet(context: { request: Request; next: () => Prom
     // Agent-friendly markdown 404 (AR-READ-02 partial credit)
     body =
       map['/404'] ??
-      `# Not found\n\nThe path \`${path}\` was not found on ${url.origin}.\n\nTry [home](${url.origin}/), [docs](https://docs.clawql.com), [llms.txt](${url.origin}/llms.txt), or [sitemap](${url.origin}/sitemap.xml).\n`
+      `# Not found\n\nThe path \`${path}\` was not found on ${url.origin}.\n\nTry [home](${url.origin}/), [docs](https://docs.ontologiql.com), [llms.txt](${url.origin}/llms.txt), or [sitemap](${url.origin}/sitemap.xml).\n`
     status = 404
   }
 

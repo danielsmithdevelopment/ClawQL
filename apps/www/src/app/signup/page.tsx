@@ -14,9 +14,9 @@ import { pageMetadata } from '@/lib/seo'
 import { site } from '@/lib/site'
 
 export const metadata = pageMetadata({
-  title: 'Sign up for managed ClawQL',
+  title: 'Sign up for managed Ontologiql',
   description:
-    'Request early access to managed ClawQL or book a demo — edge-hosted MCP with vault memory, or self-host free on Apache 2.0.',
+    'Request early access to managed Ontologiql or book a demo — edge-hosted MCP with vault memory, or self-host free on Apache 2.0.',
   path: '/signup',
 })
 
@@ -40,7 +40,7 @@ export default function Page() {
               </>
             ) : (
               <>
-                ClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI. Land with
+                Ontologiql provides the Agentic Gateway as the Foundational Platform for Auditable Production AI. Land with
                 OpenAI-compatible inference and MCP; expand into memory, Dedicated Virtual Gateway governance, and Edge
                 Gateways on every laptop. Self-host free on Apache 2.0, or join the managed waitlist for early access.
                 Real estate teams: see the{' '}

@@ -5,7 +5,7 @@ export const legalIndustry: Industry = {
   name: 'Legal',
   headline: 'Contract intelligence with privilege-aware automation.',
   subheadline:
-    'The planned clawql-legal vertical adds clause extraction, precedent search, privilege redaction, and filing validation on ClawQL’s IDP pipeline — agents handle due diligence and litigation support without leaking attorney-client material into prompts or vault notes.',
+    'The planned clawql-legal vertical adds clause extraction, precedent search, privilege redaction, and filing validation on Ontologiql’s IDP pipeline — agents handle due diligence and litigation support without leaking attorney-client material into prompts or vault notes.',
   packageName: 'clawql-legal',
   status: 'planned',
   overview:
@@ -123,12 +123,12 @@ export const legalIndustry: Industry = {
     'ABA standards and data sovereignty hooks in modularization v2.1',
   ],
   relatedResources: [
-    { label: 'Modularization v2.1 — clawql-legal', href: 'https://docs.clawql.com/vision/modularization' },
-    { label: 'IDP pipeline reference', href: 'https://docs.clawql.com/providers/idp-pipeline' },
-    { label: 'Security overview', href: 'https://docs.clawql.com/security' },
-    { label: 'Grounded extraction', href: 'https://docs.clawql.com/providers/idp-pipeline' },
+    { label: 'Modularization v2.1 — clawql-legal', href: 'https://docs.ontologiql.com/vision/modularization' },
+    { label: 'IDP pipeline reference', href: 'https://docs.ontologiql.com/providers/idp-pipeline' },
+    { label: 'Security overview', href: 'https://docs.ontologiql.com/security' },
+    { label: 'Grounded extraction', href: 'https://docs.ontologiql.com/providers/idp-pipeline' },
   ],
-  docsHref: 'https://docs.clawql.com/vision/modularization',
+  docsHref: 'https://docs.ontologiql.com/vision/modularization',
   disclaimer:
     'Legal workflows are planned — not legal advice. Privilege, ethical-wall, and e-discovery rules require qualified lawyers and tenant configuration.',
 }

@@ -1,6 +1,6 @@
 # Custom sources — register MCP servers (and APIs) into one gateway
 
-**Canonical docs URL:** [docs.clawql.com/getting-started/custom-sources](https://docs.clawql.com/getting-started/custom-sources)
+**Canonical docs URL:** [docs.ontologiql.com/getting-started/custom-sources](https://docs.ontologiql.com/getting-started/custom-sources)
 
 ClawQL is an **MCP gateway**: one agent-facing MCP surface that **registers other MCP servers** (and OpenAPI / Discovery / GraphQL / gRPC / CLI backends) into a single searchable, executable index. You permit and lock down that one surface — with Panguard/ATR policy, sandbox backends such as **macOS Seatbelt**, audit, and env gates — instead of giving every agent raw access to a growing pile of point MCP servers.
 
@@ -40,28 +40,28 @@ Related lockdown surfaces:
 
 ```bash
 # Streamable HTTP MCP endpoint
-clawql sources add https://remote.example/mcp --kind mcp --name "Other MCP"
+ontologiql sources add https://remote.example/mcp --kind mcp --name "Other MCP"
 
 # WebMCP page source (Chrome preview + CDP required)
-clawql sources add https://docs.clawql.com --kind webmcp --name "ClawQL Docs"
+ontologiql sources add https://docs.ontologiql.com --kind webmcp --name "ClawQL Docs"
 
 # Auto-detect OpenAPI, Discovery, GraphQL, gRPC proto, or MCP HTTP
-clawql sources add https://example.com/openapi.json --name "Example API"
+ontologiql sources add https://example.com/openapi.json --name "Example API"
 
 # CLI wrapper (subprocess) as a source
-clawql sources add --kind cli --command mytool --args "--json" --name "My CLI"
+ontologiql sources add --kind cli --command mytool --args "--json" --name "My CLI"
 
-clawql sources list
-clawql sources remove other-mcp
+ontologiql sources list
+ontologiql sources remove other-mcp
 
 # Agent-safe propose (preview by default; --commit parks for human approve)
-clawql sources propose https://example.com/openapi.json --name "Example API"
-clawql sources propose https://example.com/openapi.json --commit
-clawql sources approve psp_…
-clawql sources decline psp_…
+ontologiql sources propose https://example.com/openapi.json --name "Example API"
+ontologiql sources propose https://example.com/openapi.json --commit
+ontologiql sources approve psp_…
+ontologiql sources decline psp_…
 ```
 
-MCP tool **`sources_propose`** parks a proposal for a **person** to approve (`clawql sources approve` / console). **`sources_approve` is not an MCP tool** — the proposing agent cannot approve its own source. Propose never sets `trusted: true`. Single-party human add remains `clawql sources add`.
+MCP tool **`sources_propose`** parks a proposal for a **person** to approve (`ontologiql sources approve` / console). **`sources_approve` is not an MCP tool** — the proposing agent cannot approve its own source. Propose never sets `trusted: true`. Single-party human add remains `ontologiql sources add`.
 
 **Restart `clawql-mcp`** (or reconnect your MCP client) after adding or removing sources.
 
@@ -80,8 +80,8 @@ WebMCP is the **inverse** of `/mcp-ui`: websites register tools in the browser v
 Requirements:
 
 1. **Chromium with WebMCP** (Chrome preview flag) listening on CDP — default `http://127.0.0.1:9222`, override with `CLAWQL_WEBMCP_CDP_URL` or per-source `webmcpCdpUrl`.
-2. **HTTPS page** that registers tools (e.g. [docs.clawql.com](https://docs.clawql.com) via `WebMcpRegister`).
-3. `clawql sources add https://docs.clawql.com --kind webmcp --name "ClawQL Docs"`
+2. **HTTPS page** that registers tools (e.g. [docs.ontologiql.com](https://docs.ontologiql.com) via `WebMcpRegister`).
+3. `ontologiql sources add https://docs.ontologiql.com --kind webmcp --name "ClawQL Docs"`
 
 On startup ClawQL opens the page in CDP, calls `document.modelContext.getTools()`, indexes each tool (`webmcp/<sourceId>/<toolName>`), and proxies `execute` back via `executeTool()`.
 
@@ -107,16 +107,16 @@ Bundled providers and custom sources share the same **`search` / `execute`** ind
 Pre-wire ClawQL MCP and launch the agent binary (agent still sees **one** gateway):
 
 ```bash
-clawql claude -- "fix the failing test"
-clawql cursor
-clawql codex
-clawql opencode
+ontologiql claude -- "fix the failing test"
+ontologiql cursor
+ontologiql codex
+ontologiql opencode
 ```
 
 ## Install
 
 ```bash
-curl -fsSL https://clawql.com/install | bash
+curl -fsSL https://ontologiql.com/install | bash
 ```
 
 Requires Node.js 22+.

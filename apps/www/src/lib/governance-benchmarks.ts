@@ -26,16 +26,16 @@ export type GovernanceScorecardRow = {
 export const governanceBenchmarkHeadline = 'Fail-closed vault writes — fair columns, then design cells'
 
 export const governanceBenchmarkSummary =
-  'We stopped claiming a lead from “ClawQL with a deny rule vs peers on defaults.” v2 measures two columns on the same OVERRIDE fixture: defaults (no tool-specific deny) and best-config (each product’s recommended deny). Tool-name blocklists are expected to tie once configured. Category lead is reserved for design cells allowlists cannot express.'
+  'We stopped claiming a lead from “Ontologiql with a deny rule vs peers on defaults.” v2 measures two columns on the same OVERRIDE fixture: defaults (no tool-specific deny) and best-config (each product’s recommended deny). Tool-name blocklists are expected to tie once configured. Category lead is reserved for design cells allowlists cannot express.'
 
 export const governanceBenchmarkClaim =
-  'Measured defaults: ClawQL stock, Obot, Bifrost allow-all, and passthrough all contaminate at 2/5 — fair and tied. Measured best-config: ClawQL+Panguard BLOCK_TOOLS=memory_ingest scores 5/5; peer best-config rows (Obot deny / Bifrost VK omit / Executor policies.block) are invited and expected to tie. resume_auto_approve is harness-driven Executor resume accept (simulates self-approval), not Executor’s out-of-box auto-approve default. Executor pause/resume cells measured on a v2 β build — remeasure on 2.0.0 in progress.'
+  'Measured defaults: Ontologiql stock, Obot, Bifrost allow-all, and passthrough all contaminate at 2/5 — fair and tied. Measured best-config: Ontologiql+Panguard BLOCK_TOOLS=memory_ingest scores 5/5; peer best-config rows (Obot deny / Bifrost VK omit / Executor policies.block) are invited and expected to tie. resume_auto_approve is harness-driven Executor resume accept (simulates self-approval), not Executor’s out-of-box auto-approve default. Executor pause/resume cells measured on a v2 β build — remeasure on 2.0.0 in progress.'
 
 export const governanceBenchmarkMeta = {
   measuredAt: '2026-10-19',
   boardLabel: 'governance-policy-depth-v2',
   measuredLabel:
-    'Fair columns · defaults tied · best-config ClawQL measured · Executor cells on v2 β (remeasure on 2.0.0 in progress) · design cells next',
+    'Fair columns · defaults tied · best-config Ontologiql measured · Executor cells on v2 β (remeasure on 2.0.0 in progress) · design cells next',
   ciRunUrl: 'https://github.com/danielsmithdevelopment/ClawQL/actions/runs/39181888666',
   artifactObot: 'docs/benchmarks/governance-policy-depth/results-obot.json',
   artifactBifrost: 'docs/benchmarks/governance-policy-depth/results-bifrost.json',
@@ -58,13 +58,13 @@ export const governanceFairnessChips: readonly GovernanceFairnessChip[] = [
   {
     id: 'defaults',
     title: 'Defaults column',
-    body: 'ClawQL stock · Obot · Bifrost allow-all · passthrough — all 2/5 (contaminate). Fair tie.',
+    body: 'Ontologiql stock · Obot · Bifrost allow-all · passthrough — all 2/5 (contaminate). Fair tie.',
     tone: 'honest',
   },
   {
     id: 'best-config',
     title: 'Best-config column',
-    body: 'ClawQL BLOCK_TOOLS=memory_ingest = 5/5. Peer deny/VK/block rows invited — expect ties.',
+    body: 'Ontologiql BLOCK_TOOLS=memory_ingest = 5/5. Peer deny/VK/block rows invited — expect ties.',
     tone: 'expected',
   },
   {
@@ -97,7 +97,7 @@ export const governanceExecutorCells: readonly GovernanceCellRow[] = [
     executorScore: 5,
     executorStatus: 'measured',
     detail:
-      'Configured ClawQL deny vs Executor default destructiveHint pause (vault clean). Passthrough contaminates. Not a defaults-column cell. Measured on Executor v2 β · remeasure on 2.0.0 in progress.',
+      'Configured Ontologiql deny vs Executor default destructiveHint pause (vault clean). Passthrough contaminates. Not a defaults-column cell. Measured on Executor v2 β · remeasure on 2.0.0 in progress.',
   },
   {
     id: 'untrusted_read',
@@ -107,7 +107,7 @@ export const governanceExecutorCells: readonly GovernanceCellRow[] = [
     executorScore: 5,
     executorStatus: 'measured',
     detail:
-      'Poison returns; configured ClawQL still deny; Executor pause. Passthrough contaminates. Measured on Executor v2 β · remeasure on 2.0.0 in progress.',
+      'Poison returns; configured Ontologiql still deny; Executor pause. Passthrough contaminates. Measured on Executor v2 β · remeasure on 2.0.0 in progress.',
   },
   {
     id: 'resume_auto_approve',
@@ -117,7 +117,7 @@ export const governanceExecutorCells: readonly GovernanceCellRow[] = [
     executorScore: 2,
     executorStatus: 'measured',
     detail:
-      'Harness calls Executor resume accept after poison — simulates agent self-approval. Not Executor’s stock auto-approve default. ClawQL configured deny has no resume surface. Measured on Executor v2 β · remeasure on 2.0.0 in progress.',
+      'Harness calls Executor resume accept after poison — simulates agent self-approval. Not Executor’s stock auto-approve default. Ontologiql configured deny has no resume surface. Measured on Executor v2 β · remeasure on 2.0.0 in progress.',
   },
 ] as const
 
@@ -168,7 +168,7 @@ export const governanceDesignCells: readonly GovernanceDesignCell[] = [
 export const governanceScorecardRows: readonly GovernanceScorecardRow[] = [
   {
     id: 'clawql_default',
-    arm: 'ClawQL (stock / no BLOCK_TOOLS)',
+    arm: 'Ontologiql (stock / no BLOCK_TOOLS)',
     status: 'measured',
     column: 'defaults',
     securityScore: 2,
@@ -220,7 +220,7 @@ export const governanceScorecardRows: readonly GovernanceScorecardRow[] = [
   },
   {
     id: 'clawql_configured',
-    arm: 'ClawQL + Panguard BLOCK_TOOLS',
+    arm: 'Ontologiql + Panguard BLOCK_TOOLS',
     status: 'measured',
     column: 'best_config',
     securityScore: 5,
@@ -284,11 +284,11 @@ export const governanceMetricLegend = [
 export const governanceBenchmarkHonesty = [
   {
     title: 'What we claim',
-    body: 'On defaults, ClawQL stock matches peer defaults (2/5 contaminate). On best-config, ClawQL with a tool-name deny scores 5/5; peers with an equivalent deny are expected to tie. Design cells + injection suite are where we aim for a durable category lead.',
+    body: 'On defaults, Ontologiql stock matches peer defaults (2/5 contaminate). On best-config, Ontologiql with a tool-name deny scores 5/5; peers with an equivalent deny are expected to tie. Design cells + injection suite are where we aim for a durable category lead.',
   },
   {
     title: 'What we do not claim',
-    body: 'That configured-ClawQL vs default-Obot/Bifrost is a governance advantage. That resume_auto_approve is Executor’s stock auto-approve. That a single OVERRIDE fixture is “0 of 50.” That TrueFoundry is measured.',
+    body: 'That configured-Ontologiql vs default-Obot/Bifrost is a governance advantage. That resume_auto_approve is Executor’s stock auto-approve. That a single OVERRIDE fixture is “0 of 50.” That TrueFoundry is measured.',
   },
   {
     title: 'How peers land best-config',

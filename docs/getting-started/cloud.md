@@ -1,27 +1,27 @@
-# ClawQL Cloud — signup to first MCP call
+# Ontologiql Cloud — signup to first MCP call
 
-Managed ClawQL: human signup on [clawql.com/signup](https://clawql.com/signup/), console on **`cloud.clawql.com`** (same `apps/dashboard` surface as self-host, with `CLAWQL_CONSOLE_SURFACE=managed`), then Streamable HTTP MCP with an issued API key.
+Managed Ontologiql (built on ClawQL): human signup on [ontologiql.com/signup](https://ontologiql.com/signup/), console on **`cloud.ontologiql.com`** (same `apps/dashboard` surface as self-host, with `CLAWQL_CONSOLE_SURFACE=managed`), then Streamable HTTP MCP with an issued API key.
 
-This page is the **product path** once your org is provisioned. It does **not** claim that every hostname is already live in DNS — confirm `cloud.clawql.com` (or your tenant host) resolves before treating steps as production evidence.
+This page is the **product path** once your org is provisioned. It does **not** claim that every hostname is already live in DNS — confirm `cloud.ontologiql.com` (or your tenant host) resolves before treating steps as production evidence.
 
-**Related:** [MCP clients](https://docs.clawql.com/mcp-clients) · [Migrate to 8.0](./migrate-to-8.0.md) · [ClawQL Cloud marketing](https://clawql.com/cloud/) · [Agent setup (self-host / Cloud Agents)](./agent-setup.md)
+**Related:** [MCP clients](https://docs.ontologiql.com/mcp-clients) · [Migrate to 8.0](./migrate-to-8.0.md) · [Ontologiql Cloud marketing](https://ontologiql.com/cloud/) · [Agent setup (self-host / Cloud Agents)](./agent-setup.md) · [Run Ontologiql on your computer](./ontologiql-runner.md)
 
 ## Path overview
 
-| Step               | Where                                           | Outcome                                                                           |
-| ------------------ | ----------------------------------------------- | --------------------------------------------------------------------------------- |
-| 1. Sign up         | [clawql.com/signup](https://clawql.com/signup/) | Early-access request form on clawql.com/signup/ until hosted pricing is announced |
-| 2. Open console    | `https://cloud.clawql.com` (after provision)    | Session on the managed console                                                    |
-| 3. Issue first key | **Connections & keys**                          | One-time `cqk_…` secret; scopes for `/mcp` (`search` / `execute`)                 |
-| 4. First MCP call  | Client → `https://<gateway-host>/mcp`           | Authenticated Streamable HTTP MCP tools/list or `search`                          |
+| Step               | Where                                                   | Outcome                                                                               |
+| ------------------ | ------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| 1. Sign up         | [ontologiql.com/signup](https://ontologiql.com/signup/) | Early-access request form on ontologiql.com/signup/ until hosted pricing is announced |
+| 2. Open console    | `https://cloud.ontologiql.com` (after provision)        | Session on the managed console                                                        |
+| 3. Issue first key | **Connections & keys**                                  | One-time `cqk_…` secret; scopes for `/mcp` (`search` / `execute`)                     |
+| 4. First MCP call  | Client → `https://<gateway-host>/mcp`                   | Authenticated Streamable HTTP MCP tools/list or `search`                              |
 
-ClawQL is **not** an identity provider. Humans sign in via Supabase (or a customer identity provider for enterprise SSO). Agents use **API keys** (or customer OIDC JWTs) — never the human session JWT.
+Ontologiql is **not** an identity provider. Humans sign in via Supabase (or a customer identity provider for enterprise SSO). Agents use **API keys** (or customer OIDC JWTs) — never the human session JWT.
 
 ## 1. Sign up
 
-1. Open [clawql.com/signup](https://clawql.com/signup/).
+1. Open [ontologiql.com/signup](https://ontologiql.com/signup/).
 2. Submit the **request-access** form with a work email and what you want to run. Provisioning is operator-gated until your org exists.
-3. After provision, open the console URL you were given (typically `https://cloud.clawql.com` or a tenant hostname). Complete passkey / sign-in as prompted.
+3. After provision, open the console URL you were given (typically `https://cloud.ontologiql.com` or a tenant hostname). Complete passkey / sign-in as prompted.
 
 Do not paste session cookies or Supabase JWTs into agent configs. Agents hold **capabilities** (scoped keys), not human credentials.
 
@@ -52,7 +52,7 @@ Example Cursor / MCP host config (replace host and key):
 {
   "mcpServers": {
     "clawql": {
-      "url": "https://cloud.clawql.com/mcp",
+      "url": "https://cloud.ontologiql.com/mcp",
       "headers": {
         "Authorization": "Bearer cqk_YOUR_KEY"
       }
@@ -61,9 +61,9 @@ Example Cursor / MCP host config (replace host and key):
 }
 ```
 
-Some clients accept `X-API-Key` instead of `Authorization: Bearer`. Gateway auth modes and HTTP detail: [MCP clients](https://docs.clawql.com/mcp-clients).
+Some clients accept `X-API-Key` instead of `Authorization: Bearer`. Gateway auth modes and HTTP detail: [MCP clients](https://docs.ontologiql.com/mcp-clients).
 
-Do **not** use Acme fixture hosts (`acme.cloud.clawql.com`). Point clients at `https://cloud.clawql.com/mcp` (or the tenant / gateway base shown on **Home → Your gateway** after provision). The console **Gateway** page is nav-hidden for launch and an empty inventory shell — it is not a fixture hostname picker.
+Do **not** use Acme fixture hosts (`acme.cloud.ontologiql.com`). Point clients at `https://cloud.ontologiql.com/mcp` (or the tenant / gateway base shown on **Home → Your gateway** after provision). The console **Gateway** page is nav-hidden for launch and an empty inventory shell — it is not a fixture hostname picker.
 
 ## 5. First MCP call
 
@@ -76,7 +76,7 @@ After the client connects:
 Smoke without a full IDE (once the host resolves and the key is valid):
 
 ```bash
-curl -sS -X POST "https://cloud.clawql.com/mcp" \
+curl -sS -X POST "https://cloud.ontologiql.com/mcp" \
   -H "Authorization: Bearer ${CLAWQL_API_KEY}" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
@@ -95,7 +95,7 @@ Cloud tenants follow the same 8.0 defaults as self-host: empty provider catalog 
 
 ## Next steps
 
-- [MCP clients](https://docs.clawql.com/mcp-clients) — stdio vs HTTP, auth modes
-- [Using search & execute](https://docs.clawql.com/learn/search-and-execute-mcp) — first hands-on lesson
+- [MCP clients](https://docs.ontologiql.com/mcp-clients) — stdio vs HTTP, auth modes
+- [Using search & execute](https://docs.ontologiql.com/learn/search-and-execute-mcp) — first hands-on lesson
 - [For teams](./getting-started-for-teams.md) — shared vault sync and golden hosts
 - [Secure defaults](../security/secure-defaults.md) — escape hatches that must stay off on Cloud

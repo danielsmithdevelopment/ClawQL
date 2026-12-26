@@ -49,7 +49,7 @@ const closedLoopSteps = [
 
 export const metadata = pageMetadata({
   title: 'Home',
-  absoluteTitle: 'ClawQL — Agentic Infrastructure for Regulated Industries',
+  absoluteTitle: 'Ontologiql — Agentic Infrastructure for Regulated Industries',
   description: site.description,
   path: '/',
 })
@@ -63,7 +63,7 @@ export default function Page() {
         headline="Anything to MCP. MCP to anything."
         subheadline={
           <p>
-            ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven
+            Ontologiql is agentic infrastructure for production work in regulated industries. Autonomous event-driven
             agents. Structured institutional knowledge recall. Optional hardware attestation (clawql-tee). A WORM audit
             trail on every action — before every acknowledgment.
           </p>
@@ -92,7 +92,7 @@ export default function Page() {
         headline="Any protocol in. Any protocol out. MCP in the middle."
         subheadline={
           <p>
-            ClawQL Core turns API surfaces into MCP tools — {protocolFabricSurfaces.inbound}. mcp-api-adapter exposes
+            Ontologiql Core turns API surfaces into MCP tools — {protocolFabricSurfaces.inbound}. mcp-api-adapter exposes
             any MCP server outward — {protocolFabricSurfaces.outbound} ({protocolFabricSurfaces.shippedCount} surfaces
             shipped). A gRPC service talks to a GraphQL consumer. {protocolFabricSurfaces.plannedNote}
           </p>
@@ -114,7 +114,7 @@ export default function Page() {
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <div className="flex flex-col gap-2 rounded-xl bg-mist-950/2.5 p-6 dark:bg-white/5">
             <p className="text-xs font-medium tracking-wide text-mist-600 uppercase dark:text-mist-400">In</p>
-            <h3 className="text-base font-semibold text-mist-950 dark:text-white">ClawQL Core → MCP</h3>
+            <h3 className="text-base font-semibold text-mist-950 dark:text-white">Ontologiql Core → MCP</h3>
             <p className="text-sm/7 text-mist-700 dark:text-mist-400">{protocolFabricSurfaces.inbound}</p>
           </div>
           <div className="flex flex-col gap-2 rounded-xl bg-mist-950/2.5 p-6 dark:bg-white/5">
@@ -127,7 +127,7 @@ export default function Page() {
 
       <Section
         id="autonomous"
-        eyebrow="ClawQL Streams"
+        eyebrow="Ontologiql Streams"
         headline="Agents that don't wait for you."
         subheadline={
           <p>
@@ -191,7 +191,7 @@ export default function Page() {
         headline="Recall → search → execute → ingest."
         subheadline={
           <p>
-            One closed loop for APIs, memory, and documents. Case studies on docs.clawql.com show the same pattern
+            One closed loop for APIs, memory, and documents. Case studies on docs.ontologiql.com show the same pattern
             shipping Cloudflare Workers, recalling Cursor roadmaps from OpenClaw, and filing GitHub issues from vault
             context — without pasting specs into the chat.
           </p>
@@ -236,7 +236,7 @@ export default function Page() {
         headline="Documented, reproducible — software-simulated TEE today."
         subheadline={
           <p>
-            ClawQL documents how container images are scanned, signed, and enforced from CI through Kubernetes admission
+            Ontologiql documents how container images are scanned, signed, and enforced from CI through Kubernetes admission
             — plus a 32-module curriculum for agentic AI deployments. ATR scoping limits what each agent can call.
             Panguard fail-closed enforcement is opt-in in 8.0 (set CLAWQL_PANGUARD_PROXY_PLUGIN=1) — not default-on.
           </p>
@@ -288,7 +288,7 @@ export default function Page() {
         <Faq
           id="faq-3"
           question="How is this different from managed agent platforms?"
-          answer="Managed platforms wait for a human to start a session and keep audit on their side. ClawQL Streams wakes agents from event sources, Protocol Fabric connects any protocol via MCP, and the WORM trail stays on your bucket or cluster. Self-host on Apache 2.0, or use clawql-tee when the operator itself cannot be in the trust model."
+          answer="Managed platforms wait for a human to start a session and keep audit on their side. Ontologiql Streams wakes agents from event sources, Protocol Fabric connects any protocol via MCP, and the WORM trail stays on your bucket or cluster. Self-host on Apache 2.0, or use clawql-tee when the operator itself cannot be in the trust model."
         />
         <Faq
           id="faq-4"
@@ -302,8 +302,8 @@ export default function Page() {
         />
         <Faq
           id="faq-6"
-          question="How does ClawQL handle supply chain and runtime security?"
-          answer="Container images pass OSV, Trivy, and SBOM gates in CI, are Cosign-signed, and Kyverno verifyImages rejects unsigned digests at deploy time by default. Runtime layers — MCP ATR scoping, audit, sandbox isolation, PII redaction in the IDP pipeline — are documented in the 32-module security curriculum on docs.clawql.com/security."
+          question="How does Ontologiql handle supply chain and runtime security?"
+          answer="Container images pass OSV, Trivy, and SBOM gates in CI, are Cosign-signed, and Kyverno verifyImages rejects unsigned digests at deploy time by default. Runtime layers — MCP ATR scoping, audit, sandbox isolation, PII redaction in the IDP pipeline — are documented in the 32-module security curriculum on docs.ontologiql.com/security."
         />
       </FAQsTwoColumnAccordion>
 

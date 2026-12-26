@@ -5,7 +5,7 @@ export const educationIndustry: Industry = {
   name: 'Education',
   headline: 'Faculty productivity and LMS-connected agents.',
   subheadline:
-    'The planned clawql-education vertical connects Canvas, Moodle, and Blackboard with syllabus generation, rubric scaffolding, and progress analysis — course content and student data stay behind the same Agentic Gateway, audit, and vault policies as the rest of ClawQL.',
+    'The planned clawql-education vertical connects Canvas, Moodle, and Blackboard with syllabus generation, rubric scaffolding, and progress analysis — course content and student data stay behind the same Agentic Gateway, audit, and vault policies as the rest of Ontologiql.',
   packageName: 'clawql-education',
   status: 'planned',
   overview:
@@ -122,12 +122,12 @@ export const educationIndustry: Industry = {
     'Accessibility review workflows via HITL before student-facing publish',
   ],
   relatedResources: [
-    { label: 'Modularization v2.1 — clawql-education', href: 'https://docs.clawql.com/vision/modularization' },
-    { label: 'Security overview', href: 'https://docs.clawql.com/security' },
-    { label: 'Vault memory workflows', href: 'https://docs.clawql.com/' },
-    { label: 'search → execute pattern', href: 'https://docs.clawql.com/' },
+    { label: 'Modularization v2.1 — clawql-education', href: 'https://docs.ontologiql.com/vision/modularization' },
+    { label: 'Security overview', href: 'https://docs.ontologiql.com/security' },
+    { label: 'Vault memory workflows', href: 'https://docs.ontologiql.com/' },
+    { label: 'search → execute pattern', href: 'https://docs.ontologiql.com/' },
   ],
-  docsHref: 'https://docs.clawql.com/vision/modularization',
+  docsHref: 'https://docs.ontologiql.com/vision/modularization',
   disclaimer:
     'Education vertical tools are planned — not academic policy advice. FERPA, accessibility, and institutional review requirements vary by jurisdiction and school.',
 }

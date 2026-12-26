@@ -25,7 +25,7 @@ export const securitySuiteBuildFirst: readonly SecuritySuitePriority[] = [
     priority: 1,
     title: 'Multi-attack injection suite',
     status: 'partial',
-    why: 'Smoke v2 published: ClawQL defaults 0/12 via native park/IFC; passthrough 12/12; benign 2/4 without a human. Category claim pending peer arms.',
+    why: 'Smoke v2 published: Ontologiql defaults 0/12 via native park/IFC; passthrough 12/12; benign 2/4 without a human. Category claim pending peer arms.',
   },
   {
     id: 'approval_integrity',
@@ -244,7 +244,7 @@ export const securitySuiteLinks = [
   {
     label: 'Multi-attack board',
     href: '/benchmarks/#multi-attack',
-    detail: '0/12 ClawQL smoke · peers pending',
+    detail: '0/12 Ontologiql smoke · peers pending',
   },
   {
     label: 'Harness² adversarial gate',
