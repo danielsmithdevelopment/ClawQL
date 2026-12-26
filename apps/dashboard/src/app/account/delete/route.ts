@@ -5,7 +5,7 @@ import { Effect } from "effect";
 
 import { extractAccessToken, requireManagedOrgSession } from "@/lib/api-auth";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -15,7 +15,7 @@ export async function POST(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "account-delete",
     userId: auth.session.userId,

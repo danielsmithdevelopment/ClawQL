@@ -8,7 +8,7 @@ import {
   completeConnectionOAuthEffect,
   connectionOAuthRedirectUri,
 } from "@/lib/managed/live/connection-oauth";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -24,7 +24,7 @@ export async function GET(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "connections",
     userId: auth.session.userId,

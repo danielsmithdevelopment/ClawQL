@@ -20,7 +20,7 @@ import {
 } from "@/lib/managed/approve-webauthn";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { decideManagedReviewEffect, listManagedReviewEffect } from "@/lib/managed/live/review";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -62,7 +62,7 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response;
   const session = auth.session;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "review-passkey",
     userId: session.userId,

@@ -7,7 +7,7 @@ import {
   AuditExportError,
   refuseAuditExportEffect,
 } from "@/lib/managed/live/audit-export";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -46,7 +46,7 @@ export async function GET(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return withNoStore(auth.response);
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "audit-export",
     userId: auth.session.userId,

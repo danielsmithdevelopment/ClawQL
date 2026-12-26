@@ -16,7 +16,7 @@ import {
   toPublicAutomation,
   type AgentChatAutomationKind,
 } from "@/lib/managed/live/agent-chat-automations";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -60,7 +60,7 @@ export async function POST(req: Request) {
   const admin = await requireManagedAdminSession(req);
   if (!admin.ok) return admin.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "agent-chat",
     userId: admin.session.userId,

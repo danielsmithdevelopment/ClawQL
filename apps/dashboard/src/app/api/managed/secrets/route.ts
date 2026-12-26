@@ -13,7 +13,7 @@ import {
   listSecretsManagerVaultsEffect,
   SecretsManagerError,
 } from "@/lib/managed/live/secrets-manager";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -53,7 +53,7 @@ export async function POST(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "secrets-manager",
     userId: auth.session.userId,

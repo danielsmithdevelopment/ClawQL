@@ -6,7 +6,7 @@ import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonatio
 import { consumePairingCodeEffect, PAIRING_FAILED_BODY } from "@/lib/managed/live/runners";
 import {
   clientIpFromRequest,
-  enforceManagedRateLimit,
+  enforceManagedRateLimitAsync,
   UNKNOWN_CLIENT_IP,
 } from "@/lib/managed/rate-limit";
 
@@ -22,7 +22,7 @@ export async function POST(req: Request) {
   }
 
   const ip = clientIpFromRequest(req);
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "runner-pair",
     userId: ip === UNKNOWN_CLIENT_IP ? "runner-pair" : ip,

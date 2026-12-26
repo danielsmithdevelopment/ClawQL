@@ -14,7 +14,7 @@ import {
   setManagedMemoryUploadLocalOnlyEffect,
   uploadManagedMemoryFileEffect,
 } from "@/lib/managed/live/memory-upload";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
 export const runtime = "nodejs";
@@ -95,7 +95,7 @@ export async function POST(req: Request) {
 
   // Same pattern as team / keys / connections mutating routes: session cookie
   // (SameSite) + per-route rate limit. Auth JSON CSRF helper is login-only.
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "memory",
     userId: auth.session.userId,

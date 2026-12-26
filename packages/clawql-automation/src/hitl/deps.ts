@@ -21,7 +21,7 @@ export type HitlAuditAppendParams = {
 };
 
 export type HitlWebhookDeps = {
-  enforceWebhookRateLimit: (req: Request, res: Response) => boolean;
+  enforceWebhookRateLimit: (req: Request, res: Response) => boolean | Promise<boolean>;
   getObsidianVaultPath: () => string | undefined;
   handleMemoryIngest: (params: HitlMemoryIngestParams) => Promise<HitlMemoryIngestResult>;
   handleAudit: (params: HitlAuditAppendParams) => Promise<void>;

@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { requireManagedApiSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { acceptManagedTeamInviteEffect } from "@/lib/managed/live/team";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -19,7 +19,7 @@ export async function POST(req: Request) {
   const auth = await requireManagedApiSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "team-invite",
     userId: auth.session.userId,
