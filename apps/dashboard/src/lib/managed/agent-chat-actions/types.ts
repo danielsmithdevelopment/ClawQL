@@ -34,6 +34,8 @@ export type AgentChatPostBody = {
   kind?: "setup" | "check" | "shell";
   path?: string;
   content?: string;
+  /** Optimistic concurrency for runner-hosted file save (T42). */
+  ifMatchContentHash?: string;
   previewUrl?: string;
   browserAction?: string;
   url?: string;

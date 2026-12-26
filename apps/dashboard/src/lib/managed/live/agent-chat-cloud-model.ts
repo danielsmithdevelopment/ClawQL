@@ -783,7 +783,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
           if (adapter.streamComplete) {
             for await (const delta of adapter.streamComplete(input.modelId, chatMessages, {
               signal: idle.controller.signal,
-              onUsage: (usage) => {
+              onUsage: (usage: { inputTokens: number; outputTokens: number }) => {
                 promptTokens = usage.inputTokens;
                 completionTokens = usage.outputTokens;
               },

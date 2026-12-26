@@ -61,12 +61,15 @@ export const readControlResultEffect = (input: {
 }): Effect.Effect<ControlResultRow | null, Error> =>
   Effect.gen(function* () {
     const path = yield* controlResultsPathEffect(input);
-    const raw = yield* Effect.sync(() => {
-      try {
-        return readJsonObjectFile(path) as Record<string, unknown>;
-      } catch {
-        return null;
-      }
+    const raw = yield* Effect.tryPromise({
+      try: async () => {
+        try {
+          return await readJsonObjectFile(path);
+        } catch {
+          return null;
+        }
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (!raw || typeof raw !== "object") return null;
     const file = raw as ControlResultsFile;
