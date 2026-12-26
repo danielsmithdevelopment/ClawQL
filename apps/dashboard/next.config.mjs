@@ -29,6 +29,7 @@ const DASHBOARD_CSP = [
   "font-src 'self' data:",
   "style-src 'self' 'unsafe-inline'",
   "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+  "worker-src 'self' blob:",
   "connect-src 'self' https: wss:",
   "object-src 'none'",
 ].join("; ");
@@ -55,6 +56,7 @@ const nextConfig = {
     "clawql-core",
     "clawql-inference",
     "clawql-payments",
+    "pdfjs-dist",
   ],
   async headers() {
     if (!securityHeadersEnabled()) return [];

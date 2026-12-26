@@ -16,11 +16,11 @@ export function resolveSelectedMemoryNote(input: {
 }): ManagedMemoryResult | null {
   if (input.noteUnavailable) return null;
   if (input.selectedId) {
-    const fromList = input.results.find((row) => row.id === input.selectedId);
-    if (fromList) return fromList;
     if (input.directNote && input.directNote.id === input.selectedId) {
       return input.directNote;
     }
+    const fromList = input.results.find((row) => row.id === input.selectedId);
+    if (fromList) return fromList;
     if (input.requestedNoteId && input.selectedId === input.requestedNoteId) {
       return null;
     }

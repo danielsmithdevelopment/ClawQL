@@ -164,6 +164,7 @@ export function ThreadMessage({
                         data-testid={`agent-chat-source-link-${source.n}`}
                       >
                         [{source.n}] {source.title || source.notePath}
+                        {typeof source.page === "number" ? ` · p. ${source.page}` : ""}
                       </Link>
                       {source.snippet ? (
                         <p className="truncate text-muted-foreground">{source.snippet}</p>

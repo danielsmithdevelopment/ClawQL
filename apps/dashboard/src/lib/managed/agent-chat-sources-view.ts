@@ -15,14 +15,27 @@ export function sourcesToggleLabel(count: number): string {
 }
 
 export function memorySourceHref(
-  source: Pick<ManagedAgentChatTurnSource, "notePath" | "page">
+  source: Pick<ManagedAgentChatTurnSource, "notePath" | "page"> & {
+    readonly snippet?: string | null;
+  }
 ): string {
   const qs = new URLSearchParams();
   qs.set("note", source.notePath);
   if (typeof source.page === "number" && Number.isFinite(source.page)) {
     qs.set("page", String(source.page));
   }
-  return `/memory?${qs.toString()}`;
+  const passage = source.snippet?.replace(/[…]+$/g, "").trim();
+  const hash =
+    passage && passage.length >= 4 ? `#passage=${encodeURIComponent(passage.slice(0, 140))}` : "";
+  return `/memory?${qs.toString()}${hash}`;
+}
+
+/** Read `#passage=...` from a browser URL hash (never sent to the server). */
+export function parsePassageFromHash(hash: string | null | undefined): string {
+  const raw = (hash ?? "").replace(/^#/, "").trim();
+  if (!raw) return "";
+  const params = new URLSearchParams(raw);
+  return params.get("passage")?.trim() ?? "";
 }
 
 export type MessageCitationSegment =

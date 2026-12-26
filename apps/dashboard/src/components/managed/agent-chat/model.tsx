@@ -33,6 +33,18 @@ export type AgentChatSavedMemoryNotice = null | {
   readonly localOnly: boolean;
 };
 
+export type AgentChatAttachmentStatus = "uploading" | "reading" | "ready" | "failed";
+
+export type AgentChatAttachment = {
+  readonly id: string;
+  readonly filename: string;
+  readonly status: AgentChatAttachmentStatus;
+  readonly notePath?: string;
+  readonly error?: string;
+  readonly notice?: string;
+  readonly needsTextRecognition?: boolean;
+};
+
 export type AgentChatPageModel = {
   readonly managedSession: { readonly role: string };
   readonly canRunShell: boolean;
@@ -162,6 +174,10 @@ export type AgentChatPageModel = {
   readonly setSavedMemoryNotice: Dispatch<SetStateAction<AgentChatSavedMemoryNotice>>;
   readonly onOpenSaveToMemory: (message: ManagedAgentChatSession["messages"][number]) => void;
   readonly onConfirmSaveToMemory: () => Promise<void>;
+  readonly attachments: readonly AgentChatAttachment[];
+  readonly attachmentsReady: boolean;
+  readonly onAttachFiles: (files: readonly File[]) => Promise<void>;
+  readonly onRemoveAttachment: (id: string) => void;
 };
 
 const AgentChatPageModelContext = createContext<AgentChatPageModel | null>(null);

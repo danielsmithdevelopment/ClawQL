@@ -70,6 +70,23 @@ describe("Memory exact-path source link selection (T15 step 5)", () => {
         noteUnavailable: false,
       })
     ).toEqual(beyondCapNote);
+
+    // When the note is also in results, prefer directNote so detail metadata (originalAvailable/originalExt) is kept.
+    const enrichedFirstNote: ManagedMemoryResult = {
+      ...firstNote,
+      originalAvailable: true,
+      originalExt: ".pdf",
+      originalFilename: "first.pdf",
+    };
+    expect(
+      resolveSelectedMemoryNote({
+        results: [firstNote],
+        selectedId: firstNote.id,
+        directNote: enrichedFirstNote,
+        requestedNoteId: firstNote.id,
+        noteUnavailable: false,
+      })
+    ).toEqual(enrichedFirstNote);
   });
 
   it("returns null (shows unavailable message) instead of falling back to the first note when missing or unreadable", () => {

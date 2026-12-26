@@ -16,6 +16,8 @@ export type NormalizedRecallHit = {
   snippet: string;
   path?: string;
   title?: string;
+  /** T16: 1-based page number when the matched note carries `<!-- page: N -->` markers. */
+  page?: number | null;
   meta?: Record<string, unknown>;
 };
 
@@ -63,6 +65,7 @@ export function mapVaultResultToNormalizedHit(hit: {
   reason: "keyword" | "link" | "vector" | "structured_predicate";
   linkFrom?: string;
   snippet: string;
+  page?: number | null;
   ifcLabels?: readonly string[];
 }): NormalizedRecallHit {
   const source: NormalizedRecallHit["source"] =
@@ -73,9 +76,11 @@ export function mapVaultResultToNormalizedHit(hit: {
     score: hit.score,
     snippet: hit.snippet,
     path: hit.path,
+    ...(hit.page !== undefined ? { page: hit.page } : {}),
     meta: {
       depth: hit.depth,
       reason: hit.reason,
+      ...(hit.page !== undefined ? { page: hit.page } : {}),
       ...(hit.linkFrom ? { linkFrom: hit.linkFrom } : {}),
       ...(hit.ifcLabels && hit.ifcLabels.length > 0 ? { ifcLabels: [...hit.ifcLabels] } : {}),
     },
