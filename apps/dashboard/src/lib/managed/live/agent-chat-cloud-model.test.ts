@@ -14,7 +14,12 @@ import {
   conversationLimitsForModel,
   historyForCloudModel,
   listCloudModelProvidersEffect,
+  providerContextTokensFromModelRow,
 } from "@/lib/managed/live/agent-chat-cloud-model";
+import {
+  setCloudTurnStopRequestedEffect,
+  touchCloudTurnHeartbeatEffect,
+} from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import { CONTINUITY_CLOUD_MODEL_LOST } from "@/lib/managed/live/agent-chat-continuity";
 import { reconcileOrphanAgentChatSessionsEffect } from "@/lib/managed/live/agent-chat-turn";
 import {
@@ -82,6 +87,10 @@ function liveEnv(home: string, baseUrl: string, extra: NodeJS.ProcessEnv = {}): 
     CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS: extra.CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS ?? "8000",
     ...extra,
   };
+  delete env.CLAWQL_STATE_DATABASE_URL;
+  delete env.CLAWQL_STATE_DATABASE_ADMIN_URL;
+  delete env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
+  return env;
 }
 
 type FakeMode =
@@ -775,18 +784,10 @@ describe("cloud-model turns", () => {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       await Effect.runPromise(
-        mutateAgentChatJournalEffect({
+        setCloudTurnStopRequestedEffect({
           orgId: ORG_A,
+          sessionId: started.id,
           env,
-          mutate: (sessions) => {
-            const current = sessions.find((row) => row.id === started.id);
-            if (!current) return { sessions, result: null };
-            const next = { ...current, turnStopRequestedAt: new Date().toISOString() };
-            return {
-              sessions: sessions.map((row) => (row.id === next.id ? next : row)),
-              result: next,
-            };
-          },
         })
       );
       let current = started;
@@ -805,6 +806,150 @@ describe("cloud-model turns", () => {
       );
     }
   }, 20_000);
+
+  it("marks a dropped provider socket as Cut off but keeps partial text", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const server = createServer((req, res) => {
+      void (async () => {
+        const url = req.url ?? "";
+        if (req.method === "GET" && url.endsWith("/models")) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "cloud-test-model" }] }));
+          return;
+        }
+        await readBody(req);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "Half of an answer" } }] })}\n\n`
+        );
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        req.socket.destroy();
+      })().catch(() => undefined);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    try {
+      const env = liveEnv(home, `http://127.0.0.1:${address.port}/v1`);
+      const session = await sendCloud({ env, orgId: ORG_A, prompt: "Drop mid stream" });
+      expect(session.messages.some((message) => message.text === "Half of an answer")).toBe(true);
+      expect(session.messages.some((message) => message.text === CUT_OFF_LABEL)).toBe(true);
+      expect(
+        session.activity.some(
+          (row) => row.title === CUT_OFF_LABEL && row.detail === CUT_OFF_LABEL
+        )
+      ).toBe(true);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve()))
+      );
+    }
+  });
+
+  it("does not leave the thread working when stop races a just-finished answer", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    const fake = await startFakeProvider({ seen, modeFor: () => "ok" });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      const started = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Finish quickly",
+          providerId: "openai",
+          modelId: "cloud-test-model",
+          orgId: ORG_A,
+          actor: "dana@example.test",
+          env,
+          detach: true,
+        })
+      );
+      await Promise.all([
+        Effect.runPromise(
+          sendAgentChatTurnEffect({
+            prompt: "Finish quickly",
+            sessionId: started.id,
+            providerId: "openai",
+            modelId: "cloud-test-model",
+            orgId: ORG_A,
+            actor: "dana@example.test",
+            env,
+            detach: false,
+            resume: true,
+          })
+        ),
+        Effect.runPromise(
+          stopAgentChatTurnEffect({
+            sessionId: started.id,
+            orgId: ORG_A,
+            actor: "dana@example.test",
+            env,
+          })
+        ),
+      ]);
+      const current = await Effect.runPromise(
+        getAgentChatSessionEffect({ id: started.id, orgId: ORG_A, env })
+      );
+      expect(current?.status).toBe("idle");
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("treats a fresh shared heartbeat as a live cloud turn on another server", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home, "http://127.0.0.1:9");
+    const created = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: ORG_A,
+        env,
+        mutate: (sessions) => {
+          const session = {
+            ...createAgentChatSession({
+              title: "Cloud live",
+              codingAgent: "OpenCode",
+              providerId: "openai",
+              providerLabel: "OpenAI",
+              modelId: "cloud-test-model",
+              createdByUserId: "dana",
+            }),
+            status: "working" as const,
+          };
+          return { sessions: [session, ...sessions], result: session };
+        },
+      })
+    );
+    await Effect.runPromise(
+      touchCloudTurnHeartbeatEffect({
+        orgId: ORG_A,
+        sessionId: created.id,
+        env,
+      })
+    );
+    await Effect.runPromise(reconcileOrphanAgentChatSessionsEffect({ orgId: ORG_A, env }));
+    const fresh = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: created.id, orgId: ORG_A, env })
+    );
+    expect(fresh?.status).toBe("working");
+    expect(fresh?.messages.some((row) => row.text === CONTINUITY_CLOUD_MODEL_LOST)).toBe(false);
+  });
+
+  it("reads Anthropic max_input_tokens for conversation limits", () => {
+    expect(
+      providerContextTokensFromModelRow({ max_input_tokens: 200_000, max_tokens: 8_192 })
+    ).toBe(200_000);
+    const limits = conversationLimitsForModel({
+      modelId: "claude-sonnet",
+      cacheEntry: {
+        models: ["claude-sonnet"],
+        fetchedAt: new Date().toISOString(),
+        contextTokensByModel: { "claude-sonnet": 200_000 },
+        outputTokensByModel: { "claude-sonnet": 8_192 },
+      },
+    });
+    expect(limits.charLimit).toBe(Math.max(32_000, Math.floor(200_000 * 4 * 0.75)));
+  });
 
   it("marks a working cloud thread blocked after console restart", async () => {
     const home = await tempHome();

@@ -14,6 +14,10 @@ import type {
   AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import { isCloudModelProviderId } from "@/lib/managed/live/agent-chat-cloud-model";
+import {
+  cloudTurnHeartbeatFresh,
+  readCloudTurnSignalEffect,
+} from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import { hasLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
 
 export const CONTINUITY_REMOTE_SURVIVED =
@@ -172,7 +176,16 @@ export const evaluateSessionContinuityEffect = (input: {
   never
 > =>
   Effect.gen(function* () {
-    const liveTurnPresent = hasLiveTurn(input.session.id);
+    const env = input.env ?? process.env;
+    const cloudSignal = isCloudModelTurn(input.session)
+      ? yield* readCloudTurnSignalEffect({
+          orgId: input.orgId,
+          sessionId: input.session.id,
+          env,
+        })
+      : null;
+    const liveTurnPresent =
+      hasLiveTurn(input.session.id) || cloudTurnHeartbeatFresh(cloudSignal);
     if (input.session.runnerId?.trim()) {
       return {
         needed: false,

@@ -15,13 +15,16 @@ import {
   evaluateSessionContinuityEffect,
 } from "@/lib/managed/live/agent-chat-continuity";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
+import { setCloudTurnStopRequestedEffect } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import { hasLiveTurn, requestLiveStop } from "@/lib/managed/live/agent-chat-runtime";
 import {
   appendAgentChatActivity,
   appendAgentChatMessage,
   getAgentChatSessionEffect,
   listAgentChatSessionsEffect,
+  mutateAgentChatJournalEffect,
   normalizeAgentChatChange,
+  replaceAgentChatSession,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
@@ -445,26 +448,57 @@ export const stopAgentChatTurnEffect = (input: {
       });
     }
     const stopped = yield* Effect.promise(() => requestLiveStop(input.sessionId));
-    const session = yield* getAgentChatSessionEffect({
-      id: input.sessionId,
+    const stopAt = new Date().toISOString();
+    yield* setCloudTurnStopRequestedEffect({
       orgId: input.orgId,
+      sessionId: input.sessionId,
       env,
+      at: stopAt,
     });
-    if (!session) return yield* Effect.fail(new Error("Session not found"));
-    if (!stopped && session.status !== "working" && session.status !== "waiting_approval") {
-      return session;
-    }
-    const next = {
-      ...appendAgentChatMessage(session, "system", "Stop requested."),
-      status:
-        session.status === "waiting_approval" ? ("waiting_approval" as const) : session.status,
-      turnStopRequestedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
     const saved = yield* Effect.tryPromise({
-      try: () => saveSession(input.orgId, env, next),
+      try: () =>
+        Effect.runPromise(
+          mutateAgentChatJournalEffect({
+            orgId: input.orgId,
+            env,
+            mutate: (sessions) => {
+              const current = sessions.find((row) => row.id === input.sessionId);
+              if (!current) return { sessions, result: null };
+              if (
+                !stopped &&
+                current.status !== "working" &&
+                current.status !== "waiting_approval"
+              ) {
+                return { sessions, result: current };
+              }
+              if (current.status !== "working" && current.status !== "waiting_approval") {
+                return { sessions, result: current };
+              }
+              const alreadyNoted = current.messages.some(
+                (message) => message.role === "system" && message.text === "Stop requested."
+              );
+              const noted = alreadyNoted
+                ? current
+                : appendAgentChatMessage(current, "system", "Stop requested.");
+              const next = {
+                ...noted,
+                status:
+                  current.status === "waiting_approval"
+                    ? ("waiting_approval" as const)
+                    : current.status,
+                turnStopRequestedAt: stopAt,
+                updatedAt: stopAt,
+              };
+              return {
+                sessions: replaceAgentChatSession(sessions, next),
+                result: next,
+              };
+            },
+          })
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    if (!saved) return yield* Effect.fail(new Error("Session not found"));
     // Act first: the stop is already applied. Do not wait on the audit log.
     void auditOrKeep({
       orgId: input.orgId,
