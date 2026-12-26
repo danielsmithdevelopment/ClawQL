@@ -32,6 +32,7 @@ import {
 } from "@/lib/managed/live/agent-chat-runtime";
 import {
   clearAgentChatPartialEffect,
+  flushAgentChatPartialEffect,
   noteAgentChatDeltaEffect,
   readAgentChatPartialEffect,
 } from "@/lib/managed/live/runner-channel-partials";
@@ -106,7 +107,8 @@ const MODEL_LIST_FAIL_TTL_MS = 60 * 1000;
 const MODEL_LIST_FETCH_TIMEOUT_MS = 5_000;
 const DEFAULT_CONVERSATION_MESSAGE_LIMIT = 200;
 const DEFAULT_CONVERSATION_CHAR_LIMIT = 512_000;
-const CHARS_PER_CONTEXT_TOKEN = 4;
+export const CHARS_PER_CONTEXT_TOKEN = 4;
+const MIN_STREAM_OUTPUT_CONTEXT_TOKENS = 256;
 const DEFAULT_STREAM_IDLE_MS = 90_000;
 const CLOUD_TURN_STOP_POLL_MS = 1_000;
 const DEFAULT_CLOUD_OUTPUT_MAX_TOKENS = 4_096;
@@ -236,7 +238,9 @@ export function cloudModelErrorMessage(input: {
       : "The model provider rate-limited this request. Try again shortly.";
   }
   if (
-    /too long|context.?length|maximum context|prompt is too long/i.test(text) ||
+    /too long|context.?length|maximum context|prompt is too long|exceeds?(?:\s+the)?\s+(?:context(?:\s+limit)?|maximum context)/i.test(
+      text
+    ) ||
     status === "413"
   ) {
     return "This conversation is too long for the selected model.";
@@ -650,7 +654,14 @@ export function trimCloudSessionOldestHalf(session: AgentChatSession): AgentChat
   };
 }
 
-function conversationTooLongFromError(error: unknown): boolean {
+export function estimateCloudConversationContextTokens(
+  messages: readonly { readonly content: string }[]
+): number {
+  const chars = messages.reduce((sum, row) => sum + row.content.length, 0);
+  return Math.ceil(chars / CHARS_PER_CONTEXT_TOKEN);
+}
+
+export function conversationTooLongFromError(error: unknown): boolean {
   return /too long/i.test(cloudModelErrorMessage({ error }));
 }
 
@@ -668,11 +679,25 @@ export function cloudStreamMaxTokensForModel(input: {
   readonly providerId: CloudModelProviderId;
   readonly modelId: string;
   readonly cacheEntry?: ModelListCacheEntry | null;
+  readonly conversationMessages?: readonly { readonly content: string }[];
 }): number | undefined {
-  const listed = input.cacheEntry?.outputTokensByModel?.[input.modelId.trim()];
-  if (typeof listed === "number" && listed > 0) return listed;
-  if (input.providerId === "anthropic") return DEFAULT_CLOUD_OUTPUT_MAX_TOKENS;
-  return undefined;
+  const modelKey = input.modelId.trim();
+  const listedOutput = input.cacheEntry?.outputTokensByModel?.[modelKey];
+  const contextTokens = input.cacheEntry?.contextTokensByModel?.[modelKey];
+  let outputCap: number | undefined;
+  if (typeof listedOutput === "number" && listedOutput > 0) {
+    outputCap = listedOutput;
+  } else if (input.providerId === "anthropic") {
+    outputCap = DEFAULT_CLOUD_OUTPUT_MAX_TOKENS;
+  } else {
+    return undefined;
+  }
+  if (typeof contextTokens !== "number" || contextTokens <= 0) return outputCap;
+  const used = input.conversationMessages
+    ? estimateCloudConversationContextTokens(input.conversationMessages)
+    : 0;
+  const remaining = Math.max(MIN_STREAM_OUTPUT_CONTEXT_TOKENS, contextTokens - used);
+  return Math.min(outputCap, remaining);
 }
 
 function createAdapter(spec: CloudModelSpec, apiKey: string, env: NodeJS.ProcessEnv) {
@@ -782,11 +807,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       modelId: input.modelId,
       cacheEntry: modelCache.providers[spec.id],
     });
-    const streamMaxTokens = cloudStreamMaxTokensForModel({
-      providerId: spec.id,
-      modelId: input.modelId,
-      cacheEntry: modelCache.providers[spec.id],
-    });
     yield* clearCloudTurnSignalEffect({
       orgId: input.orgId,
       sessionId: session.id,
@@ -863,6 +883,12 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         role: row.role,
         content: row.content,
       }));
+      const streamMaxTokens = cloudStreamMaxTokensForModel({
+        providerId: spec.id,
+        modelId: input.modelId,
+        cacheEntry: modelCache.providers[spec.id],
+        conversationMessages: chatMessages,
+      });
       partial = "";
       seq = 0;
       promptTokens = 0;
@@ -1003,6 +1029,11 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
     }
 
     idle.dispose();
+    yield* flushAgentChatPartialEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env: input.env,
+    }).pipe(Effect.orElseSucceed(() => undefined));
     const storedPartial = yield* readAgentChatPartialEffect({
       orgId: input.orgId,
       sessionId: session.id,

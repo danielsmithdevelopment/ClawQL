@@ -12,9 +12,12 @@ import {
   ADD_YOUR_API_KEY_MESSAGE,
   CUT_OFF_LABEL,
   OLDER_MESSAGES_LEFT_OUT,
+  CHARS_PER_CONTEXT_TOKEN,
   cloudModelErrorMessage,
   cloudStreamMaxTokensForModel,
   conversationLimitsForModel,
+  conversationTooLongFromError,
+  estimateCloudConversationContextTokens,
   historyForCloudModel,
   listCloudModelProvidersEffect,
   providerContextTokensFromModelRow,
@@ -103,6 +106,7 @@ type FakeMode =
   | "credit"
   | "429"
   | "long"
+  | "exceed-context"
   | "down"
   | "timeout"
   | "assistant-first"
@@ -188,6 +192,11 @@ async function handleFake(
   if (mode === "long") {
     res.writeHead(400, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: { message: "maximum context length exceeded" } }));
+    return;
+  }
+  if (mode === "exceed-context") {
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: { message: "request exceed context limit" } }));
     return;
   }
   if (mode === "down") {
@@ -992,6 +1001,69 @@ describe("cloud-model turns", () => {
         error: new Error("max_tokens is not supported for this model"),
       })
     ).not.toMatch(/too long/i);
+    expect(conversationTooLongFromError(new Error("max_tokens is not supported for this model"))).toBe(
+      false
+    );
+    expect(conversationTooLongFromError(new Error("request exceed context limit"))).toBe(true);
+    expect(
+      cloudModelErrorMessage({
+        error: new Error("input exceeds maximum context length for this model"),
+      })
+    ).toMatch(/too long/i);
+  });
+
+  it("clamps stream max_tokens to remaining context space for a nearly full conversation", () => {
+    const contextTokens = 10_000;
+    const outputCap = 8_192;
+    const nearlyFullChars = (contextTokens - 300) * CHARS_PER_CONTEXT_TOKEN;
+    const filler = "x".repeat(nearlyFullChars);
+    const messages = [
+      { role: "user" as const, content: filler },
+      { role: "assistant" as const, content: "ok" },
+      { role: "user" as const, content: "One more question" },
+    ];
+    const used = estimateCloudConversationContextTokens(messages);
+    const remaining = Math.max(256, contextTokens - used);
+    expect(
+      cloudStreamMaxTokensForModel({
+        providerId: "openai",
+        modelId: "gpt-4o",
+        cacheEntry: {
+          models: ["gpt-4o"],
+          fetchedAt: new Date().toISOString(),
+          contextTokensByModel: { "gpt-4o": contextTokens },
+          outputTokensByModel: { "gpt-4o": outputCap },
+        },
+        conversationMessages: messages,
+      })
+    ).toBe(Math.min(outputCap, remaining));
+    expect(remaining).toBeLessThan(outputCap);
+  });
+
+  it("retries once when the provider reports exceed context limit", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const seen: SeenRequest[] = [];
+    let completionAttempts = 0;
+    const fake = await startFakeProvider({
+      seen,
+      modeFor: () => {
+        completionAttempts += 1;
+        return completionAttempts === 1 ? "exceed-context" : "ok";
+      },
+    });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      let session = await sendCloud({ env, orgId: ORG_A, prompt: "one" });
+      session = await sendCloud({ env, orgId: ORG_A, prompt: "two", sessionId: session.id });
+      session = await sendCloud({ env, orgId: ORG_A, prompt: "three", sessionId: session.id });
+      completionAttempts = 0;
+      session = await sendCloud({ env, orgId: ORG_A, prompt: "four", sessionId: session.id });
+      expect(completionAttempts).toBe(2);
+      expect(session.messages.some((message) => message.text === OLDER_MESSAGES_LEFT_OUT)).toBe(true);
+    } finally {
+      await fake.close();
+    }
   });
 
   it("surfaces an error when the stop signal record cannot be written", async () => {
