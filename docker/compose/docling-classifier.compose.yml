@@ -52,8 +52,17 @@ services:
     read_only: true
     cap_drop:
       - ALL
+    cap_add:
+      - NET_BIND_SERVICE
     security_opt:
       - no-new-privileges:true
+    tmpfs:
+      - /config:size=16m
+      - /data:size=16m
+      - /tmp:size=16m
+    environment:
+      XDG_CONFIG_HOME: /config
+      XDG_DATA_HOME: /data
     command: ["caddy", "reverse-proxy", "--from", ":5001", "--to", "http://docling:5001"]
     ports:
       - "127.0.0.1:5001:5001"

@@ -79,7 +79,13 @@ jobs:
             --name t44-docling-proxy \
             --read-only \
             --cap-drop ALL \
+            --cap-add NET_BIND_SERVICE \
             --security-opt no-new-privileges:true \
+            --tmpfs /config:size=16m \
+            --tmpfs /data:size=16m \
+            --tmpfs /tmp:size=16m \
+            -e XDG_CONFIG_HOME=/config \
+            -e XDG_DATA_HOME=/data \
             -p 127.0.0.1:5001:5001 \
             caddy:2.8.4-alpine \
             caddy reverse-proxy --from :5001 --to http://t44-docling:5001
@@ -92,6 +98,7 @@ jobs:
             fi
             sleep 5
           done
+          docker logs t44-docling-proxy || true
           docker logs t44-docling || true
           exit 1
 

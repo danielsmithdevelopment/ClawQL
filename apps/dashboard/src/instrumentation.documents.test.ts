@@ -30,6 +30,7 @@ describe("dashboard boot resumes waiting document jobs (T44 item #6)", () => {
     cleanupDirs.push(home);
 
     const prevEnv = {
+      NEXT_RUNTIME: process.env.NEXT_RUNTIME,
       CLAWQL_HOME: process.env.CLAWQL_HOME,
       CLAWQL_MANAGED_MULTI_TENANT: process.env.CLAWQL_MANAGED_MULTI_TENANT,
       CLAWQL_MANAGED_DATA_SOURCE: process.env.CLAWQL_MANAGED_DATA_SOURCE,
@@ -41,6 +42,7 @@ describe("dashboard boot resumes waiting document jobs (T44 item #6)", () => {
       CLAWQL_PASSKEY_RP_ID: process.env.CLAWQL_PASSKEY_RP_ID,
     };
 
+    process.env.NEXT_RUNTIME = "nodejs";
     process.env.CLAWQL_HOME = home;
     process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
     process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
