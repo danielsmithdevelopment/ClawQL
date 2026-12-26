@@ -75,12 +75,20 @@ function buildClaims(input: {
   readonly actorSub?: string | null;
   readonly aiProvider?: string | null;
   readonly ownerUserId?: string | null;
+  readonly sessionIfcLabels?: readonly string[] | null;
 }): AtrClaims {
   const orgId = input.orgId.trim();
   const sessionId = input.sessionId.trim();
   const actor = input.actorSub?.trim() || "";
   const aiProvider = input.aiProvider?.trim() || "";
   const ownerUserId = input.ownerUserId?.trim() || "";
+  const sessionIfcLabels = [
+    ...new Set(
+      (input.sessionIfcLabels ?? [])
+        .map((label) => (typeof label === "string" ? label.trim() : ""))
+        .filter(Boolean)
+    ),
+  ];
   return {
     sub: actor || `agent-chat:${sessionId}`,
     role: "operator",
@@ -91,6 +99,7 @@ function buildClaims(input: {
     tokenUse: AGENT_CHAT_TURN_TOKEN_USE,
     ...(aiProvider ? { aiProvider } : {}),
     ...(ownerUserId ? { ownerUserId } : {}),
+    ...(sessionIfcLabels.length > 0 ? { sessionIfcLabels } : {}),
   };
 }
 
@@ -127,6 +136,8 @@ export const mintAgentChatTurnTokenEffect = (input: {
   readonly aiProvider?: string | null;
   /** T43: thread owner. Private notes of this person are visible on the turn. */
   readonly ownerUserId?: string | null;
+  /** T15: untrusted IFC labels from memory notes quoted into this turn. */
+  readonly sessionIfcLabels?: readonly string[] | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly nowMs?: number;
 }): Effect.Effect<AgentChatTurnTokenMintResult, AgentChatTurnTokenError | McpOAuthSigningError> =>
@@ -147,6 +158,7 @@ export const mintAgentChatTurnTokenEffect = (input: {
       actorSub: input.actorSub,
       aiProvider: input.aiProvider,
       ownerUserId: input.ownerUserId,
+      sessionIfcLabels: input.sessionIfcLabels,
     });
     const ttlSeconds = resolveTtlSeconds(env);
     const nowMs = input.nowMs ?? Date.now();

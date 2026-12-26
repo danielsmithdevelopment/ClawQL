@@ -101,6 +101,9 @@ export type AgentChatQueuedPrompt = {
   readonly id: string;
   readonly text: string;
   readonly at: string;
+  /** User id of the person who queued this message; null on legacy rows (searches org notes only). */
+  readonly senderUserId?: string | null;
+  readonly senderIsAdmin?: boolean;
 };
 
 /** Canonical session lifecycle for attention sorting (Track E). */
@@ -296,6 +299,8 @@ export type AgentChatSession = {
   readonly localOnly?: boolean;
   /** T43: thread used a private note or document. Guest links are refused. */
   readonly usedPrivateNote?: boolean;
+  /** T15: whether memory recall runs on turns in this thread. Defaults to true. */
+  readonly memoryEnabled?: boolean;
   /** Last runner event applied to this thread. Old sessions load as 0. */
   readonly runnerEventSeq?: number;
   /** T14: where the cloud-model key came from. Launch records `"org"` only. */
@@ -509,10 +514,13 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
         .filter((prompt) => prompt && typeof prompt === "object")
         .map((prompt) => {
           const item = prompt as Record<string, unknown>;
+          const senderUserId = normalizeOptionalString(item.senderUserId);
           return {
             id: typeof item.id === "string" && item.id ? item.id : newId("q"),
             text: typeof item.text === "string" ? item.text : "",
             at: typeof item.at === "string" && item.at ? item.at : nowIso(),
+            ...(senderUserId ? { senderUserId } : {}),
+            ...(item.senderIsAdmin === true ? { senderIsAdmin: true } : {}),
           };
         })
     : [];
@@ -570,6 +578,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     projectId: normalizeOptionalString(row.projectId),
     localOnly: row.localOnly === true,
     usedPrivateNote: row.usedPrivateNote === true,
+    memoryEnabled: row.memoryEnabled !== false,
     runnerEventSeq:
       typeof row.runnerEventSeq === "number" && Number.isFinite(row.runnerEventSeq)
         ? row.runnerEventSeq
@@ -826,9 +835,7 @@ async function listRunnerHostedQueuedDrainSessions(
     if (!row) continue;
     if (!runnerQueuedDrainRowLooksEligible(row, target)) continue;
     const session = normalizeAgentChatSession(
-      typeof row.encryptedSecrets === "string"
-        ? decryptAgentSessionThread(row, orgId, env)
-        : row
+      typeof row.encryptedSecrets === "string" ? decryptAgentSessionThread(row, orgId, env) : row
     );
     if (
       !isAgentChatSessionListed(session, {
@@ -991,6 +998,7 @@ export function createAgentChatSession(input: {
   readonly repository?: AgentChatRepositoryBinding | null;
   readonly createdByUserId?: string | null;
   readonly parentSessionId?: string | null;
+  readonly memoryEnabled?: boolean;
 }): AgentChatSession {
   const at = nowIso();
   return {
@@ -1030,6 +1038,7 @@ export function createAgentChatSession(input: {
     projectId: null,
     localOnly: false,
     usedPrivateNote: false,
+    memoryEnabled: input.memoryEnabled !== false,
     keySource: null,
     turnStopRequestedAt: null,
   };

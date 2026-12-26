@@ -97,6 +97,7 @@ export const runCodingAgentTurnEffect = (input: {
   >;
   readonly beforeGitRef: string | null;
   readonly beforeUntrackedPaths: readonly string[] | null;
+  readonly sessionIfcLabels?: readonly string[];
 }): Effect.Effect<{ readonly session: AgentChatSession; readonly drain: boolean }, Error> =>
   Effect.gen(function* () {
     const env = input.env;
@@ -121,6 +122,7 @@ export const runCodingAgentTurnEffect = (input: {
       ownerUserId: session.createdByUserId,
       codingAgent: session.codingAgent ?? input.provider.id,
       localModel: false,
+      sessionIfcLabels: input.sessionIfcLabels,
       env,
     });
     const projectTurn = session.localOnly

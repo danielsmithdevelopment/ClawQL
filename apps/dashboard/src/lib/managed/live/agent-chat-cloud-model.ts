@@ -12,6 +12,7 @@ import {
 } from "clawql-inference/plugin";
 import { Effect } from "effect";
 
+import { applyTurnContextToMessages } from "@/lib/managed/live/agent-chat-context";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
 import type { AgentChatProvider } from "@/lib/managed/live/agent-chat-local";
@@ -762,6 +763,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
   readonly session: AgentChatSession;
   readonly provider: AgentChatProvider;
   readonly modelId: string;
+  readonly turnContextText?: string | null;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const spec = specFor(input.provider.id);
@@ -818,10 +820,11 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       env: input.env,
     });
 
-    const secretMessages = historyForCloudModel(session, limits).messages;
-    const secretBlock = inferenceSecretPolicyBlock(
-      secretMessages.map((row) => ({ role: row.role, content: row.content }))
+    const secretMessages = applyTurnContextToMessages(
+      historyForCloudModel(session, limits).messages,
+      input.turnContextText
     );
+    const secretBlock = inferenceSecretPolicyBlock(secretMessages);
     if (secretBlock) {
       endLiveTurn(session.id);
       const blocked = {
@@ -879,10 +882,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
           });
         }
       }
-      const chatMessages = history.messages.map((row) => ({
-        role: row.role,
-        content: row.content,
-      }));
+      const chatMessages = applyTurnContextToMessages(history.messages, input.turnContextText);
       const streamMaxTokens = cloudStreamMaxTokensForModel({
         providerId: spec.id,
         modelId: input.modelId,

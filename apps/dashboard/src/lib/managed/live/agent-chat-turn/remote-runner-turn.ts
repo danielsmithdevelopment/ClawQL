@@ -215,6 +215,7 @@ export const runRemoteRunnerTurnEffect = (input: {
   readonly orgId?: string | null;
   readonly env: NodeJS.ProcessEnv;
   readonly workspaceAbs: string;
+  readonly sessionIfcLabels?: readonly string[];
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const baseUrl = input.host.runnerBaseUrl;
@@ -274,6 +275,7 @@ export const runRemoteRunnerTurnEffect = (input: {
       ownerUserId: session.createdByUserId,
       codingAgent: session.codingAgent,
       localModel: false,
+      sessionIfcLabels: input.sessionIfcLabels,
       env: input.env,
     });
     const remoteWorkspace = yield* assertSessionWorkspaceEffect({
