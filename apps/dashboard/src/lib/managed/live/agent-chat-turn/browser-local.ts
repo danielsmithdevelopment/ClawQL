@@ -114,7 +114,9 @@ export const recordBrowserLocalReplyEffect = (input: {
         }
         const finished = {
           ...appendAgentChatActivity(
-            appendAgentChatMessage(current, "agent", reply),
+            appendAgentChatMessage(current, "agent", reply, {
+              sources: current.pendingTurnSources ?? undefined,
+            }),
             "status",
             "Local turn completed",
             "Completed in the joined browser. The hosted console did not fetch the node.",
@@ -129,6 +131,7 @@ export const recordBrowserLocalReplyEffect = (input: {
           status: "idle" as const,
           reason: null,
           pendingPermission: null,
+          pendingTurnSources: null,
           updatedAt: new Date().toISOString(),
         };
         return {
@@ -226,6 +229,7 @@ export const recordBrowserLocalFailureEffect = (input: {
           status: "blocked" as const,
           reason,
           pendingPermission: null,
+          pendingTurnSources: null,
           updatedAt: new Date().toISOString(),
         };
         return {

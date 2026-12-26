@@ -16,12 +16,12 @@ import { getObsidianVaultPath } from "clawql-memory/vault/config";
 import { handleMemoryIngestToolInput } from "clawql-memory/plugin";
 import { handleAuditToolInput } from "../../mcp/clawql-audit.js";
 import { resolvePluginCompositionFlags } from "../../composition/resolve-plugin-flags.js";
-import { enforceWebhookRateLimit } from "./webhook-rate-limit.js";
+import { enforceWebhookRateLimitAsync } from "./webhook-rate-limit.js";
 import { bearerFromRequest, checkWebhookToken } from "./webhook-token-auth.js";
 
 /** POST **`/observability/langfuse/webhook`** — Langfuse score / trace callback. */
 export async function handleLangfuseEvalWebhookRequest(req: Request, res: Response): Promise<void> {
-  if (!enforceWebhookRateLimit(req, res)) return;
+  if (!(await enforceWebhookRateLimitAsync(req, res))) return;
   const auth = checkWebhookToken({
     expectedEnvName: "CLAWQL_LANGFUSE_WEBHOOK_TOKEN",
     presented: bearerFromRequest(req, "x-langfuse-webhook-token"),

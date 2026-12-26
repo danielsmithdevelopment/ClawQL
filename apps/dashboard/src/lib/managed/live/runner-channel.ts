@@ -5,6 +5,7 @@
  * Commands stay until the runner acknowledges them. Events apply in order.
  */
 import { randomBytes } from "node:crypto";
+import { join } from "node:path";
 
 import {
   decodeSessionEnvelopeEffect,
@@ -12,7 +13,17 @@ import {
   type RunnerToConsoleEnvelope,
   type SessionEnvelope,
 } from "clawql-agents";
-import { readJsonObjectFile, updateJsonObject } from "clawql-core";
+import {
+  deletePostgresJsonObject,
+  listPostgresJsonStatePaths,
+  readJsonObjectFile,
+  resolveStateHome,
+  resolveStateNamespace,
+  shouldUsePostgresJsonState,
+  stateSystemDatabaseUrl,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { Data, Effect } from "effect";
 
 import { firstEffectFailureError } from "@/lib/effect-exit-message";
@@ -144,10 +155,11 @@ const asCursor = (raw: Record<string, unknown> | null): CursorFile => {
 };
 
 const readJsonEffect = (
-  path: string
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<Record<string, unknown> | null, RunnerChannelError> =>
   Effect.tryPromise({
-    try: () => readJsonObjectFile(path),
+    try: () => readJsonObjectFile(path, env),
     catch: () =>
       new RunnerChannelError({
         status: 503,
@@ -204,6 +216,7 @@ const failTurnEffect = (input: {
       env: input.env,
     }).pipe(Effect.orElseSucceed(() => null));
     if (!session || session.status === "done") return;
+    if (session.status === "blocked" && session.reason === RUNNER_NO_RESPONSE) return;
     yield* Effect.tryPromise({
       try: () =>
         saveSession(input.orgId, input.env ?? process.env, {
@@ -216,11 +229,26 @@ const failTurnEffect = (input: {
     }).pipe(Effect.orElseSucceed(() => undefined));
   }).pipe(Effect.orElseSucceed(() => undefined));
 
+export type WatchedRunnerDeadline = {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly nextExpiresAt: string;
+  readonly updatedAt: string;
+};
+
+const RUNNER_WATCH_PREFIX = "Dashboard/runner-channel-watch/";
+
 const watchedRunners = new Map<
   string,
   { orgId: string; runnerId: string; env?: NodeJS.ProcessEnv }
 >();
+/**
+ * Tracks the last deadline written/observed in Postgres per runner so idle
+ * runners polling every 300 ms skip redundant database writes completely.
+ */
+const lastSyncedWatchDeadline = new Map<string, string | null>();
 let expireTimer: ReturnType<typeof setInterval> | null = null;
+let sweeperEnv: NodeJS.ProcessEnv | undefined;
 
 const commandTtlMs = (env: NodeJS.ProcessEnv): number => {
   const raw = Number(env.CLAWQL_RUNNER_COMMAND_TTL_MS ?? "");
@@ -232,6 +260,148 @@ const expireIntervalMs = (env: NodeJS.ProcessEnv): number => {
   return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
 };
 
+function runnerWatchStorePath(runnerId: string, env: NodeJS.ProcessEnv): string {
+  return join(resolveStateHome(env), "Dashboard", "runner-channel-watch", `${runnerId}.json`);
+}
+
+function shouldUseSharedRunnerWatch(
+  env: NodeJS.ProcessEnv,
+  runnerId = "rnr_0000000000000000"
+): boolean {
+  if (!stateSystemDatabaseUrl(env)) return false;
+  return shouldUsePostgresJsonState(runnerWatchStorePath(runnerId, env), env);
+}
+
+function asWatchedRunnerDeadline(
+  raw: Record<string, unknown> | null
+): WatchedRunnerDeadline | null {
+  if (!raw) return null;
+  if (
+    typeof raw.orgId === "string" &&
+    typeof raw.runnerId === "string" &&
+    typeof raw.nextExpiresAt === "string"
+  ) {
+    return {
+      orgId: raw.orgId,
+      runnerId: raw.runnerId,
+      nextExpiresAt: raw.nextExpiresAt,
+      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : raw.nextExpiresAt,
+    };
+  }
+  return null;
+}
+
+function earliestExpirableDeadline(commands: readonly QueuedCommand[]): string | null {
+  let earliestMs = Number.POSITIVE_INFINITY;
+  let earliestIso: string | null = null;
+  for (const command of commands) {
+    if (command.persist === true) continue;
+    const ts = Date.parse(command.expiresAt);
+    if (Number.isFinite(ts) && ts < earliestMs) {
+      earliestMs = ts;
+      earliestIso = command.expiresAt;
+    }
+  }
+  return earliestIso;
+}
+
+const syncSharedRunnerWatchEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly nextExpiresAt: string | null;
+  /** True when this call mutated commands.json so Postgres must reflect the new deadline. */
+  readonly force?: boolean;
+  readonly now?: Date;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (!runnerIdOk(input.runnerId) || !shouldUseSharedRunnerWatch(env, input.runnerId)) return;
+    const cacheKey = `${resolveStateNamespace(env)}:${input.orgId}:${input.runnerId}`;
+    const hasCached = lastSyncedWatchDeadline.has(cacheKey);
+    const cached = lastSyncedWatchDeadline.get(cacheKey);
+    if (!input.force && hasCached && cached === input.nextExpiresAt) {
+      return;
+    }
+    const path = runnerWatchStorePath(input.runnerId, env);
+    const updatedAt = (input.now ?? new Date()).toISOString();
+    yield* Effect.tryPromise({
+      try: async () => {
+        if (input.nextExpiresAt === null) {
+          if (!input.force && !hasCached) {
+            const existing = await readJsonObjectFile(path, env);
+            if (!existing) {
+              lastSyncedWatchDeadline.set(cacheKey, null);
+              return;
+            }
+          }
+          await deletePostgresJsonObject(path, env);
+          lastSyncedWatchDeadline.set(cacheKey, null);
+          return;
+        }
+        await writeJsonObjectFileAtomic(
+          path,
+          {
+            orgId: input.orgId,
+            runnerId: input.runnerId,
+            nextExpiresAt: input.nextExpiresAt,
+            updatedAt,
+          },
+          { env }
+        );
+        lastSyncedWatchDeadline.set(cacheKey, input.nextExpiresAt);
+      },
+      catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+    }).pipe(
+      Effect.catch((err) =>
+        Effect.sync(() => {
+          console.error(`[runner-channel] shared watch sync failed: ${err.message || String(err)}`);
+        })
+      )
+    );
+  });
+
+/** List runners currently tracked for offline command expiry. */
+export const listWatchedRunnersEffect = (input?: {
+  readonly orgId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<readonly WatchedRunnerDeadline[]> =>
+  Effect.gen(function* () {
+    const env = input?.env ?? process.env;
+    const filterOrg = input?.orgId?.trim() || null;
+    if (shouldUseSharedRunnerWatch(env)) {
+      const home = resolveStateHome(env);
+      const paths = yield* Effect.tryPromise({
+        try: () => listPostgresJsonStatePaths(env),
+        catch: () => [] as string[],
+      }).pipe(Effect.orElseSucceed(() => [] as string[]));
+      const watchPaths = paths.filter((rel) => rel.startsWith(RUNNER_WATCH_PREFIX));
+      const rows: WatchedRunnerDeadline[] = [];
+      for (const rel of watchPaths) {
+        const raw = yield* Effect.tryPromise({
+          try: () => readJsonObjectFile(join(home, rel), env),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        const parsed = asWatchedRunnerDeadline(raw);
+        if (!parsed) continue;
+        if (filterOrg && parsed.orgId !== filterOrg) continue;
+        rows.push(parsed);
+      }
+      return rows;
+    }
+    const local: WatchedRunnerDeadline[] = [];
+    for (const row of watchedRunners.values()) {
+      if (filterOrg && row.orgId !== filterOrg) continue;
+      local.push({
+        orgId: row.orgId,
+        runnerId: row.runnerId,
+        nextExpiresAt: new Date(0).toISOString(),
+        updatedAt: new Date(0).toISOString(),
+      });
+    }
+    return local;
+  });
+
 /** Test helper. */
 export const watchedRunnerCountForTests = (): number => watchedRunners.size;
 
@@ -239,7 +409,32 @@ export const watchedRunnerCountForTests = (): number => watchedRunners.size;
 export const resetRunnerChannelTimersForTests = (): void => {
   if (expireTimer) clearInterval(expireTimer);
   expireTimer = null;
+  sweeperEnv = undefined;
   watchedRunners.clear();
+  lastSyncedWatchDeadline.clear();
+};
+
+/**
+ * Start the periodic offline-runner command expiry sweeper if not already active.
+ * In Postgres mode, ticks sweep the shared watch store so any replica expires
+ * overdue commands even if the enqueueing replica died.
+ */
+export const ensureRunnerExpirySweeperStarted = (env: NodeJS.ProcessEnv = process.env): void => {
+  sweeperEnv = env;
+  if (expireTimer) return;
+  expireTimer = setInterval(() => {
+    const activeEnv = sweeperEnv ?? process.env;
+    if (shouldUseSharedRunnerWatch(activeEnv)) {
+      void Effect.runPromise(sweepExpiredRunnerCommandsEffect({ env: activeEnv })).catch(
+        () => undefined
+      );
+      return;
+    }
+    for (const row of watchedRunners.values()) {
+      void Effect.runPromise(expireRunnerCommandsEffect(row)).catch(() => undefined);
+    }
+  }, expireIntervalMs(env));
+  expireTimer.unref?.();
 };
 
 const watchRunnerCommands = (input: {
@@ -253,13 +448,7 @@ const watchRunnerCommands = (input: {
     runnerId: input.runnerId,
     env: input.env,
   });
-  if (expireTimer) return;
-  expireTimer = setInterval(() => {
-    for (const row of watchedRunners.values()) {
-      void Effect.runPromise(expireRunnerCommandsEffect(row)).catch(() => undefined);
-    }
-  }, expireIntervalMs(env));
-  expireTimer.unref?.();
+  ensureRunnerExpirySweeperStarted(env);
 };
 
 export const expireRunnerCommandsEffect = (input: {
@@ -269,29 +458,66 @@ export const expireRunnerCommandsEffect = (input: {
   readonly now?: Date;
 }): Effect.Effect<void, RunnerChannelError> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
     const now = input.now ?? new Date();
-    const raw = yield* readJsonEffect(path);
-    if (!raw) return;
+    const raw = yield* readJsonEffect(path, env);
+    if (!raw) {
+      watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+      yield* syncSharedRunnerWatchEffect({
+        orgId: input.orgId,
+        runnerId: input.runnerId,
+        nextExpiresAt: null,
+        now,
+        env,
+      });
+      return;
+    }
     const file = asCommands(raw);
     const expired = file.commands.filter(
       (command) => command.persist !== true && Date.parse(command.expiresAt) <= now.getTime()
     );
     if (expired.length === 0) {
       if (file.commands.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+      const nextDeadline = earliestExpirableDeadline(file.commands);
+      if (!nextDeadline) {
+        yield* syncSharedRunnerWatchEffect({
+          orgId: input.orgId,
+          runnerId: input.runnerId,
+          nextExpiresAt: null,
+          now,
+          env,
+        });
+      }
       return;
     }
+    let removedExpired: QueuedCommand[] = [];
+    let remainingCount = 0;
+    let nextDeadline: string | null = null;
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => {
-          const latest = asCommands(current);
-          return {
-            nextSeq: latest.nextSeq,
-            commands: latest.commands.filter(
-              (command) => command.persist === true || Date.parse(command.expiresAt) > now.getTime()
-            ),
-          };
-        }),
+        updateJsonObject(
+          path,
+          (current) => {
+            removedExpired = [];
+            const latest = asCommands(current);
+            const kept: QueuedCommand[] = [];
+            for (const command of latest.commands) {
+              if (command.persist === true || Date.parse(command.expiresAt) > now.getTime()) {
+                kept.push(command);
+              } else {
+                removedExpired.push(command);
+              }
+            }
+            remainingCount = kept.length;
+            nextDeadline = earliestExpirableDeadline(kept);
+            return {
+              nextSeq: latest.nextSeq,
+              commands: kept,
+            };
+          },
+          env
+        ),
       catch: () =>
         new RunnerChannelError({
           status: 503,
@@ -299,29 +525,98 @@ export const expireRunnerCommandsEffect = (input: {
         }),
     });
     const failedTurnSessions = new Set(
-      expired
+      removedExpired
         .filter((command) => command.envelope.event.type !== "control.invoke")
         .map((command) => command.sessionId)
     );
     for (const sessionId of failedTurnSessions) {
       yield* failTurnEffect({ orgId: input.orgId, sessionId, env: input.env });
     }
-    const remaining = asCommands(yield* readJsonEffect(path));
-    if (remaining.commands.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+    if (remainingCount === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+    yield* syncSharedRunnerWatchEffect({
+      orgId: input.orgId,
+      runnerId: input.runnerId,
+      nextExpiresAt: nextDeadline,
+      force: true,
+      now,
+      env,
+    });
+  });
+
+/**
+ * Sweep overdue offline-runner commands across all watched runners (or one org).
+ * In Postgres mode, reads per-runner `Dashboard/runner-channel-watch/<runnerId>.json`
+ * entries so Server B expires commands enqueued by Server A even after Server A died.
+ */
+export const sweepExpiredRunnerCommandsEffect = (input?: {
+  readonly orgId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<{ readonly checked: number; readonly expiredRunners: number }> =>
+  Effect.gen(function* () {
+    const env = input?.env ?? process.env;
+    const now = input?.now ?? new Date();
+    const filterOrg = input?.orgId?.trim() || null;
+
+    if (shouldUseSharedRunnerWatch(env)) {
+      const watched = yield* listWatchedRunnersEffect({ orgId: filterOrg ?? undefined, env });
+      const due = watched.filter((row) => {
+        const ts = Date.parse(row.nextExpiresAt);
+        return !Number.isFinite(ts) || ts <= now.getTime();
+      });
+      let expiredRunners = 0;
+      for (const row of due) {
+        const ok = yield* expireRunnerCommandsEffect({
+          orgId: row.orgId,
+          runnerId: row.runnerId,
+          env,
+          now,
+        }).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false))
+        );
+        if (ok) expiredRunners += 1;
+      }
+      return { checked: watched.length, expiredRunners };
+    }
+
+    let checked = 0;
+    let expiredRunners = 0;
+    for (const row of [...watchedRunners.values()]) {
+      if (filterOrg && row.orgId !== filterOrg) continue;
+      checked += 1;
+      const ok = yield* expireRunnerCommandsEffect({
+        orgId: row.orgId,
+        runnerId: row.runnerId,
+        env: row.env ?? env,
+        now,
+      }).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false))
+      );
+      if (ok) expiredRunners += 1;
+    }
+    return { checked, expiredRunners };
   });
 
 export const expireRunnerCommandsForSessionEffect = (input: {
   readonly orgId: string;
   readonly session: AgentChatSession;
   readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
 }): Effect.Effect<AgentChatSession, RunnerChannelError> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (shouldUseSharedRunnerWatch(env)) {
+      ensureRunnerExpirySweeperStarted(env);
+    }
     const runnerId = input.session.runnerId?.trim() ?? "";
     if (!runnerId) return input.session;
     yield* expireRunnerCommandsEffect({
       orgId: input.orgId,
       runnerId,
       env: input.env,
+      now: input.now,
     });
     const loaded = yield* getAgentChatSessionEffect({
       id: input.session.id,
@@ -343,6 +638,7 @@ export const enqueueRunnerCommandsEffect = (input: {
 }): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
   Effect.gen(function* () {
     if (input.envelopes.length === 0) return [];
+    const env = input.env ?? process.env;
     yield* expireRunnerCommandsEffect(input);
     const sessionId = input.envelopes[0]!.sessionId;
     const session = yield* getAgentChatSessionEffect({
@@ -372,28 +668,40 @@ export const enqueueRunnerCommandsEffect = (input: {
         : commandTtlMs(input.env ?? process.env);
     let queued: QueuedCommand[] = [];
     let full = false;
+    let nextDeadline: string | null = null;
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => {
-          const file = asCommands(current);
-          full = file.commands.length + input.envelopes.length > RUNNER_COMMAND_LIMIT;
-          if (full) return { nextSeq: file.nextSeq, commands: file.commands };
-          queued = input.envelopes.map((envelope, index) => ({
-            seq: file.nextSeq + index,
-            commandId: `cmd_${randomBytes(8).toString("hex")}`,
-            sessionId: envelope.sessionId,
-            createdAt: now.toISOString(),
-            expiresAt: input.persist
-              ? "9999-12-31T00:00:00.000Z"
-              : new Date(now.getTime() + effectiveTtlMs).toISOString(),
-            persist: input.persist === true,
-            envelope: { ...envelope, seq: file.nextSeq + index },
-          }));
-          return {
-            nextSeq: file.nextSeq + queued.length,
-            commands: [...file.commands, ...queued],
-          };
-        }),
+        updateJsonObject(
+          path,
+          (current) => {
+            queued = [];
+            full = false;
+            const file = asCommands(current);
+            full = file.commands.length + input.envelopes.length > RUNNER_COMMAND_LIMIT;
+            if (full) {
+              nextDeadline = earliestExpirableDeadline(file.commands);
+              return { nextSeq: file.nextSeq, commands: file.commands };
+            }
+            queued = input.envelopes.map((envelope, index) => ({
+              seq: file.nextSeq + index,
+              commandId: `cmd_${randomBytes(8).toString("hex")}`,
+              sessionId: envelope.sessionId,
+              createdAt: now.toISOString(),
+              expiresAt: input.persist
+                ? "9999-12-31T00:00:00.000Z"
+                : new Date(now.getTime() + effectiveTtlMs).toISOString(),
+              persist: input.persist === true,
+              envelope: { ...envelope, seq: file.nextSeq + index },
+            }));
+            const nextCommands = [...file.commands, ...queued];
+            nextDeadline = earliestExpirableDeadline(nextCommands);
+            return {
+              nextSeq: file.nextSeq + queued.length,
+              commands: nextCommands,
+            };
+          },
+          env
+        ),
       catch: () =>
         new RunnerChannelError({
           status: 503,
@@ -406,6 +714,13 @@ export const enqueueRunnerCommandsEffect = (input: {
       );
     }
     watchRunnerCommands(input);
+    yield* syncSharedRunnerWatchEffect({
+      orgId: input.orgId,
+      runnerId: input.runnerId,
+      nextExpiresAt: nextDeadline,
+      now,
+      env,
+    });
     return queued;
   });
 
@@ -446,39 +761,60 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
   readonly now?: Date;
 }): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const now = input.now ?? new Date();
+    if (shouldUseSharedRunnerWatch(env)) {
+      ensureRunnerExpirySweeperStarted(env);
+    }
     yield* expireRunnerCommandsEffect({ ...input, now });
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
-    const raw = yield* readJsonEffect(path);
+    const raw = yield* readJsonEffect(path, env);
     const file = asCommands(raw);
     const notExpired = (command: QueuedCommand): boolean =>
       command.persist === true || Date.parse(command.expiresAt) > now.getTime();
     if (input.ack != null && Number.isFinite(input.ack)) {
       const ack = input.ack;
       if (file.commands.some((command) => command.seq <= ack)) {
+        let remaining: QueuedCommand[] = [];
+        let nextDeadline: string | null = null;
         yield* Effect.tryPromise({
           try: () =>
-            updateJsonObject(path, (current) => {
-              const latest = asCommands(current);
-              return {
-                nextSeq: latest.nextSeq,
-                commands: latest.commands.filter((command) => command.seq > ack),
-              };
-            }),
+            updateJsonObject(
+              path,
+              (current) => {
+                const latest = asCommands(current);
+                remaining = latest.commands.filter((command) => command.seq > ack);
+                nextDeadline = earliestExpirableDeadline(remaining);
+                return {
+                  nextSeq: latest.nextSeq,
+                  commands: remaining,
+                };
+              },
+              env
+            ),
           catch: () =>
             new RunnerChannelError({
               status: 503,
               body: { error: "The channel is temporarily unavailable" },
             }),
         });
-        const updated = yield* readJsonEffect(path);
-        const remaining = asCommands(updated).commands.filter(notExpired);
-        if (remaining.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
-        return remaining;
+        const activeRemaining = remaining.filter(notExpired);
+        if (activeRemaining.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+        yield* syncSharedRunnerWatchEffect({
+          orgId: input.orgId,
+          runnerId: input.runnerId,
+          nextExpiresAt: nextDeadline,
+          force: true,
+          now,
+          env,
+        });
+        return activeRemaining;
       }
     }
     const active = file.commands.filter(notExpired);
-    if (active.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+    if (active.length === 0) {
+      watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+    }
     return active;
   });
 
@@ -521,9 +857,8 @@ export const waitForRunnerCommandsEffect = (input: {
           if (touchExit._tag === "Failure") {
             throw runnerAuthFailure(firstEffectFailureError(touchExit.cause));
           }
-          const { drainHostedQueuedPromptsForRunnerEffect } = await import(
-            "@/lib/managed/live/agent-chat-turn/hosted-runner-turn"
-          );
+          const { drainHostedQueuedPromptsForRunnerEffect } =
+            await import("@/lib/managed/live/agent-chat-turn/hosted-runner-turn");
           await Effect.runPromise(
             drainHostedQueuedPromptsForRunnerEffect({
               orgId: touchExit.value.orgId,
@@ -546,7 +881,7 @@ const readCursorEffect = (input: {
 }): Effect.Effect<CursorFile, RunnerChannelError> =>
   Effect.gen(function* () {
     const path = yield* channelPathEffect({ ...input, file: "events-cursor.json" });
-    return asCursor(yield* readJsonEffect(path));
+    return asCursor(yield* readJsonEffect(path, input.env ?? process.env));
   });
 
 export type ApplyRunnerEventsResult =
@@ -741,16 +1076,20 @@ const writeCursorEffect = (input: {
     });
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => {
-          const file = asCursor(current);
-          const previous = file.sessions[input.sessionId] ?? 0;
-          return {
-            sessions: {
-              ...file.sessions,
-              [input.sessionId]: Math.max(previous, input.seq),
-            },
-          };
-        }),
+        updateJsonObject(
+          path,
+          (current) => {
+            const file = asCursor(current);
+            const previous = file.sessions[input.sessionId] ?? 0;
+            return {
+              sessions: {
+                ...file.sessions,
+                [input.sessionId]: Math.max(previous, input.seq),
+              },
+            };
+          },
+          input.env ?? process.env
+        ),
       catch: () =>
         new RunnerChannelError({
           status: 503,

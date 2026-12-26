@@ -60,6 +60,7 @@ export type AgentChatPostBody = {
   ttlHours?: number;
   linkId?: string;
   memoryEnabled?: boolean;
+  visibility?: "private" | "org";
 };
 
 export type AgentChatOrgAuth = Extract<

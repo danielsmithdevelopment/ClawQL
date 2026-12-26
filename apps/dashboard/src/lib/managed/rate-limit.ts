@@ -67,6 +67,11 @@
  * needed so spoofed IPs cannot grow memory unboundedly. Per-user buckets still apply
  * on signed-in routes when `userId` is passed.
  */
+import {
+  consumePostgresRateLimit,
+  stateDatabaseUrl,
+  stateSystemDatabaseUrl,
+} from "clawql-core";
 import { Data, Effect } from "effect";
 
 export type ManagedRateLimitRoute =
@@ -420,11 +425,77 @@ export function rateLimitedResponse(route: ManagedRateLimitRoute, retryAfterSec:
   );
 }
 
+const RATE_LIMIT_WINDOW_MS = 60_000;
+
+function shouldUseSharedPostgresRateLimit(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(stateDatabaseUrl(env) && stateSystemDatabaseUrl(env));
+}
+
+/**
+ * Shared async rate-limit check. Uses atomic per-key upserts in Postgres
+ * `clawql_rate_limits` when `CLAWQL_STATE_DATABASE_URL` (+ system URL) is
+ * configured so multiple console replicas enforce ONE shared quota with no
+ * cross-customer row contention; falls back to in-process buckets otherwise
+ * or on transient database errors.
+ */
+export async function enforceManagedRateLimitAsync(
+  input: EnforceManagedRateLimitInput
+): Promise<Response | null> {
+  const env = input.env ?? process.env;
+  if (!shouldUseSharedPostgresRateLimit(env)) {
+    return enforceManagedRateLimit(input);
+  }
+  const budgets = managedRateLimitBudgets(input.route, env);
+  const now = input.nowMs ?? Date.now();
+  const ip = clientIpFromRequest(input.req, env);
+  const userId = input.userId?.trim() || null;
+  if (ip === UNKNOWN_CLIENT_IP && !userId) return null;
+
+  try {
+    if (ip !== UNKNOWN_CLIENT_IP) {
+      const ipRes = await consumePostgresRateLimit({
+        scope: `console:${input.route}:ip`,
+        bucketKey: ip,
+        windowMs: RATE_LIMIT_WINDOW_MS,
+        limit: budgets.ipPerMin,
+        nowMs: now,
+        env,
+      });
+      if (!ipRes.allowed) {
+        return rateLimitedResponse(input.route, ipRes.retryAfterSec);
+      }
+    }
+
+    if (userId) {
+      const userRes = await consumePostgresRateLimit({
+        scope: `console:${input.route}:user`,
+        bucketKey: userId,
+        windowMs: RATE_LIMIT_WINDOW_MS,
+        limit: budgets.userPerMin,
+        nowMs: now,
+        env,
+      });
+      if (!userRes.allowed) {
+        return rateLimitedResponse(input.route, userRes.retryAfterSec);
+      }
+    }
+
+    return null;
+  } catch (err) {
+    console.error(
+      `[managed-rate-limit] Postgres bucket update failed for ${input.route}; falling back to local bucket: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+    return enforceManagedRateLimit(input);
+  }
+}
+
 /** Effect form — fails with ManagedRateLimitError when limited. */
 export const enforceManagedRateLimitEffect = (
   input: EnforceManagedRateLimitInput
 ): Effect.Effect<void, ManagedRateLimitError> =>
-  Effect.sync(() => enforceManagedRateLimit(input)).pipe(
+  Effect.promise(() => enforceManagedRateLimitAsync(input)).pipe(
     Effect.flatMap((res) => {
       if (!res) return Effect.void;
       return Effect.fail(

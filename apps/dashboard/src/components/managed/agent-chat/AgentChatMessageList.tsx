@@ -154,6 +154,8 @@ export function AgentChatMessageList() {
     repositoryReady,
     threadLocked,
     onRequestPullRequest,
+    onToggleMemory,
+    onOpenSaveToMemory,
   } = useAgentChatPageModel();
   return (
     <>
@@ -214,7 +216,22 @@ export function AgentChatMessageList() {
                   {selected.updatedAt ? ` · ${relativeThreadTime(selected.updatedAt)}` : ""}
                 </p>
               </div>
-              <Badge variant="outline">{statusLabel(selected.status)}</Badge>
+              <div className="flex shrink-0 items-center gap-2">
+                <label
+                  className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground"
+                  data-testid="agent-chat-memory-toggle-label"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected.memoryEnabled !== false}
+                    disabled={busy}
+                    data-testid="agent-chat-memory-toggle"
+                    onChange={(event) => void onToggleMemory(event.target.checked)}
+                  />
+                  <span>Memory</span>
+                </label>
+                <Badge variant="outline">{statusLabel(selected.status)}</Badge>
+              </div>
             </div>
             {selected.repository ||
             selected.workspaceLabel ||
@@ -388,7 +405,11 @@ export function AgentChatMessageList() {
                         messageId={message.id}
                         scrollAnchor={message.role === "operator"}
                       >
-                        <ThreadMessage message={message} agentLabel={sessionLabel(selected)} />
+                        <ThreadMessage
+                          message={message}
+                          agentLabel={sessionLabel(selected)}
+                          onSaveToMemory={message.role === "agent" ? onOpenSaveToMemory : undefined}
+                        />
                       </MessageScrollerItem>
                     ))}
                     {partialReply ? (

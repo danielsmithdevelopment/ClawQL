@@ -84,7 +84,7 @@ export const listManagedAuditEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const orgId = input.orgId.trim();
-    const runtime = yield* listSupportAuditRuntimeEffect(orgId);
+    const runtime = yield* listSupportAuditRuntimeEffect(orgId, env);
     const runtimeRows: ManagedAuditEntry[] = runtime.map((e) => ({
       id: e.id,
       time: e.time,

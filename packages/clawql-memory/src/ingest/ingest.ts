@@ -99,6 +99,13 @@ export type MemoryIngestInput = {
   /** When true (default), append a new section to an existing page; duplicate payloads are skipped. */
   append?: boolean;
   /**
+   * When true, always pick a new unused vault path (e.g. `summary-2.md`) instead of
+   * overwriting or appending to an existing note with the same title.
+   */
+  createNew?: boolean;
+  /** IFC / policy labels written atomically into frontmatter on initial write (e.g. `data:local-only`). */
+  ifcLabels?: string[];
+  /**
    * Post-write derived-index rebuilds (canonical write remains the vault Markdown).
    * - `embeddings`: ensure memory.db sync (chunk + embedding refresh) ran; default true when memory.db is on
    */
@@ -279,6 +286,7 @@ function buildFrontmatter(title: string, input: MemoryIngestInput, when: string)
     sources: input.sources,
     ownerUserId: input.ownerUserId,
     visibility: input.visibility,
+    ifcLabels: input.ifcLabels,
     noteId: randomNoteId(),
   });
 }
@@ -433,6 +441,7 @@ async function resolveIngestRel(
       return rel;
     }
     if (!existing) return rel;
+    if (effective.createNew === true) continue;
     if (!canReadNoteMarkdown(existing, requester)) continue;
     const access = noteAccessFromMarkdown(existing);
     if (ingestPrivate && access.visibility === "org") continue;

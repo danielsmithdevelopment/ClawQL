@@ -27,7 +27,10 @@ import {
   fetchHostedBrowserFrame,
   readHostedBrowserStatus,
 } from "@/lib/managed/live/agent-chat-hosted-browser";
-import { expireRunnerCommandsForSessionEffect } from "@/lib/managed/live/runner-channel";
+import {
+  expireRunnerCommandsForSessionEffect,
+  sweepExpiredRunnerCommandsEffect,
+} from "@/lib/managed/live/runner-channel";
 import {
   listAgentChatProvidersEffect,
   noteAgentChatConsoleRestartEffect,
@@ -45,7 +48,7 @@ import {
   resolveAgentChatPostHandler,
   type AgentChatPostBody,
 } from "@/lib/managed/agent-chat-actions";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 import {
   hostedExecutionBlockedBody,
   isHostedExecutionBlocked,
@@ -431,7 +434,12 @@ export async function GET(req: Request) {
 
   const reconciled = await Effect.runPromiseExit(
     reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId }).pipe(
-      Effect.flatMap(() => reconcileBlockedAgentChatSessionsEffect({ orgId: auth.session.orgId }))
+      Effect.flatMap(() => reconcileBlockedAgentChatSessionsEffect({ orgId: auth.session.orgId })),
+      Effect.tap(() =>
+        sweepExpiredRunnerCommandsEffect({ orgId: auth.session.orgId }).pipe(
+          Effect.orElseSucceed(() => undefined)
+        )
+      )
     )
   );
   if (reconciled._tag === "Failure") {
@@ -496,7 +504,7 @@ export async function POST(req: Request) {
     body.action === "pty_input" ||
     body.action === "pty_resize" ||
     body.action === "pty_read";
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: terminalAction ? "agent-chat-terminal" : "agent-chat",
     userId: auth.session.userId,

@@ -159,7 +159,7 @@ export const deleteExpiredControlResultsEffect = (input: {
           const filePath = join(dirPath, name);
           let row: Record<string, unknown> | null;
           try {
-            row = await readJsonObjectFile(filePath);
+            row = await readJsonObjectFile(filePath, env);
           } catch {
             continue;
           }
@@ -171,7 +171,7 @@ export const deleteExpiredControlResultsEffect = (input: {
                 Number.isFinite(Date.parse(row.at)) &&
                 Date.parse(row.at) + RUNNER_CONTROL_RESULT_TTL_MS <= nowMs;
           if (!expired) continue;
-          if (await deleteJsonObjectFile(filePath)) deleted += 1;
+          if (await deleteJsonObjectFile(filePath, env)) deleted += 1;
         }
         return deleted;
       },
@@ -232,7 +232,7 @@ export const rememberRunnerControlResultEffect = (input: {
       encryptedResult,
     };
     yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, record),
+      try: () => writeJsonObjectFileAtomic(path, record, { env }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     // Opportunistically sweep expired unread results so stale rows never accumulate.
@@ -267,7 +267,7 @@ export const takeRunnerControlResultEffect = (input: {
       env,
     });
     const raw = yield* Effect.tryPromise({
-      try: () => takeJsonObjectFile(path),
+      try: () => takeJsonObjectFile(path, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (!raw) return null;

@@ -6,6 +6,7 @@ import {
   clientIpFromForwardedFor,
   clientIpFromRequest,
   enforceManagedRateLimit,
+  enforceManagedRateLimitAsync,
   enforceManagedRateLimitEffect,
   managedRateLimitBucketCountForTests,
   managedRateLimitBudgets,
@@ -352,5 +353,35 @@ describe("managed rate-limit token bucket", () => {
     });
     expect(scaled.userPerMin).toBe(base.userPerMin * 2);
     expect(scaled.ipPerMin).toBe(base.ipPerMin * 2);
+  });
+
+  it("enforceManagedRateLimitAsync enforces limits in local file mode without Postgres", async () => {
+    const env: NodeJS.ProcessEnv = {
+      CLAWQL_CLIENT_IP_SOURCE: "cloudflare",
+      CLAWQL_CONSOLE_RATE_LIMIT_ORG_EXPORT_PER_MIN: "3",
+      CLAWQL_CONSOLE_RATE_LIMIT_ORG_EXPORT_IP_PER_MIN: "10",
+    };
+    const mk = () =>
+      new Request("http://127.0.0.1/org/export", {
+        method: "POST",
+        headers: { "cf-connecting-ip": "198.51.100.88" },
+      });
+
+    expect(
+      await enforceManagedRateLimitAsync({ req: mk(), route: "org-export", userId: "u-async", env })
+    ).toBeNull();
+    expect(
+      await enforceManagedRateLimitAsync({ req: mk(), route: "org-export", userId: "u-async", env })
+    ).toBeNull();
+    expect(
+      await enforceManagedRateLimitAsync({ req: mk(), route: "org-export", userId: "u-async", env })
+    ).toBeNull();
+    const blocked = await enforceManagedRateLimitAsync({
+      req: mk(),
+      route: "org-export",
+      userId: "u-async",
+      env,
+    });
+    expect(blocked?.status).toBe(429);
   });
 });
