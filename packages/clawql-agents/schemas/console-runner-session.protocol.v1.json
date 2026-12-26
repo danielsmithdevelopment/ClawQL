@@ -151,6 +151,9 @@
                   "projectId": {
                     "type": "string"
                   },
+                  "ownerUserId": {
+                    "type": "string"
+                  },
                   "lastSeq": {
                     "anyOf": [
                       {
@@ -291,6 +294,72 @@
                   }
                 },
                 "required": ["type", "permissionId", "outcome", "argumentDigest", "highTierProof"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["control.invoke"]
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "ownerUserId": {
+                    "type": "string"
+                  },
+                  "command": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["workspace.files.list"]
+                          }
+                        },
+                        "required": ["kind"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["workspace.file.read"]
+                          },
+                          "path": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "path"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["workspace.file.write"]
+                          },
+                          "path": {
+                            "type": "string"
+                          },
+                          "content": {
+                            "type": "string"
+                          },
+                          "ifMatchContentHash": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "path", "content", "ifMatchContentHash"],
+                        "additionalProperties": true
+                      }
+                    ]
+                  }
+                },
+                "required": ["type", "requestId", "ownerUserId", "command"],
                 "additionalProperties": true
               }
             ]
@@ -636,6 +705,43 @@
                   }
                 },
                 "required": ["type", "seqAck"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["control.result"]
+                  },
+                  "requestId": {
+                    "type": "string"
+                  },
+                  "ok": {
+                    "type": "boolean"
+                  },
+                  "error": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "payloadJson": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["type", "requestId", "ok", "error", "payloadJson"],
                 "additionalProperties": true
               }
             ]
