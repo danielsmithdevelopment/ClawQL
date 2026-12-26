@@ -544,6 +544,20 @@
                 "properties": {
                   "type": {
                     "type": "string",
+                    "enum": ["change.remove"]
+                  },
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": ["type", "path"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
                     "enum": ["permission.request"]
                   },
                   "permissionId": {

@@ -83,6 +83,8 @@ export function readRunnerCredentials(
 export function clearRunnerCredentials(env: NodeJS.ProcessEnv = process.env): void {
   const path = join(runnerDir(env), "credentials.json");
   if (existsSync(path)) rmSync(path);
+  const memory = join(runnerDir(env), "thread-memory.json");
+  if (existsSync(memory)) rmSync(memory);
 }
 
 function projectsPath(env: NodeJS.ProcessEnv): string {
@@ -268,4 +270,134 @@ export function listOutbox(env: NodeJS.ProcessEnv = process.env): { name: string
 export function removeOutbox(name: string, env: NodeJS.ProcessEnv = process.env): void {
   const path = join(ensureRunnerDir(env), "outbox", name);
   if (existsSync(path)) rmSync(path);
+}
+
+type ThreadMemoryFile = {
+  readonly sessions: Record<
+    string,
+    {
+      readonly acpSessionId?: string | null;
+      readonly transcript?: readonly {
+        readonly role: "user" | "assistant";
+        readonly text: string;
+      }[];
+      readonly changePaths?: readonly string[];
+    }
+  >;
+};
+
+function threadMemoryPath(env: NodeJS.ProcessEnv): string {
+  return join(ensureRunnerDir(env), "thread-memory.json");
+}
+
+function readThreadMemory(env: NodeJS.ProcessEnv): ThreadMemoryFile {
+  const path = join(runnerDir(env), "thread-memory.json");
+  if (!existsSync(path)) return { sessions: {} };
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as ThreadMemoryFile;
+    return parsed?.sessions ? parsed : { sessions: {} };
+  } catch {
+    return { sessions: {} };
+  }
+}
+
+function writeThreadMemory(file: ThreadMemoryFile, env: NodeJS.ProcessEnv): void {
+  writeFileAtomic(threadMemoryPath(env), `${JSON.stringify(file, null, 2)}\n`, 0o600);
+}
+
+export function readThreadAcpSessionId(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  return readThreadMemory(env).sessions[sessionId]?.acpSessionId?.trim() || null;
+}
+
+export function rememberThreadAcpSessionId(
+  sessionId: string,
+  acpSessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const file = readThreadMemory(env);
+  const previous = file.sessions[sessionId] ?? {};
+  writeThreadMemory(
+    {
+      sessions: {
+        ...file.sessions,
+        [sessionId]: { ...previous, acpSessionId },
+      },
+    },
+    env
+  );
+}
+
+export function readThreadTranscript(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): readonly { readonly role: "user" | "assistant"; readonly text: string }[] {
+  return readThreadMemory(env).sessions[sessionId]?.transcript ?? [];
+}
+
+export function appendThreadTranscript(
+  sessionId: string,
+  role: "user" | "assistant",
+  text: string,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  const file = readThreadMemory(env);
+  const previous = file.sessions[sessionId] ?? {};
+  let transcript = [...(previous.transcript ?? []), { role, text: trimmed }];
+  const maxStoredChars = 48_000;
+  while (transcript.length > 1) {
+    const size = transcript.reduce((sum, row) => sum + row.text.length, 0);
+    if (size <= maxStoredChars) break;
+    transcript = transcript.slice(1);
+  }
+  writeThreadMemory(
+    {
+      sessions: {
+        ...file.sessions,
+        [sessionId]: { ...previous, transcript },
+      },
+    },
+    env
+  );
+}
+
+export function forgetThreadMemory(sessionId: string, env: NodeJS.ProcessEnv = process.env): void {
+  const file = readThreadMemory(env);
+  if (!file.sessions[sessionId]) return;
+  const { [sessionId]: _removed, ...sessions } = file.sessions;
+  writeThreadMemory({ sessions }, env);
+}
+
+export function clearThreadMemory(env: NodeJS.ProcessEnv = process.env): void {
+  const path = threadMemoryPath(env);
+  if (existsSync(path)) rmSync(path);
+}
+
+export function readThreadChangePaths(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): readonly string[] {
+  return readThreadMemory(env).sessions[sessionId]?.changePaths ?? [];
+}
+
+export function rememberThreadChangePaths(
+  sessionId: string,
+  changePaths: readonly string[],
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const file = readThreadMemory(env);
+  const previous = file.sessions[sessionId] ?? {};
+  writeThreadMemory(
+    {
+      sessions: {
+        ...file.sessions,
+        [sessionId]: { ...previous, changePaths: [...changePaths] },
+      },
+    },
+    env
+  );
 }

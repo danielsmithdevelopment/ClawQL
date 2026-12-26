@@ -187,6 +187,7 @@ export async function handleDecidePermission(ctx: AgentChatActionContext): Promi
       decision: body.decision,
       orgId: auth.session.orgId,
       actor: auth.session.email || auth.session.userId,
+      actorUserId: auth.session.userId,
       argumentDigest: body.argumentDigest ?? pending.argumentDigest,
       approvalProof: isWebAuthnApprovalProof(body.approvalProof)
         ? { method: "webauthn", response: body.approvalProof.response }

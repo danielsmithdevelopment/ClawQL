@@ -9,6 +9,9 @@ import {
   resolveAgentPermission,
 } from "@/lib/managed/live/agent-chat-permissions";
 import { postRemoteRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-host";
+import { enqueueHostedRunnerControlEffect } from "@/lib/managed/live/agent-chat-turn/hosted-runner-turn";
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
+import { getRunnerRecordEffect } from "@/lib/managed/live/runners";
 import {
   executeOpenAgentChatPullRequestEffect,
   parseOpenPullRequestArgs,
@@ -57,6 +60,7 @@ export const decideAgentChatPermissionEffect = (input: {
   readonly decision: "allow-once" | "reject-once";
   readonly orgId: string;
   readonly actor: string;
+  readonly actorUserId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly argumentDigest?: string | null;
   readonly approvalProof?: { readonly method: "webauthn"; readonly response: unknown } | null;
@@ -75,6 +79,20 @@ export const decideAgentChatPermissionEffect = (input: {
       return yield* Effect.fail(new Error("No parked permission with that id"));
     }
     const pending = current.pendingPermission;
+
+    if (current.runnerId) {
+      const runner = yield* getRunnerRecordEffect({
+        orgId: input.orgId,
+        runnerId: current.runnerId,
+        env,
+      }).pipe(Effect.mapError((err) => new Error(err.message)));
+      const actorUserId = input.actorUserId?.trim() || "";
+      if (!runner || !actorUserId || runner.ownerUserId !== actorUserId) {
+        return yield* Effect.fail(
+          new Error("Only the owner can approve an action on this computer")
+        );
+      }
+    }
 
     if (
       input.argumentDigest &&
@@ -187,6 +205,59 @@ export const decideAgentChatPermissionEffect = (input: {
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       }).pipe(Effect.tapError(() => unclaim));
       wormEntryId = audited;
+    }
+
+    if (isHostedExecutionBlocked(env) && current.runnerId) {
+      yield* enqueueHostedRunnerControlEffect({
+        orgId: input.orgId,
+        session: current,
+        env,
+        event: {
+          type: "permission.decide",
+          permissionId: input.permissionId,
+          outcome: input.decision,
+          argumentDigest: pending.argumentDigest ?? null,
+          highTierProof: null,
+        },
+      }).pipe(Effect.tapError(() => unclaim));
+      const decidedAt = new Date().toISOString();
+      return yield* mutateAgentChatJournalEffect({
+        orgId: input.orgId,
+        env,
+        mutate: (rows) => {
+          const row = rows.find((session) => session.pendingPermission?.id === input.permissionId);
+          if (!row || !row.pendingPermission) {
+            throw new Error("No parked permission with that id");
+          }
+          const next = {
+            ...row,
+            pendingPermission: {
+              ...row.pendingPermission,
+              decision: input.decision,
+              decidedBy: input.actor,
+              decidedAt,
+              decidingAt: null,
+              delivery: "sent" as const,
+              wormEntryId: wormEntryId ?? row.pendingPermission.wormEntryId,
+            },
+            lastPermissionDecision: {
+              id: input.permissionId,
+              decision: input.decision,
+              decidedBy: input.actor,
+              decidedAt,
+              argumentDigest: pending.argumentDigest,
+            },
+            updatedAt: decidedAt,
+          };
+          const noted = appendAgentChatActivity(
+            next,
+            "status",
+            "Decision sent",
+            "The decision was sent to your computer."
+          );
+          return { sessions: replaceAgentChatSession(rows, noted), result: noted };
+        },
+      });
     }
 
     if (current.runnerKind === "remote") {

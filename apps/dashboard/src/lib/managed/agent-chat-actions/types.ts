@@ -46,6 +46,7 @@ export type AgentChatPostBody = {
   runnerLabel?: string;
   runnerUrl?: string;
   runnerId?: string;
+  projectId?: string;
   handoff?: boolean;
   data?: string;
   cols?: number;

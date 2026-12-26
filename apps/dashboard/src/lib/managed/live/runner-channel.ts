@@ -19,6 +19,7 @@ import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import { applyRunnerEnvelopeToSession } from "@/lib/managed/live/agent-chat-turn/recovery";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
+  appendAgentChatActivity,
   getAgentChatSessionEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
@@ -85,6 +86,7 @@ type QueuedCommand = {
   readonly sessionId: string;
   readonly createdAt: string;
   readonly expiresAt: string;
+  readonly persist?: boolean;
   readonly envelope: ConsoleToRunnerEnvelope;
 };
 
@@ -271,7 +273,7 @@ export const expireRunnerCommandsEffect = (input: {
     if (!raw) return;
     const file = asCommands(raw);
     const expired = file.commands.filter(
-      (command) => Date.parse(command.expiresAt) <= now.getTime()
+      (command) => command.persist !== true && Date.parse(command.expiresAt) <= now.getTime()
     );
     if (expired.length === 0) {
       if (file.commands.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
@@ -284,7 +286,7 @@ export const expireRunnerCommandsEffect = (input: {
           return {
             nextSeq: latest.nextSeq,
             commands: latest.commands.filter(
-              (command) => Date.parse(command.expiresAt) > now.getTime()
+              (command) => command.persist === true || Date.parse(command.expiresAt) > now.getTime()
             ),
           };
         }),
@@ -322,19 +324,23 @@ export const expireRunnerCommandsForSessionEffect = (input: {
     return loaded ?? input.session;
   });
 
-export const enqueueRunnerCommandEffect = (input: {
+export const enqueueRunnerCommandsEffect = (input: {
   readonly orgId: string;
   readonly runnerId: string;
-  readonly envelope: ConsoleToRunnerEnvelope;
+  readonly envelopes: readonly ConsoleToRunnerEnvelope[];
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
-}): Effect.Effect<QueuedCommand, RunnerChannelError> =>
+  readonly persist?: boolean;
+}): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
   Effect.gen(function* () {
+    if (input.envelopes.length === 0) return [];
     yield* expireRunnerCommandsEffect(input);
+    const sessionId = input.envelopes[0]!.sessionId;
     const session = yield* getAgentChatSessionEffect({
-      id: input.envelope.sessionId,
+      id: sessionId,
       orgId: input.orgId,
       env: input.env,
+      includeDeleted: true,
     }).pipe(
       Effect.mapError(
         () =>
@@ -351,25 +357,29 @@ export const enqueueRunnerCommandEffect = (input: {
     }
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
     const now = input.now ?? new Date();
-    let queued: QueuedCommand | null = null;
+    let queued: QueuedCommand[] = [];
     let full = false;
     yield* Effect.tryPromise({
       try: () =>
         updateJsonObject(path, (current) => {
           const file = asCommands(current);
-          full = file.commands.length >= RUNNER_COMMAND_LIMIT;
+          full = file.commands.length + input.envelopes.length > RUNNER_COMMAND_LIMIT;
           if (full) return { nextSeq: file.nextSeq, commands: file.commands };
-          queued = {
-            seq: file.nextSeq,
+          queued = input.envelopes.map((envelope, index) => ({
+            seq: file.nextSeq + index,
             commandId: `cmd_${randomBytes(8).toString("hex")}`,
-            sessionId: input.envelope.sessionId,
+            sessionId: envelope.sessionId,
             createdAt: now.toISOString(),
-            expiresAt: new Date(
-              now.getTime() + commandTtlMs(input.env ?? process.env)
-            ).toISOString(),
-            envelope: { ...input.envelope, seq: file.nextSeq },
+            expiresAt: input.persist
+              ? "9999-12-31T00:00:00.000Z"
+              : new Date(now.getTime() + commandTtlMs(input.env ?? process.env)).toISOString(),
+            persist: input.persist === true,
+            envelope: { ...envelope, seq: file.nextSeq + index },
+          }));
+          return {
+            nextSeq: file.nextSeq + queued.length,
+            commands: [...file.commands, ...queued],
           };
-          return { nextSeq: file.nextSeq + 1, commands: [...file.commands, queued] };
         }),
       catch: () =>
         new RunnerChannelError({
@@ -377,7 +387,7 @@ export const enqueueRunnerCommandEffect = (input: {
           body: { error: "The channel is temporarily unavailable" },
         }),
     });
-    if (full || !queued) {
+    if (full || queued.length !== input.envelopes.length) {
       return yield* Effect.fail(
         new RunnerChannelError({ status: 400, body: { error: "Too many waiting commands" } })
       );
@@ -385,6 +395,32 @@ export const enqueueRunnerCommandEffect = (input: {
     watchRunnerCommands(input);
     return queued;
   });
+
+export const enqueueRunnerCommandEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly envelope: ConsoleToRunnerEnvelope;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+  /** Thread cleanup stays queued until the computer picks it up. */
+  readonly persist?: boolean;
+}): Effect.Effect<QueuedCommand, RunnerChannelError> =>
+  enqueueRunnerCommandsEffect({
+    orgId: input.orgId,
+    runnerId: input.runnerId,
+    envelopes: [input.envelope],
+    env: input.env,
+    now: input.now,
+    persist: input.persist,
+  }).pipe(
+    Effect.flatMap((rows) =>
+      rows[0]
+        ? Effect.succeed(rows[0])
+        : Effect.fail(
+            new RunnerChannelError({ status: 400, body: { error: "Too many waiting commands" } })
+          )
+    )
+  );
 
 export const acknowledgeAndListRunnerCommandsEffect = (input: {
   readonly orgId: string;
@@ -465,6 +501,16 @@ export const waitForRunnerCommandsEffect = (input: {
           if (touchExit._tag === "Failure") {
             throw runnerAuthFailure(firstEffectFailureError(touchExit.cause));
           }
+          const { drainHostedQueuedPromptsForRunnerEffect } = await import(
+            "@/lib/managed/live/agent-chat-turn/hosted-runner-turn"
+          );
+          await Effect.runPromise(
+            drainHostedQueuedPromptsForRunnerEffect({
+              orgId: touchExit.value.orgId,
+              runnerId: touchExit.value.runner.id,
+              env,
+            })
+          ).catch(() => undefined);
           return commands;
         }
         await sleep(RUNNER_POLL_INTERVAL_MS);
@@ -517,6 +563,7 @@ export const applyRunnerEventsEffect = (input: {
         id: envelope.sessionId,
         orgId: input.orgId,
         env: input.env,
+        includeDeleted: true,
       }).pipe(
         Effect.mapError(
           () =>
@@ -591,17 +638,60 @@ export const applyRunnerEventsEffect = (input: {
         seq: envelope.seq,
         env: input.env,
       });
+      const idleEvent =
+        envelope.event.type === "session.status" && envelope.event.status === "idle";
+      if (crashBeforeDrainHostedQueueForTests && idleEvent) {
+        crashBeforeDrainHostedQueueForTests = false;
+        return yield* Effect.fail(
+          new RunnerChannelError({
+            status: 503,
+            body: { error: "The channel is temporarily unavailable" },
+          })
+        );
+      }
+      yield* drainRunnerIdleQueuedPromptsEffect({
+        orgId: input.orgId,
+        runnerId: input.runner.id,
+        sessionId: envelope.sessionId,
+        event: envelope.event,
+        env: input.env,
+      });
       applied += 1;
     }
     return { ok: true as const, applied };
   });
 
 let crashAfterRunnerEventApplyForTests = false;
+let crashBeforeDrainHostedQueueForTests = false;
 
 /** Test helper: fail after the event is saved and before the cursor is written. */
 export const crashRunnerEventAfterApplyForTests = (): void => {
   crashAfterRunnerEventApplyForTests = true;
 };
+
+/** Test helper: fail after the idle cursor is saved and before the queued follow-up sends. */
+export const crashRunnerBeforeDrainHostedQueueForTests = (): void => {
+  crashBeforeDrainHostedQueueForTests = true;
+};
+
+const drainRunnerIdleQueuedPromptsEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly sessionId: string;
+  readonly event: SessionEnvelope["event"];
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, RunnerChannelError> =>
+  Effect.gen(function* () {
+    if (input.event.type !== "session.status" || input.event.status !== "idle") return;
+    const { drainHostedQueuedPromptEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/agent-chat-turn/hosted-runner-turn")
+    );
+    yield* drainHostedQueuedPromptEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env: input.env,
+    }).pipe(Effect.orElseSucceed(() => undefined));
+  });
 
 const writeCursorEffect = (input: {
   readonly orgId: string;
@@ -669,8 +759,36 @@ const applyOneEventEffect = (input: {
       id: input.session.id,
       orgId: input.orgId,
       env: input.env,
+      includeDeleted: true,
     }).pipe(Effect.orElseSucceed(() => input.session));
-    const next = applyRunnerEnvelopeToSession(latest ?? input.session, input.envelope);
+    let next = applyRunnerEnvelopeToSession(latest ?? input.session, input.envelope);
+    if (latest?.deletedAt) {
+      next = {
+        ...next,
+        deletedAt: latest.deletedAt,
+        archivedAt: latest.archivedAt,
+        status: latest.status,
+      };
+      if (event.type === "session.error" && event.code === "worktree_cleanup_failed") {
+        next = appendAgentChatActivity(
+          next,
+          "status",
+          "Folder could not be removed",
+          "The folder could not be removed."
+        );
+      }
+    }
+    if (
+      event.type === "session.status" &&
+      latest?.pendingPermission?.delivery === "sent" &&
+      event.status !== "waiting_approval"
+    ) {
+      next = {
+        ...next,
+        pendingPermission: null,
+        lastPermissionDecision: latest.lastPermissionDecision,
+      };
+    }
     yield* Effect.tryPromise({
       try: () =>
         saveSession(input.orgId, input.env ?? process.env, next, false, input.envelope.seq),

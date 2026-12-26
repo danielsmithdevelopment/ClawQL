@@ -84,7 +84,9 @@ export function writeLaunchAgent(env: NodeJS.ProcessEnv = process.env): string {
     <string>${xmlEscape(process.execPath)}</string>
     <string>${xmlEscape(cliEntry())}</string>
     <string>runner</string>
-    <string>up</string>
+    <string>up</string>${
+      env.CLAWQL_RUNNER_NO_SANDBOX === "1" ? "\n    <string>--no-sandbox</string>" : ""
+    }
   </array>
   <key>EnvironmentVariables</key>
   <dict>

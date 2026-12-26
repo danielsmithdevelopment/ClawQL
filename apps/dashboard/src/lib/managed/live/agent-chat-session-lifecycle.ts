@@ -13,6 +13,8 @@ import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import { resolveAgentChatRepoBaseDirEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import { teardownSessionWorktreeEffect } from "@/lib/managed/live/agent-chat-repo-materialize";
 import { postRemoteRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-host";
+import { enqueueHostedRunnerControlEffect } from "@/lib/managed/live/agent-chat-turn/hosted-runner-turn";
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import type { AgentChatRepositoryBinding } from "@/lib/managed/live/agent-chat-provision";
 import {
   appendAgentChatActivity,
@@ -273,7 +275,15 @@ export const deleteAgentChatSessionEffect = (input: {
     } catch (error) {
       return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
     }
-    if (existing.runnerKind === "remote") {
+    if (existing.runnerId && isHostedExecutionBlocked(input.env ?? process.env)) {
+      yield* enqueueHostedRunnerControlEffect({
+        orgId: input.orgId,
+        session: existing,
+        env: input.env,
+        persist: true,
+        event: { type: "session.close" },
+      }).pipe(Effect.catch(() => Effect.void));
+    } else if (existing.runnerKind === "remote") {
       yield* postRemoteRunnerControlEffect({
         sessionId: input.sessionId,
         orgId: input.orgId,
@@ -602,9 +612,9 @@ export const delegateAgentChatSessionEffect = (input: {
         return yield* Effect.fail(error instanceof Error ? error : new Error(String(error)));
       }
     }
-    if (!existing.repository?.fullName?.trim()) {
+    if (!existing.repository?.fullName?.trim() && !existing.projectId?.trim()) {
       return yield* Effect.fail(
-        new Error("Start a child thread only from a parent that has a repository.")
+        new Error("Start a child thread only from a parent that has a repository or a project.")
       );
     }
     const sessionsNow = yield* listAgentChatSessionsEffect({
@@ -630,8 +640,10 @@ export const delegateAgentChatSessionEffect = (input: {
         if (!current || current.deletedAt) {
           throw new Error("Session not found");
         }
-        if (!current.repository?.fullName?.trim()) {
-          throw new Error("Start a child thread only from a parent that has a repository.");
+        if (!current.repository?.fullName?.trim() && !current.projectId?.trim()) {
+          throw new Error(
+            "Start a child thread only from a parent that has a repository or a project."
+          );
         }
         const raced = refuseDelegationTree({ parent: current, sessions });
         if (raced) {
@@ -671,6 +683,8 @@ export const delegateAgentChatSessionEffect = (input: {
           repository: inheritAgentChatRepositoryBinding(current.repository),
           archivedAt: null,
           deletedAt: null,
+          runnerId: current.runnerId ?? null,
+          projectId: current.projectId ?? null,
         };
         child = appendAgentChatActivity(
           child,

@@ -475,14 +475,22 @@ export function AgentChatMessageList() {
             <ShieldIcon />
           </ItemMedia>
           <ItemContent>
-            <ItemTitle>Permission requested</ItemTitle>
-            <ItemDescription>{selected.pendingPermission.prompt}</ItemDescription>
+            <ItemTitle>
+              {selected.pendingPermission.delivery === "sent"
+                ? "Decision sent"
+                : "Permission requested"}
+            </ItemTitle>
+            <ItemDescription>
+              {selected.pendingPermission.delivery === "sent"
+                ? "The decision was sent to your computer."
+                : selected.pendingPermission.prompt}
+            </ItemDescription>
           </ItemContent>
           <ItemActions>
             <Button
               type="button"
               size="sm"
-              disabled={busy}
+              disabled={busy || selected.pendingPermission.delivery === "sent"}
               data-testid="agent-chat-allow-once"
               onClick={() => void onDecide("allow-once")}
             >
@@ -497,7 +505,7 @@ export function AgentChatMessageList() {
               type="button"
               size="sm"
               variant="outline"
-              disabled={busy}
+              disabled={busy || selected.pendingPermission.delivery === "sent"}
               data-testid="agent-chat-reject"
               onClick={() => void onDecide("reject-once")}
             >

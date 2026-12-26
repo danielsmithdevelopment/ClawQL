@@ -42,10 +42,7 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import { childRepositoryConflict } from "@/lib/managed/live/agent-chat-session-lifecycle";
-import {
-  HostedExecutionBlockedError,
-  isHostedExecutionBlocked,
-} from "@/lib/managed/live/hosted-execution-guard";
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import { assertActorMayRunCodingAgentOnRunnerEffect } from "@/lib/managed/live/runners";
 
 import { codingAgentPromptText } from "./coding-agent-prompt";
@@ -58,6 +55,7 @@ import {
   titleFromPrompt,
 } from "./providers";
 import { applyRunnerEnvelopeToSession, withRunnerHost } from "./recovery";
+import { childComputerConflict, sendHostedCodingAgentTurnEffect } from "./hosted-runner-turn";
 import {
   prepareAgentChatTurnWorkspaceEffect,
   runRemoteRunnerTurnEffect,
@@ -83,6 +81,8 @@ export const sendAgentChatTurnEffect = (input: {
   readonly repositoryId?: string | null;
   /** T07: paired computer. Only the owner may run coding agents on it. */
   readonly runnerId?: string | null;
+  /** T10: project on the person's computer. */
+  readonly projectId?: string | null;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -140,7 +140,7 @@ export const sendAgentChatTurnEffect = (input: {
           baseHeadSha: registered.baseState.headSha,
         }
       : requestedRepository;
-    const providers = yield* listAgentChatProvidersEffect(env, input.orgId);
+    const providers = yield* listAgentChatProvidersEffect(env, input.orgId, input.actorUserId);
     const provider = providers.find((row) => row.id === providerId);
     if (!provider) {
       return yield* Effect.fail(new Error("Unknown provider"));
@@ -165,12 +165,6 @@ export const sendAgentChatTurnEffect = (input: {
         env,
       }).pipe(Effect.mapError((err) => new Error(err.message)));
     }
-    if (hosted && providerKind === "coding-agent") {
-      return yield* Effect.fail(
-        new HostedExecutionBlockedError({ operation: "sendAgentChatTurn" })
-      );
-    }
-
     let existing = input.sessionId
       ? yield* getAgentChatSessionEffect({
           id: input.sessionId,
@@ -181,6 +175,70 @@ export const sendAgentChatTurnEffect = (input: {
     if (input.sessionId && !existing) {
       return yield* Effect.fail(new Error("Session not found"));
     }
+    if (hosted && providerKind === "coding-agent") {
+      if (
+        existing?.providerId &&
+        existing.providerId !== providerId &&
+        input.changeAgent !== true
+      ) {
+        return yield* Effect.fail(
+          new Error("This thread stays with its provider. Choose Change agent to switch.")
+        );
+      }
+      const policy = input.orgId?.trim()
+        ? yield* loadManagedDocumentDataPolicyEffect({ orgId: input.orgId, env })
+        : yield* loadDocumentDataPolicyEffect({ env });
+      const { aiProviderForConsoleAgent } = yield* Effect.promise(() => import("clawql-agents"));
+      const threadProvider = aiProviderForConsoleAgent({
+        agentId: providerId,
+        localModel: false,
+      });
+      const destination = destinationFromAiProvider(
+        threadProvider === "unknown" ? null : threadProvider
+      );
+      const texts = [
+        ...(existing?.messages ?? []).map((message) => message.text),
+        ...(existing?.activity ?? []).map((row) => `${row.title}\n${row.detail}`),
+        prompt,
+      ];
+      if (existing?.localOnly || threadUsedLocalOnlyDocumentText({ texts, policy, destination })) {
+        return yield* Effect.fail(
+          new Error(
+            "This thread used local-only document text. Start a new thread to use a cloud model or coding agent."
+          )
+        );
+      }
+      const localModels = providers.find((row) => row.id === "local")?.models ?? [];
+      const foreignLocalModel = localModels.includes(modelId) && !provider.models.includes(modelId);
+      const modelAllowed =
+        !foreignLocalModel &&
+        (provider.models.includes(modelId) ||
+          (existing?.providerId === provider.id && existing.modelId === modelId));
+      if (!modelAllowed) {
+        return yield* Effect.fail(
+          new Error(
+            foreignLocalModel
+              ? `${modelId} is a local model. ${provider.label} cannot run it.`
+              : (provider.reason ?? "That model is not available.")
+          )
+        );
+      }
+      return yield* sendHostedCodingAgentTurnEffect({
+        prompt,
+        sessionId: input.sessionId,
+        provider,
+        modelId,
+        orgId: input.orgId,
+        actorUserId: input.actorUserId,
+        env,
+        resume: input.resume,
+        runnerId: input.runnerId,
+        projectId: input.projectId,
+        repositoryId,
+        requestedFullName: requestedRepository?.fullName ?? null,
+      });
+    }
+
     if (existing) {
       const conflict = childRepositoryConflict({
         session: existing,
@@ -189,6 +247,14 @@ export const sendAgentChatTurnEffect = (input: {
       });
       if (conflict) {
         return yield* Effect.fail(new Error(conflict));
+      }
+      const computerConflict = childComputerConflict({
+        session: existing,
+        runnerId: input.runnerId,
+        projectId: input.projectId,
+      });
+      if (computerConflict) {
+        return yield* Effect.fail(new Error(computerConflict));
       }
     }
     if (existing?.providerId && existing.providerId !== providerId && input.changeAgent !== true) {
@@ -660,6 +726,9 @@ export function drainQueuedPrompt(
       modelId: session.modelId ?? input.modelId,
       orgId: input.orgId,
       actor: input.actor,
+      actorUserId: session.createdByUserId,
+      runnerId: session.runnerId,
+      projectId: session.projectId,
       env: input.env,
     }).pipe(
       Effect.catch((error) =>

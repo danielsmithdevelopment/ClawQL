@@ -169,6 +169,9 @@ export {
   sessionNpmCacheDir,
   sessionThreadTempDir,
   CustomerWorkspaceError,
+  rememberSessionWorktree,
+  removeSessionWorktree,
+  readSessionStartCommit,
 } from "./customer-workspace.js";
 export {
   cleanupRunnerSandboxProbe,
@@ -177,6 +180,14 @@ export {
   runWorktreeCommitProbe,
 } from "./sandbox-probe.js";
 export type { SandboxProbeResult } from "./sandbox-probe.js";
+export {
+  diffSessionWorktree,
+  clipDiffForEncodedEvent,
+  RUNNER_DIFF_MAX_FILES,
+  RUNNER_DIFF_MAX_FILE_BYTES,
+  RUNNER_EVENT_MAX_BYTES,
+  RUNNER_DIFF_SHORTENED,
+} from "./worktree-diff.js";
 export {
   clearRunnerCredentials,
   newProjectId,
