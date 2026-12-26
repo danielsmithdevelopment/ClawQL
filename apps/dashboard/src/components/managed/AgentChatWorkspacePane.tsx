@@ -9,7 +9,7 @@ import {
   fetchManagedAgentChatBrowserStatus,
   fetchManagedAgentChatTerminal,
   fetchManagedAgentChatWorkspaceFileEntry,
-  fetchManagedAgentChatWorkspaceFiles,
+  fetchManagedAgentChatWorkspaceListing,
   postManagedAgentChatBrowser,
   runManagedAgentChatWorkspaceCommand,
   startManagedAgentChatDevServer,
@@ -41,6 +41,11 @@ export function AgentChatWorkspacePane({
   readonly hostExecution?: boolean;
 }) {
   const [files, setFiles] = useState<readonly string[]>([]);
+  const [directories, setDirectories] = useState<readonly string[]>([]);
+  const [currentDir, setCurrentDir] = useState("");
+  const [fileQuery, setFileQuery] = useState("");
+  const [filesTruncated, setFilesTruncated] = useState(false);
+  const [filesTotalSeen, setFilesTotalSeen] = useState(0);
   const [openPath, setOpenPath] = useState<string | null>(null);
   const [openHash, setOpenHash] = useState("");
   const [editor, setEditor] = useState("");
@@ -58,9 +63,16 @@ export function AgentChatWorkspacePane({
   useEffect(() => {
     if (!hostExecution || !session || pane !== "files") return;
     let cancelled = false;
-    void fetchManagedAgentChatWorkspaceFiles(session.id)
+    void fetchManagedAgentChatWorkspaceListing(session.id, {
+      dir: currentDir || undefined,
+      query: fileQuery.trim() || undefined,
+    })
       .then((listed) => {
-        if (!cancelled) setFiles(listed);
+        if (cancelled) return;
+        setFiles(listed.files);
+        setDirectories(listed.directories);
+        setFilesTruncated(listed.truncated);
+        setFilesTotalSeen(listed.totalSeen);
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -70,7 +82,7 @@ export function AgentChatWorkspacePane({
     return () => {
       cancelled = true;
     };
-  }, [hostExecution, pane, session]);
+  }, [currentDir, fileQuery, hostExecution, pane, session]);
 
   useEffect(() => {
     if (!hostExecution || !session || pane !== "terminal" || !canRunShell) return;
@@ -160,8 +172,60 @@ export function AgentChatWorkspacePane({
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-files">
           {!session ? (
             <p className="text-sm text-muted-foreground">Open a thread to edit its files.</p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                data-testid="agent-chat-files-search"
+                className="h-8 min-w-36 flex-1 rounded-md border bg-background px-2 text-xs"
+                value={fileQuery}
+                onChange={(event) => setFileQuery(event.target.value)}
+                placeholder="Search files..."
+              />
+              {currentDir ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-chat-files-up"
+                  onClick={() => {
+                    const parts = currentDir.split("/").filter(Boolean);
+                    parts.pop();
+                    setCurrentDir(parts.join("/"));
+                  }}
+                >
+                  Up
+                </Button>
+              ) : null}
+            </div>
+          )}
+          {session && currentDir ? (
+            <p className="text-xs text-muted-foreground" data-testid="agent-chat-files-dir">
+              Folder: {currentDir}
+            </p>
           ) : null}
-          {session && files.length === 0 ? (
+          {session && filesTruncated ? (
+            <p className="text-xs text-muted-foreground" data-testid="agent-chat-files-truncated">
+              Showing {files.length} of {filesTotalSeen} files. Open a folder or search to narrow
+              results.
+            </p>
+          ) : null}
+          {session && directories.length > 0 ? (
+            <div className="flex flex-wrap gap-1" data-testid="agent-chat-files-dirs">
+              {directories.map((dir) => (
+                <Button
+                  key={dir}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setCurrentDir(dir)}
+                >
+                  {dir}/
+                </Button>
+              ))}
+            </div>
+          ) : null}
+          {session && files.length === 0 && directories.length === 0 ? (
             <p className="text-sm text-muted-foreground">No files in this workspace yet.</p>
           ) : null}
           <ul className="max-h-40 overflow-y-auto text-sm">

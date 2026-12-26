@@ -948,6 +948,38 @@ export async function takePostgresJsonObject(
   });
 }
 
+/**
+ * Delete JSON object rows under `pathPrefix` whose top-level ISO-8601
+ * `body->>'expiresAt'` timestamp is at or before `nowIso`.
+ * Runs under the same tenant/system RLS transaction as other state helpers.
+ */
+export async function deleteExpiredPostgresJsonObjectsByPrefix(input: {
+  readonly orgId: string | null;
+  readonly pathPrefix: string;
+  readonly nowIso: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const prefix = input.pathPrefix.trim();
+    if (!prefix) return 0;
+    const orgId = input.orgId?.trim() || null;
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND starts_with(path, $2)
+           AND (body ? 'expiresAt')
+           AND (body->>'expiresAt') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+           AND (body->>'expiresAt')::timestamptz <= $3::timestamptz`,
+        [homeKey, prefix, input.nowIso]
+      );
+      return result.rowCount ?? 0;
+    });
+  });
+}
+
 export async function updatePostgresJsonObject(
   path: string,
   change: (current: Record<string, unknown> | null) => Promise<Record<string, unknown>>,

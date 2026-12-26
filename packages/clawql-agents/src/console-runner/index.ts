@@ -19,6 +19,7 @@ export {
   RUNNER_CONTROL_FILE_MAX_BYTES,
   RUNNER_CONTROL_FILE_MAX_CHARS,
   RUNNER_CONTROL_MAX_FILES,
+  RUNNER_CONTROL_WAIT_TIMEOUT_MS,
   RunnerControlCommandSchema,
   RunnerKindSchema,
   RunnerToConsoleEnvelopeSchema,
@@ -59,6 +60,7 @@ export type {
   WorkspaceFileReadControlCommand,
   WorkspaceFileWriteControlCommand,
   WorkspaceFilesListControlCommand,
+  WorkspaceFilesListResult,
 } from "./session-protocol.js";
 export {
   RUNNER_CONTROL_SECRET_PATTERNS,
@@ -134,6 +136,7 @@ export {
 } from "./workspace.js";
 export {
   ContainedPathError,
+  browseContainedWorkspaceFiles,
   listContainedWorkspaceFiles,
   readContainedUtf8File,
   resolveContainedExistingPath,
@@ -141,6 +144,7 @@ export {
   statContainedExistingPath,
   writeContainedUtf8File,
 } from "./contained-path.js";
+export type { ContainedWorkspaceListing } from "./contained-path.js";
 export { resolveRunnerModelSecretEnv } from "./model-secrets.js";
 export {
   CONSOLE_RUNNER_AGENT_AI_PROVIDER,

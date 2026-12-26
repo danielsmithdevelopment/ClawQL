@@ -338,6 +338,8 @@ export const enqueueRunnerCommandsEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
   readonly persist?: boolean;
+  /** Override per-command expiry window (e.g. 90s for synchronous control calls). */
+  readonly ttlMs?: number;
 }): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
   Effect.gen(function* () {
     if (input.envelopes.length === 0) return [];
@@ -364,6 +366,10 @@ export const enqueueRunnerCommandsEffect = (input: {
     }
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
     const now = input.now ?? new Date();
+    const effectiveTtlMs =
+      input.ttlMs !== undefined && Number.isFinite(input.ttlMs) && input.ttlMs > 0
+        ? input.ttlMs
+        : commandTtlMs(input.env ?? process.env);
     let queued: QueuedCommand[] = [];
     let full = false;
     yield* Effect.tryPromise({
@@ -379,7 +385,7 @@ export const enqueueRunnerCommandsEffect = (input: {
             createdAt: now.toISOString(),
             expiresAt: input.persist
               ? "9999-12-31T00:00:00.000Z"
-              : new Date(now.getTime() + commandTtlMs(input.env ?? process.env)).toISOString(),
+              : new Date(now.getTime() + effectiveTtlMs).toISOString(),
             persist: input.persist === true,
             envelope: { ...envelope, seq: file.nextSeq + index },
           }));
@@ -411,6 +417,8 @@ export const enqueueRunnerCommandEffect = (input: {
   readonly now?: Date;
   /** Thread cleanup stays queued until the computer picks it up. */
   readonly persist?: boolean;
+  /** Override per-command expiry window (e.g. 90s for synchronous control calls). */
+  readonly ttlMs?: number;
 }): Effect.Effect<QueuedCommand, RunnerChannelError> =>
   enqueueRunnerCommandsEffect({
     orgId: input.orgId,
@@ -419,6 +427,7 @@ export const enqueueRunnerCommandEffect = (input: {
     env: input.env,
     now: input.now,
     persist: input.persist,
+    ttlMs: input.ttlMs,
   }).pipe(
     Effect.flatMap((rows) =>
       rows[0]
@@ -437,10 +446,13 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
   readonly now?: Date;
 }): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
   Effect.gen(function* () {
-    yield* expireRunnerCommandsEffect(input);
+    const now = input.now ?? new Date();
+    yield* expireRunnerCommandsEffect({ ...input, now });
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
     const raw = yield* readJsonEffect(path);
     const file = asCommands(raw);
+    const notExpired = (command: QueuedCommand): boolean =>
+      command.persist === true || Date.parse(command.expiresAt) > now.getTime();
     if (input.ack != null && Number.isFinite(input.ack)) {
       const ack = input.ack;
       if (file.commands.some((command) => command.seq <= ack)) {
@@ -460,13 +472,14 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
             }),
         });
         const updated = yield* readJsonEffect(path);
-        const remaining = asCommands(updated).commands;
+        const remaining = asCommands(updated).commands.filter(notExpired);
         if (remaining.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
         return remaining;
       }
     }
-    if (file.commands.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
-    return file.commands;
+    const active = file.commands.filter(notExpired);
+    if (active.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+    return active;
   });
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -900,10 +913,18 @@ export const parseRunnerCapabilities = (
       ready: model.ready,
     };
   }
-  let files: boolean | undefined;
-  if (row.files !== undefined) {
-    if (typeof row.files !== "boolean") return null;
-    files = row.files;
+  const optionalBool = (key: string): boolean | undefined | null => {
+    const val = row[key];
+    if (val === undefined) return undefined;
+    if (typeof val !== "boolean") return null;
+    return val;
+  };
+  const files = optionalBool("files");
+  const rewind = optionalBool("rewind");
+  const diffs = optionalBool("diffs");
+  const pullRequests = optionalBool("pullRequests");
+  if (files === null || rewind === null || diffs === null || pullRequests === null) {
+    return null;
   }
   return {
     agents,
@@ -913,6 +934,9 @@ export const parseRunnerCapabilities = (
     runnerVersion: row.runnerVersion.slice(0, 40),
     protocolVersion: row.protocolVersion,
     ...(files !== undefined ? { files } : {}),
+    ...(rewind !== undefined ? { rewind } : {}),
+    ...(diffs !== undefined ? { diffs } : {}),
+    ...(pullRequests !== undefined ? { pullRequests } : {}),
   };
 };
 

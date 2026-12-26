@@ -309,6 +309,9 @@
                   "ownerUserId": {
                     "type": "string"
                   },
+                  "expiresAt": {
+                    "type": "string"
+                  },
                   "command": {
                     "anyOf": [
                       {
@@ -317,6 +320,12 @@
                           "kind": {
                             "type": "string",
                             "enum": ["workspace.files.list"]
+                          },
+                          "dir": {
+                            "type": "string"
+                          },
+                          "query": {
+                            "type": "string"
                           }
                         },
                         "required": ["kind"],

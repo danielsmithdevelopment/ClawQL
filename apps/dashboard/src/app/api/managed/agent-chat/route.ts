@@ -19,7 +19,7 @@ import {
 import { listAgentChatRegisteredRepositoriesEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
 import {
-  listAgentChatWorkspaceFiles,
+  browseAgentChatWorkspaceFiles,
   readAgentChatWorkspaceFile,
 } from "@/lib/managed/live/agent-chat-workspace-tools";
 import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
@@ -208,12 +208,24 @@ export async function GET(req: Request) {
         });
         return NextResponse.json({ file, source: "live" });
       }
-      const files = await listAgentChatWorkspaceFiles({
+      const dir = url.searchParams.get("dir")?.trim() || undefined;
+      const query = url.searchParams.get("query")?.trim() || undefined;
+      const listing = await browseAgentChatWorkspaceFiles({
         orgId: auth.session.orgId,
         sessionId,
+        dir,
+        query,
         actorUserId: auth.session.userId,
       });
-      return NextResponse.json({ files, source: "live" });
+      return NextResponse.json({
+        files: listing.paths,
+        directories: listing.directories,
+        dir: listing.dir,
+        query: listing.query,
+        truncated: listing.truncated,
+        totalSeen: listing.totalSeen,
+        source: "live",
+      });
     } catch (error) {
       if (error instanceof RunnerControlError) {
         return NextResponse.json(

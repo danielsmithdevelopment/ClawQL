@@ -8,7 +8,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import {
-  listContainedWorkspaceFiles,
+  browseContainedWorkspaceFiles,
   readContainedUtf8File,
   statContainedExistingPath,
   writeContainedUtf8File,
@@ -23,6 +23,8 @@ import {
   type ControlInvokeConsoleEvent,
   type ControlResultRunnerEvent,
   type WorkspaceFileWriteControlCommand,
+  type WorkspaceFilesListControlCommand,
+  type WorkspaceFilesListResult,
 } from "./session-protocol.js";
 
 export type RunnerControlSessionView = {
@@ -36,6 +38,7 @@ export type RunnerControlEnvelopeMeta = {
   readonly sessionId: string;
   readonly seq: number;
   readonly at: string;
+  readonly nowMs?: number;
 };
 
 export const RUNNER_CONTROL_SECRET_PATTERNS: ReadonlyArray<{
@@ -206,13 +209,15 @@ function assertOwner(session: RunnerControlSessionView, ownerUserId: string): vo
 }
 
 async function listFiles(
-  session: RunnerControlSessionView
-): Promise<{ readonly paths: readonly string[] }> {
-  const paths = await listContainedWorkspaceFiles(session.workspaceRoot, {
+  session: RunnerControlSessionView,
+  command: WorkspaceFilesListControlCommand
+): Promise<WorkspaceFilesListResult> {
+  return browseContainedWorkspaceFiles(session.workspaceRoot, {
+    dir: command.dir,
+    query: command.query,
     skipNames: [".git", "node_modules"],
     limit: RUNNER_CONTROL_MAX_FILES,
   });
-  return { paths };
 }
 
 async function readFile(
@@ -289,12 +294,22 @@ export async function handleRunnerControlInvoke(
     at: new Date().toISOString(),
   }
 ): Promise<ControlResultRunnerEvent> {
-  const { requestId, ownerUserId, command } = event;
+  const { requestId, ownerUserId, expiresAt, command } = event;
   try {
+    if (expiresAt !== undefined) {
+      const expiresMs = Date.parse(expiresAt);
+      const nowMs = meta.nowMs ?? Date.now();
+      if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+        return controlErrorResult(
+          requestId,
+          "command_expired: This request expired before your computer could run it."
+        );
+      }
+    }
     assertOwner(session, ownerUserId);
     switch (command.kind) {
       case "workspace.files.list":
-        return buildSuccessResult(requestId, await listFiles(session), meta);
+        return buildSuccessResult(requestId, await listFiles(session, command), meta);
       case "workspace.file.read":
         return buildSuccessResult(requestId, await readFile(session, command.path), meta);
       case "workspace.file.write":

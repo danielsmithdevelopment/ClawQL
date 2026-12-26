@@ -7,10 +7,12 @@ import { relative, resolve, sep } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 
 import {
+  browseContainedWorkspaceFiles,
   listContainedWorkspaceFiles,
   readContainedUtf8File,
   statContainedExistingPath,
   writeContainedUtf8File,
+  type WorkspaceFilesListResult,
 } from "clawql-agents";
 import { Effect } from "effect";
 
@@ -180,13 +182,17 @@ function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-export async function listAgentChatWorkspaceFiles(input: {
+export async function browseAgentChatWorkspaceFiles(input: {
   readonly orgId: string;
   readonly sessionId: string;
+  readonly dir?: string;
+  readonly query?: string;
   readonly actorUserId?: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Promise<readonly string[]> {
+}): Promise<WorkspaceFilesListResult> {
   const env = input.env ?? process.env;
+  const dir = input.dir?.trim() || undefined;
+  const query = input.query?.trim() || undefined;
   if (isHostedExecutionBlocked(env)) {
     const session = await Effect.runPromise(
       loadSessionForRunnerControlEffect({
@@ -200,11 +206,47 @@ export async function listAgentChatWorkspaceFiles(input: {
         orgId: input.orgId,
         session,
         actorUserId: input.actorUserId ?? "",
-        command: { kind: "workspace.files.list" },
+        command: {
+          kind: "workspace.files.list",
+          ...(dir ? { dir } : {}),
+          ...(query ? { query } : {}),
+        },
         env,
       })
-    )) as { readonly paths?: readonly string[] } | null;
-    return Array.isArray(result?.paths) ? result.paths : [];
+    )) as Partial<WorkspaceFilesListResult> | null;
+    const paths = Array.isArray(result?.paths) ? result.paths : [];
+    const directories = Array.isArray(result?.directories) ? result.directories : [];
+    return {
+      dir: typeof result?.dir === "string" ? result.dir : (dir ?? ""),
+      query: typeof result?.query === "string" ? result.query : (query ?? ""),
+      directories,
+      paths,
+      truncated: result?.truncated === true,
+      totalSeen: typeof result?.totalSeen === "number" ? result.totalSeen : paths.length,
+    };
+  }
+  assertHostExecutionAllowed("listAgentChatWorkspaceFiles", env);
+  const { workspaceAbs } = await sessionWorkspace(input);
+  return browseContainedWorkspaceFiles(workspaceAbs, {
+    dir,
+    query,
+    skipNames: [".git", "node_modules"],
+    limit: FILE_CAP,
+  });
+}
+
+export async function listAgentChatWorkspaceFiles(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly dir?: string;
+  readonly query?: string;
+  readonly actorUserId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<readonly string[]> {
+  const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env) || input.dir || input.query) {
+    const listing = await browseAgentChatWorkspaceFiles(input);
+    return listing.paths;
   }
   assertHostExecutionAllowed("listAgentChatWorkspaceFiles", env);
   const { workspaceAbs } = await sessionWorkspace(input);

@@ -95,7 +95,14 @@ describe("runner session control (T42 PR 1: Files & restart handling)", () => {
       command: { kind: "workspace.files.list" },
     });
     expect(listed.ok).toBe(true);
-    expect(JSON.parse(listed.payloadJson!)).toEqual({ paths: ["notes.txt"] });
+    expect(JSON.parse(listed.payloadJson!)).toEqual({
+      dir: "",
+      query: "",
+      directories: [],
+      paths: ["notes.txt"],
+      truncated: false,
+      totalSeen: 1,
+    });
 
     const read = await handleRunnerControlInvoke(session, {
       type: "control.invoke",
@@ -378,7 +385,14 @@ describe("runner session control (T42 PR 1: Files & restart handling)", () => {
     );
     const listResult = findControlResult(seen2, reqList);
     expect(listResult?.ok).toBe(true);
-    expect(JSON.parse(listResult!.payloadJson!)).toEqual({ paths: ["README.md"] });
+    expect(JSON.parse(listResult!.payloadJson!)).toEqual({
+      dir: "",
+      query: "",
+      directories: [],
+      paths: ["README.md"],
+      truncated: false,
+      totalSeen: 1,
+    });
 
     // Non-owner is STILL refused on the reloaded session.
     const reqNonOwner = newControlRequestId();
@@ -496,5 +510,137 @@ describe("runner session control (T42 PR 1: Files & restart handling)", () => {
     expect(captured).not.toBeNull();
     expect(captured?.files).toBe(true);
     expect(captured?.protocolVersion).toBe(CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION);
+  });
+
+  it("reports truncated=true for >200 files, browses folders via dir, and finds files past 200 via query", async () => {
+    const worktree = await mkdtemp(join(tmpdir(), "clawql-ctrl-many-"));
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(join(worktree, "alpha"), { recursive: true });
+    await mkdir(join(worktree, "zeta"), { recursive: true });
+    for (let i = 1; i <= 150; i += 1) {
+      const n = String(i).padStart(3, "0");
+      await writeFile(join(worktree, "alpha", `a-${n}.txt`), `a${n}\n`, "utf8");
+    }
+    for (let i = 1; i <= 110; i += 1) {
+      const n = String(i).padStart(3, "0");
+      await writeFile(join(worktree, "zeta", `z-${n}.txt`), `z${n}\n`, "utf8");
+    }
+    await writeFile(
+      join(worktree, "zeta", "needle-beyond-200.ts"),
+      "export const ok = true;\n",
+      "utf8"
+    );
+
+    const session = {
+      sessionId: "acs_many",
+      workspaceRoot: worktree,
+      ownerUserId: "user_owner",
+      turnWorking: false,
+    };
+
+    // Root listing has 261 files -> caps at 200 and explicitly reports truncated=true, totalSeen=261, and directories.
+    const rootRes = await handleRunnerControlInvoke(session, {
+      type: "control.invoke",
+      requestId: newControlRequestId(),
+      ownerUserId: "user_owner",
+      command: { kind: "workspace.files.list" },
+    });
+    expect(rootRes.ok).toBe(true);
+    const rootBody = JSON.parse(rootRes.payloadJson!) as {
+      dir: string;
+      query: string;
+      directories: string[];
+      paths: string[];
+      truncated: boolean;
+      totalSeen: number;
+    };
+    expect(rootBody.dir).toBe("");
+    expect(rootBody.directories).toEqual(["alpha", "zeta"]);
+    expect(rootBody.paths).toHaveLength(200);
+    expect(rootBody.truncated).toBe(true);
+    expect(rootBody.totalSeen).toBe(261);
+
+    // Browsing into "zeta" returns all 111 files in zeta without truncation.
+    const dirRes = await handleRunnerControlInvoke(session, {
+      type: "control.invoke",
+      requestId: newControlRequestId(),
+      ownerUserId: "user_owner",
+      command: { kind: "workspace.files.list", dir: "zeta" },
+    });
+    expect(dirRes.ok).toBe(true);
+    const dirBody = JSON.parse(dirRes.payloadJson!) as typeof rootBody;
+    expect(dirBody.dir).toBe("zeta");
+    expect(dirBody.paths).toHaveLength(111);
+    expect(dirBody.truncated).toBe(false);
+    expect(dirBody.totalSeen).toBe(111);
+    expect(dirBody.paths).toContain("zeta/needle-beyond-200.ts");
+
+    // Searching from root finds files beyond the first 200.
+    const searchRes = await handleRunnerControlInvoke(session, {
+      type: "control.invoke",
+      requestId: newControlRequestId(),
+      ownerUserId: "user_owner",
+      command: { kind: "workspace.files.list", query: "needle-beyond-200" },
+    });
+    expect(searchRes.ok).toBe(true);
+    const searchBody = JSON.parse(searchRes.payloadJson!) as typeof rootBody;
+    expect(searchBody.query).toBe("needle-beyond-200");
+    expect(searchBody.paths).toEqual(["zeta/needle-beyond-200.ts"]);
+    expect(searchBody.truncated).toBe(false);
+    expect(searchBody.totalSeen).toBe(1);
+
+    // Traversal in dir is refused by contained-path.
+    const escapeDir = await handleRunnerControlInvoke(session, {
+      type: "control.invoke",
+      requestId: newControlRequestId(),
+      ownerUserId: "user_owner",
+      command: { kind: "workspace.files.list", dir: "../" },
+    });
+    expect(escapeDir.ok).toBe(false);
+  });
+
+  it("refuses an expired workspace.file.write command without modifying disk", async () => {
+    const worktree = await mkdtemp(join(tmpdir(), "clawql-ctrl-exp-"));
+    await writeFile(join(worktree, "doc.txt"), "before\n", "utf8");
+    const session = {
+      sessionId: "acs_exp",
+      workspaceRoot: worktree,
+      ownerUserId: "user_owner",
+      turnWorking: false,
+    };
+
+    const readRes = await handleRunnerControlInvoke(session, {
+      type: "control.invoke",
+      requestId: newControlRequestId(),
+      ownerUserId: "user_owner",
+      command: { kind: "workspace.file.read", path: "doc.txt" },
+    });
+    const opened = JSON.parse(readRes.payloadJson!) as { contentHash: string };
+
+    // Expired command (expiresAt <= now) must fail with command_expired and leave disk untouched.
+    const expiredWrite = await handleRunnerControlInvoke(
+      session,
+      {
+        type: "control.invoke",
+        requestId: newControlRequestId(),
+        ownerUserId: "user_owner",
+        expiresAt: "2026-12-26T16:00:00.000Z",
+        command: {
+          kind: "workspace.file.write",
+          path: "doc.txt",
+          content: "late-write-must-not-happen\n",
+          ifMatchContentHash: opened.contentHash,
+        },
+      },
+      {
+        sessionId: "acs_exp",
+        seq: 2,
+        at: "2026-12-26T16:01:31.000Z",
+        nowMs: Date.parse("2026-12-26T16:01:31.000Z"),
+      }
+    );
+    expect(expiredWrite.ok).toBe(false);
+    expect(expiredWrite.error).toContain("command_expired");
+    expect(await readFile(join(worktree, "doc.txt"), "utf8")).toBe("before\n");
   });
 });

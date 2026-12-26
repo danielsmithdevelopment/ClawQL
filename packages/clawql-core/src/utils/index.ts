@@ -21,6 +21,7 @@ export {
   appendPostgresAuditChainRecord,
   appendPostgresAuditChainRecordEffect,
   bootstrapStateSchemaAsAdmin,
+  deleteExpiredPostgresJsonObjectsByPrefix,
   deletePostgresJsonObject,
   dropStateTableForTests,
   loadPostgresAuditChainRecords,

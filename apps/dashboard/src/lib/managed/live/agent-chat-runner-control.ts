@@ -6,9 +6,12 @@
  *   Being an org admin gives no access to another person's thread or computer.
  * - Never fall back to `session.createdByUserId` when `actorUserId` is missing.
  * - A thread with no paired runner still returns 409 (`hosted_execution_blocked`).
+ * - Queued control commands expire at the end of the wait window (`CONTROL_WAIT_TIMEOUT_MS`,
+ *   90s) on both the channel and the runner so late saves never execute after timeout.
  */
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+  RUNNER_CONTROL_WAIT_TIMEOUT_MS,
   newControlRequestId,
   type ConsoleToRunnerEnvelope,
   type ConsoleToRunnerEvent,
@@ -42,8 +45,22 @@ export class RunnerControlError extends Error {
   }
 }
 
-export const RUNNER_CONTROL_DEFAULT_TIMEOUT_MS = 90_000;
-export const RUNNER_CONTROL_DEFAULT_POLL_MS = 100;
+export const CONTROL_WAIT_TIMEOUT_MS = RUNNER_CONTROL_WAIT_TIMEOUT_MS;
+export const RUNNER_CONTROL_DEFAULT_TIMEOUT_MS = CONTROL_WAIT_TIMEOUT_MS;
+export const RUNNER_CONTROL_POLL_SCHEDULE_MS = [100, 150, 250, 350, 500] as const;
+
+export function controlPollDelayMs(attempt: number, baseMs?: number): number {
+  const index = Math.max(
+    0,
+    Math.min(Math.floor(attempt), RUNNER_CONTROL_POLL_SCHEDULE_MS.length - 1)
+  );
+  const scheduled = RUNNER_CONTROL_POLL_SCHEDULE_MS[index] ?? 500;
+  if (baseMs === undefined || !Number.isFinite(baseMs) || baseMs <= 0) {
+    return scheduled;
+  }
+  const ratio = scheduled / RUNNER_CONTROL_POLL_SCHEDULE_MS[0];
+  return Math.min(500, Math.max(1, Math.round(baseMs * ratio)));
+}
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -61,7 +78,11 @@ const commandEnvelope = (
 
 function runnerErrorStatus(message: string): RunnerControlErrorStatus {
   if (/only the thread owner/i.test(message)) return 403;
-  if (/changed since|stop the turn|session_not_loaded|no longer exists/i.test(message)) return 409;
+  if (
+    /changed since|stop the turn|session_not_loaded|no longer exists|command_expired/i.test(message)
+  ) {
+    return 409;
+  }
   return 400;
 }
 
@@ -138,15 +159,21 @@ export const invokeRunnerControlEffect = (input: {
         new RunnerControlError(409, "Update the runner on your computer to use workspace files.")
       );
     }
+    const timeoutMs = input.timeoutMs ?? CONTROL_WAIT_TIMEOUT_MS;
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + timeoutMs).toISOString();
     const requestId = newControlRequestId();
     yield* enqueueRunnerCommandEffect({
       orgId: input.orgId,
       runnerId,
       env,
+      now,
+      ttlMs: timeoutMs,
       envelope: commandEnvelope(session.id, {
         type: "control.invoke",
         requestId,
         ownerUserId: actorUserId,
+        expiresAt,
         command: input.command,
       }),
     }).pipe(
@@ -161,9 +188,8 @@ export const invokeRunnerControlEffect = (input: {
         );
       })
     );
-    const timeoutMs = input.timeoutMs ?? RUNNER_CONTROL_DEFAULT_TIMEOUT_MS;
-    const pollMs = input.pollIntervalMs ?? RUNNER_CONTROL_DEFAULT_POLL_MS;
-    const deadline = Date.now() + timeoutMs;
+    const deadline = now.getTime() + timeoutMs;
+    let attempt = 0;
     while (Date.now() < deadline) {
       const row = yield* takeRunnerControlResultEffect({
         orgId: input.orgId,
@@ -184,7 +210,11 @@ export const invokeRunnerControlEffect = (input: {
         }
         return null;
       }
-      yield* Effect.promise(() => sleep(pollMs));
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      const delayMs = Math.min(controlPollDelayMs(attempt, input.pollIntervalMs), remaining);
+      attempt += 1;
+      yield* Effect.promise(() => sleep(delayMs));
     }
     return yield* Effect.fail(new RunnerControlError(409, "Your computer did not respond."));
   });

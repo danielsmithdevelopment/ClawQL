@@ -818,13 +818,50 @@ export async function startManagedAgentChatDevServer(input: { sessionId: string 
   return { session: body.session, ports: body.ports ?? [], pid: body.pid ?? null };
 }
 
+export type ManagedAgentChatWorkspaceListing = {
+  readonly files: readonly string[];
+  readonly directories: readonly string[];
+  readonly dir: string;
+  readonly query: string;
+  readonly truncated: boolean;
+  readonly totalSeen: number;
+};
+
+export async function fetchManagedAgentChatWorkspaceListing(
+  sessionId: string,
+  options?: { readonly dir?: string; readonly query?: string }
+): Promise<ManagedAgentChatWorkspaceListing> {
+  const params = new URLSearchParams({
+    sessionId,
+    workspaceFiles: "1",
+  });
+  if (options?.dir?.trim()) params.set("dir", options.dir.trim());
+  if (options?.query?.trim()) params.set("query", options.query.trim());
+  const body = await getJson<{
+    files?: string[];
+    directories?: string[];
+    dir?: string;
+    query?: string;
+    truncated?: boolean;
+    totalSeen?: number;
+  }>(`/api/managed/agent-chat?${params.toString()}`);
+  const files = body.files ?? [];
+  return {
+    files,
+    directories: body.directories ?? [],
+    dir: body.dir ?? options?.dir?.trim() ?? "",
+    query: body.query ?? options?.query?.trim() ?? "",
+    truncated: body.truncated === true,
+    totalSeen: typeof body.totalSeen === "number" ? body.totalSeen : files.length,
+  };
+}
+
 export async function fetchManagedAgentChatWorkspaceFiles(
-  sessionId: string
+  sessionId: string,
+  options?: { readonly dir?: string; readonly query?: string }
 ): Promise<readonly string[]> {
-  const body = await getJson<{ files?: string[] }>(
-    `/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}&workspaceFiles=1`
-  );
-  return body.files ?? [];
+  const listing = await fetchManagedAgentChatWorkspaceListing(sessionId, options);
+  return listing.files;
 }
 
 export async function fetchManagedAgentChatWorkspaceFile(
@@ -1058,6 +1095,9 @@ export type ManagedPairedComputer = {
     runnerVersion: string;
     protocolVersion: number;
     files?: boolean;
+    rewind?: boolean;
+    diffs?: boolean;
+    pullRequests?: boolean;
   } | null;
 };
 

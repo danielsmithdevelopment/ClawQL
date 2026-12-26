@@ -19,6 +19,7 @@ export const RUNNER_CONTROL_FILE_MAX_BYTES = 200_000;
 export const RUNNER_CONTROL_FILE_MAX_CHARS = 200_000;
 export const RUNNER_CONTROL_ENVELOPE_MAX_BYTES = 256 * 1024;
 export const RUNNER_CONTROL_ERROR_MAX_CHARS = 500;
+export const RUNNER_CONTROL_WAIT_TIMEOUT_MS = 90_000;
 
 export const ConsoleRunnerSessionStatusSchema = Schema.Literals([
   "working",
@@ -95,9 +96,22 @@ export type ModelSecretRef = typeof ModelSecretRefSchema.Type;
 
 export const WorkspaceFilesListControlCommandSchema = Schema.Struct({
   kind: Schema.Literal("workspace.files.list"),
+  dir: Schema.optionalKey(Schema.String),
+  query: Schema.optionalKey(Schema.String),
 });
 export type WorkspaceFilesListControlCommand = {
   readonly kind: "workspace.files.list";
+  readonly dir?: string;
+  readonly query?: string;
+};
+
+export type WorkspaceFilesListResult = {
+  readonly dir: string;
+  readonly query: string;
+  readonly directories: readonly string[];
+  readonly paths: readonly string[];
+  readonly truncated: boolean;
+  readonly totalSeen: number;
 };
 
 export const WorkspaceFileReadControlCommandSchema = Schema.Struct({
@@ -136,12 +150,14 @@ export const ControlInvokeEventSchema = Schema.Struct({
   type: Schema.Literal("control.invoke"),
   requestId: Schema.String,
   ownerUserId: Schema.String,
+  expiresAt: Schema.optionalKey(Schema.String),
   command: RunnerControlCommandSchema,
 });
 export type ControlInvokeConsoleEvent = {
   readonly type: "control.invoke";
   readonly requestId: string;
   readonly ownerUserId: string;
+  readonly expiresAt?: string;
   readonly command: RunnerControlCommand;
 };
 

@@ -912,6 +912,53 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         ],
       });
       expect(afterRead.rows).toHaveLength(0);
+
+      // Unread result older than 5 minutes written on Server A is automatically deleted on Server B.
+      const expiredRequestId = "ctrl_expired_two_srv_1";
+      const freshRequestId = "ctrl_fresh_two_srv_002";
+      const t0 = "2026-12-26T16:00:00.000Z";
+      const tAfter5m = "2026-12-26T16:05:01.000Z";
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId: expiredRequestId,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: t0,
+      });
+      // Writing another result on Server B after 5 minutes sweeps the expired unread row in Postgres.
+      await serverB.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId: freshRequestId,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: tAfter5m,
+      });
+      const expiredRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${expiredRequestId}.json`,
+        ],
+      });
+      expect(expiredRows.rows).toHaveLength(0);
+      const freshRead = await serverA.call<{ ok: boolean } | null>({
+        op: "takeControlResult",
+        orgId,
+        runnerId,
+        requestId: freshRequestId,
+        nowIso: tAfter5m,
+      });
+      expect(freshRead?.ok).toBe(true);
     });
   }, 45_000);
 

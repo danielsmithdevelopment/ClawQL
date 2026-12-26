@@ -12,7 +12,7 @@
  * - Secret-bearing files are refused and never returned to the console.
  */
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -389,8 +389,18 @@ describe("T42 PR 1 hosted Files control over runner channel (wire)", () => {
         })
       );
       expect(listOwnerRes.status).toBe(200);
-      const listBody = (await listOwnerRes.json()) as { files?: string[] };
+      const listBody = (await listOwnerRes.json()) as {
+        files?: string[];
+        directories?: string[];
+        dir?: string;
+        truncated?: boolean;
+        totalSeen?: number;
+      };
       expect(listBody.files).toEqual(["README.md"]);
+      expect(listBody.directories).toEqual([]);
+      expect(listBody.dir).toBe("");
+      expect(listBody.truncated).toBe(false);
+      expect(listBody.totalSeen).toBe(1);
 
       const readOwnerRes = await GET(
         makeReq("tok-owner", {
@@ -558,6 +568,66 @@ describe("T42 PR 1 hosted Files control over runner channel (wire)", () => {
       const secretText = await secretRes.text();
       expect(secretText).toMatch(/secret/i);
       expect(secretText).not.toContain(fakeSecret);
+
+      // >200 files: API returns truncated=true + totalSeen + directories, folder browsing via dir, and search via query beyond 200.
+      const worktreeRoot = join(runnerHomeDir, "worktrees", sessionId);
+      await mkdir(join(worktreeRoot, "alpha"), { recursive: true });
+      await mkdir(join(worktreeRoot, "zeta"), { recursive: true });
+      for (let i = 1; i <= 150; i += 1) {
+        const n = String(i).padStart(3, "0");
+        await writeFile(join(worktreeRoot, "alpha", `a-${n}.txt`), `a${n}\n`, "utf8");
+      }
+      for (let i = 1; i <= 110; i += 1) {
+        const n = String(i).padStart(3, "0");
+        await writeFile(join(worktreeRoot, "zeta", `z-${n}.txt`), `z${n}\n`, "utf8");
+      }
+      await writeFile(
+        join(worktreeRoot, "zeta", "beyond-200-target.ts"),
+        "export const x = 1;\n",
+        "utf8"
+      );
+
+      const bigListRes = await GET(
+        makeReq("tok-owner", {
+          method: "GET",
+          path: `/api/managed/agent-chat?sessionId=${sessionId}&workspaceFiles=1`,
+        })
+      );
+      expect(bigListRes.status).toBe(200);
+      const bigList = (await bigListRes.json()) as {
+        files: string[];
+        directories: string[];
+        dir: string;
+        truncated: boolean;
+        totalSeen: number;
+      };
+      expect(bigList.files).toHaveLength(200);
+      expect(bigList.truncated).toBe(true);
+      expect(bigList.totalSeen).toBeGreaterThan(200);
+      expect(bigList.directories).toEqual(["alpha", "zeta"]);
+
+      const dirListRes = await GET(
+        makeReq("tok-owner", {
+          method: "GET",
+          path: `/api/managed/agent-chat?sessionId=${sessionId}&workspaceFiles=1&dir=zeta`,
+        })
+      );
+      expect(dirListRes.status).toBe(200);
+      const dirList = (await dirListRes.json()) as typeof bigList;
+      expect(dirList.dir).toBe("zeta");
+      expect(dirList.truncated).toBe(false);
+      expect(dirList.files).toContain("zeta/beyond-200-target.ts");
+
+      const queryListRes = await GET(
+        makeReq("tok-owner", {
+          method: "GET",
+          path: `/api/managed/agent-chat?sessionId=${sessionId}&workspaceFiles=1&query=beyond-200-target`,
+        })
+      );
+      expect(queryListRes.status).toBe(200);
+      const queryList = (await queryListRes.json()) as typeof bigList;
+      expect(queryList.truncated).toBe(false);
+      expect(queryList.files).toEqual(["zeta/beyond-200-target.ts"]);
 
       // Runner restart #1: persisted worktree reloads immediately without hanging.
       activeCore = makeCore();

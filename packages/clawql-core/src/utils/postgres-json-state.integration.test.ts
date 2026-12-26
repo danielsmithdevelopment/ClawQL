@@ -22,6 +22,7 @@ import {
   acquireStatePostgresTestLock,
   appendPostgresAuditChainRecord,
   bootstrapStateSchemaAsAdmin,
+  deleteExpiredPostgresJsonObjectsByPrefix,
   dropStateTableForTests,
   listPostgresJsonStatePaths,
   loadPostgresAuditChainRecords,
@@ -1544,6 +1545,66 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
           params: [`orgs/${orgId}/Dashboard/agent-chat-control-results/${requestId}.json`],
         });
         expect(afterRows.rows).toHaveLength(0);
+
+        // Unread results older than 5 minutes are deleted by prefix sweep, while fresh ones stay.
+        process.env.CLAWQL_HOME = homeA;
+        const expiredId = "ctrl_expired01234567";
+        const freshId = "ctrl_fresh0123456789";
+        const now = new Date("2026-12-26T16:10:00.000Z");
+        await writeJsonObjectFileAtomic(
+          join(
+            homeA,
+            "orgs",
+            orgId,
+            "Dashboard",
+            "agent-chat-control-results",
+            `${expiredId}.json`
+          ),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: expiredId,
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:00:00.000Z",
+            expiresAt: "2026-12-26T16:05:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        await writeJsonObjectFileAtomic(
+          join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", `${freshId}.json`),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: freshId,
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:09:00.000Z",
+            expiresAt: "2026-12-26T16:14:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        const deleted = await deleteExpiredPostgresJsonObjectsByPrefix({
+          orgId,
+          pathPrefix: `orgs/${orgId}/Dashboard/agent-chat-control-results/`,
+          nowIso: now.toISOString(),
+        });
+        expect(deleted).toBe(1);
+        expect(
+          await readJsonObjectFile(
+            join(
+              homeA,
+              "orgs",
+              orgId,
+              "Dashboard",
+              "agent-chat-control-results",
+              `${expiredId}.json`
+            )
+          )
+        ).toBeNull();
+        expect(
+          await readJsonObjectFile(
+            join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", `${freshId}.json`)
+          )
+        ).not.toBeNull();
       } finally {
         if (prevHome === undefined) delete process.env.CLAWQL_HOME;
         else process.env.CLAWQL_HOME = prevHome;
