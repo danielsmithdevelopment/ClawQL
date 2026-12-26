@@ -39,3 +39,4 @@ export { createOpenRouterAdapter } from "./adapters/openrouter.js";
 export { createOpenAiCompatibleAdapter } from "./adapters/openai-compatible.js";
 export type { OpenAiCompatibleAdapterConfig } from "./adapters/openai-compatible.js";
 export type { OpenAiCompatProviderSpec } from "./builtins.js";
+export { inferenceSecretPolicyBlock } from "../api/openai-compat.js";

@@ -52,7 +52,7 @@ export async function POST(req: Request) {
   const origin = new URL(req.url).origin;
   const res = NextResponse.json({
     ok: true,
-    next: safeNextPath(body.next, "/", origin),
+    next: safeNextPath(body.next, "/agent-chat", origin),
     userId: verified.user.userId,
   });
   applySessionCookies(

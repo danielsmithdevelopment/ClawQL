@@ -443,6 +443,7 @@ export const stopAgentChatTurnEffect = (input: {
       ...appendAgentChatMessage(session, "system", "Stop requested."),
       status:
         session.status === "waiting_approval" ? ("waiting_approval" as const) : session.status,
+      turnStopRequestedAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
     const saved = yield* Effect.tryPromise({

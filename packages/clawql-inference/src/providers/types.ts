@@ -45,6 +45,13 @@ export type InferenceCompleteOptions = {
   promptCacheEnabled?: boolean;
   /** Layer 11 — assistant prefill opener when supported. */
   prefillOpener?: string;
+  /** Token counts from a streamed completion, when the provider reports them. */
+  onUsage?: (usage: { inputTokens: number; outputTokens: number }) => void;
+  /** Called when a streamed completion ends or fails mid-stream. */
+  onStreamFinish?: (info: {
+    readonly stopReason: "stop" | "length" | "error" | "unknown";
+    readonly errorMessage?: string;
+  }) => void;
 };
 
 export type ProviderRegistry = Map<string, InferenceProviderAdapter>;

@@ -253,7 +253,7 @@ export function AgentChatThreadList() {
               <EmptyDescription>
                 {anyProviderAvailable
                   ? "Choose New to start one."
-                  : "No coding agent or local model is available on this server yet."}
+                  : "Add a model key or connect a computer to start."}
               </EmptyDescription>
             </EmptyHeader>
           </Empty>

@@ -13,7 +13,10 @@ import {
   normalizeAgentChatProviderKind,
   type AgentChatProvider,
 } from "@/lib/managed/live/agent-chat-local";
-import { refuseCloudModelAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-cloud-model";
+import {
+  completeCloudModelAgentChatTurnEffect,
+  isCloudModelProviderId,
+} from "@/lib/managed/live/agent-chat-cloud-model";
 import { beginLiveTurn, endLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
 import {
   continuityJournalAlreadyRecorded,
@@ -193,50 +196,18 @@ export const sendAgentChatTurnEffect = (input: {
         new Error("This thread stays with its provider. Choose Change agent to switch.")
       );
     }
-    // Cloud-model turns are not wired yet. Refuse before a local model,
-    // coding agent, runner, or workspace is started.
-    if (providerKind === "cloud-model") {
-      let session =
-        existing ??
-        createAgentChatSession({
-          title: titleFromPrompt(prompt),
-          codingAgent: null,
-          providerId: provider.id,
-          providerLabel: provider.label,
-          modelId,
-          repository: resolvedRepository,
-          createdByUserId: input.actorUserId?.trim() || null,
-        });
-      session = {
-        ...session,
-        providerId: provider.id,
-        providerLabel: provider.label,
-        modelId,
-        codingAgent: session.codingAgent,
-        workspaceLabel: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
-        activity: session.activity ?? [],
-        changes: session.changes ?? [],
-        queued: session.queued ?? [],
-      };
-      if (!input.resume) {
-        session = appendAgentChatMessage(session, "operator", prompt);
-      }
-      return yield* refuseCloudModelAgentChatTurnEffect({
-        orgId: input.orgId,
-        actor: input.actor,
-        env,
-        session,
-      });
-    }
     if (providerKind !== "local") {
       const policy = input.orgId?.trim()
         ? yield* loadManagedDocumentDataPolicyEffect({ orgId: input.orgId, env })
         : yield* loadDocumentDataPolicyEffect({ env });
       const { aiProviderForConsoleAgent } = yield* Effect.promise(() => import("clawql-agents"));
-      const threadProvider = aiProviderForConsoleAgent({
-        agentId: providerId,
-        localModel: false,
-      });
+      const threadProvider =
+        providerKind === "cloud-model" && isCloudModelProviderId(providerId)
+          ? providerId
+          : aiProviderForConsoleAgent({
+              agentId: providerId,
+              localModel: false,
+            });
       const destination = destinationFromAiProvider(
         threadProvider === "unknown" ? null : threadProvider
       );
@@ -275,10 +246,13 @@ export const sendAgentChatTurnEffect = (input: {
       providerKind === "coding-agent" &&
       localModels.includes(modelId) &&
       !provider.models.includes(modelId);
+    const cloudTypedModel =
+      providerKind === "cloud-model" && provider.available && Boolean(modelId.trim());
     const modelAllowed =
       !foreignLocalModel &&
       (provider.models.includes(modelId) ||
-        (existing?.providerId === provider.id && existing.modelId === modelId));
+        (existing?.providerId === provider.id && existing.modelId === modelId) ||
+        cloudTypedModel);
     if (!modelAllowed) {
       return yield* Effect.fail(
         new Error(
@@ -377,7 +351,13 @@ export const sendAgentChatTurnEffect = (input: {
         modelId === "Agent default"
           ? existing.modelId
           : modelId,
-      codingAgent: providerKind === "coding-agent" ? provider.label : session.codingAgent,
+      codingAgent:
+        providerKind === "coding-agent"
+          ? provider.label
+          : providerKind === "cloud-model"
+            ? null
+            : session.codingAgent,
+      keySource: providerKind === "cloud-model" ? "org" : session.keySource,
     };
     if (!input.resume) {
       session = appendAgentChatMessage(session, "operator", prompt);
@@ -575,7 +555,8 @@ export const sendAgentChatTurnEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
-    const skipHostedLocalDisk = hosted && providerKind === "local";
+    const skipHostedLocalDisk =
+      (hosted && providerKind === "local") || providerKind === "cloud-model";
     const prepared = skipHostedLocalDisk
       ? { session, workspace: "" }
       : yield* prepareAgentChatTurnWorkspaceEffect({
@@ -616,6 +597,18 @@ export const sendAgentChatTurnEffect = (input: {
         beforeUntrackedPaths,
       });
       return yield* drainQueuedPrompt(metered, input);
+    }
+
+    if (providerKind === "cloud-model") {
+      const cloud = yield* completeCloudModelAgentChatTurnEffect({
+        orgId: input.orgId,
+        actor: input.actor,
+        env,
+        session,
+        provider,
+        modelId,
+      });
+      return yield* drainQueuedPrompt(cloud, input);
     }
 
     if (providerKind !== "coding-agent" || !launch) {
