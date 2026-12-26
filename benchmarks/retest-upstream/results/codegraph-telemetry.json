@@ -1,0 +1,16 @@
+{
+  "version": "1.6.7",
+  "default_status_clean_home": "Telemetry: enabled (default)",
+  "after_telemetry_off": "Telemetry: disabled (your saved choice)",
+  "blocked_outbound": {
+    "method": "sudo unshare -n, loopback only",
+    "ping_1_1_1_1": "failed, outbound blocked",
+    "codegraph_init_status_explore": "succeeded",
+    "strace_af_inet_connects": 0
+  },
+  "telemetry_off_with_network": {
+    "strace_af_inet_connects_during_init": 0,
+    "note": "CODEGRAPH_NO_UPDATE_CHECK=1 was set so the daily GitHub version check was not part of this capture."
+  },
+  "do_not_track_is_not_the_proof": true
+}

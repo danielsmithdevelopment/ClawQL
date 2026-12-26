@@ -1,0 +1,32 @@
+{
+  "purpose": "Prove the PageIndex pipeline end to end without scoring a 3B model.",
+  "pageindex": "0.8.13",
+  "command": "python run_pageindex.py --pdf_path irs-p17-2025.pdf --mode flash --no-summary --optimize off",
+  "model_keys": "unset",
+  "born_digital": {
+    "document": "irs-p17-2025.pdf",
+    "pages": 142,
+    "elapsed_s": 36,
+    "nodes": 767,
+    "summaries": 0,
+    "section_lookup": {
+      "title": "Part Three. Standard Deduction, Itemized Deductions, and Other Deductions",
+      "node_id": "0584",
+      "start_index": 94,
+      "end_index": 108
+    },
+    "page_text_check": "pdftotext of page 94 contains the standard-deduction chapter text"
+  },
+  "searchable_scan": {
+    "document": "irs-p17-2025-scan-ocr.pdf",
+    "elapsed_s": 17,
+    "nodes": 129,
+    "summaries": 0,
+    "toc_source": "detected"
+  },
+  "earlier_summary_run": {
+    "note": "A default summary index of the born-digital IRS PDF later finished and saved doc_id pi-3aa0b4f8bc494c64be4a6f3c69a60749 after 4090.8 seconds on the 3B CPU model. Those answers were not scored.",
+    "scored": false
+  },
+  "not_scored": "No 3B answers were graded for PageIndex or CodeGraph."
+}

@@ -95,6 +95,7 @@ __pycache__/
 # Graphify / codegraph local artifacts
 graphify-out/
 codegraph-out/
+.codegraph/
 
 # Local / CI smoke outputs (B-2.3 IDP, OpenBench scratch, etc.)
 artifacts/

@@ -1,0 +1,70 @@
+{
+  "retrieved": "2026-12-22",
+  "note": "Public U.S. government works. No customer documents. PDFs are downloaded at run time and are not committed.",
+  "pilot_documents": [
+    {
+      "id": "nist-sp-800-53r5",
+      "title": "NIST SP 800-53 Rev. 5",
+      "kind": "policy",
+      "scanned": false,
+      "pages": 492,
+      "license": "NIST publication; not subject to copyright in the United States",
+      "url": "https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-53r5.pdf"
+    },
+    {
+      "id": "irs-p17-2025",
+      "title": "IRS Publication 17 (2025)",
+      "kind": "policy",
+      "scanned": false,
+      "pages": 142,
+      "license": "IRS publication; IRS states the material may be reprinted freely",
+      "url": "https://www.irs.gov/pub/irs-pdf/p17.pdf"
+    },
+    {
+      "id": "gsa-p100-2024",
+      "title": "GSA P100 Facilities Standards (May 2024)",
+      "kind": "construction-spec",
+      "scanned": false,
+      "pages": 368,
+      "license": "U.S. government work",
+      "url": "https://www.gsa.gov/system/files/P100%202024%20Final%2010012024.pdf"
+    },
+    {
+      "id": "far",
+      "title": "Federal Acquisition Regulation, FAC 2026-01",
+      "kind": "contract",
+      "scanned": false,
+      "pages": 2026,
+      "license": "U.S. government work / public domain",
+      "url": "https://www.acquisition.gov/sites/default/files/current/far/pdf/FAR.pdf"
+    },
+    {
+      "id": "ufc-3-260-01",
+      "title": "UFC 3-260-01 Airfield and Heliport Planning and Design",
+      "kind": "construction-spec",
+      "scanned": false,
+      "pages": 637,
+      "license": "Approved for public release; distribution unlimited",
+      "url": "https://www.wbdg.org/FFC/DOD/UFC/ufc_3_260_01_2019_c3.pdf"
+    },
+    {
+      "id": "irs-p17-2025-scan",
+      "title": "IRS Publication 17 (2025), image-only scan derived from the public PDF",
+      "kind": "policy",
+      "scanned": true,
+      "pages": 142,
+      "license": "Derived from the IRS public PDF; scan is a local rasterization for the Docling path",
+      "url": "https://www.irs.gov/pub/irs-pdf/p17.pdf",
+      "derived_from": "irs-p17-2025"
+    }
+  ],
+  "full_corpus_candidates_not_downloaded_in_pilot": [
+    "NIST SP 800-53A, SP 800-53B, SP 800-37",
+    "FAR companion DFARS if license checked",
+    "UFC 1-200-01, UFC 3-101-01, UFC 4-152-01",
+    "FHWA FP-14",
+    "GSA P100 submittal matrix",
+    "Additional IRS publications over 50 pages",
+    "More image-only govinfo scans, after confirming page count and license"
+  ]
+}
