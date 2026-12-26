@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { ReauthRequiredError } from "./errors.js";
@@ -62,8 +62,8 @@ describe("reauth-notify", () => {
       )
     );
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect(exit.cause.error).toBeInstanceOf(ReauthNotifyError);
+    if (exit._tag === "Failure") {
+      expect(Cause.squash(exit.cause)).toBeInstanceOf(ReauthNotifyError);
     }
   });
 });

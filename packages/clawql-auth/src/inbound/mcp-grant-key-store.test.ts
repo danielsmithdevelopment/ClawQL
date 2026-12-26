@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { createMemorySecretStore } from "../stores/memory.js";
 import {
@@ -211,8 +211,8 @@ describe("MCP OAuth §2 grant-as-key", () => {
 
     const validateExit = await Effect.runPromiseExit(server.validateToken(token.access_token));
     expect(validateExit._tag).toBe("Failure");
-    if (validateExit._tag === "Failure" && validateExit.cause._tag === "Fail") {
-      const err = validateExit.cause.error;
+    if (validateExit._tag === "Failure") {
+      const err = Cause.squash(validateExit.cause);
       expect(err).toBeInstanceOf(McpOAuthError);
       expect((err as McpOAuthError).description).toBe("grant_revoked");
     }
@@ -228,8 +228,8 @@ describe("MCP OAuth §2 grant-as-key", () => {
       })
     );
     expect(refreshExit._tag).toBe("Failure");
-    if (refreshExit._tag === "Failure" && refreshExit.cause._tag === "Fail") {
-      const err = refreshExit.cause.error;
+    if (refreshExit._tag === "Failure") {
+      const err = Cause.squash(refreshExit.cause);
       expect(err).toBeInstanceOf(McpOAuthError);
       expect((err as McpOAuthError).description).toBe("grant_revoked");
     }

@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { createStepUpStoreLayer, generateTotpEffect } from "../step-up/index.js";
@@ -43,8 +43,8 @@ describe("primaryTotpLoginEffect", () => {
         primaryTotpLoginEffect({ tenantId: "nobody", code: "000000" }).pipe(Effect.provide(layer))
       );
       expect(missing._tag).toBe("Failure");
-      if (missing._tag === "Failure" && missing.cause._tag === "Fail") {
-        expect((missing.cause.error as PrimaryTotpError).reason).toBe("not_enrolled");
+      if (missing._tag === "Failure") {
+        expect((Cause.squash(missing.cause) as PrimaryTotpError).reason).toBe("not_enrolled");
       }
 
       const bad = await Effect.runPromiseExit(
@@ -58,8 +58,8 @@ describe("primaryTotpLoginEffect", () => {
         }).pipe(Effect.provide(layer))
       );
       expect(bad._tag).toBe("Failure");
-      if (bad._tag === "Failure" && bad.cause._tag === "Fail") {
-        expect((bad.cause.error as PrimaryTotpError).reason).toBe("invalid_code");
+      if (bad._tag === "Failure") {
+        expect((Cause.squash(bad.cause) as PrimaryTotpError).reason).toBe("invalid_code");
       }
     } finally {
       await rm(dir, { recursive: true, force: true });

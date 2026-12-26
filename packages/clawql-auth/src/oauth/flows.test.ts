@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import type { AuthEvent } from "../audit/auth-events.js";
@@ -53,8 +53,8 @@ describe("ClientCredentialsFlow", () => {
       })
     );
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect(exit.cause.error).toBeInstanceOf(OAuthFlowError);
+    if (exit._tag === "Failure") {
+      expect(Cause.squash(exit.cause)).toBeInstanceOf(OAuthFlowError);
     }
   });
 });
@@ -65,9 +65,10 @@ describe("AuthorizationCodeFlow + PKCE", () => {
     const persistence = createMemoryAuthFlowPersistence();
     const flow = createAuthorizationCodeFlow({
       persistence,
-      eventSink: (e) => {
-        events.push(e);
-      },
+      eventSink: (e) =>
+        Effect.sync(() => {
+          events.push(e);
+        }),
       fetchImpl: async (_url, init) => {
         const body = String(init?.body ?? "");
         expect(body).toContain("grant_type=authorization_code");
@@ -114,8 +115,11 @@ describe("AuthorizationCodeFlow + PKCE", () => {
     });
     const exit = await Effect.runPromiseExit(flow.handleCallback("code", "missing"));
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect(exit.cause.error).toMatchObject({ _tag: "AuthCodeError", reason: "INVALID_STATE" });
+    if (exit._tag === "Failure") {
+      expect(Cause.squash(exit.cause)).toMatchObject({
+        _tag: "AuthCodeError",
+        reason: "INVALID_STATE",
+      });
     }
   });
 
@@ -142,8 +146,11 @@ describe("AuthorizationCodeFlow + PKCE", () => {
     now += 11 * 60 * 1000;
     const exit = await Effect.runPromiseExit(flow.handleCallback("code", start.state));
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect(exit.cause.error).toMatchObject({ _tag: "AuthCodeError", reason: "EXPIRED_STATE" });
+    if (exit._tag === "Failure") {
+      expect(Cause.squash(exit.cause)).toMatchObject({
+        _tag: "AuthCodeError",
+        reason: "EXPIRED_STATE",
+      });
     }
     expect(persistence.flows.has(start.state)).toBe(false);
   });
@@ -198,8 +205,8 @@ describe("OutboundAPIKeyManager + provider matrix", () => {
     await expect(Effect.runPromise(mgr.getKey("linear", "sess-1"))).resolves.toBe("lin_xxx");
     const exit = await Effect.runPromiseExit(mgr.getKey("missing", "sess-1"));
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect(exit.cause.error).toMatchObject({ _tag: "OutboundApiKeyError" });
+    if (exit._tag === "Failure") {
+      expect(Cause.squash(exit.cause)).toMatchObject({ _tag: "OutboundApiKeyError" });
     }
   });
 

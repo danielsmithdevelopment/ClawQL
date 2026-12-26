@@ -26,8 +26,8 @@ function uninstallPlugin(plugin: ProviderPlugin, api: ClawQLPluginRegistrationAp
 describe("createOuroborosPlugin", () => {
   it("registers ouroboros_* tools", () => {
     configureOuroborosPluginDeps({
-      search: vi.fn(async () => ({ content: [{ type: "text", text: "[]" }] })),
-      execute: vi.fn(async () => ({ content: [{ type: "text", text: "{}" }] })),
+      search: vi.fn(async () => ({ content: [{ type: "text" as const, text: "[]" }] })),
+      execute: vi.fn(async () => ({ content: [{ type: "text" as const, text: "{}" }] })),
     });
     const registry = new McpToolRegistry();
     const api = registry.registrationApi();

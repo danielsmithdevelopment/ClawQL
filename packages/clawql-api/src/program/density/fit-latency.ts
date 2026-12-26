@@ -258,13 +258,13 @@ export function runClawqlFitLatencyEffect(opts?: {
           (every && ids.length > baselineAgents);
 
         if (shouldProbe) {
-          const note =
+          const note: string =
             baseline == null && ids.length >= baselineAgents
               ? "baseline"
               : atEnd
                 ? "lastFit_target"
                 : `wave_${ids.length}`;
-          const cp = yield* takeCheckpoint(ids.length, note);
+          const cp: FitLatencyCheckpoint = yield* takeCheckpoint(ids.length, note);
           if (cp.note === "baseline") baseline = cp;
           if (cp.note === "lastFit_target") atLastFit = cp;
         }

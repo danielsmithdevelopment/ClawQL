@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 
@@ -50,8 +50,8 @@ describe("SIWE primary login", () => {
       verifySiweLoginEffect(store, { message, signature }, config)
     );
     expect(replay._tag).toBe("Failure");
-    if (replay._tag === "Failure" && replay.cause._tag === "Fail") {
-      expect((replay.cause.error as SiweError).reason).toBe("nonce_consumed");
+    if (replay._tag === "Failure") {
+      expect((Cause.squash(replay.cause) as SiweError).reason).toBe("nonce_consumed");
     }
   });
 
@@ -76,8 +76,8 @@ describe("SIWE primary login", () => {
       verifySiweLoginEffect(store, { message, signature }, config)
     );
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect((exit.cause.error as SiweError).reason).toBe("domain_mismatch");
+    if (exit._tag === "Failure") {
+      expect((Cause.squash(exit.cause) as SiweError).reason).toBe("domain_mismatch");
     }
   });
 });

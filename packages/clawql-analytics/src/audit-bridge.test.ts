@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const appendProcessWormEffect = vi.fn(() => Effect.void);
+const appendProcessWormEffect = vi.fn((..._args: unknown[]) => Effect.void);
 
 vi.mock("clawql-audit", () => ({
   appendProcessWormEffect: (...args: unknown[]) => appendProcessWormEffect(...args),

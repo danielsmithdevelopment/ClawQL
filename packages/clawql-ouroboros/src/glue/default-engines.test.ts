@@ -4,12 +4,12 @@ import { createDefaultOuroborosEngines } from "./default-engines.js";
 function makeSeed(metadata: Record<string, unknown>) {
   return {
     goal: "test goal",
-    task_type: "analysis",
+    task_type: "analysis" as const,
     brownfield_context: {
-      project_type: "brownfield",
-      context_references: [],
-      existing_patterns: [],
-      existing_dependencies: [],
+      project_type: "brownfield" as const,
+      context_references: [] as unknown[],
+      existing_patterns: [] as string[],
+      existing_dependencies: [] as string[],
     },
     constraints: [],
     acceptance_criteria: ["must return output"],
