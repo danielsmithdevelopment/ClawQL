@@ -267,6 +267,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       orgId: input.orgId,
       sessionId: session.id,
       actorSub: input.actorUserId?.trim() || session.createdByUserId,
+      ownerUserId: session.createdByUserId,
       codingAgent: session.codingAgent,
       localModel: false,
       env: injectionEnv,
