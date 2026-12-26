@@ -42,6 +42,11 @@ import {
 export const AGENT_CHAT_TERMINAL_UNAVAILABLE =
   "The terminal is unavailable because the console runner is not reachable.";
 
+export type AgentChatPtyChunk = {
+  readonly seq: number;
+  readonly data: string;
+};
+
 export type AgentChatPtySnapshot = {
   readonly ptyId: string;
   readonly sessionId: string;
@@ -50,6 +55,8 @@ export type AgentChatPtySnapshot = {
   readonly rows: number;
   readonly alive: boolean;
   readonly scrollback: string;
+  readonly chunks?: readonly AgentChatPtyChunk[];
+  readonly incremental?: boolean;
   readonly seq: number;
   readonly closedReason?: string | null;
 };
@@ -180,6 +187,18 @@ export const postConsoleRunnerPtyEffect = (input: {
 
 function asSnapshot(raw: Record<string, unknown>, sessionId: string): AgentChatPtySnapshot | null {
   if (typeof raw.ptyId !== "string" || typeof raw.scrollback !== "string") return null;
+  const rawChunks = Array.isArray(raw.chunks) ? raw.chunks : undefined;
+  const chunks: AgentChatPtyChunk[] | undefined = rawChunks
+    ? rawChunks
+        .filter(
+          (item): item is { seq: number; data: string } =>
+            Boolean(item) &&
+            typeof item === "object" &&
+            typeof (item as Record<string, unknown>).seq === "number" &&
+            typeof (item as Record<string, unknown>).data === "string"
+        )
+        .map((item) => ({ seq: item.seq, data: item.data }))
+    : undefined;
   return {
     ptyId: raw.ptyId,
     sessionId,
@@ -188,6 +207,8 @@ function asSnapshot(raw: Record<string, unknown>, sessionId: string): AgentChatP
     rows: typeof raw.rows === "number" ? raw.rows : 24,
     alive: raw.alive !== false,
     scrollback: raw.scrollback,
+    ...(chunks ? { chunks } : {}),
+    ...(raw.incremental === true ? { incremental: true } : {}),
     seq: typeof raw.seq === "number" ? raw.seq : 0,
   };
 }

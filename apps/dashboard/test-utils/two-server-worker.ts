@@ -44,6 +44,7 @@ import {
   sweepExpiredControlResultsEffect,
   takeRunnerControlResultEffect,
 } from "@/lib/managed/live/agent-chat-runner-control-store";
+import { readHostedTerminalChunksAfterEffect } from "@/lib/managed/live/agent-chat-terminal-store";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
   appendAgentChatMessage,
@@ -269,6 +270,12 @@ export type TwoServerWorkerCall =
       readonly op: "sweepExpiredRunnerCommands";
       readonly orgId?: string;
       readonly nowIso?: string;
+    }
+  | {
+      readonly op: "readTerminalChunksAfter";
+      readonly orgId: string;
+      readonly sessionId: string;
+      readonly afterSeq?: number;
     }
   | {
       readonly op: "sweepExpiredControlResults";
@@ -728,6 +735,16 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
         sweepExpiredRunnerCommandsEffect({
           orgId: call.orgId,
           now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
+      );
+
+    case "readTerminalChunksAfter":
+      return Effect.runPromise(
+        readHostedTerminalChunksAfterEffect({
+          orgId: call.orgId,
+          sessionId: call.sessionId,
+          afterSeq: call.afterSeq,
           env,
         })
       );

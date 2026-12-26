@@ -8,6 +8,11 @@ import {
   resizeManagedAgentChatTerminal,
   writeManagedAgentChatTerminal,
 } from "@/lib/managed/client";
+import {
+  applyTerminalSeqSnapshot,
+  createTerminalInputQueue,
+  createTerminalSeqStreamState,
+} from "@/lib/managed/terminal-input-queue";
 
 export function AgentChatTerminal({
   sessionId,
@@ -27,8 +32,11 @@ export function AgentChatTerminal({
   useEffect(() => {
     if (!hostRef.current) return;
     let disposed = false;
-    let seq = 0;
-    let written = 0;
+    let readInFlight = false;
+    const streamState = createTerminalSeqStreamState();
+    const inputQueue = createTerminalInputQueue({
+      send: (data) => writeManagedAgentChatTerminal({ sessionId, data }).then(() => undefined),
+    });
     let term: {
       dispose: () => void;
       write: (data: string) => void;
@@ -44,6 +52,7 @@ export function AgentChatTerminal({
         clearInterval(poll);
         poll = null;
       }
+      inputQueue.dispose();
       setClosedNotice(reason || "Terminal closed.");
       onClosedRef.current?.(reason);
     };
@@ -74,18 +83,14 @@ export function AgentChatTerminal({
       });
       if (disposed) return;
       setClosedNotice(null);
-      if (snap.scrollback) {
-        terminal.write(snap.scrollback);
-        written = snap.scrollback.length;
-      }
-      seq = snap.seq;
+      applyTerminalSeqSnapshot(streamState, snap, (chunk) => terminal.write(chunk));
       if (!snap.alive) {
         markClosed(snap.closedReason ?? null);
         return;
       }
 
       terminal.onData((data) => {
-        void writeManagedAgentChatTerminal({ sessionId, data }).catch(() => undefined);
+        inputQueue.enqueue(data);
       });
 
       const syncSize = () => {
@@ -101,29 +106,27 @@ export function AgentChatTerminal({
       syncSize();
 
       poll = setInterval(() => {
-        void readManagedAgentChatTerminal({ sessionId, afterSeq: seq })
+        if (readInFlight || disposed) return;
+        readInFlight = true;
+        void readManagedAgentChatTerminal({ sessionId, afterSeq: streamState.lastSeq })
           .then((next) => {
             if (disposed) return;
-            seq = next.seq;
-            if (next.scrollback.length < written) {
-              terminal.write("\u001bc");
-              written = 0;
-            }
-            if (next.scrollback.length > written) {
-              terminal.write(next.scrollback.slice(written));
-              written = next.scrollback.length;
-            }
+            applyTerminalSeqSnapshot(streamState, next, (chunk) => terminal.write(chunk));
             if (!next.alive) {
               markClosed(next.closedReason ?? null);
             }
           })
-          .catch(() => undefined);
+          .catch(() => undefined)
+          .finally(() => {
+            readInFlight = false;
+          });
       }, 50);
     })();
 
     return () => {
       disposed = true;
       if (poll) clearInterval(poll);
+      inputQueue.dispose();
       observer?.disconnect();
       term?.dispose();
     };

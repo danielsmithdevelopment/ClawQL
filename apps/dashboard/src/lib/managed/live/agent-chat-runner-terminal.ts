@@ -9,9 +9,10 @@
  *   to another person's terminal on Cloud.
  * - Never fall back to `session.createdByUserId` when `actorUserId` is missing.
  * - A thread with no paired runner still returns 409 (`hosted_execution_blocked`).
- * - Approval state, live PTY metadata, and encrypted scrollback are persisted in
- *   `Dashboard/agent-chat-terminals/<sessionId>.json` (Postgres-allowlisted) so
- *   two replicas share approvals and streamed output seamlessly.
+ * - `"Allow once"` is consumed as soon as `terminal.open` succeeds, so closing and
+ *   reopening always requires a fresh approval.
+ * - Approval state, live PTY metadata, and incremental encrypted output chunks
+ *   are persisted in Postgres-allowlisted stores so two replicas share everything.
  */
 import { randomBytes } from "node:crypto";
 
@@ -38,12 +39,14 @@ import {
   requireRunnerSessionForControl,
 } from "@/lib/managed/live/agent-chat-runner-control";
 import {
+  readHostedTerminalChunksAfterEffect,
   readHostedTerminalStateEffect,
   recordHostedTerminalClosedEffect,
   recordHostedTerminalOpenEffect,
   recordHostedTerminalResizeEffect,
   saveHostedTerminalApprovalEffect,
   touchHostedTerminalActivityEffect,
+  type HostedTerminalChunk,
   type HostedTerminalRecord,
 } from "@/lib/managed/live/agent-chat-terminal-store";
 import {
@@ -95,23 +98,26 @@ function approvalStatusForActor(
   actorUserId: string,
   nowMs: number
 ): AgentChatTerminalStatus["approval"] {
+  // An already-open live PTY opened by this owner remains authorized until it closes.
+  if (record?.open && record.alive && record.openedByUserId === actorUserId) {
+    return "allowed";
+  }
   const approval = record?.approval;
   if (!approval || approval.actorUserId !== actorUserId) return "required";
-  if (approval.state === "reject-once") {
-    const exp = Date.parse(approval.expiresAt);
-    return Number.isFinite(exp) && exp > nowMs ? "rejected" : "required";
-  }
   const exp = Date.parse(approval.expiresAt);
-  const stillWithinWindow = Number.isFinite(exp) && exp > nowMs;
-  const activeOpenSession = Boolean(record?.open && record.alive);
-  return stillWithinWindow || activeOpenSession ? "allowed" : "required";
+  if (!Number.isFinite(exp) || exp <= nowMs) return "required";
+  if (approval.state === "reject-once") return "rejected";
+  return "allowed";
 }
 
 function toPtySnapshot(
   record: HostedTerminalRecord | null,
-  sessionId: string
+  sessionId: string,
+  chunks: readonly HostedTerminalChunk[] = [],
+  latestSeq?: number
 ): AgentChatPtySnapshot | null {
   if (!record || !record.ptyId) return null;
+  const joined = chunks.map((chunk) => chunk.data).join("");
   return {
     ptyId: record.ptyId,
     sessionId,
@@ -119,8 +125,10 @@ function toPtySnapshot(
     cols: record.cols,
     rows: record.rows,
     alive: record.alive,
-    scrollback: record.scrollback,
-    seq: record.seq,
+    chunks,
+    scrollback: joined,
+    incremental: true,
+    seq: latestSeq ?? record.seq,
     closedReason: record.closedReason,
   };
 }
@@ -419,7 +427,7 @@ export async function openHostedAgentChatTerminal(
   input: HostedTerminalActorInput & { readonly cols?: number; readonly rows?: number }
 ): Promise<AgentChatPtySnapshot> {
   const { env, session, runnerId, actorUserId, state } = await requireApprovedHostedTerminal(input);
-  const alreadyOpen = Boolean(state?.open && state.alive);
+  const alreadyOpen = Boolean(state?.open && state.alive && state.openedByUserId === actorUserId);
   if (!alreadyOpen) {
     // Seal before the runner starts a PTY. A failed seal must not open the shell.
     const worm = await Effect.runPromise(
@@ -485,6 +493,7 @@ export async function openHostedAgentChatTerminal(
     scrollback: raw.scrollback,
     seq: typeof raw.seq === "number" ? raw.seq : 0,
   };
+  // Consume "Allow once" as soon as terminal.open succeeds so closing & reopening requires fresh approval.
   const saved = await Effect.runPromise(
     recordHostedTerminalOpenEffect({
       orgId: input.orgId,
@@ -492,10 +501,24 @@ export async function openHostedAgentChatTerminal(
       runnerId,
       ownerUserId: actorUserId,
       snapshot,
+      consumeApproval: true,
       env,
     })
   );
-  return toPtySnapshot(saved, session.id)!;
+  const hydrated = await Effect.runPromise(
+    readHostedTerminalChunksAfterEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      afterSeq: 0,
+      env,
+    })
+  );
+  return toPtySnapshot(
+    hydrated?.record ?? saved,
+    session.id,
+    hydrated?.chunks ?? [],
+    hydrated?.latestSeq ?? saved.seq
+  )!;
 }
 
 export async function writeHostedAgentChatTerminalInput(
@@ -529,11 +552,25 @@ export async function writeHostedAgentChatTerminalInput(
       pollIntervalMs: HOSTED_TERMINAL_FAST_CONTROL_POLL_MS,
     })
   )) as Partial<TerminalInputResult> | null;
+  const now = new Date();
+  // Extend both the 30-minute idle deadline and the 50 ms fast-polling window on every input.
+  await Effect.runPromise(
+    setRunnerActiveTerminalEffect({
+      orgId: input.orgId,
+      runnerId,
+      sessionId: session.id,
+      active: true,
+      ttlMs: idleMs,
+      env,
+      now,
+    }).pipe(Effect.orElseSucceed(() => undefined))
+  );
   await Effect.runPromise(
     touchHostedTerminalActivityEffect({
       orgId: input.orgId,
       sessionId: session.id,
       env,
+      now,
     }).pipe(Effect.orElseSucceed(() => undefined))
   );
   const latest = await Effect.runPromise(
@@ -548,7 +585,9 @@ export async function writeHostedAgentChatTerminalInput(
     cols: 80,
     rows: 24,
     alive: raw?.alive !== false,
+    chunks: [],
     scrollback: "",
+    incremental: true,
     seq: typeof raw?.seq === "number" ? raw.seq : 0,
     closedReason: null,
   };
@@ -557,7 +596,7 @@ export async function writeHostedAgentChatTerminalInput(
 export async function resizeHostedAgentChatTerminal(
   input: HostedTerminalActorInput & { readonly cols: number; readonly rows: number }
 ): Promise<AgentChatPtySnapshot> {
-  const { env, session, actorUserId } = await requireApprovedHostedTerminal(input);
+  const { env, session, runnerId, actorUserId } = await requireApprovedHostedTerminal(input);
   const raw = (await Effect.runPromise(
     invokeRunnerControlEffect({
       orgId: input.orgId,
@@ -571,6 +610,18 @@ export async function resizeHostedAgentChatTerminal(
   const ptyId = typeof raw?.ptyId === "string" ? raw.ptyId : "";
   const cols = typeof raw?.cols === "number" ? raw.cols : input.cols;
   const rows = typeof raw?.rows === "number" ? raw.rows : input.rows;
+  const now = new Date();
+  await Effect.runPromise(
+    setRunnerActiveTerminalEffect({
+      orgId: input.orgId,
+      runnerId,
+      sessionId: session.id,
+      active: true,
+      ttlMs: resolvedIdleTimeoutMs(env),
+      env,
+      now,
+    }).pipe(Effect.orElseSucceed(() => undefined))
+  );
   const updated = await Effect.runPromise(
     recordHostedTerminalResizeEffect({
       orgId: input.orgId,
@@ -579,6 +630,7 @@ export async function resizeHostedAgentChatTerminal(
       cols,
       rows,
       env,
+      now,
     })
   );
   const snap = toPtySnapshot(updated, session.id);
@@ -590,7 +642,9 @@ export async function resizeHostedAgentChatTerminal(
     cols,
     rows,
     alive: raw?.alive !== false,
-    scrollback: typeof raw?.scrollback === "string" ? raw.scrollback : "",
+    chunks: [],
+    scrollback: "",
+    incremental: true,
     seq: typeof raw?.seq === "number" ? raw.seq : 0,
     closedReason: null,
   };
@@ -614,7 +668,18 @@ export async function readHostedAgentChatTerminalScrollback(
     });
     return toPtySnapshot(closed ?? state, session.id)!;
   }
-  return toPtySnapshot(state, session.id)!;
+  const delta = await Effect.runPromise(
+    readHostedTerminalChunksAfterEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      afterSeq: input.afterSeq ?? 0,
+      env,
+    })
+  );
+  if (!delta) {
+    throw new RunnerControlError(409, "No live terminal for this session.");
+  }
+  return toPtySnapshot(delta.record, session.id, delta.chunks, delta.latestSeq)!;
 }
 
 export async function closeHostedAgentChatTerminal(

@@ -973,6 +973,8 @@ export type ManagedAgentChatTerminalStatus = {
     rows: number;
     alive: boolean;
     scrollback: string;
+    chunks?: readonly { readonly seq: number; readonly data: string }[];
+    incremental?: boolean;
     seq: number;
     closedReason?: string | null;
   } | null;

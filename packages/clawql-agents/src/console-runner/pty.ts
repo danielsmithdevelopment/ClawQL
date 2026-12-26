@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 import { Effect } from "effect";
 
@@ -126,6 +127,11 @@ export type ConsoleRunnerPtyExitInfo = {
   readonly signal: NodeJS.Signals | null;
 };
 
+export type ConsoleRunnerPtyChunk = {
+  readonly seq: number;
+  readonly data: string;
+};
+
 export type ConsoleRunnerPtySnapshot = {
   readonly ptyId: string;
   readonly sessionId: string;
@@ -134,6 +140,7 @@ export type ConsoleRunnerPtySnapshot = {
   readonly rows: number;
   readonly alive: boolean;
   readonly scrollback: string;
+  readonly chunks?: readonly ConsoleRunnerPtyChunk[];
   readonly seq: number;
 };
 
@@ -145,6 +152,8 @@ type LivePty = {
   rows: number;
   seq: number;
   scrollback: string;
+  chunks: ConsoleRunnerPtyChunk[];
+  chunksChars: number;
   alive: boolean;
   child: ChildProcess;
   exitedNotified: boolean;
@@ -164,6 +173,32 @@ function appendScrollback(current: string, chunk: string): string {
   const next = current + chunk;
   if (next.length <= SCROLLBACK_CAP) return next;
   return next.slice(next.length - SCROLLBACK_CAP);
+}
+
+function appendPtyChunk(live: LivePty, data: string): void {
+  live.seq += 1;
+  live.chunks.push({ seq: live.seq, data });
+  live.chunksChars += data.length;
+  while (live.chunks.length > 1 && live.chunksChars > SCROLLBACK_CAP) {
+    const dropped = live.chunks.shift();
+    if (dropped) live.chunksChars -= dropped.data.length;
+  }
+}
+
+/**
+ * Create a stateful UTF-8 chunk decoder for PTY byte streams so multi-byte
+ * characters (accented letters, CJK, emoji) split across Buffer boundaries
+ * decode losslessly without U+FFFD replacement characters.
+ */
+export function createPtyUtf8ChunkDecoder(): {
+  write(chunk: Buffer): string;
+  end(): string;
+} {
+  const decoder = new StringDecoder("utf8");
+  return {
+    write: (chunk) => decoder.write(chunk),
+    end: () => decoder.end(),
+  };
 }
 
 export function assertPtyWorkspace(workspaceRoot: string): string {
@@ -250,13 +285,29 @@ export class ConsoleRunnerPtyRegistry {
       rows,
       seq: 0,
       scrollback: "",
+      chunks: [],
+      chunksChars: 0,
       alive: true,
       child,
       exitedNotified: false,
       onExit: input.onExit,
     };
+    const stdoutDecoder = createPtyUtf8ChunkDecoder();
+    const stderrDecoder = createPtyUtf8ChunkDecoder();
+    const emitDecoded = (text: string) => {
+      if (!text) return;
+      live.scrollback = appendScrollback(live.scrollback, text);
+      appendPtyChunk(live, text);
+      const snap = this.snapshot(input.sessionId);
+      if (snap) input.onData?.(text, snap);
+    };
+    const flushDecoders = () => {
+      emitDecoded(stdoutDecoder.end());
+      emitDecoded(stderrDecoder.end());
+    };
     const notifyExit = (exitCode: number | null, signal: NodeJS.Signals | null) => {
       if (live.exitedNotified) return;
+      flushDecoders();
       live.exitedNotified = true;
       live.alive = false;
       live.onExit?.({
@@ -266,16 +317,11 @@ export class ConsoleRunnerPtyRegistry {
         signal,
       });
     };
-    const onChunk = (chunk: Buffer) => {
-      const text = chunk.toString("utf8");
-      live.scrollback = appendScrollback(live.scrollback, text);
-      live.seq += 1;
-      const snap = this.snapshot(input.sessionId);
-      if (snap) input.onData?.(text, snap);
-    };
     const ignorePipe = () => undefined;
-    child.stdout?.on("data", onChunk);
-    child.stderr?.on("data", onChunk);
+    child.stdout?.on("data", (chunk: Buffer) => emitDecoded(stdoutDecoder.write(chunk)));
+    child.stderr?.on("data", (chunk: Buffer) => emitDecoded(stderrDecoder.write(chunk)));
+    child.stdout?.on("end", () => emitDecoded(stdoutDecoder.end()));
+    child.stderr?.on("end", () => emitDecoded(stderrDecoder.end()));
     child.stdin?.on("error", ignorePipe);
     child.stdout?.on("error", ignorePipe);
     child.stderr?.on("error", ignorePipe);
@@ -324,8 +370,10 @@ export class ConsoleRunnerPtyRegistry {
     sessionId: string,
     afterSeq = 0
   ): ConsoleRunnerPtySnapshot & { readonly unchanged: boolean } {
+    const live = this.#bySession.get(sessionId);
     const snap = this.attach(sessionId);
-    return { ...snap, unchanged: snap.seq <= afterSeq };
+    const chunks = live ? live.chunks.filter((chunk) => chunk.seq > afterSeq) : [];
+    return { ...snap, chunks, unchanged: snap.seq <= afterSeq };
   }
 
   close(sessionId: string): void {

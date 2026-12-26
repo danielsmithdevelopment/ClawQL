@@ -16,7 +16,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -39,6 +39,10 @@ import {
 } from "@/lib/managed/live/hosted-execution-guard";
 import { resetAgentChatTerminalApprovals } from "@/lib/managed/live/agent-chat-pty";
 import { readHostedTerminalStateEffect } from "@/lib/managed/live/agent-chat-terminal-store";
+import {
+  applyTerminalSeqSnapshot,
+  createTerminalSeqStreamState,
+} from "@/lib/managed/terminal-input-queue";
 import { blockSessionsForRevokedRunnerEffect } from "@/lib/managed/live/agent-chat-turn/hosted-runner-turn";
 import {
   RUNNER_POLL_INTERVAL_MS,
@@ -532,7 +536,7 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       expect(scrollback).toContain("[API key omitted]");
       expect(scrollback).not.toContain(leakedSecret);
 
-      // Stored terminal JSON on disk must encrypt cwd & scrollback (no plaintext!).
+      // Stored terminal metadata AND chunk files on disk must be encrypted (no plaintext!).
       const rawDisk = await readFile(
         join(home, "orgs", ORG, "Dashboard", "agent-chat-terminals", `${sessionId}.json`),
         "utf8"
@@ -540,6 +544,22 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       expect(rawDisk).toContain(CONNECTION_SECRETS_ENC_PREFIX);
       expect(rawDisk).not.toContain("hello-t42");
       expect(rawDisk).not.toContain(leakedSecret);
+      const chunksDir = join(
+        home,
+        "orgs",
+        ORG,
+        "Dashboard",
+        "agent-chat-terminal-chunks",
+        sessionId
+      );
+      const chunkFiles = await readdir(chunksDir);
+      expect(chunkFiles.length).toBeGreaterThanOrEqual(1);
+      for (const file of chunkFiles) {
+        const rawChunk = await readFile(join(chunksDir, file), "utf8");
+        expect(rawChunk).toContain(CONNECTION_SECRETS_ENC_PREFIX);
+        expect(rawChunk).not.toContain("hello-t42");
+        expect(rawChunk).not.toContain(leakedSecret);
+      }
 
       // Owner resizes terminal.
       const resizeRes = await POST(
@@ -556,6 +576,33 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       const closeBody = (await closeRes.json()) as { closed: boolean };
       expect(closeBody.closed).toBe(true);
       expect(core.hasActiveTerminal(sessionId)).toBe(false);
+
+      // Review item 5: "Allow once" was consumed when the terminal opened — reopening requires fresh approval!
+      const statusAfterClose = await POST(
+        makeReq("tok-owner", { action: "pty_status", sessionId })
+      );
+      expect(statusAfterClose.status).toBe(200);
+      const statusAfterCloseBody = (await statusAfterClose.json()) as {
+        terminal: { approval: string };
+      };
+      expect(statusAfterCloseBody.terminal.approval).toBe("required");
+      const reopenWithoutApproval = await POST(
+        makeReq("tok-owner", { action: "pty_attach", sessionId, cols: 80, rows: 24 })
+      );
+      expect(reopenWithoutApproval.status).toBe(400);
+      // Fresh "Allow once" allows reopening cleanly.
+      expect(
+        (
+          await POST(
+            makeReq("tok-owner", { action: "pty_decide", sessionId, decision: "allow-once" })
+          )
+        ).status
+      ).toBe(200);
+      const reopenWithApproval = await POST(
+        makeReq("tok-owner", { action: "pty_attach", sessionId, cols: 80, rows: 24 })
+      );
+      expect(reopenWithApproval.status).toBe(200);
+      await POST(makeReq("tok-owner", { action: "pty_close", sessionId }));
     } finally {
       await stop();
     }
@@ -917,38 +964,51 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       expect(activeDelays.every((d) => d === RUNNER_TERMINAL_POLL_INTERVAL_MS)).toBe(true);
 
       // Warm up shell prompt so interactive echo is ready.
+      const streamState = createTerminalSeqStreamState();
+      const readDelta = async (): Promise<string> => {
+        const res = (await postConsole({
+          action: "pty_read",
+          sessionId,
+          afterSeq: streamState.lastSeq,
+        })) as {
+          pty: {
+            ptyId: string;
+            seq: number;
+            scrollback: string;
+            chunks?: { seq: number; data: string }[];
+            incremental?: boolean;
+          };
+        };
+        let appended = "";
+        applyTerminalSeqSnapshot(streamState, res.pty, (data) => {
+          appended += data;
+        });
+        return appended;
+      };
+
       await postConsole({ action: "pty_input", sessionId, data: "echo __ready__\n" });
       const readyDeadline = Date.now() + 5_000;
-      let baselineLen = 0;
+      let warmupBuf = "";
       while (Date.now() < readyDeadline) {
-        const r = (await postConsole({ action: "pty_read", sessionId })) as {
-          pty: { scrollback: string };
-        };
-        if (r.pty.scrollback.includes("__ready__")) {
-          baselineLen = r.pty.scrollback.length;
-          break;
-        }
+        warmupBuf += await readDelta();
+        if (warmupBuf.includes("__ready__")) break;
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
-      expect(baselineLen).toBeGreaterThan(0);
+      expect(warmupBuf).toContain("__ready__");
 
-      // Measure 10 keystroke-to-echo roundtrips (key press -> echoed letter visible in console).
+      // Measure 10 keystroke-to-echo roundtrips using incremental afterSeq reads.
       const keys = ["Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P"];
       const latenciesMs: number[] = [];
       for (const key of keys) {
-        const before = (await postConsole({ action: "pty_read", sessionId })) as {
-          pty: { scrollback: string };
-        };
-        const offset = before.pty.scrollback.length;
+        await readDelta();
         const t0 = performance.now();
         await postConsole({ action: "pty_input", sessionId, data: key });
         const pollDeadline = Date.now() + 5_000;
         let seen = false;
+        let echoed = "";
         while (Date.now() < pollDeadline) {
-          const after = (await postConsole({ action: "pty_read", sessionId })) as {
-            pty: { scrollback: string };
-          };
-          if (after.pty.scrollback.slice(offset).includes(key)) {
+          echoed += await readDelta();
+          if (echoed.includes(key)) {
             latenciesMs.push(performance.now() - t0);
             seen = true;
             break;
@@ -992,4 +1052,288 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       );
     }
   }, 30_000);
+
+  it("streams incremental chunks strictly by afterSeq and never freezes past 256 KiB of output", async () => {
+    const { runner } = await pairOwnerRunner({ terminal: true });
+    const sessionId = await createSession({ ownerUserId: OWNER_ID, runnerId: runner.id });
+    const runnerEnv: NodeJS.ProcessEnv = { ...process.env, CLAWQL_HOME: runnerHomeDir };
+    const { core, flushEvents } = createLiveRunnerCore({ runner, runnerEnv });
+    await startSessionOnCore(core, flushEvents, sessionId);
+    const stop = startPump({ runner, core, flushEvents });
+
+    try {
+      const { POST } = await import("./route");
+      await POST(makeReq("tok-owner", { action: "pty_decide", sessionId, decision: "allow-once" }));
+      const opened = await POST(makeReq("tok-owner", { action: "pty_attach", sessionId }));
+      expect(opened.status).toBe(200);
+      const openBody = (await opened.json()) as {
+        pty: {
+          ptyId: string;
+          seq: number;
+          scrollback: string;
+          chunks?: { seq: number; data: string }[];
+        };
+      };
+
+      const streamState = createTerminalSeqStreamState();
+      const rendered: string[] = [];
+      applyTerminalSeqSnapshot(streamState, openBody.pty, (d) => rendered.push(d));
+
+      // Emit > 280 KiB of output (~300 lines x 1000 chars) followed by a post-256K marker
+      // (split literal so bash's echoed command line does not match before Python finishes).
+      const inputRes = await POST(
+        makeReq("tok-owner", {
+          action: "pty_input",
+          sessionId,
+          data: `python3 -c 'import sys; pad="X"*980\nfor i in range(300): sys.stdout.write(f"L{i:04d}-{pad}\\n")\nsys.stdout.write("AFTER_" + "256K_MARKER\\n"); sys.stdout.flush()'\n`,
+        })
+      );
+      expect(inputRes.status).toBe(200);
+
+      const deadline = Date.now() + 10_000;
+      let nonEmptyReads = 0;
+      let emptyCaughtUpReads = 0;
+      while (Date.now() < deadline && !rendered.join("").includes("AFTER_256K_MARKER")) {
+        const readRes = await POST(
+          makeReq("tok-owner", { action: "pty_read", sessionId, afterSeq: streamState.lastSeq })
+        );
+        expect(readRes.status).toBe(200);
+        const body = (await readRes.json()) as {
+          pty: {
+            ptyId: string;
+            seq: number;
+            scrollback: string;
+            chunks?: { seq: number; data: string }[];
+            incremental?: boolean;
+          };
+        };
+        expect(body.pty.incremental).toBe(true);
+        // Every returned chunk must strictly satisfy chunk.seq > prior lastSeq.
+        for (const chunk of body.pty.chunks ?? []) {
+          expect(chunk.seq).toBeGreaterThan(streamState.lastSeq);
+        }
+        if ((body.pty.chunks?.length ?? 0) > 0) nonEmptyReads += 1;
+        applyTerminalSeqSnapshot(streamState, body.pty, (d) => rendered.push(d));
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+
+      const fullRendered = rendered.join("");
+      expect(fullRendered.length).toBeGreaterThan(256_000);
+      expect(fullRendered).toContain("AFTER_256K_MARKER");
+      expect(nonEmptyReads).toBeGreaterThanOrEqual(1);
+
+      // Once caught up, pty_read(afterSeq: lastSeq) returns 0 chunks and empty scrollback (no full resend!).
+      const caughtUp = await POST(
+        makeReq("tok-owner", { action: "pty_read", sessionId, afterSeq: streamState.lastSeq })
+      );
+      const caughtUpBody = (await caughtUp.json()) as {
+        pty: { chunks?: unknown[]; scrollback: string; seq: number };
+      };
+      if ((caughtUpBody.pty.chunks?.length ?? 0) === 0 && caughtUpBody.pty.scrollback === "") {
+        emptyCaughtUpReads += 1;
+      }
+      expect(emptyCaughtUpReads).toBe(1);
+
+      // Send one MORE command well past 256 KiB and confirm it still renders cleanly!
+      await POST(
+        makeReq("tok-owner", {
+          action: "pty_input",
+          sessionId,
+          data: "printf '%s_%s\\n' STILL_ALIVE PAST_256K\n",
+        })
+      );
+      const postDeadline = Date.now() + 5_000;
+      while (Date.now() < postDeadline && !rendered.join("").includes("STILL_ALIVE_PAST_256K")) {
+        const r = await POST(
+          makeReq("tok-owner", { action: "pty_read", sessionId, afterSeq: streamState.lastSeq })
+        );
+        const b = (await r.json()) as {
+          pty: {
+            ptyId: string;
+            seq: number;
+            scrollback: string;
+            chunks?: { seq: number; data: string }[];
+            incremental?: boolean;
+          };
+        };
+        applyTerminalSeqSnapshot(streamState, b.pty, (d) => rendered.push(d));
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(rendered.join("")).toContain("STILL_ALIVE_PAST_256K");
+    } finally {
+      await stop();
+    }
+  }, 20_000);
+
+  it("encrypts control.invoke payloads (typed passwords and file writes) at rest in commands.json", async () => {
+    const { runner } = await pairOwnerRunner({ terminal: true });
+    const sessionId = await createSession({ ownerUserId: OWNER_ID, runnerId: runner.id });
+    const { enqueueRunnerCommandEffect } = await import("@/lib/managed/live/runner-channel");
+
+    const typedPassword = "SuperSecretTypedPassword_987654321!\n";
+    const privateFileText = "PRIVATE_FILE_PAYLOAD_XYZ_12345\n";
+
+    await Effect.runPromise(
+      enqueueRunnerCommandEffect({
+        orgId: ORG,
+        runnerId: runner.id,
+        env: process.env,
+        envelope: {
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "console_to_runner",
+          sessionId,
+          seq: 0,
+          at: new Date().toISOString(),
+          event: {
+            type: "control.invoke",
+            requestId: "ctrl_pwd_enc_test_1",
+            ownerUserId: OWNER_ID,
+            command: { kind: "terminal.input", data: typedPassword },
+          },
+        },
+      })
+    );
+    await Effect.runPromise(
+      enqueueRunnerCommandEffect({
+        orgId: ORG,
+        runnerId: runner.id,
+        env: process.env,
+        envelope: {
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "console_to_runner",
+          sessionId,
+          seq: 0,
+          at: new Date().toISOString(),
+          event: {
+            type: "control.invoke",
+            requestId: "ctrl_file_enc_test_2",
+            ownerUserId: OWNER_ID,
+            command: {
+              kind: "workspace.file.write",
+              path: "secret-note.txt",
+              content: privateFileText,
+              ifMatchContentHash: "a".repeat(64),
+            },
+          },
+        },
+      })
+    );
+
+    // Raw commands.json on disk must contain ciphertext and ZERO plaintext password or file content!
+    const commandsPath = join(
+      home,
+      "orgs",
+      ORG,
+      "Dashboard",
+      "runner-channel",
+      runner.id,
+      "commands.json"
+    );
+    const rawCommandsJson = await readFile(commandsPath, "utf8");
+    expect(rawCommandsJson).toContain(CONNECTION_SECRETS_ENC_PREFIX);
+    expect(rawCommandsJson).not.toContain("SuperSecretTypedPassword_987654321!");
+    expect(rawCommandsJson).not.toContain("PRIVATE_FILE_PAYLOAD_XYZ_12345");
+    expect(rawCommandsJson).not.toContain("secret-note.txt");
+
+    // Delivery to the authenticated runner decrypts both commands losslessly!
+    const delivered = await Effect.runPromise(
+      acknowledgeAndListRunnerCommandsEffect({
+        orgId: ORG,
+        runnerId: runner.id,
+        ack: null,
+        env: process.env,
+      })
+    );
+    expect(delivered).toHaveLength(2);
+    expect(delivered[0]?.envelope.event).toMatchObject({
+      type: "control.invoke",
+      command: { kind: "terminal.input", data: typedPassword },
+    });
+    expect(delivered[1]?.envelope.event).toMatchObject({
+      type: "control.invoke",
+      command: {
+        kind: "workspace.file.write",
+        path: "secret-note.txt",
+        content: privateFileText,
+      },
+    });
+  });
+
+  it("extends fast polling and idle deadline when user types input", async () => {
+    process.env.CLAWQL_RUNNER_TERMINAL_IDLE_TIMEOUT_MS = "450";
+    const { runner } = await pairOwnerRunner({ terminal: true });
+    const sessionId = await createSession({ ownerUserId: OWNER_ID, runnerId: runner.id });
+    const runnerEnv: NodeJS.ProcessEnv = { ...process.env, CLAWQL_HOME: runnerHomeDir };
+    const { core, flushEvents } = createLiveRunnerCore({
+      runner,
+      runnerEnv,
+      terminalIdleTimeoutMs: 450,
+    });
+    await startSessionOnCore(core, flushEvents, sessionId);
+    const stop = startPump({ runner, core, flushEvents });
+
+    const commandsPath = join(
+      home,
+      "orgs",
+      ORG,
+      "Dashboard",
+      "runner-channel",
+      runner.id,
+      "commands.json"
+    );
+    const readActiveExpiryMs = async (): Promise<number> => {
+      const raw = JSON.parse(await readFile(commandsPath, "utf8")) as {
+        activeTerminals?: Record<string, string>;
+      };
+      const iso = raw.activeTerminals?.[sessionId];
+      return iso ? Date.parse(iso) : 0;
+    };
+
+    try {
+      const { POST } = await import("./route");
+      await POST(makeReq("tok-owner", { action: "pty_decide", sessionId, decision: "allow-once" }));
+      expect((await POST(makeReq("tok-owner", { action: "pty_attach", sessionId }))).status).toBe(
+        200
+      );
+
+      const initialExpiry = await readActiveExpiryMs();
+      expect(initialExpiry).toBeGreaterThan(Date.now());
+
+      // Wait 250 ms (over half the 450 ms window), then send input -> must extend both fast-poll and idle timers!
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(
+        (
+          await POST(
+            makeReq("tok-owner", {
+              action: "pty_input",
+              sessionId,
+              data: "printf 'kept-alive\\n'\n",
+            })
+          )
+        ).status
+      ).toBe(200);
+
+      const extendedExpiry = await readActiveExpiryMs();
+      expect(extendedExpiry).toBeGreaterThan(initialExpiry);
+
+      // Wait another 260 ms (510 ms since open > original 450 ms TTL) -> still alive & still fast-polling!
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      expect(core.hasActiveTerminal(sessionId)).toBe(true);
+      const stillAlive = await POST(
+        makeReq("tok-owner", { action: "pty_read", sessionId, afterSeq: 0 })
+      );
+      expect(stillAlive.status).toBe(200);
+      const stillAliveBody = (await stillAlive.json()) as { pty: { alive: boolean } };
+      expect(stillAliveBody.pty.alive).toBe(true);
+      expect(await readActiveExpiryMs()).toBeGreaterThan(Date.now());
+
+      // Now stop typing and wait past the extended 450 ms idle window -> auto-closes cleanly!
+      await new Promise((resolve) => setTimeout(resolve, 550));
+      await flushEvents();
+      expect(core.hasActiveTerminal(sessionId)).toBe(false);
+    } finally {
+      delete process.env.CLAWQL_RUNNER_TERMINAL_IDLE_TIMEOUT_MS;
+      await stop();
+    }
+  });
 });

@@ -182,8 +182,10 @@ export {
   ConsoleRunnerPtyRegistry,
   assertPtyWorkspace,
   createConsoleRunnerPtyEffect,
+  createPtyUtf8ChunkDecoder,
 } from "./pty.js";
 export type {
+  ConsoleRunnerPtyChunk,
   ConsoleRunnerPtyCommandSpec,
   ConsoleRunnerPtyCommandWrapper,
   ConsoleRunnerPtyExitInfo,

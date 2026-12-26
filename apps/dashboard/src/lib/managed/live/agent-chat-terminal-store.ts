@@ -1,13 +1,14 @@
 /**
- * Encrypted, Postgres-allowlisted per-session state store for hosted T42 terminals.
+ * Encrypted, Postgres-allowlisted per-session metadata + incremental numbered
+ * output chunk store for hosted T42 terminals.
  *
- * Lives at `Dashboard/agent-chat-terminals/<sessionId>.json` so Server A and
- * Server B share approval decisions, live PTY metadata, and streamed output
- * cleanly via Postgres (`clawql_state`).
- *
- * Workspace paths (`cwd`) and terminal scrollback are encrypted with
- * `encryptConnectionSecret` using org + sessionId AAD, and every output chunk
- * is scrubbed via `redactRunnerControlSecrets` and capped to 256 KiB before storage.
+ * - Metadata row: `Dashboard/agent-chat-terminals/<sessionId>.json`
+ *   Holds lightweight approval/session state, encrypted `cwd`, and a bounded
+ *   `chunkIndex` of retained chunk sequence numbers.
+ * - Output chunk rows: `Dashboard/agent-chat-terminal-chunks/<sessionId>/<ptyId>_<seq>.json`
+ *   Each incoming `terminal.output` writes ONLY its own small encrypted chunk
+ *   and updates lightweight metadata (never rewriting the whole 256 KiB buffer).
+ *   `pty_read(afterSeq)` reads and decrypts ONLY chunks with `seq > afterSeq`.
  */
 import {
   RUNNER_TERMINAL_SCROLLBACK_MAX_CHARS,
@@ -18,16 +19,20 @@ import {
   CONNECTION_SECRETS_ENC_PREFIX,
   agentSessionOrgAad,
   decryptConnectionSecret,
+  deleteJsonObjectFile,
   encryptConnectionSecret,
   isSafeAgentSessionId,
   readJsonObjectFile,
   updateJsonObject,
+  writeJsonObjectFileAtomic,
 } from "clawql-core";
 import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
 export const AGENT_CHAT_TERMINAL_STATE_KIND = "agent-chat-terminal";
+export const AGENT_CHAT_TERMINAL_CHUNK_KIND = "agent-chat-terminal-chunk";
+export const MAX_HOSTED_TERMINAL_CHUNKS = 512;
 
 export type HostedTerminalApprovalRecord = {
   readonly state: "allow-once" | "reject-once";
@@ -35,43 +40,55 @@ export type HostedTerminalApprovalRecord = {
   readonly expiresAt: string;
 };
 
+export type HostedTerminalChunkIndexEntry = {
+  readonly seq: number;
+  readonly chars: number;
+};
+
+export type HostedTerminalChunk = {
+  readonly seq: number;
+  readonly data: string;
+};
+
 export type HostedTerminalRecord = {
   readonly sessionId: string;
   readonly runnerId: string;
   readonly ownerUserId: string;
   readonly approval: HostedTerminalApprovalRecord | null;
+  readonly openedByUserId: string | null;
   readonly open: boolean;
   readonly ptyId: string | null;
   readonly cwd: string;
   readonly cols: number;
   readonly rows: number;
   readonly alive: boolean;
-  readonly scrollback: string;
   readonly seq: number;
+  readonly chunkIndex: readonly HostedTerminalChunkIndexEntry[];
   readonly closedReason: string | null;
   readonly exitCode: number | null;
   readonly lastActivityAt: string;
   readonly updatedAt: string;
 };
 
-type EncryptedTerminalSecretPayload = {
+type EncryptedTerminalMetaPayload = {
   readonly cwd: string;
-  readonly scrollback: string;
 };
 
-type StoredTerminalRow = {
-  readonly version: 1;
+type StoredTerminalMetaRow = {
+  readonly version: 2;
   readonly kind: typeof AGENT_CHAT_TERMINAL_STATE_KIND;
   readonly sessionId: string;
   readonly runnerId: string;
   readonly ownerUserId: string;
   readonly approval: HostedTerminalApprovalRecord | null;
+  readonly openedByUserId: string | null;
   readonly open: boolean;
   readonly ptyId: string | null;
   readonly cols: number;
   readonly rows: number;
   readonly alive: boolean;
   readonly seq: number;
+  readonly chunkIndex: readonly HostedTerminalChunkIndexEntry[];
   readonly closedReason: string | null;
   readonly exitCode: number | null;
   readonly lastActivityAt: string;
@@ -79,13 +96,35 @@ type StoredTerminalRow = {
   readonly encryptedState: string;
 };
 
-function terminalAad(
+type StoredTerminalChunkRow = {
+  readonly version: 1;
+  readonly kind: typeof AGENT_CHAT_TERMINAL_CHUNK_KIND;
+  readonly sessionId: string;
+  readonly ptyId: string;
+  readonly seq: number;
+  readonly at: string;
+  readonly encryptedData: string;
+};
+
+function terminalMetaAad(
   orgId: string | null | undefined,
   sessionId: string
 ): { readonly orgId: string; readonly accountId: string } {
   return {
     orgId: agentSessionOrgAad(orgId),
     accountId: `agent-chat-terminal:${sessionId}`,
+  };
+}
+
+function terminalChunkAad(
+  orgId: string | null | undefined,
+  sessionId: string,
+  ptyId: string,
+  seq: number
+): { readonly orgId: string; readonly accountId: string } {
+  return {
+    orgId: agentSessionOrgAad(orgId),
+    accountId: `agent-chat-terminal-chunk:${sessionId}:${ptyId}:${seq}`,
   };
 }
 
@@ -97,18 +136,28 @@ function assertSafeSessionId(sessionId: string): string {
   return id;
 }
 
-function capAndScrubScrollback(raw: string): string {
-  const scrubbed = redactRunnerControlSecrets(raw);
-  if (scrubbed.length <= RUNNER_TERMINAL_SCROLLBACK_MAX_CHARS) return scrubbed;
-  return scrubbed.slice(scrubbed.length - RUNNER_TERMINAL_SCROLLBACK_MAX_CHARS);
+function assertSafePtyId(ptyId: string): string {
+  const id = ptyId.trim();
+  if (!id || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) {
+    throw new Error(`Invalid terminal pty id: ${id || "(empty)"}`);
+  }
+  return id;
 }
 
-const terminalPathEffect = (input: {
+function assertSafeChunkSeq(seq: number): number {
+  const n = Math.floor(seq);
+  if (!Number.isFinite(n) || n < 1) {
+    throw new Error(`Invalid terminal chunk seq: ${seq}`);
+  }
+  return n;
+}
+
+function terminalPathEffect(input: {
   readonly orgId: string;
   readonly sessionId: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<string, Error> =>
-  Effect.gen(function* () {
+}): Effect.Effect<string, Error> {
+  return Effect.gen(function* () {
     const sessionId = yield* Effect.try({
       try: () => assertSafeSessionId(input.sessionId),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -119,6 +168,35 @@ const terminalPathEffect = (input: {
       env: input.env,
     }).pipe(Effect.mapError((err) => new Error(err.detail ?? err.reason)));
   });
+}
+
+function terminalChunkPathEffect(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly ptyId: string;
+  readonly seq: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string, Error> {
+  return Effect.gen(function* () {
+    const sessionId = yield* Effect.try({
+      try: () => assertSafeSessionId(input.sessionId),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const ptyId = yield* Effect.try({
+      try: () => assertSafePtyId(input.ptyId),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const seq = yield* Effect.try({
+      try: () => assertSafeChunkSeq(input.seq),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return yield* resolveManagedStorePathEffect({
+      orgId: input.orgId,
+      segments: ["Dashboard", "agent-chat-terminal-chunks", sessionId, `${ptyId}_${seq}.json`],
+      env: input.env,
+    }).pipe(Effect.mapError((err) => new Error(err.detail ?? err.reason)));
+  });
+}
 
 function parseApproval(raw: unknown): HostedTerminalApprovalRecord | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -133,46 +211,85 @@ function parseApproval(raw: unknown): HostedTerminalApprovalRecord | null {
   };
 }
 
-function decryptPayload(
+function parseChunkIndex(raw: unknown): HostedTerminalChunkIndexEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: HostedTerminalChunkIndexEntry[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    if (
+      typeof row.seq === "number" &&
+      Number.isFinite(row.seq) &&
+      row.seq >= 1 &&
+      typeof row.chars === "number" &&
+      Number.isFinite(row.chars) &&
+      row.chars >= 0
+    ) {
+      out.push({ seq: Math.floor(row.seq), chars: Math.floor(row.chars) });
+    }
+  }
+  out.sort((a, b) => a.seq - b.seq);
+  return out;
+}
+
+function pruneChunkIndex(entries: readonly HostedTerminalChunkIndexEntry[]): {
+  readonly kept: HostedTerminalChunkIndexEntry[];
+  readonly dropped: HostedTerminalChunkIndexEntry[];
+} {
+  const kept = [...entries].sort((a, b) => a.seq - b.seq);
+  const dropped: HostedTerminalChunkIndexEntry[] = [];
+  let totalChars = kept.reduce((sum, item) => sum + item.chars, 0);
+  while (
+    kept.length > 1 &&
+    (totalChars > RUNNER_TERMINAL_SCROLLBACK_MAX_CHARS || kept.length > MAX_HOSTED_TERMINAL_CHUNKS)
+  ) {
+    const oldest = kept.shift()!;
+    totalChars -= oldest.chars;
+    dropped.push(oldest);
+  }
+  return { kept, dropped };
+}
+
+function decryptMetaPayload(
   raw: Record<string, unknown>,
   orgId: string,
   sessionId: string,
   env: NodeJS.ProcessEnv
-): EncryptedTerminalSecretPayload {
+): EncryptedTerminalMetaPayload {
   const encrypted = raw.encryptedState;
   if (typeof encrypted !== "string" || !encrypted.startsWith(CONNECTION_SECRETS_ENC_PREFIX)) {
-    return { cwd: "", scrollback: "" };
+    return { cwd: "" };
   }
-  const plain = decryptConnectionSecret(encrypted, env, terminalAad(orgId, sessionId));
-  const parsed = JSON.parse(plain) as Partial<EncryptedTerminalSecretPayload>;
+  const plain = decryptConnectionSecret(encrypted, env, terminalMetaAad(orgId, sessionId));
+  const parsed = JSON.parse(plain) as Partial<EncryptedTerminalMetaPayload>;
   return {
     cwd: typeof parsed?.cwd === "string" ? parsed.cwd : "",
-    scrollback: typeof parsed?.scrollback === "string" ? parsed.scrollback : "",
   };
 }
 
-function decodeStoredRow(
+function decodeStoredMetaRow(
   raw: Record<string, unknown> | null,
   orgId: string,
   sessionId: string,
   env: NodeJS.ProcessEnv
 ): HostedTerminalRecord | null {
   if (!raw || raw.kind !== AGENT_CHAT_TERMINAL_STATE_KIND) return null;
-  const payload = decryptPayload(raw, orgId, sessionId, env);
+  const payload = decryptMetaPayload(raw, orgId, sessionId, env);
   const nowIso = new Date().toISOString();
   return {
     sessionId,
     runnerId: typeof raw.runnerId === "string" ? raw.runnerId : "",
     ownerUserId: typeof raw.ownerUserId === "string" ? raw.ownerUserId : "",
     approval: parseApproval(raw.approval),
+    openedByUserId: typeof raw.openedByUserId === "string" ? raw.openedByUserId : null,
     open: raw.open === true,
     ptyId: typeof raw.ptyId === "string" ? raw.ptyId : null,
     cwd: payload.cwd,
     cols: typeof raw.cols === "number" && Number.isFinite(raw.cols) ? raw.cols : 80,
     rows: typeof raw.rows === "number" && Number.isFinite(raw.rows) ? raw.rows : 24,
     alive: raw.alive === true,
-    scrollback: payload.scrollback,
     seq: typeof raw.seq === "number" && Number.isFinite(raw.seq) ? raw.seq : 0,
+    chunkIndex: parseChunkIndex(raw.chunkIndex),
     closedReason: typeof raw.closedReason === "string" ? raw.closedReason : null,
     exitCode:
       typeof raw.exitCode === "number" && Number.isFinite(raw.exitCode) ? raw.exitCode : null,
@@ -181,33 +298,32 @@ function decodeStoredRow(
   };
 }
 
-function encodeStoredRow(
+function encodeStoredMetaRow(
   record: HostedTerminalRecord,
   orgId: string,
   env: NodeJS.ProcessEnv
-): StoredTerminalRow {
-  const secret: EncryptedTerminalSecretPayload = {
-    cwd: record.cwd,
-    scrollback: capAndScrubScrollback(record.scrollback),
-  };
+): StoredTerminalMetaRow {
+  const secret: EncryptedTerminalMetaPayload = { cwd: record.cwd };
   const encryptedState = encryptConnectionSecret(
     JSON.stringify(secret),
     env,
-    terminalAad(orgId, record.sessionId)
+    terminalMetaAad(orgId, record.sessionId)
   );
   return {
-    version: 1,
+    version: 2,
     kind: AGENT_CHAT_TERMINAL_STATE_KIND,
     sessionId: record.sessionId,
     runnerId: record.runnerId,
     ownerUserId: record.ownerUserId,
     approval: record.approval,
+    openedByUserId: record.openedByUserId,
     open: record.open,
     ptyId: record.ptyId,
     cols: record.cols,
     rows: record.rows,
     alive: record.alive,
     seq: record.seq,
+    chunkIndex: record.chunkIndex,
     closedReason: record.closedReason,
     exitCode: record.exitCode,
     lastActivityAt: record.lastActivityAt,
@@ -227,20 +343,88 @@ function emptyRecord(input: {
     runnerId: input.runnerId,
     ownerUserId: input.ownerUserId,
     approval: null,
+    openedByUserId: null,
     open: false,
     ptyId: null,
     cwd: "",
     cols: 80,
     rows: 24,
     alive: false,
-    scrollback: "",
     seq: 0,
+    chunkIndex: [],
     closedReason: null,
     exitCode: null,
     lastActivityAt: input.nowIso,
     updatedAt: input.nowIso,
   };
 }
+
+const writeEncryptedChunkEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly ptyId: string;
+  readonly seq: number;
+  readonly data: string;
+  readonly at: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Effect.Effect<number, Error> =>
+  Effect.gen(function* () {
+    const scrubbed = redactRunnerControlSecrets(input.data);
+    const chunkPath = yield* terminalChunkPathEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      ptyId: input.ptyId,
+      seq: input.seq,
+      env: input.env,
+    });
+    const encryptedData = yield* Effect.try({
+      try: () =>
+        encryptConnectionSecret(
+          scrubbed,
+          input.env,
+          terminalChunkAad(input.orgId, input.sessionId, input.ptyId, input.seq)
+        ),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const row: StoredTerminalChunkRow = {
+      version: 1,
+      kind: AGENT_CHAT_TERMINAL_CHUNK_KIND,
+      sessionId: input.sessionId,
+      ptyId: input.ptyId,
+      seq: input.seq,
+      at: input.at,
+      encryptedData,
+    };
+    yield* Effect.tryPromise({
+      try: () => writeJsonObjectFileAtomic(chunkPath, row, { env: input.env }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return scrubbed.length;
+  });
+
+const deleteChunkFilesBestEffortEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly ptyId: string;
+  readonly seqs: readonly number[];
+  readonly env: NodeJS.ProcessEnv;
+}): Effect.Effect<void, never> =>
+  Effect.gen(function* () {
+    for (const seq of input.seqs) {
+      const path = yield* terminalChunkPathEffect({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        ptyId: input.ptyId,
+        seq,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (!path) continue;
+      yield* Effect.tryPromise({
+        try: () => deleteJsonObjectFile(path, input.env),
+        catch: () => false,
+      }).pipe(Effect.orElseSucceed(() => false));
+    }
+  });
 
 export const readHostedTerminalStateEffect = (input: {
   readonly orgId: string;
@@ -255,9 +439,84 @@ export const readHostedTerminalStateEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return yield* Effect.try({
-      try: () => decodeStoredRow(raw, input.orgId, input.sessionId.trim(), env),
+      try: () => decodeStoredMetaRow(raw, input.orgId, input.sessionId.trim(), env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+  });
+
+/**
+ * Read ONLY encrypted output chunks with `seq > afterSeq` for a hosted terminal.
+ * When `afterSeq >= record.seq`, zero chunk rows are read or decrypted.
+ */
+export const readHostedTerminalChunksAfterEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly afterSeq?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  {
+    readonly record: HostedTerminalRecord;
+    readonly chunks: readonly HostedTerminalChunk[];
+    readonly latestSeq: number;
+  } | null,
+  Error
+> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const sessionId = input.sessionId.trim();
+    const record = yield* readHostedTerminalStateEffect({
+      orgId: input.orgId,
+      sessionId,
+      env,
+    });
+    if (!record) return null;
+    const afterSeq =
+      typeof input.afterSeq === "number" && Number.isFinite(input.afterSeq) && input.afterSeq > 0
+        ? Math.floor(input.afterSeq)
+        : 0;
+    if (!record.ptyId) {
+      return { record, chunks: [], latestSeq: record.seq };
+    }
+    const wanted = record.chunkIndex.filter((entry) => entry.seq > afterSeq);
+    if (wanted.length === 0) {
+      return { record, chunks: [], latestSeq: record.seq };
+    }
+    const chunks: HostedTerminalChunk[] = [];
+    for (const entry of wanted) {
+      const chunkPath: string = yield* terminalChunkPathEffect({
+        orgId: input.orgId,
+        sessionId,
+        ptyId: record.ptyId,
+        seq: entry.seq,
+        env,
+      });
+      const raw: Record<string, unknown> | null = yield* Effect.tryPromise({
+        try: () => readJsonObjectFile(chunkPath, env),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      if (
+        !raw ||
+        raw.kind !== AGENT_CHAT_TERMINAL_CHUNK_KIND ||
+        raw.ptyId !== record.ptyId ||
+        typeof raw.encryptedData !== "string" ||
+        !raw.encryptedData.startsWith(CONNECTION_SECRETS_ENC_PREFIX)
+      ) {
+        continue;
+      }
+      const encryptedData = raw.encryptedData;
+      const data: string = yield* Effect.try({
+        try: () =>
+          decryptConnectionSecret(
+            encryptedData,
+            env,
+            terminalChunkAad(input.orgId, sessionId, record.ptyId!, entry.seq)
+          ),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      chunks.push({ seq: entry.seq, data });
+    }
+    const latestSeq = chunks.reduce((max, item) => Math.max(max, item.seq), record.seq);
+    return { record, chunks, latestSeq };
   });
 
 export const saveHostedTerminalApprovalEffect = (input: {
@@ -283,7 +542,7 @@ export const saveHostedTerminalApprovalEffect = (input: {
           path,
           (raw) => {
             const current =
-              decodeStoredRow(raw, input.orgId, sessionId, env) ??
+              decodeStoredMetaRow(raw, input.orgId, sessionId, env) ??
               emptyRecord({
                 sessionId,
                 runnerId: input.runnerId,
@@ -304,13 +563,14 @@ export const saveHostedTerminalApprovalEffect = (input: {
                 ? {
                     open: false,
                     alive: false,
+                    openedByUserId: null,
                     closedReason: "Terminal rejected.",
                   }
                 : {}),
               updatedAt: nowIso,
             };
             result = next;
-            return encodeStoredRow(next, input.orgId, env);
+            return encodeStoredMetaRow(next, input.orgId, env);
           },
           env
         ),
@@ -325,6 +585,8 @@ export const recordHostedTerminalOpenEffect = (input: {
   readonly runnerId: string;
   readonly ownerUserId: string;
   readonly snapshot: TerminalSnapshotResult;
+  /** Consume the pending `"allow-once"` approval upon opening a new terminal. */
+  readonly consumeApproval?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
 }): Effect.Effect<HostedTerminalRecord, Error> =>
@@ -333,14 +595,43 @@ export const recordHostedTerminalOpenEffect = (input: {
     const sessionId = input.sessionId.trim();
     const path = yield* terminalPathEffect({ orgId: input.orgId, sessionId, env });
     const nowIso = (input.now ?? new Date()).toISOString();
+    const existingBefore = yield* readHostedTerminalStateEffect({
+      orgId: input.orgId,
+      sessionId,
+      env,
+    }).pipe(Effect.orElseSucceed(() => null));
+
+    const samePtyBefore = existingBefore?.ptyId === input.snapshot.ptyId;
+    const needsSnapshotChunk =
+      input.snapshot.scrollback.length > 0 &&
+      (!samePtyBefore || (existingBefore?.seq ?? 0) < input.snapshot.seq);
+    let snapshotChunkEntry: HostedTerminalChunkIndexEntry | null = null;
+    if (needsSnapshotChunk) {
+      const chunkSeq = Math.max(1, Math.floor(input.snapshot.seq || 1));
+      const chars = yield* writeEncryptedChunkEffect({
+        orgId: input.orgId,
+        sessionId,
+        ptyId: input.snapshot.ptyId,
+        seq: chunkSeq,
+        data: input.snapshot.scrollback,
+        at: nowIso,
+        env,
+      });
+      snapshotChunkEntry = { seq: chunkSeq, chars };
+    }
+
     let result: HostedTerminalRecord | null = null;
+    const pruneHolder: {
+      stale: { readonly ptyId: string; readonly seqs: readonly number[] } | null;
+    } = { stale: null };
     yield* Effect.tryPromise({
       try: () =>
         updateJsonObject(
           path,
           (raw) => {
+            pruneHolder.stale = null;
             const current =
-              decodeStoredRow(raw, input.orgId, sessionId, env) ??
+              decodeStoredMetaRow(raw, input.orgId, sessionId, env) ??
               emptyRecord({
                 sessionId,
                 runnerId: input.runnerId,
@@ -348,35 +639,67 @@ export const recordHostedTerminalOpenEffect = (input: {
                 nowIso,
               });
             const samePty = current.ptyId === input.snapshot.ptyId;
-            // Preserve streamed output if `terminal.output` arrived before `control.result`.
+            if (!samePty && current.ptyId && current.chunkIndex.length > 0) {
+              pruneHolder.stale = {
+                ptyId: current.ptyId,
+                seqs: current.chunkIndex.map((entry) => entry.seq),
+              };
+            }
             const keepStreamed = samePty && current.seq >= input.snapshot.seq;
             const alreadyClosedThisPty = samePty && !current.alive && current.closedReason !== null;
+            let nextChunkIndex: HostedTerminalChunkIndexEntry[];
+            if (samePty) {
+              nextChunkIndex = [...current.chunkIndex];
+              if (
+                snapshotChunkEntry &&
+                !nextChunkIndex.some((entry) => entry.seq === snapshotChunkEntry!.seq)
+              ) {
+                nextChunkIndex.push(snapshotChunkEntry);
+                nextChunkIndex.sort((a, b) => a.seq - b.seq);
+              }
+            } else {
+              nextChunkIndex = snapshotChunkEntry ? [snapshotChunkEntry] : [];
+            }
+            const nextSeq = Math.max(
+              keepStreamed ? current.seq : input.snapshot.seq,
+              snapshotChunkEntry?.seq ?? 0
+            );
+            const nextAlive = alreadyClosedThisPty ? false : input.snapshot.alive;
             const next: HostedTerminalRecord = {
               ...current,
               runnerId: input.runnerId,
               ownerUserId: input.ownerUserId,
-              open: alreadyClosedThisPty ? false : input.snapshot.alive,
+              approval: input.consumeApproval === true ? null : current.approval,
+              openedByUserId: nextAlive ? input.ownerUserId : null,
+              open: nextAlive,
               ptyId: input.snapshot.ptyId,
               cwd: input.snapshot.cwd,
               cols: input.snapshot.cols,
               rows: input.snapshot.rows,
-              alive: alreadyClosedThisPty ? false : input.snapshot.alive,
-              scrollback: keepStreamed
-                ? current.scrollback
-                : capAndScrubScrollback(input.snapshot.scrollback),
-              seq: keepStreamed ? current.seq : input.snapshot.seq,
+              alive: nextAlive,
+              seq: nextSeq,
+              chunkIndex: nextChunkIndex,
               closedReason: alreadyClosedThisPty ? current.closedReason : null,
               exitCode: alreadyClosedThisPty ? current.exitCode : null,
               lastActivityAt: nowIso,
               updatedAt: nowIso,
             };
             result = next;
-            return encodeStoredRow(next, input.orgId, env);
+            return encodeStoredMetaRow(next, input.orgId, env);
           },
           env
         ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    if (pruneHolder.stale) {
+      yield* deleteChunkFilesBestEffortEffect({
+        orgId: input.orgId,
+        sessionId,
+        ptyId: pruneHolder.stale.ptyId,
+        seqs: pruneHolder.stale.seqs,
+        env,
+      });
+    }
     return result!;
   });
 
@@ -400,7 +723,7 @@ export const recordHostedTerminalResizeEffect = (input: {
         updateJsonObject(
           path,
           (raw) => {
-            const current = decodeStoredRow(raw, input.orgId, sessionId, env);
+            const current = decodeStoredMetaRow(raw, input.orgId, sessionId, env);
             if (!current) return raw ?? {};
             const next: HostedTerminalRecord = {
               ...current,
@@ -411,7 +734,7 @@ export const recordHostedTerminalResizeEffect = (input: {
               updatedAt: nowIso,
             };
             result = next;
-            return encodeStoredRow(next, input.orgId, env);
+            return encodeStoredMetaRow(next, input.orgId, env);
           },
           env
         ),
@@ -436,14 +759,14 @@ export const touchHostedTerminalActivityEffect = (input: {
         updateJsonObject(
           path,
           (raw) => {
-            const current = decodeStoredRow(raw, input.orgId, sessionId, env);
+            const current = decodeStoredMetaRow(raw, input.orgId, sessionId, env);
             if (!current) return raw ?? {};
             const next: HostedTerminalRecord = {
               ...current,
               lastActivityAt: nowIso,
               updatedAt: nowIso,
             };
-            return encodeStoredRow(next, input.orgId, env);
+            return encodeStoredMetaRow(next, input.orgId, env);
           },
           env
         ).then(() => undefined),
@@ -451,6 +774,10 @@ export const touchHostedTerminalActivityEffect = (input: {
     });
   });
 
+/**
+ * Persist one incoming `terminal.output` chunk without rewriting prior chunks,
+ * update the lightweight metadata index, and prune chunks past the 256 KiB cap.
+ */
 export const appendHostedTerminalOutputEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
@@ -465,16 +792,37 @@ export const appendHostedTerminalOutputEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const sessionId = input.sessionId.trim();
+    const seq = yield* Effect.try({
+      try: () => assertSafeChunkSeq(input.seq),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     const path = yield* terminalPathEffect({ orgId: input.orgId, sessionId, env });
     const nowIso = (input.now ?? new Date()).toISOString();
+
+    const chars = yield* writeEncryptedChunkEffect({
+      orgId: input.orgId,
+      sessionId,
+      ptyId: input.ptyId,
+      seq,
+      data: input.data,
+      at: nowIso,
+      env,
+    });
+
     let result: HostedTerminalRecord | null = null;
+    let prunedSeqs: number[] = [];
+    const replacedHolder: {
+      oldPty: { readonly ptyId: string; readonly seqs: readonly number[] } | null;
+    } = { oldPty: null };
     yield* Effect.tryPromise({
       try: () =>
         updateJsonObject(
           path,
           (raw) => {
+            prunedSeqs = [];
+            replacedHolder.oldPty = null;
             const current =
-              decodeStoredRow(raw, input.orgId, sessionId, env) ??
+              decodeStoredMetaRow(raw, input.orgId, sessionId, env) ??
               emptyRecord({
                 sessionId,
                 runnerId: input.runnerId,
@@ -482,30 +830,58 @@ export const appendHostedTerminalOutputEffect = (input: {
                 nowIso,
               });
             const samePty = current.ptyId === input.ptyId;
-            if (samePty && input.seq <= current.seq) {
+            if (samePty && seq <= current.seq) {
               result = current;
-              return raw ?? encodeStoredRow(current, input.orgId, env);
+              return raw ?? encodeStoredMetaRow(current, input.orgId, env);
             }
-            const baseScrollback = samePty ? current.scrollback : "";
-            const nextScrollback = capAndScrubScrollback(baseScrollback + input.data);
+            if (!samePty && current.ptyId && current.chunkIndex.length > 0) {
+              replacedHolder.oldPty = {
+                ptyId: current.ptyId,
+                seqs: current.chunkIndex.map((entry) => entry.seq),
+              };
+            }
+            const baseIndex = samePty ? current.chunkIndex : [];
+            const { kept, dropped } = pruneChunkIndex([...baseIndex, { seq, chars }]);
+            prunedSeqs = dropped.map((entry) => entry.seq);
+            const nextAlive = samePty ? (current.closedReason ? current.alive : true) : true;
             const next: HostedTerminalRecord = {
               ...current,
               runnerId: input.runnerId,
               ownerUserId: input.ownerUserId,
               open: samePty ? current.open || current.alive : true,
-              alive: samePty ? (current.closedReason ? current.alive : true) : true,
+              alive: nextAlive,
+              openedByUserId: current.openedByUserId ?? (nextAlive ? input.ownerUserId : null),
               ptyId: input.ptyId,
-              scrollback: nextScrollback,
-              seq: input.seq,
+              seq,
+              chunkIndex: kept,
               updatedAt: nowIso,
             };
             result = next;
-            return encodeStoredRow(next, input.orgId, env);
+            return encodeStoredMetaRow(next, input.orgId, env);
           },
           env
         ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+
+    if (prunedSeqs.length > 0) {
+      yield* deleteChunkFilesBestEffortEffect({
+        orgId: input.orgId,
+        sessionId,
+        ptyId: input.ptyId,
+        seqs: prunedSeqs,
+        env,
+      });
+    }
+    if (replacedHolder.oldPty) {
+      yield* deleteChunkFilesBestEffortEffect({
+        orgId: input.orgId,
+        sessionId,
+        ptyId: replacedHolder.oldPty.ptyId,
+        seqs: replacedHolder.oldPty.seqs,
+        env,
+      });
+    }
     return result!;
   });
 
@@ -535,23 +911,23 @@ export const recordHostedTerminalClosedEffect = (input: {
         updateJsonObject(
           path,
           (raw) => {
-            const current = decodeStoredRow(raw, input.orgId, sessionId, env);
+            const current = decodeStoredMetaRow(raw, input.orgId, sessionId, env);
             if (!current) return raw ?? {};
-            // Ignore late close events for an older PTY after a new PTY opened.
             if (input.ptyId && current.ptyId && current.ptyId !== input.ptyId) {
               result = current;
-              return raw ?? encodeStoredRow(current, input.orgId, env);
+              return raw ?? encodeStoredMetaRow(current, input.orgId, env);
             }
             const next: HostedTerminalRecord = {
               ...current,
               open: false,
               alive: false,
+              openedByUserId: null,
               closedReason: scrubbedReason ?? current.closedReason ?? "Terminal closed.",
               exitCode: input.exitCode ?? current.exitCode,
               updatedAt: nowIso,
             };
             result = next;
-            return encodeStoredRow(next, input.orgId, env);
+            return encodeStoredMetaRow(next, input.orgId, env);
           },
           env
         ),

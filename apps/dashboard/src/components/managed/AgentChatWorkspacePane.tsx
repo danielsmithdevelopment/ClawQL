@@ -445,6 +445,9 @@ export function AgentChatWorkspacePane({
                 sessionId={session.id}
                 onClosed={(reason) => {
                   setNote(reason || "Terminal closed.");
+                  void fetchManagedAgentChatTerminal(session.id)
+                    .then(setTerminal)
+                    .catch(() => undefined);
                 }}
               />
               <div className="flex gap-2">
