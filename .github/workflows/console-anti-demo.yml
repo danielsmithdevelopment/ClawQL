@@ -53,6 +53,10 @@ jobs:
         run: npx playwright install chromium --with-deps
         working-directory: apps/dashboard
 
+      - name: Pairing screen at 380 px
+        run: npx vitest run src/lib/managed/live/agent-chat-computers-380.test.ts
+        working-directory: apps/dashboard
+
       - name: Production empty-org anti-demo
         run: npm run test:e2e:cloud:anti-demo --prefix apps/dashboard
 
