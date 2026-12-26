@@ -28,7 +28,7 @@
     "clawql-audit": "0.1.0",
     "clawql-auth": "0.1.0",
     "clawql-core": "0.1.0",
-    "effect": "4.0.0"
+    "effect": "4.2.1"
   },
   "peerDependencies": {
     "openclaw": ">=2026.4.0",
