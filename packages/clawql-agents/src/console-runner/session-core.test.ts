@@ -2,11 +2,12 @@ import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { assertProjectFolderAllowed, ensureProjectWorktree } from "./customer-workspace.js";
 import { permissionArgumentDigest } from "./permission-digest.js";
-import { createConsoleRunnerCore } from "./session-core.js";
+import { createConsoleRunnerCore, RUNNER_CANCEL_FORCE_MS } from "./session-core.js";
+import { readThreadTranscript } from "./runner-files.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   type SessionEnvelope,
@@ -58,6 +59,68 @@ async function startCore(input: {
     emit: (envelope) => seen.push(envelope),
   });
   return { core, seen };
+}
+
+async function setupGitProject(): Promise<string> {
+  const project = await mkdtemp(join(tmpdir(), "clawql-partial-project-"));
+  execFileSync("git", ["init"], { cwd: project });
+  execFileSync("git", ["config", "user.email", "dev@example.com"], { cwd: project });
+  execFileSync("git", ["config", "user.name", "Dev"], { cwd: project });
+  await writeFile(join(project, "README.md"), "base\n");
+  execFileSync("git", ["add", "README.md"], { cwd: project });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: project });
+  return project;
+}
+
+function partialTurnStopAgent(finish: "hang" | "cancelled"): string {
+  const tail =
+    finish === "hang"
+      ? "global.promptId = msg.id;"
+      : `setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } }) + "\\n");
+    }, 120);`;
+  return fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      require("node:fs").writeFileSync("stopped-edit.txt", "edited");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "partial-reply" } } } }) + "\\n");
+      ${tail}
+    }`);
+}
+
+function expectStoppedTurnArtifacts(input: {
+  readonly seen: SessionEnvelope[];
+  readonly sessionId: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly promptText: string;
+}): void {
+  expect(
+    input.seen.some(
+      (row) =>
+        row.event.type === "message.append" &&
+        row.event.role === "agent" &&
+        row.event.text === "partial-reply"
+    )
+  ).toBe(true);
+  expect(
+    input.seen.some(
+      (row) => row.event.type === "change.upsert" && row.event.path === "stopped-edit.txt"
+    )
+  ).toBe(true);
+  const transcript = readThreadTranscript(input.sessionId, input.env);
+  expect(transcript.some((row) => row.role === "user" && row.text === input.promptText)).toBe(true);
+  expect(transcript.some((row) => row.role === "assistant" && row.text === "partial-reply")).toBe(
+    true
+  );
+  const idle = input.seen.filter(
+    (row) => row.event.type === "session.status" && row.event.status === "idle"
+  );
+  expect(idle).toHaveLength(1);
+  const last = input.seen[input.seen.length - 1];
+  expect(last?.event.type).toBe("session.status");
+  if (last?.event.type === "session.status") {
+    expect(last.event.status).toBe("idle");
+    expect(last.event.reason).toBe("cancelled");
+  }
 }
 
 function envelope(
@@ -548,6 +611,226 @@ describe("console runner session core", () => {
     );
     expect(idle).toHaveLength(1);
     expect(idle[0]?.event.type === "session.status" && idle[0].event.reason).toBe("cancelled");
+  });
+
+  it("does not send a prompt after stop during a slow agent start", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-stop-start-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`
+    if (msg.method === "initialize") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, authMethods: [] } }) + "\\n");
+    } else if (msg.method === "session/new") {
+      setTimeout(() => {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess_fake" } }) + "\\n");
+      }, 500);
+    } else if (msg.method === "session/prompt") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "should-not-run" } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({ root, agentPath });
+    await core.handle(
+      envelope("acs_stop_start", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    const prompt = core.handle(
+      envelope("acs_stop_start", 2, { type: "session.prompt", text: "go" }),
+      "org_live"
+    );
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await core.handle(envelope("acs_stop_start", 3, { type: "session.cancel" }), "org_live");
+    await prompt;
+    expect(
+      seen.some((row) => row.event.type === "message.append" && row.event.text === "should-not-run")
+    ).toBe(false);
+    const idle = seen.filter(
+      (row) => row.event.type === "session.status" && row.event.status === "idle"
+    );
+    expect(idle).toHaveLength(1);
+    expect(idle[0]?.event.type === "session.status" && idle[0].event.reason).toBe("cancelled");
+  });
+
+  it("keeps partial reply and file changes after stop", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-stop-partial-"));
+    const project = await setupGitProject();
+    const agentPath = join(root, "fake-acp");
+    await writeFile(agentPath, partialTurnStopAgent("cancelled"), "utf8");
+    await chmod(agentPath, 0o755);
+    const env = { CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" };
+    const { core, seen } = await startCore({ root, agentPath, projectFolder: project });
+    const sessionId = "acs_stop_partial";
+    const promptText = "edit something";
+    await core.handle(
+      envelope(sessionId, 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+        projectId: "proj_app",
+      }),
+      "org_live"
+    );
+    const prompt = core.handle(
+      envelope(sessionId, 2, { type: "session.prompt", text: promptText }),
+      "org_live"
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await core.handle(envelope(sessionId, 3, { type: "session.cancel" }), "org_live");
+    await prompt;
+    expectStoppedTurnArtifacts({ seen, sessionId, env, promptText });
+  });
+
+  it(
+    "keeps partial reply and file changes after forced stop",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "clawql-core-force-partial-"));
+      const project = await setupGitProject();
+      const agentPath = join(root, "fake-acp");
+      await writeFile(agentPath, partialTurnStopAgent("hang"), "utf8");
+      await chmod(agentPath, 0o755);
+      const env = { CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" };
+      const { core, seen } = await startCore({ root, agentPath, projectFolder: project });
+      const sessionId = "acs_force_partial";
+      const promptText = "edit something";
+      await core.handle(
+        envelope(sessionId, 1, {
+          type: "session.start",
+          orgId: "org_live",
+          workspaceRoot: "",
+          codingAgent: "opencode",
+          modelId: null,
+          projectId: "proj_app",
+        }),
+        "org_live"
+      );
+      const prompt = core.handle(
+        envelope(sessionId, 2, { type: "session.prompt", text: promptText }),
+        "org_live"
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await core.handle(envelope(sessionId, 3, { type: "session.cancel" }), "org_live");
+      await new Promise((resolve) => setTimeout(resolve, RUNNER_CANCEL_FORCE_MS + 800));
+      await prompt;
+      expectStoppedTurnArtifacts({ seen, sessionId, env, promptText });
+    },
+    RUNNER_CANCEL_FORCE_MS + 5_000
+  );
+
+  it("forces idle when the agent ignores cancel", async () => {
+    vi.useFakeTimers();
+    try {
+      const root = await mkdtemp(join(tmpdir(), "clawql-core-cancel-force-"));
+      const agentPath = join(root, "fake-acp");
+      await writeFile(
+        agentPath,
+        fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      global.promptId = msg.id;
+    }`),
+        "utf8"
+      );
+      await chmod(agentPath, 0o755);
+      const { core, seen } = await startCore({ root, agentPath });
+      await core.handle(
+        envelope("acs_force_idle", 1, {
+          type: "session.start",
+          orgId: "org_live",
+          workspaceRoot: "",
+          codingAgent: "opencode",
+          modelId: null,
+        }),
+        "org_live"
+      );
+      const prompt = core.handle(
+        envelope("acs_force_idle", 2, { type: "session.prompt", text: "hang" }),
+        "org_live"
+      );
+      await vi.advanceTimersByTimeAsync(20);
+      await core.handle(envelope("acs_force_idle", 3, { type: "session.cancel" }), "org_live");
+      await vi.advanceTimersByTimeAsync(RUNNER_CANCEL_FORCE_MS);
+      await prompt;
+      const idle = seen.filter(
+        (row) => row.event.type === "session.status" && row.event.status === "idle"
+      );
+      expect(idle.length).toBeGreaterThanOrEqual(1);
+      const lastIdle = idle.at(-1);
+      expect(lastIdle?.event.type).toBe("session.status");
+      if (lastIdle?.event.type === "session.status") {
+        expect(lastIdle.event.reason).toBe("cancelled");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers after restart when session.start and session.prompt arrive together", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-restart-drain-"));
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      const text = msg.params?.prompt?.[0]?.text ?? "go";
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "reply:" + text } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const { core, seen } = await startCore({ root, agentPath });
+    await core.handle(
+      envelope("acs_restart", 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+      }),
+      "org_live"
+    );
+    await core.handle(
+      envelope("acs_restart", 2, { type: "session.prompt", text: "first" }),
+      "org_live"
+    );
+    const lastSeq = Math.max(...seen.map((row) => row.seq), 0);
+    core.sessions.delete("acs_restart");
+    const before = seen.length;
+    await core.handle(
+      envelope("acs_restart", 3, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+        lastSeq,
+      }),
+      "org_live"
+    );
+    await core.handle(
+      envelope("acs_restart", 4, { type: "session.prompt", text: "after-restart" }),
+      "org_live"
+    );
+    const again = seen.slice(before);
+    expect(again.some((row) => row.event.type === "session.error")).toBe(false);
+    expect(
+      again.some(
+        (row) =>
+          row.event.type === "message.append" &&
+          row.event.role === "agent" &&
+          row.event.text.includes("after-restart")
+      )
+    ).toBe(true);
   });
 
   it("sends unknown_session after the remembered last seq", async () => {
