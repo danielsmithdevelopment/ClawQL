@@ -767,6 +767,9 @@ jobs:
       - name: Typecheck & build
         run: npm run build
 
+      - name: Typecheck all workspace packages
+        run: npm run typecheck:packages
+
       - name: Assert dist registers cache + audit (non-negotiable MCP)
         run: bash scripts/ci/assert-dist-mcp-nonnegotiable-tools.sh
 
