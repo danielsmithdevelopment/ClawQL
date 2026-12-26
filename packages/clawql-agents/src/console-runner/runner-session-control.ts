@@ -38,6 +38,8 @@ export type RunnerControlEnvelopeMeta = {
   readonly sessionId: string;
   readonly seq: number;
   readonly at: string;
+  /** Local runner monotonic/wall timestamp when the command batch was received. */
+  readonly receivedAtMs?: number;
   readonly nowMs?: number;
 };
 
@@ -294,12 +296,15 @@ export async function handleRunnerControlInvoke(
     at: new Date().toISOString(),
   }
 ): Promise<ControlResultRunnerEvent> {
-  const { requestId, ownerUserId, expiresAt, command } = event;
+  const { requestId, ownerUserId, ttlRemainingMs, command } = event;
   try {
-    if (expiresAt !== undefined) {
-      const expiresMs = Date.parse(expiresAt);
+    // Enforce relative remaining TTL against the runner's own receive timestamp so
+    // customer computer wall-clock skew never rejects valid commands.
+    if (ttlRemainingMs !== undefined) {
       const nowMs = meta.nowMs ?? Date.now();
-      if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+      const receivedAtMs = meta.receivedAtMs ?? nowMs;
+      const localDeadlineMs = receivedAtMs + ttlRemainingMs;
+      if (!Number.isFinite(ttlRemainingMs) || ttlRemainingMs <= 0 || nowMs >= localDeadlineMs) {
         return controlErrorResult(
           requestId,
           "command_expired: This request expired before your computer could run it."

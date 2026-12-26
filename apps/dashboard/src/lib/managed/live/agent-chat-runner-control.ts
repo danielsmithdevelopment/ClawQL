@@ -174,6 +174,7 @@ export const invokeRunnerControlEffect = (input: {
         requestId,
         ownerUserId: actorUserId,
         expiresAt,
+        ttlRemainingMs: timeoutMs,
         command: input.command,
       }),
     }).pipe(

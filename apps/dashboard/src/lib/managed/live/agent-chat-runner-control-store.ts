@@ -19,11 +19,14 @@ import {
   deleteExpiredPostgresJsonObjectsByPrefix,
   deleteJsonObjectFile,
   encryptConnectionSecret,
+  listPostgresJsonStatePaths,
   orgIdFromStatePath,
   readJsonObjectFile,
   relativeStatePath,
   resolveStateHome,
   shouldUsePostgresJsonState,
+  stateDatabaseUrl,
+  stateSystemDatabaseUrl,
   takeJsonObjectFile,
   writeJsonObjectFileAtomic,
 } from "clawql-core";
@@ -177,6 +180,112 @@ export const deleteExpiredControlResultsEffect = (input: {
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+  });
+
+const CONTROL_RESULT_STATE_PATH_RE =
+  /^(?:orgs\/([^/]+)\/)?Dashboard\/agent-chat-control-results\/[^/]+\.json$/;
+
+/**
+ * Sweep expired (>5 min) unread control results across all orgs (or one org).
+ * Designed for the regular background sweeper: performs zero Postgres writes
+ * when no control-result rows exist.
+ */
+export const sweepExpiredControlResultsEffect = (input?: {
+  readonly orgId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<number, Error> =>
+  Effect.gen(function* () {
+    const env = input?.env ?? process.env;
+    const now = input?.now ?? new Date();
+    const filterOrg = input?.orgId?.trim();
+    if (filterOrg) {
+      return yield* deleteExpiredControlResultsEffect({ orgId: filterOrg, env, now });
+    }
+    if (stateDatabaseUrl(env) && stateSystemDatabaseUrl(env)) {
+      const paths = yield* Effect.tryPromise({
+        try: () => listPostgresJsonStatePaths(env),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      const orgs = new Set<string>();
+      for (const rel of paths) {
+        const match = CONTROL_RESULT_STATE_PATH_RE.exec(rel);
+        if (!match) continue;
+        orgs.add(match[1] ?? "");
+      }
+      let deleted = 0;
+      for (const org of orgs) {
+        if (org) {
+          deleted += yield* deleteExpiredControlResultsEffect({ orgId: org, env, now }).pipe(
+            Effect.orElseSucceed(() => 0)
+          );
+        } else {
+          deleted += yield* Effect.tryPromise({
+            try: () =>
+              deleteExpiredPostgresJsonObjectsByPrefix({
+                orgId: null,
+                pathPrefix: "Dashboard/agent-chat-control-results/",
+                nowIso: now.toISOString(),
+                env,
+              }),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+          }).pipe(Effect.orElseSucceed(() => 0));
+        }
+      }
+      return deleted;
+    }
+
+    // Local file mode: sweep host home and any org homes under `<CLAWQL_HOME>/orgs/`.
+    const home = resolveStateHome(env);
+    let deleted = 0;
+    const hostDir = join(home, "Dashboard", "agent-chat-control-results");
+    deleted += yield* Effect.tryPromise({
+      try: async () => {
+        let names: string[];
+        try {
+          names = await readdir(hostDir);
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
+          throw err;
+        }
+        let removed = 0;
+        const nowMs = now.getTime();
+        for (const name of names) {
+          if (!name.endsWith(".json")) continue;
+          const filePath = join(hostDir, name);
+          const row = await readJsonObjectFile(filePath, env).catch(() => null);
+          if (!row) continue;
+          const expired =
+            typeof row.expiresAt === "string"
+              ? isExpiredTimestamp(row.expiresAt, nowMs)
+              : typeof row.at === "string" &&
+                Number.isFinite(Date.parse(row.at)) &&
+                Date.parse(row.at) + RUNNER_CONTROL_RESULT_TTL_MS <= nowMs;
+          if (!expired) continue;
+          if (await deleteJsonObjectFile(filePath, env)) removed += 1;
+        }
+        return removed;
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(Effect.orElseSucceed(() => 0));
+
+    const orgNames = yield* Effect.tryPromise({
+      try: async () => {
+        try {
+          return await readdir(join(home, "orgs"));
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+          throw err;
+        }
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(Effect.orElseSucceed(() => [] as string[]));
+    for (const org of orgNames) {
+      deleted += yield* deleteExpiredControlResultsEffect({ orgId: org, env, now }).pipe(
+        Effect.orElseSucceed(() => 0)
+      );
+    }
+    return deleted;
   });
 
 export const rememberRunnerControlResultEffect = (input: {
