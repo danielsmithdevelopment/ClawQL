@@ -61,7 +61,7 @@ During the broader audit, three Effect `Ref.makeUnsafe<Map<...>>` stores were al
 Multi-replica regressions are verified automatically in CI (`JSON state Postgres helper` job in `.github/workflows/ci.yml`) by:
 
 - `apps/dashboard/src/lib/managed/live/two-server.postgres.integration.test.ts`
-- `apps/dashboard/src/test-utils/two-server-harness.ts`
-- `apps/dashboard/src/test-utils/two-server-worker.ts`
+- `apps/dashboard/test-utils/two-server-harness.ts`
+- `apps/dashboard/test-utils/two-server-worker.ts`
 
 The suite spawns two independent Node server processes (`serverA` with `homeA`, `serverB` with `homeB`, never sharing a disk directory) connected to one Postgres database and asserts zero fallback disk files on Server B across Agent Chat encrypted sessions, runner pairing/streaming/EVT-06 once-only delivery, document data policy enforcement, private-thread guest-link refusal, and org credits / team / API key flows.

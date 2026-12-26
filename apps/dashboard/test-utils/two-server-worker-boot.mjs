@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const dashboardRoot = path.resolve(here, "..", "..");
+const dashboardRoot = path.resolve(here, "..");
 
 const server = await createServer({
   root: dashboardRoot,
@@ -30,7 +30,7 @@ const server = await createServer({
 });
 
 try {
-  const mod = await server.ssrLoadModule("/src/test-utils/two-server-worker.ts");
+  const mod = await server.ssrLoadModule("/test-utils/two-server-worker.ts");
   await mod.startTwoServerWorker({
     onShutdown: async () => {
       await server.close();

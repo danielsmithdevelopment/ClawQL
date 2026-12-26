@@ -32,7 +32,7 @@ import {
   createTwoServerCluster,
   listDiskFilesRecursive,
   type TwoServerCluster,
-} from "@/test-utils/two-server-harness";
+} from "../../../../test-utils/two-server-harness";
 
 const dbUrl = stateDatabaseUrl();
 const defaultSystemDbUrl =

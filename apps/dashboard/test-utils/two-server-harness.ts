@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import type { TwoServerWorkerCall, WorkerRpcRequest, WorkerRpcResponse } from "./two-server-worker";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const dashboardRoot = join(here, "..", "..");
+const dashboardRoot = join(here, "..");
 const workerBootScript = join(here, "two-server-worker-boot.mjs");
 
 export class TwoServerRpcError extends Error {
