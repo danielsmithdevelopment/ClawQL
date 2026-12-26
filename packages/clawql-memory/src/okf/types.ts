@@ -117,6 +117,8 @@ export type OkfMemoryFrontmatter = {
    * Stored as written so an unreadable value stays unreadable.
    */
   visibility?: string;
+  /** IFC provenance / policy labels written atomically in frontmatter (e.g. `data:local-only`). */
+  ifc_labels?: string[];
 };
 
 export type BuildOkfFrontmatterInput = {
@@ -149,4 +151,6 @@ export type BuildOkfFrontmatterInput = {
   noteId?: string;
   /** T43 — `org` | `private`, or a preserved unreadable value. */
   visibility?: string;
+  /** IFC provenance / policy labels written atomically in frontmatter. */
+  ifcLabels?: readonly string[];
 };

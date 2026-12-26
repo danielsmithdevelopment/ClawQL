@@ -285,6 +285,13 @@ export function buildOkfMemoryFrontmatter(input: BuildOkfFrontmatterInput): OkfM
 
   const status: OkfStatus = input.status ?? "current";
 
+  const ifcLabels = [
+    ...new Set(
+      (input.ifcLabels ?? [])
+        .map((label) => (typeof label === "string" ? label.trim() : ""))
+        .filter(Boolean)
+    ),
+  ];
   return {
     type: resolveOkfType(input.type),
     title: input.title,
@@ -313,6 +320,7 @@ export function buildOkfMemoryFrontmatter(input: BuildOkfFrontmatterInput): OkfM
     ...(input.ownerUserId?.trim() ? { ownerUserId: input.ownerUserId.trim() } : {}),
     ...(input.noteId?.trim() ? { noteId: input.noteId.trim() } : {}),
     ...(input.visibility?.trim() ? { visibility: input.visibility.trim() } : {}),
+    ...(ifcLabels.length > 0 ? { ifc_labels: ifcLabels } : {}),
   };
 }
 
@@ -348,6 +356,7 @@ export function serializeOkfMemoryFrontmatter(fm: OkfMemoryFrontmatter): string 
   if (fm.ownerUserId) lines.push(`ownerUserId: ${yamlScalar(fm.ownerUserId)}`);
   if (fm.noteId) lines.push(`noteId: ${yamlScalar(fm.noteId)}`);
   if (fm.visibility) lines.push(`visibility: ${yamlScalar(fm.visibility)}`);
+  if (fm.ifc_labels?.length) lines.push(`ifc_labels: ${yamlTags(fm.ifc_labels)}`);
   lines.push("---");
   lines.push("");
   return lines.join("\n");

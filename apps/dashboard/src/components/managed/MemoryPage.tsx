@@ -17,6 +17,10 @@ import {
 } from "@/lib/managed/client";
 import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
 import type { ManagedMemoryUploadRecord } from "@/lib/managed/live/memory-upload";
+import {
+  MEMORY_NOTE_UNAVAILABLE_MESSAGE,
+  resolveSelectedMemoryNote,
+} from "@/lib/managed/memory-note-select";
 import { cn } from "@/lib/utils";
 
 type Tab = "explorer" | "uploads";
@@ -40,6 +44,9 @@ export function MemoryPage() {
   const [uploads, setUploads] = useState<ManagedMemoryUpload[]>([]);
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
   const [selectedId, setSelectedId] = useState<string | null>(initialNote || null);
+  const [requestedNoteId, setRequestedNoteId] = useState<string | null>(initialNote || null);
+  const [directNote, setDirectNote] = useState<ManagedMemoryResult | null>(null);
+  const [noteUnavailable, setNoteUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [eraseBusy, setEraseBusy] = useState(false);
@@ -69,18 +76,47 @@ export function MemoryPage() {
         const rows = [...(res.results ?? [])];
         setResults(rows);
         setSource(res.source);
-        const match =
-          preferredId && rows.some((row) => row.id === preferredId) ? preferredId : null;
-        setSelectedId(match ?? rows[0]?.id ?? null);
+        if (preferredId) {
+          const match = rows.some((row) => row.id === preferredId) ? preferredId : null;
+          if (match) {
+            setSelectedId(match);
+            setNoteUnavailable(false);
+          }
+        } else {
+          setSelectedId(rows[0]?.id ?? null);
+        }
         setCapMessage(res.capMessage ?? (res.capped ? "Showing first 500 notes" : null));
       })
       .catch(() => {
         setResults([]);
         setSource("live");
-        setSelectedId(null);
+        if (!preferredId) setSelectedId(null);
         setCapMessage(null);
       })
       .finally(() => setBusy(false));
+  };
+
+  const loadExactNote = (noteId: string) => {
+    setRequestedNoteId(noteId);
+    setNoteUnavailable(false);
+    void fetchManagedMemory({ id: noteId })
+      .then((res) => {
+        if (res.result) {
+          setDirectNote(res.result);
+          setSelectedId(res.result.id);
+          setNoteUnavailable(false);
+          setSource(res.source);
+        } else {
+          setDirectNote(null);
+          setSelectedId(null);
+          setNoteUnavailable(true);
+        }
+      })
+      .catch(() => {
+        setDirectNote(null);
+        setSelectedId(null);
+        setNoteUnavailable(true);
+      });
   };
 
   const loadUploads = () => {
@@ -115,6 +151,9 @@ export function MemoryPage() {
 
   useEffect(() => {
     loadExplorer(initialQ, initialNote || null);
+    if (initialNote) {
+      loadExactNote(initialNote);
+    }
     loadUploads();
     void fetchManagedDocumentDataPolicy()
       .then((bundle) => {
@@ -131,8 +170,15 @@ export function MemoryPage() {
   }, []);
 
   const selected = useMemo(
-    () => results.find((r) => r.id === selectedId) ?? results[0] ?? null,
-    [results, selectedId]
+    () =>
+      resolveSelectedMemoryNote({
+        results,
+        selectedId,
+        directNote,
+        requestedNoteId,
+        noteUnavailable,
+      }),
+    [results, selectedId, directNote, requestedNoteId, noteUnavailable]
   );
 
   const onUploadPicked = (fileList: FileList | null) => {
@@ -307,7 +353,7 @@ export function MemoryPage() {
             </p>
           ) : null}
 
-          {results.length === 0 ? (
+          {results.length === 0 && !selected && !noteUnavailable ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="memory-empty"
@@ -322,7 +368,11 @@ export function MemoryPage() {
                   <li key={r.id}>
                     <button
                       type="button"
-                      onClick={() => setSelectedId(r.id)}
+                      onClick={() => {
+                        setRequestedNoteId(null);
+                        setNoteUnavailable(false);
+                        setSelectedId(r.id);
+                      }}
                       className={cn(
                         "w-full rounded-xl border px-3 py-3 text-left",
                         selected?.id === r.id
@@ -366,7 +416,14 @@ export function MemoryPage() {
                   </li>
                 ))}
               </ul>
-              {selected ? (
+              {noteUnavailable ? (
+                <div
+                  className="rounded-xl border border-amber-200 bg-amber-50/60 p-5 text-sm text-amber-950 shadow-sm"
+                  data-testid="memory-note-unavailable"
+                >
+                  {MEMORY_NOTE_UNAVAILABLE_MESSAGE}
+                </div>
+              ) : selected ? (
                 <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-lg font-semibold text-slate-900">{selected.title}</h2>

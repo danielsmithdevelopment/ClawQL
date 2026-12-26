@@ -1763,6 +1763,44 @@ describe("T15 turn memory context integration matrix", () => {
       expect(written).toContain('visibility: "private"');
       expect(written).toContain(`ownerUserId: "${OWNER_USER}"`);
       expect(written).toContain("data:local-only");
+      expect(written).toMatch(/ifc_labels:\s*\[.*"data:local-only".*\]/);
+
+      // Saving "Summary" with "org" visibility twice creates two distinct files and preserves both.
+      const firstOrg = await Effect.runPromise(
+        saveAgentChatMessageToMemoryEffect({
+          orgId: ORG_A,
+          sessionId: session.id,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          isAdmin: false,
+          title: "Summary",
+          content: "First org summary body: FIRST_SUMMARY_9101.",
+          visibility: "org",
+          env,
+        })
+      );
+      const secondOrg = await Effect.runPromise(
+        saveAgentChatMessageToMemoryEffect({
+          orgId: ORG_A,
+          sessionId: session.id,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          isAdmin: false,
+          title: "Summary",
+          content: "Second org summary body: SECOND_SUMMARY_9102.",
+          visibility: "org",
+          env,
+        })
+      );
+      expect(firstOrg.path).not.toBe(secondOrg.path);
+      const firstText = await readFile(join(orgVaultRoot(home, ORG_A), firstOrg.path), "utf8");
+      const secondText = await readFile(join(orgVaultRoot(home, ORG_A), secondOrg.path), "utf8");
+      expect(firstText).toContain("FIRST_SUMMARY_9101");
+      expect(firstText).not.toContain("SECOND_SUMMARY_9102");
+      expect(secondText).toContain("SECOND_SUMMARY_9102");
+      expect(secondText).not.toContain("FIRST_SUMMARY_9101");
+      expect(firstText).toMatch(/ifc_labels:\s*\[.*"data:local-only".*\]/);
+      expect(secondText).toMatch(/ifc_labels:\s*\[.*"data:local-only".*\]/);
     } finally {
       await server.close();
     }

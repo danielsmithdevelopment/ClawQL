@@ -4,8 +4,9 @@
  * Rules:
  * - Nothing is saved automatically; a person reviews/edits title and text first.
  * - Enforces shared thread access (owner/admin; owner-only on private threads).
+ * - Always creates a new unique file (`createNew: true`) so existing notes are never overwritten.
  * - Starts as "Only me" (`visibility: "private"`) by default (T43).
- * - Notes saved from a `localOnly` thread automatically get `data:local-only` (T24 step 4).
+ * - Notes saved from a `localOnly` thread include `data:local-only` atomically on initial write (T24 step 4).
  */
 import { randomBytes } from "node:crypto";
 
@@ -77,15 +78,11 @@ export const saveAgentChatMessageToMemoryEffect = (input: {
       env,
     }).pipe(Effect.mapError((err) => new Error(err.detail ?? err.reason ?? "Vault unavailable")));
 
-    const [ingestMod, vaultConfigMod, vaultUtilsMod, ifcMod] = yield* Effect.promise(() =>
-      Promise.all([
-        import("clawql-memory/ingest/ingest"),
-        import("clawql-memory/vault/config"),
-        import("clawql-memory/vault/utils"),
-        import("clawql-memory/edit/ifc-note-labels"),
-      ])
+    const [ingestMod, vaultConfigMod] = yield* Effect.promise(() =>
+      Promise.all([import("clawql-memory/ingest/ingest"), import("clawql-memory/vault/config")])
     );
 
+    const isLocalOnly = session.localOnly === true;
     const ingested = yield* Effect.tryPromise({
       try: () =>
         vaultConfigMod.runWithVaultRoot(vault, () =>
@@ -96,26 +93,14 @@ export const saveAgentChatMessageToMemoryEffect = (input: {
             ownerUserId: ownerUserId || undefined,
             visibility,
             append: false,
+            createNew: true,
+            ...(isLocalOnly ? { ifcLabels: [DATA_LOCAL_ONLY_LABEL] } : {}),
           })
         ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (!ingested.ok || !ingested.path) {
       return yield* Effect.fail(new Error(ingested.error || "Could not save note to memory"));
-    }
-
-    const isLocalOnly = session.localOnly === true;
-    if (isLocalOnly) {
-      yield* Effect.tryPromise({
-        try: async () => {
-          const raw = await vaultUtilsMod.readVaultTextFile(vault, ingested.path!);
-          const stamped = await ifcMod.stampIfcLabelsOnMarkdown(raw, [DATA_LOCAL_ONLY_LABEL]);
-          if (stamped !== raw) {
-            await vaultUtilsMod.writeVaultTextFileAtomic(vault, ingested.path!, stamped);
-          }
-        },
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
     }
 
     yield* appendManagedAuditChainEntryEffect({

@@ -58,6 +58,7 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
     "CLAWQL_MANAGED_MULTI_TENANT",
     "CLAWQL_CONSOLE_ORIGIN",
     "CLAWQL_AGENT_CHAT_RUNNER_DISABLED",
+    "CLAWQL_MEMORY_DB",
   ] as const;
 
   beforeEach(async () => {
@@ -71,6 +72,7 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
         CLAWQL_MANAGED_MULTI_TENANT: "1",
         CLAWQL_CONSOLE_ORIGIN: "http://localhost:3040",
         CLAWQL_AGENT_CHAT_RUNNER_DISABLED: "1",
+        CLAWQL_MEMORY_DB: "0",
       },
     });
     await provisionInternalWireOrg(ORG);
