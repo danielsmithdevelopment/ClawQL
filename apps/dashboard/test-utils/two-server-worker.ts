@@ -56,6 +56,8 @@ import {
 } from "@/lib/managed/live/audit-chain";
 import {
   addOrRotateConnectionAccountEffect,
+  listConnectionAccountsEffect,
+  listEnabledConnectionProvidersEffect,
   removeConnectionAccountEffect,
 } from "@/lib/managed/live/connection-accounts";
 import {
@@ -278,6 +280,8 @@ export type TwoServerWorkerCall =
       readonly userId: string;
       readonly accountId: string;
     }
+  | { readonly op: "listConnectionAccounts"; readonly orgId: string }
+  | { readonly op: "listEnabledConnectionProviders"; readonly orgId: string }
   | {
       readonly op: "resolveConnectionProviderEnv";
       readonly orgId: string;
@@ -755,6 +759,12 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
           env,
         })
       );
+
+    case "listConnectionAccounts":
+      return Effect.runPromise(listConnectionAccountsEffect({ orgId: call.orgId, env }));
+
+    case "listEnabledConnectionProviders":
+      return Effect.runPromise(listEnabledConnectionProvidersEffect({ orgId: call.orgId, env }));
 
     case "resolveConnectionProviderEnv":
       return resolveOrgConnectionProviderEnvAsync(call.orgId, env, {

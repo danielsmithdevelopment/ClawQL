@@ -4,6 +4,7 @@ import {
   hashicorpVaultConfigured,
   readHashicorpConnectionSecrets,
   resetVaultAuthCacheForTests,
+  updateHashicorpConnectionSecrets,
   writeHashicorpConnectionSecrets,
 } from "./hashicorp-connection-secrets.js";
 
@@ -72,6 +73,75 @@ describe("hashicorp connection secrets", () => {
       expect(hashicorpVaultConfigured(env)).toBe(true);
       await writeHashicorpConnectionSecrets("org-a", { version: 1, secrets: {} }, env);
       expect(vault.seen.token).toBe("k8s-client");
+    } finally {
+      await vault.close();
+    }
+  });
+
+  it("retries Vault KV v2 CAS conflict (HTTP 400), re-reads, merges, and preserves both secrets", async () => {
+    let version = 1;
+    let secrets: Record<string, string> = { acc_seed: "cipher_seed" };
+    let injectedConflict = false;
+    let conflicts = 0;
+    const seenCas: number[] = [];
+
+    const vault = await withVault((req, res) => {
+      res.setHeader("content-type", "application/json");
+      if (req.method === "GET") {
+        res.end(
+          JSON.stringify({
+            data: { data: { version: 1, secrets }, metadata: { version } },
+          })
+        );
+        return;
+      }
+      let raw = "";
+      req.on("data", (chunk: Buffer) => {
+        raw += chunk.toString("utf8");
+      });
+      req.on("end", () => {
+        const parsed = JSON.parse(raw) as {
+          options?: { cas?: number };
+          data?: { secrets?: Record<string, string> };
+        };
+        const cas = parsed.options?.cas;
+        if (typeof cas === "number") seenCas.push(cas);
+
+        if (!injectedConflict) {
+          injectedConflict = true;
+          version += 1;
+          secrets = { ...secrets, acc_from_a: "cipher_from_a" };
+        }
+        if (cas !== version) {
+          conflicts += 1;
+          res.statusCode = 400;
+          res.end(
+            JSON.stringify({
+              errors: ["check-and-set parameter did not match the current version"],
+            })
+          );
+          return;
+        }
+        version += 1;
+        secrets = { ...(parsed.data?.secrets ?? {}) };
+        res.end(JSON.stringify({ data: { version } }));
+      });
+    });
+
+    try {
+      const result = await updateHashicorpConnectionSecrets(
+        "org-cas",
+        (current) => ({ ...current, acc_from_b: "cipher_from_b" }),
+        { VAULT_ADDR: vault.addr, VAULT_TOKEN: "header-token" }
+      );
+      expect(conflicts).toBe(1);
+      expect(seenCas).toEqual([1, 2]);
+      expect(result.version).toBe(3);
+      expect(result.file.secrets).toEqual({
+        acc_seed: "cipher_seed",
+        acc_from_a: "cipher_from_a",
+        acc_from_b: "cipher_from_b",
+      });
     } finally {
       await vault.close();
     }
