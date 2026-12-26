@@ -14,6 +14,7 @@ import {
   publicMcpInjectionNote,
   resolveAgentChatMcpInjectionEffect,
 } from "@/lib/managed/live/agent-chat-mcp-inject";
+import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
 import {
   appendAgentChatActivity,
   appendAgentChatMessage,
@@ -38,6 +39,13 @@ import {
   type RunnerRecord,
 } from "@/lib/managed/live/runners";
 
+import {
+  mergeTurnContextIntoUserText,
+  resolveTurnMemoryContextEffect,
+  sessionIfcLabelsFromTurnSources,
+  withheldCloudModelNotice,
+} from "@/lib/managed/live/agent-chat-context";
+import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import { titleFromPrompt } from "./providers";
 import { saveSession } from "./save";
 
@@ -243,6 +251,50 @@ export const sendHostedCodingAgentTurnEffect = (input: {
     if (!input.resume) {
       session = appendAgentChatMessage(session, "operator", input.prompt);
     }
+    const ownerUserId = input.actorUserId?.trim() || session.createdByUserId?.trim() || "";
+    const turnMemory = yield* resolveTurnMemoryContextEffect({
+      orgId: input.orgId,
+      userId: ownerUserId,
+      sessionId: session.id,
+      query: input.prompt,
+      providerKind: "coding-agent",
+      providerId: input.provider.id,
+      env: input.env,
+    });
+    if (turnMemory.error) {
+      session = appendAgentChatMessage(session, "system", turnMemory.error);
+    }
+    const withheldNotice = withheldCloudModelNotice(turnMemory.withheld);
+    if (withheldNotice) {
+      session = appendAgentChatMessage(session, "system", withheldNotice);
+    }
+    const vaultForTaint = yield* resolveDashboardManagedHomeEffect({
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    const sessionIfcLabels =
+      vaultForTaint && turnMemory.sources.length > 0 && ownerUserId
+        ? yield* Effect.promise(() =>
+            sessionIfcLabelsFromTurnSources({
+              vault: vaultForTaint,
+              sources: turnMemory.sources,
+              requesterUserId: ownerUserId,
+            })
+          )
+        : [];
+    if (sessionIfcLabels.length > 0) {
+      session = appendAgentChatActivity(
+        session,
+        "status",
+        "Memory notes quoted",
+        "Untrusted note text was included as quoted data for this turn.",
+        {
+          policyDecision: { outcome: "allowed", ruleId: AGENT_CHAT_RULE.localTurn },
+          taintLabels: sessionIfcLabels,
+        }
+      );
+    }
+    const runnerPrompt = mergeTurnContextIntoUserText(input.prompt, turnMemory.contextText);
     session = {
       ...session,
       providerId: input.provider.id,
@@ -302,7 +354,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       ? [
           commandEnvelope(session.id, {
             type: "session.prompt",
-            text: input.prompt,
+            text: runnerPrompt,
             queued: false,
           }),
         ]
@@ -320,7 +372,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
           }),
           commandEnvelope(session.id, {
             type: "session.prompt",
-            text: input.prompt,
+            text: runnerPrompt,
             queued: false,
           }),
         ];

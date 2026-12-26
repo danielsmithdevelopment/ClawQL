@@ -12,6 +12,7 @@ import {
 } from "clawql-inference/plugin";
 import { Effect } from "effect";
 
+import { mergeTurnContextIntoUserText } from "@/lib/managed/live/agent-chat-context";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
 import type { AgentChatProvider } from "@/lib/managed/live/agent-chat-local";
@@ -650,6 +651,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
   readonly session: AgentChatSession;
   readonly provider: AgentChatProvider;
   readonly modelId: string;
+  readonly turnContextText?: string | null;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const spec = specFor(input.provider.id);
@@ -707,10 +709,16 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       }
     }
 
-    const chatMessages = history.messages.map((row) => ({
-      role: row.role,
-      content: row.content,
-    }));
+    const chatMessages = history.messages.map((row, index, rows) => {
+      const role = row.role;
+      const content =
+        role === "user" &&
+        index === rows.length - 1 &&
+        input.turnContextText?.trim()
+          ? mergeTurnContextIntoUserText(row.content, input.turnContextText)
+          : row.content;
+      return { role, content };
+    });
     const secretBlock = inferenceSecretPolicyBlock(chatMessages);
     if (secretBlock) {
       endLiveTurn(session.id);

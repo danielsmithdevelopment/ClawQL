@@ -60,6 +60,13 @@ import {
   prepareAgentChatTurnWorkspaceEffect,
   runRemoteRunnerTurnEffect,
 } from "./remote-runner-turn";
+import {
+  mergeTurnContextIntoUserText,
+  resolveTurnMemoryContextEffect,
+  sessionIfcLabelsFromTurnSources,
+  withheldCloudModelNotice,
+} from "@/lib/managed/live/agent-chat-context";
+import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import { audit, savedAuditId, saveSession } from "./save";
 
 export const sendAgentChatTurnEffect = (input: {
@@ -429,6 +436,54 @@ export const sendAgentChatTurnEffect = (input: {
       session = appendAgentChatMessage(session, "operator", prompt);
     }
     const turnPrompt = codingAgentPromptText(session, prompt, carryContext);
+    const ownerUserId = input.actorUserId?.trim() || input.actor;
+    const turnMemory = yield* resolveTurnMemoryContextEffect({
+      orgId: input.orgId,
+      userId: ownerUserId,
+      sessionId: session.id,
+      query: prompt,
+      providerKind,
+      providerId: provider.id,
+      env,
+    });
+    if (turnMemory.error) {
+      session = appendAgentChatMessage(session, "system", turnMemory.error);
+    }
+    const withheldNotice =
+      providerKind === "cloud-model" ? withheldCloudModelNotice(turnMemory.withheld) : null;
+    if (withheldNotice) {
+      session = appendAgentChatMessage(session, "system", withheldNotice);
+    }
+    const vaultForTaint = yield* resolveDashboardManagedHomeEffect({
+      orgId: input.orgId,
+      env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    const sessionIfcLabels =
+      vaultForTaint && turnMemory.sources.length > 0
+        ? yield* Effect.promise(() =>
+            sessionIfcLabelsFromTurnSources({
+              vault: vaultForTaint,
+              sources: turnMemory.sources,
+              requesterUserId: ownerUserId,
+            })
+          )
+        : [];
+    if (sessionIfcLabels.length > 0) {
+      session = appendAgentChatActivity(
+        session,
+        "status",
+        "Memory notes quoted",
+        "Untrusted note text was included as quoted data for this turn.",
+        {
+          policyDecision: { outcome: "allowed", ruleId: AGENT_CHAT_RULE.localTurn },
+          taintLabels: sessionIfcLabels,
+        }
+      );
+    }
+    const augmentedTurnPrompt = mergeTurnContextIntoUserText(
+      turnPrompt,
+      turnMemory.contextText
+    );
     session = {
       ...session,
       workspaceLabel: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
@@ -560,7 +615,7 @@ export const sendAgentChatTurnEffect = (input: {
       return yield* runRemoteRunnerTurnEffect({
         session: prepared.session,
         host,
-        prompt: turnPrompt,
+        prompt: augmentedTurnPrompt,
         provider,
         modelId,
         orgId: input.orgId,
@@ -661,6 +716,7 @@ export const sendAgentChatTurnEffect = (input: {
         gitBefore,
         beforeGitRef,
         beforeUntrackedPaths,
+        turnContextText: turnMemory.contextText,
       });
       return yield* drainQueuedPrompt(metered, input);
     }
@@ -673,6 +729,7 @@ export const sendAgentChatTurnEffect = (input: {
         session,
         provider,
         modelId,
+        turnContextText: turnMemory.contextText,
       });
       return yield* drainQueuedPrompt(cloud, input);
     }
@@ -689,7 +746,7 @@ export const sendAgentChatTurnEffect = (input: {
       session,
       provider,
       modelId,
-      turnPrompt,
+      turnPrompt: augmentedTurnPrompt,
       launch,
       workspace,
       before,
