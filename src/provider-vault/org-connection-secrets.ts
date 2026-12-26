@@ -484,9 +484,21 @@ async function refreshVaultOAuthSecrets(
   if (!changed) return { secrets: { version: 1, secrets: secretMap } };
   const updated = await updateHashicorpConnectionSecrets(
     orgId,
-    (current) => ({ ...current, ...refreshedEntries }),
+    (current) => {
+      let applied = 0;
+      const next = { ...current };
+      for (const [accountId, nextCipher] of Object.entries(refreshedEntries)) {
+        if (!Object.prototype.hasOwnProperty.call(current, accountId)) continue;
+        next[accountId] = nextCipher;
+        applied += 1;
+      }
+      return applied > 0 ? next : null;
+    },
     env
   );
+  if (!updated.written) {
+    return { secrets: updated.file };
+  }
   const bumpedGeneration = await bumpConnectionSecretsGenerationAsync(orgHome, env);
   return { secrets: updated.file, bumpedGeneration };
 }
