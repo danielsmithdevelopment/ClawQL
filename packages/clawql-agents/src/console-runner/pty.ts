@@ -87,8 +87,9 @@ while alive:
         os.write(stdout_fd, data)
     if stdin_fd in readable:
         data = os.read(stdin_fd, 8192)
-        if data:
-            os.write(master, data)
+        if not data:
+            break
+        os.write(master, data)
     if control_fd in readable:
         chunk = os.read(control_fd, 1024)
         if chunk:
@@ -103,6 +104,27 @@ try:
 except OSError:
     pass
 `;
+
+export type ConsoleRunnerPtyCommandSpec = {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+};
+
+/** Optional sandbox wrapper hook (e.g. macOS Seatbelt from T11/#1901). */
+export type ConsoleRunnerPtyCommandWrapper = (spec: ConsoleRunnerPtyCommandSpec) => {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+};
+
+export type ConsoleRunnerPtyExitInfo = {
+  readonly ptyId: string;
+  readonly sessionId: string;
+  readonly exitCode: number | null;
+  readonly signal: NodeJS.Signals | null;
+};
 
 export type ConsoleRunnerPtySnapshot = {
   readonly ptyId: string;
@@ -125,6 +147,8 @@ type LivePty = {
   scrollback: string;
   alive: boolean;
   child: ChildProcess;
+  exitedNotified: boolean;
+  onExit?: (info: ConsoleRunnerPtyExitInfo) => void;
 };
 
 function pythonBin(): string {
@@ -172,12 +196,28 @@ export class ConsoleRunnerPtyRegistry {
     };
   }
 
+  has(sessionId: string): boolean {
+    const live = this.#bySession.get(sessionId);
+    return Boolean(live?.alive);
+  }
+
+  activeSessionIds(): readonly string[] {
+    const ids: string[] = [];
+    for (const [sessionId, live] of this.#bySession.entries()) {
+      if (live.alive) ids.push(sessionId);
+    }
+    return ids;
+  }
+
   create(input: {
     readonly sessionId: string;
     readonly workspaceRoot: string;
     readonly cols?: number;
     readonly rows?: number;
     readonly env?: NodeJS.ProcessEnv;
+    readonly onData?: (chunk: string, snap: ConsoleRunnerPtySnapshot) => void;
+    readonly onExit?: (info: ConsoleRunnerPtyExitInfo) => void;
+    readonly wrapCommand?: ConsoleRunnerPtyCommandWrapper;
   }): ConsoleRunnerPtySnapshot {
     const existing = this.#bySession.get(input.sessionId);
     if (existing?.alive) return this.snapshot(input.sessionId)!;
@@ -185,19 +225,23 @@ export class ConsoleRunnerPtyRegistry {
     const cwd = assertPtyWorkspace(input.workspaceRoot);
     const cols = clampSize(input.cols, DEFAULT_COLS);
     const rows = clampSize(input.rows, DEFAULT_ROWS);
-    const child = spawn(
-      pythonBin(),
-      ["-c", CONSOLE_RUNNER_PTY_HELPER, cwd, String(cols), String(rows), "bash"],
-      {
-        cwd,
-        env: {
-          ...filterAcpChildEnv(input.env ?? process.env),
-          TERM: "xterm-256color",
-          SHELL: "/bin/bash",
-        },
-        stdio: ["pipe", "pipe", "pipe", "pipe"],
-      }
-    );
+    const childEnv: NodeJS.ProcessEnv = {
+      ...filterAcpChildEnv(input.env ?? process.env),
+      TERM: "xterm-256color",
+      SHELL: "/bin/bash",
+    };
+    const baseSpec: ConsoleRunnerPtyCommandSpec = {
+      command: pythonBin(),
+      args: ["-c", CONSOLE_RUNNER_PTY_HELPER, cwd, String(cols), String(rows), "bash"],
+      cwd,
+      env: childEnv,
+    };
+    const wrapped = input.wrapCommand ? input.wrapCommand(baseSpec) : baseSpec;
+    const child = spawn(wrapped.command, [...wrapped.args], {
+      cwd,
+      env: wrapped.env ?? childEnv,
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
+    });
     const live: LivePty = {
       ptyId: `pty_${randomBytes(6).toString("hex")}`,
       sessionId: input.sessionId,
@@ -208,10 +252,26 @@ export class ConsoleRunnerPtyRegistry {
       scrollback: "",
       alive: true,
       child,
+      exitedNotified: false,
+      onExit: input.onExit,
+    };
+    const notifyExit = (exitCode: number | null, signal: NodeJS.Signals | null) => {
+      if (live.exitedNotified) return;
+      live.exitedNotified = true;
+      live.alive = false;
+      live.onExit?.({
+        ptyId: live.ptyId,
+        sessionId: live.sessionId,
+        exitCode,
+        signal,
+      });
     };
     const onChunk = (chunk: Buffer) => {
-      live.scrollback = appendScrollback(live.scrollback, chunk.toString("utf8"));
+      const text = chunk.toString("utf8");
+      live.scrollback = appendScrollback(live.scrollback, text);
       live.seq += 1;
+      const snap = this.snapshot(input.sessionId);
+      if (snap) input.onData?.(text, snap);
     };
     const ignorePipe = () => undefined;
     child.stdout?.on("data", onChunk);
@@ -221,11 +281,11 @@ export class ConsoleRunnerPtyRegistry {
     child.stderr?.on("error", ignorePipe);
     const control = child.stdio[3];
     if (control && "on" in control) control.on("error", ignorePipe);
-    child.on("exit", () => {
-      live.alive = false;
+    child.on("exit", (code, signal) => {
+      notifyExit(code, signal);
     });
     child.on("error", () => {
-      live.alive = false;
+      notifyExit(null, null);
     });
     this.#bySession.set(input.sessionId, live);
     return this.snapshot(input.sessionId)!;

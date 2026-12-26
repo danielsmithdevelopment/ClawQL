@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   attachManagedAgentChatTerminal,
@@ -9,8 +9,20 @@ import {
   writeManagedAgentChatTerminal,
 } from "@/lib/managed/client";
 
-export function AgentChatTerminal({ sessionId }: { readonly sessionId: string }) {
+export function AgentChatTerminal({
+  sessionId,
+  onClosed,
+}: {
+  readonly sessionId: string;
+  readonly onClosed?: (reason: string | null) => void;
+}) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const onClosedRef = useRef(onClosed);
+  const [closedNotice, setClosedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    onClosedRef.current = onClosed;
+  }, [onClosed]);
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -26,6 +38,15 @@ export function AgentChatTerminal({ sessionId }: { readonly sessionId: string })
     } | null = null;
     let poll: ReturnType<typeof setInterval> | null = null;
     let observer: ResizeObserver | null = null;
+
+    const markClosed = (reason: string | null) => {
+      if (poll) {
+        clearInterval(poll);
+        poll = null;
+      }
+      setClosedNotice(reason || "Terminal closed.");
+      onClosedRef.current?.(reason);
+    };
 
     void (async () => {
       const [{ Terminal }, { FitAddon }] = await Promise.all([
@@ -52,11 +73,16 @@ export function AgentChatTerminal({ sessionId }: { readonly sessionId: string })
         rows: terminal.rows,
       });
       if (disposed) return;
+      setClosedNotice(null);
       if (snap.scrollback) {
         terminal.write(snap.scrollback);
         written = snap.scrollback.length;
       }
       seq = snap.seq;
+      if (!snap.alive) {
+        markClosed(snap.closedReason ?? null);
+        return;
+      }
 
       terminal.onData((data) => {
         void writeManagedAgentChatTerminal({ sessionId, data }).catch(() => undefined);
@@ -87,9 +113,12 @@ export function AgentChatTerminal({ sessionId }: { readonly sessionId: string })
               terminal.write(next.scrollback.slice(written));
               written = next.scrollback.length;
             }
+            if (!next.alive) {
+              markClosed(next.closedReason ?? null);
+            }
           })
           .catch(() => undefined);
-      }, 80);
+      }, 50);
     })();
 
     return () => {
@@ -101,10 +130,17 @@ export function AgentChatTerminal({ sessionId }: { readonly sessionId: string })
   }, [sessionId]);
 
   return (
-    <div
-      ref={hostRef}
-      data-testid="agent-chat-xterm"
-      className="min-h-56 flex-1 overflow-hidden rounded-md border bg-black p-1"
-    />
+    <div className="flex min-h-56 flex-1 flex-col gap-1">
+      <div
+        ref={hostRef}
+        data-testid="agent-chat-xterm"
+        className="min-h-56 flex-1 overflow-hidden rounded-md border bg-black p-1"
+      />
+      {closedNotice ? (
+        <p className="text-xs text-muted-foreground" data-testid="agent-chat-terminal-closed">
+          {closedNotice}
+        </p>
+      ) : null}
+    </div>
   );
 }

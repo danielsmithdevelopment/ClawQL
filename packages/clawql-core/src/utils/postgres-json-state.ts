@@ -107,8 +107,9 @@ export function isPathInsideHome(path: string, home: string): boolean {
  * workspace text, density-bag tool arguments, money-request invite tokens,
  * repository commands, ACP launch arguments, and path-map HMAC keys must
  * never enter `clawql_state`, including helper reads and writes.
- * Org-credits purchase tokens, Agent Chat session secret fields, and Agent Chat
- * runner control results are encrypted before they are stored as rows.
+ * Org-credits purchase tokens, Agent Chat session secret fields, Agent Chat
+ * runner control results, and Agent Chat terminal state are encrypted before
+ * they are stored as rows.
  */
 export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   if (!isPathInsideHome(path, home)) return false;
@@ -255,6 +256,7 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^Dashboard\/agent-chat-partials\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-cloud-turn\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-control-results\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-terminals\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-sessions\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/org-credits\.json$/.test(rel)) return true;
   if (/^Payments\/credits-balances\/[^/]+\.json$/.test(rel)) return true;

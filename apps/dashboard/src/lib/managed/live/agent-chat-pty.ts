@@ -19,7 +19,19 @@ import {
   resolveAgentChatRunnerHostEffect,
 } from "@/lib/managed/live/agent-chat-runner-host";
 import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
-import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
+import {
+  assertHostExecutionAllowed,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
+import {
+  closeHostedAgentChatTerminal,
+  decideHostedAgentChatTerminal,
+  openHostedAgentChatTerminal,
+  readHostedAgentChatTerminalScrollback,
+  readHostedAgentChatTerminalStatus,
+  resizeHostedAgentChatTerminal,
+  writeHostedAgentChatTerminalInput,
+} from "@/lib/managed/live/agent-chat-runner-terminal";
 import {
   appendAgentChatActivity,
   getAgentChatSessionEffect,
@@ -39,6 +51,7 @@ export type AgentChatPtySnapshot = {
   readonly alive: boolean;
   readonly scrollback: string;
   readonly seq: number;
+  readonly closedReason?: string | null;
 };
 
 export type AgentChatTerminalStatus = {
@@ -216,6 +229,9 @@ export async function readAgentChatTerminalStatus(input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatTerminalStatus> {
   const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env)) {
+    return readHostedAgentChatTerminalStatus({ ...input, env });
+  }
   assertHostExecutionAllowed("readAgentChatTerminalStatus", env);
   await loadSession({ ...input, env });
   const runner = await resolveReachableRunner(env);
@@ -261,6 +277,9 @@ export async function decideAgentChatTerminal(input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatTerminalStatus> {
   const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env)) {
+    return decideHostedAgentChatTerminal({ ...input, env });
+  }
   assertHostExecutionAllowed("decideAgentChatTerminal", env);
   await loadSession({ ...input, env });
   const runner = await resolveReachableRunner(env);
@@ -350,7 +369,11 @@ export async function createAgentChatTerminal(input: {
   readonly rows?: number;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatPtySnapshot> {
-  assertHostExecutionAllowed("createAgentChatTerminal", input.env ?? process.env);
+  const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env)) {
+    return openHostedAgentChatTerminal({ ...input, env });
+  }
+  assertHostExecutionAllowed("createAgentChatTerminal", env);
   const ready = await requireAllowedRunner(input);
   // Seal before the runner starts the PTY. A failed seal must not open the shell.
   const worm = await Effect.runPromise(
@@ -404,7 +427,11 @@ export async function attachAgentChatTerminal(input: {
   readonly rows?: number;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatPtySnapshot> {
-  assertHostExecutionAllowed("attachAgentChatTerminal", input.env ?? process.env);
+  const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env)) {
+    return openHostedAgentChatTerminal({ ...input, env });
+  }
+  assertHostExecutionAllowed("attachAgentChatTerminal", env);
   const ready = await requireAllowedRunner(input);
   try {
     const raw = await Effect.runPromise(
@@ -432,7 +459,11 @@ export async function writeAgentChatTerminalInput(input: {
   readonly data: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatPtySnapshot> {
-  assertHostExecutionAllowed("writeAgentChatTerminalInput", input.env ?? process.env);
+  const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env)) {
+    return writeHostedAgentChatTerminalInput({ ...input, env });
+  }
+  assertHostExecutionAllowed("writeAgentChatTerminalInput", env);
   const ready = await requireAllowedRunner(input);
   const raw = await Effect.runPromise(
     postConsoleRunnerPtyEffect({
@@ -457,7 +488,11 @@ export async function resizeAgentChatTerminal(input: {
   readonly rows: number;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatPtySnapshot> {
-  assertHostExecutionAllowed("resizeAgentChatTerminal", input.env ?? process.env);
+  const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env)) {
+    return resizeHostedAgentChatTerminal({ ...input, env });
+  }
+  assertHostExecutionAllowed("resizeAgentChatTerminal", env);
   const ready = await requireAllowedRunner(input);
   const raw = await Effect.runPromise(
     postConsoleRunnerPtyEffect({
@@ -481,7 +516,11 @@ export async function readAgentChatTerminalScrollback(input: {
   readonly afterSeq?: number;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<AgentChatPtySnapshot> {
-  assertHostExecutionAllowed("readAgentChatTerminalScrollback", input.env ?? process.env);
+  const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env)) {
+    return readHostedAgentChatTerminalScrollback({ ...input, env });
+  }
+  assertHostExecutionAllowed("readAgentChatTerminalScrollback", env);
   const ready = await requireAllowedRunner(input);
   const raw = await Effect.runPromise(
     postConsoleRunnerPtyEffect({
@@ -495,6 +534,38 @@ export async function readAgentChatTerminalScrollback(input: {
   const snap = asSnapshot(raw, input.sessionId);
   if (!snap) throw new Error("Runner did not return a PTY.");
   return snap;
+}
+
+export async function closeAgentChatTerminal(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
+  readonly reason?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<{ readonly closed: boolean; readonly ptyId: string | null }> {
+  const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env)) {
+    return closeHostedAgentChatTerminal({ ...input, env });
+  }
+  assertHostExecutionAllowed("closeAgentChatTerminal", env);
+  await loadSession({ ...input, env });
+  const runner = await resolveReachableRunner(env);
+  if (!runner) return { closed: false, ptyId: null };
+  try {
+    await Effect.runPromise(
+      postConsoleRunnerPtyEffect({
+        baseUrl: runner.baseUrl,
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        body: { action: "close" },
+        env,
+      })
+    );
+  } catch {
+    return { closed: false, ptyId: null };
+  }
+  return { closed: true, ptyId: null };
 }
 
 /** Test helper — clear in-process terminal approvals. */

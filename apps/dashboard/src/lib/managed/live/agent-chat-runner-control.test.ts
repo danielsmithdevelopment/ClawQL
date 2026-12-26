@@ -18,10 +18,13 @@ import {
   takeRunnerControlResultEffect,
 } from "@/lib/managed/live/agent-chat-runner-control-store";
 import {
+  RUNNER_POLL_INTERVAL_MS,
+  RUNNER_TERMINAL_POLL_INTERVAL_MS,
   acknowledgeAndListRunnerCommandsEffect,
   bindAgentChatSessionToRunnerEffect,
   enqueueRunnerCommandEffect,
   parseRunnerCapabilities,
+  runnerPollIntervalMs,
   sweepExpiredRunnerCommandsEffect,
 } from "@/lib/managed/live/runner-channel";
 import {
@@ -43,7 +46,7 @@ describe("agent-chat runner control hardening (T42 review items)", () => {
     expect(controlPollDelayMs(20)).toBe(500);
   });
 
-  it("parses extensible runner capabilities (files, rewind, diffs, pullRequests) and rejects invalid types", () => {
+  it("parses extensible runner capabilities (files, terminal, rewind, diffs, pullRequests) and rejects invalid types", () => {
     const base = {
       agents: [],
       projects: [],
@@ -52,24 +55,34 @@ describe("agent-chat runner control hardening (T42 review items)", () => {
       runnerVersion: "0.1.0",
       protocolVersion: 1,
     };
-    expect(parseRunnerCapabilities({ ...base, files: true })).toMatchObject({ files: true });
+    expect(parseRunnerCapabilities({ ...base, files: true, terminal: true })).toMatchObject({
+      files: true,
+      terminal: true,
+    });
     expect(
       parseRunnerCapabilities({
         ...base,
         files: true,
+        terminal: false,
         rewind: true,
         diffs: true,
         pullRequests: false,
       })
     ).toMatchObject({
       files: true,
+      terminal: false,
       rewind: true,
       diffs: true,
       pullRequests: false,
     });
+    expect(parseRunnerCapabilities({ ...base, terminal: "yes" })).toBeNull();
     expect(parseRunnerCapabilities({ ...base, rewind: "yes" })).toBeNull();
     expect(parseRunnerCapabilities({ ...base, diffs: 1 })).toBeNull();
     expect(parseRunnerCapabilities({ ...base, pullRequests: "true" })).toBeNull();
+    expect(runnerPollIntervalMs(false)).toBe(RUNNER_POLL_INTERVAL_MS);
+    expect(runnerPollIntervalMs(true)).toBe(RUNNER_TERMINAL_POLL_INTERVAL_MS);
+    expect(RUNNER_POLL_INTERVAL_MS).toBe(300);
+    expect(RUNNER_TERMINAL_POLL_INTERVAL_MS).toBe(50);
   });
 
   it("expires queued control commands at 90s so the channel refuses to deliver stale saves", async () => {

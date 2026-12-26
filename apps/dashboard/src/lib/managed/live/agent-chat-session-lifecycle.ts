@@ -496,6 +496,18 @@ export const archiveAgentChatSessionEffect = (input: {
       isAdmin: input.isAdmin,
       env: input.env,
     });
+    if (existing.runnerId && isHostedExecutionBlocked(input.env ?? process.env)) {
+      const { closeHostedAgentChatTerminalBestEffortEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/agent-chat-runner-terminal")
+      );
+      yield* closeHostedAgentChatTerminalBestEffortEffect({
+        orgId: input.orgId,
+        session: existing,
+        reason: "Thread archived.",
+        enqueueCloseCommand: true,
+        env: input.env,
+      });
+    }
     yield* Effect.promise(async () => {
       const { stopAgentChatDevServers } = await import("@/lib/managed/live/agent-chat-dev-server");
       await stopAgentChatDevServers({
@@ -567,6 +579,16 @@ export const deleteAgentChatSessionEffect = (input: {
       env: input.env,
     });
     if (existing.runnerId && isHostedExecutionBlocked(input.env ?? process.env)) {
+      const { closeHostedAgentChatTerminalBestEffortEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/agent-chat-runner-terminal")
+      );
+      yield* closeHostedAgentChatTerminalBestEffortEffect({
+        orgId: input.orgId,
+        session: existing,
+        reason: "Thread deleted.",
+        enqueueCloseCommand: false,
+        env: input.env,
+      });
       yield* enqueueHostedRunnerControlEffect({
         orgId: input.orgId,
         session: existing,

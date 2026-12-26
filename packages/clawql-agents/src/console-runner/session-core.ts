@@ -33,6 +33,8 @@ import {
   type RunnerControlEnvelopeMeta,
   type RunnerControlGitConfigRefusal,
 } from "./runner-session-control.js";
+import { createRunnerTerminalManager } from "./runner-terminal.js";
+import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
 import {
   appendThreadTranscript,
   forgetThreadMemory,
@@ -76,6 +78,12 @@ export type ConsoleRunnerCoreOptions = {
   readonly handleAdditionalControlCommand?: RunnerControlEnvelopeMeta["handleAdditionalCommand"];
   readonly permissionTimeoutMs?: number;
   readonly deltaFlushMs?: number;
+  /** T42 terminal output coalescing window (defaults to 50 ms). */
+  readonly terminalFlushMs?: number;
+  /** T42 terminal idle auto-close timeout (defaults to 30 min). */
+  readonly terminalIdleTimeoutMs?: number;
+  /** Optional sandbox wrapper hook for PTY spawn (T11 / #1901). */
+  readonly wrapTerminalCommand?: ConsoleRunnerPtyCommandWrapper;
   /** Last seq this computer already used for the thread. Survives reconnect. */
   readonly readLastSeq?: (sessionId: string) => number;
 };
@@ -159,6 +167,10 @@ export type ConsoleRunnerCore = {
     emit?: (envelope: SessionEnvelope) => void,
     options?: ConsoleRunnerHandleOptions
   ): Promise<void>;
+  /** Close every active terminal on this runner (e.g. on disconnect or shutdown). */
+  closeAllTerminals(reason?: string): void;
+  /** True when at least one (or the given) session has an active terminal PTY. */
+  hasActiveTerminal(sessionId?: string): boolean;
 };
 
 function nowIso(): string {
@@ -317,6 +329,29 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       sink
     );
   };
+
+  const terminal = createRunnerTerminalManager({
+    env,
+    flushMs: options.terminalFlushMs,
+    idleTimeoutMs: options.terminalIdleTimeoutMs,
+    wrapCommand: options.wrapTerminalCommand,
+    emitEvent: (sessionId, event) => {
+      const live = sessions.get(sessionId);
+      if (live) {
+        emitTo(live, event);
+        return;
+      }
+      const remembered = options.readLastSeq?.(sessionId) ?? 0;
+      options.emit({
+        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+        direction: "runner_to_console",
+        sessionId,
+        seq: Math.max(1, remembered + 1),
+        at: nowIso(),
+        event,
+      });
+    },
+  });
 
   const resolveWorkspace = (
     event: Extract<ConsoleToRunnerEvent, { type: "session.start" }>,
@@ -755,6 +790,12 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     handle(envelope, orgId, emit, handleOptions) {
       return handleNow(envelope, orgId, emit, handleOptions);
     },
+    closeAllTerminals(reason) {
+      terminal.closeAll(reason);
+    },
+    hasActiveTerminal(sessionId) {
+      return terminal.hasActive(sessionId);
+    },
   };
 
   async function handleNow(
@@ -985,7 +1026,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
                 onGitConfigRefused: (refusal) => emitGitConfigRefusedOnce(restored, refusal, sink),
                 handleAdditionalCommand: options.handleAdditionalControlCommand,
               },
-              env
+              env,
+              { terminal }
             );
             if (result.ok && event.command.kind === "git.accept_config") {
               restored.lastNotifiedGitConfigHash = null;
@@ -1008,6 +1050,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         return;
       }
       if (event.type === "session.close" && mode === "customer") {
+        terminal.close({ sessionId: envelope.sessionId, reason: "Thread closed." });
         forgetThreadMemory(envelope.sessionId, env);
         const cleaned = removeSessionWorktree({ sessionId: envelope.sessionId, env });
         const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
@@ -1068,6 +1111,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         session.parked.resolve({ outcome: "selected", optionId: "reject-once" });
         session.parked = null;
       }
+      terminal.close({ sessionId: session.sessionId, reason: "Thread closed." });
       if (session.closeAcp) await session.closeAcp();
       sessions.delete(session.sessionId);
       forgetThreadMemory(session.sessionId, env);
@@ -1143,7 +1187,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           onGitConfigRefused: (refusal) => emitGitConfigRefusedOnce(session, refusal, sink),
           handleAdditionalCommand: options.handleAdditionalControlCommand,
         },
-        env
+        env,
+        { terminal }
       );
       if (result.ok && event.command.kind === "git.accept_config") {
         session.lastNotifiedGitConfigHash = null;

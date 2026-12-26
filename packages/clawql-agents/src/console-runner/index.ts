@@ -25,6 +25,16 @@ export {
   RUNNER_CONTROL_FILE_MAX_CHARS,
   RUNNER_CONTROL_MAX_FILES,
   RUNNER_CONTROL_WAIT_TIMEOUT_MS,
+  RUNNER_TERMINAL_COLS_MAX,
+  RUNNER_TERMINAL_COLS_MIN,
+  RUNNER_TERMINAL_FLUSH_MS,
+  RUNNER_TERMINAL_IDLE_TIMEOUT_MS,
+  RUNNER_TERMINAL_INPUT_MAX_BYTES,
+  RUNNER_TERMINAL_OUTPUT_MAX_BYTES,
+  RUNNER_TERMINAL_POLL_INTERVAL_MS,
+  RUNNER_TERMINAL_ROWS_MAX,
+  RUNNER_TERMINAL_ROWS_MIN,
+  RUNNER_TERMINAL_SCROLLBACK_MAX_CHARS,
   RunnerControlCommandSchema,
   RunnerKindSchema,
   RunnerToConsoleEnvelopeSchema,
@@ -32,6 +42,12 @@ export {
   SessionEnvelopeSchema,
   SessionMcpServerSchema,
   SessionRepositorySchema,
+  TerminalCloseControlCommandSchema,
+  TerminalClosedEventSchema,
+  TerminalInputControlCommandSchema,
+  TerminalOpenControlCommandSchema,
+  TerminalOutputEventSchema,
+  TerminalResizeControlCommandSchema,
   WorkspaceDiffControlCommandSchema,
   WorkspaceFileReadControlCommandSchema,
   WorkspaceFileWriteControlCommandSchema,
@@ -70,6 +86,15 @@ export type {
   SessionEnvelope,
   SessionMcpServer,
   SessionRepository,
+  TerminalCloseControlCommand,
+  TerminalCloseResult,
+  TerminalClosedRunnerEvent,
+  TerminalInputControlCommand,
+  TerminalInputResult,
+  TerminalOpenControlCommand,
+  TerminalOutputRunnerEvent,
+  TerminalResizeControlCommand,
+  TerminalSnapshotResult,
   WorkspaceDiffControlCommand,
   WorkspaceFileReadControlCommand,
   WorkspaceFileWriteControlCommand,
@@ -78,6 +103,13 @@ export type {
   GitAcceptConfigControlCommand,
   GitChangedSetting,
 } from "./session-protocol.js";
+export {
+  RUNNER_TERMINAL_IDLE_CLOSED_REASON,
+  createRunnerTerminalManager,
+  sanitizeTerminalScrollback,
+  takeUtf8BytePrefix,
+} from "./runner-terminal.js";
+export type { RunnerTerminalController, RunnerTerminalManagerOptions } from "./runner-terminal.js";
 export {
   RUNNER_CONTROL_SECRET_PATTERNS,
   beginRunnerTurnCheckpoint,
@@ -151,7 +183,12 @@ export {
   assertPtyWorkspace,
   createConsoleRunnerPtyEffect,
 } from "./pty.js";
-export type { ConsoleRunnerPtySnapshot } from "./pty.js";
+export type {
+  ConsoleRunnerPtyCommandSpec,
+  ConsoleRunnerPtyCommandWrapper,
+  ConsoleRunnerPtyExitInfo,
+  ConsoleRunnerPtySnapshot,
+} from "./pty.js";
 export type { ConformanceFixture } from "./conformance.js";
 export {
   BROWSER_UNAVAILABLE_MESSAGE,
