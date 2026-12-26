@@ -314,6 +314,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
             codingAgent: input.provider.id,
             modelId: input.modelId,
             hostPreference: "runner",
+            ownerUserId: input.actorUserId?.trim() || session.createdByUserId || "",
             ...(projectId ? { projectId } : {}),
             ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
             lastSeq,

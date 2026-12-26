@@ -10,6 +10,8 @@ import { dirname, join } from "node:path";
 import { Effect } from "effect";
 
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
+import { invokeRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-control";
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import {
   captureWorkspaceSnapshot,
   deserializeWorkspaceSnapshot,
@@ -179,6 +181,36 @@ export const listAgentChatDiffEffect = (input: {
     });
     if (!session) {
       return yield* Effect.fail(new Error("Session not found"));
+    }
+
+    const env = input.env ?? process.env;
+    if (isHostedExecutionBlocked(env) && session.runnerId?.trim()) {
+      const ownerUserId = session.createdByUserId?.trim() ?? "";
+      const scope =
+        input.scope === "unstaged"
+          ? ("uncommitted" as const)
+          : input.scope === "branch"
+            ? ("branch" as const)
+            : ("turn" as const);
+      const payload = (yield* invokeRunnerControlEffect({
+        orgId: input.orgId ?? "",
+        session,
+        actorUserId: ownerUserId,
+        command: {
+          kind: "workspace.diff",
+          scope,
+          checkpointId: input.checkpointRef?.trim() || undefined,
+          hideWhitespace: input.hideWhitespace,
+        },
+        env,
+      })) as { changes?: AgentChatChange[]; truncated?: boolean };
+      const raw = Array.isArray(payload?.changes) ? payload.changes : [];
+      return {
+        scope: input.scope,
+        changes: raw.map((row) => normalizeAgentChatChange(row)),
+        truncated: payload?.truncated === true,
+        fallbackNote: null,
+      };
     }
 
     let changes: readonly AgentChatChange[] = [];

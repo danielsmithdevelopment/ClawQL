@@ -83,15 +83,7 @@ export async function GET(req: Request) {
   const includeArchived = url.searchParams.get("includeArchived") === "1";
   const guestLinks = url.searchParams.get("guestLinks") === "1";
   const hostedBlocked = isHostedExecutionBlocked(process.env);
-  if (
-    hostedBlocked &&
-    (workspaceFiles ||
-      Boolean(workspaceFile) ||
-      browser ||
-      browserFrame ||
-      diffScopeRaw === "branch" ||
-      diffScopeRaw === "unstaged")
-  ) {
+  if (hostedBlocked && (browser || browserFrame)) {
     return hostedExecutionBlockedResponse();
   }
   await ensureDefaultAgentChatRunner(process.env);
@@ -148,12 +140,14 @@ export async function GET(req: Request) {
           orgId: auth.session.orgId,
           sessionId,
           path: workspaceFile,
+          actorUserId: auth.session.userId,
         });
         return NextResponse.json({ file, source: "live" });
       }
       const files = await listAgentChatWorkspaceFiles({
         orgId: auth.session.orgId,
         sessionId,
+        actorUserId: auth.session.userId,
       });
       return NextResponse.json({ files, source: "live" });
     } catch (error) {

@@ -105,6 +105,8 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     additionalDirectories: Schema.optionalKey(Schema.Array(Schema.String)),
     /** T08: customer-computer project. Empty workspaceRoot means the runner chooses. */
     projectId: Schema.optionalKey(Schema.String),
+    /** Thread owner (T42 controls refuse other users). */
+    ownerUserId: Schema.optionalKey(Schema.String),
     /** Last runner event seq the cloud already stored for this thread. */
     lastSeq: Schema.optionalKey(Schema.Number),
   }),
@@ -130,8 +132,73 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     argumentDigest: Schema.NullOr(Schema.String),
     highTierProof: Schema.NullOr(HighTierProofSchema),
   }),
+  /** T42 — rewind, diffs, files, pull-request push (not terminal/preview). */
+  Schema.Struct({
+    type: Schema.Literal("control.invoke"),
+    requestId: Schema.String,
+    ownerUserId: Schema.String,
+    command: Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("checkpoint.rewind"),
+        checkpointId: Schema.String,
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("workspace.diff"),
+        scope: Schema.Literals(["turn", "uncommitted", "branch"]),
+        checkpointId: Schema.optionalKey(Schema.String),
+        hideWhitespace: Schema.optionalKey(Schema.Boolean),
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("pull_request.push"),
+        branch: Schema.String,
+        commitMessage: Schema.String,
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("workspace.files.list"),
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("workspace.file.read"),
+        path: Schema.String,
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("workspace.file.write"),
+        path: Schema.String,
+        content: Schema.String,
+        ifMatchContentHash: Schema.String,
+      }),
+    ]),
+  }),
 ]);
-export type ConsoleToRunnerEvent = typeof ConsoleToRunnerEventSchema.Type;
+type ConsoleToRunnerEventFromSchema = typeof ConsoleToRunnerEventSchema.Type;
+
+/** T42 control.invoke command payload (explicit for dashboard consumers). */
+export type RunnerControlCommand =
+  | { readonly kind: "checkpoint.rewind"; readonly checkpointId: string }
+  | {
+      readonly kind: "workspace.diff";
+      readonly scope: "turn" | "uncommitted" | "branch";
+      readonly checkpointId?: string;
+      readonly hideWhitespace?: boolean;
+    }
+  | { readonly kind: "pull_request.push"; readonly branch: string; readonly commitMessage: string }
+  | { readonly kind: "workspace.files.list" }
+  | { readonly kind: "workspace.file.read"; readonly path: string }
+  | {
+      readonly kind: "workspace.file.write";
+      readonly path: string;
+      readonly content: string;
+      readonly ifMatchContentHash: string;
+    };
+
+/** Console → runner `control.invoke` (explicit for consumers when schema DTS omits variants). */
+export type ControlInvokeConsoleEvent = {
+  readonly type: "control.invoke";
+  readonly requestId: string;
+  readonly ownerUserId: string;
+  readonly command: RunnerControlCommand;
+};
+
+export type ConsoleToRunnerEvent = ConsoleToRunnerEventFromSchema | ControlInvokeConsoleEvent;
 
 /** Runner → console notifications. */
 export const RunnerToConsoleEventSchema = Schema.Union([
@@ -198,8 +265,41 @@ export const RunnerToConsoleEventSchema = Schema.Union([
     type: Schema.Literal("session.heartbeat"),
     seqAck: Schema.Number,
   }),
+  Schema.Struct({
+    type: Schema.Literal("checkpoint.created"),
+    checkpointId: Schema.String,
+    messageId: Schema.NullOr(Schema.String),
+    changeCount: Schema.Number,
+    changesTruncated: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("control.result"),
+    requestId: Schema.String,
+    ok: Schema.Boolean,
+    error: Schema.NullOr(Schema.String),
+    payloadJson: Schema.NullOr(Schema.String),
+  }),
 ]);
-export type RunnerToConsoleEvent = typeof RunnerToConsoleEventSchema.Type;
+type RunnerToConsoleEventFromSchema = typeof RunnerToConsoleEventSchema.Type;
+
+export type CheckpointCreatedRunnerEvent = {
+  readonly type: "checkpoint.created";
+  readonly checkpointId: string;
+  readonly messageId: string | null;
+  readonly changeCount: number;
+  readonly changesTruncated: boolean;
+};
+
+export type ControlResultRunnerEvent = {
+  readonly type: "control.result";
+  readonly requestId: string;
+  readonly ok: boolean;
+  readonly error: string | null;
+  readonly payloadJson: string | null;
+};
+
+export type RunnerToConsoleEvent =
+  RunnerToConsoleEventFromSchema | CheckpointCreatedRunnerEvent | ControlResultRunnerEvent;
 
 export const ConsoleToRunnerEnvelopeSchema = Schema.Struct({
   protocolVersion: Schema.Literal(CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION),
@@ -209,7 +309,10 @@ export const ConsoleToRunnerEnvelopeSchema = Schema.Struct({
   at: Schema.String,
   event: ConsoleToRunnerEventSchema,
 });
-export type ConsoleToRunnerEnvelope = typeof ConsoleToRunnerEnvelopeSchema.Type;
+type ConsoleToRunnerEnvelopeFromSchema = typeof ConsoleToRunnerEnvelopeSchema.Type;
+export type ConsoleToRunnerEnvelope = ConsoleToRunnerEnvelopeFromSchema & {
+  readonly event: ConsoleToRunnerEvent;
+};
 
 export const RunnerToConsoleEnvelopeSchema = Schema.Struct({
   protocolVersion: Schema.Literal(CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION),
@@ -219,13 +322,16 @@ export const RunnerToConsoleEnvelopeSchema = Schema.Struct({
   at: Schema.String,
   event: RunnerToConsoleEventSchema,
 });
-export type RunnerToConsoleEnvelope = typeof RunnerToConsoleEnvelopeSchema.Type;
+type RunnerToConsoleEnvelopeFromSchema = typeof RunnerToConsoleEnvelopeSchema.Type;
+export type RunnerToConsoleEnvelope = RunnerToConsoleEnvelopeFromSchema & {
+  readonly event: RunnerToConsoleEvent;
+};
 
 export const SessionEnvelopeSchema = Schema.Union([
   ConsoleToRunnerEnvelopeSchema,
   RunnerToConsoleEnvelopeSchema,
 ]);
-export type SessionEnvelope = typeof SessionEnvelopeSchema.Type;
+export type SessionEnvelope = ConsoleToRunnerEnvelope | RunnerToConsoleEnvelope;
 
 export type DecodeSessionEnvelopeError = Schema.SchemaError;
 

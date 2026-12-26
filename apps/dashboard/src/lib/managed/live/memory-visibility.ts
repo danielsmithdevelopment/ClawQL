@@ -72,7 +72,14 @@ export const changeManagedNoteVisibilityEffect = (input: {
       outcome: `id=${noteId}; visibility=${input.visibility}`,
       tone: "ok",
     });
-    return result;
+    if (!result.ok) {
+      return yield* Effect.fail(new Error("visibility change failed"));
+    }
+    return {
+      ok: true as const,
+      path: result.path,
+      visibility: result.visibility,
+    };
   });
 
 export const listAdminPrivateNotesEffect = (input: {

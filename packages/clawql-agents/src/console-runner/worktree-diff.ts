@@ -16,6 +16,7 @@ import {
 import { dirname, join, relative, resolve, sep } from "node:path";
 
 import { readSessionStartCommit } from "./customer-workspace.js";
+import { GIT_SAFE_PREFIX, gitBin } from "./safe-git.js";
 
 export const RUNNER_DIFF_MAX_FILES = 200;
 export const RUNNER_DIFF_MAX_FILE_BYTES = 200 * 1024;
@@ -28,17 +29,8 @@ export type RunnerWorktreeChange = {
   readonly diff: string;
 };
 
-const GIT_SAFE = [
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "core.hooksPath=/dev/null",
-  "-c",
-  "diff.external=",
-] as const;
-
 function git(cwd: string, args: readonly string[]): string {
-  return execFileSync("git", [...GIT_SAFE, "-C", cwd, ...args], {
+  return execFileSync(gitBin(process.env), [...GIT_SAFE_PREFIX, "-C", cwd, ...args], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     maxBuffer: 8 * 1024 * 1024,

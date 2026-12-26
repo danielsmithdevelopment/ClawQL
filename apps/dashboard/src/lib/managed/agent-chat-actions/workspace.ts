@@ -67,6 +67,9 @@ export async function handleWorkspaceCommandOrWrite(
         sessionId: body.sessionId.trim(),
         path: body.path.trim(),
         content: body.content,
+        ifMatchContentHash:
+          typeof body.ifMatchContentHash === "string" ? body.ifMatchContentHash : undefined,
+        actorUserId: auth.session.userId,
       });
       return NextResponse.json({ file, source: "live" });
     }

@@ -33,6 +33,8 @@ import {
   RunnerStoreError,
   type RunnerRecord,
 } from "@/lib/managed/live/runners";
+import { persistRunnerHostedCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
+import { rememberRunnerControlResultEffect } from "@/lib/managed/live/agent-chat-runner-control-store";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { RunnerRecord as RunnerCapabilities } from "@/lib/managed/live/runner-types";
 
@@ -736,6 +738,31 @@ const applyOneEventEffect = (input: {
   Effect.gen(function* () {
     if (input.envelope.direction !== "runner_to_console") return;
     const event = input.envelope.event;
+    if (event.type === "checkpoint.created") {
+      yield* persistRunnerHostedCheckpointEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        checkpointId: event.checkpointId,
+        messageId: event.messageId,
+        changesTruncated: event.changesTruncated,
+        at: input.envelope.at,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
+    }
+    if (event.type === "control.result") {
+      yield* rememberRunnerControlResultEffect({
+        orgId: input.orgId,
+        runnerId: input.session.runnerId?.trim() ?? "",
+        row: {
+          requestId: event.requestId,
+          at: input.envelope.at,
+          ok: event.ok,
+          error: event.error,
+          payloadJson: event.payloadJson,
+        },
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
+    }
     if (event.type === "message.delta") {
       yield* noteAgentChatDeltaEffect({
         orgId: input.orgId,
@@ -856,6 +883,20 @@ export const parseRunnerCapabilities = (
       ready: model.ready,
     };
   }
+  let workspaceControl: NonNullable<RunnerCapabilities["capabilities"]>["workspaceControl"] =
+    undefined;
+  if (row.workspaceControl != null) {
+    if (typeof row.workspaceControl !== "object") return null;
+    const wc = row.workspaceControl as Record<string, unknown>;
+    if (
+      typeof wc.rewind !== "boolean" ||
+      typeof wc.pullRequest !== "boolean" ||
+      typeof wc.files !== "boolean"
+    ) {
+      return null;
+    }
+    workspaceControl = { rewind: wc.rewind, pullRequest: wc.pullRequest, files: wc.files };
+  }
   return {
     agents,
     projects,
@@ -863,6 +904,7 @@ export const parseRunnerCapabilities = (
     localModel,
     runnerVersion: row.runnerVersion.slice(0, 40),
     protocolVersion: row.protocolVersion,
+  workspaceControl,
   };
 };
 

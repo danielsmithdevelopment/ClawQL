@@ -25,7 +25,33 @@ import {
   mutateAgentChatJournalEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+import { invokeRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-control";
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+
+function truncateSessionAfterCheckpoint(
+  session: AgentChatSession,
+  checkpoint: { readonly id: string; readonly messageId: string | null }
+): AgentChatSession {
+  const messageId = checkpoint.messageId;
+  const messageIndex =
+    messageId != null ? session.messages.findIndex((row) => row.id === messageId) : -1;
+  const messages = messageIndex >= 0 ? session.messages.slice(0, messageIndex) : session.messages;
+  const activityCutoff = session.activity.findIndex((row) => row.checkpointRef === checkpoint.id);
+  const activityBase =
+    activityCutoff >= 0 ? session.activity.slice(0, activityCutoff) : session.activity;
+  return {
+    ...session,
+    messages,
+    activity: activityBase,
+    changes: [],
+    checkpointRef: null,
+    status: "idle",
+    reason: null,
+    pendingPermission: null,
+    updatedAt: new Date().toISOString(),
+  };
+}
 
 /** Paths the turn created (added) or renamed onto — only these may be unlinked on revert. */
 export function removablePathsFromCheckpointChanges(
@@ -113,17 +139,53 @@ export const revertAgentChatTurnEffect = (input: {
       );
     }
 
+    const runnerHosted =
+      isHostedExecutionBlocked(env) && Boolean(session.runnerId?.trim());
     const beforeGitRef =
       typeof checkpoint.beforeGitRef === "string" && checkpoint.beforeGitRef.trim()
         ? checkpoint.beforeGitRef.trim()
         : null;
     const hasBeforeFiles = Boolean(checkpoint.beforeFiles);
-    if (!beforeGitRef && !hasBeforeFiles) {
+    if (!runnerHosted && !beforeGitRef && !hasBeforeFiles) {
       return yield* Effect.fail(
         new Error(
           "This checkpoint has no before-snapshot (pre-C3). Revert needs a turn recorded after before-snapshots landed."
         )
       );
+    }
+
+    if (runnerHosted) {
+      const ownerUserId = session.createdByUserId?.trim() ?? "";
+      const payload = (yield* invokeRunnerControlEffect({
+        orgId: input.orgId,
+        session,
+        actorUserId: ownerUserId,
+        command: { kind: "checkpoint.rewind", checkpointId: checkpoint.id },
+        env,
+      })) as { paths?: string[] };
+      const paths = Array.isArray(payload?.paths) ? payload.paths : [];
+      const activityDetail =
+        paths.length > 0
+          ? `Files that changed: ${paths.slice(0, 12).join(", ")}${paths.length > 12 ? ", …" : ""}`
+          : "Workspace restored on your computer.";
+      let next = truncateSessionAfterCheckpoint(session, checkpoint);
+      next = appendAgentChatActivity(next, "status", "Rewound on your computer", activityDetail, {
+        checkpointRef: checkpoint.id,
+      });
+      yield* mutateAgentChatJournalEffect({
+        orgId: input.orgId,
+        env,
+        mutate: (sessions) => {
+          const without = sessions.filter((row) => row.id !== next.id);
+          return { sessions: [...without, next], result: true };
+        },
+      });
+      const reloaded = yield* getAgentChatSessionEffect({
+        id: next.id,
+        orgId: input.orgId,
+        env,
+      });
+      return reloaded ?? next;
     }
 
     // File-walk restore refuses truncated caps. Git restore can still restore tracked
@@ -257,15 +319,7 @@ export const revertAgentChatTurnEffect = (input: {
       snapshot: tip,
     });
 
-    const messageId = checkpoint.messageId;
-    const messageIndex =
-      messageId != null ? session.messages.findIndex((row) => row.id === messageId) : -1;
-    // Keep messages up to (but not including) the tip message for that turn when known.
-    const messages = messageIndex >= 0 ? session.messages.slice(0, messageIndex) : session.messages;
-
-    const activityCutoff = session.activity.findIndex((row) => row.checkpointRef === checkpoint.id);
-    const activityBase =
-      activityCutoff >= 0 ? session.activity.slice(0, activityCutoff) : session.activity;
+    let next = truncateSessionAfterCheckpoint(session, checkpoint);
 
     const droppedNote =
       droppedTotal > 0
@@ -275,17 +329,6 @@ export const revertAgentChatTurnEffect = (input: {
       ? ` Outcome audit seal failed after restore (intent ${intentId}); disk and journal stay aligned.`
       : "";
 
-    let next: AgentChatSession = {
-      ...session,
-      messages,
-      activity: activityBase,
-      changes: [],
-      checkpointRef: null,
-      status: "idle",
-      reason: null,
-      pendingPermission: null,
-      updatedAt: new Date().toISOString(),
-    };
     next = appendAgentChatActivity(
       next,
       "status",
