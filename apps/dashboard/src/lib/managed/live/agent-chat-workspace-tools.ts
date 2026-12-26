@@ -12,7 +12,6 @@ import {
   statContainedExistingPath,
   writeContainedUtf8File,
 } from "clawql-agents";
-import { Effect } from "effect";
 
 import {
   runRecordedCommand,
@@ -34,7 +33,6 @@ import {
   assertHostExecutionAllowed,
   isHostedExecutionBlocked,
 } from "@/lib/managed/live/hosted-execution-guard";
-import { getAgentChatSessionEffect } from "@/lib/managed/live/agent-session-journal";
 import { Effect } from "effect";
 import {
   getAgentChatSessionEffect,
