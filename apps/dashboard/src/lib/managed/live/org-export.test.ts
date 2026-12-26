@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { Effect } from "effect";
 import { unzipSync, strFromU8 } from "fflate";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MOCK_MANAGED_SESSION } from "@/lib/managed/session";
 
@@ -38,7 +38,7 @@ describe("org-export helpers", () => {
         OPENAI_API_KEY: "sk-live-xxx",
         label: "ops",
       },
-      stats,
+      stats
     ) as Record<string, unknown>;
     expect(out.secret).toBe("[REDACTED]");
     expect(out.OPENAI_API_KEY).toBe("[REDACTED]");
@@ -81,6 +81,8 @@ describe("org-export helpers", () => {
     expect(shouldSkipExportPath("Auth/.env")).toBe(true);
     expect(shouldSkipExportPath("certs/tls.pem")).toBe(true);
     expect(shouldSkipExportPath("Auth/api-keys.json")).toBe(false);
+    expect(shouldSkipExportPath("memory.db")).toBe(true);
+    expect(shouldSkipExportPath("Memory/memory.db-wal")).toBe(true);
   });
 
   it("enforces path containment", () => {
@@ -94,20 +96,29 @@ describe("org-export helpers", () => {
 describe("buildOrgDataExportZipEffect", () => {
   const prevHome = process.env.CLAWQL_HOME;
   const prevSource = process.env.CLAWQL_MANAGED_DATA_SOURCE;
+  const prevStateUrl = process.env.CLAWQL_STATE_DATABASE_URL;
   let home: string;
+
+  beforeEach(() => {
+    // These cases write the journal and key files. A state database URL would
+    // make export read Postgres and skip the files under test.
+    delete process.env.CLAWQL_STATE_DATABASE_URL;
+  });
 
   afterEach(() => {
     if (prevHome === undefined) delete process.env.CLAWQL_HOME;
     else process.env.CLAWQL_HOME = prevHome;
     if (prevSource === undefined) delete process.env.CLAWQL_MANAGED_DATA_SOURCE;
     else process.env.CLAWQL_MANAGED_DATA_SOURCE = prevSource;
+    if (prevStateUrl === undefined) delete process.env.CLAWQL_STATE_DATABASE_URL;
+    else process.env.CLAWQL_STATE_DATABASE_URL = prevStateUrl;
   });
 
   it("rejects path-escape org ids via sanitize/containment", async () => {
     home = await mkdtemp(join(tmpdir(), "clawql-export-"));
     process.env.CLAWQL_HOME = home;
     const err = await Effect.runPromise(
-      resolveOrgExportRootEffect({ orgId: "../etc", env: process.env }).pipe(Effect.flip),
+      resolveOrgExportRootEffect({ orgId: "../etc", env: process.env }).pipe(Effect.flip)
     );
     expect(err).toBeInstanceOf(OrgExportError);
     expect(err.code).toMatch(/org_invalid|path_escape/);
@@ -131,7 +142,7 @@ describe("buildOrgDataExportZipEffect", () => {
     };
 
     const err = await Effect.runPromise(
-      buildOrgDataExportZipEffect({ session, env: process.env }).pipe(Effect.flip),
+      buildOrgDataExportZipEffect({ session, env: process.env }).pipe(Effect.flip)
     );
     expect(err).toBeInstanceOf(OrgExportError);
     expect(err.code).toBe("reauthentication_required");
@@ -174,19 +185,19 @@ describe("buildOrgDataExportZipEffect", () => {
           ],
         },
         null,
-        2,
+        2
       ),
-      "utf8",
+      "utf8"
     );
     await writeFile(
       join(orgRoot, "Dashboard", "settings.json"),
       JSON.stringify({ name: "Export Org", token: "session-token-xyz" }, null, 2),
-      "utf8",
+      "utf8"
     );
     await writeFile(
       join(orgRoot, "Auth", "broken.json"),
       '{ "secret": "cqk_broken01_LEAKME_PLEASE", not-json',
-      "utf8",
+      "utf8"
     );
     await writeFile(join(orgRoot, "Auth", ".env"), "RAW=supersecret\n", "utf8");
     await writeFile(join(orgRoot, "note.md"), "# hello\n", "utf8");
@@ -199,7 +210,7 @@ describe("buildOrgDataExportZipEffect", () => {
     };
 
     const result = await Effect.runPromise(
-      buildOrgDataExportZipEffect({ session, env: process.env }),
+      buildOrgDataExportZipEffect({ session, env: process.env })
     );
 
     expect(result.contentType).toBe("application/zip");
@@ -207,7 +218,7 @@ describe("buildOrgDataExportZipEffect", () => {
     expect(result.fileCount).toBeGreaterThanOrEqual(4);
     expect(result.skipped.some((s) => s.path === "org-home/Auth/broken.json")).toBe(true);
     expect(result.skipped.find((s) => s.path === "org-home/Auth/broken.json")?.reason).toBe(
-      "unparseable_json",
+      "unparseable_json"
     );
 
     const unzipped = unzipSync(result.bytes);
@@ -258,5 +269,201 @@ describe("buildOrgDataExportZipEffect", () => {
     expect(allText).not.toContain("session-token-xyz");
     expect(allText).not.toContain("supersecret");
     expect(allText).not.toContain("LEAKME_PLEASE");
+  });
+
+  it("keeps a private title and sentence out of the whole zip for another member", async () => {
+    home = await mkdtemp(join(tmpdir(), "clawql-export-private-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
+
+    const orgId = "org_export_private";
+    const orgRoot = join(home, "orgs", orgId);
+    const title = "Hidden acquisition plan";
+    const sentence = "private-export-sentence-zzz unique";
+    await mkdir(join(orgRoot, "Memory"), { recursive: true });
+    await mkdir(join(orgRoot, "Auth"), { recursive: true });
+    await mkdir(join(orgRoot, "Dashboard"), { recursive: true });
+    await writeFile(
+      join(orgRoot, "Memory", "hidden-acquisition-plan.md"),
+      `---\ntitle: ${JSON.stringify(title)}\nownerUserId: "user-a"\nvisibility: "private"\n---\n# ${title}\n\n${sentence}\n`,
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Memory", "index.md"),
+      `---\ntype: "index"\ntitle: "Memory index"\n---\n# Memory index\n\n- [[${title}]] \`(Memory/hidden-acquisition-plan.md)\`\n- [[${title}]]\n`,
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Memory", "log.md"),
+      `---\ntype: "log"\ntitle: "Memory vault log"\n---\n# Memory vault log\n\n- **2026-12-25T00:00:00.000Z** — [[${title}]] (\`Memory/hidden-acquisition-plan.md\`)\n`,
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Auth", "memory-uploads.json"),
+      JSON.stringify(
+        {
+          version: 1,
+          uploads: [
+            {
+              id: "upl_1",
+              file: `${title}.txt`,
+              meta: "1 KB",
+              addedBy: "user-a",
+              uploaderUserId: "user-a",
+              pipeline: "In vault",
+              added: "now",
+              status: "Indexed",
+              tone: "ok",
+              source: "people",
+              notePath: "Memory/hidden-acquisition-plan.md",
+              labels: [],
+              sizeBytes: 12,
+              contentType: "text/plain",
+            },
+          ],
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Dashboard", "agent-sessions.json"),
+      JSON.stringify(
+        {
+          version: 2,
+          sessions: [
+            {
+              id: "acs_private",
+              title: "chat",
+              createdByUserId: "user-a",
+              usedPrivateNote: true,
+              messages: [{ id: "m1", role: "agent", text: sentence, at: "now" }],
+            },
+          ],
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    const session = {
+      ...MOCK_MANAGED_SESSION,
+      userId: "user-b",
+      orgId,
+      orgName: "Export Org",
+      role: "Billing admin",
+    };
+    const result = await Effect.runPromise(
+      buildOrgDataExportZipEffect({ session, env: process.env })
+    );
+    const unzipped = unzipSync(result.bytes);
+    const allText = Object.values(unzipped)
+      .map((u8) => strFromU8(u8))
+      .join("\n");
+    expect(allText).not.toContain(title);
+    expect(allText).not.toContain(sentence);
+    expect(allText).not.toContain("hidden-acquisition-plan");
+    expect(result.skipped.some((s) => s.reason === "private_note")).toBe(true);
+    expect(result.skipped.some((s) => s.path.includes("hidden-acquisition-plan"))).toBe(false);
+  });
+
+  it('does not rewrite unrelated text when a private note title is "Plan"', async () => {
+    home = await mkdtemp(join(tmpdir(), "clawql-export-plan-title-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
+
+    const orgId = "org_export_plan";
+    const orgRoot = join(home, "orgs", orgId);
+    const privateSentence = "plan-private-body-token-abc";
+    await mkdir(join(orgRoot, "Memory"), { recursive: true });
+    await mkdir(join(orgRoot, "Dashboard"), { recursive: true });
+    await mkdir(join(orgRoot, "Dashboard"), { recursive: true });
+    await writeFile(
+      join(orgRoot, "Memory", "plan.md"),
+      `---\ntitle: "Plan"\nownerUserId: "user-a"\nvisibility: "private"\n---\n# Plan\n\n${privateSentence}\n`,
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "public-doc.md"),
+      "The Plan for our plant and planning\n",
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Dashboard", "agent-sessions.json"),
+      JSON.stringify(
+        {
+          version: 2,
+          sessions: [
+            {
+              id: "acs_plan_chat",
+              title: "Plan",
+              createdByUserId: "user-a",
+              usedPrivateNote: true,
+              messages: [{ id: "m1", role: "user", text: "Plan" }],
+            },
+          ],
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+
+    const session = {
+      ...MOCK_MANAGED_SESSION,
+      userId: "user-b",
+      orgId,
+      role: "Billing admin",
+    };
+    const result = await Effect.runPromise(
+      buildOrgDataExportZipEffect({ session, env: process.env })
+    );
+    const unzipped = unzipSync(result.bytes);
+    expect(strFromU8(unzipped["org-home/public-doc.md"]!)).toBe(
+      "The Plan for our plant and planning\n"
+    );
+    const journal = JSON.parse(strFromU8(unzipped["org-home/Dashboard/agent-sessions.json"]!)) as {
+      sessions?: unknown[];
+    };
+    expect(journal.sessions).toEqual([]);
+    const allText = Object.values(unzipped)
+      .map((u8) => strFromU8(u8))
+      .join("\n");
+    expect(allText).not.toContain("[private]");
+    expect(allText).not.toContain(privateSentence);
+  });
+
+  it("copies binary files byte-for-byte and skips memory.db", async () => {
+    home = await mkdtemp(join(tmpdir(), "clawql-export-binary-"));
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
+
+    const orgId = "org_export_binary";
+    const orgRoot = join(home, "orgs", orgId);
+    await mkdir(join(orgRoot, "Memory"), { recursive: true });
+    const binary = Buffer.from([0, 1, 2, 0x50, 0x6c, 0x61, 0x6e, 255]);
+    await writeFile(join(orgRoot, "blob.bin"), binary);
+    await writeFile(
+      join(orgRoot, "Memory", "plan.md"),
+      '---\ntitle: "Plan"\nownerUserId: "user-a"\nvisibility: "private"\n---\n# Plan\n\nhidden-binary-context\n',
+      "utf8"
+    );
+    await writeFile(join(orgRoot, "memory.db"), "sqlite-should-not-export", "utf8");
+
+    const session = {
+      ...MOCK_MANAGED_SESSION,
+      userId: "user-b",
+      orgId,
+      role: "Billing admin",
+    };
+    const result = await Effect.runPromise(
+      buildOrgDataExportZipEffect({ session, env: process.env })
+    );
+    const unzipped = unzipSync(result.bytes);
+    expect(Buffer.from(unzipped["org-home/blob.bin"]!)).toEqual(binary);
+    expect(unzipped["org-home/memory.db"]).toBeUndefined();
+    expect(result.skipped.some((s) => s.reason === "memory_db")).toBe(true);
   });
 });

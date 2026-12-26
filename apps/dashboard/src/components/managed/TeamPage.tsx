@@ -201,7 +201,19 @@ export function TeamPage() {
     setInviteError(null);
     setInviteNotice(null);
     try {
-      await removeManagedTeamMember({ memberTenantId: person.id });
+      const choice = window.prompt(
+        `Private notes stay hidden from the company. Type "delete" to delete ${person.email}'s private items, or type the user id of the person who should receive them.`,
+      );
+      if (choice == null) {
+        setManageBusy(false);
+        return;
+      }
+      const trimmed = choice.trim();
+      await removeManagedTeamMember({
+        memberTenantId: person.id,
+        privateItems: trimmed.toLowerCase() === "delete" ? "delete" : "transfer",
+        transferToUserId: trimmed.toLowerCase() === "delete" ? undefined : trimmed,
+      });
       setInviteNotice(`Removed ${person.email}. Keys and sessions have been ended.`);
       setManagePersonId(null);
       reload();

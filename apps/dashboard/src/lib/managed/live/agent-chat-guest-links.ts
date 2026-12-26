@@ -501,6 +501,41 @@ export const listAgentChatGuestLinksEffect = (input: {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   });
 
+const PRIVATE_GUEST_LINK_REFUSED =
+  "This thread used a private note or document, so it cannot be shared by guest link.";
+
+const refuseGuestLinkIfPrivateNoteUsed = (input: {
+  readonly session: AgentChatSession;
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    if (input.session.usedPrivateNote === true) {
+      return yield* Effect.fail(new AgentChatGuestLinkError(PRIVATE_GUEST_LINK_REFUSED, 403));
+    }
+    const { resolveDashboardManagedHomeEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/org-home")
+    );
+    const { agentChatThreadUsedPrivateNoteEffect } = yield* Effect.promise(
+      () => import("clawql-memory/visibility/private-thread")
+    );
+    const vault = yield* resolveDashboardManagedHomeEffect({
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(
+      Effect.mapError(
+        (e) => new AgentChatGuestLinkError(e.detail ?? e.reason ?? PRIVATE_GUEST_LINK_REFUSED, 403)
+      )
+    );
+    const usedPrivate = yield* agentChatThreadUsedPrivateNoteEffect({
+      vault,
+      sessionId: input.session.id,
+    }).pipe(Effect.mapError(() => new AgentChatGuestLinkError(PRIVATE_GUEST_LINK_REFUSED, 403)));
+    if (usedPrivate) {
+      return yield* Effect.fail(new AgentChatGuestLinkError(PRIVATE_GUEST_LINK_REFUSED, 403));
+    }
+  });
+
 export const createAgentChatGuestLinkEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
@@ -531,6 +566,11 @@ export const createAgentChatGuestLinkEffect = (input: {
         )
       );
     }
+    yield* refuseGuestLinkIfPrivateNoteUsed({
+      session,
+      orgId: input.orgId,
+      env: input.env,
+    });
     const now = input.now ?? new Date();
     let expiresAt: string;
     try {
@@ -705,6 +745,11 @@ export const readAgentChatGuestViewEffect = (input: {
     if (!session || session.deletedAt) {
       return yield* Effect.fail(new AgentChatGuestLinkError(INVALID_GUEST_LINK, 404));
     }
+    yield* refuseGuestLinkIfPrivateNoteUsed({
+      session,
+      orgId,
+      env: input.env,
+    });
     const policy = yield* loadManagedDocumentDataPolicyEffect({
       orgId,
       env: input.env,

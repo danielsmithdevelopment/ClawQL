@@ -45,6 +45,13 @@ import {
 } from "../recall/index-survey.js";
 import { countVaultDocumentsInMemoryDb } from "../db/memory-db.js";
 import { rerankNormalizedHitsRrf } from "../recall/hybrid-rerank.js";
+import { canReadNoteMarkdown, requesterUserIdFromMcpContext } from "../visibility/can-read-note.js";
+import { filterReadableVaultPaths } from "../visibility/readable-paths.js";
+import { markReturnedPrivateNotes } from "../visibility/private-thread.js";
+import {
+  isSharedCatalogPath,
+  redactCatalogMarkdownForRequester,
+} from "../visibility/catalog-redact.js";
 
 const VAULT_NOT_CONFIGURED =
   "Obsidian vault is not configured. Set CLAWQL_OBSIDIAN_VAULT_PATH to a writable directory.";
@@ -266,6 +273,14 @@ export function executeMemoryRecallCoreEffect(
         truncated = maxFiles > 0 && mdFiles.length >= maxFiles;
       }
 
+      mdFiles = yield* memoryFromPromise(() =>
+        filterReadableVaultPaths({
+          vault,
+          paths: mdFiles,
+          requesterUserId: requesterUserIdFromMcpContext(),
+        })
+      );
+
       // S1 option 1: after the walk, validate warm cache via path list + per-file stats
       // (in-place Obsidian edits / cross-process erase). Hit skips decrypt + IDF rebuild.
       const lexicalMod = yield* memoryFromPromise(() => import("../recall/lexical-index.js"));
@@ -287,10 +302,18 @@ export function executeMemoryRecallCoreEffect(
       if (warmSnap && warmSnap.docCount > 0) {
         usedWarmLexicalCache = true;
         for (const d of warmSnap.docs) {
-          const fm = parseVaultFrontmatter(d.text);
+          let text = d.text;
+          if (isSharedCatalogPath(d.path)) {
+            text = yield* memoryFromPromise(() =>
+              redactCatalogMarkdownForRequester({ vault, markdown: d.text })
+            );
+          } else if (!canReadNoteMarkdown(d.text, requesterUserIdFromMcpContext())) {
+            continue;
+          }
+          const fm = parseVaultFrontmatter(text);
           if (isOkfRetracted(fm)) continue;
-          files.push({ rel: d.path, text: d.text, score: 0 });
-          corpusTexts.push(d.text);
+          files.push({ rel: d.path, text, score: 0 });
+          corpusTexts.push(text);
         }
         mdFiles = files.map((f) => f.rel);
         bodiesLoaded = files.length;
@@ -327,11 +350,19 @@ export function executeMemoryRecallCoreEffect(
             Effect.catch(() => Effect.succeed(undefined))
           );
           if (text === undefined) continue;
+          let readableText = text;
+          if (isSharedCatalogPath(rel)) {
+            readableText = yield* memoryFromPromise(() =>
+              redactCatalogMarkdownForRequester({ vault, markdown: text })
+            );
+          } else if (!canReadNoteMarkdown(text, requesterUserIdFromMcpContext())) {
+            continue;
+          }
           // OKF v0.2 — never surface retracted knowledge; down-weight stale/superseded.
-          const fm = parseVaultFrontmatter(text);
+          const fm = parseVaultFrontmatter(readableText);
           if (isOkfRetracted(fm)) continue;
-          corpusTexts.push(text);
-          files.push({ rel, text, score: 0 });
+          corpusTexts.push(readableText);
+          files.push({ rel, text: readableText, score: 0 });
         }
         bodiesLoaded = files.length;
         scannedFiles = restrictBodies ? mdFiles.length : files.length;
@@ -463,6 +494,7 @@ export function executeMemoryRecallCoreEffect(
           if (text === undefined) continue;
           const fm = parseVaultFrontmatter(text);
           if (isOkfRetracted(fm)) continue;
+          if (!canReadNoteMarkdown(text, requesterUserIdFromMcpContext())) continue;
           files.push({ rel: p, text, score: 0 });
           corpusTexts.push(text);
           textByRel.set(p, text);
@@ -630,6 +662,12 @@ export function executeMemoryRecallCoreEffect(
         }
       }
       vaultHits = merged.slice(0, limit);
+      yield* memoryFromPromise(() =>
+        markReturnedPrivateNotes({
+          vault,
+          notes: vaultHits.map((h) => ({ markdown: textByRel.get(h.path) ?? "" })),
+        })
+      );
       for (const h of vaultHits) {
         normalizedHits.push(mapVaultResultToNormalizedHit(h));
       }

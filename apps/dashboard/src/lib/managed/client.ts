@@ -286,7 +286,10 @@ export async function setManagedMemoryUploadLocalOnly(input: {
   };
 }
 
-export async function uploadManagedMemoryFile(file: File): Promise<{
+export async function uploadManagedMemoryFile(
+  file: File,
+  visibility: "org" | "private" = "org"
+): Promise<{
   ok: true;
   source: "live";
   upload: ManagedMemoryUpload;
@@ -294,6 +297,7 @@ export async function uploadManagedMemoryFile(file: File): Promise<{
 }> {
   const form = new FormData();
   form.append("file", file);
+  form.append("visibility", visibility);
   const res = await fetch("/api/managed/memory", {
     method: "POST",
     body: form,
@@ -468,6 +472,8 @@ export type ManagedAgentChatSession = {
   readonly runnerKind?: "remote" | "local_fallback" | null;
   /** Track D2: host label shown in the thread header. */
   readonly hostLabel?: string | null;
+  /** T43: thread used a private note. Guest links are refused. */
+  readonly usedPrivateNote?: boolean;
   /** Track C4: pull request opened from this thread. */
   readonly pullRequest?: {
     readonly url: string;
@@ -1803,6 +1809,8 @@ export async function changeManagedTeamMemberRole(input: {
 
 export async function removeManagedTeamMember(input: {
   memberTenantId: string;
+  privateItems?: "delete" | "transfer";
+  transferToUserId?: string;
 }): Promise<{ memberTenantId: string; revokedKeyIds: string[]; endedSessions: number }> {
   const res = await fetch("/api/managed/team", {
     method: "POST",
@@ -1810,6 +1818,8 @@ export async function removeManagedTeamMember(input: {
     body: JSON.stringify({
       action: "remove",
       memberTenantId: input.memberTenantId,
+      privateItems: input.privateItems,
+      transferToUserId: input.transferToUserId,
     }),
   });
   const body = (await res.json().catch(() => ({}))) as {

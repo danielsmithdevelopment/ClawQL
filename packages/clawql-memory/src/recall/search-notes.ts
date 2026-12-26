@@ -20,6 +20,8 @@ import { getObsidianVaultPath } from "../vault/config.js";
 import { listVaultMarkdownRelPaths } from "../vault/slug-index.js";
 import { keywordScore } from "./recall.js";
 import type { DocumentReleaseFilterMeta } from "./document-release.js";
+import { canReadNoteMarkdown, requesterUserIdFromMcpContext } from "../visibility/can-read-note.js";
+import { markReturnedPrivateNotes } from "../visibility/private-thread.js";
 
 export type VaultNoteSearchHit = {
   readonly kind: "note";
@@ -47,6 +49,13 @@ export async function searchVaultNotesForMcp(input: {
     try {
       text = await readFile(join(vault, rel), "utf8");
     } catch {
+      continue;
+    }
+    const { isSharedCatalogPath, redactCatalogMarkdownForRequester } =
+      await import("../visibility/catalog-redact.js");
+    if (isSharedCatalogPath(rel)) {
+      text = await redactCatalogMarkdownForRequester({ vault, markdown: text });
+    } else if (!canReadNoteMarkdown(text, requesterUserIdFromMcpContext())) {
       continue;
     }
     const score = keywordScore(input.query, text);
@@ -81,6 +90,18 @@ export async function searchVaultNotesForMcp(input: {
     }
     if (notes.length < limit) notes.push(hit);
   }
+  await markReturnedPrivateNotes({
+    vault,
+    notes: await Promise.all(
+      notes.map(async (hit) => {
+        try {
+          return { markdown: await readFile(join(vault, hit.path), "utf8") };
+        } catch {
+          return { markdown: hit.snippet };
+        }
+      })
+    ),
+  });
   const aiProviderUnset = destination.kind === "third-party" && !destination.provider;
   if (withheld === 0) return { notes, withheld: 0 };
   return {

@@ -36,6 +36,7 @@ Status labels used on this page:
 ### Writes
 
 - **`memory_ingest`** writes OKF notes, updates `Memory/index.md`, and appends to `Memory/log.md`.
+- **Who can see a note:** [note-visibility.md](./note-visibility.md). Two settings: everyone in the company, or only the owner. Admin inventory of private items is a product rule, not encryption.
 - **Session IFC** (ADR 0015) blocks untrusted labels from reaching the vault. First-party `source:clawql-*` labels may flow in.
 - **File-based ingest** (`toolOutputsFile`) requires `CLAWQL_MEMORY_INGEST_FILE_ROOTS`. There is no cwd default.
 

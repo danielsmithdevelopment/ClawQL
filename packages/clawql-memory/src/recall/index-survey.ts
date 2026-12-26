@@ -270,6 +270,11 @@ async function surveyOkfIndexImpl(input: SurveyOkfIndexInput): Promise<OkfIndexS
   let indexFound = false;
   try {
     indexText = await readVaultTextFile(input.vault, indexPath);
+    const { redactCatalogMarkdownForRequester } = await import("../visibility/catalog-redact.js");
+    indexText = await redactCatalogMarkdownForRequester({
+      vault: input.vault,
+      markdown: indexText,
+    });
     indexFound = true;
   } catch {
     // Try legacy _INDEX_* under scan root — best-effort.
@@ -289,6 +294,11 @@ async function surveyOkfIndexImpl(input: SurveyOkfIndexInput): Promise<OkfIndexS
   let logText = "";
   try {
     logText = await readVaultTextFile(input.vault, logPath);
+    const { redactCatalogMarkdownForRequester } = await import("../visibility/catalog-redact.js");
+    logText = await redactCatalogMarkdownForRequester({
+      vault: input.vault,
+      markdown: logText,
+    });
   } catch {
     /* optional */
   }

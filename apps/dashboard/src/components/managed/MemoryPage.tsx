@@ -55,6 +55,11 @@ export function MemoryPage() {
   const [needsAdminChoice, setNeedsAdminChoice] = useState(false);
   const [showFirstUploadPolicy, setShowFirstUploadPolicy] = useState(false);
   const [localOnlyBusyId, setLocalOnlyBusyId] = useState<string | null>(null);
+  const [uploadVisibility, setUploadVisibility] = useState<"org" | "private">("org");
+  const [adminPrivate, setAdminPrivate] = useState<{
+    count: number;
+    items: { id: string; sizeBytes: number; ownerUserId: string | null }[];
+  } | null>(null);
 
   const loadExplorer = (q?: string) => {
     setBusy(true);
@@ -85,12 +90,32 @@ export function MemoryPage() {
       });
   };
 
+  const loadAdminPrivate = () => {
+    void fetch("/api/managed/memory?view=admin-private")
+      .then(async (res) => {
+        if (!res.ok) {
+          setAdminPrivate(null);
+          return;
+        }
+        const body = (await res.json()) as {
+          count?: number;
+          items?: { id: string; sizeBytes: number; ownerUserId: string | null }[];
+        };
+        setAdminPrivate({
+          count: body.count ?? 0,
+          items: body.items ?? [],
+        });
+      })
+      .catch(() => setAdminPrivate(null));
+  };
+
   useEffect(() => {
     loadExplorer(initialQ);
     loadUploads();
     void fetchManagedDocumentDataPolicy()
       .then((bundle) => setNeedsAdminChoice(bundle.needsAdminChoice))
       .catch(() => setNeedsAdminChoice(false));
+    loadAdminPrivate();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
   }, []);
 
@@ -105,7 +130,7 @@ export function MemoryPage() {
     setActionError(null);
     setCertificate(null);
     setUploadBusy(true);
-    void uploadManagedMemoryFile(file)
+    void uploadManagedMemoryFile(file, uploadVisibility)
       .then((res) => {
         setUploads((prev) => [res.upload, ...prev]);
         setTab("explorer");
@@ -168,6 +193,30 @@ export function MemoryPage() {
             aria-label="Upload a memory document"
             onChange={(e) => onUploadPicked(e.target.files)}
           />
+          <fieldset
+            className="flex items-center gap-3 text-xs text-slate-600"
+            data-testid="memory-upload-visibility"
+          >
+            <legend className="sr-only">Who can see this upload</legend>
+            <label className="flex items-center gap-1">
+              <input
+                type="radio"
+                name="upload-visibility"
+                checked={uploadVisibility === "org"}
+                onChange={() => setUploadVisibility("org")}
+              />
+              Everyone in the company
+            </label>
+            <label className="flex items-center gap-1">
+              <input
+                type="radio"
+                name="upload-visibility"
+                checked={uploadVisibility === "private"}
+                onChange={() => setUploadVisibility("private")}
+              />
+              Only me
+            </label>
+          </fieldset>
           <Button
             type="button"
             variant="outline"
@@ -334,6 +383,47 @@ export function MemoryPage() {
                     </ul>
                   ) : null}
                   <p className="mt-3 text-sm text-slate-700">{selected.summary}</p>
+                  <div
+                    className="mt-4 flex flex-wrap gap-2"
+                    data-testid="memory-visibility-actions"
+                  >
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        void fetch("/api/managed/memory", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            action: "set_visibility",
+                            path: selected.id,
+                            visibility: "org",
+                          }),
+                        }).then(() => loadExplorer(query));
+                      }}
+                    >
+                      Everyone in the company
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        void fetch("/api/managed/memory", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            action: "set_visibility",
+                            path: selected.id,
+                            visibility: "private",
+                          }),
+                        }).then(() => loadExplorer(query));
+                      }}
+                    >
+                      Only me
+                    </Button>
+                  </div>
 
                   <div
                     className="mt-6 space-y-3 border-t border-slate-100 pt-4"
@@ -484,6 +574,44 @@ export function MemoryPage() {
             </table>
           </div>
         )
+      ) : null}
+
+      {adminPrivate && adminPrivate.count > 0 ? (
+        <div
+          className="mt-6 rounded-xl border border-slate-200 bg-white p-4"
+          data-testid="memory-admin-private"
+        >
+          <p className="text-sm font-semibold text-slate-900">
+            Private items ({adminPrivate.count})
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Admins can see that private items exist and can delete them. The product does not show
+            the content. This is a product rule, not encryption.
+          </p>
+          <ul className="mt-3 space-y-2 text-sm">
+            {adminPrivate.items.map((item) => (
+              <li key={item.id} className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-xs text-slate-600">
+                  {item.id} · {item.ownerUserId ?? "unknown owner"} · {item.sizeBytes} bytes
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void fetch("/api/managed/memory", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ action: "erase_private", id: item.id }),
+                    }).then(() => loadAdminPrivate());
+                  }}
+                >
+                  Delete
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
       ) : null}
     </PageChrome>
   );
