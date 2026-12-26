@@ -92,6 +92,27 @@ export const agentChatThreadUsedPrivateNoteEffect = (input: {
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
+/** Read `Dashboard/agent-chat-private-threads.json` once and return all marked session ids. */
+export const listPrivateAgentChatThreadIdsEffect = (input: {
+  readonly vault: string;
+}): Effect.Effect<ReadonlySet<string>, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const parsed = await readJsonObjectFile(storePathForVault(input.vault));
+      if (!parsed || typeof parsed !== "object") return new Set<string>();
+      const sessions = (parsed as PrivateThreadStore).sessions;
+      if (!sessions || typeof sessions !== "object") return new Set<string>();
+      const ids = new Set<string>();
+      for (const [id, entry] of Object.entries(sessions)) {
+        if (entry && typeof entry === "object" && entry.usedPrivateNote === true) {
+          ids.add(id);
+        }
+      }
+      return ids;
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
 /** Org home is the parent of Memory/ when the vault root is the org folder. */
 export function orgHomeFromVault(vault: string): string {
   const trimmed = vault.replace(/[/\\]+$/, "");

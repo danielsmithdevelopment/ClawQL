@@ -3,7 +3,6 @@
  */
 import { randomBytes } from "node:crypto";
 
-import { accumulateNativeToolReadAfterSuccess } from "clawql-api";
 import {
   decideDocumentRelease,
   isDocumentNote,
@@ -14,18 +13,6 @@ import {
   tenantScopedSessionId,
   type DocumentDataPolicy,
 } from "clawql-core";
-import { inferenceSecretPolicyBlock } from "clawql-inference/plugin";
-import { readIfcLabelsFromMarkdown } from "clawql-memory/edit/ifc-note-labels";
-import { executeMemoryRecallCore, stripVaultFrontmatter } from "clawql-memory/recall/recall";
-import {
-  canReadNoteMarkdown,
-  noteAccessFromMarkdown,
-  splitNoteHeader,
-} from "clawql-memory/visibility/can-read-note";
-import { markReturnedPrivateNotes } from "clawql-memory/visibility/private-thread";
-import { noteTitleFromMarkdown } from "clawql-memory/vault/provider-index";
-import { runWithVaultRoot } from "clawql-memory/vault/config";
-import { readVaultTextFile } from "clawql-memory/vault/utils";
 import { Effect } from "effect";
 
 import {
@@ -84,6 +71,46 @@ type PreparedNote = {
   readonly labels: readonly string[];
   readonly isPrivate: boolean;
 };
+
+async function loadTurnContextDeps() {
+  const [
+    apiMod,
+    inferenceMod,
+    ifcLabelsMod,
+    recallMod,
+    canReadMod,
+    privateThreadMod,
+    providerIndexMod,
+    vaultConfigMod,
+    vaultUtilsMod,
+  ] = await Promise.all([
+    import("clawql-api"),
+    import("clawql-inference/plugin"),
+    import("clawql-memory/edit/ifc-note-labels"),
+    import("clawql-memory/recall/recall"),
+    import("clawql-memory/visibility/can-read-note"),
+    import("clawql-memory/visibility/private-thread"),
+    import("clawql-memory/vault/provider-index"),
+    import("clawql-memory/vault/config"),
+    import("clawql-memory/vault/utils"),
+  ]);
+  return {
+    accumulateNativeToolReadAfterSuccess: apiMod.accumulateNativeToolReadAfterSuccess,
+    inferenceSecretPolicyBlock: inferenceMod.inferenceSecretPolicyBlock,
+    readIfcLabelsFromMarkdown: ifcLabelsMod.readIfcLabelsFromMarkdown,
+    executeMemoryRecallCore: recallMod.executeMemoryRecallCore,
+    stripVaultFrontmatter: recallMod.stripVaultFrontmatter,
+    canReadNoteMarkdown: canReadMod.canReadNoteMarkdown,
+    noteAccessFromMarkdown: canReadMod.noteAccessFromMarkdown,
+    splitNoteHeader: canReadMod.splitNoteHeader,
+    markReturnedPrivateNotes: privateThreadMod.markReturnedPrivateNotes,
+    noteTitleFromMarkdown: providerIndexMod.noteTitleFromMarkdown,
+    runWithVaultRoot: vaultConfigMod.runWithVaultRoot,
+    readVaultTextFile: vaultUtilsMod.readVaultTextFile,
+  };
+}
+
+type TurnContextDeps = Awaited<ReturnType<typeof loadTurnContextDeps>>;
 
 export function sessionTaintLabelsFromSession(
   session: Pick<AgentChatSession, "activity">,
@@ -156,12 +183,12 @@ function randomNotesMarker(): string {
   return randomBytes(3).toString("hex");
 }
 
-function collectNoteLabels(markdown: string): string[] {
+function collectNoteLabels(markdown: string, deps: TurnContextDeps): string[] {
   const labels = new Set<string>([
     ...labelsFromNoteText(markdown),
-    ...readIfcLabelsFromMarkdown(markdown),
+    ...deps.readIfcLabelsFromMarkdown(markdown),
   ]);
-  const header = splitNoteHeader(markdown);
+  const header = deps.splitNoteHeader(markdown);
   if (header.kind === "ok" && /\bclawql-tainted\b/i.test(header.frontmatter)) {
     labels.add("clawql-tainted");
   }
@@ -206,20 +233,21 @@ function snippetFromBody(body: string, max = 240): string {
 async function readNoteAtPath(
   vault: string,
   path: string,
-  requesterUserId: string | null
+  requesterUserId: string | null,
+  deps: TurnContextDeps
 ): Promise<PreparedNote | null> {
   const rel = path.trim().replace(/^\/+/, "");
   if (!rel) return null;
   try {
-    const markdown = await readVaultTextFile(vault, rel);
-    if (!canReadNoteMarkdown(markdown, requesterUserId)) return null;
-    const access = noteAccessFromMarkdown(markdown);
-    const labels = collectNoteLabels(markdown);
-    const body = stripVaultFrontmatter(markdown).trim();
-    const title = noteTitleFromMarkdown(rel, markdown);
+    const markdown = await deps.readVaultTextFile(vault, rel);
+    if (!deps.canReadNoteMarkdown(markdown, requesterUserId)) return null;
+    const access = deps.noteAccessFromMarkdown(markdown);
+    const labels = collectNoteLabels(markdown, deps);
+    const body = deps.stripVaultFrontmatter(markdown).trim();
+    const title = deps.noteTitleFromMarkdown(rel, markdown);
     if (!body) return null;
     if (
-      inferenceSecretPolicyBlock([{ role: "user", content: body }]) ||
+      deps.inferenceSecretPolicyBlock([{ role: "user", content: body }]) ||
       containsClosingNotesMarker(body) ||
       containsClosingNotesMarker(title)
     ) {
@@ -270,11 +298,22 @@ export const buildTurnContextEffect = (
       };
     }
 
+    const deps = yield* Effect.tryPromise({
+      try: () => loadTurnContextDeps(),
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!deps) {
+      return {
+        ...EMPTY_TURN_CONTEXT,
+        error: MEMORY_UNAVAILABLE_MESSAGE,
+      };
+    }
+
     const releaseDestination = documentReleaseDestination(input);
     const recall = yield* Effect.tryPromise({
       try: async () => {
-        const recallPromise = runWithVaultRoot(vault, () =>
-          executeMemoryRecallCore(
+        const recallPromise = deps.runWithVaultRoot(vault, () =>
+          deps.executeMemoryRecallCore(
             vault,
             {
               query,
@@ -335,7 +374,7 @@ export const buildTurnContextEffect = (
     for (const path of pathsInOrder) {
       if (allowed.length >= TURN_CONTEXT_MAX_NOTES) break;
       const note = yield* Effect.tryPromise({
-        try: () => readNoteAtPath(vault, path, requesterUserId),
+        try: () => readNoteAtPath(vault, path, requesterUserId, deps),
         catch: () => null,
       }).pipe(Effect.catch(() => Effect.succeed(null)));
       if (!note) continue;
@@ -369,7 +408,7 @@ export const buildTurnContextEffect = (
       } else {
         const marked = yield* Effect.tryPromise({
           try: () =>
-            markReturnedPrivateNotes({
+            deps.markReturnedPrivateNotes({
               vault,
               sessionId,
               notes: allowed.map((n) => ({ markdown: n.markdown })),
@@ -389,7 +428,7 @@ export const buildTurnContextEffect = (
     }
 
     const block = formatTurnContextBlock(allowed);
-    if (inferenceSecretPolicyBlock([{ role: "user", content: block }])) {
+    if (deps.inferenceSecretPolicyBlock([{ role: "user", content: block }])) {
       return { ...EMPTY_TURN_CONTEXT, withheld };
     }
 
@@ -410,7 +449,7 @@ export const buildTurnContextEffect = (
         sessionId: input.sessionId.trim() || undefined,
       });
       if (sessionKey) {
-        accumulateNativeToolReadAfterSuccess({
+        deps.accumulateNativeToolReadAfterSuccess({
           toolName: "memory_recall",
           success: true,
           sessionId: sessionKey,
@@ -444,12 +483,13 @@ export async function sessionIfcLabelsFromTurnSources(input: {
   readonly sources: readonly TurnSource[];
   readonly requesterUserId: string;
 }): Promise<string[]> {
+  const deps = await loadTurnContextDeps();
   const labels: string[] = [];
   for (const source of input.sources) {
     try {
-      const markdown = await readVaultTextFile(input.vault, source.notePath);
-      if (!canReadNoteMarkdown(markdown, input.requesterUserId)) continue;
-      labels.push(...collectNoteLabels(markdown));
+      const markdown = await deps.readVaultTextFile(input.vault, source.notePath);
+      if (!deps.canReadNoteMarkdown(markdown, input.requesterUserId)) continue;
+      labels.push(...collectNoteLabels(markdown, deps));
     } catch {
       continue;
     }

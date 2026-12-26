@@ -54,8 +54,15 @@ import { peekBrowserLocalCompleteEffect } from "@/lib/managed/live/agent-chat-br
 import { createAgentChatGuestLinkEffect } from "@/lib/managed/live/agent-chat-guest-links";
 import { AgentChatSessionForbiddenError } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
+import { beginLiveTurn, endLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
+import { drainQueuedPrompt } from "@/lib/managed/live/agent-chat-turn/send";
 import { sendHostedCodingAgentTurnEffect } from "@/lib/managed/live/agent-chat-turn/hosted-runner-turn";
-import { getAgentChatSessionEffect } from "@/lib/managed/live/agent-session-journal";
+import {
+  createAgentChatSession,
+  getAgentChatSessionEffect,
+  mutateAgentChatJournalEffect,
+  replaceAgentChatSession,
+} from "@/lib/managed/live/agent-session-journal";
 import {
   EMPTY_LOCAL_INFERENCE,
   saveLocalInferenceEffect,
@@ -1287,6 +1294,143 @@ describe("T15 turn memory context integration matrix", () => {
       const sent = lastUserPromptSent(seen);
       expect(sent).toContain("AUTO_ALICE_8831");
       expect(sent).not.toContain("AUTO_BOB_8832");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("drains queued messages using senderUserId: admin-queued and legacy entries search org-only; owner-queued searches owner private notes", async () => {
+    const home = await makeHome();
+    const seen: CapturedRequest[] = [];
+    const server = await startFakeModelServer(seen);
+    try {
+      await writeOrgKeys(home, ORG_A);
+      await writeNote(
+        home,
+        ORG_A,
+        "Memory/alice-queue-private.md",
+        `---\ntitle: Alice Queue Private\nvisibility: "private"\nownerUserId: "${OWNER_USER}"\n---\nPegasus release personal detail: QUEUE_PRIVATE_ALICE_9401.\n`
+      );
+      await writeNote(
+        home,
+        ORG_A,
+        "Memory/org-pegasus.md",
+        "---\ntitle: Org Pegasus\n---\nPegasus release shared detail: QUEUE_ORG_SHARED_9402.\n"
+      );
+      const env = buildEnv(home, server);
+
+      // Seed an active working thread owned by Alice.
+      const working = await Effect.runPromise(
+        mutateAgentChatJournalEffect({
+          orgId: ORG_A,
+          env,
+          mutate: (sessions) => {
+            const next = {
+              ...createAgentChatSession({
+                title: "Pegasus thread",
+                codingAgent: null,
+                providerId: "openai",
+                providerLabel: "OpenAI",
+                modelId: "fake-cloud-model",
+                createdByUserId: OWNER_USER,
+              }),
+              status: "working" as const,
+            };
+            return { sessions: replaceAgentChatSession(sessions, next), result: next };
+          },
+        })
+      );
+
+      // 1. Admin queues a message while the thread is working -> senderUserId is "user_admin".
+      beginLiveTurn(working.id);
+      const afterAdminQueue = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Summarize the Pegasus release details",
+          sessionId: working.id,
+          providerId: "openai",
+          modelId: "fake-cloud-model",
+          orgId: ORG_A,
+          actor: "admin@org-a.test",
+          actorUserId: "user_admin",
+          isAdmin: true,
+          env,
+        })
+      );
+      endLiveTurn(working.id);
+      expect(afterAdminQueue.queued).toHaveLength(1);
+      expect(afterAdminQueue.queued[0]?.senderUserId).toBe("user_admin");
+
+      // Mark idle and drain the admin-queued prompt -> org notes ONLY, never Alice's private note.
+      await Effect.runPromise(
+        drainQueuedPrompt(
+          { ...afterAdminQueue, status: "idle" },
+          { orgId: ORG_A, actor: "admin@org-a.test", env }
+        )
+      );
+      const adminDrainedPrompt = lastUserPromptSent(seen);
+      expect(adminDrainedPrompt).toContain("QUEUE_ORG_SHARED_9402");
+      expect(adminDrainedPrompt).not.toContain("QUEUE_PRIVATE_ALICE_9401");
+
+      // 2. Legacy queued entry without senderUserId -> org notes ONLY.
+      const withLegacyQueue = {
+        ...(await Effect.runPromise(
+          getAgentChatSessionEffect({ id: working.id, orgId: ORG_A, env })
+        ))!,
+        status: "idle" as const,
+        queued: [
+          {
+            id: "q_legacy_no_sender",
+            text: "Legacy follow-up on Pegasus release details",
+            at: new Date().toISOString(),
+          },
+        ],
+      };
+      await Effect.runPromise(
+        drainQueuedPrompt(withLegacyQueue, { orgId: ORG_A, actor: "legacy", env })
+      );
+      const legacyDrainedPrompt = lastUserPromptSent(seen);
+      expect(legacyDrainedPrompt).toContain("QUEUE_ORG_SHARED_9402");
+      expect(legacyDrainedPrompt).not.toContain("QUEUE_PRIVATE_ALICE_9401");
+
+      // 3. Owner-queued entry (senderUserId === OWNER_USER) -> searches Alice's private notes.
+      const reloaded = (await Effect.runPromise(
+        getAgentChatSessionEffect({ id: working.id, orgId: ORG_A, env })
+      ))!;
+      await Effect.runPromise(
+        mutateAgentChatJournalEffect({
+          orgId: ORG_A,
+          env,
+          mutate: (sessions) => {
+            const next = { ...reloaded, status: "working" as const };
+            return { sessions: replaceAgentChatSession(sessions, next), result: next };
+          },
+        })
+      );
+      beginLiveTurn(working.id);
+      const afterOwnerQueue = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Owner follow-up on Pegasus release details",
+          sessionId: working.id,
+          providerId: "openai",
+          modelId: "fake-cloud-model",
+          orgId: ORG_A,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          isAdmin: false,
+          env,
+        })
+      );
+      endLiveTurn(working.id);
+      expect(afterOwnerQueue.queued[0]?.senderUserId).toBe(OWNER_USER);
+      await Effect.runPromise(
+        drainQueuedPrompt(
+          { ...afterOwnerQueue, status: "idle" },
+          { orgId: ORG_A, actor: "alice@org-a.test", env }
+        )
+      );
+      const ownerDrainedPrompt = lastUserPromptSent(seen);
+      expect(ownerDrainedPrompt).toContain("QUEUE_ORG_SHARED_9402");
+      expect(ownerDrainedPrompt).toContain("QUEUE_PRIVATE_ALICE_9401");
     } finally {
       await server.close();
     }

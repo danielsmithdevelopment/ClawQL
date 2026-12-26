@@ -101,6 +101,9 @@ export type AgentChatQueuedPrompt = {
   readonly id: string;
   readonly text: string;
   readonly at: string;
+  /** User id of the person who queued this message; null on legacy rows (searches org notes only). */
+  readonly senderUserId?: string | null;
+  readonly senderIsAdmin?: boolean;
 };
 
 /** Canonical session lifecycle for attention sorting (Track E). */
@@ -511,10 +514,13 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
         .filter((prompt) => prompt && typeof prompt === "object")
         .map((prompt) => {
           const item = prompt as Record<string, unknown>;
+          const senderUserId = normalizeOptionalString(item.senderUserId);
           return {
             id: typeof item.id === "string" && item.id ? item.id : newId("q"),
             text: typeof item.text === "string" ? item.text : "",
             at: typeof item.at === "string" && item.at ? item.at : nowIso(),
+            ...(senderUserId ? { senderUserId } : {}),
+            ...(item.senderIsAdmin === true ? { senderIsAdmin: true } : {}),
           };
         })
     : [];
@@ -829,9 +835,7 @@ async function listRunnerHostedQueuedDrainSessions(
     if (!row) continue;
     if (!runnerQueuedDrainRowLooksEligible(row, target)) continue;
     const session = normalizeAgentChatSession(
-      typeof row.encryptedSecrets === "string"
-        ? decryptAgentSessionThread(row, orgId, env)
-        : row
+      typeof row.encryptedSecrets === "string" ? decryptAgentSessionThread(row, orgId, env) : row
     );
     if (
       !isAgentChatSessionListed(session, {

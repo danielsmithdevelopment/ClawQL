@@ -329,7 +329,13 @@ describe("cloud agent chat journal", () => {
       });
       expect(localStatus?.wormEntryId).toMatch(/^aud_/);
 
-      const rows = await Effect.runPromise(listManagedSessionsEffect({ orgId: "org_live", env }));
+      const rows = await Effect.runPromise(
+        listManagedSessionsEffect({
+          orgId: "org_live",
+          actorUserId: "user_local_owner",
+          env,
+        })
+      );
       expect(rows.sessions[0]?.meta).toMatch(/Local model · qwen2.5:0.5b/);
     } finally {
       await new Promise<void>((resolve, reject) =>
@@ -565,15 +571,21 @@ describe("cloud agent chat journal", () => {
       })
     );
 
-    const review = await Effect.runPromise(listManagedReviewEffect({ orgId: "org_live", env }));
+    const review = await Effect.runPromise(
+      listManagedReviewEffect({ orgId: "org_live", isAdmin: true, canApprove: true, env })
+    );
     expect(review.source).toBe("live");
     expect(review.items.some((item) => item.id === "perm_acs_parked_1")).toBe(true);
     expect(review.items.find((item) => item.id === "perm_acs_parked_1")?.kind).toBe("permission");
 
-    const other = await Effect.runPromise(listManagedReviewEffect({ orgId: "org_other", env }));
+    const other = await Effect.runPromise(
+      listManagedReviewEffect({ orgId: "org_other", isAdmin: true, canApprove: true, env })
+    );
     expect(other.items.some((item) => item.id === "perm_acs_parked_1")).toBe(false);
 
-    const sessions = await Effect.runPromise(listManagedSessionsEffect({ orgId: "org_live", env }));
+    const sessions = await Effect.runPromise(
+      listManagedSessionsEffect({ orgId: "org_live", isAdmin: true, env })
+    );
     expect(sessions.sessions[0]?.status).toBe("Waiting on a person");
 
     const decided = await Effect.runPromise(

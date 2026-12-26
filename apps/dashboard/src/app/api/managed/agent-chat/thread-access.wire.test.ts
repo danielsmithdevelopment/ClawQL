@@ -458,11 +458,12 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
     const colleagueBody = (await colleagueList.json()) as { sessions?: { id: string }[] };
     expect(colleagueBody.sessions?.some((s) => s.id === target.sessionId)).toBe(false);
 
-    // Admin sees that the thread exists (metadata/owner) in list, NEVER its content (T43).
+    // Admin sees that the thread exists (allowlist metadata only) in list, NEVER its title or content (T43).
     const adminList = await GET(chatRequest(ADMIN_TOKEN));
     expect(adminList.status).toBe(200);
     const adminRaw = await adminList.text();
     expect(adminRaw).not.toContain("PRIVATE_JOURNAL_SECRET_202");
+    expect(adminRaw).not.toContain("Private salary notes");
     const adminBody = JSON.parse(adminRaw) as {
       sessions?: Array<{
         id: string;
@@ -475,7 +476,7 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
     };
     const row = adminBody.sessions?.find((s) => s.id === target.sessionId);
     expect(row).toBeDefined();
-    expect(row?.title).toBe("Private salary notes");
+    expect(row?.title).toBe("Private thread");
     expect(row?.createdByUserId).toBe(OWNER_ID);
     expect(row?.usedPrivateNote).toBe(true);
     expect(row?.messages).toEqual([]);
@@ -543,5 +544,154 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
     );
     expect(ownerRead.status).toBe(200);
     expect(await ownerRead.text()).toContain("PRIVATE_FILE_MARKER_SECRET_303");
+  });
+
+  it("enforces shared thread access in /api/managed/sessions and /api/managed/review for member, approver, and admin with and without private notes", async () => {
+    const APPROVER_TOKEN = "tok-approver";
+    const APPROVER_ID = "user-approver";
+    stub.users.set(APPROVER_TOKEN, {
+      id: APPROVER_ID,
+      email: "approver@example.test",
+      app_metadata: { org_id: ORG, role: "Approver" },
+      user_metadata: {},
+    });
+    await ensureInternalWireMember({
+      orgId: ORG,
+      userId: APPROVER_ID,
+      email: "approver@example.test",
+      orgRole: "member",
+    });
+
+    const nonPrivate = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: ORG,
+        mutate: (sessions) => {
+          let next = createAgentChatSession({
+            title: "Team deploy title",
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            createdByUserId: OWNER_ID,
+          });
+          next = {
+            ...next,
+            status: "waiting_approval",
+            pendingPermission: {
+              id: "perm_non_private_1",
+              prompt: "Run deploy command NON_PRIVATE_PROMPT_401",
+              createdAt: new Date().toISOString(),
+              argumentDigest: "dig_1",
+              wormEntryId: null,
+              argumentsJson: null,
+              decision: null,
+              decidedBy: null,
+              decidedAt: null,
+            },
+          };
+          return { sessions: replaceAgentChatSession(sessions, next), result: next };
+        },
+      })
+    );
+
+    const privateSession = await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: ORG,
+        mutate: (sessions) => {
+          let next = createAgentChatSession({
+            title: "Owner confidential medical title",
+            codingAgent: "Cursor",
+            providerId: "cursor",
+            providerLabel: "Cursor",
+            modelId: "Agent default",
+            createdByUserId: OWNER_ID,
+          });
+          next = {
+            ...next,
+            status: "waiting_approval",
+            usedPrivateNote: true,
+            pendingPermission: {
+              id: "perm_private_2",
+              prompt: "Send email PRIVATE_PROMPT_502",
+              createdAt: new Date().toISOString(),
+              argumentDigest: "dig_2",
+              wormEntryId: null,
+              argumentsJson: null,
+              decision: null,
+              decidedBy: null,
+              decidedAt: null,
+            },
+          };
+          return { sessions: replaceAgentChatSession(sessions, next), result: next };
+        },
+      })
+    );
+
+    const { GET: SESSIONS_GET } = await import("../sessions/route");
+    const { GET: REVIEW_GET } = await import("../review/route");
+
+    // 1. /api/managed/sessions
+    const ownerSessionsRaw = await (
+      await SESSIONS_GET(chatRequest(OWNER_TOKEN, "/api/managed/sessions"))
+    ).text();
+    expect(ownerSessionsRaw).toContain("Team deploy title");
+    expect(ownerSessionsRaw).toContain("Owner confidential medical title");
+
+    const colleagueSessionsRaw = await (
+      await SESSIONS_GET(chatRequest(COLLEAGUE_TOKEN, "/api/managed/sessions"))
+    ).text();
+    expect(colleagueSessionsRaw).not.toContain("Team deploy title");
+    expect(colleagueSessionsRaw).not.toContain("Owner confidential medical title");
+    expect(colleagueSessionsRaw).not.toContain(nonPrivate.id);
+    expect(colleagueSessionsRaw).not.toContain(privateSession.id);
+
+    const adminSessionsRes = await SESSIONS_GET(chatRequest(ADMIN_TOKEN, "/api/managed/sessions"));
+    expect(adminSessionsRes.status).toBe(200);
+    const adminSessionsRaw = await adminSessionsRes.text();
+    expect(adminSessionsRaw).toContain("Team deploy title");
+    expect(adminSessionsRaw).not.toContain("Owner confidential medical title");
+    const adminSessions = JSON.parse(adminSessionsRaw) as {
+      sessions: Array<{ id: string; name: string }>;
+    };
+    const redactedAdminRow = adminSessions.sessions.find((s) => s.id === privateSession.id);
+    expect(redactedAdminRow?.name).toBe("Private thread");
+
+    // 2. /api/managed/review
+    const ownerReviewRaw = await (
+      await REVIEW_GET(chatRequest(OWNER_TOKEN, "/api/managed/review"))
+    ).text();
+    expect(ownerReviewRaw).toContain("NON_PRIVATE_PROMPT_401");
+    expect(ownerReviewRaw).toContain("PRIVATE_PROMPT_502");
+
+    const colleagueReviewRaw = await (
+      await REVIEW_GET(chatRequest(COLLEAGUE_TOKEN, "/api/managed/review"))
+    ).text();
+    expect(colleagueReviewRaw).not.toContain("NON_PRIVATE_PROMPT_401");
+    expect(colleagueReviewRaw).not.toContain("Team deploy title");
+    expect(colleagueReviewRaw).not.toContain("PRIVATE_PROMPT_502");
+    expect(colleagueReviewRaw).not.toContain("Owner confidential medical title");
+
+    // Non-admin approver can see the non-private approval item id to decide (T45),
+    // WITHOUT seeing pending.prompt or thread title, and never sees the private item.
+    const approverReviewRaw = await (
+      await REVIEW_GET(chatRequest(APPROVER_TOKEN, "/api/managed/review"))
+    ).text();
+    expect(approverReviewRaw).toContain("perm_non_private_1");
+    expect(approverReviewRaw).not.toContain("NON_PRIVATE_PROMPT_401");
+    expect(approverReviewRaw).not.toContain("Team deploy title");
+    expect(approverReviewRaw).not.toContain("perm_private_2");
+    expect(approverReviewRaw).not.toContain("PRIVATE_PROMPT_502");
+    expect(approverReviewRaw).not.toContain("Owner confidential medical title");
+
+    // Admin sees non-private approval details (may open thread), but NEVER sees
+    // private thread's pending.prompt or title.
+    const adminReviewRaw = await (
+      await REVIEW_GET(chatRequest(ADMIN_TOKEN, "/api/managed/review"))
+    ).text();
+    expect(adminReviewRaw).toContain("NON_PRIVATE_PROMPT_401");
+    expect(adminReviewRaw).toContain("Team deploy title");
+    expect(adminReviewRaw).not.toContain("PRIVATE_PROMPT_502");
+    expect(adminReviewRaw).not.toContain("Owner confidential medical title");
+    expect(adminReviewRaw).not.toContain("perm_private_2");
   });
 });

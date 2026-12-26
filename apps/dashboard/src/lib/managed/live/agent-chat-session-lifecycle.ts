@@ -5,7 +5,6 @@
  */
 import { randomBytes } from "node:crypto";
 
-import { agentChatThreadUsedPrivateNoteEffect } from "clawql-memory/visibility/private-thread";
 import { Effect } from "effect";
 
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
@@ -102,9 +101,48 @@ export function canAccessAgentChatSession(input: {
   return isOwner;
 }
 
+export const PRIVATE_THREAD_REDACTED_TITLE = "Private thread";
+
+/**
+ * Load all session ids marked in `Dashboard/agent-chat-private-threads.json` in a
+ * single read. Returns `null` when the company folder or store cannot be read so
+ * callers fail closed and treat every thread as private.
+ */
+export const loadPrivateAgentChatThreadIdsEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<ReadonlySet<string> | null, never> =>
+  Effect.gen(function* () {
+    const vault = yield* resolveDashboardManagedHomeEffect({
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!vault) return null;
+    const { listPrivateAgentChatThreadIdsEffect } = yield* Effect.promise(
+      () => import("clawql-memory/visibility/private-thread")
+    );
+    return yield* listPrivateAgentChatThreadIdsEffect({ vault }).pipe(
+      Effect.catch(() => Effect.succeed(null))
+    );
+  });
+
+/**
+ * True when a thread used private notes on its journal row or in the private-thread
+ * store. A `null` set means the store could not be read and fails closed to `true`.
+ */
+export function sessionUsesPrivateNotes(
+  session: AgentChatSession,
+  privateThreadIds: ReadonlySet<string> | null
+): boolean {
+  if (session.usedPrivateNote === true) return true;
+  if (privateThreadIds === null) return true;
+  return privateThreadIds.has(session.id);
+}
+
 /**
  * True when the thread used a private note either on the journal row or in
- * `Dashboard/agent-chat-private-threads.json`. Fails closed if the store cannot be read.
+ * `Dashboard/agent-chat-private-threads.json`. Fails closed (`true`) if the
+ * company folder cannot be found or the store cannot be read.
  */
 export const agentChatSessionUsesPrivateNotesEffect = (input: {
   readonly session: AgentChatSession;
@@ -117,7 +155,10 @@ export const agentChatSessionUsesPrivateNotesEffect = (input: {
       orgId: input.orgId,
       env: input.env,
     }).pipe(Effect.catch(() => Effect.succeed(null)));
-    if (!vault) return false;
+    if (!vault) return true;
+    const { agentChatThreadUsedPrivateNoteEffect } = yield* Effect.promise(
+      () => import("clawql-memory/visibility/private-thread")
+    );
     return yield* agentChatThreadUsedPrivateNoteEffect({
       vault,
       sessionId: input.session.id,
@@ -182,21 +223,45 @@ export const loadAuthorizedAgentChatSessionEffect = (input: {
     return session;
   });
 
-/** T43: admins may see that a private-note thread exists in lists, never its content. */
+/**
+ * T43: admins may see that a private-note thread exists in lists, never its content.
+ * Built from an explicit allowlist (no spread) so any future field cannot leak.
+ */
 export function redactPrivateSessionForAdminList(session: AgentChatSession): AgentChatSession {
   return {
-    ...session,
-    usedPrivateNote: true,
+    id: session.id,
+    title: PRIVATE_THREAD_REDACTED_TITLE,
+    status: session.status,
+    permissionPolicy: "approval-required",
+    codingAgent: null,
+    providerId: null,
+    providerLabel: null,
+    modelId: null,
+    reason: null,
+    createdByUserId: session.createdByUserId,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
     messages: [],
+    pendingPermission: null,
+    workspaceLabel: null,
     activity: [],
     changes: [],
     queued: [],
-    pendingPermission: null,
+    checkpointRef: null,
     lastPermissionDecision: null,
+    runnerKind: null,
+    hostLabel: null,
+    pullRequest: null,
     lastCommandResult: null,
+    previewUrl: null,
     lastBrowserCapture: null,
     browserCaptures: [],
-    reason: null,
+    handoffFromSessionId: null,
+    parentSessionId: null,
+    repository: null,
+    archivedAt: session.archivedAt,
+    deletedAt: session.deletedAt,
+    usedPrivateNote: true,
   };
 }
 
@@ -208,13 +273,14 @@ export const filterAgentChatSessionsForActorEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<AgentChatSession[], never> =>
   Effect.gen(function* () {
+    if (input.sessions.length === 0) return [];
+    const privateThreadIds = yield* loadPrivateAgentChatThreadIdsEffect({
+      orgId: input.orgId,
+      env: input.env,
+    });
     const out: AgentChatSession[] = [];
     for (const session of input.sessions) {
-      const usesPrivateNotes = yield* agentChatSessionUsesPrivateNotesEffect({
-        session,
-        orgId: input.orgId,
-        env: input.env,
-      });
+      const usesPrivateNotes = sessionUsesPrivateNotes(session, privateThreadIds);
       if (
         canAccessAgentChatSession({
           session,
