@@ -1249,6 +1249,59 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
     });
   }, 20_000);
 
+  it("persists agent-chat-cloud-turn signals in Postgres for two separate home dirs", async () => {
+    await withHome(async (homeA) => {
+      const homeB = await mkdtemp(join(tmpdir(), "clawql-state-cloud-turn-b-"));
+      const pathA = join(
+        homeA,
+        "orgs",
+        "org-a",
+        "Dashboard",
+        "agent-chat-cloud-turn",
+        "sess-shared.json"
+      );
+      const pathB = join(
+        homeB,
+        "orgs",
+        "org-a",
+        "Dashboard",
+        "agent-chat-cloud-turn",
+        "sess-shared.json"
+      );
+      await writeJsonObjectFileAtomic(pathA, {
+        sessionId: "sess-shared",
+        heartbeatAt: "2026-12-26T00:00:00.000Z",
+        server: "a",
+      });
+      const prev = process.env.CLAWQL_HOME;
+      process.env.CLAWQL_HOME = homeB;
+      await resetStatePostgresPoolForTests();
+      try {
+        await writeJsonObjectFileAtomic(pathB, {
+          sessionId: "sess-shared",
+          heartbeatAt: "2026-12-26T00:00:01.000Z",
+          server: "b",
+        });
+        expect(await readJsonObjectFile(pathB)).toMatchObject({ server: "b" });
+      } finally {
+        process.env.CLAWQL_HOME = prev;
+        await resetStatePostgresPoolForTests();
+      }
+      expect(await readJsonObjectFile(pathA)).toMatchObject({ server: "a" });
+      const rows = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT home, path, body->>'server' AS server
+              FROM clawql_state
+              WHERE path LIKE '%agent-chat-cloud-turn/sess-shared.json'
+              ORDER BY home`,
+      });
+      expect((rows.rows as Array<{ server: string }>).map((row) => row.server).sort()).toEqual([
+        "a",
+        "b",
+      ]);
+    });
+  });
+
   it("keys rows by the path relative to CLAWQL_HOME for two homes", async () => {
     await withHome(async (homeA) => {
       const homeB = await mkdtemp(join(tmpdir(), "clawql-state-home-b-"));

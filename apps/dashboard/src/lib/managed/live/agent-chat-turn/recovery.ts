@@ -454,7 +454,11 @@ export const stopAgentChatTurnEffect = (input: {
       sessionId: input.sessionId,
       env,
       at: stopAt,
-    });
+    }).pipe(
+      Effect.mapError(
+        (error) => new Error(`Could not record stop for this turn. Try again. ${error.message}`)
+      )
+    );
     const saved = yield* Effect.tryPromise({
       try: () =>
         Effect.runPromise(

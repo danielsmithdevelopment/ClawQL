@@ -7,7 +7,10 @@ import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
-export const CLOUD_TURN_HEARTBEAT_STALE_MS = 25_000;
+/** How long without a heartbeat before another replica treats the turn as dead. */
+export const CLOUD_TURN_HEARTBEAT_STALE_MS = 45_000;
+/** Heartbeat write interval while a turn is streaming (including provider think time). */
+export const CLOUD_TURN_HEARTBEAT_WRITE_MS = 5_000;
 
 export type AgentChatCloudTurnSignal = {
   readonly sessionId: string;
@@ -26,7 +29,10 @@ const recordPathEffect = (input: {
     segments: ["Dashboard", "agent-chat-cloud-turn", `${input.sessionId}.json`],
   }).pipe(Effect.mapError((error) => new Error(error.detail ?? error.reason)));
 
-function asRecord(raw: Record<string, unknown> | null, sessionId: string): AgentChatCloudTurnSignal | null {
+function asRecord(
+  raw: Record<string, unknown> | null,
+  sessionId: string
+): AgentChatCloudTurnSignal | null {
   if (!raw || raw.cleared === true) return null;
   const heartbeatAt = typeof raw.heartbeatAt === "string" ? raw.heartbeatAt.trim() : "";
   if (!heartbeatAt) return null;
@@ -36,6 +42,10 @@ function asRecord(raw: Record<string, unknown> | null, sessionId: string): Agent
     turnStopRequestedAt:
       typeof raw.turnStopRequestedAt === "string" ? raw.turnStopRequestedAt : null,
   };
+}
+
+function toError(cause: unknown): Error {
+  return cause instanceof Error ? cause : new Error(String(cause));
 }
 
 export function cloudTurnHeartbeatFresh(
@@ -67,10 +77,9 @@ export const touchCloudTurnHeartbeatEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<void, never> =>
+}): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
-    const path = yield* recordPathEffect(input).pipe(Effect.orElseSucceed(() => ""));
-    if (!path) return;
+    const path = yield* recordPathEffect(input);
     const now = new Date().toISOString();
     yield* Effect.tryPromise({
       try: () =>
@@ -80,8 +89,8 @@ export const touchCloudTurnHeartbeatEffect = (input: {
           turnStopRequestedAt:
             typeof current?.turnStopRequestedAt === "string" ? current.turnStopRequestedAt : null,
         })),
-      catch: () => undefined,
-    }).pipe(Effect.orElseSucceed(() => undefined));
+      catch: toError,
+    });
   });
 
 export const setCloudTurnStopRequestedEffect = (input: {
@@ -89,21 +98,19 @@ export const setCloudTurnStopRequestedEffect = (input: {
   readonly sessionId: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly at?: string;
-}): Effect.Effect<void, never> =>
+}): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
-    const path = yield* recordPathEffect(input).pipe(Effect.orElseSucceed(() => ""));
-    if (!path) return;
+    const path = yield* recordPathEffect(input);
     const now = input.at ?? new Date().toISOString();
     yield* Effect.tryPromise({
       try: () =>
         updateJsonObject(path, (current) => ({
           sessionId: input.sessionId,
-          heartbeatAt:
-            typeof current?.heartbeatAt === "string" ? current.heartbeatAt : now,
+          heartbeatAt: typeof current?.heartbeatAt === "string" ? current.heartbeatAt : now,
           turnStopRequestedAt: now,
         })),
-      catch: () => undefined,
-    }).pipe(Effect.orElseSucceed(() => undefined));
+      catch: toError,
+    });
   });
 
 export const clearCloudTurnSignalEffect = (input: {

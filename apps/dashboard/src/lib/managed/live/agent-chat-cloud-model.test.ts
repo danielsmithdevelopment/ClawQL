@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -7,10 +7,13 @@ import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { shouldUsePostgresJsonState } from "clawql-core";
 import {
   ADD_YOUR_API_KEY_MESSAGE,
   CUT_OFF_LABEL,
   OLDER_MESSAGES_LEFT_OUT,
+  cloudModelErrorMessage,
+  cloudStreamMaxTokensForModel,
   conversationLimitsForModel,
   historyForCloudModel,
   listCloudModelProvidersEffect,
@@ -754,9 +757,7 @@ describe("cloud-model turns", () => {
         }
         await readBody(req);
         res.writeHead(200, { "content-type": "text/event-stream" });
-        res.write(
-          `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial" } }] })}\n\n`
-        );
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Partial" } }] })}\n\n`);
         await new Promise((resolve) => setTimeout(resolve, 10_000));
       })().catch(() => undefined);
     });
@@ -836,9 +837,7 @@ describe("cloud-model turns", () => {
       expect(session.messages.some((message) => message.text === "Half of an answer")).toBe(true);
       expect(session.messages.some((message) => message.text === CUT_OFF_LABEL)).toBe(true);
       expect(
-        session.activity.some(
-          (row) => row.title === CUT_OFF_LABEL && row.detail === CUT_OFF_LABEL
-        )
+        session.activity.some((row) => row.title === CUT_OFF_LABEL && row.detail === CUT_OFF_LABEL)
       ).toBe(true);
     } finally {
       await new Promise<void>((resolve, reject) =>
@@ -949,6 +948,84 @@ describe("cloud-model turns", () => {
       },
     });
     expect(limits.charLimit).toBe(Math.max(32_000, Math.floor(200_000 * 4 * 0.75)));
+    expect(
+      cloudStreamMaxTokensForModel({
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        cacheEntry: {
+          models: ["claude-sonnet"],
+          fetchedAt: new Date().toISOString(),
+          outputTokensByModel: { "claude-sonnet": 8_192 },
+        },
+      })
+    ).toBe(8_192);
+    expect(
+      cloudStreamMaxTokensForModel({
+        providerId: "openai",
+        modelId: "gpt-4o",
+        cacheEntry: {
+          models: ["gpt-4o"],
+          fetchedAt: new Date().toISOString(),
+          outputTokensByModel: { "gpt-4o": 16_384 },
+        },
+      })
+    ).toBe(16_384);
+    expect(
+      cloudStreamMaxTokensForModel({
+        providerId: "openai",
+        modelId: "o3",
+        cacheEntry: { models: ["o3"], fetchedAt: new Date().toISOString() },
+      })
+    ).toBeUndefined();
+    expect(
+      cloudStreamMaxTokensForModel({
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        cacheEntry: { models: ["claude-sonnet"], fetchedAt: new Date().toISOString() },
+      })
+    ).toBe(4_096);
+  });
+
+  it("does not treat max_tokens parameter errors as conversation too long", () => {
+    expect(
+      cloudModelErrorMessage({
+        error: new Error("max_tokens is not supported for this model"),
+      })
+    ).not.toMatch(/too long/i);
+  });
+
+  it("surfaces an error when the stop signal record cannot be written", async () => {
+    const home = await tempHome();
+    const env = liveEnv(home, "http://127.0.0.1:9");
+    const turnDir = join(home, "orgs", ORG_A, "Dashboard", "agent-chat-cloud-turn");
+    await mkdir(turnDir, { recursive: true });
+    await chmod(turnDir, 0o444);
+    try {
+      await expect(
+        Effect.runPromise(
+          setCloudTurnStopRequestedEffect({
+            orgId: ORG_A,
+            sessionId: "sess-stop-fail",
+            env,
+          })
+        )
+      ).rejects.toThrow(/stop|record|write|EACCES/i);
+    } finally {
+      await chmod(turnDir, 0o755);
+    }
+  });
+
+  it("allowlists cloud-turn signal paths for Postgres state", () => {
+    const env = {
+      CLAWQL_HOME: "/home/clawql",
+      CLAWQL_STATE_DATABASE_URL: "postgres://clawql_state_app@127.0.0.1/clawql_state",
+    };
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-cloud-turn/sess-1.json",
+        env
+      )
+    ).toBe(true);
   });
 
   it("marks a working cloud thread blocked after console restart", async () => {

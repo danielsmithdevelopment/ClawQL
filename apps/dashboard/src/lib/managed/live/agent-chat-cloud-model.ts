@@ -21,8 +21,8 @@ import {
 } from "@/lib/managed/live/agent-chat-model-secrets";
 import {
   clearCloudTurnSignalEffect,
+  CLOUD_TURN_HEARTBEAT_WRITE_MS,
   readCloudTurnSignalEffect,
-  setCloudTurnStopRequestedEffect,
   touchCloudTurnHeartbeatEffect,
 } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import {
@@ -236,7 +236,7 @@ export function cloudModelErrorMessage(input: {
       : "The model provider rate-limited this request. Try again shortly.";
   }
   if (
-    /too long|context.?length|maximum context|prompt is too long|max_tokens/i.test(text) ||
+    /too long|context.?length|maximum context|prompt is too long/i.test(text) ||
     status === "413"
   ) {
     return "This conversation is too long for the selected model.";
@@ -664,15 +664,15 @@ function readCloudStreamFinish(
   return { reason, errorMessage };
 }
 
-function outputMaxTokensForModel(input: {
+export function cloudStreamMaxTokensForModel(input: {
+  readonly providerId: CloudModelProviderId;
   readonly modelId: string;
   readonly cacheEntry?: ModelListCacheEntry | null;
-}): number {
+}): number | undefined {
   const listed = input.cacheEntry?.outputTokensByModel?.[input.modelId.trim()];
-  if (typeof listed === "number" && listed > 0) {
-    return Math.min(DEFAULT_CLOUD_OUTPUT_MAX_TOKENS, listed);
-  }
-  return DEFAULT_CLOUD_OUTPUT_MAX_TOKENS;
+  if (typeof listed === "number" && listed > 0) return listed;
+  if (input.providerId === "anthropic") return DEFAULT_CLOUD_OUTPUT_MAX_TOKENS;
+  return undefined;
 }
 
 function createAdapter(spec: CloudModelSpec, apiKey: string, env: NodeJS.ProcessEnv) {
@@ -782,14 +782,10 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       modelId: input.modelId,
       cacheEntry: modelCache.providers[spec.id],
     });
-    const outputMaxTokens = outputMaxTokensForModel({
+    const streamMaxTokens = cloudStreamMaxTokensForModel({
+      providerId: spec.id,
       modelId: input.modelId,
       cacheEntry: modelCache.providers[spec.id],
-    });
-    yield* touchCloudTurnHeartbeatEffect({
-      orgId: input.orgId,
-      sessionId: session.id,
-      env: input.env,
     });
     yield* clearCloudTurnSignalEffect({
       orgId: input.orgId,
@@ -896,45 +892,57 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
             if (info.errorMessage) streamFinishError = info.errorMessage;
           };
           let stopPollInFlight = false;
+          let lastHeartbeatWriteMs = Date.now();
           const stopPoll = setInterval(() => {
             if (stopPollInFlight) return;
             stopPollInFlight = true;
-            void cloudTurnShouldStop({
-              sessionId: session.id,
-              orgId: input.orgId,
-              env: input.env,
-            })
-              .then((shouldStop) => {
+            void (async () => {
+              try {
+                const shouldStop = await cloudTurnShouldStop({
+                  sessionId: session.id,
+                  orgId: input.orgId,
+                  env: input.env,
+                });
                 if (shouldStop) idle.controller.abort();
-              })
-              .catch(() => undefined)
-              .finally(() => {
-                stopPollInFlight = false;
-              });
+                const now = Date.now();
+                if (now - lastHeartbeatWriteMs >= CLOUD_TURN_HEARTBEAT_WRITE_MS) {
+                  lastHeartbeatWriteMs = now;
+                  await Effect.runPromise(
+                    touchCloudTurnHeartbeatEffect({
+                      orgId: input.orgId,
+                      sessionId: session.id,
+                      env: input.env,
+                    })
+                  );
+                }
+              } catch {
+                // Ignore stop-poll errors; the turn still ends on idle/abort.
+              }
+            })().finally(() => {
+              stopPollInFlight = false;
+            });
           }, CLOUD_TURN_STOP_POLL_MS);
           stopPoll.unref?.();
           try {
+            const completionOptions = {
+              signal: idle.controller.signal,
+              ...(streamMaxTokens !== undefined ? { maxTokens: streamMaxTokens } : {}),
+              onUsage: (usage: { inputTokens: number; outputTokens: number }) => {
+                promptTokens = usage.inputTokens;
+                completionTokens = usage.outputTokens;
+              },
+              onStreamFinish: finishHook,
+            };
             if (adapter.streamComplete) {
-              for await (const delta of adapter.streamComplete(input.modelId, chatMessages, {
-                signal: idle.controller.signal,
-                maxTokens: outputMaxTokens,
-                onUsage: (usage: { inputTokens: number; outputTokens: number }) => {
-                  promptTokens = usage.inputTokens;
-                  completionTokens = usage.outputTokens;
-                },
-                onStreamFinish: finishHook,
-              })) {
+              for await (const delta of adapter.streamComplete(
+                input.modelId,
+                chatMessages,
+                completionOptions
+              )) {
                 if (liveTurnStopped(session.id) || idle.controller.signal.aborted) break;
                 partial += delta;
                 seq += 1;
                 idle.bump();
-                await Effect.runPromise(
-                  touchCloudTurnHeartbeatEffect({
-                    orgId: input.orgId,
-                    sessionId: session.id,
-                    env: input.env,
-                  })
-                );
                 await Effect.runPromise(
                   noteAgentChatDeltaEffect({
                     orgId: input.orgId,
@@ -948,11 +956,11 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
               }
               return;
             }
-            const completed = await adapter.complete(input.modelId, chatMessages, {
-              signal: idle.controller.signal,
-              maxTokens: outputMaxTokens,
-              onStreamFinish: finishHook,
-            });
+            const completed = await adapter.complete(
+              input.modelId,
+              chatMessages,
+              completionOptions
+            );
             partial = completed.content;
             promptTokens = completed.usage?.inputTokens ?? 0;
             completionTokens = completed.usage?.outputTokens ?? 0;
