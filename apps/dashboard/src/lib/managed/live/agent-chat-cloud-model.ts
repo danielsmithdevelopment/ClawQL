@@ -3,7 +3,7 @@
  * Each org uses its own vault key. The key is passed into the adapter config
  * and is never written to process.env, the journal, logs, or error text.
  */
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import {
   createAnthropicAdapter,
   createOpenAiAdapter,
@@ -21,12 +21,19 @@ import {
   type AgentChatModelEnvKey,
 } from "@/lib/managed/live/agent-chat-model-secrets";
 import {
+  clearCloudTurnSignalEffect,
+  CLOUD_TURN_HEARTBEAT_WRITE_MS,
+  readCloudTurnSignalEffect,
+  touchCloudTurnHeartbeatEffect,
+} from "@/lib/managed/live/agent-chat-cloud-turn-signals";
+import {
   attachLiveCancel,
   endLiveTurn,
   liveTurnStopped,
 } from "@/lib/managed/live/agent-chat-runtime";
 import {
   clearAgentChatPartialEffect,
+  flushAgentChatPartialEffect,
   noteAgentChatDeltaEffect,
   readAgentChatPartialEffect,
 } from "@/lib/managed/live/runner-channel-partials";
@@ -101,14 +108,18 @@ const MODEL_LIST_FAIL_TTL_MS = 60 * 1000;
 const MODEL_LIST_FETCH_TIMEOUT_MS = 5_000;
 const DEFAULT_CONVERSATION_MESSAGE_LIMIT = 200;
 const DEFAULT_CONVERSATION_CHAR_LIMIT = 512_000;
-const CHARS_PER_CONTEXT_TOKEN = 4;
+export const CHARS_PER_CONTEXT_TOKEN = 4;
+const MIN_STREAM_OUTPUT_CONTEXT_TOKENS = 256;
 const DEFAULT_STREAM_IDLE_MS = 90_000;
+const CLOUD_TURN_STOP_POLL_MS = 1_000;
+const DEFAULT_CLOUD_OUTPUT_MAX_TOKENS = 4_096;
 
 type ModelListCacheEntry = {
   readonly models: string[];
   readonly fetchedAt: string;
   readonly failedAt?: string;
   readonly contextTokensByModel?: Record<string, number>;
+  readonly outputTokensByModel?: Record<string, number>;
 };
 
 type ModelListCache = {
@@ -228,7 +239,9 @@ export function cloudModelErrorMessage(input: {
       : "The model provider rate-limited this request. Try again shortly.";
   }
   if (
-    /too long|context.?length|maximum context|prompt is too long|max_tokens/i.test(text) ||
+    /too long|context.?length|maximum context|prompt is too long|exceeds?(?:\s+the)?\s+(?:context(?:\s+limit)?|maximum context)/i.test(
+      text
+    ) ||
     status === "413"
   ) {
     return "This conversation is too long for the selected model.";
@@ -245,8 +258,12 @@ export function cloudModelErrorMessage(input: {
   return text.trim() || "The model provider request failed.";
 }
 
-function contextTokensFromRow(row: Record<string, unknown>): number | undefined {
+export function providerContextTokensFromModelRow(
+  row: Record<string, unknown>
+): number | undefined {
   const candidates = [
+    row.max_input_tokens,
+    row.maxInputTokens,
     row.context_window,
     row.contextWindow,
     row.max_context_tokens,
@@ -258,48 +275,65 @@ function contextTokensFromRow(row: Record<string, unknown>): number | undefined 
   return undefined;
 }
 
-function parseOpenAiModels(body: unknown): {
-  readonly models: string[];
-  readonly contextTokensByModel: Record<string, number>;
-} {
-  if (!body || typeof body !== "object" || !("data" in body)) {
-    return { models: [], contextTokensByModel: {} };
+function outputTokensFromRow(row: Record<string, unknown>): number | undefined {
+  const candidates = [row.max_tokens, row.maxTokens];
+  for (const value of candidates) {
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
   }
-  const data = (body as { data?: unknown }).data;
-  if (!Array.isArray(data)) return { models: [], contextTokensByModel: {} };
-  const models: string[] = [];
-  const contextTokensByModel: Record<string, number> = {};
-  for (const row of data) {
-    if (!row || typeof row !== "object") continue;
-    const item = row as Record<string, unknown>;
-    const id = typeof item.id === "string" ? item.id.trim() : "";
-    if (!id) continue;
-    models.push(id);
-    const context = contextTokensFromRow(item);
-    if (context) contextTokensByModel[id] = context;
-  }
-  return { models, contextTokensByModel };
+  return undefined;
 }
 
-function parseAnthropicModels(body: unknown): {
+type ParsedProviderModels = {
   readonly models: string[];
   readonly contextTokensByModel: Record<string, number>;
-} {
-  if (!body || typeof body !== "object") return { models: [], contextTokensByModel: {} };
+  readonly outputTokensByModel: Record<string, number>;
+};
+
+function parseOpenAiModels(body: unknown): ParsedProviderModels {
+  if (!body || typeof body !== "object" || !("data" in body)) {
+    return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
+  }
   const data = (body as { data?: unknown }).data;
-  if (!Array.isArray(data)) return { models: [], contextTokensByModel: {} };
+  if (!Array.isArray(data))
+    return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
   const models: string[] = [];
   const contextTokensByModel: Record<string, number> = {};
+  const outputTokensByModel: Record<string, number> = {};
   for (const row of data) {
     if (!row || typeof row !== "object") continue;
     const item = row as Record<string, unknown>;
     const id = typeof item.id === "string" ? item.id.trim() : "";
     if (!id) continue;
     models.push(id);
-    const context = contextTokensFromRow(item);
+    const context = providerContextTokensFromModelRow(item);
     if (context) contextTokensByModel[id] = context;
+    const output = outputTokensFromRow(item);
+    if (output) outputTokensByModel[id] = output;
   }
-  return { models, contextTokensByModel };
+  return { models, contextTokensByModel, outputTokensByModel };
+}
+
+function parseAnthropicModels(body: unknown): ParsedProviderModels {
+  if (!body || typeof body !== "object")
+    return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
+  const data = (body as { data?: unknown }).data;
+  if (!Array.isArray(data))
+    return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
+  const models: string[] = [];
+  const contextTokensByModel: Record<string, number> = {};
+  const outputTokensByModel: Record<string, number> = {};
+  for (const row of data) {
+    if (!row || typeof row !== "object") continue;
+    const item = row as Record<string, unknown>;
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    if (!id) continue;
+    models.push(id);
+    const context = providerContextTokensFromModelRow(item);
+    if (context) contextTokensByModel[id] = context;
+    const output = outputTokensFromRow(item);
+    if (output) outputTokensByModel[id] = output;
+  }
+  return { models, contextTokensByModel, outputTokensByModel };
 }
 
 const cachePathEffect = (orgId: string, env: NodeJS.ProcessEnv): Effect.Effect<string, Error> =>
@@ -335,6 +369,7 @@ const writeModelCacheEffect = (input: {
   readonly providerId: string;
   readonly models: readonly string[];
   readonly contextTokensByModel?: Record<string, number>;
+  readonly outputTokensByModel?: Record<string, number>;
   readonly failed?: boolean;
 }): Effect.Effect<void, never> =>
   Effect.gen(function* () {
@@ -342,30 +377,37 @@ const writeModelCacheEffect = (input: {
       Effect.orElseSucceed(() => "")
     );
     if (!path) return;
-    const current = yield* readModelCacheEffect(input.orgId, input.env);
     const now = new Date().toISOString();
-    const prior = current.providers[input.providerId];
-    const nextEntry: ModelListCacheEntry = input.failed
-      ? {
-          models: prior?.models ?? [],
-          fetchedAt: prior?.fetchedAt ?? now,
-          failedAt: now,
-          contextTokensByModel: prior?.contextTokensByModel,
-        }
-      : {
-          models: [...input.models],
-          fetchedAt: now,
-          contextTokensByModel: input.contextTokensByModel,
-        };
-    const next: ModelListCache = {
-      version: 1,
-      providers: {
-        ...current.providers,
-        [input.providerId]: nextEntry,
-      },
-    };
     yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, next),
+      try: () =>
+        updateJsonObject(path, (raw) => {
+          const current =
+            raw && raw.version === 1 && raw.providers && typeof raw.providers === "object"
+              ? (raw as ModelListCache)
+              : ({ version: 1 as const, providers: {} } satisfies ModelListCache);
+          const prior = current.providers[input.providerId];
+          const nextEntry: ModelListCacheEntry = input.failed
+            ? {
+                models: prior?.models ?? [],
+                fetchedAt: prior?.fetchedAt ?? now,
+                failedAt: now,
+                contextTokensByModel: prior?.contextTokensByModel,
+                outputTokensByModel: prior?.outputTokensByModel,
+              }
+            : {
+                models: [...input.models],
+                fetchedAt: now,
+                contextTokensByModel: input.contextTokensByModel,
+                outputTokensByModel: input.outputTokensByModel,
+              };
+          return {
+            version: 1,
+            providers: {
+              ...current.providers,
+              [input.providerId]: nextEntry,
+            },
+          } satisfies ModelListCache;
+        }),
       catch: () => undefined,
     }).pipe(Effect.orElseSucceed(() => undefined));
   });
@@ -373,6 +415,7 @@ const writeModelCacheEffect = (input: {
 type ProviderModelList = {
   readonly models: readonly string[];
   readonly contextTokensByModel: Record<string, number>;
+  readonly outputTokensByModel: Record<string, number>;
 };
 
 const fetchProviderModelsEffect = (input: {
@@ -523,6 +566,7 @@ export const listCloudModelProvidersEffect = (
               providerId: item.spec.id,
               models: listed.success.models,
               contextTokensByModel: listed.success.contextTokensByModel,
+              outputTokensByModel: listed.success.outputTokensByModel,
             });
             return {
               spec: item.spec,
@@ -598,6 +642,65 @@ export function historyForCloudModel(
   return { messages: kept, dropped };
 }
 
+export function trimCloudSessionOldestHalf(session: AgentChatSession): AgentChatSession {
+  const chat = session.messages.filter(
+    (message) => message.role === "operator" || message.role === "agent"
+  );
+  if (chat.length <= 1) return session;
+  const dropCount = Math.max(1, Math.floor(chat.length / 2));
+  const dropIds = new Set(chat.slice(0, dropCount).map((message) => message.id));
+  return {
+    ...session,
+    messages: session.messages.filter((message) => !dropIds.has(message.id)),
+  };
+}
+
+export function estimateCloudConversationContextTokens(
+  messages: readonly { readonly content: string }[]
+): number {
+  const chars = messages.reduce((sum, row) => sum + row.content.length, 0);
+  return Math.ceil(chars / CHARS_PER_CONTEXT_TOKEN);
+}
+
+export function conversationTooLongFromError(error: unknown): boolean {
+  return /too long/i.test(cloudModelErrorMessage({ error }));
+}
+
+function readCloudStreamFinish(
+  reason: "stop" | "length" | "error" | "unknown",
+  errorMessage: string | undefined
+): {
+  readonly reason: "stop" | "length" | "error" | "unknown";
+  readonly errorMessage: string | undefined;
+} {
+  return { reason, errorMessage };
+}
+
+export function cloudStreamMaxTokensForModel(input: {
+  readonly providerId: CloudModelProviderId;
+  readonly modelId: string;
+  readonly cacheEntry?: ModelListCacheEntry | null;
+  readonly conversationMessages?: readonly { readonly content: string }[];
+}): number | undefined {
+  const modelKey = input.modelId.trim();
+  const listedOutput = input.cacheEntry?.outputTokensByModel?.[modelKey];
+  const contextTokens = input.cacheEntry?.contextTokensByModel?.[modelKey];
+  let outputCap: number | undefined;
+  if (typeof listedOutput === "number" && listedOutput > 0) {
+    outputCap = listedOutput;
+  } else if (input.providerId === "anthropic") {
+    outputCap = DEFAULT_CLOUD_OUTPUT_MAX_TOKENS;
+  } else {
+    return undefined;
+  }
+  if (typeof contextTokens !== "number" || contextTokens <= 0) return outputCap;
+  const used = input.conversationMessages
+    ? estimateCloudConversationContextTokens(input.conversationMessages)
+    : 0;
+  const remaining = Math.max(MIN_STREAM_OUTPUT_CONTEXT_TOKENS, contextTokens - used);
+  return Math.min(outputCap, remaining);
+}
+
 function createAdapter(spec: CloudModelSpec, apiKey: string, env: NodeJS.ProcessEnv) {
   const config = { apiKey, baseUrl: cloudModelBaseUrl(spec, env) };
   if (spec.adapter === "anthropic") return createAnthropicAdapter(config);
@@ -643,10 +746,14 @@ async function cloudTurnShouldStop(input: {
   readonly env: NodeJS.ProcessEnv;
 }): Promise<boolean> {
   if (liveTurnStopped(input.sessionId)) return true;
-  const row = await Effect.runPromise(
-    getAgentChatSessionEffect({ id: input.sessionId, orgId: input.orgId, env: input.env })
+  const signal = await Effect.runPromise(
+    readCloudTurnSignalEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env: input.env,
+    })
   );
-  return row ? sessionStopRequested(row) : false;
+  return Boolean(signal?.turnStopRequestedAt?.trim());
 }
 
 export const completeCloudModelAgentChatTurnEffect = (input: {
@@ -702,20 +809,22 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       modelId: input.modelId,
       cacheEntry: modelCache.providers[spec.id],
     });
-    const history = historyForCloudModel(session, limits);
-    if (history.dropped) {
-      const already = session.messages.some((message) => message.text === OLDER_MESSAGES_LEFT_OUT);
-      if (!already) {
-        session = appendAgentChatMessage(session, "system", OLDER_MESSAGES_LEFT_OUT);
-        yield* Effect.tryPromise({
-          try: () => saveSession(input.orgId, input.env, session),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        });
-      }
-    }
+    yield* clearCloudTurnSignalEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env: input.env,
+    });
+    yield* touchCloudTurnHeartbeatEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env: input.env,
+    });
 
-    const chatMessages = applyTurnContextToMessages(history.messages, input.turnContextText);
-    const secretBlock = inferenceSecretPolicyBlock(chatMessages);
+    const secretMessages = applyTurnContextToMessages(
+      historyForCloudModel(session, limits).messages,
+      input.turnContextText
+    );
+    const secretBlock = inferenceSecretPolicyBlock(secretMessages);
     if (secretBlock) {
       endLiveTurn(session.id);
       const blocked = {
@@ -745,107 +854,186 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
 
     session = { ...session, keySource: "org", turnStopRequestedAt: null };
     const adapter = createAdapter(spec, orgKey.key, input.env);
-    const idle = streamIdleSignals(streamIdleTimeoutMs(input.env));
-    attachLiveCancel(session.id, async () => {
-      idle.controller.abort();
-    });
-    if (
-      yield* Effect.promise(() =>
-        cloudTurnShouldStop({ sessionId: session.id, orgId: input.orgId, env: input.env })
-      )
-    ) {
-      idle.controller.abort();
-    }
-
     const messageId = `cloud_${session.id}`;
     let seq = 0;
     let partial = "";
     let promptTokens = 0;
     let completionTokens = 0;
-    const streamFinish: {
-      reason: "stop" | "length" | "error" | "unknown";
-    } = { reason: "unknown" };
+    let streamFinishReason: "stop" | "length" | "error" | "unknown" = "unknown";
+    let streamFinishError: string | undefined;
+    let tooLongRetried = false;
+    let streamed:
+      { readonly _tag: "Success" } | { readonly _tag: "Failure"; readonly failure: Error } = {
+      _tag: "Success",
+    };
+    let idle = streamIdleSignals(streamIdleTimeoutMs(input.env));
 
-    const streamed = yield* Effect.tryPromise({
-      try: async () => {
-        const finishHook = (info: {
-          readonly stopReason: "stop" | "length" | "error" | "unknown";
-        }) => {
-          streamFinish.reason = info.stopReason;
-        };
-        const stopPoll = setInterval(() => {
-          void cloudTurnShouldStop({
-            sessionId: session.id,
-            orgId: input.orgId,
-            env: input.env,
-          }).then((shouldStop) => {
-            if (shouldStop) idle.controller.abort();
+    streamAttempt: while (true) {
+      const history = historyForCloudModel(session, limits);
+      if (history.dropped) {
+        const already = session.messages.some(
+          (message) => message.text === OLDER_MESSAGES_LEFT_OUT
+        );
+        if (!already) {
+          session = appendAgentChatMessage(session, "system", OLDER_MESSAGES_LEFT_OUT);
+          yield* Effect.tryPromise({
+            try: () => saveSession(input.orgId, input.env, session),
+            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
           });
-        }, 100);
-        stopPoll.unref?.();
-        try {
-          if (adapter.streamComplete) {
-            for await (const delta of adapter.streamComplete(input.modelId, chatMessages, {
+        }
+      }
+      const chatMessages = applyTurnContextToMessages(history.messages, input.turnContextText);
+      const streamMaxTokens = cloudStreamMaxTokensForModel({
+        providerId: spec.id,
+        modelId: input.modelId,
+        cacheEntry: modelCache.providers[spec.id],
+        conversationMessages: chatMessages,
+      });
+      partial = "";
+      seq = 0;
+      promptTokens = 0;
+      completionTokens = 0;
+      streamFinishReason = "unknown";
+      streamFinishError = undefined;
+      idle.dispose();
+      idle = streamIdleSignals(streamIdleTimeoutMs(input.env));
+      attachLiveCancel(session.id, async () => {
+        idle.controller.abort();
+      });
+      if (
+        yield* Effect.promise(() =>
+          cloudTurnShouldStop({ sessionId: session.id, orgId: input.orgId, env: input.env })
+        )
+      ) {
+        idle.controller.abort();
+      }
+
+      streamed = yield* Effect.tryPromise({
+        try: async () => {
+          const finishHook = (info: {
+            readonly stopReason: "stop" | "length" | "error" | "unknown";
+            readonly errorMessage?: string;
+          }) => {
+            streamFinishReason = info.stopReason;
+            if (info.errorMessage) streamFinishError = info.errorMessage;
+          };
+          let stopPollInFlight = false;
+          let lastHeartbeatWriteMs = Date.now();
+          const stopPoll = setInterval(() => {
+            if (stopPollInFlight) return;
+            stopPollInFlight = true;
+            void (async () => {
+              try {
+                const shouldStop = await cloudTurnShouldStop({
+                  sessionId: session.id,
+                  orgId: input.orgId,
+                  env: input.env,
+                });
+                if (shouldStop) idle.controller.abort();
+                const now = Date.now();
+                if (now - lastHeartbeatWriteMs >= CLOUD_TURN_HEARTBEAT_WRITE_MS) {
+                  lastHeartbeatWriteMs = now;
+                  await Effect.runPromise(
+                    touchCloudTurnHeartbeatEffect({
+                      orgId: input.orgId,
+                      sessionId: session.id,
+                      env: input.env,
+                    })
+                  );
+                }
+              } catch {
+                // Ignore stop-poll errors; the turn still ends on idle/abort.
+              }
+            })().finally(() => {
+              stopPollInFlight = false;
+            });
+          }, CLOUD_TURN_STOP_POLL_MS);
+          stopPoll.unref?.();
+          try {
+            const completionOptions = {
               signal: idle.controller.signal,
-              onUsage: (usage) => {
+              ...(streamMaxTokens !== undefined ? { maxTokens: streamMaxTokens } : {}),
+              onUsage: (usage: { inputTokens: number; outputTokens: number }) => {
                 promptTokens = usage.inputTokens;
                 completionTokens = usage.outputTokens;
               },
               onStreamFinish: finishHook,
-            })) {
-              if (
-                await cloudTurnShouldStop({
-                  sessionId: session.id,
-                  orgId: input.orgId,
-                  env: input.env,
-                })
-              ) {
-                break;
+            };
+            if (adapter.streamComplete) {
+              for await (const delta of adapter.streamComplete(
+                input.modelId,
+                chatMessages,
+                completionOptions
+              )) {
+                if (liveTurnStopped(session.id) || idle.controller.signal.aborted) break;
+                partial += delta;
+                seq += 1;
+                idle.bump();
+                await Effect.runPromise(
+                  noteAgentChatDeltaEffect({
+                    orgId: input.orgId,
+                    sessionId: session.id,
+                    messageId,
+                    textDelta: delta,
+                    seq,
+                    env: input.env,
+                  })
+                );
               }
-              if (idle.controller.signal.aborted) break;
-              partial += delta;
-              seq += 1;
-              idle.bump();
-              await Effect.runPromise(
-                noteAgentChatDeltaEffect({
-                  orgId: input.orgId,
-                  sessionId: session.id,
-                  messageId,
-                  textDelta: delta,
-                  seq,
-                  env: input.env,
-                })
-              );
+              return;
             }
-            return;
+            const completed = await adapter.complete(
+              input.modelId,
+              chatMessages,
+              completionOptions
+            );
+            partial = completed.content;
+            promptTokens = completed.usage?.inputTokens ?? 0;
+            completionTokens = completed.usage?.outputTokens ?? 0;
+            seq += 1;
+            idle.bump();
+            await Effect.runPromise(
+              noteAgentChatDeltaEffect({
+                orgId: input.orgId,
+                sessionId: session.id,
+                messageId,
+                textDelta: partial,
+                seq,
+                env: input.env,
+              })
+            );
+          } finally {
+            clearInterval(stopPoll);
           }
-          const completed = await adapter.complete(input.modelId, chatMessages, {
-            signal: idle.controller.signal,
-            onStreamFinish: finishHook,
-          });
-          partial = completed.content;
-          promptTokens = completed.usage?.inputTokens ?? 0;
-          completionTokens = completed.usage?.outputTokens ?? 0;
-          seq += 1;
-          idle.bump();
-          await Effect.runPromise(
-            noteAgentChatDeltaEffect({
-              orgId: input.orgId,
-              sessionId: session.id,
-              messageId,
-              textDelta: partial,
-              seq,
-              env: input.env,
-            })
-          );
-        } finally {
-          clearInterval(stopPoll);
+        },
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      }).pipe(Effect.result);
+
+      if (
+        streamed._tag === "Failure" &&
+        conversationTooLongFromError(streamed.failure) &&
+        !tooLongRetried
+      ) {
+        tooLongRetried = true;
+        session = trimCloudSessionOldestHalf(session);
+        if (!session.messages.some((message) => message.text === OLDER_MESSAGES_LEFT_OUT)) {
+          session = appendAgentChatMessage(session, "system", OLDER_MESSAGES_LEFT_OUT);
         }
-      },
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    }).pipe(Effect.result);
+        yield* Effect.tryPromise({
+          try: () => saveSession(input.orgId, input.env, session),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        continue streamAttempt;
+      }
+      break streamAttempt;
+    }
 
     idle.dispose();
+    yield* flushAgentChatPartialEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env: input.env,
+    }).pipe(Effect.orElseSucceed(() => undefined));
     const storedPartial = yield* readAgentChatPartialEffect({
       orgId: input.orgId,
       sessionId: session.id,
@@ -859,20 +1047,58 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         orgId: input.orgId,
         env: input.env,
       })) ?? session;
-    const userStopped = liveTurnStopped(session.id) || sessionStopRequested(current);
+    const stopSignal = yield* readCloudTurnSignalEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env: input.env,
+    });
+    const userStopped =
+      liveTurnStopped(session.id) ||
+      sessionStopRequested(current) ||
+      Boolean(stopSignal?.turnStopRequestedAt?.trim());
     const idleCutOff = idle.idleTimedOut() && reply.length > 0;
+    // The finish hook assigns these inside the stream callback. Read them through
+    // a function so TypeScript does not keep the "unknown" value set before the stream.
+    const streamFinish = readCloudStreamFinish(streamFinishReason, streamFinishError);
     const lengthCutOff = streamFinish.reason === "length";
-    const cutOff = idleCutOff || lengthCutOff;
+    const streamErrorCutOff = streamFinish.reason === "error" && reply.length > 0;
+    const missingStopReason =
+      reply.length > 0 &&
+      streamed._tag === "Success" &&
+      streamFinish.reason !== "stop" &&
+      !userStopped &&
+      !idleCutOff &&
+      !lengthCutOff;
+    const abruptEnd =
+      reply.length > 0 &&
+      streamed._tag === "Failure" &&
+      streamFinish.reason !== "error" &&
+      streamFinish.reason !== "stop";
+    const cutOff =
+      !userStopped &&
+      (idleCutOff || lengthCutOff || streamErrorCutOff || missingStopReason || abruptEnd);
+    const streamErrorReason =
+      streamFinish.errorMessage?.trim() ||
+      (streamed._tag === "Failure"
+        ? cloudModelErrorMessage({ error: streamed.failure, secrets: [orgKey.key] })
+        : "");
 
     if (streamed._tag === "Failure") {
       const error = streamed.failure;
-      if (!userStopped && streamFinish.reason === "error") {
+      if (!userStopped && streamFinish.reason === "error" && reply) {
+        // Mid-stream provider error: keep partial text and fall through as cut off.
+      } else if (!userStopped && streamFinish.reason === "error") {
         yield* clearAgentChatPartialEffect({
           orgId: input.orgId,
           sessionId: session.id,
           env: input.env,
         }).pipe(Effect.orElseSucceed(() => undefined));
         endLiveTurn(session.id);
+        yield* clearCloudTurnSignalEffect({
+          orgId: input.orgId,
+          sessionId: session.id,
+          env: input.env,
+        });
         const reason = cloudModelErrorMessage({
           error,
           secrets: [orgKey.key],
@@ -923,6 +1149,11 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
           env: input.env,
         }).pipe(Effect.orElseSucceed(() => undefined));
         endLiveTurn(session.id);
+        yield* clearCloudTurnSignalEffect({
+          orgId: input.orgId,
+          sessionId: session.id,
+          env: input.env,
+        });
         const reason = cloudModelErrorMessage({
           error,
           secrets: [orgKey.key],
@@ -977,6 +1208,11 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         updatedAt: new Date().toISOString(),
       };
       endLiveTurn(session.id);
+      yield* clearCloudTurnSignalEffect({
+        orgId: input.orgId,
+        sessionId: session.id,
+        env: input.env,
+      });
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, input.env, stoppedSession),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -985,6 +1221,11 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
 
     if (!reply) {
       endLiveTurn(session.id);
+      yield* clearCloudTurnSignalEffect({
+        orgId: input.orgId,
+        sessionId: session.id,
+        env: input.env,
+      });
       const reason = "The model provider returned an empty reply.";
       const blocked = {
         ...appendAgentChatMessage(current, "system", reason),
@@ -1003,6 +1244,9 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
 
     let withReply = appendAgentChatMessage(current, "agent", reply);
     if (cutOff) {
+      if (streamErrorReason && streamFinish.reason === "error") {
+        withReply = appendAgentChatMessage(withReply, "system", streamErrorReason);
+      }
       withReply = appendAgentChatMessage(withReply, "system", CUT_OFF_LABEL);
     }
 
@@ -1040,6 +1284,11 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       updatedAt: new Date().toISOString(),
     };
     endLiveTurn(session.id);
+    yield* clearCloudTurnSignalEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      env: input.env,
+    });
     const saved = yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, input.env, finished),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),

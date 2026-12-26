@@ -25,6 +25,7 @@ import {
 } from "@/lib/managed/live/agent-session-journal";
 import {
   clearAgentChatPartialEffect,
+  flushAgentChatPartialEffect,
   noteAgentChatDeltaEffect,
   readAgentChatPartialEffect,
 } from "@/lib/managed/live/runner-channel-partials";
@@ -541,6 +542,7 @@ export const applyRunnerEventsEffect = (input: {
 }): Effect.Effect<ApplyRunnerEventsResult, RunnerChannelError> =>
   Effect.gen(function* () {
     let applied = 0;
+    const flushPartials = new Set<string>();
     for (const raw of input.envelopes) {
       const encoded = JSON.stringify(raw);
       if (Buffer.byteLength(encoded, "utf8") > RUNNER_EVENT_MAX_BYTES) {
@@ -622,6 +624,9 @@ export const applyRunnerEventsEffect = (input: {
         envelope,
         env: input.env,
       });
+      if (decoded.event.type === "message.delta") {
+        flushPartials.add(envelope.sessionId);
+      }
       if (crashAfterRunnerEventApplyForTests) {
         crashAfterRunnerEventApplyForTests = false;
         return yield* Effect.fail(
@@ -657,6 +662,13 @@ export const applyRunnerEventsEffect = (input: {
         env: input.env,
       });
       applied += 1;
+    }
+    for (const sessionId of flushPartials) {
+      yield* flushAgentChatPartialEffect({
+        orgId: input.orgId,
+        sessionId,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
     }
     return { ok: true as const, applied };
   });
