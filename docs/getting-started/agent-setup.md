@@ -4,13 +4,13 @@ Vault-first onboarding, Cursor iOS Cloud Agents, and the local agent sandbox (ma
 
 ## Pick your path
 
-| You are…                             | Jump to                                                                                                                  |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| Setting up Cursor or Claude Desktop  | [Desktop / stdio](#desktop-stdio-recommended)                                                                            |
-| On Cursor iOS / Cloud Agent          | [Cursor iOS + Cloud Agent](#cursor-ios-cloud-agent)                                                                      |
-| Hardening local agent shell on macOS | [Local agent sandbox](#local-agent-sandbox-macos-seatbelt)                                                               |
-| Private mesh / ephemeral transport   | [Networking](#networking-optional) · [clawql-network spec](https://docs.clawql.com/specs/network/clawql-network)         |
-| Sharing vault notes with a team      | [Team vault sync](./team-vault-sync.md) · [For teams](https://docs.clawql.com/getting-started/for-teams#team-vault-sync) |
+| You are…                             | Jump to                                                                                                                      |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| Setting up Cursor or Claude Desktop  | [Desktop / stdio](#desktop-stdio-recommended)                                                                                |
+| On Cursor iOS / Cloud Agent          | [Cursor iOS + Cloud Agent](#cursor-ios-cloud-agent)                                                                          |
+| Hardening local agent shell on macOS | [Local agent sandbox](#local-agent-sandbox-macos-seatbelt)                                                                   |
+| Private mesh / ephemeral transport   | [Networking](#networking-optional) · [clawql-network spec](https://docs.ontologiql.com/specs/network/clawql-network)         |
+| Sharing vault notes with a team      | [Team vault sync](./team-vault-sync.md) · [For teams](https://docs.ontologiql.com/getting-started/for-teams#team-vault-sync) |
 
 ---
 
@@ -21,15 +21,15 @@ Vault-first onboarding: one home for memory, provider secrets, and MCP wiring �
 **One command (end-to-end):**
 
 ```bash
-npx -p clawql-mcp clawql onboard --interactive
+npx -p clawql-mcp ontologiql onboard --interactive
 ```
 
 Or step by step:
 
 ```bash
-npx -p clawql-mcp clawql init --interactive   # ~/.ClawQL + vault/providers.json
-npx -p clawql-mcp clawql mcp-config --write cursor
-npx -p clawql-mcp clawql doctor --smoke
+npx -p clawql-mcp ontologiql init --interactive   # ~/.ClawQL + vault/providers.json
+npx -p clawql-mcp ontologiql mcp-config --write cursor
+npx -p clawql-mcp ontologiql doctor --smoke
 ```
 
 Provider tokens live in **`~/.ClawQL/vault/providers.json`** (same KV shape as HashiCorp **`secret/clawql/providers`**). Memory tools use **`~/.ClawQL/Memory/`** via **`CLAWQL_OBSIDIAN_VAULT_PATH`**.
@@ -43,12 +43,12 @@ Restart Cursor or Claude Desktop after MCP config is written.
 For Headscale mesh + governed Tailcat ephemeral links (ATR-gated audit on tailcat connects), run:
 
 ```bash
-npx -p clawql-mcp clawql init --networking
-# or: clawql network init
-clawql network verify
+npx -p clawql-mcp ontologiql init --networking
+# or: ontologiql network init
+ontologiql network verify
 ```
 
-See [clawql-network](https://docs.clawql.com/specs/network/clawql-network) and the [Tailscale / Headscale guide](https://docs.clawql.com/tailscale).
+See [clawql-network](https://docs.ontologiql.com/specs/network/clawql-network) and the [Tailscale / Headscale guide](https://docs.ontologiql.com/tailscale).
 
 ### Copy-paste prompt (desktop)
 
@@ -57,11 +57,11 @@ You are helping me set up ClawQL (MCP server for API search + execute over OpenA
 
 Goals:
 1. Run vault-first onboarding:
-   npx -p clawql-mcp clawql onboard --interactive
-   (or: clawql init --interactive → clawql mcp-config --write cursor → clawql doctor --smoke)
+   npx -p clawql-mcp ontologiql onboard --interactive
+   (or: ontologiql init --interactive → ontologiql mcp-config --write cursor → ontologiql doctor --smoke)
 2. Choose deployment if not using stdio: (A) local stdio (default), (B) local HTTP clawql-mcp-http, or (C) Kubernetes Helm — ask if unclear.
-3. Never put API tokens in mcp.json or git. Secrets go in ~/.ClawQL/vault/providers.json (local) or HashiCorp Vault secret/clawql/providers (K8s). Use clawql init --from-env .env to import, then remove secrets from repo .env. Add keys later with: clawql secrets set github
-4. MCP config is written to Cursor/Claude automatically by onboard; otherwise use clawql mcp-config --write cursor. Remind me to restart the MCP client.
+3. Never put API tokens in mcp.json or git. Secrets go in ~/.ClawQL/vault/providers.json (local) or HashiCorp Vault secret/clawql/providers (K8s). Use ontologiql init --from-env .env to import, then remove secrets from repo .env. Add keys later with: ontologiql secrets set github
+4. MCP config is written to Cursor/Claude automatically by onboard; otherwise use ontologiql mcp-config --write cursor. Remind me to restart the MCP client.
 5. Pick ONE default-stack vendor to smoke-test with search + read-only execute (GitHub, Slack, Linear, Notion, Onyx, or Cloudflare).
 6. Confirm memory_ingest works: CLAWQL_OBSIDIAN_VAULT_PATH should be ~/.ClawQL after init.
 
@@ -69,8 +69,8 @@ Important facts:
 - Default install: opinionated stack = Cloudflare, GitHub, Slack, Linear, Notion, Onyx.
 - Full bundle: CLAWQL_PROVIDER=all-providers.
 - MCP loads ~/.ClawQL/clawql.env + vault/providers.json at startup (no secrets in MCP JSON).
-- K8s: make local-k8s-up then clawql init --push-vault with VAULT_TOKEN set.
-- Docs: https://docs.clawql.com/agent-setup https://docs.clawql.com/quickstart
+- K8s: make local-k8s-up then ontologiql init --push-vault with VAULT_TOKEN set.
+- Docs: https://docs.ontologiql.com/agent-setup https://docs.ontologiql.com/quickstart
 
 Do not invent API responses. On auth failure, point to vault/providers.json or docs/providers/*-onboarding.md.
 
@@ -91,7 +91,7 @@ Guide: [local-provider-vault.md](https://github.com/danielsmithdevelopment/ClawQ
 
 ```bash
 PORT=8080 npx -p clawql-mcp clawql-mcp-http
-CLAWQL_MCP_URL=http://127.0.0.1:8080 npx -p clawql-mcp clawql doctor
+CLAWQL_MCP_URL=http://127.0.0.1:8080 npx -p clawql-mcp ontologiql doctor
 ```
 
 ---
@@ -102,7 +102,7 @@ Use ClawQL from the Cursor iOS app by running Cloud Agents with stdio MCP on the
 
 On macOS/Windows, Cursor can run `npx clawql-mcp` locally over stdio with `~/.ClawQL` on disk. The iOS app has no local shell, no stdio MCP subprocess, and no persistent `~/.ClawQL` on the phone — Cloud Agents provide the runtime instead.
 
-**Related:** [For teams — Team vault sync](https://docs.clawql.com/getting-started/for-teams#team-vault-sync) · [MCP clients](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/readme/deployment.md)
+**Related:** [For teams — Team vault sync](https://docs.ontologiql.com/getting-started/for-teams#team-vault-sync) · [MCP clients](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/readme/deployment.md)
 
 ### Architecture
 
@@ -125,15 +125,15 @@ Next Cloud Agent session (new VM) — pull same bucket prefix
 
 ### Prerequisites
 
-1. **Object-storage bucket** with a team prefix (R2 quick start: [For teams — R2](https://docs.clawql.com/getting-started/for-teams#quick-start-r2)).
+1. **Object-storage bucket** with a team prefix (R2 quick start: [For teams — R2](https://docs.ontologiql.com/getting-started/for-teams#quick-start-r2)).
 2. **Cursor Cloud Agents** enabled for your account (repo connected in the Cursor dashboard).
 3. **`clawql-mcp`** on the agent VM — `npx -p clawql-mcp` resolves it at MCP startup (Node.js is preinstalled on Cloud Agent VMs).
 
 One-time bucket setup can be done from a desktop machine with the ClawQL CLI:
 
 ```bash
-clawql sync init --interactive
-clawql sync push   # seed Memory/ from an existing ~/.ClawQL
+ontologiql sync init --interactive
+ontologiql sync push   # seed Memory/ from an existing ~/.ClawQL
 ```
 
 ### 1. Cursor dashboard secrets
@@ -152,9 +152,9 @@ Add these under **Cursor → Settings → Cloud → Secrets** (or your team's se
 | `CLAWQL_SYNC_AUTO_PULL`          | `1` — throttled pull before `memory_recall` (or implied by `AUTO=1`)             |
 | `CLAWQL_SYNC_AUTO_PULL_ON_START` | `1` — pull once when MCP starts (or implied by `AUTO=1`)                         |
 
-For S3 or GCS, use the credential variables from [For teams — Environment](https://docs.clawql.com/getting-started/for-teams#environment) instead of R2 keys.
+For S3 or GCS, use the credential variables from [For teams — Environment](https://docs.ontologiql.com/getting-started/for-teams#environment) instead of R2 keys.
 
-Provider API tokens (GitHub, Slack, Cloudflare, etc.) also belong in Secrets — same keys as local `clawql secrets set`, loaded via `CLAWQL_HOME` / `clawql.env`. Tokens should not go in `mcp.json` or git.
+Provider API tokens (GitHub, Slack, Cloudflare, etc.) also belong in Secrets — same keys as local `ontologiql secrets set`, loaded via `CLAWQL_HOME` / `clawql.env`. Tokens should not go in `mcp.json` or git.
 
 ### 2. Connect ClawQL MCP (stdio)
 
@@ -179,7 +179,7 @@ Cloud Agents use the repo's MCP configuration. Add `.cursor/mcp.json` (or enable
 On a desktop machine you can generate the same JSON:
 
 ```bash
-npx -p clawql-mcp clawql mcp-config --write cursor
+npx -p clawql-mcp ontologiql mcp-config --write cursor
 ```
 
 Enable the clawql MCP server when starting a Cloud Agent from iOS (the server must be toggled on per run if your client requires it).
@@ -197,14 +197,14 @@ With sync secrets set, MCP auto-pull on start fetches `Memory/` from the bucket.
 Paste the desktop copy-paste prompt above into a Cloud Agent run. The agent can run:
 
 ```bash
-npx -p clawql-mcp clawql init --interactive
+npx -p clawql-mcp ontologiql init --interactive
 ```
 
 Provider secrets should come from Cursor Secrets rather than interactive prompts when possible.
 
 #### C. Optional repo install hook
 
-Teams can add `.cursor/environment.json` with an install script that runs `clawql init`, writes `sync.json`, or pre-installs `clawql-mcp` before the agent starts. Keep secrets out of the script — use dashboard Secrets only.
+Teams can add `.cursor/environment.json` with an install script that runs `ontologiql init`, writes `sync.json`, or pre-installs `clawql-mcp` before the agent starts. Keep secrets out of the script — use dashboard Secrets only.
 
 ### 4. Session workflow (memory)
 
@@ -216,7 +216,7 @@ Teams can add `.cursor/environment.json` with an install script that runs `clawq
 | End of session        | `memory_sync` with `{ "direction": "auto" }` — pull remote changes, then push local |
 | Next session (new VM) | Auto-pull → `memory_recall` sees prior notes                                        |
 
-`memory_sync` replaces shell `clawql sync push` / `pull` on Cloud Agents. See [For teams — `memory_sync`](https://docs.clawql.com/getting-started/for-teams#memory-sync-mcp-tool).
+`memory_sync` replaces shell `ontologiql sync push` / `pull` on Cloud Agents. See [For teams — `memory_sync`](https://docs.ontologiql.com/getting-started/for-teams#memory-sync-mcp-tool).
 
 Auto sync (`CLAWQL_SYNC_AUTO=1`) waits a short quiet period after ingest (default **2s**), then rate-limits pushes (default **30s** min interval) so sustained sessions do not hammer R2. Pending dirty writes still **flush on MCP shutdown** (SIGINT/SIGTERM/`beforeExit`) so Cloud Agent exits do not drop notes. Call `memory_sync` at the end of important runs to flush immediately and reconcile conflicts.
 
@@ -241,7 +241,7 @@ Workflow:
 If sync is not configured, say so and list which CLAWQL_SYNC_* secrets are missing.
 Do not invent API responses. On auth failure, point to vault/providers.json or docs/providers/*-onboarding.md.
 
-Docs: https://docs.clawql.com/agent-setup#cursor-ios-cloud-agent https://docs.clawql.com/getting-started/for-teams#team-vault-sync
+Docs: https://docs.ontologiql.com/agent-setup#cursor-ios-cloud-agent https://docs.ontologiql.com/getting-started/for-teams#team-vault-sync
 ```
 
 ### Troubleshooting (iOS)
@@ -266,11 +266,11 @@ The Matt Shumer class incident (`rm -rf` after `$HOME` mis-expansion in a subage
 ### One-liner setup
 
 ```bash
-curl -fsSL https://clawql.com/install | bash
-clawql sandbox init
-clawql sandbox verify
-clawql doctor --smoke          # includes sandbox verify when enabled
-clawql codex                   # per-harness sandbox-exec wrapper
+curl -fsSL https://ontologiql.com/install | bash
+ontologiql sandbox init
+ontologiql sandbox verify
+ontologiql doctor --smoke          # includes sandbox verify when enabled
+ontologiql codex                   # per-harness sandbox-exec wrapper
 ```
 
 ### Architecture: two layers for Claude Code
@@ -282,13 +282,13 @@ clawql codex                   # per-harness sandbox-exec wrapper
 
 Same defense-in-depth idea as Kata + Istio in enterprise — applied locally.
 
-### `clawql sandbox` command surface
+### `ontologiql sandbox` command surface
 
 ```bash
-clawql sandbox init              # profiles + Claude settings.json
-clawql sandbox status            # per-harness profile paths
-clawql sandbox verify            # kernel-level containment probes
-clawql sandbox edit --harness claude   # customize profile in $EDITOR
+ontologiql sandbox init              # profiles + Claude settings.json
+ontologiql sandbox status            # per-harness profile paths
+ontologiql sandbox verify            # kernel-level containment probes
+ontologiql sandbox edit --harness claude   # customize profile in $EDITOR
 ```
 
 #### Per-harness profiles
@@ -320,13 +320,13 @@ Profiles use Seatbelt `(param "…")` filled at launch via `-D`:
   (subpath (param "HOME_CONFIG")))
 ```
 
-`clawql sandbox init` also bakes in team `allowedPaths` / `deniedPaths` as literal subpath rules.
+`ontologiql sandbox init` also bakes in team `allowedPaths` / `deniedPaths` as literal subpath rules.
 
 ### Fail-closed rules
 
 - `sandbox-exec` missing → harness launch aborts
-- `clawql sandbox verify` fails → harness launch aborts
-- `clawql doctor --smoke` runs verify when sandbox is enabled
+- `ontologiql sandbox verify` fails → harness launch aborts
+- `ontologiql doctor --smoke` runs verify when sandbox is enabled
 
 When `failClosed: true` (default), the harness aborts rather than proceeding unsandboxed.
 
@@ -334,21 +334,21 @@ When `failClosed: true` (default), the harness aborts rather than proceeding uns
 
 | Level                    | Use when           | Tool                            |
 | ------------------------ | ------------------ | ------------------------------- |
-| **1 — Seatbelt**         | Daily macOS coding | `clawql sandbox init`           |
+| **1 — Seatbelt**         | Daily macOS coding | `ontologiql sandbox init`       |
 | **2 — sandbox_exec MCP** | In-agent snippets  | `CLAWQL_ENABLE_SANDBOX=1`       |
 | **3 — Kata**             | Enterprise K8s     | Helm `sandboxKata`              |
 | **4 — UTM VM**           | Computer Use       | Share only company repos folder |
 
-MCP-side **`sandbox_exec`:** [Sandbox plugin](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/sandbox.md) · [Learn: sandbox_exec](https://docs.clawql.com/learn/sandbox-exec). Decision record: [ADR 0008](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0008-fail-closed-local-agent-sandbox.md).
+MCP-side **`sandbox_exec`:** [Sandbox plugin](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/sandbox.md) · [Learn: sandbox_exec](https://docs.ontologiql.com/learn/sandbox-exec). Decision record: [ADR 0008](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/adr/0008-fail-closed-local-agent-sandbox.md).
 
 ---
 
 ## Next steps
 
-- [Quickstart](https://docs.clawql.com/quickstart)
-- [For teams — Team vault sync](https://docs.clawql.com/getting-started/for-teams#team-vault-sync)
+- [Quickstart](https://docs.ontologiql.com/quickstart)
+- [For teams — Team vault sync](https://docs.ontologiql.com/getting-started/for-teams#team-vault-sync)
 - [Local provider vault](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/getting-started/local-provider-vault.md)
-- [MCP clients](https://docs.clawql.com/mcp-clients)
-- [Memory](https://docs.clawql.com/learn/memory)
+- [MCP clients](https://docs.ontologiql.com/mcp-clients)
+- [Memory](https://docs.ontologiql.com/learn/memory)
 
 © Copyright 2026. All rights reserved. · [ClawQL on GitHub](https://github.com/danielsmithdevelopment/ClawQL)

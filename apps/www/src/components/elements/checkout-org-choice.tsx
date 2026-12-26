@@ -16,7 +16,7 @@ export function CheckoutOrgChoice({ orgs, value, onChange, className }: Checkout
   return (
     <fieldset className={clsx('flex flex-col gap-3 text-sm/7', className)}>
       <legend className="font-medium text-mist-950 dark:text-white">
-        Choose a ClawQL organization or start a new company
+        Choose an Ontologiql organization or start a new company
       </legend>
       {orgs.map((org) => (
         <label key={org.orgId} className="flex cursor-pointer items-start gap-2">

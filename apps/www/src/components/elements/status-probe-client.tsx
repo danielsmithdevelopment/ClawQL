@@ -163,7 +163,7 @@ export function StatusProbeClient() {
           Incident updates and deeper component history will land here as the hosted fleet grows.
           Contact{' '}
           <a className="underline" href={site.urls.contact}>
-            hello@clawql.com
+            hello@ontologiql.com
           </a>
           .
         </p>

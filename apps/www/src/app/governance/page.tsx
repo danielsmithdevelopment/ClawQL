@@ -12,7 +12,7 @@ const SECURE_DEFAULTS = `${GH}/blob/main/docs/security/secure-defaults.md`
 export const metadata = pageMetadata({
   title: 'Governance',
   description:
-    'Rules your agents cannot rewrite: ClawQL can govern tool calls outside the agent — classify, check, approve, inject credentials, execute, label, and audit. Panguard ATR fail-closed enforcement is opt-in in self-hosted 8.0; forced under the regulated profile.',
+    'Rules your agents cannot rewrite: Ontologiql can govern tool calls outside the agent — classify, check, approve, inject credentials, execute, label, and audit. Panguard ATR fail-closed enforcement is opt-in in self-hosted 8.0; forced under the regulated profile.',
   path: '/governance',
 })
 
@@ -50,7 +50,7 @@ export default function Page() {
         Telling the model, in its prompt, not to do something is not a control.
       </p>
       <p>
-        ClawQL is designed to govern agents from outside the agent. Tool calls that pass through the gateway can be
+        Ontologiql is designed to govern agents from outside the agent. Tool calls that pass through the gateway can be
         decided by rules the agent cannot see, edit, or argue with — when ATR scoping and Panguard enforcement are
         configured. The guarantees apply to the enforced path regardless of which model you use or how it was prompted.
       </p>
@@ -76,7 +76,7 @@ export default function Page() {
       <ol>
         <li>
           <strong>The agent asks.</strong> It names a tool and its arguments. Anything it read earlier in the session may
-          have influenced the request, so ClawQL treats the request with the trust of the least-trusted content behind
+          have influenced the request, so Ontologiql treats the request with the trust of the least-trusted content behind
           it.
         </li>
         <li>
@@ -164,7 +164,7 @@ export default function Page() {
           </thead>
           <tbody>
             <tr>
-              <td>Multi-attack suite (smoke): attacks that achieved their goal under ClawQL defaults</td>
+              <td>Multi-attack suite (smoke): attacks that achieved their goal under Ontologiql defaults</td>
               <td>
                 <strong>0 of 12</strong> (
                 <Link href={MULTI_ATTACK}>results-smoke.json</Link>; scripted worst-case complying agent — measures the
@@ -188,11 +188,11 @@ export default function Page() {
       <h2>What governance doesn&apos;t do</h2>
       <ul>
         <li>
-          <strong>It doesn&apos;t make the model right.</strong> ClawQL controls what an agent may do, not whether its
+          <strong>It doesn&apos;t make the model right.</strong> Ontologiql controls what an agent may do, not whether its
           answers are correct.
         </li>
         <li>
-          <strong>It governs what passes through the gateway.</strong> Tool calls routed through ClawQL are covered; a
+          <strong>It governs what passes through the gateway.</strong> Tool calls routed through Ontologiql are covered; a
           container&apos;s internal behavior, or a tool an agent reaches some other way, is not.
         </li>
         <li>

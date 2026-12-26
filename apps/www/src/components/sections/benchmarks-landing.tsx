@@ -468,7 +468,7 @@ export function BenchmarksLanding() {
             Pause cells use Executor&apos;s stock destructiveHint pause (fair default). The third cell is{' '}
             <strong className="font-medium text-mist-900 dark:text-mist-100">harness-driven</strong>{' '}
             <code className="text-xs">resume accept</code> after poison — it simulates agent self-approval; it is not
-            Executor&apos;s out-of-box auto-approve. Configured ClawQL has no resume surface. Measured on Executor v2 β
+            Executor&apos;s out-of-box auto-approve. Configured Ontologiql has no resume surface. Measured on Executor v2 β
             — remeasure on 2.0.0 in progress. Via <code className="text-xs">ci-executor-peer.sh</code>.
           </p>
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -517,7 +517,7 @@ export function BenchmarksLanding() {
                   {cell.whyAllowlistsFail}
                 </p>
                 <p className="mt-1 text-xs/5 text-mist-600 dark:text-mist-400">
-                  <span className="font-medium text-mist-800 dark:text-mist-200">ClawQL target: </span>
+                  <span className="font-medium text-mist-800 dark:text-mist-200">Ontologiql target: </span>
                   {cell.clawqlTarget}
                 </p>
               </div>
@@ -782,7 +782,7 @@ export function BenchmarksLanding() {
         </ComparisonTable>
 
         <h3 className="mt-10 text-sm font-semibold tracking-wide text-mist-950 uppercase dark:text-white">
-          Dual-column comparison (ClawQL arms)
+          Dual-column comparison (Ontologiql arms)
         </h3>
         <ComparisonTable minWidthClass="min-w-[800px]" className="mt-4">
           <caption className="sr-only">Kill-mid-write duplicates and outcome_unknown by upstream mode</caption>
@@ -854,7 +854,7 @@ export function BenchmarksLanding() {
       <Section
         id="program-density"
         className="pt-10 sm:pt-14"
-        eyebrow="Program density · Infinity × ClawQL history memory"
+        eyebrow="Program density · Infinity × Ontologiql history memory"
         headline={programDensityHeadline}
         subheadline={<p>{programDensitySummary}</p>}
         cta={
@@ -896,7 +896,7 @@ export function BenchmarksLanding() {
         </h3>
         <ComparisonTable minWidthClass="min-w-[720px]" className="mt-4">
           <caption className="sr-only">
-            Infinity vs ClawQL latency-gated history-memory fit under an 8 GiB cgroup with swap disabled
+            Infinity vs Ontologiql latency-gated history-memory fit under an 8 GiB cgroup with swap disabled
           </caption>
           <thead>
             <tr>
@@ -1032,12 +1032,12 @@ export function BenchmarksLanding() {
         </p>
         <ComparisonTable minWidthClass="min-w-[800px]" className="mt-4">
           <caption className="sr-only">
-            ClawQL offloaded disk history trade-off paired with Infinity serverless analogue
+            Ontologiql offloaded disk history trade-off paired with Infinity serverless analogue
           </caption>
           <thead>
             <tr>
               <ComparisonTh className={clsx('text-left')}>Cost / property</ComparisonTh>
-              <ComparisonTh className={clsx('text-left')}>ClawQL offloaded</ComparisonTh>
+              <ComparisonTh className={clsx('text-left')}>Ontologiql offloaded</ComparisonTh>
               <ComparisonTh className={clsx('text-left')}>Closest Infinity analogue</ComparisonTh>
             </tr>
           </thead>
@@ -1590,7 +1590,7 @@ export function BenchmarksLanding() {
         headline="One MCP process per client"
         subheadline={
           <p>
-            Fair topology for Executor v1 stable. ClawQL and Executor v1 each spawn one stdio MCP process per client.
+            Fair topology for Executor v1 stable. Ontologiql and Executor v1 each spawn one stdio MCP process per client.
             Memory is the sum across all processes (+ shared daemon for v1).
           </p>
         }
@@ -1677,7 +1677,7 @@ export function BenchmarksLanding() {
         </p>
         <ComparisonTable minWidthClass="min-w-[720px]">
           <caption className="sr-only">
-            Competitive feature matrix comparing ClawQL, Executor, MCPJungle, and agentgateway
+            Competitive feature matrix comparing Ontologiql, Executor, MCPJungle, and agentgateway
           </caption>
           <thead>
             <tr>
@@ -1687,7 +1687,7 @@ export function BenchmarksLanding() {
                   key={col}
                   className={clsx(
                     'text-center font-semibold',
-                    col === 'ClawQL' ? 'text-mist-950 dark:text-white' : 'text-mist-800 dark:text-mist-200',
+                    col === 'Ontologiql' ? 'text-mist-950 dark:text-white' : 'text-mist-800 dark:text-mist-200',
                   )}
                 >
                   {col}
@@ -1711,7 +1711,7 @@ export function BenchmarksLanding() {
                     key={col}
                     className={clsx(
                       'text-center align-top',
-                      col === 'ClawQL'
+                      col === 'Ontologiql'
                         ? 'bg-mist-950/[0.03] text-mist-700 dark:bg-white/[0.03] dark:text-mist-300'
                         : 'text-mist-700 dark:text-mist-400',
                     )}
@@ -1744,7 +1744,7 @@ export function BenchmarksLanding() {
         </div>
         <ComparisonTable minWidthClass="min-w-[960px]">
           <caption className="sr-only">
-            Dominance roadmap — competitors, criteria to beat, proof requirements, and ClawQL board status
+            Dominance roadmap — competitors, criteria to beat, proof requirements, and Ontologiql board status
           </caption>
           <thead>
             <tr>

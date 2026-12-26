@@ -35,7 +35,7 @@ export function assertCompensationEnabled(env: NodeJS.ProcessEnv = process.env):
   if (isCompensationEnabled(env)) return;
   if (isManagedHosting(env)) {
     throw new Error(
-      "Agent compensation is not available on ClawQL managed hosting. " +
+      "Agent compensation is not available on Ontologiql managed hosting. " +
         "Self-hosted operators with their own compliance framework may set CLAWQL_COMPENSATION_ENABLED=1."
     );
   }

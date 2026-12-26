@@ -1,6 +1,10 @@
 /**
- * The customer-facing wording check must see string values that a page imports,
- * not only literals written in the page file.
+ * Tests for scripts/check-customer-facing-wording.mjs:
+ * - imported banned strings are caught
+ * - planted "ClawQL Cloud" and "ClawQL" fail on customer-facing pages, emails,
+ *   manifests, and CLI help text
+ * - explicit allowlist ("built on ClawQL", package names, CLAWQL_* settings,
+ *   ~/.ClawQL paths, and GitHub repo URLs) passes
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -20,7 +24,17 @@ function runChecker(args, cwd) {
   });
 }
 
-describe("customer-facing wording imported values", () => {
+describe("customer-facing wording check", () => {
+  it("passes its built-in --self-test", () => {
+    const dir = mkdtempSync(join(tmpdir(), "clawql-wording-self-"));
+    try {
+      const result = runChecker(["--self-test"], dir);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("fails when a scanned page imports a banned customer-facing string", () => {
     const dir = mkdtempSync(join(tmpdir(), "clawql-wording-import-"));
     try {
@@ -43,23 +57,67 @@ describe("customer-facing wording imported values", () => {
     }
   });
 
-  it("fails when the marketing site imports the new console address", () => {
-    const dir = mkdtempSync(join(tmpdir(), "clawql-wording-www-"));
+  it('fails on a planted "ClawQL Cloud" in customer-facing pages, emails, manifests, and CLI help', () => {
+    const dir = mkdtempSync(join(tmpdir(), "clawql-wording-brand-"));
     try {
-      mkdirSync(join(dir, "apps/www/src/lib"), { recursive: true });
+      mkdirSync(join(dir, "apps/dashboard/src/components"), { recursive: true });
+      mkdirSync(join(dir, "apps/dashboard/public"), { recursive: true });
+      mkdirSync(join(dir, "packages/clawql-payments/src/credits"), { recursive: true });
+      mkdirSync(join(dir, "src/onboarding"), { recursive: true });
+
       writeFileSync(
-        join(dir, "apps/www/src/lib/identity.ts"),
-        'export const PRODUCT_CLOUD_ORIGIN = "https://cloud.ontologiql.com";\n',
+        join(dir, "apps/dashboard/src/components/Header.tsx"),
+        'export function Header() { return <h1>Welcome to ClawQL Cloud</h1> }\n',
         "utf8"
       );
       writeFileSync(
-        join(dir, "apps/www/src/lib/site.ts"),
-        'import { PRODUCT_CLOUD_ORIGIN } from "./identity";\nexport const site = { urls: { console: PRODUCT_CLOUD_ORIGIN } };\n',
+        join(dir, "apps/dashboard/public/manifest.webmanifest"),
+        JSON.stringify({ name: "ClawQL Cloud", short_name: "ClawQL" }),
+        "utf8"
+      );
+      writeFileSync(
+        join(dir, "packages/clawql-payments/src/credits/team-invite-email.ts"),
+        'export const subject = "You are invited to ClawQL";\n',
+        "utf8"
+      );
+      writeFileSync(
+        join(dir, "src/onboarding/cli.ts"),
+        'export const help = "ClawQL onboarding — https://docs.clawql.com/agent-setup";\n',
+        "utf8"
+      );
+
+      const result = runChecker([], dir);
+      assert.notEqual(result.status, 0, result.stdout + result.stderr);
+      const out = `${result.stdout}${result.stderr}`;
+      assert.match(out, /Header\.tsx.*legacy-brand-name/);
+      assert.match(out, /manifest\.webmanifest.*legacy-brand-name/);
+      assert.match(out, /team-invite-email\.ts.*legacy-brand-name/);
+      assert.match(out, /cli\.ts.*legacy-brand-name/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("allows Ontologiql, built on ClawQL, package names, CLAWQL_* settings, ~/.ClawQL, and GitHub repo URLs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "clawql-wording-allow-"));
+    try {
+      mkdirSync(join(dir, "apps/www/src/app"), { recursive: true });
+      writeFileSync(
+        join(dir, "apps/www/src/app/page.tsx"),
+        [
+          "export default function Page() {",
+          '  const repo = "https://github.com/danielsmithdevelopment/ClawQL";',
+          '  const pkg = "npm install -g clawql-mcp";',
+          '  const env = "Set CLAWQL_CONSOLE_ORIGIN=https://cloud.ontologiql.com and ~/.ClawQL/vault";',
+          '  const site = "https://ontologiql.com and https://docs.ontologiql.com";',
+          "  return <p>Ontologiql, built on ClawQL. {repo} {pkg} {env} {site}</p>;",
+          "}",
+          "",
+        ].join("\n"),
         "utf8"
       );
       const result = runChecker([], dir);
-      assert.notEqual(result.status, 0, result.stdout + result.stderr);
-      assert.match(`${result.stdout}${result.stderr}`, /cloud\.ontologiql\.com|ontologiql/);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

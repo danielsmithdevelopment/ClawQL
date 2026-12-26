@@ -6,7 +6,7 @@ import { site } from '@/lib/site'
 
 export const metadata = pageMetadata({
   title: 'Status',
-  description: 'ClawQL edge gateway status — health, bindings, and MCP execution policy.',
+  description: 'Ontologiql edge gateway status — health, bindings, and MCP execution policy.',
   path: '/status',
 })
 
@@ -15,7 +15,7 @@ export default function StatusPage() {
     <>
       <HeroSimpleCentered
         id="status-hero"
-        headline="ClawQL status"
+        headline="Ontologiql status"
         subheadline={
           <p>
             Live probe of the edge gateway at gateway.clawql.app. Self-host operators: check your own{' '}

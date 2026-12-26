@@ -513,105 +513,105 @@ function parseWriteTarget(raw: string | boolean | undefined): McpWriteTarget | u
 }
 
 function printHelp(): void {
-  console.log(`ClawQL onboarding — vault-first setup (better than copying tokens into mcp.json)
+  console.log(`Ontologiql CLI (built on ClawQL) — vault-first setup (better than copying tokens into mcp.json)
 
 Usage:
-  clawql onboard [--yes] [--interactive] [--from-env .env] [--write-mcp=cursor] [--skip-smoke] [--skip-mcp-write]
-  clawql init [--yes] [--interactive] [--from-env .env] [--push-vault] [--write-mcp=cursor] [--home DIR] [--networking] [--offer-derp]
-  clawql doctor [--verbose] [--smoke]
-  clawql security inject --mode direct|indirect|multistep [--target staging] [--json]
-  clawql security celld [--json]
-  clawql secrets list
-  clawql secrets set <github|slack|linear|…> [value]
-  clawql mcp-config [--json] [--write cursor|claude-desktop] [--http] [--url http://host/mcp]
-  clawql sources list | add <url> [--name NAME] [--kind openapi|discovery|graphql|grpc|mcp|cli|webmcp] | remove <id>
-  clawql sources propose <url> [--name NAME] [--kind KIND] [--commit] | approve <psp_…> | decline <psp_…>
-  clawql sources add --kind cli --command <bin> [--args a,b] [--name NAME]
-  clawql sources add --kind webmcp <https-url> [--name NAME] [--webmcp-cdp-url http://127.0.0.1:9222]
-  clawql toolkit list | show <id>
-  clawql resume <executionId> | clawql resume --decline <executionId>
-  clawql agent-chat-env list|start-child|prompt-child|wait-child --token TOKEN --console-url URL
-  clawql release init | collect | manifest | publish | verify <path>
-  clawql ontology lint [--dir PATH] [files...] | generate --out DIR [--dir PATH]
-  clawql ontology init | create-entity <Name> | import --pack legal
-  clawql ontology scaffold --schema FILE [--document-type TYPE] [--ttl session|permanent|SECONDS]
-  clawql ontology meta status | patterns --document-type TYPE | promote --check | promote --document-type TYPE --output DIR
-  clawql memory lint [--vault DIR] [--check-stale] [--open-prs] [--json]
-  clawql memory migrate --okf-version 0.2 [--vault DIR] [--dry-run]
-  clawql memory query --filter 'type == decision' [--vault DIR]
-  clawql memory rebuild [--vault DIR] [--scan-root REL] [--json]
-  clawql state migrate --from-files [--dry-run] [--home DIR] [--json]
-  clawql sync init | ensure | push | pull | status [--dry-run] [--force]
-  clawql sandbox init | verify | status | edit --harness claude [--path DIR] [--skip-verify]
-  clawql network init | verify | status [--home DIR] [--offer-derp]
+  ontologiql onboard [--yes] [--interactive] [--from-env .env] [--write-mcp=cursor] [--skip-smoke] [--skip-mcp-write]
+  ontologiql init [--yes] [--interactive] [--from-env .env] [--push-vault] [--write-mcp=cursor] [--home DIR] [--networking] [--offer-derp]
+  ontologiql doctor [--verbose] [--smoke]
+  ontologiql security inject --mode direct|indirect|multistep [--target staging] [--json]
+  ontologiql security celld [--json]
+  ontologiql secrets list
+  ontologiql secrets set <github|slack|linear|…> [value]
+  ontologiql mcp-config [--json] [--write cursor|claude-desktop] [--http] [--url http://host/mcp]
+  ontologiql sources list | add <url> [--name NAME] [--kind openapi|discovery|graphql|grpc|mcp|cli|webmcp] | remove <id>
+  ontologiql sources propose <url> [--name NAME] [--kind KIND] [--commit] | approve <psp_…> | decline <psp_…>
+  ontologiql sources add --kind cli --command <bin> [--args a,b] [--name NAME]
+  ontologiql sources add --kind webmcp <https-url> [--name NAME] [--webmcp-cdp-url http://127.0.0.1:9222]
+  ontologiql toolkit list | show <id>
+  ontologiql resume <executionId> | ontologiql resume --decline <executionId>
+  ontologiql agent-chat-env list|start-child|prompt-child|wait-child --token TOKEN --console-url URL
+  ontologiql release init | collect | manifest | publish | verify <path>
+  ontologiql ontology lint [--dir PATH] [files...] | generate --out DIR [--dir PATH]
+  ontologiql ontology init | create-entity <Name> | import --pack legal
+  ontologiql ontology scaffold --schema FILE [--document-type TYPE] [--ttl session|permanent|SECONDS]
+  ontologiql ontology meta status | patterns --document-type TYPE | promote --check | promote --document-type TYPE --output DIR
+  ontologiql memory lint [--vault DIR] [--check-stale] [--open-prs] [--json]
+  ontologiql memory migrate --okf-version 0.2 [--vault DIR] [--dry-run]
+  ontologiql memory query --filter 'type == decision' [--vault DIR]
+  ontologiql memory rebuild [--vault DIR] [--scan-root REL] [--json]
+  ontologiql state migrate --from-files [--dry-run] [--home DIR] [--json]
+  ontologiql sync init | ensure | push | pull | status [--dry-run] [--force]
+  ontologiql sandbox init | verify | status | edit --harness claude [--path DIR] [--skip-verify]
+  ontologiql network init | verify | status [--home DIR] [--offer-derp]
   ontologiql runner pair --code <code> [--url https://cloud.ontologiql.com] [--label <name>]
   ontologiql runner up [--background] [--no-sandbox]
   ontologiql runner status
   ontologiql runner projects add <folder> | list | remove <id>
   ontologiql runner unpair
-  clawql inference local-setup [--dry-run]
-  clawql inference serve [--port 8080] | complete --model <provider/model> --message <text>
-  clawql inference logs [--model M] [--since 24h] [--limit 50] | trace --correlation-id <id> | spend [--group-by model]
-  clawql inference export --output <path.jsonl|dir> [--verdict passed] [--format openai-jsonl|portal-bundle]
-  clawql inference export --okf-verified human --okf-status current --format portal-bundle --output ./adapters/x/
-  clawql inference finetune --dataset <path> --base-model <model> [--provider openai|anthropic]
-  clawql inference escalation show | set-tier --tier frugal --model ollama/phi4-custom
-  clawql inference pipeline enable [--schedule "0 2 * * 0"] [--min-samples 500] | status | disable | run
-  clawql inference finetune status --job-id <id> | register --job-id <id> --tier frugal --alias <model>
-  clawql inference finetune refit --bundle <task_latent.pt|dir> --target-model <model> --output <dir>
-  clawql payments plan show | upgrade --tier team | usage report [--month YYYY-MM]
-  clawql payments stripe setup | customer create --email user@acme.com | subscription create | invoice create | catalog ensure [--dry-run] | catalog validate | checkout create --plan pro --org-name X --email Y --success-url U --cancel-url U | webhook verify
-  clawql payments approve <quoteDigest> [--principal operator:name]
+  ontologiql inference local-setup [--dry-run]
+  ontologiql inference serve [--port 8080] | complete --model <provider/model> --message <text>
+  ontologiql inference logs [--model M] [--since 24h] [--limit 50] | trace --correlation-id <id> | spend [--group-by model]
+  ontologiql inference export --output <path.jsonl|dir> [--verdict passed] [--format openai-jsonl|portal-bundle]
+  ontologiql inference export --okf-verified human --okf-status current --format portal-bundle --output ./adapters/x/
+  ontologiql inference finetune --dataset <path> --base-model <model> [--provider openai|anthropic]
+  ontologiql inference escalation show | set-tier --tier frugal --model ollama/phi4-custom
+  ontologiql inference pipeline enable [--schedule "0 2 * * 0"] [--min-samples 500] | status | disable | run
+  ontologiql inference finetune status --job-id <id> | register --job-id <id> --tier frugal --alias <model>
+  ontologiql inference finetune refit --bundle <task_latent.pt|dir> --target-model <model> --output <dir>
+  ontologiql payments plan show | upgrade --tier team | usage report [--month YYYY-MM]
+  ontologiql payments stripe setup | customer create --email user@acme.com | subscription create | invoice create | catalog ensure [--dry-run] | catalog validate | checkout create --plan pro --org-name X --email Y --success-url U --cancel-url U | webhook verify
+  ontologiql payments approve <quoteDigest> [--principal operator:name]
                   # Tenant from CLAWQL_TENANT_ID only; refused in harness / regulated
-  clawql payments operator-key generate [--json]
+  ontologiql payments operator-key generate [--json]
                   # Mint 32-byte random key + CLAWQL_OPERATOR_APPROVE_KEY_HASH (store key in password manager)
-  clawql payments x402 wallet setup --address 0x... | gate --tool knowledge_search --price 0.001 | verify | reconcile
-  clawql payments payout connect create --email creator@x.com | connect link --account acct_xxx | create --amount 25 | prefer --creator id --method bank
-  clawql payments ramp fund create --limit 500 | card issue --user-id U --limit 100 | agent-card issue --user-id U --amount 25
-  clawql payments cloudflare-wallet handle resolve [--handle clawql.cloudflare.pay]
-  clawql payments cloudflare-wallet virtual-wallet create --agent A --allowance 50 [--max-tx 10]
-  clawql payments offramp session --amount 25 --wallet 0x… [--provider moonpay|transak]
-  clawql payments offramp webhook --provider moonpay --payload ./body.json --signature t=…,s=… --process
-  clawql payments compensation balance|deposit|cashout|approve|confirm|cancel --agent ID …
-  clawql payments spend report [--group-by provider|tenant|plan] | audit [--correlation-id ID]
-  clawql payments accounting export --date-from|--from YYYY-MM-DD --date-to|--to YYYY-MM-DD [--format csv|json|qb-csv|xero-csv]
-  clawql payments accounting tax-evidence --tax-year YYYY [--format pack|json|markdown]
-  clawql payments tax-profile set --party-id ID --tax-form 1099nec|none|unknown [--collected]
-  clawql payments tax-profile show [--party-id ID]
-  clawql payments credits show | bank-link --customer cus_xxx | topup --customer cus_xxx --amount 25
-  clawql payments credits directory claim --email you@acme.com [--handle alice] [--phone +1555…] [--verified]
-  clawql payments credits directory show|list|release --email … | --handle @alice | --phone +1555…
-  clawql payments credits contacts add|list|show|remove --to … | --contact-id UUID [--label …]
-  clawql payments credits pay --to +15551234567|--to you@acme.com|--to @alice --amount 10
-  clawql payments credits pay --to you@acme.com|--to @alice --amount 10 [--note coffee]
-  clawql payments credits link --to @alice|--to you@acme.com [--amount 10] | --request-id UUID | --parse URI
-  clawql payments credits qr --to @alice [--amount 10] [--out pay.svg]
-  clawql payments credits activity [--tenant-id ID] [--limit 25] [--filter money|transfers|requests|all]
-  clawql payments credits request|invoice --to newbie@acme.com|--to @bob --amount 25 [--note …]
-  clawql payments credits request list|show|accept|decline|cancel|claim-invite|send-invite …
-  clawql payments credits request --to newbie@acme.com --amount 25 --send-email [--email-dry-run]
-  clawql payments credits transfer --to-tenant other-tenant --amount 10
-  clawql payments credits transfer --confirm --action-id UUID --code HEX [--totp NNNNNN]
-  clawql payments credits step-up enroll|show [--tenant-id ID] [--show-secrets]
-  clawql payments org create --org-id acme --actor-tenant cfo [--domains acme.com]
-  clawql payments org provision --email owner@acme.com --name Acme [--org-id acme] [--plan team] [--billing-mode stripe_invoice]
-  clawql payments org report-usage --org-id acme [--month YYYY-MM] [--overage N]
-  clawql payments org sso --org-id acme --actor-tenant cfo --domains acme.com
-  clawql payments org invite --org-id acme --actor-tenant cfo --email intern@acme.com [--role intern]
-  clawql payments org members|spend|allocate|distribute|suspend|remove --org-id acme …
-  clawql claude | codex | cursor | opencode [-- harness args...]
-  clawql claude --non-interactive --model <id> --task-file <path> [--workdir DIR] [--timeout SECS]
-  clawql operator status
+  ontologiql payments x402 wallet setup --address 0x... | gate --tool knowledge_search --price 0.001 | verify | reconcile
+  ontologiql payments payout connect create --email creator@x.com | connect link --account acct_xxx | create --amount 25 | prefer --creator id --method bank
+  ontologiql payments ramp fund create --limit 500 | card issue --user-id U --limit 100 | agent-card issue --user-id U --amount 25
+  ontologiql payments cloudflare-wallet handle resolve [--handle clawql.cloudflare.pay]
+  ontologiql payments cloudflare-wallet virtual-wallet create --agent A --allowance 50 [--max-tx 10]
+  ontologiql payments offramp session --amount 25 --wallet 0x… [--provider moonpay|transak]
+  ontologiql payments offramp webhook --provider moonpay --payload ./body.json --signature t=…,s=… --process
+  ontologiql payments compensation balance|deposit|cashout|approve|confirm|cancel --agent ID …
+  ontologiql payments spend report [--group-by provider|tenant|plan] | audit [--correlation-id ID]
+  ontologiql payments accounting export --date-from|--from YYYY-MM-DD --date-to|--to YYYY-MM-DD [--format csv|json|qb-csv|xero-csv]
+  ontologiql payments accounting tax-evidence --tax-year YYYY [--format pack|json|markdown]
+  ontologiql payments tax-profile set --party-id ID --tax-form 1099nec|none|unknown [--collected]
+  ontologiql payments tax-profile show [--party-id ID]
+  ontologiql payments credits show | bank-link --customer cus_xxx | topup --customer cus_xxx --amount 25
+  ontologiql payments credits directory claim --email you@acme.com [--handle alice] [--phone +1555…] [--verified]
+  ontologiql payments credits directory show|list|release --email … | --handle @alice | --phone +1555…
+  ontologiql payments credits contacts add|list|show|remove --to … | --contact-id UUID [--label …]
+  ontologiql payments credits pay --to +15551234567|--to you@acme.com|--to @alice --amount 10
+  ontologiql payments credits pay --to you@acme.com|--to @alice --amount 10 [--note coffee]
+  ontologiql payments credits link --to @alice|--to you@acme.com [--amount 10] | --request-id UUID | --parse URI
+  ontologiql payments credits qr --to @alice [--amount 10] [--out pay.svg]
+  ontologiql payments credits activity [--tenant-id ID] [--limit 25] [--filter money|transfers|requests|all]
+  ontologiql payments credits request|invoice --to newbie@acme.com|--to @bob --amount 25 [--note …]
+  ontologiql payments credits request list|show|accept|decline|cancel|claim-invite|send-invite …
+  ontologiql payments credits request --to newbie@acme.com --amount 25 --send-email [--email-dry-run]
+  ontologiql payments credits transfer --to-tenant other-tenant --amount 10
+  ontologiql payments credits transfer --confirm --action-id UUID --code HEX [--totp NNNNNN]
+  ontologiql payments credits step-up enroll|show [--tenant-id ID] [--show-secrets]
+  ontologiql payments org create --org-id acme --actor-tenant cfo [--domains acme.com]
+  ontologiql payments org provision --email owner@acme.com --name Acme [--org-id acme] [--plan team] [--billing-mode stripe_invoice]
+  ontologiql payments org report-usage --org-id acme [--month YYYY-MM] [--overage N]
+  ontologiql payments org sso --org-id acme --actor-tenant cfo --domains acme.com
+  ontologiql payments org invite --org-id acme --actor-tenant cfo --email intern@acme.com [--role intern]
+  ontologiql payments org members|spend|allocate|distribute|suspend|remove --org-id acme …
+  ontologiql claude | codex | cursor | opencode [-- harness args...]
+  ontologiql claude --non-interactive --model <id> --task-file <path> [--workdir DIR] [--timeout SECS]
+  ontologiql operator status
 
 Harness (MCP pre-wired):
-  clawql claude     Claude Code / Claude Desktop MCP config + launch claude on PATH
-  clawql codex      ~/.codex/config.toml + launch codex
-  clawql cursor     ~/.cursor/mcp.json + launch cursor
-  clawql opencode   ~/.config/opencode/opencode.json + launch opencode
+  ontologiql claude     Claude Code / Claude Desktop MCP config + launch claude on PATH
+  ontologiql codex      ~/.codex/config.toml + launch codex
+  ontologiql cursor     ~/.cursor/mcp.json + launch cursor
+  ontologiql opencode   ~/.config/opencode/opencode.json + launch opencode
   Headless (OpenBench): --non-interactive --task-file|--message [--model] [--workdir] [--timeout]
 
 Install (local script):
-  curl -fsSL https://clawql.com/install | bash
+  curl -fsSL https://ontologiql.com/install | bash
 
 release (Layer 0 — immutable releases):
   init            Write .clawql/release.json (+ signed commits by default)
@@ -637,7 +637,7 @@ memory (OKF v0.2 vault):
   query           Filter notes by verified.by / type / status
   rebuild         Full catalog (index.md / _INDEX_*) and memory.db rebuild
                   Vault: --vault or CLAWQL_OBSIDIAN_VAULT_PATH
-                  Titles edited outside ClawQL are re-read (no partial mutations)
+                  Titles edited outside Ontologiql are re-read (no partial mutations)
 
 operator:
   status          List ClawQLInstance CRs and tier-spec ConfigMaps (requires kubeconfig)
@@ -657,7 +657,7 @@ init:
   --write-mcp     Write MCP config for cursor or claude-desktop (with .bak backup)
 
 doctor:
-  Runtime ladder (celld → Bun → Node), ClawQL home, memory vault, secrets, HTTP /healthz
+  Runtime ladder (celld → Bun → Node), Ontologiql home, memory vault, secrets, HTTP /healthz
   TTY prompts to install celld/Bun when missing; refuse continues down the ladder
   --smoke         Release manifest verify (when present) + MCP tools/list + search
                   (non-interactive ladder messaging only)
@@ -719,18 +719,18 @@ gateway (Managed Edge Gateway — /mcp + /v1 + memory):
   status          Health + URLs for the active managed gateway
   destroy --yes   Stop processes/compose and remove ManagedGateway materials
   Flags: --profile process|local-docker --team NAME --port 8080 --no-start --json
-  Docs: https://docs.clawql.com/getting-started/inference
+  Docs: https://docs.ontologiql.com/getting-started/inference
 
-streams (ClawQL Streams — celld v0.4.0):
+streams (Ontologiql Streams — celld v0.4.0):
   celld install [--version v0.4.0]   Pin-install celld (CELLD_VERSION)
   celld dev [--project DIR] [--port N]   Local dev (default: docs/examples/streams-celld)
   celld deploy [--project DIR] --bucket s3://… [--endpoint URL] [--region auto]
   celld start --bucket s3://… [--listen HOST:PORT] [--advertise HOST:PORT]
   celld diagnose --bucket s3://…     Fleet lease + peer probes
   celld bundle-check [--project DIR] Enforce Worker bundle ≤ 64 MiB
-  Docs: https://docs.clawql.com/learn/streams-getting-started
+  Docs: https://docs.ontologiql.com/learn/streams-getting-started
 
-Docs: https://docs.clawql.com/agent-setup
+Docs: https://docs.ontologiql.com/agent-setup
 `);
 }
 
@@ -789,7 +789,7 @@ async function main(): Promise<void> {
       networking: Boolean(flags.networking),
       offerDerp: Boolean(flags.offerDerp),
     });
-    console.log("ClawQL init complete\n");
+    console.log("Ontologiql init complete\n");
     console.log(`  Home:     ${result.home}`);
     console.log(`  Memory:   ${result.home}/Memory/`);
     console.log(`  Secrets:  ${result.providersVault}`);
@@ -801,8 +801,8 @@ async function main(): Promise<void> {
       console.log("  Vault:    synced to HashiCorp secret/clawql/providers");
     }
     console.log("\nNext:");
-    console.log("  npx clawql doctor --smoke");
-    console.log("  npx clawql mcp-config --write cursor");
+    console.log("  ontologiql doctor --smoke");
+    console.log("  ontologiql mcp-config --write cursor");
     console.log("  Restart your MCP client after config changes.\n");
     return;
   }
@@ -828,8 +828,8 @@ async function main(): Promise<void> {
       process.exitCode = await runSecurityCelld({ json: Boolean(flags.json) });
       return;
     }
-    console.error("Usage: clawql security inject --mode direct|indirect|multistep [--json]");
-    console.error("       clawql security celld [--json]");
+    console.error("Usage: ontologiql security inject --mode direct|indirect|multistep [--json]");
+    console.error("       ontologiql security celld [--json]");
     process.exitCode = 1;
     return;
   }
@@ -843,7 +843,7 @@ async function main(): Promise<void> {
       process.exitCode = await runSecretsSet(rest);
       return;
     }
-    console.error("Usage: clawql secrets list | clawql secrets set <provider> [value]");
+    console.error("Usage: ontologiql secrets list | ontologiql secrets set <provider> [value]");
     process.exitCode = 1;
     return;
   }
@@ -853,7 +853,7 @@ async function main(): Promise<void> {
       process.exitCode = await runOperatorStatus();
       return;
     }
-    console.error("Usage: clawql operator status");
+    console.error("Usage: ontologiql operator status");
     process.exitCode = 1;
     return;
   }
@@ -910,7 +910,7 @@ async function main(): Promise<void> {
       return;
     }
     console.error(
-      "Usage: clawql worm repair-dialect [--home <path>] [--reason <text>] [--session-id <id>] [--dry-run] [--confirm]"
+      "Usage: ontologiql worm repair-dialect [--home <path>] [--reason <text>] [--session-id <id>] [--dry-run] [--confirm]"
     );
     process.exitCode = 1;
     return;
@@ -925,7 +925,7 @@ async function main(): Promise<void> {
     if (subcmd === "remove") {
       const id = rest[0];
       if (!id) {
-        console.error("Usage: clawql sources remove <id>");
+        console.error("Usage: ontologiql sources remove <id>");
         process.exitCode = 1;
         return;
       }
@@ -973,7 +973,7 @@ async function main(): Promise<void> {
     if (subcmd === "approve") {
       const id = rest[0];
       if (!id) {
-        console.error("Usage: clawql sources approve <proposalId>");
+        console.error("Usage: ontologiql sources approve <proposalId>");
         process.exitCode = 1;
         return;
       }
@@ -983,7 +983,7 @@ async function main(): Promise<void> {
     if (subcmd === "decline") {
       const id = rest[0];
       if (!id) {
-        console.error("Usage: clawql sources decline <proposalId>");
+        console.error("Usage: ontologiql sources decline <proposalId>");
         process.exitCode = 1;
         return;
       }
@@ -991,7 +991,7 @@ async function main(): Promise<void> {
       return;
     }
     console.error(
-      "Usage: clawql sources list | add <url> | propose <url> [--commit] | approve <psp_…> | decline <psp_…> | remove <id>"
+      "Usage: ontologiql sources list | add <url> | propose <url> [--commit] | approve <psp_…> | decline <psp_…> | remove <id>"
     );
     process.exitCode = 1;
     return;
@@ -1006,7 +1006,7 @@ async function main(): Promise<void> {
       process.exitCode = await runToolkitShow(rest[0] ?? "");
       return;
     }
-    console.error("Usage: clawql toolkit list | show <id>");
+    console.error("Usage: ontologiql toolkit list | show <id>");
     process.exitCode = 1;
     return;
   }
@@ -1061,7 +1061,7 @@ async function main(): Promise<void> {
       process.exitCode = await runSyncStatusCmd();
       return;
     }
-    console.error("Usage: clawql sync init | ensure | push | pull | status");
+    console.error("Usage: ontologiql sync init | ensure | push | pull | status");
     process.exitCode = 1;
     return;
   }
@@ -1088,14 +1088,14 @@ async function main(): Promise<void> {
     if (subcmd === "edit") {
       const harness = typeof flags.harness === "string" ? flags.harness : rest[0];
       if (!harness) {
-        console.error("Usage: clawql sandbox edit --harness claude");
+        console.error("Usage: ontologiql sandbox edit --harness claude");
         process.exitCode = 1;
         return;
       }
       process.exitCode = await runSandboxEditCmd(harness, home);
       return;
     }
-    console.error("Usage: clawql sandbox init | verify | status | edit --harness <name>");
+    console.error("Usage: ontologiql sandbox init | verify | status | edit --harness <name>");
     process.exitCode = 1;
     return;
   }
@@ -1118,7 +1118,7 @@ async function main(): Promise<void> {
       process.exitCode = await runNetworkStatusCmd(home);
       return;
     }
-    console.error("Usage: clawql network init | verify | status");
+    console.error("Usage: ontologiql network init | verify | status");
     process.exitCode = 1;
     return;
   }
@@ -1340,13 +1340,13 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: clawql inference keys create --team <name> | list | revoke --id <vk_...>"
+        "Usage: ontologiql inference keys create --team <name> | list | revoke --id <vk_...>"
       );
       process.exitCode = 1;
       return;
     }
     console.error(
-      "Usage: clawql inference local-setup [--dry-run] | serve | complete | logs | trace | spend | export | finetune | escalation | pipeline | cache | fallback | keys | policy"
+      "Usage: ontologiql inference local-setup [--dry-run] | serve | complete | logs | trace | spend | export | finetune | escalation | pipeline | cache | fallback | keys | policy"
     );
     process.exitCode = 1;
     return;
@@ -1399,7 +1399,7 @@ async function main(): Promise<void> {
       process.exitCode = await runGatewayDestroy(opts);
       return;
     }
-    console.error("Usage: clawql gateway create | status | destroy --yes");
+    console.error("Usage: ontologiql gateway create | status | destroy --yes");
     process.exitCode = 1;
     return;
   }
@@ -1445,12 +1445,12 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: clawql streams celld install | dev | deploy | start | diagnose | bundle-check"
+        "Usage: ontologiql streams celld install | dev | deploy | start | diagnose | bundle-check"
       );
       process.exitCode = 1;
       return;
     }
-    console.error("Usage: clawql streams celld <subcommand>");
+    console.error("Usage: ontologiql streams celld <subcommand>");
     process.exitCode = 1;
     return;
   }
@@ -1682,7 +1682,7 @@ async function main(): Promise<void> {
         process.exitCode = await runPaymentsTaxEvidenceCmd(paymentsOpts);
         return;
       }
-      console.error("Usage: clawql payments accounting export | tax-evidence");
+      console.error("Usage: ontologiql payments accounting export | tax-evidence");
       process.exitCode = 1;
       return;
     }
@@ -1696,7 +1696,7 @@ async function main(): Promise<void> {
         process.exitCode = await runPaymentsTaxProfileShowCmd(paymentsOpts);
         return;
       }
-      console.error("Usage: clawql payments tax-profile set | show");
+      console.error("Usage: ontologiql payments tax-profile set | show");
       process.exitCode = 1;
       return;
     }
@@ -1751,7 +1751,7 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: clawql payments stripe setup | customer create | subscription create | invoice create | meter report | catalog ensure|validate | checkout create | webhook listen | webhook verify"
+        "Usage: ontologiql payments stripe setup | customer create | subscription create | invoice create | meter report | catalog ensure|validate | checkout create | webhook listen | webhook verify"
       );
       process.exitCode = 1;
       return;
@@ -1768,7 +1768,7 @@ async function main(): Promise<void> {
         process.exitCode = await runPaymentsOperatorKeyGenerateCmd(paymentsOpts);
         return;
       }
-      console.error("Usage: clawql payments operator-key generate [--json]");
+      console.error("Usage: ontologiql payments operator-key generate [--json]");
       process.exitCode = 1;
       return;
     }
@@ -1795,7 +1795,7 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: clawql payments x402 wallet setup | gate | gate list | verify | reconcile"
+        "Usage: ontologiql payments x402 wallet setup | gate | gate list | verify | reconcile"
       );
       process.exitCode = 1;
       return;
@@ -1819,7 +1819,7 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: clawql payments payout connect create | connect link | create | prefer"
+        "Usage: ontologiql payments payout connect create | connect link | create | prefer"
       );
       process.exitCode = 1;
       return;
@@ -1838,7 +1838,7 @@ async function main(): Promise<void> {
         process.exitCode = await runPaymentsRampAgentCardIssueCmd(paymentsOpts);
         return;
       }
-      console.error("Usage: clawql payments ramp fund create | card issue | agent-card issue");
+      console.error("Usage: ontologiql payments ramp fund create | card issue | agent-card issue");
       process.exitCode = 1;
       return;
     }
@@ -1860,7 +1860,7 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: clawql payments cloudflare-wallet handle resolve | virtual-wallet create|status|revoke"
+        "Usage: ontologiql payments cloudflare-wallet handle resolve | virtual-wallet create|status|revoke"
       );
       process.exitCode = 1;
       return;
@@ -1875,7 +1875,7 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: clawql payments offramp session | webhook --provider moonpay|transak --payload FILE [--signature …] [--process]"
+        "Usage: ontologiql payments offramp session | webhook --provider moonpay|transak --payload FILE [--signature …] [--process]"
       );
       process.exitCode = 1;
       return;
@@ -2004,7 +2004,7 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: clawql payments credits show | bank-link | topup | pay | link | qr | activity | transfer | request|invoice | directory | contacts | step-up"
+        "Usage: ontologiql payments credits show | bank-link | topup | pay | link | qr | activity | transfer | request|invoice | directory | contacts | step-up"
       );
       process.exitCode = 1;
       return;
@@ -2060,7 +2060,7 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: clawql payments org create|provision|report-usage|show|sso|invite|members|spend|allocate|distribute|suspend|remove"
+        "Usage: ontologiql payments org create|provision|report-usage|show|sso|invite|members|spend|allocate|distribute|suspend|remove"
       );
       process.exitCode = 1;
       return;
@@ -2092,13 +2092,13 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: clawql payments compensation balance|deposit|cashout|approve|confirm|cancel"
+        "Usage: ontologiql payments compensation balance|deposit|cashout|approve|confirm|cancel"
       );
       process.exitCode = 1;
       return;
     }
     console.error(
-      "Usage: clawql payments plan | usage | spend | audit | stripe | approve | operator-key | x402 | payout | ramp | cloudflare-wallet | offramp | credits | org | compensation"
+      "Usage: ontologiql payments plan | usage | spend | audit | stripe | approve | operator-key | x402 | payout | ramp | cloudflare-wallet | offramp | credits | org | compensation"
     );
     process.exitCode = 1;
     return;
@@ -2142,14 +2142,16 @@ async function main(): Promise<void> {
     if (subcmd === "verify") {
       const target = rest[0];
       if (!target) {
-        console.error("Usage: clawql release verify <bundle-dir|manifest.json|arweave-tx-id>");
+        console.error("Usage: ontologiql release verify <bundle-dir|manifest.json|arweave-tx-id>");
         process.exitCode = 1;
         return;
       }
       process.exitCode = await runReleaseVerify(target, releaseOpts.root);
       return;
     }
-    console.error("Usage: clawql release init | collect | manifest | publish | verify <target>");
+    console.error(
+      "Usage: ontologiql release init | collect | manifest | publish | verify <target>"
+    );
     process.exitCode = 1;
     return;
   }
@@ -2208,7 +2210,7 @@ async function main(): Promise<void> {
       return;
     }
     console.error(
-      "Usage: clawql ontology lint | generate --out DIR | init | create-entity <Name> | import --pack legal | scaffold --schema FILE | meta status|patterns|promote"
+      "Usage: ontologiql ontology lint | generate --out DIR | init | create-entity <Name> | import --pack legal | scaffold --schema FILE | meta status|patterns|promote"
     );
     process.exitCode = 1;
     return;
@@ -2233,7 +2235,7 @@ async function main(): Promise<void> {
       });
       return;
     }
-    console.error("Usage: clawql state migrate --from-files [--dry-run] [--home DIR] [--json]");
+    console.error("Usage: ontologiql state migrate --from-files [--dry-run] [--home DIR] [--json]");
     process.exitCode = 1;
     return;
   }
@@ -2267,7 +2269,7 @@ async function main(): Promise<void> {
       return;
     }
     console.error(
-      "Usage: clawql memory lint [--check-stale] [--open-prs] | migrate --okf-version 0.2 | query --filter EXPR | rebuild [--vault DIR]"
+      "Usage: ontologiql memory lint [--check-stale] [--open-prs] | migrate --okf-version 0.2 | query --filter EXPR | rebuild [--vault DIR]"
     );
     process.exitCode = 1;
     return;
@@ -2300,8 +2302,8 @@ async function main(): Promise<void> {
   }
 
   if (cmd === "install") {
-    console.log("Run: curl -fsSL https://clawql.com/install | bash");
-    console.log("Or: npm install -g clawql-mcp && clawql onboard");
+    console.log("Run: curl -fsSL https://ontologiql.com/install | bash");
+    console.log("Or: npm install -g clawql-mcp && ontologiql onboard");
     return;
   }
 

@@ -60,7 +60,7 @@ export async function runDoctor(
   if (nodeMajor >= 22) {
     checks.push({ level: "ok", message: `Node ${process.version} (>= 22)` });
   } else {
-    checks.push({ level: "warn", message: `Node ${process.version} — ClawQL requires >= 22` });
+    checks.push({ level: "warn", message: `Node ${process.version} — Ontologiql requires >= 22` });
   }
 
   // Audit 2.14: check the local binary only — never `npx` (network / unpinned).
@@ -94,12 +94,12 @@ export async function runDoctor(
   }
 
   if (existsSync(home)) {
-    checks.push({ level: "ok", message: `ClawQL home: ${home}` });
+    checks.push({ level: "ok", message: `Ontologiql home: ${home}` });
   } else {
     checks.push({
       level: "warn",
-      message: `ClawQL home missing: ${home}`,
-      detail: "Run: npx clawql init",
+      message: `Ontologiql home missing: ${home}`,
+      detail: "Run: ontologiql init",
     });
   }
 
@@ -126,7 +126,7 @@ export async function runDoctor(
     checks.push({
       level: "warn",
       message: "clawql.env not found",
-      detail: "Run: npx clawql init",
+      detail: "Run: ontologiql init",
     });
   }
 
@@ -154,7 +154,7 @@ export async function runDoctor(
       level: "warn",
       message: "Outbound payment approve: CLAWQL_IN_HARNESS is advisory (audit Z4)",
       detail:
-        "An unsandboxed agent can unset the marker and read CLAWQL_HOME. Prefer human-approved OIDC from a separate session/device (console), or sandbox agent shells so they cannot see the ClawQL folder.",
+        "An unsandboxed agent can unset the marker and read CLAWQL_HOME. Prefer human-approved OIDC from a separate session/device (console), or sandbox agent shells so they cannot see the ~/.ClawQL folder.",
     });
   }
 
@@ -180,13 +180,13 @@ export async function runDoctor(
     checks.push({
       level: "warn",
       message: "CLAWQL_OBSIDIAN_VAULT_PATH unset",
-      detail: `Run clawql init or set CLAWQL_OBSIDIAN_VAULT_PATH=${home}`,
+      detail: `Run ontologiql init or set CLAWQL_OBSIDIAN_VAULT_PATH=${home}`,
     });
   } else {
     checks.push({
       level: "warn",
       message: "Memory vault not configured",
-      detail: "clawql init creates ~/.ClawQL and sets CLAWQL_OBSIDIAN_VAULT_PATH to that home",
+      detail: "ontologiql init creates ~/.ClawQL and sets CLAWQL_OBSIDIAN_VAULT_PATH to that home",
     });
   }
 
@@ -208,7 +208,7 @@ export async function runDoctor(
         checks.push({
           level: "warn",
           message: `Missing default-stack secret: ${entry.label}`,
-          detail: `npx clawql init --interactive`,
+          detail: `ontologiql init --interactive`,
         });
       }
     }
@@ -216,7 +216,7 @@ export async function runDoctor(
     checks.push({
       level: "warn",
       message: "No local provider secrets vault",
-      detail: "Run: npx clawql init --interactive (secrets → vault/providers.json)",
+      detail: "Run: ontologiql init --interactive (secrets → vault/providers.json)",
     });
     for (const entry of DEFAULT_STACK_VAULT_ENTRIES) {
       const hasEnv = entry.envAliases.some((a) => process.env[a]?.trim());
@@ -237,7 +237,7 @@ export async function runDoctor(
     checks.push({
       level: "ok",
       message:
-        "HashiCorp Vault env set — clawql init --push-vault syncs to secret/clawql/providers",
+        "HashiCorp Vault env set — ontologiql init --push-vault syncs to secret/clawql/providers",
     });
   }
 
@@ -286,7 +286,7 @@ export async function runDoctor(
     checks.push({
       level: "ok",
       message: "MCP smoke: not run",
-      detail: "clawql doctor --smoke",
+      detail: "ontologiql doctor --smoke",
     });
   }
 
@@ -294,7 +294,7 @@ export async function runDoctor(
 }
 
 export function formatDoctorReport(report: DoctorReport, verbose = false): string {
-  const lines: string[] = ["ClawQL doctor", ""];
+  const lines: string[] = ["Ontologiql doctor", ""];
   for (const c of report.checks) {
     const icon = c.level === "ok" ? "✓" : c.level === "warn" ? "!" : "✗";
     lines.push(`  ${icon} ${c.message}`);
@@ -307,11 +307,11 @@ export function formatDoctorReport(report: DoctorReport, verbose = false): strin
   lines.push(
     "",
     "Next:",
-    "  npx clawql init --interactive",
-    "  npx clawql doctor --smoke",
-    "  npx clawql security celld --json",
-    "  npx clawql mcp-config --write cursor",
-    "  https://docs.clawql.com/agent-setup",
+    "  ontologiql init --interactive",
+    "  ontologiql doctor --smoke",
+    "  ontologiql security celld --json",
+    "  ontologiql mcp-config --write cursor",
+    "  https://docs.ontologiql.com/agent-setup",
     ""
   );
   return lines.join("\n");

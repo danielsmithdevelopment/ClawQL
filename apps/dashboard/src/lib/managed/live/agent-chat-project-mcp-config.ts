@@ -101,7 +101,7 @@ export function parseProjectMcpServersInput(raw: unknown): AgentChatProjectMcpSe
         .trim()
         .toLowerCase();
       if (rawName === "clawql") {
-        throw new Error("The name clawql is reserved for the ClawQL gateway.");
+        throw new Error("The name clawql is reserved for the Ontologiql gateway.");
       }
     }
     if (item && typeof item === "object" && "command" in item) {

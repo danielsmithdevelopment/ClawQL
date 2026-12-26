@@ -69,7 +69,7 @@ Repo **`.cursor/mcp.json`** + the install hook write the **`node …/bin/clawql-
 ### 1. Cloudflare account
 
 1. **Enable R2** in the Cloudflare dashboard (R2 → subscribe / purchase — free tier is enough).  
-   Until R2 is enabled, `clawql sync ensure` fails with Cloudflare error **10042**: _Please enable R2 through the Cloudflare Dashboard._
+   Until R2 is enabled, `ontologiql sync ensure` fails with Cloudflare error **10042**: _Please enable R2 through the Cloudflare Dashboard._
 2. Note your **Account ID** (32-char hex) — used as `CLAWQL_R2_ACCOUNT_ID`.
 3. Create an **R2 S3 API token**: **R2 → Manage R2 API Tokens**.
    - Prefer **Admin Read & Write** so ensure can create buckets via the S3 API.
@@ -217,7 +217,7 @@ Enable ClawQL end-to-end on this Cloud Agent:
 2. node bin/clawql.mjs sync ensure --yes
 3. node bin/clawql.mjs sync pull
 4. memory_ingest a short test note, then memory_recall for it
-5. memory_sync with direction auto (or clawql sync push)
+5. memory_sync with direction auto (or ontologiql sync push)
 Report what succeeded and any missing secrets.
 Never print secret values. If R2 returns 10042, tell me to enable R2 in the Cloudflare dashboard.
 If TLS to {accountId}.r2.cloudflarestorage.com fails right after enabling R2, wait and retry — do not rotate keys unless paste whitespace is wrong.
@@ -238,7 +238,7 @@ If TLS to {accountId}.r2.cloudflarestorage.com fails right after enabling R2, wa
 | ClawQL MCP “failed during live tool discovery”                                             | Broken stdio launch: `npx -p clawql-mcp clawql-mcp`                                            | Prefer **`node /workspace/bin/clawql-mcp.mjs`** (this repo) or **`npx -y clawql-mcp`** (see §0); re-add MCP; new run                                       |
 | New chat has empty vault / no `mcp.json` yet                                               | Install still running or first boot                                                            | Wait for install; secrets must allow `sync pull`; then `memory_sync` `{ "direction": "pull" }`                                                             |
 | `sync status` / `memory_sync` remote count ≪ R2 object count under `Memory/`               | Truncated or stale **manifest** (pull ignores orphan objects)                                  | Rebuild manifest from object listing — [Team vault sync](./team-vault-sync.md#troubleshooting); ensure build includes merge-on-push                        |
-| `doctor` warns about GitHub/Slack/…                                                        | Provider vault empty                                                                           | Optional for memory sync; add tokens via Secrets or `clawql secrets set` for `execute`                                                                     |
+| `doctor` warns about GitHub/Slack/…                                                        | Provider vault empty                                                                           | Optional for memory sync; add tokens via Secrets or `ontologiql secrets set` for `execute`                                                                 |
 | REST upload to R2 works, S3 SDK fails                                                      | Same as TLS row — ClawQL sync uses the S3-compatible endpoint                                  | Fix S3 endpoint TLS/credentials; REST success only proves the bucket exists                                                                                |
 
 ### Quick TLS probe (no secrets printed)
@@ -256,7 +256,7 @@ curl -4 -sS -o /dev/null -w 'http=%{http_code} err=%{errormsg}\n' --connect-time
 
 | Check                                   | Expected                                        |
 | --------------------------------------- | ----------------------------------------------- |
-| `clawql doctor` / `--smoke`             | Exit 0; tools/list + search pass                |
+| `ontologiql doctor` / `--smoke`         | Exit 0; tools/list + search pass                |
 | `sync ensure`                           | Bucket `clawql-team-vault` exists               |
 | `memory_ingest`                         | Note under `Memory/*.md`                        |
 | `memory_recall`                         | Hits that note                                  |

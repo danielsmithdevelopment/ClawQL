@@ -13,8 +13,8 @@ import { scriptSrcFromBodies, wwwJsonLdScriptBodies } from './csp-script-hashes.
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const publicDir = path.join(__dirname, '../public')
 const repoRoot = path.resolve(__dirname, '../../..')
-const origin = (process.env.NEXT_PUBLIC_SITE_URL || 'https://clawql.com').replace(/\/$/, '')
-const docs = 'https://docs.clawql.com'
+const origin = (process.env.NEXT_PUBLIC_SITE_URL || 'https://ontologiql.com').replace(/\/$/, '')
+const docs = 'https://docs.ontologiql.com'
 const VERSION = '8.0.0'
 const NPM_PKG = 'clawql-mcp'
 const MCP_NAME = 'io.github.danielsmithdevelopment/clawql-mcp'
@@ -38,7 +38,7 @@ const ROBOTS_AGENTS = [
 const publicMcpUrl = (
   process.env.NEXT_PUBLIC_MCP_STREAMABLE_HTTP_URL ||
   process.env.MCP_SERVER_CARD_STREAMABLE_HTTP_URL ||
-  (/\bclawql\.com$/i.test(new URL(origin.includes('://') ? origin : `https://${origin}`).hostname)
+  (/\b(?:ontologiql|clawql)\.com$/i.test(new URL(origin.includes('://') ? origin : `https://${origin}`).hostname)
     ? `${origin}/mcp`
     : '')
 ).trim()
@@ -67,15 +67,15 @@ function buildArdEntries() {
   return [
     {
       identifier: `urn:air:${host}:mcp:server-card`,
-      displayName: 'ClawQL MCP server card',
+      displayName: 'Ontologiql MCP server card',
       type: 'application/mcp-server-card+json',
       url: `${origin}/.well-known/mcp/server-card.json`,
-      description: 'SEP server-card for ClawQL MCP (stdio + optional Streamable HTTP).',
+      description: 'SEP server-card for Ontologiql MCP (stdio + optional Streamable HTTP).',
       capabilities: ['search', 'execute', 'memory_ingest', 'memory_recall'],
       tags: ['mcp', 'openapi', 'gateway'],
       version: VERSION,
       representativeQueries: [
-        'how do I install ClawQL MCP',
+        'how do I install Ontologiql MCP',
         'OpenAPI to MCP search and execute',
         'self-host clawql streamable http',
       ],
@@ -83,7 +83,7 @@ function buildArdEntries() {
     },
     {
       identifier: `urn:air:${host}:mcp:server-json`,
-      displayName: 'ClawQL MCP Registry server.json',
+      displayName: 'Ontologiql MCP Registry server.json',
       type: 'application/json',
       url: `${origin}/.well-known/mcp/server.json`,
       description: 'MCP Registry–shaped server.json for npm clawql-mcp packages.',
@@ -94,7 +94,7 @@ function buildArdEntries() {
     },
     {
       identifier: `urn:air:${host}:api:openapi`,
-      displayName: 'ClawQL OpenAPI (docs)',
+      displayName: 'Ontologiql OpenAPI (docs)',
       type: 'application/openapi+json',
       url: `${docs}/openapi.json`,
       description: 'Canonical docs OpenAPI; marketing /openapi.json is a discovery pointer.',
@@ -104,30 +104,30 @@ function buildArdEntries() {
     },
     {
       identifier: `urn:air:${host}:docs:llms`,
-      displayName: 'ClawQL llms.txt',
+      displayName: 'Ontologiql llms.txt',
       type: 'text/plain',
       url: `${origin}/llms.txt`,
-      description: 'Agent site index for clawql.com.',
+      description: 'Agent site index for ontologiql.com.',
       tags: ['llms.txt', 'discovery'],
       representativeQueries: ['clawql llms.txt', 'clawql agent documentation index'],
       trustManifest: trust,
     },
     {
       identifier: `urn:air:${host}:skills:index`,
-      displayName: 'ClawQL agent skills index',
+      displayName: 'Ontologiql agent skills index',
       type: 'application/json',
       url: `${origin}/.well-known/agent-skills/index.json`,
-      description: 'Agent Skills index with digests for core ClawQL workflows.',
+      description: 'Agent Skills index with digests for core Ontologiql workflows.',
       tags: ['skills', 'agents'],
       representativeQueries: ['clawql agent skills', 'clawql search execute skill'],
       trustManifest: trust,
     },
     {
       identifier: `urn:air:${host}:docs:site`,
-      displayName: 'ClawQL documentation',
+      displayName: 'Ontologiql documentation',
       type: 'text/html',
       url: docs,
-      description: 'Primary documentation host (docs.clawql.com).',
+      description: 'Primary documentation host (docs.ontologiql.com).',
       tags: ['docs'],
       representativeQueries: ['clawql getting started', 'clawql mcp tools documentation'],
       trustManifest: trust,
@@ -206,7 +206,7 @@ function buildAuthMd() {
 
 Agent authentication and registration discovery for **${origin}**.
 
-ClawQL is an MCP platform. **Self-host Streamable HTTP** with \`npx -p ${NPM_PKG} clawql-mcp-http\` (path \`/mcp\`, OAuth + RFC 9728 when enabled). Public discovery MCP (install/docs tools only): \`${discoveryMcp}\`. Full product MCP is self-hosted — \`${docs}/mcp\` is documentation HTML, not the product binary.
+Ontologiql is an MCP platform. **Self-host Streamable HTTP** with \`npx -p ${NPM_PKG} clawql-mcp-http\` (path \`/mcp\`, OAuth + RFC 9728 when enabled). Public discovery MCP (install/docs tools only): \`${discoveryMcp}\`. Full product MCP is self-hosted — \`${docs}/mcp\` is documentation HTML, not the product binary.
 
 ## Install (CLI)
 
@@ -223,7 +223,7 @@ Public discovery MCP: ${discoveryMcp}
 
 ## Audience
 
-Software agents connecting to ClawQL MCP tools (\`search\`, \`execute\`, \`memory_*\`, optional IDP tools).
+Software agents connecting to Ontologiql MCP tools (\`search\`, \`execute\`, \`memory_*\`, optional IDP tools).
 
 ## OAuth Protected Resource
 
@@ -246,15 +246,15 @@ Hosted accounts: [${origin}/signup/](${origin}/signup/) (early access waitlist).
 ${JSON.stringify({ agent_auth: agentAuth }, null, 2)}
 \`\`\`
 `
-  return withMarkdownFrontmatter('auth.md · ClawQL', body, {
+  return withMarkdownFrontmatter('auth.md · Ontologiql', body, {
     canonical: `${origin}/auth.md`,
-    description: 'Agent authentication and MCP registration discovery for ClawQL.',
+    description: 'Agent authentication and MCP registration discovery for Ontologiql.',
     fields: { agent_auth: agentAuth },
   })
 }
 
 function buildPricingMd() {
-  const body = `# Pricing · ClawQL
+  const body = `# Pricing · Ontologiql
 
 > Open source self-host is free forever (Apache 2.0). Managed tiers share one MCP endpoint URL.
 
@@ -278,16 +278,16 @@ function buildPricingMd() {
 
 See also: ${origin}/llms.txt · ${docs}/llms.txt
 `
-  return withMarkdownFrontmatter('Pricing · ClawQL', body, {
+  return withMarkdownFrontmatter('Pricing · Ontologiql', body, {
     canonical: `${origin}/pricing.md`,
-    description: 'ClawQL pricing — open source free forever; managed early access.',
+    description: 'Ontologiql pricing — open source free forever; managed early access.',
   })
 }
 
 function buildHomeMd() {
-  const body = `# ClawQL — Agentic Infrastructure for Regulated Industries
+  const body = `# Ontologiql — Agentic Infrastructure for Regulated Industries
 
-ClawQL is agentic infrastructure for production work in regulated industries — Protocol Fabric (anything to MCP to anything), Streams, structured memory, optional hardware attestation (clawql-tee; software-simulated today), and hash-chained WORM audit. Self-host free on Apache 2.0 or request early access.
+Ontologiql is agentic infrastructure for production work in regulated industries — Protocol Fabric (anything to MCP to anything), Streams, structured memory, optional hardware attestation (clawql-tee; software-simulated today), and hash-chained WORM audit. Self-host free on Apache 2.0 or request early access.
 
 ## Install (official CLI)
 
@@ -317,7 +317,7 @@ One-line installer: \`curl -fsSL ${origin}/install | bash\`
 - Getting started: ${docs}/getting-started
 - Pricing: ${origin}/pricing/ · ${origin}/pricing.md
 - Benchmarks: ${origin}/benchmarks/
-- Contact: ${origin}/contact/ · mailto:hello@clawql.com
+- Contact: ${origin}/contact/ · mailto:hello@ontologiql.com
 - Sign up: ${origin}/signup/
 - Agents: ${origin}/agents/
 - Streams (Protocol Fabric): ${origin}/streams/
@@ -325,17 +325,17 @@ One-line installer: \`curl -fsSL ${origin}/install | bash\`
 - GitHub: https://github.com/danielsmithdevelopment/ClawQL
 - npm: https://www.npmjs.com/package/${NPM_PKG}
 `
-  return withMarkdownFrontmatter('ClawQL', body, {
+  return withMarkdownFrontmatter('Ontologiql', body, {
     canonical: `${origin}/index.md`,
     description:
-      'ClawQL — Agentic Gateway for Auditable Production AI. OpenAPI → MCP, CLI, Streams, vault memory.',
+      'Ontologiql — Agentic Gateway for Auditable Production AI. OpenAPI → MCP, CLI, Streams, vault memory.',
   })
 }
 
 function buildContactMd() {
-  const body = `# Contact · ClawQL
+  const body = `# Contact · Ontologiql
 
-Email: [hello@clawql.com](mailto:hello@clawql.com)
+Email: [hello@ontologiql.com](mailto:hello@ontologiql.com)
 
 - Product / early access: ${origin}/signup/
 - Security: see ${origin}/security/ and ${docs}/security
@@ -344,9 +344,9 @@ Email: [hello@clawql.com](mailto:hello@clawql.com)
 
 Postal / legal correspondence is handled via email for early-access operations. There is no public walk-in office.
 `
-  return withMarkdownFrontmatter('Contact · ClawQL', body, {
+  return withMarkdownFrontmatter('Contact · Ontologiql', body, {
     canonical: `${origin}/contact.md`,
-    description: 'Contact ClawQL — product, partnerships, and security.',
+    description: 'Contact Ontologiql — product, partnerships, and security.',
   })
 }
 
@@ -359,16 +359,16 @@ function getAgentMarkdownMap() {
     '/index': home,
     '/pricing': pricing,
     '/contact': contact,
-    '/about': `# About · ClawQL\n\nClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI — Regional Hubs, Dedicated Virtual Gateways, and Edge swarm.\n\nSee ${origin}/about/.\n\nContact: ${origin}/contact/ · hello@clawql.com\n`,
-    '/benchmarks': `# Benchmarks · ClawQL\n\nEqual-arm multi-gateway and Cloudflare multiturn boards live at ${origin}/benchmarks/.\n\nDurability and kill-mid-write evidence: ${docs}/benchmarks/durability-proof/STATUS\n`,
-    '/agents': `# Agentic Platform · ClawQL\n\nStreams + ontology + /mcp-ui + TEE. See ${origin}/agents/.\n`,
-    '/streams': `# ClawQL Streams\n\nEvent-driven agents + Protocol Fabric (Core + mcp-api-adapter). Fabric: ${origin}/streams/#fabric\n\nDocs: ${docs}/streams/clawql-streams · ${docs}/mcp/protocol-fabric\n`,
-    '/security': `# ClawQL Security\n\nDefense-in-depth for agentic production. See ${origin}/security/.\n\nDocs: ${docs}/security\n`,
+    '/about': `# About · Ontologiql\n\nClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI — Regional Hubs, Dedicated Virtual Gateways, and Edge swarm.\n\nSee ${origin}/about/.\n\nContact: ${origin}/contact/ · hello@ontologiql.com\n`,
+    '/benchmarks': `# Benchmarks · Ontologiql\n\nEqual-arm multi-gateway and Cloudflare multiturn boards live at ${origin}/benchmarks/.\n\nDurability and kill-mid-write evidence: ${docs}/benchmarks/durability-proof/STATUS\n`,
+    '/agents': `# Agentic Platform · Ontologiql\n\nStreams + ontology + /mcp-ui + TEE. See ${origin}/agents/.\n`,
+    '/streams': `# Ontologiql Streams\n\nEvent-driven agents + Protocol Fabric (Core + mcp-api-adapter). Fabric: ${origin}/streams/#fabric\n\nDocs: ${docs}/streams/clawql-streams · ${docs}/mcp/protocol-fabric\n`,
+    '/security': `# Ontologiql Security\n\nDefense-in-depth for agentic production. See ${origin}/security/.\n\nDocs: ${docs}/security\n`,
     '/durability': `# Durability\n\nCrash durability narrative with lab evidence. See ${origin}/durability/.\n`,
     '/governance': `# Governance\n\nOutside-the-agent tool-call controls. See ${origin}/governance/.\n`,
     '/ontology': `# Ontology\n\nClawQL's ontology layer — typed entities, relationships, actions. See ${origin}/ontology/.\n`,
     '/data-handling': `# How we handle your data\n\nPractical data-handling narrative. See ${origin}/data-handling/.\n`,
-    '/cloud': `# ClawQL Cloud\n\nManaged hosting early access. See ${origin}/cloud/.\n`,
+    '/cloud': `# Ontologiql Cloud\n\nManaged hosting early access. See ${origin}/cloud/.\n`,
     '/integrations': `# Integrations\n\nMCP clients, providers, IDP, inference, ops. See ${origin}/integrations/.\n`,
     '/inference': `# Inference\n\nOpenAI-compatible /v1 control plane. See ${origin}/inference/.\n\nDocs: ${docs}/getting-started/inference\n`,
     '/enterprise': `# Enterprise\n\nRegulated-buyer overview. See ${origin}/enterprise/.\n`,
@@ -376,7 +376,7 @@ function getAgentMarkdownMap() {
     '/inference/gtm': `# Inference-first GTM playbook\n\nSee ${origin}/inference/gtm/.\n`,
     '/enterprise/gtm': `# Enterprise GTM playbook\n\nSee ${origin}/enterprise/gtm/.\n`,
     '/signup': `# Sign up\n\n${origin}/signup/\n`,
-    '/privacy-policy': `# Privacy Policy\n\n${origin}/privacy-policy/\n\nContact: hello@clawql.com\n`,
+    '/privacy-policy': `# Privacy Policy\n\n${origin}/privacy-policy/\n\nContact: hello@ontologiql.com\n`,
     '/industries': `# Industries\n\n${origin}/industries/\n`,
     '/status': `# Status\n\n${origin}/status/\n`,
     '/auth': buildAuthMd(),
@@ -389,7 +389,7 @@ function buildSkillsIndex() {
     {
       dir: 'clawql-search-workflows',
       name: 'clawql-search-workflows',
-      description: 'Use ClawQL search to discover correct operationIds before execute calls.',
+      description: 'Use Ontologiql search to discover correct operationIds before execute calls.',
     },
     {
       dir: 'clawql-execute-workflows',
@@ -491,7 +491,7 @@ const serverCard = {
   version: VERSION,
   description:
     'Agentic Gateway / Protocol Fabric MCP — search, execute, skills, vault memory. Install: npx clawql-mcp; HTTP: npx -p clawql-mcp clawql-mcp-http.',
-  title: 'ClawQL',
+  title: 'Ontologiql',
   websiteUrl: origin,
   repository: {
     type: 'git',
@@ -514,7 +514,7 @@ writeJson(path.join(publicDir, '.well-known/mcp/server-card.json'), serverCard)
 const serverJson = {
   $schema: 'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json',
   name: MCP_NAME,
-  title: 'ClawQL',
+  title: 'Ontologiql',
   description: 'OpenAPI/Discovery → MCP search + execute with optional vault memory and governance.',
   websiteUrl: origin,
   repository: {
@@ -567,12 +567,12 @@ if (publicMcpUrl) {
 }
 
 writeJson(path.join(publicDir, '.well-known/agent-card.json'), {
-  name: 'ClawQL',
+  name: 'Ontologiql',
   description:
     'Agentic Gateway for Auditable Production AI — MCP search, execute, vault memory, optional IDP, and agentic commerce discovery.',
   version: VERSION,
   url: publicMcpUrl || `${docs}/getting-started`,
-  provider: { organization: 'ClawQL', url: origin },
+  provider: { organization: 'Ontologiql', url: origin },
   capabilities: {
     streaming: true,
     pushNotifications: false,
@@ -580,7 +580,7 @@ writeJson(path.join(publicDir, '.well-known/agent-card.json'), {
       {
         uri: 'https://github.com/google-agentic-commerce/ap2/tree/v0.1',
         description:
-          'ClawQL marketing-site commerce discovery — merchant role; live adapters on self-hosted ClawQL / docs stubs.',
+          'Ontologiql marketing-site commerce discovery — merchant role; live adapters on self-hosted Ontologiql / docs stubs.',
         params: { roles: ['merchant'] },
       },
     ],
@@ -634,11 +634,11 @@ writeJson(path.join(publicDir, '.well-known/api-catalog'), {
 const ardEntries = buildArdEntries()
 const aiCatalog = {
   specVersion: '1.0',
-  name: 'ClawQL',
-  description: 'Agent-facing resources for ClawQL (MCP, docs, OpenAPI, skills, payments discovery).',
+  name: 'Ontologiql',
+  description: 'Agent-facing resources for Ontologiql (MCP, docs, OpenAPI, skills, payments discovery).',
   homepage: origin,
   host: {
-    displayName: 'ClawQL',
+    displayName: 'Ontologiql',
     identifier: `did:web:${new URL(origin.includes('://') ? origin : `https://${origin}`).hostname}`,
     documentationUrl: docs,
   },
@@ -681,14 +681,14 @@ writeJson(path.join(publicDir, '.well-known/oauth-protected-resource'), {
   authorization_servers: [googleOidc.issuer],
   scopes_supported: googleOidc.scopes_supported,
   bearer_methods_supported: ['header'],
-  resource_name: 'ClawQL',
+  resource_name: 'Ontologiql',
   resource_documentation: `${docs}/spec-configuration`,
 })
 
 writeJson(path.join(publicDir, '.well-known/payments.json'), {
-  name: 'ClawQL',
+  name: 'Ontologiql',
   description:
-    'Marketing-site payment discovery. Live Stripe/x402/MPP rails run on self-hosted ClawQL; see docs.clawql.com/.well-known/payments.json for protocol stubs.',
+    'Marketing-site payment discovery. Live Stripe/x402/MPP rails run on self-hosted Ontologiql; see docs.ontologiql.com/.well-known/payments.json for protocol stubs.',
   pricing: `${origin}/pricing/`,
   signup: `${origin}/signup/`,
   documentation: `${docs}/payments/clawql-payments`,
@@ -725,7 +725,7 @@ writeJson(path.join(publicDir, '.well-known/ucp'), {
       ],
     },
   },
-  note: 'Discovery stub for clawql.com; checkout adapters run on self-hosted ClawQL.',
+  note: 'Discovery stub for ontologiql.com; checkout adapters run on self-hosted Ontologiql.',
 })
 
 writeJson(path.join(publicDir, '.well-known/acp.json'), {
@@ -740,18 +740,18 @@ writeJson(path.join(publicDir, '.well-known/acp.json'), {
   capabilities: {
     services: ['checkout', 'orders', 'delegate_payment'],
   },
-  note: 'Discovery stub for clawql.com; live ACP adapters are self-hosted.',
+  note: 'Discovery stub for ontologiql.com; live ACP adapters are self-hosted.',
 })
 
 // Thin OpenAPI pointer so marketing-host scanners find a schema (full commerce OpenAPI on docs).
 writeJson(path.join(publicDir, 'openapi.json'), {
   openapi: '3.1.0',
   info: {
-    title: 'ClawQL discovery',
+    title: 'Ontologiql discovery',
     version: VERSION,
     description:
-      'Marketing-site OpenAPI pointer. ClawQL turns *your* OpenAPI into MCP tools. Canonical docs OpenAPI (commerce/discovery): https://docs.clawql.com/openapi.json. Self-host MCP: npx clawql-mcp.',
-    contact: { name: 'ClawQL', email: 'hello@clawql.com', url: `${origin}/contact/` },
+      'Marketing-site OpenAPI pointer. Ontologiql turns *your* OpenAPI into MCP tools. Canonical docs OpenAPI (commerce/discovery): https://docs.ontologiql.com/openapi.json. Self-host MCP: npx clawql-mcp.',
+    contact: { name: 'Ontologiql', email: 'hello@ontologiql.com', url: `${origin}/contact/` },
     license: { name: 'Apache-2.0', url: 'https://www.apache.org/licenses/LICENSE-2.0.html' },
   },
   servers: [{ url: origin, description: 'Marketing site' }],
@@ -760,7 +760,7 @@ writeJson(path.join(publicDir, 'openapi.json'), {
       get: {
         operationId: 'clawqlSiteHealth',
         summary: 'Marketing site health probe',
-        description: 'Lightweight liveness for the clawql.com static site / edge.',
+        description: 'Lightweight liveness for the ontologiql.com static site / edge.',
         responses: {
           '200': {
             description: 'OK',
@@ -803,7 +803,7 @@ writeJson(path.join(publicDir, 'openapi.json'), {
     },
   },
   externalDocs: {
-    description: 'ClawQL documentation OpenAPI',
+    description: 'Ontologiql documentation OpenAPI',
     url: `${docs}/openapi.json`,
   },
 })
@@ -827,7 +827,7 @@ writeText(
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
   Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
-  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://formsubmit.co; img-src 'self' data: https:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; ${scriptSrc}; connect-src 'self' https://docs.clawql.com https://gateway.clawql.app; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://formsubmit.co; img-src 'self' data: https:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; ${scriptSrc}; connect-src 'self' https://docs.ontologiql.com https://cloud.ontologiql.com https://gateway.clawql.app; upgrade-insecure-requests
   Link: ${linkHeader}
 
 /index.md
@@ -897,7 +897,7 @@ writeText(
 
 writeText(
   path.join(publicDir, 'llms.txt'),
-  `# ClawQL
+  `# Ontologiql
 
 > Agentic Gateway for Auditable Production AI — OpenAPI → MCP, CLI, Streams, vault memory. Self-host free (Apache 2.0).
 
@@ -956,8 +956,10 @@ if (fs.existsSync(installSrc)) {
 writeText(
   path.join(publicDir, '_redirects'),
   [
-    '# Apex is canonical; www should 301 here (Cloudflare Pages / Redirect Rules).',
-    'https://www.clawql.com/* https://clawql.com/:splat 301',
+    '# Page-by-page permanent redirects from legacy hosts and www to canonical apex ontologiql.com.',
+    'https://www.ontologiql.com/* https://ontologiql.com/:splat 308',
+    'https://clawql.com/* https://ontologiql.com/:splat 308',
+    'https://www.clawql.com/* https://ontologiql.com/:splat 308',
     '/install.sh /install 301',
     '/protocol-fabric /streams 301',
     '/protocol-fabric/ /streams 301',

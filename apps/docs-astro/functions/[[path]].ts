@@ -10,7 +10,11 @@ import {
   normalizePath,
   shouldPassThroughForMarkdown,
 } from "./markdown-negotiate";
-import { applyDirectHostRobots, publicOrigin } from "./request-origin.ts";
+import {
+  applyDirectHostRobots,
+  legacyDocsRedirectResponse,
+  publicOrigin,
+} from "./request-origin.ts";
 
 interface Env {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
@@ -58,6 +62,8 @@ export async function onRequestGet(context: {
   next: () => Promise<Response>;
   env: Env;
 }) {
+  const legacyRedirect = legacyDocsRedirectResponse(context.request);
+  if (legacyRedirect) return legacyRedirect;
   const { origin, viaProxy } = publicOrigin(context.request);
   const accept = context.request.headers.get("accept") ?? "";
   if (!/\btext\/markdown\b/i.test(accept)) {

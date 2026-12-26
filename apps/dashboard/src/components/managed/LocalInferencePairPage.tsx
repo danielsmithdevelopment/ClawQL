@@ -62,7 +62,7 @@ export function LocalInferencePairPage() {
       title="Pair this phone"
       description={
         httpsUrl
-          ? "This phone already knows the organization and endpoint. Join the tailnet, verify the node from this device, then add ClawQL Cloud to the home screen."
+          ? "This phone already knows the organization and endpoint. Join the tailnet, verify the node from this device, then add Ontologiql Cloud to the home screen."
           : pairingFailed
             ? recovery
             : "Opening the pairing code from the computer."
@@ -218,7 +218,7 @@ export function LocalInferencePairPage() {
                   void installEvent.prompt();
                 }}
               >
-                Install ClawQL Cloud
+                Install Ontologiql Cloud
               </Button>
             ) : (
               <p className="mt-2 text-sm">

@@ -320,7 +320,7 @@ export function achTopupLiveLayer(
             payment_method_types: ["us_bank_account" as const],
             confirm: true,
             off_session: true,
-            description: input.description?.trim() || "ClawQL credit top-up",
+            description: input.description?.trim() || "Ontologiql credit top-up",
             metadata,
           };
 

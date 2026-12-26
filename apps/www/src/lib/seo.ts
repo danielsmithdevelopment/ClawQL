@@ -36,10 +36,10 @@ export function pageMetadata({ title, description, path, absoluteTitle }: PageMe
     },
     openGraph: {
       type: 'website',
-      title: absoluteTitle ?? `${title} · ClawQL`,
+      title: absoluteTitle ?? `${title} · Ontologiql`,
       description,
       url: canonicalPath,
-      siteName: 'ClawQL',
+      siteName: 'Ontologiql',
       locale: 'en_US',
       images: [
         {
@@ -52,7 +52,7 @@ export function pageMetadata({ title, description, path, absoluteTitle }: PageMe
     },
     twitter: {
       card: 'summary_large_image',
-      title: absoluteTitle ?? `${title} · ClawQL`,
+      title: absoluteTitle ?? `${title} · Ontologiql`,
       description,
       images: [DEFAULT_OG_IMAGE_PATH],
     },

@@ -1,6 +1,6 @@
 /**
  * Canonical site origin for metadata, sitemap, and robots.
- * Set NEXT_PUBLIC_SITE_URL in production (e.g. https://clawql.com).
+ * Set NEXT_PUBLIC_SITE_URL in production (e.g. https://ontologiql.com).
  */
 export function getSiteOrigin(): URL {
   const explicit = process.env.NEXT_PUBLIC_SITE_URL

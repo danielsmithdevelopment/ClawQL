@@ -7,9 +7,9 @@ const industry = industriesBySlug.surveillance
 export const metadata = pageMetadata({
   title: industry.name,
   description:
-    "ClawQL's surveillance vertical (clawql-surveillance) provides cryptographic chain of custody for camera footage — hardware attestation at capture, Merkle-chained audit logs, external Arweave anchoring, and mandatory access enforcement — so footage can be independently authenticated as criminal evidence.",
+    "Ontologiql's surveillance vertical (clawql-surveillance) provides cryptographic chain of custody for camera footage — hardware attestation at capture, Merkle-chained audit logs, external Arweave anchoring, and mandatory access enforcement — so footage can be independently authenticated as criminal evidence.",
   path: '/industries/surveillance',
-  absoluteTitle: 'Surveillance · ClawQL',
+  absoluteTitle: 'Surveillance · Ontologiql',
 })
 
 export default function Page() {

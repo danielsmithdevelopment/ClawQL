@@ -5,7 +5,7 @@ export const healthcareIndustry: Industry = {
   name: 'Healthcare',
   headline: 'HIPAA-aware clinical document processing.',
   subheadline:
-    'The planned clawql-healthcare vertical extends ClawQL’s document pipeline for FHIR bundles, HL7 messages, DICOM imaging, and clinical notes — PHI de-identification, structured extraction, and audit trails on the same Agentic Gateway as the rest of your stack.',
+    'The planned clawql-healthcare vertical extends Ontologiql’s document pipeline for FHIR bundles, HL7 messages, DICOM imaging, and clinical notes — PHI de-identification, structured extraction, and audit trails on the same Agentic Gateway as the rest of your stack.',
   packageName: 'clawql-healthcare',
   status: 'planned',
   overview:
@@ -126,12 +126,12 @@ export const healthcareIndustry: Industry = {
       label: 'Cost Plus Drugs governance demo',
       href: '/demo/cost-plus-drugs',
     },
-    { label: 'Modularization v2.1 — clawql-healthcare', href: 'https://docs.clawql.com/vision/modularization' },
-    { label: 'Security overview', href: 'https://docs.clawql.com/security' },
-    { label: 'IDP pipeline reference', href: 'https://docs.clawql.com/providers/idp-pipeline' },
-    { label: 'Vault memory workflows', href: 'https://docs.clawql.com/' },
+    { label: 'Modularization v2.1 — clawql-healthcare', href: 'https://docs.ontologiql.com/vision/modularization' },
+    { label: 'Security overview', href: 'https://docs.ontologiql.com/security' },
+    { label: 'IDP pipeline reference', href: 'https://docs.ontologiql.com/providers/idp-pipeline' },
+    { label: 'Vault memory workflows', href: 'https://docs.ontologiql.com/' },
   ],
-  docsHref: 'https://docs.clawql.com/security',
+  docsHref: 'https://docs.ontologiql.com/security',
   disclaimer:
     'Healthcare vertical tools are planned — not medical advice. BAAs, BRA processes, and production PHI handling require your compliance review.',
 }

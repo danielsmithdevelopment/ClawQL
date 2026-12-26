@@ -142,7 +142,7 @@ function payPageHtml(pay: PayDeepLink): Effect.Effect<string> {
     const body = `
     <a class="back" href="/credits">← Home</a>
     <div class="topbar" style="margin-top:0.75rem">
-      <h1 class="brand">Claw<span>QL</span></h1>
+      <h1 class="brand">Ontologi<span>ql</span></h1>
     </div>
     <section class="hero" aria-label="Payment">
       <p class="amount">${esc(amountLabel)}</p>
@@ -181,8 +181,8 @@ function payPageHtml(pay: PayDeepLink): Effect.Effect<string> {
     </div>
   `;
     return yield* renderCreditsHateoasPage({
-      title: "Pay with ClawQL",
-      heading: "ClawQL",
+      title: "Pay with Ontologiql",
+      heading: "Ontologiql",
       summary: envelope.summary,
       bodyHtml: body,
       envelope,
@@ -195,7 +195,7 @@ function invitePageHtml(token: string, requestId: string): Effect.Effect<string>
   const body = `
     <a class="back" href="/credits">← Home</a>
     <div class="topbar" style="margin-top:0.75rem">
-      <h1 class="brand">Claw<span>QL</span></h1>
+      <h1 class="brand">Ontologi<span>ql</span></h1>
     </div>
     <section class="hero">
       <h1 class="page-title" style="margin-top:0">Invite</h1>
@@ -214,8 +214,8 @@ function invitePageHtml(token: string, requestId: string): Effect.Effect<string>
   `;
   return renderCreditsHateoasPage({
     title: "Credits invite",
-    heading: "ClawQL",
-    summary: "Join ClawQL and link this request to your tenant.",
+    heading: "Ontologiql",
+    summary: "Join Ontologiql and link this request to your tenant.",
     bodyHtml: body,
     hideLinksPanel: true,
   });
@@ -228,7 +228,7 @@ function requestPageHtml(reqRow: MoneyRequest): Effect.Effect<string> {
     const body = `
     <a class="back" href="/credits">← Home</a>
     <div class="topbar" style="margin-top:0.75rem">
-      <h1 class="brand">Claw<span>QL</span></h1>
+      <h1 class="brand">Ontologi<span>ql</span></h1>
     </div>
     <section class="hero">
       <p class="lede">Money request · ${esc(reqRow.status)}. Accept stages payment; authorize with the magic link.</p>
@@ -258,12 +258,12 @@ function requestPageHtml(reqRow: MoneyRequest): Effect.Effect<string> {
       <div id="result"></div>
     </section>
     <div class="meta-block">
-      <p class="muted">After accept: open the magic link, or <code>clawql payments credits transfer --confirm --action-id … --code …</code></p>
+      <p class="muted">After accept: open the magic link, or <code>ontologiql payments credits transfer --confirm --action-id … --code …</code></p>
     </div>
   `;
     return yield* renderCreditsHateoasPage({
       title: `Request ${reqRow.requestId}`,
-      heading: "ClawQL",
+      heading: "Ontologiql",
       summary: `$${amountUsd} · ${reqRow.status}`,
       bodyHtml: body,
       envelope: {
@@ -638,7 +638,7 @@ export function attachCreditsHateoasRoutes(
         <p>Claimed${result.directoryCreated ? " (directory created)" : ""}.</p>
         <p>Status: <strong>${esc(result.request.status)}</strong> · tenant <code>${esc(result.request.payerTenantId ?? "")}</code></p>
         <p><a href="${esc(next)}">Open request</a></p>
-        <p class="muted">CLI: <code>clawql payments credits request accept --request-id ${esc(result.request.requestId)} --tenant-id ${esc(tenantId)}</code></p>
+        <p class="muted">CLI: <code>ontologiql payments credits request accept --request-id ${esc(result.request.requestId)} --tenant-id ${esc(tenantId)}</code></p>
       `);
     } catch (e) {
       res
@@ -665,7 +665,7 @@ export function attachCreditsHateoasRoutes(
           if (!reqRow.payerTenantId) {
             return yield* Effect.fail(
               new Error(
-                "Payer has not joined yet — claim the invite first: clawql payments credits request claim-invite …"
+                "Payer has not joined yet — claim the invite first: ontologiql payments credits request claim-invite …"
               )
             );
           }

@@ -11,10 +11,19 @@
  * quota (including static assets).
  */
 const PAGES_HOST = "clawql-docs-astro.pages.dev";
+const LEGACY_DOCS_HOST = "docs.clawql.com";
+const CANONICAL_DOCS_ORIGIN = "https://docs.ontologiql.com";
+
+export function legacyDocsHostRedirect(url) {
+  if (url.hostname.toLowerCase() !== LEGACY_DOCS_HOST) return null;
+  return Response.redirect(`${CANONICAL_DOCS_ORIGIN}${url.pathname}${url.search}`, 308);
+}
 
 export default {
   async fetch(request) {
     const incoming = new URL(request.url);
+    const redirect = legacyDocsHostRedirect(incoming);
+    if (redirect) return redirect;
     const target = new URL(request.url);
     target.hostname = PAGES_HOST;
 

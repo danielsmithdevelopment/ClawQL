@@ -49,7 +49,7 @@ function siteOrigin() {
   const raw =
     process.env.PUBLIC_SITE_URL?.trim() ||
     process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
-    "https://docs.clawql.com";
+    "https://docs.ontologiql.com";
   return raw.replace(/\/$/, "");
 }
 
@@ -182,13 +182,13 @@ function getAgentCard(origin, version) {
   }
 
   return {
-    name: "ClawQL",
+    name: "Ontologiql",
     description:
-      "Agentic Gateway — Foundational Platform for Auditable Production AI. Search and execute across OpenAPI sources with audit, cache, optional vault memory, native Stripe + x402 + MPP + AP2 + ACP payments (plus PayPal Orders and Adyen Checkout), and defense-in-depth controls.",
+      "Ontologiql (built on ClawQL) — Agentic Gateway as the Foundational Platform for Auditable Production AI. Search and execute across OpenAPI sources with audit, cache, optional vault memory, native Stripe + x402 + MPP + AP2 + ACP payments (plus PayPal Orders and Adyen Checkout), and defense-in-depth controls.",
     version,
     url: a2aUrl,
     provider: {
-      organization: "ClawQL",
+      organization: "Ontologiql",
       url: origin,
     },
     documentationUrl: `${origin}/agent-setup`,
@@ -207,7 +207,7 @@ function getAgentCard(origin, version) {
         id: "search_execute",
         name: "Search and execute APIs",
         description:
-          "Discover operationIds via search, then execute OpenAPI operations through the ClawQL Agentic Gateway with audit and policy enforcement.",
+          "Discover operationIds via search, then execute OpenAPI operations through the Ontologiql Agentic Gateway with audit and policy enforcement.",
         tags: ["mcp", "openapi", "search", "execute"],
       },
       {
@@ -246,7 +246,7 @@ function getMcpServerCard(origin, version) {
     name: cardName,
     version,
     description,
-    title: envString("MCP_SERVER_CARD_TITLE") ?? "ClawQL",
+    title: envString("MCP_SERVER_CARD_TITLE") ?? "Ontologiql",
     websiteUrl: envString("MCP_SERVER_CARD_WEBSITE_URL") ?? origin,
     repository: {
       type: "git",
@@ -300,7 +300,7 @@ function getOAuthProtectedResourceMetadata(origin) {
       .map((s) => s.trim())
       .filter(Boolean),
     bearer_methods_supported: ["header"],
-    resource_name: envString("OAUTH_PR_RESOURCE_NAME") ?? "ClawQL",
+    resource_name: envString("OAUTH_PR_RESOURCE_NAME") ?? "Ontologiql",
     resource_documentation:
       envString("OAUTH_PR_RESOURCE_DOCUMENTATION") ??
       `${origin}/spec-configuration`,
@@ -337,7 +337,7 @@ function getCommerceOpenApi(origin) {
         method: "stripe",
         amount: null,
         currency: "usd",
-        description: "Stripe subscription or metered billing for ClawQL plans.",
+        description: "Stripe subscription or metered billing for Ontologiql plans.",
       },
     ],
     authMode: "paid",
@@ -369,13 +369,13 @@ function getCommerceOpenApi(origin) {
   return {
     openapi: "3.1.0",
     info: {
-      title: "ClawQL Commerce Discovery API",
+      title: "Ontologiql Commerce Discovery API",
       version: "1.0.0",
       description:
-        "MPP discovery surface for docs.clawql.com. Native settlement rails on self-hosted ClawQL are Stripe, x402, and MPP; ACP checkout stubs are discovery-only. GET /api/v1 is a Pages Function that returns HTTP 402.",
+        "MPP discovery surface for docs.ontologiql.com. Native settlement rails on self-hosted Ontologiql (built on ClawQL) are Stripe, x402, and MPP; ACP checkout stubs are discovery-only. GET /api/v1 is a Pages Function that returns HTTP 402.",
       "x-commerce": true,
       "x-guidance":
-        "Commerce discovery API for agent scanners. Runtime 402 challenges on /api/v1 are authoritative. Docs.clawql.com does not settle payments.",
+        "Commerce discovery API for agent scanners. Runtime 402 challenges on /api/v1 are authoritative. docs.ontologiql.com does not settle payments.",
     },
     servers: [{ url: origin }],
     "x-service-info": {
@@ -405,7 +405,7 @@ function getCommerceOpenApi(origin) {
           operationId: "createCheckout",
           summary: "Create agentic checkout session (stub)",
           description:
-            "ACP-aligned checkout discovery stub. Live ACP checkout is planned; configure Stripe/x402/MPP settlement on self-hosted ClawQL today. This path is not implemented on the static Pages deploy.",
+            "ACP-aligned checkout discovery stub. Live ACP checkout is planned; configure Stripe/x402/MPP settlement on self-hosted Ontologiql today. This path is not implemented on the static Pages deploy.",
           "x-payment-info": {
             ...paymentInfo,
             offers: [
@@ -415,7 +415,7 @@ function getCommerceOpenApi(origin) {
                 amount: x402.amount,
                 currency: x402.asset,
                 description:
-                  "Agentic checkout advertising for ClawQL plans via x402 or Stripe.",
+                  "Agentic checkout advertising for Ontologiql plans via x402 or Stripe.",
               },
               paymentInfo.offers[1],
             ],
@@ -442,7 +442,7 @@ function getPaymentsWellKnown(origin) {
   const x402 = x402Defaults();
   return {
     version: "1",
-    server_name: "ClawQL Docs Commerce Discovery",
+    server_name: "Ontologiql Docs Commerce Discovery",
     documentation: `${origin}/payments/clawql-payments`,
     payment_methods: [
       {
@@ -464,11 +464,11 @@ function getPaymentsWellKnown(origin) {
           {
             kind: "mcp_tool",
             id: "execute",
-            description: "Self-hosted ClawQL MCP execute (configure gates)",
+            description: "Self-hosted Ontologiql MCP execute (configure gates)",
           },
         ],
         facilitator: "https://x402.org/facilitator",
-        note: "Discovery document for docs.clawql.com. Live x402 gates are served dynamically on self-hosted ClawQL deployments.",
+        note: "Discovery document for docs.ontologiql.com. Live x402 gates are served dynamically on self-hosted Ontologiql deployments.",
       },
       {
         type: "stripe",
@@ -481,7 +481,7 @@ function getPaymentsWellKnown(origin) {
         type: "mpp",
         enabled: true,
         description:
-          "Machine Payments Protocol — session micropayments with dual x402 + MPP challenges on self-hosted ClawQL when CLAWQL_MPP_ENABLED=1.",
+          "Machine Payments Protocol — session micropayments with dual x402 + MPP challenges on self-hosted Ontologiql when CLAWQL_MPP_ENABLED=1.",
         documentation: `${origin}/payments/clawql-payments`,
         openapi: `${origin}/openapi.json`,
       },
@@ -490,7 +490,7 @@ function getPaymentsWellKnown(origin) {
     native_rails: ["stripe", "x402", "mpp", "ap2", "acp", "paypal", "adyen"],
     planned_protocols: ["ucp"],
     ap2_extension: AP2_EXTENSION_URI,
-    note: "Docs.clawql.com discovery only. Live AP2/ACP/PayPal/Adyen adapters run on self-hosted clawql-payments when CLAWQL_AP2_ENABLED / CLAWQL_ACP_ENABLED / CLAWQL_PAYPAL_ENABLED / CLAWQL_ADYEN_ENABLED (or credentials) are set. UCP profile is not published on the Astro/Pages deploy (advertised missing /mcp).",
+    note: "docs.ontologiql.com discovery only. Live AP2/ACP/PayPal/Adyen adapters run on self-hosted clawql-payments when CLAWQL_AP2_ENABLED / CLAWQL_ACP_ENABLED / CLAWQL_PAYPAL_ENABLED / CLAWQL_ADYEN_ENABLED (or credentials) are set. UCP profile is not published on the Astro/Pages deploy (advertised missing /mcp).",
     issue: "https://github.com/danielsmithdevelopment/ClawQL/issues/88",
   };
 }
@@ -498,10 +498,10 @@ function getPaymentsWellKnown(origin) {
 function getAuthMdContent(origin) {
   return `# auth.md
 
-You are an agent. **ClawQL** supports agentic registration for MCP and API access. Follow these steps in order.
+You are an agent. **Ontologiql** (built on ClawQL) supports agentic registration for MCP and API access. Follow these steps in order.
 
 **Resource server:** \`${origin}/\`  
-**Authorization server:** configured identity provider (see protected-resource metadata). Docs.clawql.com publishes \`/.well-known/oauth-protected-resource\` only — it does **not** claim to be Google's authorization server.
+**Authorization server:** configured identity provider (see protected-resource metadata). docs.ontologiql.com publishes \`/.well-known/oauth-protected-resource\` only — it does **not** claim to be Google's authorization server.
 
 ## Step 1 — Discover
 
@@ -515,9 +515,9 @@ Returns RFC 9728 metadata: \`resource\`, \`authorization_servers\`, \`scopes_sup
 
 ## Step 2 — Obtain a token
 
-Use your organization's identity provider / ClawQL deployment registration flow. Agent identity endpoints (\`/agent/identity\`, claim, notify) are **not** hosted on this static docs site — they belong on a self-hosted or managed ClawQL gateway.
+Use your organization's identity provider / Ontologiql deployment registration flow. Agent identity endpoints (\`/agent/identity\`, claim, notify) are **not** hosted on this static docs site — they belong on a self-hosted or managed Ontologiql gateway.
 
-## Step 3 — Call ClawQL
+## Step 3 — Call Ontologiql
 
 Send \`Authorization: Bearer <access_token>\` to the MCP Streamable HTTP endpoint or protected API routes on your gateway.
 
@@ -529,9 +529,9 @@ Send \`Authorization: Bearer <access_token>\` to the MCP Streamable HTTP endpoin
 
 ## Commerce
 
-ClawQL's **native** agentic payment rails on self-hosted deployments are **Stripe**, **x402**, and **MPP** (WORM-audited). This docs site publishes discovery stubs for **ACP** and **AP2** (planned adapters).
+Ontologiql's **native** agentic payment rails on self-hosted deployments are **Stripe**, **x402**, and **MPP** (WORM-audited). This docs site publishes discovery stubs for **ACP** and **AP2** (planned adapters).
 
-- Native rails guide: [ClawQL payments](${origin}/payments/clawql-payments)
+- Native rails guide: [Ontologiql payments](${origin}/payments/clawql-payments)
 - Payments discovery: \`${origin}/.well-known/payments.json\`
 - ACP discovery (stub): \`${origin}/.well-known/acp.json\`
 
@@ -588,7 +588,7 @@ function writeLinkHeaderModule() {
   const lines = linkHeaderTemplateLines();
   const targetsLit = LINK_RELATIVE_TARGETS.map((t) => `  "${t}",`).join("\n");
   const body = `/**
- * Canonical Link header for docs.clawql.com agent discovery.
+ * Canonical Link header for docs.ontologiql.com agent discovery.
  * Generated by scripts/generate-well-known.mjs — do not edit by hand.
  */
 export function linkHeader(origin: string): string {
@@ -782,8 +782,8 @@ function main() {
 
   writeJson(path.join(publicDir, "api", "health"), {
     status: "ok",
-    service: "docs.clawql.com",
-    note: "Static docs-site availability probe — not a health check of the ClawQL gateway or MCP process.",
+    service: "docs.ontologiql.com",
+    note: "Static docs-site availability probe — not a health check of the Ontologiql gateway or MCP process.",
   });
   console.log("[well-known] Wrote public/api/health");
 

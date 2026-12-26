@@ -288,7 +288,7 @@ type TreeBudget = {
 const assertWithinExportBudget = (budget: TreeBudget, nextBytes: number): void => {
   if (budget.fileCount + 1 > ORG_EXPORT_MAX_FILES) {
     throw new OrgExportError(
-      `Org export exceeds the ${ORG_EXPORT_MAX_FILES.toLocaleString("en-US")} file limit. Contact hello@clawql.com for a support-assisted export.`,
+      `Org export exceeds the ${ORG_EXPORT_MAX_FILES.toLocaleString("en-US")} file limit. Contact hello@ontologiql.com for a support-assisted export.`,
       413,
       "export_too_large"
     );
@@ -296,7 +296,7 @@ const assertWithinExportBudget = (budget: TreeBudget, nextBytes: number): void =
   if (budget.uncompressedBytes + nextBytes > ORG_EXPORT_MAX_UNCOMPRESSED_BYTES) {
     const mib = Math.floor(ORG_EXPORT_MAX_UNCOMPRESSED_BYTES / (1024 * 1024));
     throw new OrgExportError(
-      `Org export exceeds the ${mib} MiB uncompressed size limit. Contact hello@clawql.com for a support-assisted export.`,
+      `Org export exceeds the ${mib} MiB uncompressed size limit. Contact hello@ontologiql.com for a support-assisted export.`,
       413,
       "export_too_large"
     );

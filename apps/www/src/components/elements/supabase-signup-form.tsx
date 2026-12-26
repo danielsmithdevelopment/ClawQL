@@ -122,7 +122,7 @@ export function SupabaseSignupForm({
       {...props}
     >
       <p className="text-sm/7 text-mist-700 dark:text-mist-300">
-        Create your ClawQL account
+        Create your Ontologiql account
         {checkoutReady ? ` — ${hostedPricingCopy.body}` : ` — ${hostedPricingCopy.body}`}
       </p>
       {!choosingOrg ? (

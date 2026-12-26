@@ -1,6 +1,6 @@
 # clawql-release — CLI reference
 
-Friendly walkthrough: **[Immutable releases](./immutable-releases.md)** · https://docs.clawql.com/getting-started/immutable-releases
+Friendly walkthrough: **[Immutable releases](./immutable-releases.md)** · https://docs.ontologiql.com/getting-started/immutable-releases
 
 This page is a compact cheat sheet for flags and env vars.
 
@@ -16,7 +16,7 @@ clawql-release verify <manifest.json|bundle-dir|tx-id>
 clawql-release pull <target> [--rift]
 ```
 
-Same via `clawql release …`.
+Same via `ontologiql release …`.
 
 ## Dry-run / CI
 
@@ -39,7 +39,7 @@ Do **not** put spendable Arweave wallets in GitHub Actions secrets for that work
 
 ## Runtime
 
-- `clawql doctor --smoke` — checks `releases/v{version}/manifest.json` when present
+- `ontologiql doctor --smoke` — checks `releases/v{version}/manifest.json` when present
 - `CLAWQL_RELEASE_MANIFEST=…` — verify at MCP startup
 
 Cosign: [`docs/security/golden-image-pipeline.md`](../security/golden-image-pipeline.md)

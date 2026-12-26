@@ -42,7 +42,7 @@ export function SecurityLanding() {
         <figure className="overflow-hidden rounded-xl ring-1 ring-mist-950/10 dark:ring-white/10">
           <img
             src="/security/clawql-security-stack.jpg"
-            alt="ClawQL security stack at a glance — nine layers from supply chain through tamper-evident audit, plus optional hardware foundation"
+            alt="Ontologiql security stack at a glance — nine layers from supply chain through tamper-evident audit, plus optional hardware foundation"
             width={1600}
             height={2000}
             className="h-auto w-full"
@@ -50,7 +50,7 @@ export function SecurityLanding() {
             decoding="async"
           />
           <figcaption className="sr-only">
-            Infographic of the ClawQL defense-in-depth stack grouped by before it runs, every tool call, while it runs,
+            Infographic of the Ontologiql defense-in-depth stack grouped by before it runs, every tool call, while it runs,
             always, and optional hardware underneath.
           </figcaption>
         </figure>

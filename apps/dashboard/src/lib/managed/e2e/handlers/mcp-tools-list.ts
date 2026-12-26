@@ -21,7 +21,7 @@ export function postMcpToolsList(req: Request): Effect.Effect<NextResponse, unkn
     const client = req.headers.get("x-clawql-client") ?? "cursor";
     const tools = MCP_TOOLS.map((name) => ({
       name,
-      description: `ClawQL tool ${name}`,
+      description: `Ontologiql tool ${name}`,
     }));
     const extras =
       client === "chatgpt"

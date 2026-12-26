@@ -4,7 +4,7 @@
 **Audience:** Product, docs, and contributors planning the next major release onboarding UX  
 **Companion:** [Agent setup](./agent-setup.md) · [Getting started](../readme/getting-started.md)
 
-This document compares **Executor** (`executor.sh`) onboarding with ClawQL today and proposes a phased **init walkthrough** — copy-paste agent prompts, optional `clawql doctor`, and docs alignment — without committing to a full install script or dashboard yet.
+This document compares **Executor** (`executor.sh`) onboarding with ClawQL today and proposes a phased **init walkthrough** — copy-paste agent prompts, optional `ontologiql doctor`, and docs alignment — without committing to a full install script or dashboard yet.
 
 ---
 
@@ -35,21 +35,21 @@ Executor is a useful reference: one-line install, `doctor`, agent-bootstrap shor
 
 ## 3. ClawQL today (gaps)
 
-| Capability         | ClawQL 7.0.0                                | Remaining gap                                           |
-| ------------------ | ------------------------------------------- | ------------------------------------------------------- |
-| Install            | `npm install clawql-mcp` / `npx clawql-mcp` | No curl installer; acceptable for npm ecosystem         |
-| Health             | `clawql doctor` / `clawql doctor --smoke`   | HTTP-only checks need `CLAWQL_MCP_URL`                  |
-| Dashboard          | Helm `clawql-dashboard` (K8s)               | No local-first “add provider” UI for solo dev (Phase 3) |
-| Agent bootstrap    | `clawql onboard` + agent-setup prompt       | —                                                       |
-| First integration  | `clawql onboard --interactive`              | —                                                       |
-| Default stack docs | README, quickstart, migration aligned       | —                                                       |
+| Capability         | ClawQL 7.0.0                                      | Remaining gap                                           |
+| ------------------ | ------------------------------------------------- | ------------------------------------------------------- |
+| Install            | `npm install clawql-mcp` / `npx clawql-mcp`       | No curl installer; acceptable for npm ecosystem         |
+| Health             | `ontologiql doctor` / `ontologiql doctor --smoke` | HTTP-only checks need `CLAWQL_MCP_URL`                  |
+| Dashboard          | Helm `clawql-dashboard` (K8s)                     | No local-first “add provider” UI for solo dev (Phase 3) |
+| Agent bootstrap    | `ontologiql onboard` + agent-setup prompt         | —                                                       |
+| First integration  | `ontologiql onboard --interactive`                | —                                                       |
+| Default stack docs | README, quickstart, migration aligned             | —                                                       |
 
 **Existing assets:**
 
-- [Getting started](../readme/getting-started.md), [Quickstart](https://docs.clawql.com/quickstart), [MCP clients](https://docs.clawql.com/mcp-clients)
+- [Getting started](../readme/getting-started.md), [Quickstart](https://docs.ontologiql.com/quickstart), [MCP clients](https://docs.ontologiql.com/mcp-clients)
 - Per-vendor guides: `docs/providers/*-onboarding.md`
-- [Plugins hub](https://docs.clawql.com/plugins)
-- `scripts/dev/clawql-doctor.sh` — thin wrapper; prefer **`clawql doctor`**
+- [Plugins hub](https://docs.ontologiql.com/plugins)
+- `scripts/dev/clawql-doctor.sh` — thin wrapper; prefer **`ontologiql doctor`**
 
 ---
 
@@ -58,22 +58,22 @@ Executor is a useful reference: one-line install, `doctor`, agent-bootstrap shor
 ### Phase 1 — Docs + prompt + doctor (shipped)
 
 1. **Docs refresh:** Default stack narrative everywhere “first run” is taught; `all-providers` labeled explicit opt-in.
-2. **[Agent setup](./agent-setup.md)** + website [`/agent-setup`](https://docs.clawql.com/agent-setup): copy-paste block for Cursor/Claude to run install → MCP config → env for one vendor → first `search` / `execute`.
-3. **`clawql doctor`** (replaces `scripts/dev/clawql-doctor.sh` for most checks).
+2. **[Agent setup](./agent-setup.md)** + website [`/agent-setup`](https://docs.ontologiql.com/agent-setup): copy-paste block for Cursor/Claude to run install → MCP config → env for one vendor → first `search` / `execute`.
+3. **`ontologiql doctor`** (replaces `scripts/dev/clawql-doctor.sh` for most checks).
 4. **Migration note:** Pre-7.0 “no env = all-providers” → post-7.0 opinionated stack.
 
 ### Phase 2 — CLI wrapper (shipped — Tier 1)
 
 - npm bin **`clawql`** — **`init`**, **`doctor`**, **`mcp-config`**, **`secrets`**
-- **`clawql init`** — `~/.ClawQL` scaffold, **`CLAWQL_OBSIDIAN_VAULT_PATH`**, interactive default-stack tokens → **`vault/providers.json`**
-- **`clawql init --from-env`** / **`--push-vault`** — import + HashiCorp sync
-- **`clawql doctor --smoke`**, **`clawql mcp-config --write cursor`**, hidden token input, Vault auto-detect
+- **`ontologiql init`** — `~/.ClawQL` scaffold, **`CLAWQL_OBSIDIAN_VAULT_PATH`**, interactive default-stack tokens → **`vault/providers.json`**
+- **`ontologiql init --from-env`** / **`--push-vault`** — import + HashiCorp sync
+- **`ontologiql doctor --smoke`**, **`ontologiql mcp-config --write cursor`**, hidden token input, Vault auto-detect
 - MCP **`load-env.ts`** loads local provider vault at startup (vault-first secrets)
 - Guide: [local-provider-vault.md](./local-provider-vault.md)
 
 ### Phase 2b — End-to-end onboard (shipped — Tier 2)
 
-- **`clawql onboard --interactive`** — chains init → MCP config write → doctor smoke
+- **`ontologiql onboard --interactive`** — chains init → MCP config write → doctor smoke
 - Docs updated for **7.0.0**
 - Agent-setup prompt uses onboard as the primary path
 
@@ -107,11 +107,11 @@ flowchart TD
 - Restart MCP client after config change
 - Default stack list (6 vendors) vs `CLAWQL_PROVIDER=all-providers`
 - Never print or commit secrets; use env / `CLAWQL_PROVIDER_AUTH_JSON`
-- Point to `clawql doctor` after HTTP start (or `clawql doctor --smoke` for stdio MCP)
+- Point to `ontologiql doctor` after HTTP start (or `ontologiql doctor --smoke` for stdio MCP)
 
 ---
 
-## 6. `clawql doctor` checks (Phase 1)
+## 6. `ontologiql doctor` checks (Phase 1)
 
 | Check       | Pass criteria                                                                       |
 | ----------- | ----------------------------------------------------------------------------------- |
@@ -144,5 +144,5 @@ flowchart TD
 
 - [Bundled providers plugin](../plugins/bundled-providers.md)
 - [AWS onboarding](../providers/aws-onboarding.md)
-- [Getting started](https://docs.clawql.com/getting-started) · [Operations guide](https://docs.clawql.com/deployment/operations-guide)
+- [Getting started](https://docs.ontologiql.com/getting-started) · [Operations guide](https://docs.ontologiql.com/deployment/operations-guide)
 - Executor quickstart (external): [executor.sh quickstart](https://rhyssullivan-executor.mintlify.app/quickstart)

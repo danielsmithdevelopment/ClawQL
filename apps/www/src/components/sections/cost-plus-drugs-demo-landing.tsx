@@ -18,7 +18,7 @@ const accomplishments = [
   {
     label: '01',
     title: 'Uses their real read MCP',
-    body: 'ClawQL federates Cost Plus Drugs’ public pricing MCP unchanged — search, estimates, pharmacy locator. We do not re-pitch a price connector they already shipped.',
+    body: 'Ontologiql federates Cost Plus Drugs’ public pricing MCP unchanged — search, estimates, pharmacy locator. We do not re-pitch a price connector they already shipped.',
   },
   {
     label: '02',
@@ -47,7 +47,7 @@ const measured = [
 const steps = [
   {
     title: 'Discover Cost Plus tools through one gateway',
-    action: 'Agent connects to ClawQL HTTP MCP and runs search. One gateway ranks live CPD pricing ops plus the mock write surface — not a pile of point MCP servers.',
+    action: 'Agent connects to Ontologiql HTTP MCP and runs search. One gateway ranks live CPD pricing ops plus the mock write surface — not a pile of point MCP servers.',
     result: '15 federated operations indexed from CPD + mock write MCP',
   },
   {
@@ -59,7 +59,7 @@ const steps = [
   {
     title: 'Prefer compact tools over full-catalog dumps',
     action:
-      'pricelist_all / pricelist_cpd return multi-megabyte payloads. ClawQL steers agents to search / pricelist_*_search for the same answer. Compaction math below is raw HTTP API bytes (not the MCP execute envelope in step 2).',
+      'pricelist_all / pricelist_cpd return multi-megabyte payloads. Ontologiql steers agents to search / pricelist_*_search for the same answer. Compaction math below is raw HTTP API bytes (not the MCP execute envelope in step 2).',
     result: '~3.9KB targeted search vs ~3.7MB full CPD catalog (~950×)',
   },
   {
@@ -78,7 +78,7 @@ const steps = [
   {
     title: 'Human resumes the exact parked order',
     action:
-      'Only a human (patient/operator) may clawql resume / MCP resume. Args cannot be swapped at approval time. Labeled MOCK — never sent to Cost Plus.',
+      'Only a human (patient/operator) may ontologiql resume / MCP resume. Args cannot be swapped at approval time. Labeled MOCK — never sent to Cost Plus.',
     result: `accepted_mock · bound NDC 00904-6291-61 · qty 30 · $5.41 as of ${PRICE_AS_OF}`,
   },
   {
@@ -95,7 +95,7 @@ export function CostPlusDrugsDemoLanding() {
     <div className="cpd-demo-page">
       <header className="cpd-demo-hero">
         <Container className="cpd-demo-hero__inner">
-          <p className="cpd-demo-motion-brand cpd-demo-brand">ClawQL</p>
+          <p className="cpd-demo-motion-brand cpd-demo-brand">Ontologiql</p>
           <p className="cpd-demo-motion-kicker cpd-demo-kicker">
             Cost Plus Drugs demo — one governed gateway for multi-LLM pharmacy reads, with patient approval and audit
             before any write.
@@ -129,7 +129,7 @@ export function CostPlusDrugsDemoLanding() {
               demo — is safely letting agents <em>stage</em> consequential{' '}
               <strong>gateway-mediated tool calls</strong> (catalog / mock refill writes) across Claude, ChatGPT, Grok,
               and the rest without giving any model unilateral write power or unrestricted PHI. This page does not
-              claim ClawQL&apos;s own payment rails share that approval path.
+              claim Ontologiql&apos;s own payment rails share that approval path.
             </p>
           </div>
           <ul className="cpd-demo-accomplishments">
@@ -184,7 +184,7 @@ export function CostPlusDrugsDemoLanding() {
         className="cpd-demo-band"
         eyebrow="Screen recording"
         headline="Gateway smoke on camera"
-        subheadline="Offline BAA/mandate tests, token compaction, then live ClawQL HTTP MCP over Cost Plus pricing plus a mock refill resume."
+        subheadline="Offline BAA/mandate tests, token compaction, then live Ontologiql HTTP MCP over Cost Plus pricing plus a mock refill resume."
       >
         <div className="cpd-demo-media">
           <video
@@ -192,7 +192,7 @@ export function CostPlusDrugsDemoLanding() {
             playsInline
             preload="metadata"
             poster="/demo/cost-plus-drugs/final-summary.webp"
-            aria-label="ClawQL Cost Plus Drugs governance demo walkthrough"
+            aria-label="Ontologiql Cost Plus Drugs governance demo walkthrough"
           >
             <source src="/demo/cost-plus-drugs/walkthrough.mp4" type="video/mp4" />
           </video>
@@ -220,12 +220,12 @@ export function CostPlusDrugsDemoLanding() {
       <Section
         eyebrow="Run it yourself"
         headline="Reproduce locally"
-        subheadline="Example pack lives in the monorepo. Offline smoke needs only Node; the live gateway path needs a built ClawQL checkout and network access to Cost Plus."
+        subheadline="Example pack lives in the monorepo. Offline smoke needs only Node; the live gateway path needs a built Ontologiql checkout and network access to Cost Plus."
       >
         <pre className="cpd-demo-code">{`cd docs/examples/cost-plus-drugs-governance
 ./scripts/smoke.sh
 
-# Live ClawQL HTTP gateway + CPD MCP + mock write
+# Live Ontologiql HTTP gateway + CPD MCP + mock write
 node scripts/gateway-smoke.mjs`}</pre>
         <p className="mt-4 text-sm text-[var(--cpd-muted)]">
           Source: <Link href={GH_EXAMPLE}>docs/examples/cost-plus-drugs-governance</Link> · Upstream MCP:{' '}
