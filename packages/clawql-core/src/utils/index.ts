@@ -1,8 +1,10 @@
 export * from "./sha256.js";
 export {
+  deleteJsonObjectFile,
   jsonObjectFileReadCountForTests,
   readJsonObjectFile,
   resetJsonObjectFileReadCountForTests,
+  takeJsonObjectFile,
   updateJsonObject,
   writeJsonObjectFileAtomic,
   type UpdateJsonObjectChange,
@@ -14,6 +16,7 @@ export {
   StateDatabaseError,
   acquireStatePostgresTestLock,
   bootstrapStateSchemaAsAdmin,
+  deletePostgresJsonObject,
   dropStateTableForTests,
   releaseStatePostgresTestLock,
   isDiskOnlySecretStatePath,
@@ -29,6 +32,7 @@ export {
   resetStatePostgresPoolForTests,
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
+  takePostgresJsonObject,
   truncateStateTableForTests,
 } from "./postgres-json-state.js";
 export {

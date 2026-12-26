@@ -11,12 +11,14 @@
 
 import { randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { access, mkdir, readFile, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import {
+  deletePostgresJsonObject,
   readPostgresJsonObject,
   shouldUsePostgresJsonState,
+  takePostgresJsonObject,
   updatePostgresJsonObject,
   writePostgresJsonObject,
 } from "./postgres-json-state.js";
@@ -140,5 +142,44 @@ export async function updateJsonObject(
     }
     await writeJsonObjectFileAtomic(path, next);
     return next;
+  });
+}
+
+/**
+ * Remove one JSON object file (or Postgres state row when enabled).
+ * Returns `true` if a file/row existed and was removed, `false` if already absent.
+ */
+export async function deleteJsonObjectFile(path: string): Promise<boolean> {
+  if (shouldUsePostgresJsonState(path)) {
+    return deletePostgresJsonObject(path);
+  }
+  try {
+    await unlink(path);
+    return true;
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+    throw e;
+  }
+}
+
+/**
+ * Atomically read and remove one JSON object file (or Postgres state row when enabled).
+ * Returns `null` when missing.
+ */
+export async function takeJsonObjectFile(path: string): Promise<Record<string, unknown> | null> {
+  if (shouldUsePostgresJsonState(path)) {
+    return takePostgresJsonObject(path);
+  }
+  try {
+    await access(path);
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw e;
+  }
+  return withWxFileLock(path, async () => {
+    const current = await readJsonObjectFile(path);
+    if (!current) return null;
+    await deleteJsonObjectFile(path);
+    return current;
   });
 }
