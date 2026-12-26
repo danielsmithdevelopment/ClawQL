@@ -135,9 +135,16 @@ export async function saveSession(
       maybeDocument &&
       (threadUsedLocalOnlyDocumentText({ texts, policy, destination }) ||
         (destination.kind === "org-computer" && policy.documents !== "cloud_allowed"));
+    const stillRunning = merged.status === "working" || merged.status === "waiting_approval";
+    const incomingStop = merged.turnStopRequestedAt?.trim() || null;
+    const currentStop = current?.turnStopRequestedAt?.trim() || null;
     return {
       ...merged,
       localOnly: merged.localOnly === true || current?.localOnly === true || usedLocalOnly,
+      usedPrivateNote: merged.usedPrivateNote === true || current?.usedPrivateNote === true,
+      keySource: merged.keySource === "org" || current?.keySource === "org" ? "org" : null,
+      // A stale working save must not clear a stop another replica already recorded.
+      turnStopRequestedAt: stillRunning ? incomingStop || currentStop : incomingStop,
       runnerEventSeq:
         runnerEventSeq ?? Math.max(current?.runnerEventSeq ?? 0, merged.runnerEventSeq ?? 0),
     };
