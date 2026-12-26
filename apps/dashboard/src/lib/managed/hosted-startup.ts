@@ -1,7 +1,10 @@
 /**
  * Hosted console boot checks. Fail closed before serving traffic.
+ *
+ * Keep this module Edge-bundle-safe (no `pg` or Node-only module imports)
+ * because `src/instrumentation.ts` is statically traced for both Node and Edge
+ * runtimes during `next build`.
  */
-import { assertOutOfBandErasureTombstonesPathEffect } from "clawql-core";
 import { Data, Effect } from "effect";
 
 import { envTruthy, isHostedMultiTenant } from "@/lib/managed/hosted-mode";
@@ -10,6 +13,34 @@ export class HostedConsoleStartupError extends Data.TaggedError("HostedConsoleSt
   readonly setting: string;
   readonly message: string;
 }> {}
+
+function normalizePosixPath(raw: string, baseDir: string): string {
+  const replaced = raw.trim().replace(/\\/g, "/");
+  const combined = replaced.startsWith("/") ? replaced : `${baseDir.replace(/\/+$/, "")}/${replaced}`;
+  const out: string[] = [];
+  for (const seg of combined.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      out.pop();
+    } else {
+      out.push(seg);
+    }
+  }
+  return `/${out.join("/")}`;
+}
+
+function resolveHostedHomePath(env: NodeJS.ProcessEnv, baseDir: string): string {
+  const configured = env.CLAWQL_HOME?.trim();
+  if (configured) return normalizePosixPath(configured, baseDir);
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || "/root";
+  return normalizePosixPath(`${home.replace(/\/+$/, "")}/.ClawQL`, "/");
+}
+
+function isSameOrInsidePath(candidate: string, parent: string): boolean {
+  if (candidate === parent) return true;
+  const prefix = parent.endsWith("/") ? parent : `${parent}/`;
+  return candidate.startsWith(prefix);
+}
 
 export const assertHostedConsoleStartupEffect = (
   env: NodeJS.ProcessEnv = process.env
@@ -43,15 +74,28 @@ export const assertHostedConsoleStartupEffect = (
         })
       );
     }
-    yield* assertOutOfBandErasureTombstonesPathEffect(env).pipe(
-      Effect.mapError(
-        (err) =>
+    const rawTombstones = env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
+    if (!rawTombstones) {
+      yield* Effect.fail(
+        new HostedConsoleStartupError({
+          setting: "CLAWQL_ERASURE_TOMBSTONES_PATH",
+          message:
+            "CLAWQL_ERASURE_TOMBSTONES_PATH is required in hosted mode and must live outside CLAWQL_HOME. Refusing to start.",
+        })
+      );
+    } else {
+      const cwd = typeof process.cwd === "function" ? process.cwd() : "/";
+      const resolvedTombstones = normalizePosixPath(rawTombstones, cwd);
+      const resolvedHome = resolveHostedHomePath(env, cwd);
+      if (isSameOrInsidePath(resolvedTombstones, resolvedHome)) {
+        yield* Effect.fail(
           new HostedConsoleStartupError({
             setting: "CLAWQL_ERASURE_TOMBSTONES_PATH",
-            message: err.reason,
+            message: `CLAWQL_ERASURE_TOMBSTONES_PATH (${resolvedTombstones}) must not be inside CLAWQL_HOME (${resolvedHome}); restoring CLAWQL_HOME would wipe it. Refusing to start.`,
           })
-      )
-    );
+        );
+      }
+    }
   });
 
 export function assertHostedConsoleStartup(env: NodeJS.ProcessEnv = process.env): void {
