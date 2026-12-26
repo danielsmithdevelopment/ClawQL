@@ -9,9 +9,12 @@ import { rm } from "node:fs/promises";
 import { IdentityStoreService, IssuedApiKeyStoreService } from "clawql-auth";
 import {
   OrgIdPathError,
+  deletePostgresOrgStateRowsEffect,
+  recordErasedOrgTombstoneEffect,
   resolveContainedOrgHomeEffect,
   resolveContainedOrgSubpathEffect,
   sanitizeOrgIdEffect,
+  stateDatabaseUrl,
 } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import { SupabaseAuthService } from "clawql-supabase";
@@ -599,6 +602,31 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 }).pipe(Effect.mapError(mapOrgIdPathError));
                 yield* wipePathEffect(networkRoot);
                 yield* destroyOrgVaultConnectionSecretsEffect(orgId, vaultEnv);
+                if (stateDatabaseUrl(vaultEnv)) {
+                  yield* deletePostgresOrgStateRowsEffect(orgId, vaultEnv).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new AccountDeletionError({
+                          reason: `failed to delete Postgres state rows for org ${orgId}: ${cause.reason}`,
+                          cause,
+                        })
+                    )
+                  );
+                }
+                yield* recordErasedOrgTombstoneEffect({
+                  orgId,
+                  deletionRef: job.jobId,
+                  reason: "account_deletion",
+                  env: vaultEnv,
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new AccountDeletionError({
+                        reason: `failed to record erasure tombstone for org ${orgId}: ${cause.reason}`,
+                        cause,
+                      })
+                  )
+                );
               })
             );
             if (erased._tag === "Failure") {

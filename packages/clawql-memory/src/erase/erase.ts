@@ -6,7 +6,9 @@
  */
 
 import { unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { Cause, Effect, Exit } from "effect";
+import { inferOrgIdFromVaultRoot, recordErasedNoteTombstoneEffect } from "clawql-core";
 import type { Named, PrincipalId, VaultPath } from "clawql-gdp";
 import {
   eraseAuthorizedEffect,
@@ -354,6 +356,22 @@ export function executeMemoryEraseCoreEffect(
         path: rel,
         pathId: state.pathId,
         contentHash: state.contentHash,
+      })
+    );
+
+    // T32 step 4: record out-of-band backup erasure tombstone so restoring a pre-erasure
+    // backup keeps this note deleted after tombstone replay.
+    const configuredTombstonesPath = process.env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
+    yield* Effect.exit(
+      recordErasedNoteTombstoneEffect({
+        orgId: inferOrgIdFromVaultRoot(vault),
+        notePath: rel,
+        pathId: state.pathId,
+        contentHash: state.contentHash,
+        reason: "memory_erase",
+        tombstonesPath: configuredTombstonesPath
+          ? undefined
+          : join(vault, ".clawql", "backup-erasure-tombstones.json"),
       })
     );
 

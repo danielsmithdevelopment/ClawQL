@@ -1,0 +1,955 @@
+/**
+ * Durable out-of-band erasure tombstones store & post-restore replay (T32 step 4).
+ *
+ * "Deleted customers must stay deleted."
+ *
+ * When an org or note is erased, a minimal tombstone record (zero customer document
+ * text) is persisted to a durable tombstones store (`CLAWQL_ERASURE_TOMBSTONES_PATH`,
+ * optionally encrypted at rest with AES-256-GCM via `CLAWQL_ERASURE_TOMBSTONES_KEY`
+ * or `CLAWQL_BACKUP_ENCRYPTION_KEY`).
+ *
+ * After restoring a pre-erasure backup into a fresh environment, replaying this store
+ * removes any resurrected org data (disk + `clawql_state` tenant/system rows) and any
+ * resurrected erased notes (disk + upload/index metadata), while preserving the
+ * append-only `clawql_audit_chain` invariant (UPDATE/DELETE blocked by DB triggers;
+ * retained per T35 90-day / compliance retention policy).
+ */
+
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
+import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { Context, Data, Effect, Layer } from "effect";
+
+import {
+  resolveContainedOrgHomeEffect,
+  resolveContainedOrgSubpathEffect,
+  sanitizeOrgIdEffect,
+} from "../org/sanitize-org-id.js";
+import { readJsonObjectFile, updateJsonObject } from "./atomic-json-file.js";
+import {
+  deletePostgresOrgStateRowsEffect,
+  resolveStateHome,
+  scrubPostgresSystemStateForErasedOrgEffect,
+  stateDatabaseUrl,
+  verifyPostgresAuditChainAppendOnlyInvariantsEffect,
+} from "./postgres-json-state.js";
+import { withWxFileLock } from "./wx-file-lock.js";
+
+const TOMBSTONE_STORE_VERSION = 1 as const;
+const ENCRYPTED_ENVELOPE_FORMAT = "clawql-tombstones-enc-v1" as const;
+const ENVELOPE_AAD = Buffer.from(ENCRYPTED_ENVELOPE_FORMAT, "utf8");
+const SCRYPT_KEY_LEN = 32;
+const SCRYPT_PARAMS = { N: 16_384, r: 8, p: 1 } as const;
+
+export const AUDIT_CHAIN_RETENTION_NOTE =
+  "clawql_audit_chain is append-only (UPDATE/DELETE blocked by database triggers) and holds no document text; retained per T35 90-day and compliance retention policy.";
+
+export class BackupErasureTombstoneError extends Data.TaggedError("BackupErasureTombstoneError")<{
+  readonly reason: string;
+  readonly cause?: unknown;
+}> {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
+export type ErasedOrgTombstone = {
+  readonly kind: "org";
+  readonly orgId: string;
+  readonly erasedAt: string;
+  readonly deletionRef?: string;
+  readonly reason?: string;
+};
+
+export type ErasedNoteTombstone = {
+  readonly kind: "note";
+  readonly orgId: string | null;
+  readonly notePath: string;
+  readonly pathId?: string;
+  readonly contentHash?: string;
+  readonly erasedAt: string;
+  readonly reason?: string;
+};
+
+export type BackupErasureTombstoneEntry = ErasedOrgTombstone | ErasedNoteTombstone;
+
+export type BackupErasureTombstoneStoreFile = {
+  readonly version: 1;
+  readonly updatedAt: string;
+  readonly entries: readonly BackupErasureTombstoneEntry[];
+};
+
+type EncryptedTombstoneEnvelope = {
+  readonly format: typeof ENCRYPTED_ENVELOPE_FORMAT;
+  readonly alg: "aes-256-gcm";
+  readonly kdf: "scrypt";
+  readonly salt: string;
+  readonly iv: string;
+  readonly tag: string;
+  readonly ciphertext: string;
+};
+
+export type BackupTombstoneReplayReport = {
+  readonly tombstonesPath: string;
+  readonly targetHome: string;
+  readonly tombstonesRead: number;
+  readonly erasedOrgsApplied: readonly string[];
+  readonly erasedNotesApplied: readonly {
+    readonly orgId: string | null;
+    readonly notePath: string;
+  }[];
+  readonly postgresEnabled: boolean;
+  readonly postgresOrgRowsDeleted: number;
+  readonly postgresSystemRowsDeleted: number;
+  readonly postgresSystemRowsScrubbed: number;
+  readonly diskPathsRemoved: readonly string[];
+  readonly auditChainPreserved: boolean;
+  readonly auditChainRetentionNote: string;
+};
+
+function wrapError(reason: string, cause?: unknown): BackupErasureTombstoneError {
+  return new BackupErasureTombstoneError({ reason, cause });
+}
+
+export function resolveBackupErasureTombstonesPath(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
+  if (configured) return resolve(configured);
+  return join(resolveStateHome(env), ".clawql", "backup-erasure-tombstones.json");
+}
+
+function resolveTombstoneEncryptionKey(env: NodeJS.ProcessEnv = process.env): string | null {
+  const dedicated = env.CLAWQL_ERASURE_TOMBSTONES_KEY?.trim();
+  if (dedicated) return dedicated;
+  const shared = env.CLAWQL_BACKUP_ENCRYPTION_KEY?.trim();
+  return shared || null;
+}
+
+function normalizeNoteRelPath(raw: string): string {
+  const cleaned = raw.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!cleaned || isAbsolute(cleaned)) {
+    throw wrapError(`invalid note path for tombstone: ${raw}`);
+  }
+  const segments = cleaned.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some((s) => s === "." || s === ".." || s.includes("\0"))) {
+    throw wrapError(`note path must stay relative without traversal: ${raw}`);
+  }
+  return segments.join("/");
+}
+
+function resolveContainedSubpath(root: string, rel: string): string {
+  const absRoot = resolve(root);
+  const absTarget = resolve(absRoot, rel);
+  const relBack = relative(absRoot, absTarget);
+  if (!relBack || relBack.startsWith("..") || isAbsolute(relBack)) {
+    throw wrapError(`path escapes root (${absRoot}): ${rel}`);
+  }
+  return absTarget;
+}
+
+function isEncryptedEnvelope(value: unknown): value is EncryptedTombstoneEnvelope {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  return (
+    rec.format === ENCRYPTED_ENVELOPE_FORMAT &&
+    rec.alg === "aes-256-gcm" &&
+    rec.kdf === "scrypt" &&
+    typeof rec.salt === "string" &&
+    typeof rec.iv === "string" &&
+    typeof rec.tag === "string" &&
+    typeof rec.ciphertext === "string"
+  );
+}
+
+function encryptStoreJson(plaintext: string, keyMaterial: string): EncryptedTombstoneEnvelope {
+  const salt = randomBytes(16);
+  const iv = randomBytes(12);
+  const key = scryptSync(keyMaterial, salt, SCRYPT_KEY_LEN, SCRYPT_PARAMS);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(ENVELOPE_AAD);
+  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    format: ENCRYPTED_ENVELOPE_FORMAT,
+    alg: "aes-256-gcm",
+    kdf: "scrypt",
+    salt: salt.toString("base64"),
+    iv: iv.toString("base64"),
+    tag: tag.toString("base64"),
+    ciphertext: encrypted.toString("base64"),
+  };
+}
+
+function decryptStoreJson(envelope: EncryptedTombstoneEnvelope, keyMaterial: string): string {
+  try {
+    const salt = Buffer.from(envelope.salt, "base64");
+    const iv = Buffer.from(envelope.iv, "base64");
+    const tag = Buffer.from(envelope.tag, "base64");
+    const ciphertext = Buffer.from(envelope.ciphertext, "base64");
+    const key = scryptSync(keyMaterial, salt, SCRYPT_KEY_LEN, SCRYPT_PARAMS);
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAAD(ENVELOPE_AAD);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString("utf8");
+  } catch (cause) {
+    throw wrapError(
+      "failed to decrypt erasure tombstones store (wrong key or tampered ciphertext)",
+      cause
+    );
+  }
+}
+
+function parseStorePayload(raw: unknown, filePath: string): BackupErasureTombstoneStoreFile {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw wrapError(`corrupt erasure tombstones store (expected object): ${filePath}`);
+  }
+  const rec = raw as Record<string, unknown>;
+  if (rec.version !== TOMBSTONE_STORE_VERSION || !Array.isArray(rec.entries)) {
+    throw wrapError(`corrupt erasure tombstones store (invalid schema): ${filePath}`);
+  }
+  const entries: BackupErasureTombstoneEntry[] = [];
+  for (const item of rec.entries) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const entry = item as Record<string, unknown>;
+    if (
+      entry.kind === "org" &&
+      typeof entry.orgId === "string" &&
+      entry.orgId.trim() &&
+      typeof entry.erasedAt === "string"
+    ) {
+      entries.push({
+        kind: "org",
+        orgId: entry.orgId.trim(),
+        erasedAt: entry.erasedAt,
+        deletionRef: typeof entry.deletionRef === "string" ? entry.deletionRef : undefined,
+        reason: typeof entry.reason === "string" ? entry.reason : undefined,
+      });
+    } else if (
+      entry.kind === "note" &&
+      typeof entry.notePath === "string" &&
+      entry.notePath.trim() &&
+      typeof entry.erasedAt === "string"
+    ) {
+      const orgId =
+        typeof entry.orgId === "string" && entry.orgId.trim() ? entry.orgId.trim() : null;
+      entries.push({
+        kind: "note",
+        orgId,
+        notePath: entry.notePath.trim().replace(/\\/g, "/"),
+        pathId: typeof entry.pathId === "string" ? entry.pathId : undefined,
+        contentHash: typeof entry.contentHash === "string" ? entry.contentHash : undefined,
+        erasedAt: entry.erasedAt,
+        reason: typeof entry.reason === "string" ? entry.reason : undefined,
+      });
+    }
+  }
+  return {
+    version: TOMBSTONE_STORE_VERSION,
+    updatedAt: typeof rec.updatedAt === "string" ? rec.updatedAt : new Date().toISOString(),
+    entries,
+  };
+}
+
+async function readStoreRaw(
+  filePath: string,
+  keyMaterial: string | null
+): Promise<BackupErasureTombstoneStoreFile> {
+  let raw: string;
+  try {
+    raw = await readFile(filePath, "utf8");
+  } catch (cause: unknown) {
+    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return {
+        version: TOMBSTONE_STORE_VERSION,
+        updatedAt: new Date(0).toISOString(),
+        entries: [],
+      };
+    }
+    throw wrapError(`failed to read erasure tombstones store: ${filePath}`, cause);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (cause) {
+    throw wrapError(`corrupt JSON in erasure tombstones store: ${filePath}`, cause);
+  }
+  if (isEncryptedEnvelope(parsed)) {
+    if (!keyMaterial) {
+      throw wrapError(
+        `erasure tombstones store is encrypted (${filePath}); set CLAWQL_ERASURE_TOMBSTONES_KEY or CLAWQL_BACKUP_ENCRYPTION_KEY`
+      );
+    }
+    const decryptedText = decryptStoreJson(parsed, keyMaterial);
+    let decryptedParsed: unknown;
+    try {
+      decryptedParsed = JSON.parse(decryptedText);
+    } catch (cause) {
+      throw wrapError(`corrupt decrypted payload in erasure tombstones store: ${filePath}`, cause);
+    }
+    return parseStorePayload(decryptedParsed, filePath);
+  }
+  return parseStorePayload(parsed, filePath);
+}
+
+async function writeStoreAtomic(
+  filePath: string,
+  store: BackupErasureTombstoneStoreFile,
+  keyMaterial: string | null
+): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  const plaintext = `${JSON.stringify(store, null, 2)}\n`;
+  const serialized = keyMaterial
+    ? `${JSON.stringify(encryptStoreJson(plaintext, keyMaterial), null, 2)}\n`
+    : plaintext;
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  await writeFile(tmpPath, serialized, { encoding: "utf8", mode: 0o600 });
+  try {
+    await rename(tmpPath, filePath);
+  } catch (cause) {
+    await unlink(tmpPath).catch(() => undefined);
+    throw wrapError(`failed to replace erasure tombstones store: ${filePath}`, cause);
+  }
+}
+
+async function mutateStore(
+  filePath: string,
+  keyMaterial: string | null,
+  updater: (current: BackupErasureTombstoneStoreFile) => readonly BackupErasureTombstoneEntry[]
+): Promise<BackupErasureTombstoneStoreFile> {
+  await mkdir(dirname(filePath), { recursive: true });
+  return withWxFileLock(`${filePath}.lock`, async () => {
+    const current = await readStoreRaw(filePath, keyMaterial);
+    const nextEntries = updater(current);
+    const next: BackupErasureTombstoneStoreFile = {
+      version: TOMBSTONE_STORE_VERSION,
+      updatedAt: new Date().toISOString(),
+      entries: nextEntries,
+    };
+    await writeStoreAtomic(filePath, next, keyMaterial);
+    return next;
+  });
+}
+
+async function pathExists(absPath: string): Promise<boolean> {
+  try {
+    await stat(absPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function removeDiskPathIfExists(absPath: string, removed: string[]): Promise<void> {
+  if (!(await pathExists(absPath))) return;
+  await rm(absPath, { recursive: true, force: true });
+  removed.push(absPath);
+}
+
+async function scrubDiskSystemJsonForErasedOrg(targetHome: string, orgId: string): Promise<void> {
+  const idLower = orgId.toLowerCase();
+
+  // 1. Payments/org-credits.json
+  const orgCreditsPath = join(targetHome, "Payments", "org-credits.json");
+  if (await pathExists(orgCreditsPath)) {
+    const raw = await readFile(orgCreditsPath, "utf8");
+    const body = JSON.parse(raw) as Record<string, unknown>;
+    const orgs = body.orgs;
+    if (orgs && typeof orgs === "object" && !Array.isArray(orgs)) {
+      const map = { ...(orgs as Record<string, unknown>) };
+      let changed = false;
+      for (const key of Object.keys(map)) {
+        if (key === orgId || key.toLowerCase() === idLower) {
+          delete map[key];
+          changed = true;
+        }
+      }
+      if (changed) {
+        await writeFile(orgCreditsPath, `${JSON.stringify({ ...body, orgs: map }, null, 2)}\n`, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+      }
+    }
+  }
+
+  // 2. Auth/identities.json
+  const identitiesPath = join(targetHome, "Auth", "identities.json");
+  if (await pathExists(identitiesPath)) {
+    const raw = await readFile(identitiesPath, "utf8");
+    const body = JSON.parse(raw) as Record<string, unknown>;
+    if (Array.isArray(body.users)) {
+      let changed = false;
+      const now = new Date().toISOString();
+      const users = body.users.map((entry) => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+        const rec = entry as Record<string, unknown>;
+        if (!Array.isArray(rec.orgIds)) return entry;
+        const filtered = rec.orgIds.filter(
+          (item) =>
+            typeof item !== "string" || (item !== orgId && item.trim().toLowerCase() !== idLower)
+        );
+        if (filtered.length !== rec.orgIds.length) {
+          changed = true;
+          return { ...rec, orgIds: filtered, updatedAt: now };
+        }
+        return entry;
+      });
+      if (changed) {
+        await writeFile(identitiesPath, `${JSON.stringify({ ...body, users }, null, 2)}\n`, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+      }
+    }
+  }
+
+  // 3. Auth/issued-api-key-orgs.json
+  const apiKeyIdxPath = join(targetHome, "Auth", "issued-api-key-orgs.json");
+  if (await pathExists(apiKeyIdxPath)) {
+    const raw = await readFile(apiKeyIdxPath, "utf8");
+    const body = JSON.parse(raw) as Record<string, unknown>;
+    const keys = body.keys;
+    if (keys && typeof keys === "object" && !Array.isArray(keys)) {
+      const nextKeys: Record<string, unknown> = {};
+      let changed = false;
+      const prefix = `orgs/${orgId}/`;
+      const prefixLower = `orgs/${idLower}/`;
+      for (const [k, v] of Object.entries(keys as Record<string, unknown>)) {
+        const rec =
+          v && typeof v === "object" && !Array.isArray(v)
+            ? (v as { orgId?: unknown; path?: unknown })
+            : null;
+        const recOrg = typeof rec?.orgId === "string" ? rec.orgId.trim() : "";
+        const recPath = typeof rec?.path === "string" ? rec.path.trim() : "";
+        if (
+          recOrg === orgId ||
+          recOrg.toLowerCase() === idLower ||
+          recPath.startsWith(prefix) ||
+          recPath.toLowerCase().startsWith(prefixLower)
+        ) {
+          changed = true;
+        } else {
+          nextKeys[k] = v;
+        }
+      }
+      if (changed) {
+        await writeFile(
+          apiKeyIdxPath,
+          `${JSON.stringify({ ...body, keys: nextKeys }, null, 2)}\n`,
+          { encoding: "utf8", mode: 0o600 }
+        );
+      }
+    }
+  }
+}
+
+async function scrubMarkdownCatalogLines(filePath: string, notePath: string): Promise<void> {
+  if (!(await pathExists(filePath))) return;
+  const raw = await readFile(filePath, "utf8");
+  const lines = raw.split(/\r?\n/);
+  const filtered = lines.filter((line) => !line.includes(notePath));
+  if (filtered.length !== lines.length) {
+    await writeFile(filePath, filtered.join("\n"), "utf8");
+  }
+}
+
+export function recordErasedOrgTombstoneEffect(input: {
+  readonly orgId: string;
+  readonly deletionRef?: string;
+  readonly reason?: string;
+  readonly erasedAt?: string;
+  readonly tombstonesPath?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<BackupErasureTombstoneStoreFile, BackupErasureTombstoneError> {
+  return Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgId = yield* sanitizeOrgIdEffect(input.orgId).pipe(
+      Effect.mapError((err) => wrapError(err.detail ?? `invalid org id (${err.reason})`, err))
+    );
+    const filePath = input.tombstonesPath
+      ? resolve(input.tombstonesPath)
+      : resolveBackupErasureTombstonesPath(env);
+    const key = resolveTombstoneEncryptionKey(env);
+    const entry: ErasedOrgTombstone = {
+      kind: "org",
+      orgId,
+      erasedAt: input.erasedAt ?? new Date().toISOString(),
+      deletionRef: input.deletionRef?.trim() || undefined,
+      reason: input.reason?.trim() || undefined,
+    };
+    return yield* Effect.tryPromise({
+      try: () =>
+        mutateStore(filePath, key, (current) => [
+          ...current.entries.filter(
+            (existing) =>
+              !(existing.kind === "org" && existing.orgId.toLowerCase() === orgId.toLowerCase())
+          ),
+          entry,
+        ]),
+      catch: (cause) =>
+        cause instanceof BackupErasureTombstoneError
+          ? cause
+          : wrapError("failed to record erased org tombstone", cause),
+    });
+  });
+}
+
+export function recordErasedNoteTombstoneEffect(input: {
+  readonly orgId?: string | null;
+  readonly notePath: string;
+  readonly pathId?: string;
+  readonly contentHash?: string;
+  readonly reason?: string;
+  readonly erasedAt?: string;
+  readonly tombstonesPath?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<BackupErasureTombstoneStoreFile, BackupErasureTombstoneError> {
+  return Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgId =
+      input.orgId && input.orgId.trim()
+        ? yield* sanitizeOrgIdEffect(input.orgId).pipe(
+            Effect.mapError((err) => wrapError(err.detail ?? `invalid org id (${err.reason})`, err))
+          )
+        : null;
+    const notePath = yield* Effect.try({
+      try: () => normalizeNoteRelPath(input.notePath),
+      catch: (cause) =>
+        cause instanceof BackupErasureTombstoneError
+          ? cause
+          : wrapError(`invalid note path: ${input.notePath}`, cause),
+    });
+    const filePath = input.tombstonesPath
+      ? resolve(input.tombstonesPath)
+      : resolveBackupErasureTombstonesPath(env);
+    const key = resolveTombstoneEncryptionKey(env);
+    const entry: ErasedNoteTombstone = {
+      kind: "note",
+      orgId,
+      notePath,
+      pathId: input.pathId?.trim() || undefined,
+      contentHash: input.contentHash?.trim() || undefined,
+      erasedAt: input.erasedAt ?? new Date().toISOString(),
+      reason: input.reason?.trim() || undefined,
+    };
+    return yield* Effect.tryPromise({
+      try: () =>
+        mutateStore(filePath, key, (current) => [
+          ...current.entries.filter(
+            (existing) =>
+              !(
+                existing.kind === "note" &&
+                (existing.orgId?.toLowerCase() ?? null) === (orgId?.toLowerCase() ?? null) &&
+                existing.notePath === notePath
+              )
+          ),
+          entry,
+        ]),
+      catch: (cause) =>
+        cause instanceof BackupErasureTombstoneError
+          ? cause
+          : wrapError("failed to record erased note tombstone", cause),
+    });
+  });
+}
+
+export function readBackupErasureTombstonesEffect(input?: {
+  readonly tombstonesPath?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<BackupErasureTombstoneStoreFile, BackupErasureTombstoneError> {
+  return Effect.gen(function* () {
+    const env = input?.env ?? process.env;
+    const filePath = input?.tombstonesPath
+      ? resolve(input.tombstonesPath)
+      : resolveBackupErasureTombstonesPath(env);
+    const key = resolveTombstoneEncryptionKey(env);
+    return yield* Effect.tryPromise({
+      try: () => readStoreRaw(filePath, key),
+      catch: (cause) =>
+        cause instanceof BackupErasureTombstoneError
+          ? cause
+          : wrapError(`failed to read erasure tombstones store: ${filePath}`, cause),
+    });
+  });
+}
+
+/**
+ * Replay the durable erased-orgs and erased-notes tombstones list against a
+ * restored environment (disk `$CLAWQL_HOME` + optional Postgres `clawql_state`).
+ *
+ * Never mutates `clawql_audit_chain` — verifies its RLS and append-only triggers
+ * remain intact when Postgres is configured.
+ */
+export function applyBackupErasureTombstonesEffect(input?: {
+  readonly tombstonesPath?: string;
+  readonly targetHome?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<BackupTombstoneReplayReport, BackupErasureTombstoneError> {
+  return Effect.gen(function* () {
+    const baseEnv = input?.env ?? process.env;
+    const targetHome = input?.targetHome ? resolve(input.targetHome) : resolveStateHome(baseEnv);
+    const env: NodeJS.ProcessEnv = { ...baseEnv, CLAWQL_HOME: targetHome };
+    const tombstonesPath = input?.tombstonesPath
+      ? resolve(input.tombstonesPath)
+      : resolveBackupErasureTombstonesPath(baseEnv);
+
+    const store = yield* readBackupErasureTombstonesEffect({
+      tombstonesPath,
+      env: baseEnv,
+    });
+
+    const postgresEnabled = Boolean(stateDatabaseUrl(env));
+    let postgresOrgRowsDeleted = 0;
+    let postgresSystemRowsDeleted = 0;
+    let postgresSystemRowsScrubbed = 0;
+    const diskPathsRemoved: string[] = [];
+    const erasedOrgsApplied: string[] = [];
+    const erasedNotesApplied: { readonly orgId: string | null; readonly notePath: string }[] = [];
+
+    const orgTombstones = store.entries.filter(
+      (entry): entry is ErasedOrgTombstone => entry.kind === "org"
+    );
+    const erasedOrgSet = new Set(orgTombstones.map((entry) => entry.orgId.toLowerCase()));
+    const noteTombstones = store.entries.filter(
+      (entry): entry is ErasedNoteTombstone => entry.kind === "note"
+    );
+
+    // 1. Apply erased org tombstones first (removes whole org trees & Postgres rows).
+    for (const orgEntry of orgTombstones) {
+      const orgId = yield* sanitizeOrgIdEffect(orgEntry.orgId).pipe(
+        Effect.mapError((err) => wrapError(err.detail ?? `invalid org id (${err.reason})`, err))
+      );
+
+      const orgHome = yield* resolveContainedOrgHomeEffect({ home: targetHome, orgId }).pipe(
+        Effect.mapError((err) => wrapError(err.detail ?? `invalid org path (${err.reason})`, err))
+      );
+      const agentsOrgDir = yield* resolveContainedOrgSubpathEffect({
+        home: targetHome,
+        orgId,
+        segmentsBeforeOrgs: ["agents", "registry"],
+      }).pipe(
+        Effect.mapError((err) =>
+          wrapError(err.detail ?? `invalid agents path (${err.reason})`, err)
+        )
+      );
+      const networkOrgDir = yield* resolveContainedOrgSubpathEffect({
+        home: targetHome,
+        orgId,
+        segmentsBeforeOrgs: ["network", "registry"],
+      }).pipe(
+        Effect.mapError((err) =>
+          wrapError(err.detail ?? `invalid network path (${err.reason})`, err)
+        )
+      );
+
+      yield* Effect.tryPromise({
+        try: async () => {
+          await removeDiskPathIfExists(orgHome, diskPathsRemoved);
+          await removeDiskPathIfExists(agentsOrgDir, diskPathsRemoved);
+          await removeDiskPathIfExists(networkOrgDir, diskPathsRemoved);
+          await removeDiskPathIfExists(
+            join(targetHome, "Payments", "credits-balances", `${orgId}.json`),
+            diskPathsRemoved
+          );
+          await removeDiskPathIfExists(
+            join(targetHome, "Payments", "credits-transfers", `${orgId}.json`),
+            diskPathsRemoved
+          );
+          await removeDiskPathIfExists(
+            join(targetHome, "Payments", "credits-history", orgId),
+            diskPathsRemoved
+          );
+          if (!postgresEnabled) {
+            await scrubDiskSystemJsonForErasedOrg(targetHome, orgId);
+          }
+        },
+        catch: (cause) => wrapError(`failed to remove erased org disk data for ${orgId}`, cause),
+      });
+
+      if (postgresEnabled) {
+        const deletedOrgRows = yield* deletePostgresOrgStateRowsEffect(orgId, env).pipe(
+          Effect.mapError((err) => wrapError(err.reason, err))
+        );
+        postgresOrgRowsDeleted += deletedOrgRows;
+
+        const systemScrub = yield* scrubPostgresSystemStateForErasedOrgEffect(orgId, env).pipe(
+          Effect.mapError((err) => wrapError(err.reason, err))
+        );
+        postgresSystemRowsDeleted += systemScrub.rowsDeleted;
+        postgresSystemRowsScrubbed += systemScrub.rowsScrubbed;
+      }
+
+      erasedOrgsApplied.push(orgId);
+    }
+
+    // 2. Apply erased note tombstones for surviving orgs (or single-tenant root).
+    for (const noteEntry of noteTombstones) {
+      const orgId = noteEntry.orgId
+        ? yield* sanitizeOrgIdEffect(noteEntry.orgId).pipe(
+            Effect.mapError((err) => wrapError(err.detail ?? `invalid org id (${err.reason})`, err))
+          )
+        : null;
+      const notePath = yield* Effect.try({
+        try: () => normalizeNoteRelPath(noteEntry.notePath),
+        catch: (cause) =>
+          cause instanceof BackupErasureTombstoneError
+            ? cause
+            : wrapError(`invalid note path: ${noteEntry.notePath}`, cause),
+      });
+
+      // Whole org was already erased — skip per-note metadata writes that would recreate org state.
+      if (orgId && erasedOrgSet.has(orgId.toLowerCase())) {
+        erasedNotesApplied.push({ orgId, notePath });
+        continue;
+      }
+
+      const vaultRoot = orgId
+        ? yield* resolveContainedOrgHomeEffect({ home: targetHome, orgId }).pipe(
+            Effect.mapError((err) =>
+              wrapError(err.detail ?? `invalid org root (${err.reason})`, err)
+            )
+          )
+        : targetHome;
+
+      const noteAbs = yield* Effect.try({
+        try: () => resolveContainedSubpath(vaultRoot, notePath),
+        catch: (cause) =>
+          cause instanceof BackupErasureTombstoneError
+            ? cause
+            : wrapError(`invalid note target path: ${notePath}`, cause),
+      });
+
+      yield* Effect.tryPromise({
+        try: async () => {
+          await removeDiskPathIfExists(noteAbs, diskPathsRemoved);
+
+          // Drop rebuildable local SQLite index caches so pre-erasure chunks cannot linger.
+          const indexCandidates = [
+            join(vaultRoot, "memory.db"),
+            join(vaultRoot, "memory.db-wal"),
+            join(vaultRoot, "memory.db-shm"),
+            join(vaultRoot, "Memory", "memory.db"),
+            join(vaultRoot, "Memory", "memory.db-wal"),
+            join(vaultRoot, "Memory", "memory.db-shm"),
+            join(vaultRoot, "catalog.sqlite"),
+            join(vaultRoot, "catalog.sqlite-wal"),
+            join(vaultRoot, "catalog.sqlite-shm"),
+          ];
+          for (const candidate of indexCandidates) {
+            await removeDiskPathIfExists(candidate, diskPathsRemoved);
+          }
+
+          await scrubMarkdownCatalogLines(join(vaultRoot, "Memory", "log.md"), notePath);
+          await scrubMarkdownCatalogLines(join(vaultRoot, "Memory", "index.md"), notePath);
+
+          // Update Auth/memory-uploads.json (Postgres or disk) when present.
+          const uploadsPath = join(vaultRoot, "Auth", "memory-uploads.json");
+          const existingUploads = await readJsonObjectFile(uploadsPath, env);
+          if (existingUploads && Array.isArray(existingUploads.uploads)) {
+            await updateJsonObject(
+              uploadsPath,
+              async (current) => {
+                const list = Array.isArray(current?.uploads) ? current.uploads : [];
+                const nextUploads = list.map((item) => {
+                  if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+                  const rec = item as Record<string, unknown>;
+                  if (rec.notePath === notePath || rec.id === notePath) {
+                    return {
+                      ...rec,
+                      status: "Erased",
+                      tone: "neutral",
+                      erased: true,
+                    };
+                  }
+                  return item;
+                });
+                return {
+                  ...(current ?? { version: 1 }),
+                  version: 1,
+                  uploads: nextUploads,
+                  updatedAt: new Date().toISOString(),
+                };
+              },
+              env
+            );
+          }
+
+          // Persist erased subject marker in Auth/memory-erasure.json (Postgres or disk).
+          const erasurePath = join(vaultRoot, "Auth", "memory-erasure.json");
+          const shouldRecordMetadata = postgresEnabled || (await pathExists(vaultRoot));
+          if (shouldRecordMetadata) {
+            await updateJsonObject(
+              erasurePath,
+              async (current) => {
+                const existing = Array.isArray(current?.subjects)
+                  ? current.subjects.filter((s): s is string => typeof s === "string")
+                  : [];
+                const subjects = existing.includes(notePath) ? existing : [...existing, notePath];
+                return {
+                  version: 1,
+                  subjects,
+                  updatedAt: new Date().toISOString(),
+                };
+              },
+              env
+            );
+
+            // Mirror tombstone into vault-level .clawql/erasure-tombstones.json so sync refuses resurrection.
+            const vaultTombstonesPath = join(vaultRoot, ".clawql", "erasure-tombstones.json");
+            await updateJsonObject(
+              vaultTombstonesPath,
+              async (current) => {
+                const existing = Array.isArray(current?.entries)
+                  ? (current.entries as Array<Record<string, unknown>>)
+                  : [];
+                const filtered = existing.filter((e) => e.path !== notePath);
+                return {
+                  version: 1,
+                  entries: [
+                    ...filtered,
+                    {
+                      path: notePath,
+                      pathId: noteEntry.pathId,
+                      contentHash: noteEntry.contentHash,
+                      erasedAt: noteEntry.erasedAt,
+                    },
+                  ],
+                };
+              },
+              env
+            );
+
+            if (noteEntry.contentHash && noteEntry.pathId) {
+              const denyPath = join(vaultRoot, ".clawql", "erasure-deny.json");
+              await updateJsonObject(
+                denyPath,
+                async (current) => {
+                  const existing = Array.isArray(current?.entries)
+                    ? (current.entries as Array<Record<string, unknown>>)
+                    : [];
+                  const filtered = existing.filter((e) => e.contentHash !== noteEntry.contentHash);
+                  return {
+                    version: 1,
+                    entries: [
+                      ...filtered,
+                      {
+                        contentHash: noteEntry.contentHash,
+                        pathId: noteEntry.pathId,
+                        erasedAt: noteEntry.erasedAt,
+                      },
+                    ],
+                  };
+                },
+                env
+              );
+            }
+          }
+        },
+        catch: (cause) => wrapError(`failed to replay erased note tombstone (${notePath})`, cause),
+      });
+
+      erasedNotesApplied.push({ orgId, notePath });
+    }
+
+    // 3. Verify clawql_audit_chain append-only invariants remained intact (never mutated).
+    let auditChainPreserved = true;
+    if (postgresEnabled) {
+      const invariants = yield* verifyPostgresAuditChainAppendOnlyInvariantsEffect(env).pipe(
+        Effect.mapError((err) => wrapError(err.reason, err))
+      );
+      auditChainPreserved = invariants.ok;
+      if (!invariants.ok) {
+        return yield* Effect.fail(
+          wrapError(
+            `clawql_audit_chain invariants check failed after restore: ${JSON.stringify(invariants)}`
+          )
+        );
+      }
+    }
+
+    return {
+      tombstonesPath,
+      targetHome,
+      tombstonesRead: store.entries.length,
+      erasedOrgsApplied,
+      erasedNotesApplied,
+      postgresEnabled,
+      postgresOrgRowsDeleted,
+      postgresSystemRowsDeleted,
+      postgresSystemRowsScrubbed,
+      diskPathsRemoved,
+      auditChainPreserved,
+      auditChainRetentionNote: AUDIT_CHAIN_RETENTION_NOTE,
+    };
+  });
+}
+
+export async function recordErasedOrgTombstone(input: {
+  readonly orgId: string;
+  readonly deletionRef?: string;
+  readonly reason?: string;
+  readonly erasedAt?: string;
+  readonly tombstonesPath?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<BackupErasureTombstoneStoreFile> {
+  return Effect.runPromise(recordErasedOrgTombstoneEffect(input));
+}
+
+export async function recordErasedNoteTombstone(input: {
+  readonly orgId?: string | null;
+  readonly notePath: string;
+  readonly pathId?: string;
+  readonly contentHash?: string;
+  readonly reason?: string;
+  readonly erasedAt?: string;
+  readonly tombstonesPath?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<BackupErasureTombstoneStoreFile> {
+  return Effect.runPromise(recordErasedNoteTombstoneEffect(input));
+}
+
+export async function readBackupErasureTombstones(input?: {
+  readonly tombstonesPath?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<BackupErasureTombstoneStoreFile> {
+  return Effect.runPromise(readBackupErasureTombstonesEffect(input));
+}
+
+export async function applyBackupErasureTombstones(input?: {
+  readonly tombstonesPath?: string;
+  readonly targetHome?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<BackupTombstoneReplayReport> {
+  return Effect.runPromise(applyBackupErasureTombstonesEffect(input));
+}
+
+export class BackupErasureTombstoneStoreService extends Context.Service<
+  BackupErasureTombstoneStoreService,
+  {
+    readonly recordErasedOrg: typeof recordErasedOrgTombstoneEffect;
+    readonly recordErasedNote: typeof recordErasedNoteTombstoneEffect;
+    readonly read: typeof readBackupErasureTombstonesEffect;
+    readonly applyPostRestore: typeof applyBackupErasureTombstonesEffect;
+  }
+>()("clawql/BackupErasureTombstoneStoreService") {}
+
+export const BackupErasureTombstoneStoreLive = Layer.succeed(BackupErasureTombstoneStoreService, {
+  recordErasedOrg: recordErasedOrgTombstoneEffect,
+  recordErasedNote: recordErasedNoteTombstoneEffect,
+  read: readBackupErasureTombstonesEffect,
+  applyPostRestore: applyBackupErasureTombstonesEffect,
+});
+
+export function inferOrgIdFromVaultRoot(
+  vaultRoot: string,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const absVault = resolve(vaultRoot);
+  const absHome = resolveStateHome(env);
+  const rel = relative(absHome, absVault);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  const parts = rel.split(sep).filter(Boolean);
+  if (parts.length >= 2 && parts[0] === "orgs" && parts[1]) {
+    return parts[1];
+  }
+  return null;
+}

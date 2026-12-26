@@ -3,6 +3,7 @@
  * to clawql-payments AccountDeletionService (keys → org → Stripe → vault → Supabase).
  * Server verifies WebAuthn; client pinVerified is ignored.
  */
+import { recordErasedOrgTombstoneEffect } from "clawql-core";
 import {
   AccountDeletionIncompleteError,
   AccountDeletionService,
@@ -323,6 +324,14 @@ export const runOrgAccountDeletionEffect = (input: {
             "deletion_failed"
           ),
       });
+      yield* recordErasedOrgTombstoneEffect({
+        orgId: input.session.orgId,
+        deletionRef: completed.deletionRef,
+        reason: "org_delete",
+        env,
+      }).pipe(
+        Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed"))
+      );
     }
 
     return {

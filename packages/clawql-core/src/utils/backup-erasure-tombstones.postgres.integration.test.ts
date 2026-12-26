@@ -1,0 +1,336 @@
+/**
+ * Postgres integration test for T32 post-restore erasure tombstone replay.
+ *
+ * Skips unless CLAWQL_STATE_DATABASE_URL is set (CI `state-postgres-json` job
+ * provides it). Proves that replaying out-of-band tombstones after restoring a
+ * pre-erasure backup:
+ *   - removes resurrected org rows from `clawql_state` (tenant + system rows)
+ *     and disk under `$CLAWQL_HOME/orgs/<orgId>`
+ *   - removes resurrected erased notes from disk + `Auth/memory-uploads.json`
+ *   - preserves surviving org state, notes, and verified `clawql_audit_chain`
+ *   - preserves `clawql_audit_chain` append-only triggers (never DELETE/UPDATE)
+ */
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+
+import { sealHashChainRecord, verifyHashChain, type HashChainLink } from "../hash-chain/index.js";
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "./atomic-json-file.js";
+import {
+  applyBackupErasureTombstones,
+  recordErasedNoteTombstone,
+  recordErasedOrgTombstone,
+} from "./backup-erasure-tombstones.js";
+import {
+  CLAWQL_AUDIT_CHAIN_TABLE,
+  acquireStatePostgresTestLock,
+  appendPostgresAuditChainRecord,
+  listPostgresJsonStatePaths,
+  listPostgresJsonStatePathsForOrg,
+  loadPostgresAuditChainRecords,
+  queryStateAsRoleForTests,
+  releaseStatePostgresTestLock,
+  resetStatePostgresPoolForTests,
+  stateDatabaseUrl,
+  truncateStateTableForTests,
+} from "./postgres-json-state.js";
+
+const dbUrl = stateDatabaseUrl();
+
+async function exists(p: string): Promise<boolean> {
+  try {
+    await access(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore replay", () => {
+  beforeAll(async () => {
+    await acquireStatePostgresTestLock();
+  }, 90_000);
+
+  afterAll(async () => {
+    await releaseStatePostgresTestLock();
+  });
+
+  afterEach(async () => {
+    await resetStatePostgresPoolForTests();
+  });
+
+  it("keeps erased orgs and erased notes deleted after restoring pre-erasure state while keeping clawql_audit_chain append-only", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-t32-pg-tomb-"));
+    const restoredHome = join(dir, "restored-home");
+    const tombstonesPath = join(dir, "external-tombstones.enc.json");
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: restoredHome,
+      CLAWQL_STATE_DATABASE_URL: dbUrl!,
+      CLAWQL_STATE_SYSTEM_DATABASE_URL:
+        process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ??
+        "postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state",
+      CLAWQL_STATE_DATABASE_ADMIN_URL:
+        process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ??
+        "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state",
+      CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+      CLAWQL_ERASURE_TOMBSTONES_KEY: "t32-pg-integration-test-key",
+    };
+
+    try {
+      await resetStatePostgresPoolForTests();
+      await truncateStateTableForTests(env);
+
+      // Simulate restored pre-erasure state in Postgres + disk for org_keep & org_gone
+      await mkdir(join(restoredHome, "orgs", "org_keep", "Memory", "uploads"), {
+        recursive: true,
+      });
+      await mkdir(join(restoredHome, "orgs", "org_keep", "Documents"), { recursive: true });
+      await mkdir(join(restoredHome, "orgs", "org_gone", "Memory", "uploads"), {
+        recursive: true,
+      });
+
+      await writeFile(
+        join(restoredHome, "orgs", "org_keep", "Memory", "uploads", "surviving.md"),
+        "# Surviving\n",
+        "utf8"
+      );
+      await writeFile(
+        join(restoredHome, "orgs", "org_keep", "Documents", "surviving.txt"),
+        "surviving original\n",
+        "utf8"
+      );
+      await writeFile(
+        join(restoredHome, "orgs", "org_keep", "Memory", "uploads", "doomed-note.md"),
+        "# Doomed Note\n",
+        "utf8"
+      );
+      await writeFile(
+        join(restoredHome, "orgs", "org_gone", "Memory", "uploads", "gone-org-note.md"),
+        "# Gone Org\n",
+        "utf8"
+      );
+
+      // Org-scoped rows in clawql_state
+      await writeJsonObjectFileAtomic(
+        join(restoredHome, "orgs", "org_keep", "Dashboard", "settings.json"),
+        { version: 1, orgId: "org_keep" },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(restoredHome, "orgs", "org_keep", "Auth", "memory-uploads.json"),
+        {
+          version: 1,
+          uploads: [
+            {
+              id: "Memory/uploads/surviving.md",
+              notePath: "Memory/uploads/surviving.md",
+              status: "Indexed",
+              erased: false,
+            },
+            {
+              id: "Memory/uploads/doomed-note.md",
+              notePath: "Memory/uploads/doomed-note.md",
+              status: "Indexed",
+              erased: false,
+            },
+          ],
+        },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(restoredHome, "orgs", "org_gone", "Dashboard", "settings.json"),
+        { version: 1, orgId: "org_gone" },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(restoredHome, "orgs", "org_gone", "Dashboard", "agent-sessions.json"),
+        { version: 2, sessionIds: ["acs_gone_1"] },
+        { env }
+      );
+
+      // System-scoped rows referencing both orgs
+      await writeJsonObjectFileAtomic(
+        join(restoredHome, "Payments", "org-credits.json"),
+        {
+          version: 1,
+          orgs: {
+            org_keep: { orgId: "org_keep", name: "Keep Co" },
+            org_gone: { orgId: "org_gone", name: "Gone Co" },
+          },
+        },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(restoredHome, "Payments", "credits-balances", "org_gone.json"),
+        { version: 1, balanceCents: 500 },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(restoredHome, "Auth", "identities.json"),
+        {
+          version: 1,
+          users: [{ userId: "usr_1", orgIds: ["org_keep", "org_gone"] }],
+        },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(restoredHome, "Auth", "issued-api-key-orgs.json"),
+        {
+          version: 1,
+          complete: true,
+          keys: {
+            k_keep: { orgId: "org_keep", path: "orgs/org_keep/Auth/api-keys.json" },
+            k_gone: { orgId: "org_gone", path: "orgs/org_gone/Auth/api-keys.json" },
+          },
+        },
+        { env }
+      );
+
+      // Hash-chained clawql_audit_chain entries for both orgs
+      await appendPostgresAuditChainRecord({
+        orgId: "org_keep",
+        recordId: "aud_keep_1",
+        env,
+        seal: (prev) =>
+          sealHashChainRecord(
+            {
+              id: "aud_keep_1",
+              orgId: "org_keep",
+              action: "chat.turn",
+              outcome: "ok",
+              writtenAt: new Date().toISOString(),
+            },
+            prev.seq + 1,
+            prev.hash
+          ),
+      });
+      await appendPostgresAuditChainRecord({
+        orgId: "org_gone",
+        recordId: "aud_gone_1",
+        env,
+        seal: (prev) =>
+          sealHashChainRecord(
+            {
+              id: "aud_gone_1",
+              orgId: "org_gone",
+              action: "org.delete",
+              outcome: "Deletion complete",
+              writtenAt: new Date().toISOString(),
+            },
+            prev.seq + 1,
+            prev.hash
+          ),
+      });
+
+      // Record out-of-band tombstones (simulating post-backup erasures)
+      await recordErasedOrgTombstone({ orgId: "org_gone", deletionRef: "del_pg_1", env });
+      await recordErasedNoteTombstone({
+        orgId: "org_keep",
+        notePath: "Memory/uploads/doomed-note.md",
+        pathId: "pid_doomed_1",
+        contentHash: "c".repeat(64),
+        env,
+      });
+
+      // Replay tombstones against restored Postgres + restored disk
+      const report = await applyBackupErasureTombstones({
+        tombstonesPath,
+        targetHome: restoredHome,
+        env,
+      });
+
+      expect(report.postgresEnabled).toBe(true);
+      expect(report.auditChainPreserved).toBe(true);
+      expect(report.erasedOrgsApplied).toEqual(["org_gone"]);
+      expect(report.postgresOrgRowsDeleted).toBe(2);
+      expect(report.postgresSystemRowsDeleted).toBe(1);
+      expect(report.postgresSystemRowsScrubbed).toBe(3);
+
+      // org_gone must be completely gone from clawql_state & disk
+      expect(await listPostgresJsonStatePathsForOrg("org_gone", env)).toEqual([]);
+      const allPaths = await listPostgresJsonStatePaths(env);
+      expect(allPaths.some((p) => p.includes("org_gone"))).toBe(false);
+      expect(await exists(join(restoredHome, "orgs", "org_gone"))).toBe(false);
+
+      // System rows keep org_keep and drop org_gone
+      const credits = await readJsonObjectFile(
+        join(restoredHome, "Payments", "org-credits.json"),
+        env
+      );
+      expect((credits?.orgs as Record<string, unknown>)?.org_keep).toBeDefined();
+      expect((credits?.orgs as Record<string, unknown>)?.org_gone).toBeUndefined();
+
+      const identities = await readJsonObjectFile(
+        join(restoredHome, "Auth", "identities.json"),
+        env
+      );
+      expect((identities?.users as Array<{ orgIds: string[] }>)[0]?.orgIds).toEqual(["org_keep"]);
+
+      const keyIdx = await readJsonObjectFile(
+        join(restoredHome, "Auth", "issued-api-key-orgs.json"),
+        env
+      );
+      expect((keyIdx?.keys as Record<string, unknown>)?.k_keep).toBeDefined();
+      expect((keyIdx?.keys as Record<string, unknown>)?.k_gone).toBeUndefined();
+
+      // Doomed note stays deleted; surviving note/doc remain intact
+      expect(
+        await exists(join(restoredHome, "orgs", "org_keep", "Memory", "uploads", "doomed-note.md"))
+      ).toBe(false);
+      expect(
+        await exists(join(restoredHome, "orgs", "org_keep", "Memory", "uploads", "surviving.md"))
+      ).toBe(true);
+      expect(
+        await readFile(join(restoredHome, "orgs", "org_keep", "Documents", "surviving.txt"), "utf8")
+      ).toBe("surviving original\n");
+
+      const uploads = await readJsonObjectFile(
+        join(restoredHome, "orgs", "org_keep", "Auth", "memory-uploads.json"),
+        env
+      );
+      const uploadList = uploads?.uploads as Array<{ notePath: string; erased: boolean }>;
+      expect(uploadList.find((u) => u.notePath === "Memory/uploads/doomed-note.md")?.erased).toBe(
+        true
+      );
+      expect(uploadList.find((u) => u.notePath === "Memory/uploads/surviving.md")?.erased).toBe(
+        false
+      );
+
+      // clawql_audit_chain remains verified and append-only (DELETE blocked!)
+      const keepAudit = verifyHashChain(
+        (await loadPostgresAuditChainRecords({
+          orgId: "org_keep",
+          env,
+        })) as unknown as readonly (HashChainLink & Record<string, unknown>)[]
+      );
+      expect(keepAudit.ok).toBe(true);
+      expect(keepAudit.records).toBe(1);
+      expect(keepAudit.fromGenesis).toBe(true);
+
+      const goneAudit = verifyHashChain(
+        (await loadPostgresAuditChainRecords({
+          orgId: "org_gone",
+          env,
+        })) as unknown as readonly (HashChainLink & Record<string, unknown>)[]
+      );
+      expect(goneAudit.ok).toBe(true);
+      expect(goneAudit.records).toBe(1);
+      expect(goneAudit.fromGenesis).toBe(true);
+
+      await expect(
+        queryStateAsRoleForTests({
+          role: "tenant",
+          orgId: "org_gone",
+          sql: `DELETE FROM ${CLAWQL_AUDIT_CHAIN_TABLE} WHERE org_id = 'org_gone'`,
+          env,
+        })
+      ).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

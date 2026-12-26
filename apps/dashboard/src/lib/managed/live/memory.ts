@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { recordErasedNoteTombstoneEffect } from "clawql-core";
 import { name, PrincipalId, VaultPath } from "clawql-gdp";
 import {
   eraseAuthorizedEffect,
@@ -511,6 +512,14 @@ export const eraseManagedMemorySubjectEffect = (input: {
       notePath,
       env,
     }).pipe(Effect.catch(() => Effect.void));
+    yield* recordErasedNoteTombstoneEffect({
+      orgId,
+      notePath,
+      pathId: eraseResult.pathId,
+      contentHash: eraseResult.contentHash,
+      reason: "console_memory_erase",
+      env,
+    }).pipe(Effect.mapError((cause) => new Error(cause.reason)));
 
     const certificate: ManagedMemoryEraseCertificate = {
       jobId,
