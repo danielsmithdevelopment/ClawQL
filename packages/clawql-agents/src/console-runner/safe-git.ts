@@ -22,6 +22,12 @@ export type SafeGitConfigSnapshot = {
 
 export type SafeGitConfigScope = "exec_only" | "full";
 
+export type SafeGitChangedSetting = {
+  readonly key: string;
+  readonly before: string | null;
+  readonly after: string | null;
+};
+
 export type SafeGitRecord = SafeGitWorktreePointers & {
   readonly gitFile: string;
   readonly commonDirFile: string;
@@ -33,6 +39,10 @@ export type VerifyWorktreeGitConfigOptions = {
   readonly configScope?: SafeGitConfigScope;
 };
 
+export type AcceptWorktreeGitConfigOptions = {
+  readonly expectedConfigHash?: string;
+};
+
 export type RunSafeGitOptions = {
   readonly maxBuffer?: number;
   readonly timeout?: number;
@@ -40,14 +50,55 @@ export type RunSafeGitOptions = {
   readonly configScope?: SafeGitConfigScope;
 };
 
+export type SafeGitErrorDetails = {
+  readonly changedKeys?: readonly string[];
+  readonly changedSettings?: readonly SafeGitChangedSetting[];
+  readonly pendingConfigHash?: string | null;
+};
+
 export class SafeGitError extends Error {
   readonly changedKeys: readonly string[];
-  constructor(message: string, changedKeys: readonly string[] = []) {
+  readonly changedSettings: readonly SafeGitChangedSetting[];
+  readonly pendingConfigHash: string | null;
+  constructor(message: string, details?: readonly string[] | SafeGitErrorDetails) {
     super(message);
     this.name = "SafeGitError";
-    this.changedKeys = changedKeys;
+    if (Array.isArray(details)) {
+      this.changedKeys = details;
+      this.changedSettings = [];
+      this.pendingConfigHash = null;
+    } else {
+      const info = details as SafeGitErrorDetails | undefined;
+      this.changedSettings = info?.changedSettings ?? [];
+      this.changedKeys = info?.changedKeys ?? this.changedSettings.map((item) => item.key);
+      this.pendingConfigHash = info?.pendingConfigHash ?? null;
+    }
   }
 }
+
+/**
+ * Exact local git config keys ignored in BOTH `exec_only` and `full` scopes
+ * because `runSafeGit` overrides them on every invocation (`-c core.fsmonitor=false`
+ * and `-c core.hooksPath=/dev/null`). Ignoring `core.hooksPath` also avoids false
+ * refusals when tools like Husky write `core.hooksPath=.husky` during `npm install`.
+ */
+export const ALWAYS_IGNORED_GIT_CONFIG_EXACT_KEYS = ["core.hookspath", "core.fsmonitor"] as const;
+
+/**
+ * Harmless `core.*` keys additionally ignored for `exec_only` checks (diffs and
+ * checkpoints) because they cannot execute external programs.
+ */
+export const EXEC_ONLY_IGNORED_CORE_KEYS = [
+  "core.autocrlf",
+  "core.eol",
+  "core.safecrlf",
+  "core.ignorecase",
+  "core.precomposeunicode",
+  "core.filemode",
+  "core.quotepath",
+  "core.bare",
+  "core.repositoryformatversion",
+] as const;
 
 export const EXEC_CAPABLE_GIT_CONFIG_PREFIXES = [
   "filter.",
@@ -72,15 +123,19 @@ const SAFE_ARGS = [
 
 const CONFIG_READ_TIMEOUT_MS = 5_000;
 const CONFIG_READ_MAX_BUFFER = 4 * 1024 * 1024;
+const MAX_DISPLAY_SETTING_CHARS = 400;
 const NULL_DEVICE = process.platform === "win32" ? "NUL" : "/dev/null";
 
 /**
- * Harmless local config keys excluded from the thread-start snapshot:
- * `branch.*.remote`, `branch.*.merge`, and `user.*`.
- * Every other local/worktree config key is captured and verified.
+ * Harmless or unconditionally-overridden local config keys excluded from the
+ * thread-start snapshot in both `exec_only` and `full` scopes:
+ * `branch.*.remote`, `branch.*.merge`, `user.*`, `core.hooksPath`, `core.fsmonitor`.
  */
 export function isIgnoredGitConfigKey(key: string): boolean {
   const lower = key.toLowerCase();
+  if ((ALWAYS_IGNORED_GIT_CONFIG_EXACT_KEYS as readonly string[]).includes(lower)) {
+    return true;
+  }
   if (lower.startsWith("user.")) return true;
   if (lower.startsWith("branch.")) {
     const firstDot = lower.indexOf(".");
@@ -100,10 +155,13 @@ export function isWatchedGitConfigKey(key: string): boolean {
 
 /**
  * Settings that can execute a program during local git operations such as diffs
- * and checkpoints: `filter.*`, `diff.*`, `core.*`, `include.*`, `includeIf.*`.
+ * and checkpoints: `filter.*`, `diff.*`, `core.*` (excluding harmless formatting
+ * keys in `EXEC_ONLY_IGNORED_CORE_KEYS`), `include.*`, `includeIf.*`.
  */
 export function isExecCapableGitConfigKey(key: string): boolean {
   const lower = key.toLowerCase();
+  if (isIgnoredGitConfigKey(lower)) return false;
+  if ((EXEC_ONLY_IGNORED_CORE_KEYS as readonly string[]).includes(lower)) return false;
   return EXEC_CAPABLE_GIT_CONFIG_PREFIXES.some((prefix) => lower.startsWith(prefix));
 }
 
@@ -196,8 +254,8 @@ function parseScopedNullDelimitedConfig(raw: string): SafeGitConfigSnapshot {
 
 /**
  * Read the repository's entire local/worktree git config (plus any files included
- * from it, excluding only `branch.*.remote`, `branch.*.merge`, and `user.*`)
- * without executing filters, hooks, fsmonitor, or other external commands.
+ * from it, excluding `branch.*.remote`, `branch.*.merge`, `user.*`,
+ * `core.hooksPath`, and `core.fsmonitor`) without executing external commands.
  */
 export function readLocalGitConfigSnapshot(
   pointers: SafeGitWorktreePointers
@@ -252,22 +310,42 @@ function arraysEqual(a: readonly (string | null)[], b: readonly (string | null)[
   return true;
 }
 
+function formatConfigValue(values: readonly (string | null)[] | undefined): string | null {
+  if (!values || values.length === 0) return null;
+  const text = values.map((item) => (item === null ? "true" : item)).join(", ");
+  if (text.length <= MAX_DISPLAY_SETTING_CHARS) return text;
+  return `${text.slice(0, MAX_DISPLAY_SETTING_CHARS)}...`;
+}
+
+export function diffGitConfigSettings(
+  expected: SafeGitConfigSnapshot,
+  actual: SafeGitConfigSnapshot,
+  configScope: SafeGitConfigScope = "full"
+): SafeGitChangedSetting[] {
+  const keys = new Set<string>([...Object.keys(expected.entries), ...Object.keys(actual.entries)]);
+  const changed: SafeGitChangedSetting[] = [];
+  for (const key of keys) {
+    if (isIgnoredGitConfigKey(key)) continue;
+    if (configScope === "exec_only" && !isExecCapableGitConfigKey(key)) continue;
+    const prev = expected.entries[key];
+    const next = actual.entries[key];
+    if (!prev || !next || !arraysEqual(prev, next)) {
+      changed.push({
+        key,
+        before: formatConfigValue(prev),
+        after: formatConfigValue(next),
+      });
+    }
+  }
+  return changed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
 export function diffGitConfigSnapshots(
   expected: SafeGitConfigSnapshot,
   actual: SafeGitConfigSnapshot,
   configScope: SafeGitConfigScope = "full"
 ): string[] {
-  const keys = new Set<string>([...Object.keys(expected.entries), ...Object.keys(actual.entries)]);
-  const changed: string[] = [];
-  for (const key of keys) {
-    if (configScope === "exec_only" && !isExecCapableGitConfigKey(key)) continue;
-    const prev = expected.entries[key];
-    const next = actual.entries[key];
-    if (!prev || !next || !arraysEqual(prev, next)) {
-      changed.push(key);
-    }
-  }
-  return changed.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return diffGitConfigSettings(expected, actual, configScope).map((item) => item.key);
 }
 
 function isRegularFileMatching(path: string, expected: string): boolean {
@@ -301,9 +379,11 @@ export function readGitPointerFiles(record: SafeGitRecord): void {
  * missing/invalid.
  *
  * - `"exec_only"`: refuse only on execution-capable settings (`filter.*`,
- *   `diff.*`, `core.*`, `include.*`, `includeIf.*`), used for diffs/checkpoints.
- * - `"full"` (default): compare the entire local/worktree git config (everything
- *   except `branch.*.remote`, `branch.*.merge`, and `user.*`), used before push.
+ *   `diff.*`, `core.*` except `EXEC_ONLY_IGNORED_CORE_KEYS`, `include.*`,
+ *   `includeIf.*`), used for diffs and checkpoints.
+ * - `"full"` (default): compare the entire local/worktree git config (excluding
+ *   `branch.*.remote`, `branch.*.merge`, `user.*`, `core.hooksPath`, and
+ *   `core.fsmonitor`), used before push.
  */
 export function verifyWorktreeGitConfigUnchanged(
   record: SafeGitRecord,
@@ -316,16 +396,16 @@ export function verifyWorktreeGitConfigUnchanged(
   }
   const scope: SafeGitConfigScope = options?.configScope ?? "full";
   const live = readLocalGitConfigSnapshot(record);
-  const changedKeys = diffGitConfigSnapshots(record.gitConfigSnapshot, live, scope);
-  if (changedKeys.length > 0) {
+  const changedSettings = diffGitConfigSettings(record.gitConfigSnapshot, live, scope);
+  if (changedSettings.length > 0) {
+    const changedKeys = changedSettings.map((item) => item.key);
     throw new SafeGitError(
       `Refused git outside the sandbox: local git config changed since thread start (${changedKeys.join(", ")}).`,
-      changedKeys
-    );
-  }
-  if (scope === "full" && live.sha256 !== record.gitConfigSnapshot.sha256) {
-    throw new SafeGitError(
-      "Refused git outside the sandbox: local git config changed since thread start (snapshot hash mismatch)."
+      {
+        changedKeys,
+        changedSettings,
+        pendingConfigHash: live.sha256,
+      }
     );
   }
 }
@@ -333,14 +413,36 @@ export function verifyWorktreeGitConfigUnchanged(
 /**
  * Capture a fresh local/worktree git config snapshot for an existing verified
  * worktree record. Verifies pointer files first so hijacked `.git` pointers are
- * never accepted. Call only after explicit thread-owner confirmation.
+ * never accepted. When `expectedConfigHash` is given, refuses if the live config
+ * changed again since the owner reviewed it.
  */
-export function acceptWorktreeGitConfig(record: SafeGitRecord): {
+export function acceptWorktreeGitConfig(
+  record: SafeGitRecord,
+  options?: AcceptWorktreeGitConfigOptions
+): {
   readonly record: SafeGitRecord;
   readonly acceptedKeys: readonly string[];
+  readonly configHash: string;
 } {
   readGitPointerFiles(record);
   const live = readLocalGitConfigSnapshot(record);
+  if (options?.expectedConfigHash !== undefined) {
+    const expected = options.expectedConfigHash.trim();
+    if (!expected) {
+      throw new SafeGitError("expectedConfigHash is required to accept git config changes.");
+    }
+    if (live.sha256 !== expected) {
+      throw new SafeGitError(
+        "Local git config changed since you reviewed it. Reload and review the latest settings before accepting.",
+        {
+          changedSettings: isValidSafeGitConfigSnapshot(record.gitConfigSnapshot)
+            ? diffGitConfigSettings(record.gitConfigSnapshot, live, "full")
+            : [],
+          pendingConfigHash: live.sha256,
+        }
+      );
+    }
+  }
   const acceptedKeys = isValidSafeGitConfigSnapshot(record.gitConfigSnapshot)
     ? diffGitConfigSnapshots(record.gitConfigSnapshot, live, "full")
     : Object.keys(live.entries).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -350,6 +452,7 @@ export function acceptWorktreeGitConfig(record: SafeGitRecord): {
       gitConfigSnapshot: live,
     },
     acceptedKeys,
+    configHash: live.sha256,
   };
 }
 

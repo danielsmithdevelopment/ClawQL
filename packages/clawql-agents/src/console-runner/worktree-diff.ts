@@ -20,7 +20,12 @@ import {
   readSessionStartCommit,
   worktreeRecordPath,
 } from "./customer-workspace.js";
-import { runGitBeforeAgent, runSafeGit, SafeGitError } from "./safe-git.js";
+import {
+  runGitBeforeAgent,
+  runSafeGit,
+  SafeGitError,
+  type SafeGitChangedSetting,
+} from "./safe-git.js";
 
 export const RUNNER_DIFF_MAX_FILES = 200;
 export const RUNNER_DIFF_MAX_FILE_BYTES = 200 * 1024;
@@ -36,6 +41,8 @@ export type RunnerWorktreeChange = {
 export type RunnerWorktreeDiffRefusal = {
   readonly reason: string;
   readonly changedConfigKeys: readonly string[];
+  readonly changedSettings: readonly SafeGitChangedSetting[];
+  readonly pendingConfigHash: string | null;
 };
 
 export type RunnerWorktreeDiffResult = {
@@ -287,6 +294,8 @@ export function diffSessionWorktree(
         refused: {
           reason: error.message,
           changedConfigKeys: error.changedKeys,
+          changedSettings: error.changedSettings,
+          pendingConfigHash: error.pendingConfigHash,
         },
       };
     }
@@ -312,6 +321,8 @@ export function diffSessionWorktree(
         refused: {
           reason: error.message,
           changedConfigKeys: error.changedKeys,
+          changedSettings: error.changedSettings,
+          pendingConfigHash: error.pendingConfigHash,
         },
       };
     }
@@ -334,6 +345,8 @@ export function diffSessionWorktree(
           refused: {
             reason: error.message,
             changedConfigKeys: error.changedKeys,
+            changedSettings: error.changedSettings,
+            pendingConfigHash: error.pendingConfigHash,
           },
         };
       }
@@ -359,6 +372,8 @@ export function diffSessionWorktree(
         refused: {
           reason: error.message,
           changedConfigKeys: error.changedKeys,
+          changedSettings: error.changedSettings,
+          pendingConfigHash: error.pendingConfigHash,
         },
       };
     }

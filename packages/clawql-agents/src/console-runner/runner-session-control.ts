@@ -13,6 +13,7 @@ import {
   statContainedExistingPath,
   writeContainedUtf8File,
 } from "./contained-path.js";
+import { acceptSessionWorktreeGitConfig, readSessionStartCommit } from "./customer-workspace.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   RUNNER_CONTROL_ENVELOPE_MAX_BYTES,
@@ -22,16 +23,26 @@ import {
   RUNNER_CONTROL_MAX_FILES,
   type ControlInvokeConsoleEvent,
   type ControlResultRunnerEvent,
+  type GitAcceptConfigControlCommand,
   type WorkspaceFileWriteControlCommand,
   type WorkspaceFilesListControlCommand,
   type WorkspaceFilesListResult,
 } from "./session-protocol.js";
+import { diffSessionWorktree, type RunnerWorktreeChange } from "./worktree-diff.js";
 
 export type RunnerControlSessionView = {
   readonly sessionId: string;
   readonly workspaceRoot: string;
   readonly ownerUserId: string | null;
   readonly turnWorking: boolean;
+  readonly orgId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+};
+
+export type GitAcceptConfigResult = {
+  readonly acceptedKeys: readonly string[];
+  readonly configHash: string;
+  readonly changes?: readonly RunnerWorktreeChange[];
 };
 
 export type RunnerControlEnvelopeMeta = {
@@ -287,6 +298,48 @@ async function writeFile(
   return { path, contentHash: sha256Text(command.content) };
 }
 
+function acceptGitConfig(
+  session: RunnerControlSessionView,
+  ownerUserId: string,
+  command: GitAcceptConfigControlCommand,
+  requestId: string,
+  meta: RunnerControlEnvelopeMeta
+): ControlResultRunnerEvent {
+  const expectedConfigHash = command.expectedConfigHash.trim();
+  if (!expectedConfigHash) {
+    throw new Error("expectedConfigHash is required to accept git config changes.");
+  }
+  const env = session.env ?? process.env;
+  const accepted = acceptSessionWorktreeGitConfig({
+    sessionId: session.sessionId,
+    ownerUserId,
+    orgId: session.orgId,
+    expectedConfigHash,
+    env,
+  });
+  const startCommit = readSessionStartCommit({
+    sessionId: session.sessionId,
+    worktree: session.workspaceRoot,
+    env,
+  });
+  const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env, session.sessionId);
+  const fullPayload: GitAcceptConfigResult = {
+    acceptedKeys: accepted.acceptedKeys,
+    configHash: accepted.configHash,
+    ...(diff.refused ? {} : { changes: diff.changes }),
+  };
+  const withChanges = buildSuccessResult(requestId, fullPayload, meta);
+  if (withChanges.ok) return withChanges;
+  return buildSuccessResult(
+    requestId,
+    {
+      acceptedKeys: accepted.acceptedKeys,
+      configHash: accepted.configHash,
+    } satisfies GitAcceptConfigResult,
+    meta
+  );
+}
+
 export async function handleRunnerControlInvoke(
   session: RunnerControlSessionView,
   event: ControlInvokeConsoleEvent,
@@ -319,6 +372,8 @@ export async function handleRunnerControlInvoke(
         return buildSuccessResult(requestId, await readFile(session, command.path), meta);
       case "workspace.file.write":
         return buildSuccessResult(requestId, await writeFile(session, command), meta);
+      case "git.accept_config":
+        return acceptGitConfig(session, ownerUserId, command, requestId, meta);
       default:
         return controlErrorResult(requestId, "Unsupported control command.");
     }

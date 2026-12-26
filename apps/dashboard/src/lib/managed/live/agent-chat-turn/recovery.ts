@@ -158,6 +158,27 @@ export function applyRunnerEnvelopeToSession(
         reason: event.message,
         updatedAt: envelope.at,
       };
+    case "git.config_refused":
+      return {
+        ...session,
+        pendingGitConfigChange: {
+          reason: event.reason,
+          pendingConfigHash: event.pendingConfigHash,
+          changedSettings: event.changedSettings.map((item) => ({
+            key: item.key,
+            before: item.before,
+            after: item.after,
+          })),
+          detectedAt: envelope.at,
+        },
+        updatedAt: envelope.at,
+      };
+    case "git.config_cleared":
+      return {
+        ...session,
+        pendingGitConfigChange: null,
+        updatedAt: envelope.at,
+      };
     case "session.heartbeat":
       return session;
     default:

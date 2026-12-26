@@ -545,4 +545,113 @@ describe("safe git", () => {
     writeFileSync(join(worktree, ".git"), "gitdir: /tmp/hijacked\n");
     expect(() => acceptWorktreeGitConfig(reloaded)).toThrow(SafeGitError);
   });
+
+  it("ignores Husky core.hooksPath and core.fsmonitor in both exec_only and full scopes", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({ projectFolder: project, sessionId: "acs_husky", env });
+    const record = loadStoredWorktreeRecord("acs_husky", env);
+
+    git(project, ["config", "--local", "core.hooksPath", ".husky"]);
+    git(project, ["config", "--local", "core.fsmonitor", "true"]);
+
+    expect(runSafeGit(record, ["status"], { configScope: "exec_only" })).toBeTypeOf("string");
+    expect(runSafeGit(record, ["status"], { configScope: "full" })).toBeTypeOf("string");
+  });
+
+  it("ignores harmless core.* settings in exec_only while still refusing execution-capable core.* keys", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({ projectFolder: project, sessionId: "acs_core_harmless", env });
+    const record = loadStoredWorktreeRecord("acs_core_harmless", env);
+
+    git(project, ["config", "--local", "core.autocrlf", "input"]);
+    git(project, ["config", "--local", "core.eol", "lf"]);
+    git(project, ["config", "--local", "core.safecrlf", "warn"]);
+    git(project, ["config", "--local", "core.ignorecase", "false"]);
+    git(project, ["config", "--local", "core.precomposeunicode", "true"]);
+    git(project, ["config", "--local", "core.filemode", "false"]);
+    git(project, ["config", "--local", "core.quotepath", "false"]);
+
+    // Diffs / checkpoints (exec_only) still succeed.
+    expect(runSafeGit(record, ["status"], { configScope: "exec_only" })).toBeTypeOf("string");
+
+    // Dangerous core.* settings are still strictly refused in exec_only with old->new details.
+    for (const [key, value] of [
+      ["core.askPass", "/tmp/evil-askpass"],
+      ["core.editor", "/tmp/evil-editor"],
+      ["core.pager", "/tmp/evil-pager"],
+    ] as const) {
+      git(project, ["config", "--local", key, value]);
+      let caught: unknown;
+      try {
+        runSafeGit(record, ["status"], { configScope: "exec_only" });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(SafeGitError);
+      const err = caught as SafeGitError;
+      expect(err.pendingConfigHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(err.changedSettings).toContainEqual({
+        key: key.toLowerCase(),
+        before: null,
+        after: value,
+      });
+      git(project, ["config", "--local", "--unset", key]);
+    }
+  });
+
+  it("refuses acceptSessionWorktreeGitConfig when expectedConfigHash is stale", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_stale_accept",
+      orgId: "org_live",
+      ownerUserId: "user_owner",
+      env,
+    });
+    const record = loadStoredWorktreeRecord("acs_stale_accept", env);
+
+    git(project, ["config", "--local", "core.askPass", "/bin/false"]);
+    let firstRefusal: SafeGitError | null = null;
+    try {
+      verifyWorktreeGitConfigUnchanged(record, { configScope: "exec_only" });
+    } catch (error) {
+      firstRefusal = error as SafeGitError;
+    }
+    expect(firstRefusal?.pendingConfigHash).toMatch(/^[0-9a-f]{64}$/);
+    const staleHash = firstRefusal!.pendingConfigHash!;
+
+    // Config changes again before owner accepts.
+    git(project, ["config", "--local", "core.askPass", "/bin/true"]);
+    expect(() =>
+      acceptSessionWorktreeGitConfig({
+        sessionId: "acs_stale_accept",
+        ownerUserId: "user_owner",
+        orgId: "org_live",
+        expectedConfigHash: staleHash,
+        env,
+      })
+    ).toThrow(/changed since/i);
+
+    let secondRefusal: SafeGitError | null = null;
+    try {
+      verifyWorktreeGitConfigUnchanged(record, { configScope: "exec_only" });
+    } catch (error) {
+      secondRefusal = error as SafeGitError;
+    }
+    const latestHash = secondRefusal!.pendingConfigHash!;
+    expect(latestHash).not.toBe(staleHash);
+
+    const accepted = acceptSessionWorktreeGitConfig({
+      sessionId: "acs_stale_accept",
+      ownerUserId: "user_owner",
+      orgId: "org_live",
+      expectedConfigHash: latestHash,
+      env,
+    });
+    expect(accepted.configHash).toBe(latestHash);
+    expect(accepted.acceptedKeys).toContain("core.askpass");
+  });
 });

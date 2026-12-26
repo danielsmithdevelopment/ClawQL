@@ -2,7 +2,10 @@
 import { NextResponse } from "next/server";
 
 import { sessionIsAdmin } from "@/lib/api-auth";
-import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
+import {
+  acceptAgentChatGitConfig,
+  RunnerControlError,
+} from "@/lib/managed/live/agent-chat-runner-control";
 import {
   runAgentChatWorkspaceCommand,
   writeAgentChatWorkspaceFile,
@@ -104,6 +107,46 @@ export async function handleWorkspaceCommandOrWrite(
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Workspace action failed" },
       { status: forbidden ? 403 : 400 }
+    );
+  }
+}
+
+export async function handleAcceptGitConfig(ctx: AgentChatActionContext): Promise<Response> {
+  const { auth, body } = ctx;
+  const sessionId = body.sessionId?.trim();
+  if (!sessionId) {
+    return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
+  }
+  const expectedConfigHash =
+    typeof body.expectedConfigHash === "string" ? body.expectedConfigHash.trim() : "";
+  if (!expectedConfigHash) {
+    return NextResponse.json({ error: "expectedConfigHash is required" }, { status: 400 });
+  }
+  const allowed = await authorizeActionSession({ auth, sessionId });
+  if (!allowed.ok) return allowed.response;
+  try {
+    const accepted = await acceptAgentChatGitConfig({
+      orgId: auth.session.orgId,
+      sessionId,
+      actorUserId: auth.session.userId,
+      expectedConfigHash,
+    });
+    return NextResponse.json({
+      session: accepted.session,
+      acceptedKeys: accepted.acceptedKeys,
+      configHash: accepted.configHash,
+      source: "live",
+    });
+  } catch (error) {
+    if (error instanceof RunnerControlError) {
+      return NextResponse.json(
+        { error: error.message, ...(error.code ? { code: error.code } : {}) },
+        { status: error.status }
+      );
+    }
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Could not accept git config change" },
+      { status: 400 }
     );
   }
 }

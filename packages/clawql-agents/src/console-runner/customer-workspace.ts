@@ -251,10 +251,12 @@ export function acceptSessionWorktreeGitConfig(input: {
   readonly sessionId: string;
   readonly ownerUserId: string;
   readonly orgId?: string;
+  readonly expectedConfigHash?: string;
   readonly env?: NodeJS.ProcessEnv;
 }): {
   readonly record: SafeGitRecord;
   readonly acceptedKeys: readonly string[];
+  readonly configHash: string;
 } {
   const env = input.env ?? process.env;
   const sessionId = assertSessionId(input.sessionId);
@@ -285,7 +287,9 @@ export function acceptSessionWorktreeGitConfig(input: {
     throw new CustomerWorkspaceError("org_mismatch", "Runner org does not match this thread.");
   }
   const stored = loadStoredWorktreeRecord(sessionId, env);
-  const accepted = acceptWorktreeGitConfig(stored);
+  const accepted = acceptWorktreeGitConfig(stored, {
+    expectedConfigHash: input.expectedConfigHash,
+  });
   saveWorktreeRecord(sessionId, accepted.record, env);
   return accepted;
 }

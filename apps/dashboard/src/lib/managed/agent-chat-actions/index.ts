@@ -33,7 +33,11 @@ import {
 } from "./sessions";
 import { handleAgentChatTerminalAction } from "./terminal";
 import type { AgentChatActionHandler } from "./types";
-import { handleStartDevServer, handleWorkspaceCommandOrWrite } from "./workspace";
+import {
+  handleAcceptGitConfig,
+  handleStartDevServer,
+  handleWorkspaceCommandOrWrite,
+} from "./workspace";
 
 export const AGENT_CHAT_POST_ACTIONS = [
   "register_acp_agent",
@@ -54,6 +58,7 @@ export const AGENT_CHAT_POST_ACTIONS = [
   "hosted_browser",
   "run_workspace_command",
   "write_workspace_file",
+  "accept_git_config",
   "remove_repository",
   "ensure_repository_base",
   "evict_repository_base",
@@ -94,6 +99,7 @@ export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = 
   hosted_browser: handleHostedBrowser,
   run_workspace_command: handleWorkspaceCommandOrWrite,
   write_workspace_file: handleWorkspaceCommandOrWrite,
+  accept_git_config: handleAcceptGitConfig,
   remove_repository: handleRemoveRepository,
   ensure_repository_base: handleEnsureRepositoryBase,
   evict_repository_base: handleEvictRepositoryBase,

@@ -375,6 +375,20 @@
                         },
                         "required": ["kind", "path", "content", "ifMatchContentHash"],
                         "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["git.accept_config"]
+                          },
+                          "expectedConfigHash": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "expectedConfigHash"],
+                        "additionalProperties": true
                       }
                     ]
                   }
@@ -725,6 +739,67 @@
                   }
                 },
                 "required": ["type", "seqAck"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["git.config_refused"]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "pendingConfigHash": {
+                    "type": "string"
+                  },
+                  "changedSettings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "before": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "after": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": ["key", "before", "after"],
+                      "additionalProperties": true
+                    }
+                  }
+                },
+                "required": ["type", "reason", "pendingConfigHash", "changedSettings"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["git.config_cleared"]
+                  }
+                },
+                "required": ["type"],
                 "additionalProperties": true
               },
               {

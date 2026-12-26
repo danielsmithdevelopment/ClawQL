@@ -136,15 +136,37 @@ export type WorkspaceFileWriteControlCommand = {
   readonly ifMatchContentHash: string;
 };
 
+export const GitChangedSettingSchema = Schema.Struct({
+  key: Schema.String,
+  before: Schema.NullOr(Schema.String),
+  after: Schema.NullOr(Schema.String),
+});
+export type GitChangedSetting = {
+  readonly key: string;
+  readonly before: string | null;
+  readonly after: string | null;
+};
+
+export const GitAcceptConfigControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("git.accept_config"),
+  expectedConfigHash: Schema.String,
+});
+export type GitAcceptConfigControlCommand = {
+  readonly kind: "git.accept_config";
+  readonly expectedConfigHash: string;
+};
+
 export const RunnerControlCommandSchema = Schema.Union([
   WorkspaceFilesListControlCommandSchema,
   WorkspaceFileReadControlCommandSchema,
   WorkspaceFileWriteControlCommandSchema,
+  GitAcceptConfigControlCommandSchema,
 ]);
 export type RunnerControlCommand =
   | WorkspaceFilesListControlCommand
   | WorkspaceFileReadControlCommand
-  | WorkspaceFileWriteControlCommand;
+  | WorkspaceFileWriteControlCommand
+  | GitAcceptConfigControlCommand;
 
 export const ControlInvokeEventSchema = Schema.Struct({
   type: Schema.Literal("control.invoke"),
@@ -293,6 +315,15 @@ export const RunnerToConsoleEventSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("session.heartbeat"),
     seqAck: Schema.Number,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("git.config_refused"),
+    reason: Schema.String,
+    pendingConfigHash: Schema.String,
+    changedSettings: Schema.Array(GitChangedSettingSchema),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("git.config_cleared"),
   }),
   ControlResultEventSchema,
 ]);
