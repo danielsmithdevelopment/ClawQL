@@ -226,6 +226,86 @@ describe("runner git-checkpoint on safe-git (T42 PR 2)", () => {
     expect(await readFile(outsideSecret, "utf8")).toBe("OUTSIDE_TARGET_MUST_SURVIVE\n");
   });
 
+  it("never deletes pre-existing ignored files or folders when a turn edits .gitignore (clean and dirty trees)", async () => {
+    for (const mode of ["clean", "dirty"] as const) {
+      const sessionId = `acs_gitignore_${mode}`;
+      const { worktree, env } = await createWorktreeFixture(sessionId);
+      const record = loadStoredWorktreeRecord(sessionId, env);
+
+      // Update .gitignore in base commit so both secret.env and node_modules/ are ignored.
+      await writeFile(join(worktree, ".gitignore"), "*.log\nsecret.env\nnode_modules/\n", "utf8");
+      runGit(worktree, ["add", ".gitignore"]);
+      runGit(worktree, ["commit", "-m", "ignore secret.env and node_modules"]);
+
+      // Pre-existing ignored customer file and ignored directory.
+      await writeFile(join(worktree, "secret.env"), "CUSTOMER_SECRET_DO_NOT_DELETE=1\n", "utf8");
+      await mkdir(join(worktree, "node_modules", "pkg"), { recursive: true });
+      await writeFile(
+        join(worktree, "node_modules", "pkg", "a.js"),
+        "export const pkg = 'keep';\n",
+        "utf8"
+      );
+
+      if (mode === "dirty") {
+        await writeFile(join(worktree, "keep.txt"), "dirty-before-turn\n", "utf8");
+      }
+
+      // Capture checkpoint BEFORE Turn 2 (clean tree exercises the clean fast-path!).
+      const captured = captureGitCheckpointCommit(record, { env });
+      expect(captured.preexistingIgnoredPaths).toContain("secret.env");
+      expect(captured.preexistingIgnoredPaths).toContain("node_modules/");
+      const anchor = anchorGitCheckpointRef(record, "ckpt_666666666666", captured.commitHash, env);
+
+      // Turn 2 removes secret.env and node_modules/ from .gitignore and creates a new file.
+      await writeFile(join(worktree, ".gitignore"), "*.log\n", "utf8");
+      await writeFile(join(worktree, "turn2-temp.txt"), "delete me\n", "utf8");
+
+      const preview = previewGitCheckpointRewind(record, {
+        checkpointId: "ckpt_666666666666",
+        checkpointCommit: captured.commitHash,
+        anchorRef: anchor,
+        skippedPaths: captured.skippedPaths,
+        preexistingUntrackedPaths: captured.preexistingUntrackedPaths,
+        preexistingSymlinkPaths: captured.preexistingSymlinkPaths,
+        preexistingIgnoredPaths: captured.preexistingIgnoredPaths,
+        env,
+      });
+      expect(
+        preview.files.some((f) => f.path === "secret.env"),
+        mode
+      ).toBe(false);
+      expect(
+        preview.files.some((f) => f.path.startsWith("node_modules/")),
+        mode
+      ).toBe(false);
+      expect(preview.files, mode).toEqual([
+        { path: ".gitignore", action: "restore" },
+        { path: "turn2-temp.txt", action: "delete" },
+      ]);
+
+      const applied = applyGitCheckpointCommit(record, {
+        checkpointId: "ckpt_666666666666",
+        checkpointCommit: captured.commitHash,
+        beforeHeadSha: captured.headSha,
+        anchorRef: anchor,
+        skippedPaths: captured.skippedPaths,
+        preexistingUntrackedPaths: captured.preexistingUntrackedPaths,
+        preexistingSymlinkPaths: captured.preexistingSymlinkPaths,
+        preexistingIgnoredPaths: captured.preexistingIgnoredPaths,
+        env,
+      });
+      expect(applied.paths, mode).not.toContain("secret.env");
+      expect(await readFile(join(worktree, ".gitignore"), "utf8"), mode).toContain("secret.env");
+      expect(await readFile(join(worktree, "secret.env"), "utf8"), mode).toBe(
+        "CUSTOMER_SECRET_DO_NOT_DELETE=1\n"
+      );
+      expect(await readFile(join(worktree, "node_modules", "pkg", "a.js"), "utf8"), mode).toBe(
+        "export const pkg = 'keep';\n"
+      );
+      await expect(readFile(join(worktree, "turn2-temp.txt"), "utf8")).rejects.toThrow();
+    }
+  });
+
   it("computes turn, uncommitted, and branch diffs with modified, added, and deleted files", async () => {
     const { worktree, env } = await createWorktreeFixture("acs_diff_scopes");
     const record = loadStoredWorktreeRecord("acs_diff_scopes", env);

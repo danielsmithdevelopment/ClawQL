@@ -314,6 +314,7 @@ export type PendingTurnCheckpoint = {
   readonly skippedPaths: readonly string[];
   readonly preexistingUntrackedPaths: readonly string[];
   readonly preexistingSymlinkPaths: readonly string[];
+  readonly preexistingIgnoredPaths: readonly string[];
   readonly transcriptLengthBeforeTurn: number;
 };
 
@@ -357,6 +358,7 @@ export function beginRunnerTurnCheckpoint(
     skippedPaths: captured.skippedPaths,
     preexistingUntrackedPaths: captured.preexistingUntrackedPaths,
     preexistingSymlinkPaths: captured.preexistingSymlinkPaths,
+    preexistingIgnoredPaths: captured.preexistingIgnoredPaths,
     transcriptLengthBeforeTurn,
     at: new Date().toISOString(),
     messageId: null,
@@ -372,6 +374,7 @@ export function beginRunnerTurnCheckpoint(
     skippedPaths: captured.skippedPaths,
     preexistingUntrackedPaths: captured.preexistingUntrackedPaths,
     preexistingSymlinkPaths: captured.preexistingSymlinkPaths,
+    preexistingIgnoredPaths: captured.preexistingIgnoredPaths,
     transcriptLengthBeforeTurn,
   };
 }
@@ -412,6 +415,7 @@ export function finishRunnerTurnCheckpoint(input: {
     skippedPaths: pending.skippedPaths,
     preexistingUntrackedPaths: pending.preexistingUntrackedPaths,
     preexistingSymlinkPaths: pending.preexistingSymlinkPaths,
+    preexistingIgnoredPaths: pending.preexistingIgnoredPaths,
     transcriptLengthBeforeTurn: pending.transcriptLengthBeforeTurn,
     at: new Date().toISOString(),
     messageId: input.messageId,
@@ -573,6 +577,7 @@ function previewCheckpoint(
     skippedPaths: row.skippedPaths,
     preexistingUntrackedPaths: row.preexistingUntrackedPaths,
     preexistingSymlinkPaths: row.preexistingSymlinkPaths,
+    preexistingIgnoredPaths: row.preexistingIgnoredPaths,
     env,
   });
 }
@@ -607,6 +612,7 @@ async function rewindCheckpoint(
     skippedPaths: row.skippedPaths,
     preexistingUntrackedPaths: row.preexistingUntrackedPaths,
     preexistingSymlinkPaths: row.preexistingSymlinkPaths,
+    preexistingIgnoredPaths: row.preexistingIgnoredPaths,
     env,
   });
 

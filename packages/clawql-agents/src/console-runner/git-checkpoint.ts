@@ -359,12 +359,65 @@ export type CapturedGitCheckpoint = {
   readonly skippedPaths: readonly string[];
   readonly preexistingUntrackedPaths: readonly string[];
   readonly preexistingSymlinkPaths: readonly string[];
+  readonly preexistingIgnoredPaths: readonly string[];
 };
+
+function parsePorcelainWithIgnoredZ(
+  stdout: string,
+  workTree: string
+): {
+  readonly hasNonIgnoredChanges: boolean;
+  readonly preexistingIgnoredPaths: readonly string[];
+} {
+  const tokens = splitGitNul(stdout);
+  let hasNonIgnoredChanges = false;
+  const ignored: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i] ?? "";
+    if (!entry) continue;
+    if (entry.startsWith("!! ")) {
+      const rawPath = entry.slice(3);
+      if (!rawPath) continue;
+      const trimmed = rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+      if (!trimmed || !isSafeWorkspaceRelativePath(trimmed, workTree)) continue;
+      ignored.push(rawPath.endsWith("/") ? `${trimmed}/` : trimmed);
+      continue;
+    }
+    hasNonIgnoredChanges = true;
+    const x = entry[0] ?? "";
+    const y = entry[1] ?? "";
+    if (x === "R" || x === "C" || y === "R" || y === "C") {
+      i += 1;
+    }
+  }
+  return {
+    hasNonIgnoredChanges,
+    preexistingIgnoredPaths: [...new Set(ignored)].sort(),
+  };
+}
+
+function isProtectedByPreexistingIgnored(
+  path: string,
+  preexistingIgnoredPaths: readonly string[] | undefined
+): boolean {
+  if (!preexistingIgnoredPaths || preexistingIgnoredPaths.length === 0) return false;
+  for (const entry of preexistingIgnoredPaths) {
+    if (!entry) continue;
+    if (entry.endsWith("/")) {
+      if (path.startsWith(entry) || path === entry.slice(0, -1)) return true;
+    } else if (path === entry || path.startsWith(`${entry}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Capture the complete worktree state (tracked edits + non-ignored untracked
  * regular file contents) into an immutable git commit object without mutating
- * the real `.git/index`.
+ * the real `.git/index`. Always records `preexistingIgnoredPaths` (via
+ * `--ignored=matching`) even on the clean-worktree fast path so a turn that
+ * edits `.gitignore` can never cause rewind to delete pre-existing ignored files.
  */
 export function captureGitCheckpointCommit(
   record: SafeGitRecord,
@@ -379,8 +432,13 @@ export function captureGitCheckpointCommit(
   if (!isSafeGitObjectName(headSha)) {
     throw new Error("Worktree HEAD is not a valid commit.");
   }
-  const porcelain = runCheckpointSafeGit(record, ["status", "--porcelain", "-uall", "-z"], env);
-  if (!porcelain) {
+  const porcelain = runCheckpointSafeGit(
+    record,
+    ["status", "--porcelain=v1", "--ignored=matching", "-uall", "-z"],
+    env
+  );
+  const parsed = parsePorcelainWithIgnoredZ(porcelain, record.workTree);
+  if (!parsed.hasNonIgnoredChanges) {
     return {
       commitHash: headSha,
       headSha,
@@ -389,6 +447,7 @@ export function captureGitCheckpointCommit(
       skippedPaths: [],
       preexistingUntrackedPaths: [],
       preexistingSymlinkPaths: [],
+      preexistingIgnoredPaths: parsed.preexistingIgnoredPaths,
     };
   }
   const snap = buildTempWorktreeTree(record, options);
@@ -415,6 +474,7 @@ export function captureGitCheckpointCommit(
     skippedPaths: snap.skippedPaths,
     preexistingUntrackedPaths: snap.preexistingUntrackedPaths,
     preexistingSymlinkPaths: snap.preexistingSymlinkPaths,
+    preexistingIgnoredPaths: parsed.preexistingIgnoredPaths,
   };
 }
 
@@ -442,6 +502,7 @@ export function previewGitCheckpointRewind(
     readonly skippedPaths?: readonly string[];
     readonly preexistingUntrackedPaths?: readonly string[];
     readonly preexistingSymlinkPaths?: readonly string[];
+    readonly preexistingIgnoredPaths?: readonly string[];
     readonly env?: NodeJS.ProcessEnv;
     readonly maxChanges?: number;
   }
@@ -461,6 +522,9 @@ export function previewGitCheckpointRewind(
     ...(input.skippedPaths ?? []),
   ]);
   const preexistingSymlinks = new Set<string>(input.preexistingSymlinkPaths ?? []);
+  const preexistingIgnored = input.preexistingIgnoredPaths ?? [];
+  const isProtectedFromDelete = (path: string): boolean =>
+    protectedPaths.has(path) || isProtectedByPreexistingIgnored(path, preexistingIgnored);
 
   const live = buildTempWorktreeTree(record, { env: input.env });
   const raw = runCheckpointSafeGit(
@@ -475,8 +539,8 @@ export function previewGitCheckpointRewind(
     if (!row.path || !isSafeWorkspaceRelativePath(row.path, record.workTree)) continue;
     if (row.code.startsWith("D")) {
       // NEVER list or delete a file that already existed before the checkpoint
-      // (even if its contents were skipped due to the 25 MiB untracked limit!).
-      if (protectedPaths.has(row.path)) continue;
+      // (whether skipped by the 25 MiB limit or previously ignored by .gitignore!).
+      if (isProtectedFromDelete(row.path)) continue;
       files.push({ path: row.path, action: "delete" });
       seen.add(row.path);
     } else if (row.code.startsWith("A") || row.code.startsWith("M") || row.code.startsWith("T")) {
@@ -489,7 +553,7 @@ export function previewGitCheckpointRewind(
   // so rewind unlinks the symlink itself without touching its target.
   for (const symlinkPath of listSafeUntrackedSymlinkPaths(record, input.env)) {
     if (seen.has(symlinkPath)) continue;
-    if (preexistingSymlinks.has(symlinkPath) || protectedPaths.has(symlinkPath)) continue;
+    if (preexistingSymlinks.has(symlinkPath) || isProtectedFromDelete(symlinkPath)) continue;
     files.push({ path: symlinkPath, action: "delete" });
     seen.add(symlinkPath);
   }
@@ -520,9 +584,9 @@ export type ApplyGitCheckpointResult = {
 /**
  * Restore the worktree to `checkpointCommit` (both tracked and untracked files
  * captured in the checkpoint tree) WITHOUT mutating the customer's `.git/index`
- * when HEAD has not moved. Never deletes pre-existing untracked files (including
- * oversized skipped files), and unlinks turn-created symlinks without touching
- * their targets.
+ * when HEAD has not moved. Never deletes pre-existing untracked or ignored files
+ * (including oversized skipped files or files un-ignored by `.gitignore` edits),
+ * and unlinks turn-created symlinks without touching their targets.
  */
 export function applyGitCheckpointCommit(
   record: SafeGitRecord,
@@ -534,6 +598,7 @@ export function applyGitCheckpointCommit(
     readonly skippedPaths?: readonly string[];
     readonly preexistingUntrackedPaths?: readonly string[];
     readonly preexistingSymlinkPaths?: readonly string[];
+    readonly preexistingIgnoredPaths?: readonly string[];
     readonly env?: NodeJS.ProcessEnv;
   }
 ): ApplyGitCheckpointResult {
@@ -546,6 +611,9 @@ export function applyGitCheckpointCommit(
     ...(input.preexistingUntrackedPaths ?? []),
     ...(input.skippedPaths ?? []),
   ]);
+  const preexistingIgnored = input.preexistingIgnoredPaths ?? [];
+  const isProtectedFromDelete = (path: string): boolean =>
+    protectedPaths.has(path) || isProtectedByPreexistingIgnored(path, preexistingIgnored);
 
   const preview = previewGitCheckpointRewind(record, {
     checkpointId: input.checkpointId,
@@ -554,6 +622,7 @@ export function applyGitCheckpointCommit(
     skippedPaths: input.skippedPaths,
     preexistingUntrackedPaths: input.preexistingUntrackedPaths,
     preexistingSymlinkPaths: input.preexistingSymlinkPaths,
+    preexistingIgnoredPaths: input.preexistingIgnoredPaths,
     env: input.env,
     maxChanges: Number.MAX_SAFE_INTEGER,
   });
@@ -584,7 +653,7 @@ export function applyGitCheckpointCommit(
     if (item.action === "restore") {
       restorePaths.push(item.path);
     } else {
-      if (protectedPaths.has(item.path)) continue;
+      if (isProtectedFromDelete(item.path)) continue;
       deletePaths.push(item.path);
     }
   }
@@ -602,7 +671,7 @@ export function applyGitCheckpointCommit(
 
   let deleted = 0;
   for (const rel of deletePaths) {
-    if (protectedPaths.has(rel) || !parentsInsideWorktree(record.workTree, rel)) {
+    if (isProtectedFromDelete(rel) || !parentsInsideWorktree(record.workTree, rel)) {
       droppedUnsafe += 1;
       continue;
     }

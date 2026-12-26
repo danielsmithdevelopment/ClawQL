@@ -21,6 +21,8 @@ export type RunnerCheckpointRecord = {
   readonly preexistingUntrackedPaths: readonly string[];
   /** Every untracked symlink that existed before this turn (never deleted on rewind). */
   readonly preexistingSymlinkPaths: readonly string[];
+  /** Ignored files and directory prefixes (`--ignored=matching`) present before this turn (never deleted on rewind). */
+  readonly preexistingIgnoredPaths: readonly string[];
   /** Number of transcript messages saved before this turn started. */
   readonly transcriptLengthBeforeTurn: number;
 };
@@ -84,6 +86,7 @@ export function rememberRunnerCheckpoint(input: {
   readonly skippedPaths?: readonly string[];
   readonly preexistingUntrackedPaths?: readonly string[];
   readonly preexistingSymlinkPaths?: readonly string[];
+  readonly preexistingIgnoredPaths?: readonly string[];
   readonly transcriptLengthBeforeTurn?: number;
   readonly env?: NodeJS.ProcessEnv;
 }): void {
@@ -106,6 +109,9 @@ export function rememberRunnerCheckpoint(input: {
       : [],
     preexistingSymlinkPaths: input.preexistingSymlinkPaths
       ? [...input.preexistingSymlinkPaths]
+      : [],
+    preexistingIgnoredPaths: input.preexistingIgnoredPaths
+      ? [...input.preexistingIgnoredPaths]
       : [],
     transcriptLengthBeforeTurn:
       typeof input.transcriptLengthBeforeTurn === "number" &&
