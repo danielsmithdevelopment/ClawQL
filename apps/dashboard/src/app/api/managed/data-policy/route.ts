@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { requireManagedAdminSession, requireManagedOrgSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import {
-  loadManagedDocumentDataPolicyEffect,
+  loadManagedDocumentDataPolicyBundleEffect,
   saveManagedDocumentDataPolicyEffect,
 } from "@/lib/managed/live/data-policy";
 
@@ -22,10 +22,10 @@ export async function GET(req: Request) {
   if (denied) return denied;
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
-  const policy = await Effect.runPromise(
-    loadManagedDocumentDataPolicyEffect({ orgId: auth.session.orgId })
+  const bundle = await Effect.runPromise(
+    loadManagedDocumentDataPolicyBundleEffect({ orgId: auth.session.orgId })
   );
-  return NextResponse.json({ policy });
+  return NextResponse.json(bundle);
 }
 
 export async function POST(req: Request) {

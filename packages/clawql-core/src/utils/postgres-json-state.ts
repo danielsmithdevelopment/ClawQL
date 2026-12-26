@@ -186,6 +186,8 @@ const POSTGRES_STATE_FILES = new Set([
   "sandbox/config.json",
   "sandbox/verify-last.json",
   "Dashboard/settings.json",
+  "Dashboard/data-policy.json",
+  "Dashboard/agent-chat-private-threads.json",
   "Dashboard/usage-limits.json",
   "Dashboard/agent-chat-usage.json",
   "Dashboard/agent-sessions.json",

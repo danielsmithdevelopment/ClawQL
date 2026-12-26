@@ -3,20 +3,33 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
+import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
+import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { TabBar } from "@/components/managed/TabBar";
 import { Button } from "@/components/ui/button";
 import {
   eraseManagedMemoryNote,
+  fetchManagedDocumentDataPolicy,
   fetchManagedMemory,
+  setManagedMemoryUploadLocalOnly,
   uploadManagedMemoryFile,
 } from "@/lib/managed/client";
 import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
+import type { ManagedMemoryUploadRecord } from "@/lib/managed/live/memory-upload";
 import { cn } from "@/lib/utils";
 
 type Tab = "explorer" | "uploads";
 
+function isLiveMemoryUploadRecord(
+  upload: ManagedMemoryUpload
+): upload is ManagedMemoryUploadRecord {
+  return "notePath" in upload && typeof upload.notePath === "string";
+}
+
 export function MemoryPage() {
+  const session = useManagedSession();
+  const isAdmin = /admin|owner/i.test(session.role);
   const searchParams = useSearchParams();
   const initialQ = searchParams.get("q")?.trim() ?? "";
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -39,6 +52,9 @@ export function MemoryPage() {
   } | null>(null);
   const [acceptIrreversible, setAcceptIrreversible] = useState(false);
   const [acceptAuditKept, setAcceptAuditKept] = useState(false);
+  const [needsAdminChoice, setNeedsAdminChoice] = useState(false);
+  const [showFirstUploadPolicy, setShowFirstUploadPolicy] = useState(false);
+  const [localOnlyBusyId, setLocalOnlyBusyId] = useState<string | null>(null);
   const [uploadVisibility, setUploadVisibility] = useState<"org" | "private">("org");
   const [adminPrivate, setAdminPrivate] = useState<{
     count: number;
@@ -96,6 +112,16 @@ export function MemoryPage() {
   useEffect(() => {
     loadExplorer(initialQ);
     loadUploads();
+    void fetchManagedDocumentDataPolicy()
+      .then((bundle) => {
+        if (bundle.policyLoadFailed) {
+          setActionError("Could not load the policy.");
+          setNeedsAdminChoice(false);
+          return;
+        }
+        setNeedsAdminChoice(bundle.needsAdminChoice);
+      })
+      .catch(() => setActionError("Could not load the policy."));
     loadAdminPrivate();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
   }, []);
@@ -117,6 +143,9 @@ export function MemoryPage() {
         setTab("explorer");
         loadExplorer(query || res.upload.file.replace(/\.[^.]+$/, ""));
         loadUploads();
+        if (isAdmin && needsAdminChoice) {
+          setShowFirstUploadPolicy(true);
+        }
       })
       .catch((err: unknown) => {
         setActionError(err instanceof Error ? err.message : String(err));
@@ -211,6 +240,15 @@ export function MemoryPage() {
         Memory source:{" "}
         {source === "loading" ? "…" : source === "live" ? "Org vault notes" : "Sample data"}
       </p>
+      {!isAdmin && needsAdminChoice ? (
+        <p
+          className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950"
+          data-testid="memory-upload-admin-needed"
+        >
+          Your organization has not chosen whether cloud AI models may read uploaded documents yet.
+          An admin must choose in Settings before cloud models can use them.
+        </p>
+      ) : null}
       {actionError ? (
         <p
           className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900"
@@ -440,6 +478,40 @@ export function MemoryPage() {
         </div>
       ) : null}
 
+      {showFirstUploadPolicy ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-4 sm:items-center"
+          data-testid="memory-first-upload-policy"
+        >
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-4 shadow-lg">
+            <h2 className="text-base font-semibold text-slate-900">
+              Can cloud AI models read your documents?
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Your upload succeeded. Choose where document text may go for this organization.
+            </p>
+            <div className="mt-4">
+              <DocumentDataPolicySection
+                readOnly={false}
+                compact
+                onSaved={() => {
+                  setNeedsAdminChoice(false);
+                  setShowFirstUploadPolicy(false);
+                }}
+              />
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              className="mt-4 w-full"
+              onClick={() => setShowFirstUploadPolicy(false)}
+            >
+              Decide later
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       {tab === "uploads" ? (
         uploads.length === 0 ? (
           <p
@@ -456,6 +528,7 @@ export function MemoryPage() {
                   <th className="px-4 py-3 font-medium">File</th>
                   <th className="px-4 py-3 font-medium">By</th>
                   <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 font-medium">Cloud AI</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -464,6 +537,44 @@ export function MemoryPage() {
                     <td className="px-4 py-3 font-medium text-slate-900">{u.file}</td>
                     <td className="px-4 py-3 text-slate-600">{u.addedBy}</td>
                     <td className="px-4 py-3 text-slate-600">{u.status}</td>
+                    <td className="px-4 py-3 text-slate-600">
+                      {isLiveMemoryUploadRecord(u) ? (
+                        <label className="flex items-center gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={u.labels.includes("data:local-only")}
+                            disabled={localOnlyBusyId === u.id || source !== "live"}
+                            data-testid={`memory-upload-local-only-${u.id}`}
+                            onChange={(event) => {
+                              const localOnly = event.target.checked;
+                              setLocalOnlyBusyId(u.id);
+                              void setManagedMemoryUploadLocalOnly({
+                                notePath: u.notePath,
+                                localOnly,
+                              })
+                                .then((res) => {
+                                  setUploads((rows) =>
+                                    rows.map((row) =>
+                                      row.id === u.id && isLiveMemoryUploadRecord(row)
+                                        ? { ...row, labels: [...res.labels] }
+                                        : row
+                                    )
+                                  );
+                                })
+                                .catch((err: unknown) => {
+                                  setActionError(
+                                    err instanceof Error ? err.message : String(err)
+                                  );
+                                })
+                                .finally(() => setLocalOnlyBusyId(null));
+                            }}
+                          />
+                          <span>Keep on our computers only</span>
+                        </label>
+                      ) : (
+                        <span className="text-xs text-slate-400">Not available in demo data</span>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>
