@@ -1289,12 +1289,14 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       }
       expect(await readJsonObjectFile(pathA)).toMatchObject({ server: "a" });
       const rows = await queryStateAsRoleForTests({
-        role: "system",
+        role: "tenant",
+        orgId: "org-a",
         sql: `SELECT home, path, body->>'server' AS server
               FROM clawql_state
               WHERE path LIKE '%agent-chat-cloud-turn/sess-shared.json'
               ORDER BY home`,
       });
+      expect(rows.rows).toHaveLength(2);
       expect((rows.rows as Array<{ server: string }>).map((row) => row.server).sort()).toEqual([
         "a",
         "b",
