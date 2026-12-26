@@ -2,6 +2,7 @@
 import { NextResponse } from "next/server";
 
 import { sessionIsAdmin } from "@/lib/api-auth";
+import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
 import {
   runAgentChatWorkspaceCommand,
   writeAgentChatWorkspaceFile,
@@ -72,6 +73,9 @@ export async function handleWorkspaceCommandOrWrite(
         sessionId: body.sessionId.trim(),
         path: body.path.trim(),
         content: body.content,
+        ifMatchContentHash:
+          typeof body.ifMatchContentHash === "string" ? body.ifMatchContentHash : undefined,
+        actorUserId: auth.session.userId,
       });
       return NextResponse.json({ file, source: "live" });
     }
@@ -87,6 +91,12 @@ export async function handleWorkspaceCommandOrWrite(
     });
     return NextResponse.json({ session, source: "live" });
   } catch (error) {
+    if (error instanceof RunnerControlError) {
+      return NextResponse.json(
+        { error: error.message, ...(error.code ? { code: error.code } : {}) },
+        { status: error.status }
+      );
+    }
     const forbidden =
       error instanceof Error &&
       (error.name === "AgentChatSessionForbiddenError" ||

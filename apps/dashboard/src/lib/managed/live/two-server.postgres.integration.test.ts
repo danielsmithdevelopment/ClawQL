@@ -52,7 +52,7 @@ const defaultAdminDbUrl =
   "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state";
 
 const ALLOWLISTED_STATE_FILE_RE =
-  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json|audit-chain\.jsonl|secrets-generation\.json|connection-secrets\.generation)/;
+  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|agent-chat-control-results\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json|audit-chain\.jsonl|secrets-generation\.json|connection-secrets\.generation)/;
 
 function runnerEnvelope(
   sessionId: string,
@@ -818,6 +818,147 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
       ).toEqual([]);
       expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+    });
+  }, 45_000);
+
+  it("encrypted runner control result written on Server A is ciphertext-only in Postgres, decrypted on Server B, and deleted once read", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+      const orgId = "org_two_srv_ctrl";
+      const runnerId = "rnr_0123456789abcdef";
+      const requestId = "ctrl_abcdef0123456789";
+      const sensitiveFileContent = "TWO_SERVER_ENCRYPTED_WORKSPACE_FILE_CONTENT_4242";
+      const payloadJson = JSON.stringify({
+        path: "src/secret-free-file.ts",
+        content: sensitiveFileContent,
+        contentHash: "a".repeat(64),
+      });
+
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+      });
+
+      // Postgres row must store ciphertext only — never plaintext file content.
+      const stored = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT home, path, body FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${requestId}.json`,
+        ],
+      });
+      expect(stored.rows).toHaveLength(1);
+      const rawRowText = JSON.stringify(stored.rows[0]);
+      expect(rawRowText).toContain("clawql-conn-v1:");
+      expect(rawRowText).not.toContain(sensitiveFileContent);
+
+      // Neither server writes the control result to disk.
+      expect(
+        (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+
+      // Server B reads, decrypts, and deletes the row.
+      const firstRead = await serverB.call<{
+        requestId: string;
+        runnerId: string;
+        ok: boolean;
+        payloadJson: string | null;
+      } | null>({
+        op: "takeControlResult",
+        orgId,
+        runnerId,
+        requestId,
+      });
+      expect(firstRead).not.toBeNull();
+      expect(firstRead?.ok).toBe(true);
+      expect(firstRead?.requestId).toBe(requestId);
+      expect(firstRead?.runnerId).toBe(runnerId);
+      expect(firstRead?.payloadJson).toBe(payloadJson);
+
+      // Second read on Server B and Server A both return null (deleted once read).
+      expect(
+        await serverB.call({
+          op: "takeControlResult",
+          orgId,
+          runnerId,
+          requestId,
+        })
+      ).toBeNull();
+      expect(
+        await serverA.call({
+          op: "takeControlResult",
+          orgId,
+          runnerId,
+          requestId,
+        })
+      ).toBeNull();
+
+      // Confirm Postgres row was removed.
+      const afterRead = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${requestId}.json`,
+        ],
+      });
+      expect(afterRead.rows).toHaveLength(0);
+
+      // Unread result older than 5 minutes written on Server A is automatically deleted on Server B.
+      const expiredRequestId = "ctrl_expired_two_srv_1";
+      const freshRequestId = "ctrl_fresh_two_srv_002";
+      const t0 = "2026-12-26T16:00:00.000Z";
+      const tAfter5m = "2026-12-26T16:05:01.000Z";
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId: expiredRequestId,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: t0,
+      });
+      // Writing another result on Server B after 5 minutes sweeps the expired unread row in Postgres.
+      await serverB.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId: freshRequestId,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: tAfter5m,
+      });
+      const expiredRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${expiredRequestId}.json`,
+        ],
+      });
+      expect(expiredRows.rows).toHaveLength(0);
+      const freshRead = await serverA.call<{ ok: boolean } | null>({
+        op: "takeControlResult",
+        orgId,
+        runnerId,
+        requestId: freshRequestId,
+        nowIso: tAfter5m,
+      });
+      expect(freshRead?.ok).toBe(true);
     });
   }, 45_000);
 

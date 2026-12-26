@@ -1033,7 +1033,8 @@ jobs:
               src/lib/managed/live/runners-postgres-race.test.ts \
               src/lib/managed/live/org-export.postgres.integration.test.ts \
               src/lib/managed/live/agent-session-journal.postgres.integration.test.ts \
-              src/lib/managed/live/two-server.postgres.integration.test.ts
+              src/lib/managed/live/two-server.postgres.integration.test.ts \
+              src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:

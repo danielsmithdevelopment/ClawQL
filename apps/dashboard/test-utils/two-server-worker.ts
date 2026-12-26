@@ -33,6 +33,11 @@ import {
   readAgentChatGuestViewEffect,
   revokeAgentChatGuestLinkEffect,
 } from "@/lib/managed/live/agent-chat-guest-links";
+import {
+  deleteExpiredControlResultsEffect,
+  rememberRunnerControlResultEffect,
+  takeRunnerControlResultEffect,
+} from "@/lib/managed/live/agent-chat-runner-control-store";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
   appendAgentChatMessage,
@@ -228,6 +233,29 @@ export type TwoServerWorkerCall =
       readonly actor: string;
     }
   | { readonly op: "listGuestLinks"; readonly orgId: string; readonly sessionId: string }
+  | {
+      readonly op: "rememberControlResult";
+      readonly orgId: string;
+      readonly requestId: string;
+      readonly runnerId: string;
+      readonly sessionId: string;
+      readonly ok: boolean;
+      readonly error: string | null;
+      readonly payloadJson: string | null;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "takeControlResult";
+      readonly orgId: string;
+      readonly runnerId: string;
+      readonly requestId: string;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "deleteExpiredControlResults";
+      readonly orgId: string;
+      readonly nowIso?: string;
+    }
   | {
       readonly op: "appendAuditChainEntry";
       readonly entry: ManagedAuditChainEntryPayload;
@@ -633,6 +661,45 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
     case "listGuestLinks":
       return Effect.runPromise(
         listAgentChatGuestLinksEffect({ orgId: call.orgId, sessionId: call.sessionId, env })
+      );
+
+    case "rememberControlResult":
+      await Effect.runPromise(
+        rememberRunnerControlResultEffect({
+          orgId: call.orgId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          row: {
+            requestId: call.requestId,
+            runnerId: call.runnerId,
+            sessionId: call.sessionId,
+            at: call.nowIso ?? new Date().toISOString(),
+            ok: call.ok,
+            error: call.error,
+            payloadJson: call.payloadJson,
+          },
+          env,
+        })
+      );
+      return { ok: true };
+
+    case "takeControlResult":
+      return Effect.runPromise(
+        takeRunnerControlResultEffect({
+          orgId: call.orgId,
+          runnerId: call.runnerId,
+          requestId: call.requestId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
+      );
+
+    case "deleteExpiredControlResults":
+      return Effect.runPromise(
+        deleteExpiredControlResultsEffect({
+          orgId: call.orgId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
       );
 
     case "appendAuditChainEntry":

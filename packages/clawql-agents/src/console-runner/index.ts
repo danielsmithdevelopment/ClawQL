@@ -6,18 +6,30 @@ export {
   ConsoleRunnerSessionStatusSchema,
   ConsoleToRunnerEnvelopeSchema,
   ConsoleToRunnerEventSchema,
+  ControlInvokeEventSchema,
+  ControlResultEventSchema,
   HighTierProofSchema,
   MessageRoleSchema,
   ModelSecretRefSchema,
   PermissionOutcomeSchema,
   PolicyDecisionSchema,
   PolicyOutcomeSchema,
+  RUNNER_CONTROL_ENVELOPE_MAX_BYTES,
+  RUNNER_CONTROL_ERROR_MAX_CHARS,
+  RUNNER_CONTROL_FILE_MAX_BYTES,
+  RUNNER_CONTROL_FILE_MAX_CHARS,
+  RUNNER_CONTROL_MAX_FILES,
+  RUNNER_CONTROL_WAIT_TIMEOUT_MS,
+  RunnerControlCommandSchema,
   RunnerKindSchema,
   RunnerToConsoleEnvelopeSchema,
   RunnerToConsoleEventSchema,
   SessionEnvelopeSchema,
   SessionMcpServerSchema,
   SessionRepositorySchema,
+  WorkspaceFileReadControlCommandSchema,
+  WorkspaceFileWriteControlCommandSchema,
+  WorkspaceFilesListControlCommandSchema,
   buildConsoleRunnerSessionJsonSchemaDocument,
   decodeSessionEnvelopeEffect,
   decodeSessionEnvelopeSync,
@@ -29,6 +41,8 @@ export type {
   ConsoleRunnerSessionStatus,
   ConsoleToRunnerEnvelope,
   ConsoleToRunnerEvent,
+  ControlInvokeConsoleEvent,
+  ControlResultRunnerEvent,
   DecodeSessionEnvelopeError,
   HighTierProof,
   MessageRole,
@@ -36,13 +50,31 @@ export type {
   PermissionOutcome,
   PolicyDecision,
   PolicyOutcome,
+  RunnerControlCommand,
   RunnerKind,
   RunnerToConsoleEnvelope,
   RunnerToConsoleEvent,
   SessionEnvelope,
   SessionMcpServer,
   SessionRepository,
+  WorkspaceFileReadControlCommand,
+  WorkspaceFileWriteControlCommand,
+  WorkspaceFilesListControlCommand,
+  WorkspaceFilesListResult,
 } from "./session-protocol.js";
+export {
+  RUNNER_CONTROL_SECRET_PATTERNS,
+  containsRunnerControlSecret,
+  controlErrorResult,
+  handleRunnerControlInvoke,
+  isSafeControlRequestId,
+  newControlRequestId,
+  redactRunnerControlSecrets,
+} from "./runner-session-control.js";
+export type {
+  RunnerControlEnvelopeMeta,
+  RunnerControlSessionView,
+} from "./runner-session-control.js";
 
 export { CONFORMANCE_FIXTURES, assertConformanceFixtureRoundTrips } from "./conformance.js";
 export {
@@ -104,6 +136,7 @@ export {
 } from "./workspace.js";
 export {
   ContainedPathError,
+  browseContainedWorkspaceFiles,
   listContainedWorkspaceFiles,
   readContainedUtf8File,
   resolveContainedExistingPath,
@@ -111,6 +144,7 @@ export {
   statContainedExistingPath,
   writeContainedUtf8File,
 } from "./contained-path.js";
+export type { ContainedWorkspaceListing } from "./contained-path.js";
 export { resolveRunnerModelSecretEnv } from "./model-secrets.js";
 export {
   CONSOLE_RUNNER_AGENT_AI_PROVIDER,
@@ -143,6 +177,7 @@ export {
   loadStoredWorktreeRecord,
   loadStoredWorktreeRecordEffect,
   projectDisplayName,
+  readSessionWorktreeRecord,
   readWorktreeRecord,
   runnerHome,
   saveWorktreeRecord,
@@ -152,6 +187,7 @@ export {
   removeSessionWorktree,
   readSessionStartCommit,
 } from "./customer-workspace.js";
+export type { SessionWorktreeRecord } from "./customer-workspace.js";
 export {
   SafeGitError,
   WATCHED_GIT_CONFIG_EXACT_KEYS,

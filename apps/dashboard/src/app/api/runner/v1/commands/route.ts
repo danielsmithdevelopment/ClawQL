@@ -11,7 +11,7 @@ import {
 } from "@/lib/managed/live/runner-channel";
 import {
   clientIpFromRequest,
-  enforceManagedRateLimit,
+  enforceManagedRateLimitAsync,
   UNKNOWN_CLIENT_IP,
 } from "@/lib/managed/rate-limit";
 
@@ -23,7 +23,7 @@ export async function GET(req: Request) {
   }
   const token = bearerRunnerToken(req);
   const ip = clientIpFromRequest(req);
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "runner-commands",
     userId: token || (ip === UNKNOWN_CLIENT_IP ? "runner-commands" : ip),

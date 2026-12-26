@@ -9,7 +9,7 @@ import {
   enforceConsoleSessionsEffect,
 } from "@/lib/managed/live/console-sessions";
 import { runHarnessOrLive } from "@/lib/managed/prod-shaped-route";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -21,7 +21,7 @@ async function liveSessionEnforce(req: Request): Promise<Response> {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "session-control",
     userId: auth.session.userId,

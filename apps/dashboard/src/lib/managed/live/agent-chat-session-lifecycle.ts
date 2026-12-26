@@ -383,7 +383,7 @@ export const renameAgentChatSessionEffect = (input: {
       outcome: `session=${input.sessionId}; title=${title}`,
       env: input.env,
     });
-    return yield* mutateAgentChatJournalEffect({
+    const saved = yield* mutateAgentChatJournalEffect({
       orgId: input.orgId,
       env: input.env,
       mutate: (sessions) => {
@@ -405,6 +405,67 @@ export const renameAgentChatSessionEffect = (input: {
           {
             wormEntryId,
           }
+        );
+        return { sessions: replaceAgentChatSession(sessions, next), result: next };
+      },
+    });
+    return saved;
+  });
+
+export const setAgentChatSessionMemoryEnabledEffect = (input: {
+  readonly sessionId: string;
+  readonly memoryEnabled: boolean;
+  readonly orgId: string;
+  readonly actor: string;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const existing = yield* getAgentChatSessionEffect({
+      id: input.sessionId,
+      orgId: input.orgId,
+      env: input.env,
+    });
+    if (!existing || existing.deletedAt) {
+      return yield* Effect.fail(new Error("Session not found"));
+    }
+    yield* assertCanAccessAgentChatSessionEffect({
+      session: existing,
+      orgId: input.orgId,
+      actorUserId: input.actorUserId,
+      isAdmin: input.isAdmin,
+      env: input.env,
+    });
+    const enabled = input.memoryEnabled === true;
+    const wormEntryId = yield* sealLifecycleAuditEffect({
+      orgId: input.orgId,
+      actor: input.actor,
+      action: "agent_chat.set_memory_enabled",
+      outcome: `session=${input.sessionId}; memoryEnabled=${enabled}`,
+      env: input.env,
+    });
+    return yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const current = sessions.find((session) => session.id === input.sessionId);
+        if (!current || current.deletedAt) {
+          throw new Error("Session not found");
+        }
+        let next: AgentChatSession = {
+          ...current,
+          memoryEnabled: enabled,
+          updatedAt: new Date().toISOString(),
+        };
+        next = appendAgentChatActivity(
+          next,
+          "status",
+          enabled ? "Memory turned on" : "Memory turned off",
+          enabled
+            ? "Relevant notes from Ontologiql memory will be included in new messages on this thread."
+            : "Ontologiql memory will not be searched for new messages on this thread.",
+          { wormEntryId }
         );
         return { sessions: replaceAgentChatSession(sessions, next), result: next };
       },

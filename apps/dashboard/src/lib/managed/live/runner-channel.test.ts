@@ -8,10 +8,12 @@ import { POST as postEvents } from "@/app/api/runner/v1/events/route";
 import { POST as postHello } from "@/app/api/runner/v1/hello/route";
 import { GET as streamThread } from "@/app/api/managed/agent-chat/stream/route";
 import {
+  acknowledgeAndListRunnerCommandsEffect,
   bindAgentChatSessionToRunnerEffect,
   crashRunnerEventAfterApplyForTests,
   enqueueRunnerCommandEffect,
   resetRunnerChannelTimersForTests,
+  sweepExpiredRunnerCommandsEffect,
   watchedRunnerCountForTests,
   RUNNER_NO_RESPONSE,
   waitForRunnerCommandsEffect,
@@ -891,5 +893,76 @@ describe("T08 runner channel", () => {
     expect(second.activity).toBeUndefined();
     abort.abort();
     await reader.cancel();
+  });
+
+  it("sweepExpiredRunnerCommandsEffect expires overdue offline commands while preserving persist commands", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    const cleanupSession = await thread(ORG_A, "user-a", paired.runnerId);
+    const t0 = new Date("2026-12-26T12:00:00.000Z");
+
+    await Effect.runPromise(
+      enqueueRunnerCommandEffect({
+        orgId: ORG_A,
+        runnerId: paired.runnerId,
+        now: t0,
+        envelope: {
+          protocolVersion: 1,
+          direction: "console_to_runner",
+          sessionId: session.id,
+          seq: 0,
+          at: t0.toISOString(),
+          event: {
+            type: "permission.decide",
+            permissionId: "perm_sweep_file",
+            outcome: "allow-once",
+            argumentDigest: null,
+            highTierProof: null,
+          },
+        },
+      })
+    );
+    await Effect.runPromise(
+      enqueueRunnerCommandEffect({
+        orgId: ORG_A,
+        runnerId: paired.runnerId,
+        now: t0,
+        persist: true,
+        envelope: {
+          protocolVersion: 1,
+          direction: "console_to_runner",
+          sessionId: cleanupSession.id,
+          seq: 0,
+          at: t0.toISOString(),
+          event: { type: "session.stop" },
+        },
+      })
+    );
+
+    const swept = await Effect.runPromise(
+      sweepExpiredRunnerCommandsEffect({
+        orgId: ORG_A,
+        now: new Date(t0.getTime() + 11 * 60 * 1000),
+      })
+    );
+    expect(swept.expiredRunners).toBeGreaterThanOrEqual(1);
+
+    const loaded = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: session.id, orgId: ORG_A })
+    );
+    expect(loaded?.status).toBe("blocked");
+    expect(loaded?.reason).toBe(RUNNER_NO_RESPONSE);
+
+    const remaining = await Effect.runPromise(
+      acknowledgeAndListRunnerCommandsEffect({
+        orgId: ORG_A,
+        runnerId: paired.runnerId,
+        ack: null,
+        now: new Date(t0.getTime() + 11 * 60 * 1000),
+      })
+    );
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.sessionId).toBe(cleanupSession.id);
+    expect(remaining[0]?.persist).toBe(true);
   });
 });

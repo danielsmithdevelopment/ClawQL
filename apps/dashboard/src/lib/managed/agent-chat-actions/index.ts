@@ -5,6 +5,7 @@ import {
   handleRecordLocalFailure,
   handleRecordLocalReply,
 } from "./local-replies";
+import { handleSaveToMemory, handleSetMemoryEnabled } from "./memory";
 import {
   handleApproveChallenge,
   handleDecidePermission,
@@ -70,6 +71,8 @@ export const AGENT_CHAT_POST_ACTIONS = [
   "record_local_reply",
   "record_local_failure",
   "claim_local_complete",
+  "set_memory_enabled",
+  "save_to_memory",
 ] as const;
 
 export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = {
@@ -108,6 +111,8 @@ export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = 
   record_local_reply: handleRecordLocalReply,
   record_local_failure: handleRecordLocalFailure,
   claim_local_complete: handleClaimLocalComplete,
+  set_memory_enabled: handleSetMemoryEnabled,
+  save_to_memory: handleSaveToMemory,
 };
 
 export { resolveAgentChatPostHandler } from "./resolve-post-handler";

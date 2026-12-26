@@ -329,6 +329,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       status: "working",
       reason: null,
       pendingPermission: null,
+      pendingTurnSources: turnMemory.sources.length > 0 ? [...turnMemory.sources] : null,
       updatedAt: new Date().toISOString(),
     };
 
@@ -372,6 +373,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
     });
 
     const lastSeq = session.runnerEventSeq ?? 0;
+    const ownerUserId = session.createdByUserId?.trim() || "";
     const startEvent = commandEnvelope(session.id, {
       type: "session.start",
       orgId: input.orgId,
@@ -379,6 +381,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       codingAgent: input.provider.id,
       modelId: input.modelId,
       hostPreference: "runner",
+      ...(ownerUserId ? { ownerUserId } : {}),
       ...(projectId ? { projectId } : {}),
       ...(mcpInjection.servers.length > 0 ? { mcpServers: [...mcpInjection.servers] } : {}),
       lastSeq,

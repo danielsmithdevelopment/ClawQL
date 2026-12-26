@@ -474,8 +474,12 @@ export type ManagedAgentChatSession = {
   readonly runnerKind?: "remote" | "local_fallback" | null;
   /** Track D2: host label shown in the thread header. */
   readonly hostLabel?: string | null;
+  /** T24: thread used local-only document text. */
+  readonly localOnly?: boolean;
   /** T43: thread used a private note. Guest links are refused. */
   readonly usedPrivateNote?: boolean;
+  /** T15: whether Ontologiql memory is searched on turns in this thread (defaults to true). */
+  readonly memoryEnabled?: boolean;
   /** Track C4: pull request opened from this thread. */
   readonly pullRequest?: {
     readonly url: string;
@@ -818,36 +822,95 @@ export async function startManagedAgentChatDevServer(input: { sessionId: string 
   return { session: body.session, ports: body.ports ?? [], pid: body.pid ?? null };
 }
 
+export type ManagedAgentChatWorkspaceListing = {
+  readonly files: readonly string[];
+  readonly directories: readonly string[];
+  readonly dir: string;
+  readonly query: string;
+  readonly truncated: boolean;
+  readonly totalSeen: number;
+};
+
+export async function fetchManagedAgentChatWorkspaceListing(
+  sessionId: string,
+  options?: { readonly dir?: string; readonly query?: string }
+): Promise<ManagedAgentChatWorkspaceListing> {
+  const params = new URLSearchParams({
+    sessionId,
+    workspaceFiles: "1",
+  });
+  if (options?.dir?.trim()) params.set("dir", options.dir.trim());
+  if (options?.query?.trim()) params.set("query", options.query.trim());
+  const body = await getJson<{
+    files?: string[];
+    directories?: string[];
+    dir?: string;
+    query?: string;
+    truncated?: boolean;
+    totalSeen?: number;
+  }>(`/api/managed/agent-chat?${params.toString()}`);
+  const files = body.files ?? [];
+  return {
+    files,
+    directories: body.directories ?? [],
+    dir: body.dir ?? options?.dir?.trim() ?? "",
+    query: body.query ?? options?.query?.trim() ?? "",
+    truncated: body.truncated === true,
+    totalSeen: typeof body.totalSeen === "number" ? body.totalSeen : files.length,
+  };
+}
+
 export async function fetchManagedAgentChatWorkspaceFiles(
-  sessionId: string
+  sessionId: string,
+  options?: { readonly dir?: string; readonly query?: string }
 ): Promise<readonly string[]> {
-  const body = await getJson<{ files?: string[] }>(
-    `/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}&workspaceFiles=1`
-  );
-  return body.files ?? [];
+  const listing = await fetchManagedAgentChatWorkspaceListing(sessionId, options);
+  return listing.files;
 }
 
 export async function fetchManagedAgentChatWorkspaceFile(
   sessionId: string,
   path: string
 ): Promise<string> {
-  const body = await getJson<{ file?: { content?: string } }>(
+  const entry = await fetchManagedAgentChatWorkspaceFileEntry(sessionId, path);
+  return entry.content;
+}
+
+export async function fetchManagedAgentChatWorkspaceFileEntry(
+  sessionId: string,
+  path: string
+): Promise<{ readonly path: string; readonly content: string; readonly contentHash: string }> {
+  const body = await getJson<{
+    file?: { path?: string; content?: string; contentHash?: string };
+  }>(
     `/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}&workspaceFile=${encodeURIComponent(path)}`
   );
-  return body.file?.content ?? "";
+  return {
+    path: body.file?.path ?? path,
+    content: body.file?.content ?? "",
+    contentHash: body.file?.contentHash ?? "",
+  };
 }
 
 export async function writeManagedAgentChatWorkspaceFile(input: {
   sessionId: string;
   path: string;
   content: string;
-}): Promise<void> {
-  await postAgentChatJson({
+  ifMatchContentHash?: string;
+}): Promise<{ readonly path: string; readonly contentHash: string }> {
+  const body = (await postAgentChatJson({
     action: "write_workspace_file",
     sessionId: input.sessionId,
     path: input.path,
     content: input.content,
-  });
+    ...(input.ifMatchContentHash !== undefined
+      ? { ifMatchContentHash: input.ifMatchContentHash }
+      : {}),
+  })) as { file?: { path?: string; contentHash?: string } };
+  return {
+    path: body.file?.path ?? input.path,
+    contentHash: body.file?.contentHash ?? "",
+  };
 }
 
 export type ManagedAgentChatTerminalStatus = {
@@ -1035,6 +1098,10 @@ export type ManagedPairedComputer = {
     localModel: { httpsUrl: string; modelId: string; ready: boolean } | null;
     runnerVersion: string;
     protocolVersion: number;
+    files?: boolean;
+    rewind?: boolean;
+    diffs?: boolean;
+    pullRequests?: boolean;
   } | null;
 };
 
@@ -1272,6 +1339,7 @@ export async function sendManagedAgentChat(input: {
   repositoryId?: string | null;
   runnerId?: string | null;
   projectId?: string | null;
+  memoryEnabled?: boolean;
 }): Promise<{
   session: ManagedAgentChatSession;
   source: "live";
@@ -1303,6 +1371,74 @@ export async function sendManagedAgentChat(input: {
     session: body.session,
     source: "live",
     browserComplete: body.browserComplete ?? null,
+  };
+}
+
+export async function setManagedAgentChatMemoryEnabled(input: {
+  sessionId: string;
+  memoryEnabled: boolean;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "set_memory_enabled",
+      sessionId: input.sessionId,
+      memoryEnabled: input.memoryEnabled,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Could not update memory setting (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
+export async function saveManagedAgentChatToMemory(input: {
+  sessionId: string;
+  title: string;
+  content: string;
+  visibility?: "private" | "org";
+}): Promise<{
+  ok: true;
+  path: string;
+  title: string;
+  visibility: "private" | "org";
+  localOnly: boolean;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "save_to_memory",
+      sessionId: input.sessionId,
+      title: input.title,
+      content: input.content,
+      visibility: input.visibility ?? "private",
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    path?: string;
+    title?: string;
+    visibility?: "private" | "org";
+    localOnly?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !body.ok || !body.path) {
+    throw new Error(body.error || `Could not save note to memory (${res.status})`);
+  }
+  return {
+    ok: true,
+    path: body.path,
+    title: body.title ?? input.title,
+    visibility: body.visibility === "org" ? "org" : "private",
+    localOnly: body.localOnly === true,
+    source: "live",
   };
 }
 

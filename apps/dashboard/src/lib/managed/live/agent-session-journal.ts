@@ -307,6 +307,8 @@ export type AgentChatSession = {
   readonly keySource?: "org" | null;
   /** Set when Stop is requested so any dashboard replica can cancel an in-flight cloud turn. */
   readonly turnStopRequestedAt?: string | null;
+  /** T15 step 5: sources for an in-flight async turn (mesh local handoff or remote runner) until the reply lands. */
+  readonly pendingTurnSources?: readonly TurnSource[] | null;
 };
 
 type JournalFile = {
@@ -585,6 +587,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
         : 0,
     keySource: row.keySource === "org" ? "org" : null,
     turnStopRequestedAt: normalizeOptionalString(row.turnStopRequestedAt),
+    pendingTurnSources: normalizeTurnSources(row.pendingTurnSources) ?? null,
   };
 }
 
@@ -1041,6 +1044,7 @@ export function createAgentChatSession(input: {
     memoryEnabled: input.memoryEnabled !== false,
     keySource: null,
     turnStopRequestedAt: null,
+    pendingTurnSources: null,
   };
 }
 
@@ -1081,13 +1085,18 @@ export function appendAgentChatActivity(
 export function appendAgentChatMessage(
   session: AgentChatSession,
   role: AgentChatMessageRole,
-  text: string
+  text: string,
+  options?: { readonly sources?: readonly TurnSource[] }
 ): AgentChatSession {
   const at = nowIso();
+  const sources = options?.sources && options.sources.length > 0 ? [...options.sources] : undefined;
   return {
     ...session,
     updatedAt: at,
-    messages: [...session.messages, { id: newId("msg"), role, text, at }],
+    messages: [
+      ...session.messages,
+      { id: newId("msg"), role, text, at, ...(sources ? { sources } : {}) },
+    ],
   };
 }
 

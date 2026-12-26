@@ -9,7 +9,7 @@ import {
 } from "./session-protocol.js";
 import { createConsoleRunnerCore } from "./session-core.js";
 import { listConsoleRunnerAgentAvailability, resolveConsoleRunnerLaunch } from "./launch-table.js";
-import { projectDisplayName, runnerHome } from "./customer-workspace.js";
+import { projectDisplayName, readSessionWorktreeRecord, runnerHome } from "./customer-workspace.js";
 import {
   enqueueOutbox,
   listOutbox,
@@ -343,6 +343,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
             localModel: null,
             runnerVersion: options.runnerVersion,
             protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+            files: true,
           },
         }),
       });
@@ -372,8 +373,12 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
           if (finished.has(command.commandId)) continue;
           const envelope = decodeSessionEnvelopeSync(command.envelope);
           const session = core.sessions.get(envelope.sessionId);
+          const persistedOrgId =
+            session?.orgId ??
+            readSessionWorktreeRecord({ sessionId: envelope.sessionId, env })?.orgId ??
+            "";
           const orgId =
-            envelope.event.type === "session.start" ? envelope.event.orgId : (session?.orgId ?? "");
+            envelope.event.type === "session.start" ? envelope.event.orgId : persistedOrgId;
           finished.add(command.commandId);
           writeFinishedCommands([...finished], env);
           ack = Math.max(ack, command.seq);
