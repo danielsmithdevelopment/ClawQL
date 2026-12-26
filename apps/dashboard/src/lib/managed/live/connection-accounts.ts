@@ -11,7 +11,13 @@ import {
   encryptConnectionSecret,
   type StoredOAuthToken,
 } from "clawql-auth";
-import { writeJsonObjectFileAtomic } from "clawql-core";
+import {
+  CONNECTION_SECRETS_GENERATION_STATE_REL,
+  bumpConnectionSecretsGenerationEffect,
+  readJsonObjectFile,
+  shouldUsePostgresJsonState,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { Effect } from "effect";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
@@ -108,6 +114,15 @@ async function readJsonFile<T>(path: string, fallback: T): Promise<T> {
   }
 }
 
+async function readStateJsonFile<T>(
+  path: string,
+  fallback: T,
+  env: NodeJS.ProcessEnv
+): Promise<T> {
+  const row = await readJsonObjectFile(path, env);
+  return row ? (row as T) : fallback;
+}
+
 const resolveHomeEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -141,13 +156,16 @@ const freshSignInOrFail = (
         ? Math.floor(Number(maxAgeRaw))
         : CONNECTION_FRESH_SIGN_IN_SECONDS;
     if (!recentAuthSatisfied(authTime, maxAge)) {
-      yield* appendManagedAuditRuntimeEffect({
-        orgId: session.orgId,
-        actor: session.displayName || session.email,
-        action,
-        outcome: "Asked to sign in again before changing connections",
-        tone: "warn",
-      });
+      yield* appendManagedAuditRuntimeEffect(
+        {
+          orgId: session.orgId,
+          actor: session.displayName || session.email,
+          action,
+          outcome: "Asked to sign in again before changing connections",
+          tone: "warn",
+        },
+        env
+      );
       return yield* Effect.fail(
         new ConnectionAccountsError(
           "sign in again before adding or rotating a connection",
@@ -182,7 +200,11 @@ export const listConnectionAccountsEffect = (input: {
     const home = yield* resolveHomeEffect({ orgId: input.orgId, env });
     const file = yield* Effect.tryPromise({
       try: () =>
-        readJsonFile<AccountsFile>(join(home, "Connections", "accounts.json"), emptyAccounts()),
+        readStateJsonFile<AccountsFile>(
+          join(home, "Connections", "accounts.json"),
+          emptyAccounts(),
+          env
+        ),
       catch: (cause) =>
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
@@ -229,7 +251,11 @@ export const listEnabledConnectionProvidersEffect = (input: {
     const home = yield* resolveHomeEffect({ orgId: input.orgId, env });
     const file = yield* Effect.tryPromise({
       try: () =>
-        readJsonFile<RegistryFile>(join(home, "Connections", "registry.json"), emptyRegistry()),
+        readStateJsonFile<RegistryFile>(
+          join(home, "Connections", "registry.json"),
+          emptyRegistry(),
+          env
+        ),
       catch: (cause) =>
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
@@ -242,10 +268,12 @@ export const listEnabledConnectionProvidersEffect = (input: {
 
 const writeAccountsEffect = (
   home: string,
-  file: AccountsFile
+  file: AccountsFile,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void, ConnectionAccountsError> =>
   Effect.tryPromise({
-    try: () => writeJsonObjectFileAtomic(join(home, "Connections", "accounts.json"), file),
+    try: () =>
+      writeJsonObjectFileAtomic(join(home, "Connections", "accounts.json"), file, { env }),
     catch: (cause) =>
       new ConnectionAccountsError(
         cause instanceof Error ? cause.message : String(cause),
@@ -296,10 +324,12 @@ const writeSecretsEffect = (
 
 const writeRegistryEffect = (
   home: string,
-  file: RegistryFile
+  file: RegistryFile,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void, ConnectionAccountsError> =>
   Effect.tryPromise({
-    try: () => writeJsonObjectFileAtomic(join(home, "Connections", "registry.json"), file),
+    try: () =>
+      writeJsonObjectFileAtomic(join(home, "Connections", "registry.json"), file, { env }),
     catch: (cause) =>
       new ConnectionAccountsError(
         cause instanceof Error ? cause.message : String(cause),
@@ -342,8 +372,25 @@ const readSecretsFileEffect = (
     });
   });
 
-const bumpSecretsGenerationEffect = (home: string): Effect.Effect<void, ConnectionAccountsError> =>
-  Effect.tryPromise({
+const bumpSecretsGenerationEffect = (
+  home: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<void, ConnectionAccountsError> => {
+  const sharedPath = join(home, CONNECTION_SECRETS_GENERATION_STATE_REL);
+  if (shouldUsePostgresJsonState(sharedPath, env)) {
+    return bumpConnectionSecretsGenerationEffect({ orgHome: home, env }).pipe(
+      Effect.asVoid,
+      Effect.mapError(
+        (cause) =>
+          new ConnectionAccountsError(
+            cause instanceof Error ? cause.message : String(cause),
+            500,
+            "secrets_generation_failed"
+          )
+      )
+    );
+  }
+  return Effect.tryPromise({
     try: async () => {
       const path = join(home, CONNECTION_SECRETS_GENERATION_REL_PATH);
       await mkdir(dirname(path), { recursive: true });
@@ -364,15 +411,21 @@ const bumpSecretsGenerationEffect = (home: string): Effect.Effect<void, Connecti
         "secrets_generation_failed"
       ),
   });
+};
 
 const ensureProviderRegisteredEffect = (
   home: string,
-  providerId: string
+  providerId: string,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void, ConnectionAccountsError> =>
   Effect.gen(function* () {
     const file = yield* Effect.tryPromise({
       try: () =>
-        readJsonFile<RegistryFile>(join(home, "Connections", "registry.json"), emptyRegistry()),
+        readStateJsonFile<RegistryFile>(
+          join(home, "Connections", "registry.json"),
+          emptyRegistry(),
+          env
+        ),
       catch: (cause) =>
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
@@ -381,10 +434,14 @@ const ensureProviderRegisteredEffect = (
         ),
     });
     if (file.providers.includes(providerId)) return;
-    yield* writeRegistryEffect(home, {
-      version: 1,
-      providers: [...file.providers, providerId],
-    });
+    yield* writeRegistryEffect(
+      home,
+      {
+        version: 1,
+        providers: [...file.providers, providerId],
+      },
+      env
+    );
   });
 
 export type AddConnectionAccountInput = {
@@ -471,7 +528,7 @@ export const addOrRotateConnectionAccountEffect = (
     const home = yield* resolveHomeEffect({ orgId: input.session.orgId, env });
     const accountsPath = join(home, "Connections", "accounts.json");
     const accountsFile = yield* Effect.tryPromise({
-      try: () => readJsonFile<AccountsFile>(accountsPath, emptyAccounts()),
+      try: () => readStateJsonFile<AccountsFile>(accountsPath, emptyAccounts(), env),
       catch: (cause) =>
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
@@ -550,19 +607,22 @@ export const addOrRotateConnectionAccountEffect = (
     };
 
     yield* writeSecretsEffect(home, nextSecrets, env);
-    yield* writeAccountsEffect(home, nextAccounts);
-    yield* bumpSecretsGenerationEffect(home);
-    yield* ensureProviderRegisteredEffect(home, providerId);
+    yield* writeAccountsEffect(home, nextAccounts, env);
+    yield* bumpSecretsGenerationEffect(home, env);
+    yield* ensureProviderRegisteredEffect(home, providerId, env);
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action,
-      outcome: input.accountId
-        ? `Rotated ${catalog.name} account (…${lastFour})`
-        : `Added ${catalog.name} account (…${lastFour})`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action,
+        outcome: input.accountId
+          ? `Rotated ${catalog.name} account (…${lastFour})`
+          : `Added ${catalog.name} account (…${lastFour})`,
+        tone: "ok",
+      },
+      env
+    );
 
     return { account, lastFour };
   });
@@ -609,7 +669,11 @@ export const upsertOAuthConnectionAccountEffect = (input: {
     const home = yield* resolveHomeEffect({ orgId: input.session.orgId, env });
     const accountsFile = yield* Effect.tryPromise({
       try: () =>
-        readJsonFile<AccountsFile>(join(home, "Connections", "accounts.json"), emptyAccounts()),
+        readStateJsonFile<AccountsFile>(
+          join(home, "Connections", "accounts.json"),
+          emptyAccounts(),
+          env
+        ),
       catch: (cause) =>
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
@@ -682,22 +746,29 @@ export const upsertOAuthConnectionAccountEffect = (input: {
       },
       env
     );
-    yield* writeAccountsEffect(home, {
-      version: 1,
-      accounts: input.accountId
-        ? accountsFile.accounts.map((a) => (a.id === account.id ? account : a))
-        : [...accountsFile.accounts, account],
-    });
-    yield* bumpSecretsGenerationEffect(home);
-    yield* ensureProviderRegisteredEffect(home, providerId);
+    yield* writeAccountsEffect(
+      home,
+      {
+        version: 1,
+        accounts: input.accountId
+          ? accountsFile.accounts.map((a) => (a.id === account.id ? account : a))
+          : [...accountsFile.accounts, account],
+      },
+      env
+    );
+    yield* bumpSecretsGenerationEffect(home, env);
+    yield* ensureProviderRegisteredEffect(home, providerId, env);
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: input.accountId ? "connection.rotate" : "connection.add_account",
-      outcome: `Connected ${catalog.name} via OAuth (…${lastFour})`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: input.accountId ? "connection.rotate" : "connection.add_account",
+        outcome: `Connected ${catalog.name} via OAuth (…${lastFour})`,
+        tone: "ok",
+      },
+      env
+    );
 
     return { account, lastFour };
   });
@@ -724,7 +795,11 @@ export const removeConnectionAccountEffect = (input: {
     const home = yield* resolveHomeEffect({ orgId: input.session.orgId, env });
     const accountsFile = yield* Effect.tryPromise({
       try: () =>
-        readJsonFile<AccountsFile>(join(home, "Connections", "accounts.json"), emptyAccounts()),
+        readStateJsonFile<AccountsFile>(
+          join(home, "Connections", "accounts.json"),
+          emptyAccounts(),
+          env
+        ),
       catch: (cause) =>
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
@@ -744,20 +819,27 @@ export const removeConnectionAccountEffect = (input: {
     delete nextSecrets[input.accountId];
 
     yield* writeSecretsEffect(home, { version: 1, secrets: nextSecrets }, env);
-    yield* writeAccountsEffect(home, {
-      version: 1,
-      accounts: accountsFile.accounts.filter((a) => a.id !== input.accountId),
-    });
+    yield* writeAccountsEffect(
+      home,
+      {
+        version: 1,
+        accounts: accountsFile.accounts.filter((a) => a.id !== input.accountId),
+      },
+      env
+    );
     // Generation bump ensures gateway in-memory cache drops this secret immediately (VLT-11).
-    yield* bumpSecretsGenerationEffect(home);
+    yield* bumpSecretsGenerationEffect(home, env);
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "connection.remove_account",
-      outcome: `Removed ${existing.providerId} account (…${existing.lastFour})`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "connection.remove_account",
+        outcome: `Removed ${existing.providerId} account (…${existing.lastFour})`,
+        tone: "warn",
+      },
+      env
+    );
 
     return { ok: true as const, accountId: input.accountId };
   });
@@ -802,15 +884,18 @@ export const enableConnectionProviderEffect = (input: {
       );
     }
     const home = yield* resolveHomeEffect({ orgId: input.session.orgId, env });
-    yield* ensureProviderRegisteredEffect(home, providerId);
+    yield* ensureProviderRegisteredEffect(home, providerId, env);
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "connection.add",
-      outcome: `Enabled ${catalog.name} connection`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "connection.add",
+        outcome: `Enabled ${catalog.name} connection`,
+        tone: "ok",
+      },
+      env
+    );
 
     return { providerId };
   });
@@ -831,9 +916,10 @@ export const materializeOrgConnectionVaultDataEffect = (input: {
     const env = input.env ?? process.env;
     const accountsFile = yield* Effect.tryPromise({
       try: () =>
-        readJsonFile<AccountsFile>(
+        readStateJsonFile<AccountsFile>(
           join(input.orgHome, "Connections", "accounts.json"),
-          emptyAccounts()
+          emptyAccounts(),
+          env
         ),
       catch: () => emptyAccounts(),
     }).pipe(Effect.catch(() => Effect.succeed(emptyAccounts())));
@@ -893,11 +979,16 @@ export const materializeOrgConnectionVaultDataEffect = (input: {
 
 /** Enabled provider ids for merging into CLAWQL_BUNDLED_PROVIDERS at gateway load. */
 export const readEnabledProvidersForHomeEffect = (
-  orgHome: string
+  orgHome: string,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<readonly string[], never> =>
   Effect.tryPromise({
     try: () =>
-      readJsonFile<RegistryFile>(join(orgHome, "Connections", "registry.json"), emptyRegistry()),
+      readStateJsonFile<RegistryFile>(
+        join(orgHome, "Connections", "registry.json"),
+        emptyRegistry(),
+        env
+      ),
     catch: () => emptyRegistry(),
   }).pipe(
     Effect.map((f) => f.providers),

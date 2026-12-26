@@ -5,7 +5,12 @@
  */
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { HASH_CHAIN_GENESIS, sealHashChainRecord } from "clawql-core";
+import {
+  HASH_CHAIN_GENESIS,
+  appendPostgresAuditChainRecord,
+  sealHashChainRecord,
+  stateDatabaseUrl,
+} from "clawql-core";
 
 const ORG_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
@@ -52,6 +57,32 @@ export async function appendPolicyDenyAudit(input: {
   const env = input.env ?? process.env;
   const orgId = input.orgId?.trim().toLowerCase() ?? "";
   if (!ORG_ID.test(orgId)) return;
+  if (stateDatabaseUrl(env)) {
+    const now = new Date();
+    const recordId = `aud_policy_${now.getTime().toString(16)}`;
+    await appendPostgresAuditChainRecord({
+      orgId,
+      recordId,
+      env,
+      seal: (tip) =>
+        sealHashChainRecord(
+          {
+            id: recordId,
+            orgId,
+            time: now.toISOString().slice(11, 19),
+            actor: "gateway",
+            action: "policy.deny",
+            outcome: input.reason,
+            tone: "warn",
+            writtenAt: now.toISOString(),
+            toolName: input.toolName,
+          },
+          tip.seq + 1,
+          tip.hash
+        ),
+    });
+    return;
+  }
   const path = chainPath(orgId, env);
   if (!path) return;
   const tip = await readTip(path);

@@ -14,9 +14,12 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
 import pg from "pg";
 
+import { HASH_CHAIN_GENESIS } from "../hash-chain/index.js";
+
 const { Pool } = pg;
 
 export const CLAWQL_STATE_TABLE = "clawql_state";
+export const CLAWQL_AUDIT_CHAIN_TABLE = "clawql_audit_chain";
 export const CLAWQL_STATE_TENANT_ROLE = "clawql_state_tenant";
 export const CLAWQL_STATE_SYSTEM_ROLE = "clawql_state_system";
 /** NOLOGIN owner of the path-list function. FORCE RLS still applies to this role. */
@@ -215,6 +218,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/chats/index.json",
   "Connections/accounts.json",
   "Connections/registry.json",
+  "Connections/secrets-generation.json",
 ]);
 
 function relativeStatePathOrNull(path: string, home: string): string | null {
@@ -499,6 +503,77 @@ REVOKE ALL ON FUNCTION clawql_list_state_paths(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION clawql_list_state_paths(text) TO ${CLAWQL_STATE_SYSTEM_ROLE};
 GRANT ${CLAWQL_STATE_PATH_READER_ROLE} TO CURRENT_USER;
 ALTER FUNCTION clawql_list_state_paths(text) OWNER TO ${CLAWQL_STATE_PATH_READER_ROLE};
+
+CREATE TABLE IF NOT EXISTS ${CLAWQL_AUDIT_CHAIN_TABLE} (
+  home text NOT NULL,
+  org_id text NOT NULL,
+  seq bigint NOT NULL,
+  record_id text NOT NULL,
+  prev_hash text NOT NULL,
+  hash text NOT NULL,
+  record jsonb NOT NULL,
+  written_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (home, org_id, seq)
+);
+
+CREATE INDEX IF NOT EXISTS idx_clawql_audit_chain_record_id
+  ON ${CLAWQL_AUDIT_CHAIN_TABLE} (home, org_id, record_id);
+
+REVOKE ALL ON ${CLAWQL_AUDIT_CHAIN_TABLE} FROM PUBLIC;
+GRANT SELECT, INSERT ON ${CLAWQL_AUDIT_CHAIN_TABLE} TO ${CLAWQL_STATE_TENANT_ROLE};
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}'
+      AND c.relrowsecurity
+      AND c.relforcerowsecurity
+  ) THEN
+    ALTER TABLE ${CLAWQL_AUDIT_CHAIN_TABLE} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE ${CLAWQL_AUDIT_CHAIN_TABLE} FORCE ROW LEVEL SECURITY;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_AUDIT_CHAIN_TABLE}'
+      AND policyname = 'clawql_audit_chain_tenant_iso'
+  ) THEN
+    CREATE POLICY clawql_audit_chain_tenant_iso ON ${CLAWQL_AUDIT_CHAIN_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_TENANT_ROLE}
+      USING (
+        org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+      )
+      WITH CHECK (
+        org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+      );
+  END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION clawql_audit_chain_append_only()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'clawql_audit_chain is append-only';
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER clawql_audit_chain_abort_update
+  BEFORE UPDATE ON ${CLAWQL_AUDIT_CHAIN_TABLE}
+  FOR EACH STATEMENT
+  EXECUTE FUNCTION clawql_audit_chain_append_only();
+
+CREATE OR REPLACE TRIGGER clawql_audit_chain_abort_delete
+  BEFORE DELETE ON ${CLAWQL_AUDIT_CHAIN_TABLE}
+  FOR EACH STATEMENT
+  EXECUTE FUNCTION clawql_audit_chain_append_only();
 `;
 
 async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
@@ -518,16 +593,19 @@ async function assertLoginCannotOwnOrAssumeSystem(
   kind: "app" | "system"
 ): Promise<void> {
   await assertLoginCannotBypassRls(client);
-  const owner = await client.query<{ owner: string | null; login: string }>(
-    `SELECT pg_get_userbyid(c.relowner) AS owner, current_user AS login
+  const owner = await client.query<{ name: string; owner: string | null; login: string }>(
+    `SELECT c.relname AS name, pg_get_userbyid(c.relowner) AS owner, current_user AS login
      FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relname = '${CLAWQL_STATE_TABLE}'`
+     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}')
+     ORDER BY CASE WHEN c.relname = '${CLAWQL_STATE_TABLE}' THEN 0 ELSE 1 END`
   );
-  if (owner.rows[0] && owner.rows[0].owner === owner.rows[0].login) {
-    throw new StateDatabaseError({
-      reason: "state database login role must not own clawql_state",
-    });
+  for (const row of owner.rows) {
+    if (row.owner === row.login) {
+      throw new StateDatabaseError({
+        reason: `state database login role must not own ${row.name}`,
+      });
+    }
   }
   if (kind === "app") {
     const member = await client.query<{ ok: boolean }>(
@@ -557,6 +635,7 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
   }>(
     `SELECT
        to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL
+         AND to_regclass('public.${CLAWQL_AUDIT_CHAIN_TABLE}') IS NOT NULL
          AND EXISTS (
            SELECT 1 FROM information_schema.columns
            WHERE table_schema = 'public'
@@ -569,6 +648,14 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = 'public'
            AND c.relname = '${CLAWQL_STATE_TABLE}'
+           AND c.relrowsecurity
+           AND c.relforcerowsecurity
+       ) AND EXISTS (
+         SELECT 1
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}'
            AND c.relrowsecurity
            AND c.relforcerowsecurity
        ) AS rls_forced,
@@ -587,6 +674,27 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          WHERE schemaname = 'public'
            AND tablename = '${CLAWQL_STATE_TABLE}'
            AND policyname = 'clawql_state_path_reader_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_AUDIT_CHAIN_TABLE}'
+           AND policyname = 'clawql_audit_chain_tenant_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_trigger t
+         JOIN pg_class c ON c.oid = t.tgrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}'
+           AND NOT t.tgisinternal
+           AND t.tgname = 'clawql_audit_chain_abort_update'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_trigger t
+         JOIN pg_class c ON c.oid = t.tgrelid
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}'
+           AND NOT t.tgisinternal
+           AND t.tgname = 'clawql_audit_chain_abort_delete'
        ) AND EXISTS (
          SELECT 1 FROM pg_proc p
          JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -1064,28 +1172,235 @@ export async function truncateStateTableForTests(
 ): Promise<void> {
   await bootstrapStateSchemaAsAdmin(env);
   await withAdminLock(env, async (client) => {
-    await client.query(`TRUNCATE ${CLAWQL_STATE_TABLE}`);
+    await client.query(`TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}`);
   });
 }
 
-/** Drop the state table so the next helper call must see admin bootstrap again. */
+/** Drop the state tables so the next helper call must see admin bootstrap again. */
 export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   await withAdminLock(env, async (client) => {
-    const present = await client.query<{ present: boolean }>(
-      `SELECT to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL AS present`
-    );
-    if (present.rows[0]?.present) {
-      const rows = await client.query(`SELECT 1 FROM ${CLAWQL_STATE_TABLE} LIMIT 1`);
-      if ((rows.rowCount ?? 0) > 0) {
-        throw new StateDatabaseError({
-          reason: "refusing to drop clawql_state because it still has rows",
-        });
+    for (const table of [CLAWQL_STATE_TABLE, CLAWQL_AUDIT_CHAIN_TABLE]) {
+      const present = await client.query<{ present: boolean }>(
+        `SELECT to_regclass('public.${table}') IS NOT NULL AS present`
+      );
+      if (present.rows[0]?.present) {
+        const rows = await client.query(`SELECT 1 FROM ${table} LIMIT 1`);
+        if ((rows.rowCount ?? 0) > 0) {
+          throw new StateDatabaseError({
+            reason: `refusing to drop ${table} because it still has rows`,
+          });
+        }
       }
     }
+    await client.query(`DROP TABLE IF EXISTS ${CLAWQL_AUDIT_CHAIN_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_STATE_TABLE}`);
   });
   schemaReady = false;
 }
+
+export type PostgresAuditChainTip = {
+  readonly seq: number;
+  readonly hash: string;
+};
+
+export type PostgresAuditChainSealedRecord = Record<string, unknown> & {
+  readonly id: string;
+  readonly orgId: string;
+  readonly writtenAt: string;
+  readonly seq: number;
+  readonly prev_hash: string;
+  readonly hash: string;
+};
+
+function requireValidAuditOrgId(rawOrgId: string): string {
+  const id = rawOrgId.trim();
+  if (!orgIdLooksValid(id)) {
+    throw new StateDatabaseError({
+      reason: `invalid org id for audit chain: ${rawOrgId}`,
+    });
+  }
+  return id;
+}
+
+function parseAuditChainRecord(value: unknown, context: string): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error(`corrupt audit-chain record (expected object): ${context}`);
+  }
+  return value as Record<string, unknown>;
+}
+
+/**
+ * Append one sealed record to `clawql_audit_chain` under a per-`(home, org_id)`
+ * transaction advisory lock so concurrent appends across replicas produce one
+ * strictly linear hash chain.
+ */
+export async function appendPostgresAuditChainRecord<
+  T extends PostgresAuditChainSealedRecord,
+>(input: {
+  readonly orgId: string;
+  readonly recordId: string;
+  readonly retry?: boolean;
+  readonly seal: (prev: PostgresAuditChainTip) => T;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<T> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const orgId = requireValidAuditOrgId(input.orgId);
+    const homeKey = resolveStateNamespace(env);
+    return withRoleTransaction(env, orgId, async (client) => {
+      await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
+        `clawql_audit_chain:${JSON.stringify([homeKey, orgId])}`,
+      ]);
+      if (input.retry) {
+        const existing = await client.query<{ record: unknown }>(
+          `SELECT record FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
+           WHERE home = $1 AND org_id = $2 AND record_id = $3
+           ORDER BY seq ASC LIMIT 1`,
+          [homeKey, orgId, input.recordId]
+        );
+        if (existing.rowCount && existing.rows[0]) {
+          return parseAuditChainRecord(existing.rows[0].record, `${orgId}:${input.recordId}`) as T;
+        }
+      }
+      const tipResult = await client.query<{ seq: string; hash: string }>(
+        `SELECT seq, hash FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
+         WHERE home = $1 AND org_id = $2
+         ORDER BY seq DESC LIMIT 1`,
+        [homeKey, orgId]
+      );
+      const tipRow = tipResult.rows[0];
+      const prev: PostgresAuditChainTip = tipRow
+        ? { seq: Number(tipRow.seq), hash: tipRow.hash }
+        : { seq: 0, hash: HASH_CHAIN_GENESIS };
+      const sealed = input.seal(prev);
+      await client.query(
+        `INSERT INTO ${CLAWQL_AUDIT_CHAIN_TABLE}
+           (home, org_id, seq, record_id, prev_hash, hash, record, written_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8::timestamptz)`,
+        [
+          homeKey,
+          orgId,
+          sealed.seq,
+          sealed.id,
+          sealed.prev_hash,
+          sealed.hash,
+          JSON.stringify(sealed),
+          sealed.writtenAt,
+        ]
+      );
+      return sealed;
+    });
+  });
+}
+
+export async function loadPostgresAuditChainRecords(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<Record<string, unknown>[]> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const orgId = requireValidAuditOrgId(input.orgId);
+    const homeKey = resolveStateNamespace(env);
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query<{ record: unknown }>(
+        `SELECT record FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
+         WHERE home = $1 AND org_id = $2
+         ORDER BY seq ASC`,
+        [homeKey, orgId]
+      );
+      return result.rows.map((row, idx) =>
+        parseAuditChainRecord(row.record, `${orgId}#${idx + 1}`)
+      );
+    });
+  });
+}
+
+export async function readPostgresAuditChainTip(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PostgresAuditChainTip> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const orgId = requireValidAuditOrgId(input.orgId);
+    const homeKey = resolveStateNamespace(env);
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query<{ seq: string; hash: string }>(
+        `SELECT seq, hash FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
+         WHERE home = $1 AND org_id = $2
+         ORDER BY seq DESC LIMIT 1`,
+        [homeKey, orgId]
+      );
+      const row = result.rows[0];
+      if (!row) return { seq: 0, hash: HASH_CHAIN_GENESIS };
+      return { seq: Number(row.seq), hash: row.hash };
+    });
+  });
+}
+
+export function appendPostgresAuditChainRecordEffect<
+  T extends PostgresAuditChainSealedRecord,
+>(input: {
+  readonly orgId: string;
+  readonly recordId: string;
+  readonly retry?: boolean;
+  readonly seal: (prev: PostgresAuditChainTip) => T;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<T, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => appendPostgresAuditChainRecord(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "audit-chain-append"),
+  });
+}
+
+export function loadPostgresAuditChainRecordsEffect(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<readonly Record<string, unknown>[], StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => loadPostgresAuditChainRecords(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "audit-chain-load"),
+  });
+}
+
+export function readPostgresAuditChainTipEffect(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<PostgresAuditChainTip, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => readPostgresAuditChainTip(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "audit-chain-tip"),
+  });
+}
+
+export class AuditChainStoreService extends Context.Service<
+  AuditChainStoreService,
+  {
+    readonly append: <T extends PostgresAuditChainSealedRecord>(input: {
+      readonly orgId: string;
+      readonly recordId: string;
+      readonly retry?: boolean;
+      readonly seal: (prev: PostgresAuditChainTip) => T;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => Effect.Effect<T, StateDatabaseError>;
+    readonly load: (input: {
+      readonly orgId: string;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => Effect.Effect<readonly Record<string, unknown>[], StateDatabaseError>;
+    readonly readTip: (input: {
+      readonly orgId: string;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => Effect.Effect<PostgresAuditChainTip, StateDatabaseError>;
+  }
+>()("clawql/AuditChainStoreService") {}
+
+export const AuditChainStoreLive = Layer.succeed(AuditChainStoreService, {
+  append: appendPostgresAuditChainRecordEffect,
+  load: loadPostgresAuditChainRecordsEffect,
+  readTip: readPostgresAuditChainTipEffect,
+});
 
 export class JsonStateStoreService extends Context.Service<
   JsonStateStoreService,
