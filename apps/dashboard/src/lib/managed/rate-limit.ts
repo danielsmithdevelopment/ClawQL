@@ -67,13 +67,10 @@
  * needed so spoofed IPs cannot grow memory unboundedly. Per-user buckets still apply
  * on signed-in routes when `userId` is passed.
  */
-import { join } from "node:path";
-
 import {
-  resolveStateHome,
-  shouldUsePostgresJsonState,
+  consumePostgresRateLimit,
+  stateDatabaseUrl,
   stateSystemDatabaseUrl,
-  updateJsonObject,
 } from "clawql-core";
 import { Data, Effect } from "effect";
 
@@ -428,160 +425,62 @@ export function rateLimitedResponse(route: ManagedRateLimitRoute, retryAfterSec:
   );
 }
 
-type SerializedBuckets = Record<string, BucketState>;
+const RATE_LIMIT_WINDOW_MS = 60_000;
 
-function rateLimitStatePath(route: ManagedRateLimitRoute, env: NodeJS.ProcessEnv): string {
-  return join(resolveStateHome(env), "Dashboard", "rate-limit", `${route}.json`);
-}
-
-function shouldUseSharedPostgresRateLimit(
-  route: ManagedRateLimitRoute,
-  env: NodeJS.ProcessEnv
-): boolean {
-  if (!stateSystemDatabaseUrl(env)) return false;
-  return shouldUsePostgresJsonState(rateLimitStatePath(route, env), env);
-}
-
-function parseStoredBuckets(raw: Record<string, unknown> | null): SerializedBuckets {
-  const out: SerializedBuckets = {};
-  const map =
-    raw?.buckets && typeof raw.buckets === "object" && !Array.isArray(raw.buckets)
-      ? (raw.buckets as Record<string, unknown>)
-      : {};
-  for (const [key, val] of Object.entries(map)) {
-    if (!val || typeof val !== "object" || Array.isArray(val)) continue;
-    const row = val as Record<string, unknown>;
-    const tokens = typeof row.tokens === "number" && Number.isFinite(row.tokens) ? row.tokens : 0;
-    const updatedAtMs =
-      typeof row.updatedAtMs === "number" && Number.isFinite(row.updatedAtMs) ? row.updatedAtMs : 0;
-    const capacity =
-      typeof row.capacity === "number" && Number.isFinite(row.capacity) && row.capacity > 0
-        ? row.capacity
-        : 1;
-    out[key] = { tokens, updatedAtMs, capacity };
-  }
-  return out;
-}
-
-function pruneBucketsRecord(
-  record: SerializedBuckets,
-  nowMs: number,
-  maxEntries: number,
-  keepKeys: ReadonlySet<string>
-): void {
-  for (const [key, state] of Object.entries(record)) {
-    if (keepKeys.has(key)) continue;
-    const elapsed = Math.max(0, nowMs - state.updatedAtMs);
-    const refilled = Math.min(state.capacity, state.tokens + elapsed * (state.capacity / 60_000));
-    if (refilled >= state.capacity && elapsed >= 60_000) {
-      delete record[key];
-    }
-  }
-  const keys = Object.keys(record);
-  if (keys.length <= maxEntries) return;
-  keys.sort((a, b) => (record[a]?.updatedAtMs ?? 0) - (record[b]?.updatedAtMs ?? 0));
-  let excess = keys.length - maxEntries;
-  for (const key of keys) {
-    if (excess <= 0) break;
-    if (keepKeys.has(key)) continue;
-    delete record[key];
-    excess -= 1;
-  }
-}
-
-function consumeFromRecord(
-  record: SerializedBuckets,
-  key: string,
-  spec: BucketSpec,
-  nowMs: number
-): { ok: true } | { ok: false; retryAfterSec: number } {
-  const existing = record[key];
-  let state: BucketState;
-  if (!existing) {
-    state = { tokens: spec.capacity, updatedAtMs: nowMs, capacity: spec.capacity };
-  } else {
-    let tokens = existing.tokens;
-    let updatedAtMs = existing.updatedAtMs;
-    if (nowMs > updatedAtMs) {
-      const elapsed = nowMs - updatedAtMs;
-      tokens = Math.min(spec.capacity, tokens + elapsed * spec.refillPerMs);
-      updatedAtMs = nowMs;
-    }
-    state = { tokens, updatedAtMs, capacity: spec.capacity };
-  }
-  if (state.tokens >= 1) {
-    state.tokens -= 1;
-    record[key] = state;
-    return { ok: true };
-  }
-  record[key] = state;
-  const need = 1 - state.tokens;
-  const waitMs = spec.refillPerMs > 0 ? need / spec.refillPerMs : 60_000;
-  return { ok: false, retryAfterSec: Math.max(1, Math.ceil(waitMs / 1000)) };
+function shouldUseSharedPostgresRateLimit(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(stateDatabaseUrl(env) && stateSystemDatabaseUrl(env));
 }
 
 /**
- * Shared async rate-limit check. Uses Postgres `clawql_state` when
- * `CLAWQL_STATE_DATABASE_URL` (+ system URL) is configured so multiple console
- * replicas enforce ONE shared quota; falls back to in-process buckets otherwise
+ * Shared async rate-limit check. Uses atomic per-key upserts in Postgres
+ * `clawql_rate_limits` when `CLAWQL_STATE_DATABASE_URL` (+ system URL) is
+ * configured so multiple console replicas enforce ONE shared quota with no
+ * cross-customer row contention; falls back to in-process buckets otherwise
  * or on transient database errors.
  */
 export async function enforceManagedRateLimitAsync(
   input: EnforceManagedRateLimitInput
 ): Promise<Response | null> {
   const env = input.env ?? process.env;
-  if (!shouldUseSharedPostgresRateLimit(input.route, env)) {
+  if (!shouldUseSharedPostgresRateLimit(env)) {
     return enforceManagedRateLimit(input);
   }
   const budgets = managedRateLimitBudgets(input.route, env);
   const now = input.nowMs ?? Date.now();
   const ip = clientIpFromRequest(input.req, env);
-  const ipKey = ip !== UNKNOWN_CLIENT_IP ? `${input.route}:ip:${ip}` : null;
   const userId = input.userId?.trim() || null;
-  const userKey = userId ? `${input.route}:user:${userId}` : null;
-  if (!ipKey && !userKey) return null;
-
-  const keepKeys = new Set<string>();
-  if (ipKey) keepKeys.add(ipKey);
-  if (userKey) keepKeys.add(userKey);
-
-  const maxEntries = managedRateLimitMaxBuckets(env);
-  const storePath = rateLimitStatePath(input.route, env);
-  let deniedRetryAfterSec: number | null = null;
+  if (ip === UNKNOWN_CLIENT_IP && !userId) return null;
 
   try {
-    await updateJsonObject(
-      storePath,
-      (current) => {
-        deniedRetryAfterSec = null;
-        const stored = parseStoredBuckets(current);
-        pruneBucketsRecord(stored, now, maxEntries, keepKeys);
+    if (ip !== UNKNOWN_CLIENT_IP) {
+      const ipRes = await consumePostgresRateLimit({
+        scope: `console:${input.route}:ip`,
+        bucketKey: ip,
+        windowMs: RATE_LIMIT_WINDOW_MS,
+        limit: budgets.ipPerMin,
+        nowMs: now,
+        env,
+      });
+      if (!ipRes.allowed) {
+        return rateLimitedResponse(input.route, ipRes.retryAfterSec);
+      }
+    }
 
-        if (ipKey) {
-          const ipRes = consumeFromRecord(stored, ipKey, perMinuteToSpec(budgets.ipPerMin), now);
-          if (!ipRes.ok) {
-            deniedRetryAfterSec = ipRes.retryAfterSec;
-            return { buckets: stored };
-          }
-        }
+    if (userId) {
+      const userRes = await consumePostgresRateLimit({
+        scope: `console:${input.route}:user`,
+        bucketKey: userId,
+        windowMs: RATE_LIMIT_WINDOW_MS,
+        limit: budgets.userPerMin,
+        nowMs: now,
+        env,
+      });
+      if (!userRes.allowed) {
+        return rateLimitedResponse(input.route, userRes.retryAfterSec);
+      }
+    }
 
-        if (userKey) {
-          const userRes = consumeFromRecord(
-            stored,
-            userKey,
-            perMinuteToSpec(budgets.userPerMin),
-            now
-          );
-          if (!userRes.ok) {
-            deniedRetryAfterSec = userRes.retryAfterSec;
-            return { buckets: stored };
-          }
-        }
-
-        return { buckets: stored };
-      },
-      env
-    );
+    return null;
   } catch (err) {
     console.error(
       `[managed-rate-limit] Postgres bucket update failed for ${input.route}; falling back to local bucket: ${
@@ -590,10 +489,6 @@ export async function enforceManagedRateLimitAsync(
     );
     return enforceManagedRateLimit(input);
   }
-
-  return deniedRetryAfterSec !== null
-    ? rateLimitedResponse(input.route, deniedRetryAfterSec)
-    : null;
 }
 
 /** Effect form — fails with ManagedRateLimitError when limited. */

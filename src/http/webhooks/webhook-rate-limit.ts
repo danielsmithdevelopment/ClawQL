@@ -3,25 +3,25 @@
  * plus enforceWebhookRateLimit / enforceWebhookRateLimitAsync for handlers analyzed in isolation.
  *
  * When `CLAWQL_STATE_DATABASE_URL` (+ `CLAWQL_STATE_SYSTEM_DATABASE_URL`) is set,
- * buckets are persisted in shared Postgres JSON state (`Web/webhook-rate-limit.json`)
- * with bounded pruning of expired windows so multiple gateway replicas enforce ONE quota.
+ * buckets are updated atomically per key in Postgres `clawql_rate_limits`
+ * (`INSERT ... ON CONFLICT DO UPDATE`, no cross-client row contention) so
+ * multiple gateway replicas enforce ONE shared quota.
  */
 
-import { join } from "node:path";
-
 import {
-  resolveStateHome,
-  shouldUsePostgresJsonState,
+  consumePostgresRateLimit,
+  decrementPostgresRateLimit,
+  resetPostgresRateLimitKey,
+  stateDatabaseUrl,
   stateSystemDatabaseUrl,
-  updateJsonObject,
 } from "clawql-core";
 import type { Request, Response } from "express";
 import rateLimit, { type ClientRateLimitInfo, type Options, type Store } from "express-rate-limit";
 
 type Bucket = { count: number; resetAt: number };
-type SerializedWebhookBuckets = Record<string, Bucket>;
 
 const DEFAULT_WINDOW_MS = 60_000;
+const WEBHOOK_RATE_LIMIT_SCOPE = "webhook";
 export const DEFAULT_MAX_WEBHOOK_RATE_LIMIT_BUCKETS = 10_000;
 
 const buckets = new Map<string, Bucket>();
@@ -36,55 +36,8 @@ function webhookRateLimitMaxBuckets(env: NodeJS.ProcessEnv = process.env): numbe
   return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_WEBHOOK_RATE_LIMIT_BUCKETS;
 }
 
-function webhookRateLimitStatePath(env: NodeJS.ProcessEnv): string {
-  return join(resolveStateHome(env), "Web", "webhook-rate-limit.json");
-}
-
 function shouldUseSharedPostgresWebhookRateLimit(env: NodeJS.ProcessEnv): boolean {
-  if (!stateSystemDatabaseUrl(env)) return false;
-  return shouldUsePostgresJsonState(webhookRateLimitStatePath(env), env);
-}
-
-function parseStoredBuckets(raw: Record<string, unknown> | null): SerializedWebhookBuckets {
-  const out: SerializedWebhookBuckets = {};
-  const map =
-    raw?.buckets && typeof raw.buckets === "object" && !Array.isArray(raw.buckets)
-      ? (raw.buckets as Record<string, unknown>)
-      : {};
-  for (const [key, val] of Object.entries(map)) {
-    if (!val || typeof val !== "object" || Array.isArray(val)) continue;
-    const row = val as Record<string, unknown>;
-    const count =
-      typeof row.count === "number" && Number.isFinite(row.count) && row.count >= 0 ? row.count : 0;
-    const resetAt =
-      typeof row.resetAt === "number" && Number.isFinite(row.resetAt) ? row.resetAt : 0;
-    out[key] = { count, resetAt };
-  }
-  return out;
-}
-
-function pruneRecordBuckets(
-  record: SerializedWebhookBuckets,
-  now: number,
-  maxBuckets: number,
-  keepKey?: string
-): void {
-  for (const [key, bucket] of Object.entries(record)) {
-    if (key === keepKey) continue;
-    if (now >= bucket.resetAt) {
-      delete record[key];
-    }
-  }
-  const keys = Object.keys(record);
-  if (keys.length <= maxBuckets) return;
-  keys.sort((a, b) => (record[a]?.resetAt ?? 0) - (record[b]?.resetAt ?? 0));
-  let excess = keys.length - maxBuckets;
-  for (const key of keys) {
-    if (excess <= 0) break;
-    if (key === keepKey) continue;
-    delete record[key];
-    excess -= 1;
-  }
+  return Boolean(stateDatabaseUrl(env) && stateSystemDatabaseUrl(env));
 }
 
 function pruneLocalBuckets(now: number, maxBuckets: number, keepKey?: string): void {
@@ -125,6 +78,7 @@ function incrementLocalBucket(
 async function incrementSharedBucket(input: {
   readonly key: string;
   readonly windowMs: number;
+  readonly limit: number;
   readonly nowMs?: number;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<Bucket> {
@@ -133,27 +87,16 @@ async function incrementSharedBucket(input: {
   if (!shouldUseSharedPostgresWebhookRateLimit(env)) {
     return incrementLocalBucket(input.key, input.windowMs, now, env);
   }
-  const maxBuckets = webhookRateLimitMaxBuckets(env);
-  const storePath = webhookRateLimitStatePath(env);
-  let updated: Bucket = { count: 1, resetAt: now + input.windowMs };
   try {
-    await updateJsonObject(
-      storePath,
-      (current) => {
-        const stored = parseStoredBuckets(current);
-        pruneRecordBuckets(stored, now, maxBuckets, input.key);
-        const existing = stored[input.key];
-        const next: Bucket =
-          !existing || now >= existing.resetAt
-            ? { count: 1, resetAt: now + input.windowMs }
-            : { count: existing.count + 1, resetAt: existing.resetAt };
-        stored[input.key] = next;
-        updated = next;
-        return { buckets: stored };
-      },
-      env
-    );
-    return updated;
+    const res = await consumePostgresRateLimit({
+      scope: WEBHOOK_RATE_LIMIT_SCOPE,
+      bucketKey: input.key,
+      windowMs: input.windowMs,
+      limit: input.limit,
+      nowMs: now,
+      env,
+    });
+    return { count: res.count, resetAt: res.expiresAtMs };
   } catch (err) {
     console.error(
       `[webhook-rate-limit] Postgres bucket update failed; falling back to local bucket: ${
@@ -170,20 +113,12 @@ async function decrementSharedBucket(key: string, env: NodeJS.ProcessEnv): Promi
     if (existing && existing.count > 0) existing.count -= 1;
     return;
   }
-  const storePath = webhookRateLimitStatePath(env);
   try {
-    await updateJsonObject(
-      storePath,
-      (current) => {
-        const stored = parseStoredBuckets(current);
-        const existing = stored[key];
-        if (existing && existing.count > 0) {
-          stored[key] = { count: existing.count - 1, resetAt: existing.resetAt };
-        }
-        return { buckets: stored };
-      },
-      env
-    );
+    await decrementPostgresRateLimit({
+      scope: WEBHOOK_RATE_LIMIT_SCOPE,
+      bucketKey: key,
+      env,
+    });
   } catch {
     const existing = buckets.get(key);
     if (existing && existing.count > 0) existing.count -= 1;
@@ -195,17 +130,12 @@ async function resetSharedBucketKey(key: string, env: NodeJS.ProcessEnv): Promis
     buckets.delete(key);
     return;
   }
-  const storePath = webhookRateLimitStatePath(env);
   try {
-    await updateJsonObject(
-      storePath,
-      (current) => {
-        const stored = parseStoredBuckets(current);
-        delete stored[key];
-        return { buckets: stored };
-      },
-      env
-    );
+    await resetPostgresRateLimitKey({
+      scope: WEBHOOK_RATE_LIMIT_SCOPE,
+      bucketKey: key,
+      env,
+    });
   } catch {
     buckets.delete(key);
   }
@@ -220,7 +150,12 @@ function createWebhookRateLimitStore(env?: NodeJS.ProcessEnv): Store {
     },
     async increment(key: string): Promise<ClientRateLimitInfo> {
       const activeEnv = env ?? process.env;
-      const bucket = await incrementSharedBucket({ key, windowMs, env: activeEnv });
+      const bucket = await incrementSharedBucket({
+        key,
+        windowMs,
+        limit: webhookRateLimitPerMinute(activeEnv),
+        env: activeEnv,
+      });
       return {
         totalHits: bucket.count,
         resetTime: new Date(bucket.resetAt),
@@ -266,9 +201,10 @@ export function enforceWebhookRateLimit(req: Request, res: Response): boolean {
 }
 
 /**
- * Shared async webhook rate-limit check. Uses Postgres `clawql_state` when
- * `CLAWQL_STATE_DATABASE_URL` (+ system URL) is set so multiple gateways enforce
- * ONE shared quota; falls back to in-process buckets otherwise or on DB errors.
+ * Shared async webhook rate-limit check. Uses atomic per-key Postgres
+ * `clawql_rate_limits` when `CLAWQL_STATE_DATABASE_URL` (+ system URL) is set
+ * so multiple gateways enforce ONE shared quota; falls back to in-process
+ * buckets otherwise or on DB errors.
  * Returns false after sending 429 when the client IP exceeded the webhook quota.
  */
 export async function enforceWebhookRateLimitAsync(
@@ -282,6 +218,7 @@ export async function enforceWebhookRateLimitAsync(
   const bucket = await incrementSharedBucket({
     key,
     windowMs: DEFAULT_WINDOW_MS,
+    limit: max,
     nowMs: options?.nowMs,
     env,
   });
