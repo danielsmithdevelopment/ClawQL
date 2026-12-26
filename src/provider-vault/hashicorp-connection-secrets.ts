@@ -10,6 +10,37 @@ export type ConnectionSecretsFile = {
   readonly secrets?: Record<string, string>;
 };
 
+export type ConnectionSecretsWithVersion = {
+  readonly file: ConnectionSecretsFile;
+  readonly metadataVersion: number;
+};
+
+export type WriteHashicorpConnectionSecretsOptions = {
+  /** Vault KV v2 check-and-set version (`0` requires the secret not to exist yet). */
+  readonly cas?: number;
+};
+
+export type UpdateHashicorpConnectionSecretsOptions = {
+  readonly maxAttempts?: number;
+};
+
+const DEFAULT_VAULT_CAS_MAX_ATTEMPTS = 16;
+
+function isVaultCasConflict(status: number, bodyText: string): boolean {
+  if (status !== 400 && status !== 409) return false;
+  const lower = bodyText.toLowerCase();
+  return (
+    lower.includes("check-and-set") || lower.includes("cas") || lower.includes("version mismatch")
+  );
+}
+
+function parseMetadataVersion(value: unknown): number {
+  if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
+    return value;
+  }
+  return 0;
+}
+
 type CachedVaultToken = {
   readonly token: string;
   readonly expiresAtMs: number;
@@ -126,33 +157,115 @@ function secretPath(orgId: string): string {
   return `secret/data/clawql/orgs/${encodeURIComponent(orgId)}/connection-secrets`;
 }
 
-export async function readHashicorpConnectionSecrets(
+export async function readHashicorpConnectionSecretsWithVersion(
   orgId: string,
   env: NodeJS.ProcessEnv = process.env
-): Promise<ConnectionSecretsFile> {
+): Promise<ConnectionSecretsWithVersion> {
   const res = await vaultFetch(env, secretPath(orgId));
-  if (res.status === 404) return { version: 1, secrets: {} };
+  if (res.status === 404) {
+    return { file: { version: 1, secrets: {} }, metadataVersion: 0 };
+  }
   if (!res.ok) {
     throw new Error(`Vault read failed HTTP ${res.status}`);
   }
   const body = (await res.json()) as {
-    data?: { data?: { secrets?: Record<string, string> } };
+    data?: {
+      data?: { secrets?: Record<string, string> };
+      metadata?: { version?: number };
+    };
   };
-  return { version: 1, secrets: body.data?.data?.secrets ?? {} };
+  return {
+    file: { version: 1, secrets: body.data?.data?.secrets ?? {} },
+    metadataVersion: parseMetadataVersion(body.data?.metadata?.version),
+  };
+}
+
+export async function readHashicorpConnectionSecrets(
+  orgId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ConnectionSecretsFile> {
+  const result = await readHashicorpConnectionSecretsWithVersion(orgId, env);
+  return result.file;
 }
 
 export async function writeHashicorpConnectionSecrets(
   orgId: string,
   file: ConnectionSecretsFile,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: WriteHashicorpConnectionSecretsOptions
 ): Promise<number> {
+  const payload: {
+    options?: { cas: number };
+    data: { version: 1; secrets: Record<string, string> };
+  } = {
+    data: { version: 1, secrets: file.secrets ?? {} },
+  };
+  if (options?.cas !== undefined) {
+    payload.options = { cas: options.cas };
+  }
   const res = await vaultFetch(env, secretPath(orgId), {
     method: "POST",
-    body: JSON.stringify({ data: { version: 1, secrets: file.secrets ?? {} } }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    throw new Error(`Vault write failed HTTP ${res.status}`);
+    const detail = await res.text().catch(() => "");
+    throw new Error(
+      detail
+        ? `Vault write failed HTTP ${res.status}: ${detail}`
+        : `Vault write failed HTTP ${res.status}`
+    );
   }
   const body = (await res.json()) as { data?: { version?: number } };
   return body.data?.version ?? 0;
+}
+
+/**
+ * Atomic read-merge-write using Vault KV v2 check-and-set (`options.cas`).
+ * Re-reads the latest secret bundle and retries on CAS conflict (HTTP 400/409)
+ * so concurrent writes from multiple replicas never overwrite each other.
+ */
+export async function updateHashicorpConnectionSecrets(
+  orgId: string,
+  change: (current: Record<string, string>) => Record<string, string>,
+  env: NodeJS.ProcessEnv = process.env,
+  options?: UpdateHashicorpConnectionSecretsOptions
+): Promise<{ readonly version: number; readonly file: ConnectionSecretsFile }> {
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? DEFAULT_VAULT_CAS_MAX_ATTEMPTS);
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (attempt > 0) {
+      const delayMs = Math.min(attempt * 10, 100) + Math.floor(Math.random() * 10);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+    const current = await readHashicorpConnectionSecretsWithVersion(orgId, env);
+    const nextSecrets = change({ ...(current.file.secrets ?? {}) });
+    const res = await vaultFetch(env, secretPath(orgId), {
+      method: "POST",
+      body: JSON.stringify({
+        options: { cas: current.metadataVersion },
+        data: { version: 1, secrets: nextSecrets },
+      }),
+    });
+    if (res.ok) {
+      const body = (await res.json()) as { data?: { version?: number } };
+      return {
+        version: body.data?.version ?? current.metadataVersion + 1,
+        file: { version: 1, secrets: nextSecrets },
+      };
+    }
+    const detail = await res.text().catch(() => "");
+    if (isVaultCasConflict(res.status, detail) && attempt + 1 < maxAttempts) {
+      continue;
+    }
+    if (isVaultCasConflict(res.status, detail)) {
+      throw new Error(
+        `Vault write CAS conflict after ${maxAttempts} attempts (HTTP ${res.status}): ${detail}`
+      );
+    }
+    throw new Error(
+      detail
+        ? `Vault write failed HTTP ${res.status}: ${detail}`
+        : `Vault write failed HTTP ${res.status}`
+    );
+  }
+  throw new Error(`Vault write CAS conflict after ${maxAttempts} attempts`);
 }
