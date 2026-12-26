@@ -4,10 +4,14 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 
-import { assertProjectFolderAllowed, ensureProjectWorktree } from "./customer-workspace.js";
+import {
+  acceptSessionWorktreeGitConfig,
+  assertProjectFolderAllowed,
+  ensureProjectWorktree,
+} from "./customer-workspace.js";
 import { permissionArgumentDigest } from "./permission-digest.js";
 import { createConsoleRunnerCore, RUNNER_CANCEL_FORCE_MS } from "./session-core.js";
-import { readThreadTranscript } from "./runner-files.js";
+import { readThreadChangePaths, readThreadTranscript } from "./runner-files.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   type SessionEnvelope,
@@ -853,5 +857,99 @@ describe("console runner session core", () => {
       expect(error.event.code).toBe("unknown_session");
     }
     expect(error?.seq).toBe(10);
+  });
+
+  it("keeps the last change list and names the changed setting when local git config is tampered, then resumes after owner accept", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-cfg-refuse-"));
+    const project = await setupGitProject();
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      const text = (msg.params && msg.params.prompt && msg.params.prompt[0] && msg.params.prompt[0].text) || "";
+      const fs = require("node:fs");
+      if (text.includes("turn1")) fs.writeFileSync("kept.txt", "keep-me\\n");
+      if (text.includes("turn3")) fs.writeFileSync("after-accept.txt", "resumed\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "ok:" + text } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const env = { CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" };
+    const { core, seen } = await startCore({ root, agentPath, projectFolder: project });
+    const sessionId = "acs_cfg_keep";
+
+    await core.handle(
+      envelope(sessionId, 1, {
+        type: "session.start",
+        orgId: "org_live",
+        ownerUserId: "user_owner",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+        projectId: "proj_app",
+      }),
+      "org_live"
+    );
+    await core.handle(
+      envelope(sessionId, 2, { type: "session.prompt", text: "turn1" }),
+      "org_live"
+    );
+    expect(
+      seen.some((row) => row.event.type === "change.upsert" && row.event.path === "kept.txt")
+    ).toBe(true);
+    expect(readThreadChangePaths(sessionId, env)).toContain("kept.txt");
+
+    // Plant core.askPass after turn 1.
+    execFileSync("git", ["config", "--local", "core.askPass", "/bin/false"], { cwd: project });
+    const beforeTurn2 = seen.length;
+    await core.handle(
+      envelope(sessionId, 3, { type: "session.prompt", text: "turn2" }),
+      "org_live"
+    );
+    const turn2Events = seen.slice(beforeTurn2);
+    // Previous change list must NOT be cleared or removed.
+    expect(turn2Events.some((row) => row.event.type === "change.remove")).toBe(false);
+    expect(readThreadChangePaths(sessionId, env)).toContain("kept.txt");
+    // System message & status activity name the exact changed config setting.
+    expect(
+      turn2Events.some(
+        (row) =>
+          row.event.type === "message.append" &&
+          row.event.role === "system" &&
+          row.event.text.includes("core.askpass")
+      )
+    ).toBe(true);
+    expect(
+      turn2Events.some(
+        (row) =>
+          row.event.type === "activity.append" &&
+          row.event.kind === "status" &&
+          row.event.detail.includes("core.askpass")
+      )
+    ).toBe(true);
+
+    // Owner accepts the updated config and turn 3 resumes diffing cleanly.
+    acceptSessionWorktreeGitConfig({
+      sessionId,
+      ownerUserId: "user_owner",
+      orgId: "org_live",
+      env,
+    });
+    const beforeTurn3 = seen.length;
+    await core.handle(
+      envelope(sessionId, 4, { type: "session.prompt", text: "turn3" }),
+      "org_live"
+    );
+    const turn3Events = seen.slice(beforeTurn3);
+    expect(
+      turn3Events.some(
+        (row) => row.event.type === "change.upsert" && row.event.path === "after-accept.txt"
+      )
+    ).toBe(true);
+    expect(readThreadChangePaths(sessionId, env)).toContain("kept.txt");
+    expect(readThreadChangePaths(sessionId, env)).toContain("after-accept.txt");
   });
 });
