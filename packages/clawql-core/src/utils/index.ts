@@ -1,8 +1,10 @@
 export * from "./sha256.js";
 export {
+  deleteJsonObjectFile,
   jsonObjectFileReadCountForTests,
   readJsonObjectFile,
   resetJsonObjectFileReadCountForTests,
+  takeJsonObjectFile,
   updateJsonObject,
   writeJsonObjectFileAtomic,
   type UpdateJsonObjectChange,
@@ -26,6 +28,7 @@ export {
   consumePostgresRateLimit,
   consumePostgresRateLimitEffect,
   decrementPostgresRateLimit,
+  deleteExpiredPostgresJsonObjectsByPrefix,
   deletePostgresJsonObject,
   deletePostgresOrgStateRows,
   deletePostgresOrgStateRowsEffect,
@@ -53,6 +56,7 @@ export {
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
+  takePostgresJsonObject,
   truncateStateTableForTests,
   verifyPostgresAuditChainAppendOnlyInvariants,
   verifyPostgresAuditChainAppendOnlyInvariantsEffect,

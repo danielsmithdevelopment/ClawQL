@@ -33,6 +33,11 @@ import {
   readAgentChatGuestViewEffect,
   revokeAgentChatGuestLinkEffect,
 } from "@/lib/managed/live/agent-chat-guest-links";
+import {
+  deleteExpiredControlResultsEffect,
+  rememberRunnerControlResultEffect,
+  takeRunnerControlResultEffect,
+} from "@/lib/managed/live/agent-chat-runner-control-store";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
   appendAgentChatMessage,
@@ -51,6 +56,8 @@ import {
 } from "@/lib/managed/live/audit-chain";
 import {
   addOrRotateConnectionAccountEffect,
+  listConnectionAccountsEffect,
+  listEnabledConnectionProvidersEffect,
   removeConnectionAccountEffect,
 } from "@/lib/managed/live/connection-accounts";
 import {
@@ -229,6 +236,29 @@ export type TwoServerWorkerCall =
     }
   | { readonly op: "listGuestLinks"; readonly orgId: string; readonly sessionId: string }
   | {
+      readonly op: "rememberControlResult";
+      readonly orgId: string;
+      readonly requestId: string;
+      readonly runnerId: string;
+      readonly sessionId: string;
+      readonly ok: boolean;
+      readonly error: string | null;
+      readonly payloadJson: string | null;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "takeControlResult";
+      readonly orgId: string;
+      readonly runnerId: string;
+      readonly requestId: string;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "deleteExpiredControlResults";
+      readonly orgId: string;
+      readonly nowIso?: string;
+    }
+  | {
       readonly op: "appendAuditChainEntry";
       readonly entry: ManagedAuditChainEntryPayload;
       readonly retry?: boolean;
@@ -250,6 +280,8 @@ export type TwoServerWorkerCall =
       readonly userId: string;
       readonly accountId: string;
     }
+  | { readonly op: "listConnectionAccounts"; readonly orgId: string }
+  | { readonly op: "listEnabledConnectionProviders"; readonly orgId: string }
   | {
       readonly op: "resolveConnectionProviderEnv";
       readonly orgId: string;
@@ -635,6 +667,45 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
         listAgentChatGuestLinksEffect({ orgId: call.orgId, sessionId: call.sessionId, env })
       );
 
+    case "rememberControlResult":
+      await Effect.runPromise(
+        rememberRunnerControlResultEffect({
+          orgId: call.orgId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          row: {
+            requestId: call.requestId,
+            runnerId: call.runnerId,
+            sessionId: call.sessionId,
+            at: call.nowIso ?? new Date().toISOString(),
+            ok: call.ok,
+            error: call.error,
+            payloadJson: call.payloadJson,
+          },
+          env,
+        })
+      );
+      return { ok: true };
+
+    case "takeControlResult":
+      return Effect.runPromise(
+        takeRunnerControlResultEffect({
+          orgId: call.orgId,
+          runnerId: call.runnerId,
+          requestId: call.requestId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
+      );
+
+    case "deleteExpiredControlResults":
+      return Effect.runPromise(
+        deleteExpiredControlResultsEffect({
+          orgId: call.orgId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
+      );
+
     case "appendAuditChainEntry":
       return Effect.runPromise(
         appendManagedAuditChainEntryEffect({
@@ -688,6 +759,12 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
           env,
         })
       );
+
+    case "listConnectionAccounts":
+      return Effect.runPromise(listConnectionAccountsEffect({ orgId: call.orgId, env }));
+
+    case "listEnabledConnectionProviders":
+      return Effect.runPromise(listEnabledConnectionProvidersEffect({ orgId: call.orgId, env }));
 
     case "resolveConnectionProviderEnv":
       return resolveOrgConnectionProviderEnvAsync(call.orgId, env, {

@@ -279,6 +279,9 @@ jobs:
       - name: ShellCheck
         run: shellcheck scripts/*/*.sh
 
+      - name: Verify image revision check script
+        run: bash scripts/deploy/test-verify-image-revisions.sh
+
       - uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca
 
       # azure/setup-helm@v5.0.1

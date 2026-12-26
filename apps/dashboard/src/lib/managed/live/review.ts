@@ -27,7 +27,6 @@ import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/
 import {
   canAccessAgentChatSession,
   loadPrivateAgentChatThreadIdsEffect,
-  PRIVATE_THREAD_REDACTED_TITLE,
   sessionUsesPrivateNotes,
 } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
@@ -210,24 +209,20 @@ export const listManagedReviewEffect = (
             isAdmin: input.isAdmin,
             usesPrivateNotes,
           });
-          // Only someone who may open the thread sees pending.prompt or thread title.
-          // Non-owner approvers on non-private threads may still decide (T45) with redacted metadata.
-          // Private-note threads open and decide for their owner only (T43).
-          if (!canOpenThread && (usesPrivateNotes || input.canApprove !== true)) {
+          // Nobody may see or decide a thread permission they cannot open.
+          if (!canOpenThread) {
             continue;
           }
           items.push({
             id: pending.id,
             kind: "permission",
             kindLabel: "PERMISSION",
-            title: canOpenThread ? pending.prompt : "Approval required",
+            title: pending.prompt,
             badge: "Approval required",
             badgeTone: "warn",
-            listMeta: canOpenThread
-              ? session.parentSessionId
-                ? `${session.title}, child of ${session.parentSessionId}, ${relativeTime(pending.createdAt)}`
-                : `${session.title}, ${relativeTime(pending.createdAt)}`
-              : `${usesPrivateNotes ? PRIVATE_THREAD_REDACTED_TITLE : "Thread details hidden"}, ${relativeTime(pending.createdAt)}`,
+            listMeta: session.parentSessionId
+              ? `${session.title}, child of ${session.parentSessionId}, ${relativeTime(pending.createdAt)}`
+              : `${session.title}, ${relativeTime(pending.createdAt)}`,
             statusLine: "Waiting on a person",
             statusTone: "warn",
             argumentDigest: pending.argumentDigest ?? null,

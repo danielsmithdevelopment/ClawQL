@@ -2,6 +2,7 @@
  * Console runner session logic, separate from the HTTP host.
  * `emit` is called as soon as each envelope is ready.
  */
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 
@@ -16,10 +17,12 @@ import { randomBytes } from "node:crypto";
 import {
   ensureProjectWorktree,
   CustomerWorkspaceError,
+  readSessionWorktreeRecord,
   rememberSessionWorktree,
   removeSessionWorktree,
   readSessionStartCommit,
 } from "./customer-workspace.js";
+import { controlErrorResult, handleRunnerControlInvoke } from "./runner-session-control.js";
 import {
   appendThreadTranscript,
   forgetThreadMemory,
@@ -80,6 +83,8 @@ export type LiveSession = {
   codingAgent: string | null;
   modelId: string | null;
   orgId: string;
+  ownerUserId: string | null;
+  turnWorking: boolean;
   mcpServers: readonly SessionMcpServer[];
   additionalDirectories: readonly string[];
   modelSecretRefs: readonly ModelSecretRef[];
@@ -235,6 +240,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     orgId: string
   ): string => {
     if (mode === "customer") {
+      const ownerUserId = event.ownerUserId?.trim() || null;
       const projectId = event.projectId?.trim() ?? "";
       if (projectId) {
         const folder = options.resolveProjectFolder?.(projectId) ?? null;
@@ -244,10 +250,26 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             "This computer has no project with that id."
           );
         }
-        return ensureProjectWorktree({ projectFolder: folder, sessionId, env });
+        const worktree = ensureProjectWorktree({ projectFolder: folder, sessionId, env });
+        rememberSessionWorktree({
+          sessionId,
+          projectFolder: folder,
+          worktree,
+          orgId,
+          ownerUserId,
+          env,
+        });
+        return worktree;
       }
       const empty = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
-      rememberSessionWorktree({ sessionId, projectFolder: null, worktree: empty, env });
+      rememberSessionWorktree({
+        sessionId,
+        projectFolder: null,
+        worktree: empty,
+        orgId,
+        ownerUserId,
+        env,
+      });
       return empty;
     }
     const workspaceRoot = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
@@ -262,9 +284,11 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
 
   async function runPrompt(session: LiveSession, text: string): Promise<void> {
     clearCancelForce(session);
+    session.turnWorking = true;
     emitTo(session, { type: "session.status", status: "working", reason: null });
     const launch = await options.resolveLaunch(session.codingAgent, session.orgId);
     if (!launch) {
+      session.turnWorking = false;
       emitTo(session, {
         type: "session.error",
         code: "agent_unavailable",
@@ -535,6 +559,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       emitTurnIdle(idleReason);
       session.cancelReason = null;
     } finally {
+      session.turnWorking = false;
       session.promptFinishIdle = null;
       clearCancelForce(session);
     }
@@ -576,6 +601,32 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         return;
       }
       if (existing && existing.orgId === orgId) {
+        const incomingOwner = event.ownerUserId?.trim() || null;
+        if (existing.ownerUserId && incomingOwner && existing.ownerUserId !== incomingOwner) {
+          sink(
+            errorEnvelope(
+              envelope.sessionId,
+              "owner_mismatch",
+              "Only the thread owner may use this session.",
+              existing.seq + 1
+            )
+          );
+          return;
+        }
+        if (!existing.ownerUserId && incomingOwner) {
+          existing.ownerUserId = incomingOwner;
+          if (mode === "customer") {
+            const record = readSessionWorktreeRecord({ sessionId: envelope.sessionId, env });
+            rememberSessionWorktree({
+              sessionId: envelope.sessionId,
+              projectFolder: record?.projectFolder ?? null,
+              worktree: existing.workspaceRoot,
+              orgId,
+              ownerUserId: incomingOwner,
+              env,
+            });
+          }
+        }
         existing.sink = sink;
         existing.codingAgent = event.codingAgent;
         existing.modelId = event.modelId;
@@ -620,9 +671,15 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         );
         return;
       }
+      const persisted =
+        mode === "customer"
+          ? readSessionWorktreeRecord({ sessionId: envelope.sessionId, env })
+          : null;
       const session: LiveSession = {
         sessionId: envelope.sessionId,
         orgId: event.orgId.trim(),
+        ownerUserId: event.ownerUserId?.trim() || persisted?.ownerUserId?.trim() || null,
+        turnWorking: false,
         seq: startFrom,
         envelopes: [],
         workspaceRoot,
@@ -658,6 +715,17 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
 
     const session = sessions.get(envelope.sessionId);
     if (session && session.orgId !== orgId) {
+      if (event.type === "control.invoke") {
+        emitTo(
+          session,
+          controlErrorResult(
+            event.requestId,
+            "org_mismatch: Runner credential org does not match this session."
+          ),
+          sink
+        );
+        return;
+      }
       sink(
         errorEnvelope(
           envelope.sessionId,
@@ -669,6 +737,73 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       return;
     }
     if (!session) {
+      if (event.type === "control.invoke") {
+        const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
+        if (mode === "customer") {
+          const record = readSessionWorktreeRecord({ sessionId: envelope.sessionId, env });
+          const recordOrg = record?.orgId?.trim() ?? "";
+          const recordOwner = record?.ownerUserId?.trim() ?? "";
+          if (record && existsSync(record.worktree) && recordOwner) {
+            if (orgId.trim() && recordOrg && recordOrg !== orgId.trim()) {
+              sink({
+                protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+                direction: "runner_to_console",
+                sessionId: envelope.sessionId,
+                seq: Math.max(1, remembered + 1),
+                at: nowIso(),
+                event: controlErrorResult(
+                  event.requestId,
+                  "org_mismatch: Runner credential org does not match this session."
+                ),
+              });
+              return;
+            }
+            const restored: LiveSession = {
+              sessionId: envelope.sessionId,
+              orgId: recordOrg || orgId.trim(),
+              ownerUserId: recordOwner,
+              turnWorking: false,
+              seq: remembered,
+              envelopes: [],
+              workspaceRoot: record.worktree,
+              codingAgent: null,
+              modelId: null,
+              mcpServers: [],
+              additionalDirectories: [],
+              modelSecretRefs: [],
+              acpSessionId: readThreadAcpSessionId(envelope.sessionId, env),
+              closeAcp: null,
+              cancelAcp: null,
+              parked: null,
+              promptChain: Promise.resolve(),
+              sink,
+              cancelReason: null,
+              promptFinishIdle: null,
+              cancelForceTimer: null,
+            };
+            sessions.set(envelope.sessionId, restored);
+            const result = await handleRunnerControlInvoke(restored, event, {
+              sessionId: restored.sessionId,
+              seq: restored.seq + 1,
+              at: nowIso(),
+            });
+            emitTo(restored, result, sink);
+            return;
+          }
+        }
+        sink({
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "runner_to_console",
+          sessionId: envelope.sessionId,
+          seq: Math.max(1, remembered + 1),
+          at: nowIso(),
+          event: controlErrorResult(
+            event.requestId,
+            "session_not_loaded: This session is not loaded on the runner. Send a message or reconnect to reload it."
+          ),
+        });
+        return;
+      }
       if (event.type === "session.close" && mode === "customer") {
         forgetThreadMemory(envelope.sessionId, env);
         const cleaned = removeSessionWorktree({ sessionId: envelope.sessionId, env });
@@ -788,6 +923,17 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         optionId: event.outcome === "allow-always" ? "allow-once" : event.outcome,
       });
       emitTo(session, { type: "session.status", status: "working", reason: null }, sink);
+      return;
+    }
+
+    if (event.type === "control.invoke") {
+      session.sink = sink;
+      const result = await handleRunnerControlInvoke(session, event, {
+        sessionId: session.sessionId,
+        seq: session.seq + 1,
+        at: nowIso(),
+      });
+      emitTo(session, result, sink);
       return;
     }
 
