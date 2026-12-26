@@ -379,13 +379,47 @@ export async function browseContainedWorkspaceFiles(
   const query = options?.query?.trim() ?? "";
   const queryLower = query.toLowerCase();
 
-  const directories: string[] = [];
+  // When not searching, list ONLY this folder's direct subdirectories and direct files
+  // (non-recursive) so large subdirectories never hide top-level sibling files.
+  if (!queryLower) {
+    const entries = await readdir(startDir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    const allDirs: string[] = [];
+    const allFiles: string[] = [];
+    for (const entry of entries) {
+      if (skip.has(entry.name)) continue;
+      const abs = join(startDir, entry.name);
+      const rel = relative(rootReal, abs).split(sep).join("/");
+      if (!rel || rel.startsWith("..")) continue;
+      if (entry.isSymbolicLink()) {
+        allFiles.push(rel);
+      } else if (entry.isDirectory()) {
+        allDirs.push(rel);
+      } else if (entry.isFile()) {
+        allFiles.push(rel);
+      }
+    }
+    const totalSeen = allDirs.length + allFiles.length;
+    const truncated = totalSeen > limit;
+    const directories = allDirs.slice(0, limit);
+    const fileBudget = Math.max(0, limit - directories.length);
+    const paths = allFiles.slice(0, fileBudget);
+    return {
+      dir: normalizedDir,
+      query,
+      directories,
+      paths,
+      truncated,
+      totalSeen,
+    };
+  }
+
   const paths: string[] = [];
   let truncated = false;
   let totalSeen = 0;
   let walkedEntries = 0;
 
-  async function walk(dir: string, depth: number): Promise<void> {
+  async function walk(dir: string): Promise<void> {
     if (walkedEntries >= maxWalkEntries) {
       truncated = true;
       return;
@@ -403,7 +437,7 @@ export async function browseContainedWorkspaceFiles(
       const rel = relative(rootReal, abs).split(sep).join("/");
       if (!rel || rel.startsWith("..")) continue;
       if (entry.isSymbolicLink()) {
-        if (!queryLower || rel.toLowerCase().includes(queryLower)) {
+        if (rel.toLowerCase().includes(queryLower)) {
           totalSeen += 1;
           if (paths.length < limit) paths.push(rel);
           else truncated = true;
@@ -411,13 +445,9 @@ export async function browseContainedWorkspaceFiles(
         continue;
       }
       if (entry.isDirectory()) {
-        if (depth === 0) {
-          if (directories.length < limit) directories.push(rel);
-          else truncated = true;
-        }
-        await walk(abs, depth + 1);
+        await walk(abs);
       } else if (entry.isFile()) {
-        if (!queryLower || rel.toLowerCase().includes(queryLower)) {
+        if (rel.toLowerCase().includes(queryLower)) {
           totalSeen += 1;
           if (paths.length < limit) paths.push(rel);
           else truncated = true;
@@ -426,11 +456,11 @@ export async function browseContainedWorkspaceFiles(
     }
   }
 
-  await walk(startDir, 0);
+  await walk(startDir);
   return {
     dir: normalizedDir,
     query,
-    directories,
+    directories: [],
     paths,
     truncated,
     totalSeen,

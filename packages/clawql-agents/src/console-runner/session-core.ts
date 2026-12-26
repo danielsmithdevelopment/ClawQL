@@ -129,13 +129,19 @@ function scheduleCancelForce(session: LiveSession): void {
 /** Cap transcript replay when the agent cannot load a saved session. */
 export const THREAD_TRANSCRIPT_PROMPT_MAX_CHARS = 24_000;
 
+export type ConsoleRunnerHandleOptions = {
+  readonly receivedAtMs?: number;
+  readonly nowMs?: number;
+};
+
 export type ConsoleRunnerCore = {
   readonly sessions: Map<string, LiveSession>;
   readonly hostLabel: string;
   handle(
     envelope: SessionEnvelope,
     orgId: string,
-    emit?: (envelope: SessionEnvelope) => void
+    emit?: (envelope: SessionEnvelope) => void,
+    options?: ConsoleRunnerHandleOptions
   ): Promise<void>;
 };
 
@@ -568,15 +574,16 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
   return {
     sessions,
     hostLabel,
-    handle(envelope, orgId, emit) {
-      return handleNow(envelope, orgId, emit);
+    handle(envelope, orgId, emit, handleOptions) {
+      return handleNow(envelope, orgId, emit, handleOptions);
     },
   };
 
   async function handleNow(
     envelope: SessionEnvelope,
     orgId: string,
-    emit?: (envelope: SessionEnvelope) => void
+    emit?: (envelope: SessionEnvelope) => void,
+    handleOptions?: ConsoleRunnerHandleOptions
   ): Promise<void> {
     const sink = emit ?? options.emit;
     const event = envelope.event as ConsoleToRunnerEvent;
@@ -786,6 +793,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
               sessionId: restored.sessionId,
               seq: restored.seq + 1,
               at: nowIso(),
+              receivedAtMs: handleOptions?.receivedAtMs,
+              nowMs: handleOptions?.nowMs,
             });
             emitTo(restored, result, sink);
             return;
@@ -932,6 +941,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         sessionId: session.sessionId,
         seq: session.seq + 1,
         at: nowIso(),
+        receivedAtMs: handleOptions?.receivedAtMs,
+        nowMs: handleOptions?.nowMs,
       });
       emitTo(session, result, sink);
       return;

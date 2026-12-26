@@ -167,7 +167,12 @@ export {
   permissionTimeoutMs,
 } from "./permission-digest.js";
 export { createConsoleRunnerCore } from "./session-core.js";
-export type { ConsoleRunnerCore, ConsoleRunnerCoreOptions, LiveSession } from "./session-core.js";
+export type {
+  ConsoleRunnerCore,
+  ConsoleRunnerCoreOptions,
+  ConsoleRunnerHandleOptions,
+  LiveSession,
+} from "./session-core.js";
 export { RUNNER_DISCONNECTED, RunnerDisconnectedError, runCloudClient } from "./cloud-client.js";
 export {
   assertProjectFolderAllowed,

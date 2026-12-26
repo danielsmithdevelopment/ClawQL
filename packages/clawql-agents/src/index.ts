@@ -427,5 +427,6 @@ export type {
   ConsoleRunnerAiProvider,
   ConsoleRunnerCore,
   ConsoleRunnerCoreOptions,
+  ConsoleRunnerHandleOptions,
   LiveSession,
 } from "./console-runner/index.js";

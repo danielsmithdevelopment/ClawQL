@@ -368,6 +368,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
         const body = (await commands.json()) as {
           commands?: { seq: number; commandId: string; envelope: unknown }[];
         };
+        const receivedAtMs = Date.now();
         for (const command of body.commands ?? []) {
           ack = Math.max(ack, command.seq);
           if (finished.has(command.commandId)) continue;
@@ -387,7 +388,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
               log(error instanceof Error ? error.message : "Runner turn failed.");
             });
           } else {
-            await core.handle(envelope, orgId);
+            await core.handle(envelope, orgId, undefined, { receivedAtMs });
           }
           await flushOutbox();
         }

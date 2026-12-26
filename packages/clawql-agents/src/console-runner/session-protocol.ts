@@ -151,6 +151,8 @@ export const ControlInvokeEventSchema = Schema.Struct({
   requestId: Schema.String,
   ownerUserId: Schema.String,
   expiresAt: Schema.optionalKey(Schema.String),
+  /** Relative remaining TTL in ms computed by the server at delivery (clock-skew safe). */
+  ttlRemainingMs: Schema.optionalKey(Schema.Number),
   command: RunnerControlCommandSchema,
 });
 export type ControlInvokeConsoleEvent = {
@@ -158,6 +160,7 @@ export type ControlInvokeConsoleEvent = {
   readonly requestId: string;
   readonly ownerUserId: string;
   readonly expiresAt?: string;
+  readonly ttlRemainingMs?: number;
   readonly command: RunnerControlCommand;
 };
 

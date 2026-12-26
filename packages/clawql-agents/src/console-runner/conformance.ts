@@ -207,6 +207,7 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
         requestId: "ctrl_0123456789abcdef",
         ownerUserId: "user_owner",
         expiresAt: "2026-12-18T00:01:40.000Z",
+        ttlRemainingMs: 90_000,
         command: { kind: "workspace.files.list", dir: "src", query: "app" },
       },
     },
