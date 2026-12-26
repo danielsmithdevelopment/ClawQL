@@ -3,10 +3,25 @@
  */
 import { randomBytes } from "node:crypto";
 
-import { decideDocumentRelease, isDocumentNote, labelsFromNoteText } from "clawql-core";
+import { accumulateNativeToolReadAfterSuccess } from "clawql-api";
+import {
+  decideDocumentRelease,
+  isDocumentNote,
+  isKnownDocumentLabel,
+  isRestrictedDocumentLabel,
+  labelsFromNoteText,
+  policyAllowsCloudDocuments,
+  tenantScopedSessionId,
+  type DocumentDataPolicy,
+} from "clawql-core";
 import { inferenceSecretPolicyBlock } from "clawql-inference/plugin";
-import { executeMemoryRecallCore } from "clawql-memory/recall/recall";
-import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
+import { readIfcLabelsFromMarkdown } from "clawql-memory/edit/ifc-note-labels";
+import { executeMemoryRecallCore, stripVaultFrontmatter } from "clawql-memory/recall/recall";
+import {
+  canReadNoteMarkdown,
+  noteAccessFromMarkdown,
+  splitNoteHeader,
+} from "clawql-memory/visibility/can-read-note";
 import { markReturnedPrivateNotes } from "clawql-memory/visibility/private-thread";
 import { noteTitleFromMarkdown } from "clawql-memory/vault/provider-index";
 import { runWithVaultRoot } from "clawql-memory/vault/config";
@@ -14,16 +29,19 @@ import { readVaultTextFile } from "clawql-memory/vault/utils";
 import { Effect } from "effect";
 
 import {
+  applyTurnContextToMessages,
   documentReleaseDestination,
   mergeTurnContextIntoUserText,
   untrustedIfcLabels,
+  withheldCloudModelNotice,
+  withheldTurnNotesNotice,
 } from "@/lib/managed/live/agent-chat-context-policy";
 import type {
   BuildTurnContextInput,
   BuildTurnContextResult,
 } from "@/lib/managed/live/agent-chat-context.types";
 import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
-import type { TurnSource } from "@/lib/managed/live/agent-session-journal";
+import type { AgentChatSession, TurnSource } from "@/lib/managed/live/agent-session-journal";
 import type { AgentChatProviderKind } from "@/lib/managed/live/agent-chat-local";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 
@@ -32,17 +50,29 @@ export type {
   BuildTurnContextResult,
 } from "@/lib/managed/live/agent-chat-context.types";
 export {
+  applyTurnContextToMessages,
   documentReleaseDestination,
   mergeTurnContextIntoUserText,
   untrustedIfcLabels,
   withheldCloudModelNotice,
+  withheldTurnNotesNotice,
 } from "@/lib/managed/live/agent-chat-context-policy";
 
 export const MEMORY_UNAVAILABLE_MESSAGE = "Memory was not available for this message.";
 export const TURN_CONTEXT_MAX_NOTES = 6;
 export const TURN_CONTEXT_MAX_CHARS = 12_000;
+export const TURN_CONTEXT_RECALL_TIMEOUT_MS = 2_000;
 const RECALL_LIMIT = 6;
-const RECALL_TIMEOUT_MS = 2_000;
+
+const EMPTY_TURN_CONTEXT: BuildTurnContextResult = {
+  contextText: null,
+  sources: [],
+  withheld: 0,
+  error: null,
+  usedLocalOnly: false,
+  usedPrivateNote: false,
+  sessionIfcLabels: [],
+};
 
 type PreparedNote = {
   readonly path: string;
@@ -50,7 +80,30 @@ type PreparedNote = {
   readonly markdown: string;
   readonly body: string;
   readonly labels: readonly string[];
+  readonly isPrivate: boolean;
 };
+
+export function sessionTaintLabelsFromSession(
+  session: Pick<AgentChatSession, "activity">,
+  extra?: readonly string[]
+): string[] {
+  const out = new Set<string>();
+  for (const row of session.activity ?? []) {
+    for (const label of row.taintLabels ?? []) {
+      const trimmed = label.trim();
+      if (trimmed && !trimmed.toLowerCase().startsWith("heuristic:")) {
+        out.add(trimmed);
+      }
+    }
+  }
+  for (const label of extra ?? []) {
+    const trimmed = label.trim();
+    if (trimmed && !trimmed.toLowerCase().startsWith("heuristic:")) {
+      out.add(trimmed);
+    }
+  }
+  return [...out];
+}
 
 export const resolveTurnMemoryContextEffect = (input: {
   readonly orgId: string;
@@ -61,8 +114,12 @@ export const resolveTurnMemoryContextEffect = (input: {
   readonly providerId: string;
   readonly env: NodeJS.ProcessEnv;
   readonly attachedNotePaths?: readonly string[];
+  readonly memoryEnabled?: boolean;
 }): Effect.Effect<BuildTurnContextResult, never> =>
   Effect.gen(function* () {
+    if (input.memoryEnabled === false) {
+      return EMPTY_TURN_CONTEXT;
+    }
     const { aiProviderForConsoleAgent } = yield* Effect.promise(() => import("clawql-agents"));
     const destination: BuildTurnContextInput["destination"] =
       input.providerKind === "cloud-model"
@@ -89,6 +146,7 @@ export const resolveTurnMemoryContextEffect = (input: {
       destination,
       provider,
       env: input.env,
+      memoryEnabled: input.memoryEnabled,
     });
   });
 
@@ -96,12 +154,31 @@ function randomNotesMarker(): string {
   return randomBytes(3).toString("hex");
 }
 
-function stripVaultFrontmatter(markdown: string): string {
-  if (markdown.startsWith("---\n")) {
-    const end = markdown.indexOf("\n---\n", 4);
-    if (end !== -1) return markdown.slice(end + 5).trim();
+function collectNoteLabels(markdown: string): string[] {
+  const labels = new Set<string>([
+    ...labelsFromNoteText(markdown),
+    ...readIfcLabelsFromMarkdown(markdown),
+  ]);
+  const header = splitNoteHeader(markdown);
+  if (header.kind === "ok" && /\bclawql-tainted\b/i.test(header.frontmatter)) {
+    labels.add("clawql-tainted");
   }
-  return markdown;
+  return [...labels];
+}
+
+function noteRequiresLocalOnlyThread(note: PreparedNote, policy: DocumentDataPolicy): boolean {
+  if (
+    note.labels.some((label) => isRestrictedDocumentLabel(label) || !isKnownDocumentLabel(label))
+  ) {
+    return true;
+  }
+  return (
+    isDocumentNote({ path: note.path, labels: note.labels }) && !policyAllowsCloudDocuments(policy)
+  );
+}
+
+function containsClosingNotesMarker(text: string): boolean {
+  return /<\/notes-/i.test(text);
 }
 
 function formatTurnContextBlock(notes: readonly PreparedNote[]): string {
@@ -134,21 +211,25 @@ async function readNoteAtPath(
   try {
     const markdown = await readVaultTextFile(vault, rel);
     if (!canReadNoteMarkdown(markdown, requesterUserId)) return null;
-    const labels = labelsFromNoteText(markdown);
+    const access = noteAccessFromMarkdown(markdown);
+    const labels = collectNoteLabels(markdown);
     const body = stripVaultFrontmatter(markdown).trim();
+    const title = noteTitleFromMarkdown(rel, markdown);
     if (!body) return null;
     if (
       inferenceSecretPolicyBlock([{ role: "user", content: body }]) ||
-      body.includes("</notes-")
+      containsClosingNotesMarker(body) ||
+      containsClosingNotesMarker(title)
     ) {
       return null;
     }
     return {
       path: rel,
-      title: noteTitleFromMarkdown(rel, markdown),
+      title,
       markdown,
       body,
       labels,
+      isPrivate: access.visibility === "private",
     };
   } catch {
     return null;
@@ -159,10 +240,13 @@ export const buildTurnContextEffect = (
   input: BuildTurnContextInput
 ): Effect.Effect<BuildTurnContextResult, never> =>
   Effect.gen(function* () {
+    if (input.memoryEnabled === false) {
+      return EMPTY_TURN_CONTEXT;
+    }
     const query = input.query.trim();
     const requesterUserId = input.userId.trim();
     if (!query || !input.orgId.trim() || !requesterUserId) {
-      return { contextText: null, sources: [], withheld: 0, error: null };
+      return EMPTY_TURN_CONTEXT;
     }
 
     const vault = yield* resolveDashboardManagedHomeEffect({
@@ -170,7 +254,7 @@ export const buildTurnContextEffect = (
       env: input.env,
     }).pipe(Effect.catch(() => Effect.succeed(null)));
     if (!vault) {
-      return { contextText: null, sources: [], withheld: 0, error: null };
+      return EMPTY_TURN_CONTEXT;
     }
 
     const policy = yield* loadManagedDocumentDataPolicyEffect({
@@ -179,9 +263,7 @@ export const buildTurnContextEffect = (
     }).pipe(Effect.catch(() => Effect.succeed(null)));
     if (!policy) {
       return {
-        contextText: null,
-        sources: [],
-        withheld: 0,
+        ...EMPTY_TURN_CONTEXT,
         error: MEMORY_UNAVAILABLE_MESSAGE,
       };
     }
@@ -190,15 +272,19 @@ export const buildTurnContextEffect = (
     const recall = yield* Effect.tryPromise({
       try: async () => {
         const recallPromise = runWithVaultRoot(vault, () =>
-          executeMemoryRecallCore(vault, {
-            query,
-            limit: RECALL_LIMIT,
-            sources: ["vault"],
-          })
+          executeMemoryRecallCore(
+            vault,
+            {
+              query,
+              limit: RECALL_LIMIT,
+              sources: ["vault"],
+            },
+            { requesterUserId }
+          )
         );
         let timer: ReturnType<typeof setTimeout> | undefined;
         const timedOut = new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), RECALL_TIMEOUT_MS);
+          timer = setTimeout(() => resolve(null), TURN_CONTEXT_RECALL_TIMEOUT_MS);
           timer.unref?.();
         });
         try {
@@ -212,9 +298,7 @@ export const buildTurnContextEffect = (
 
     if (recall == null) {
       return {
-        contextText: null,
-        sources: [],
-        withheld: 0,
+        ...EMPTY_TURN_CONTEXT,
         error: MEMORY_UNAVAILABLE_MESSAGE,
       };
     }
@@ -243,7 +327,7 @@ export const buildTurnContextEffect = (
     }
 
     let withheld = 0;
-    const allowed: PreparedNote[] = [];
+    let allowed: PreparedNote[] = [];
     let charBudget = TURN_CONTEXT_MAX_CHARS;
 
     for (const path of pathsInOrder) {
@@ -271,14 +355,41 @@ export const buildTurnContextEffect = (
     }
 
     if (allowed.length === 0) {
-      return { contextText: null, sources: [], withheld, error: null };
+      return { ...EMPTY_TURN_CONTEXT, withheld };
     }
 
-    yield* Effect.tryPromise({
-      try: () =>
-        markReturnedPrivateNotes({ vault, notes: allowed.map((n) => ({ markdown: n.markdown })) }),
-      catch: () => undefined,
-    }).pipe(Effect.ignore);
+    let usedPrivateNote = false;
+    const hasPrivate = allowed.some((n) => n.isPrivate);
+    if (hasPrivate) {
+      const sessionId = input.sessionId.trim();
+      if (!sessionId) {
+        allowed = allowed.filter((n) => !n.isPrivate);
+      } else {
+        const marked = yield* Effect.tryPromise({
+          try: () =>
+            markReturnedPrivateNotes({
+              vault,
+              sessionId,
+              notes: allowed.map((n) => ({ markdown: n.markdown })),
+            }),
+          catch: () => new Error("private_thread_mark_failed"),
+        }).pipe(Effect.result);
+        if (marked._tag === "Success" && marked.success) {
+          usedPrivateNote = true;
+        } else {
+          allowed = allowed.filter((n) => !n.isPrivate);
+        }
+      }
+    }
+
+    if (allowed.length === 0) {
+      return { ...EMPTY_TURN_CONTEXT, withheld };
+    }
+
+    const block = formatTurnContextBlock(allowed);
+    if (inferenceSecretPolicyBlock([{ role: "user", content: block }])) {
+      return { ...EMPTY_TURN_CONTEXT, withheld };
+    }
 
     const sources: TurnSource[] = allowed.map((note, index) => ({
       n: index + 1,
@@ -288,9 +399,23 @@ export const buildTurnContextEffect = (
       snippet: snippetFromBody(note.body),
     }));
 
-    const block = formatTurnContextBlock(allowed);
-    if (inferenceSecretPolicyBlock([{ role: "user", content: block }])) {
-      return { contextText: null, sources: [], withheld, error: null };
+    const usedLocalOnly = allowed.some((note) => noteRequiresLocalOnlyThread(note, policy));
+    const sessionIfcLabels = untrustedIfcLabels(allowed.flatMap((note) => note.labels));
+
+    if (sessionIfcLabels.length > 0) {
+      const sessionKey = tenantScopedSessionId({
+        tenantId: input.orgId.trim() || undefined,
+        sessionId: input.sessionId.trim() || undefined,
+      });
+      if (sessionKey) {
+        accumulateNativeToolReadAfterSuccess({
+          toolName: "memory_recall",
+          success: true,
+          sessionId: sessionKey,
+          env: input.env,
+          extraLabels: sessionIfcLabels,
+        });
+      }
     }
 
     return {
@@ -298,13 +423,14 @@ export const buildTurnContextEffect = (
       sources,
       withheld,
       error: null,
+      usedLocalOnly,
+      usedPrivateNote,
+      sessionIfcLabels,
     };
   }).pipe(
     Effect.catch(() =>
       Effect.succeed({
-        contextText: null,
-        sources: [],
-        withheld: 0,
+        ...EMPTY_TURN_CONTEXT,
         error: MEMORY_UNAVAILABLE_MESSAGE,
       })
     )
@@ -321,7 +447,7 @@ export async function sessionIfcLabelsFromTurnSources(input: {
     try {
       const markdown = await readVaultTextFile(input.vault, source.notePath);
       if (!canReadNoteMarkdown(markdown, input.requesterUserId)) continue;
-      labels.push(...labelsFromNoteText(markdown));
+      labels.push(...collectNoteLabels(markdown));
     } catch {
       continue;
     }

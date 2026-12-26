@@ -41,6 +41,7 @@ export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Prom
       repositoryId: body.repositoryId?.trim() || null,
       runnerId: body.runnerId?.trim() || null,
       projectId: body.projectId?.trim() || null,
+      ...(typeof body.memoryEnabled === "boolean" ? { memoryEnabled: body.memoryEnabled } : {}),
     })
   );
   if (exit._tag === "Failure") {

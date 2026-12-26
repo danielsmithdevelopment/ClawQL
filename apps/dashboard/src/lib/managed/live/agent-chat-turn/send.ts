@@ -63,10 +63,9 @@ import {
 import {
   mergeTurnContextIntoUserText,
   resolveTurnMemoryContextEffect,
-  sessionIfcLabelsFromTurnSources,
-  withheldCloudModelNotice,
+  sessionTaintLabelsFromSession,
+  withheldTurnNotesNotice,
 } from "@/lib/managed/live/agent-chat-context";
-import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import { audit, savedAuditId, saveSession } from "./save";
 
 export const sendAgentChatTurnEffect = (input: {
@@ -90,6 +89,8 @@ export const sendAgentChatTurnEffect = (input: {
   readonly runnerId?: string | null;
   /** T10: project on the person's computer. */
   readonly projectId?: string | null;
+  /** T15 step 6: when false, skip memory recall for this turn. */
+  readonly memoryEnabled?: boolean;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -243,6 +244,7 @@ export const sendAgentChatTurnEffect = (input: {
         projectId: input.projectId,
         repositoryId,
         requestedFullName: requestedRepository?.fullName ?? null,
+        memoryEnabled: input.memoryEnabled,
       });
     }
 
@@ -400,6 +402,7 @@ export const sendAgentChatTurnEffect = (input: {
         modelId,
         repository: resolvedRepository,
         createdByUserId: input.actorUserId?.trim() || null,
+        memoryEnabled: input.memoryEnabled,
       });
     if (providerKind === "coding-agent" && !session.repository && !resolvedRepository) {
       return yield* Effect.fail(
@@ -431,59 +434,12 @@ export const sendAgentChatTurnEffect = (input: {
             ? null
             : session.codingAgent,
       keySource: providerKind === "cloud-model" ? "org" : session.keySource,
+      memoryEnabled:
+        typeof input.memoryEnabled === "boolean" ? input.memoryEnabled : session.memoryEnabled,
     };
     if (!input.resume) {
       session = appendAgentChatMessage(session, "operator", prompt);
     }
-    const turnPrompt = codingAgentPromptText(session, prompt, carryContext);
-    const ownerUserId = input.actorUserId?.trim() || input.actor;
-    const turnMemory = yield* resolveTurnMemoryContextEffect({
-      orgId: input.orgId,
-      userId: ownerUserId,
-      sessionId: session.id,
-      query: prompt,
-      providerKind,
-      providerId: provider.id,
-      env,
-    });
-    if (turnMemory.error) {
-      session = appendAgentChatMessage(session, "system", turnMemory.error);
-    }
-    const withheldNotice =
-      providerKind === "cloud-model" ? withheldCloudModelNotice(turnMemory.withheld) : null;
-    if (withheldNotice) {
-      session = appendAgentChatMessage(session, "system", withheldNotice);
-    }
-    const vaultForTaint = yield* resolveDashboardManagedHomeEffect({
-      orgId: input.orgId,
-      env,
-    }).pipe(Effect.catch(() => Effect.succeed(null)));
-    const sessionIfcLabels =
-      vaultForTaint && turnMemory.sources.length > 0
-        ? yield* Effect.promise(() =>
-            sessionIfcLabelsFromTurnSources({
-              vault: vaultForTaint,
-              sources: turnMemory.sources,
-              requesterUserId: ownerUserId,
-            })
-          )
-        : [];
-    if (sessionIfcLabels.length > 0) {
-      session = appendAgentChatActivity(
-        session,
-        "status",
-        "Memory notes quoted",
-        "Untrusted note text was included as quoted data for this turn.",
-        {
-          policyDecision: { outcome: "allowed", ruleId: AGENT_CHAT_RULE.localTurn },
-          taintLabels: sessionIfcLabels,
-        }
-      );
-    }
-    const augmentedTurnPrompt = mergeTurnContextIntoUserText(
-      turnPrompt,
-      turnMemory.contextText
-    );
     session = {
       ...session,
       workspaceLabel: session.workspaceLabel ?? sessionWorkspaceLabel(session.id),
@@ -602,36 +558,15 @@ export const sendAgentChatTurnEffect = (input: {
       return running;
     }
 
-    // Track D2: when a runner is reachable, the console is a view over it
-    // for coding-agent turns. A local-model turn has no ACP session for the
-    // runner to own, so it stays on the console even when a runner is up.
-    if (host.runnerKind === "remote" && providerKind === "coding-agent") {
-      const prepared = yield* prepareAgentChatTurnWorkspaceEffect({
-        session,
-        orgId: input.orgId,
-        env,
-        registered,
-      });
-      return yield* runRemoteRunnerTurnEffect({
-        session: prepared.session,
-        host,
-        prompt: augmentedTurnPrompt,
-        provider,
-        modelId,
-        orgId: input.orgId,
-        env,
-        workspaceAbs: prepared.workspace,
-      });
-    }
-
     // Local (no-agent) is a fallback after the shared workspace pipeline — not an
     // early return that skips journal fields, checkpoints, or ownership.
-    const agents = yield* listLaunchableCodingAgentsEffect(env, input.orgId);
     const launch =
-      providerKind === "coding-agent"
-        ? (agents.find((agent) => agent.id === provider.id)?.launch ?? null)
+      providerKind === "coding-agent" && host.runnerKind !== "remote"
+        ? ((yield* listLaunchableCodingAgentsEffect(env, input.orgId)).find(
+            (agent) => agent.id === provider.id
+          )?.launch ?? null)
         : null;
-    if (providerKind === "coding-agent" && !launch) {
+    if (providerKind === "coding-agent" && host.runnerKind !== "remote" && !launch) {
       const reason = `${provider.label} is not installed on this server.`;
       const wormEntryId = savedAuditId(
         yield* Effect.promise(() =>
@@ -660,6 +595,77 @@ export const sendAgentChatTurnEffect = (input: {
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, blocked),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+
+    const turnPrompt = codingAgentPromptText(session, prompt, carryContext);
+    const ownerUserId =
+      session.createdByUserId?.trim() || input.actorUserId?.trim() || input.actor.trim();
+    const effectiveMemoryEnabled =
+      typeof input.memoryEnabled === "boolean" ? input.memoryEnabled : session.memoryEnabled;
+    const turnMemory = yield* resolveTurnMemoryContextEffect({
+      orgId: input.orgId,
+      userId: ownerUserId,
+      sessionId: session.id,
+      query: prompt,
+      providerKind,
+      providerId: provider.id,
+      env,
+      memoryEnabled: effectiveMemoryEnabled,
+    });
+    if (turnMemory.error) {
+      session = appendAgentChatMessage(session, "system", turnMemory.error);
+    }
+    const withheldNotice =
+      turnMemory.withheld > 0
+        ? withheldTurnNotesNotice(
+            turnMemory.withheld,
+            providerKind === "coding-agent" ? "runner-agent" : "cloud-model"
+          )
+        : null;
+    if (withheldNotice) {
+      session = appendAgentChatMessage(session, "system", withheldNotice);
+    }
+    if (turnMemory.usedLocalOnly) {
+      session = { ...session, localOnly: true };
+    }
+    if (turnMemory.usedPrivateNote) {
+      session = { ...session, usedPrivateNote: true };
+    }
+    if (turnMemory.sessionIfcLabels.length > 0) {
+      session = appendAgentChatActivity(
+        session,
+        "status",
+        "Memory notes quoted",
+        "Untrusted note text was included as quoted data for this turn.",
+        {
+          taintLabels: turnMemory.sessionIfcLabels,
+        }
+      );
+    }
+    const sessionIfcLabels = sessionTaintLabelsFromSession(session, turnMemory.sessionIfcLabels);
+    const augmentedTurnPrompt = mergeTurnContextIntoUserText(turnPrompt, turnMemory.contextText);
+
+    // Track D2: when a runner is reachable, the console is a view over it
+    // for coding-agent turns. A local-model turn has no ACP session for the
+    // runner to own, so it stays on the console even when a runner is up.
+    if (host.runnerKind === "remote" && providerKind === "coding-agent") {
+      const prepared = yield* prepareAgentChatTurnWorkspaceEffect({
+        session,
+        orgId: input.orgId,
+        env,
+        registered,
+      });
+      return yield* runRemoteRunnerTurnEffect({
+        session: prepared.session,
+        host,
+        prompt: augmentedTurnPrompt,
+        provider,
+        modelId,
+        orgId: input.orgId,
+        env,
+        workspaceAbs: prepared.workspace,
+        sessionIfcLabels,
       });
     }
 
@@ -754,6 +760,7 @@ export const sendAgentChatTurnEffect = (input: {
       gitBefore,
       beforeGitRef,
       beforeUntrackedPaths,
+      sessionIfcLabels,
     });
     if (!coding.drain) return coding.session;
     return yield* drainQueuedPrompt(coding.session, input);

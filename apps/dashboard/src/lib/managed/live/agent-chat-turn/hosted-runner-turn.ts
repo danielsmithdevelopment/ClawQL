@@ -14,7 +14,6 @@ import {
   publicMcpInjectionNote,
   resolveAgentChatMcpInjectionEffect,
 } from "@/lib/managed/live/agent-chat-mcp-inject";
-import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
 import {
   appendAgentChatActivity,
   appendAgentChatMessage,
@@ -42,9 +41,9 @@ import {
 import {
   mergeTurnContextIntoUserText,
   resolveTurnMemoryContextEffect,
-  sessionIfcLabelsFromTurnSources,
+  sessionTaintLabelsFromSession,
+  withheldTurnNotesNotice,
 } from "@/lib/managed/live/agent-chat-context";
-import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import { titleFromPrompt } from "./providers";
 import { saveSession } from "./save";
 
@@ -171,6 +170,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
   readonly projectId?: string | null;
   readonly repositoryId?: string | null;
   readonly requestedFullName?: string | null;
+  readonly memoryEnabled?: boolean;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     if (!isHostedExecutionBlocked(input.env)) {
@@ -246,11 +246,17 @@ export const sendHostedCodingAgentTurnEffect = (input: {
         providerLabel: input.provider.label,
         modelId: input.modelId,
         createdByUserId: input.actorUserId?.trim() || null,
+        memoryEnabled: input.memoryEnabled,
       });
+    const effectiveMemoryEnabled =
+      typeof input.memoryEnabled === "boolean" ? input.memoryEnabled : session.memoryEnabled;
+    if (typeof input.memoryEnabled === "boolean") {
+      session = { ...session, memoryEnabled: input.memoryEnabled };
+    }
     if (!input.resume) {
       session = appendAgentChatMessage(session, "operator", input.prompt);
     }
-    const ownerUserId = input.actorUserId?.trim() || session.createdByUserId?.trim() || "";
+    const ownerUserId = session.createdByUserId?.trim() || input.actorUserId?.trim() || "";
     const turnMemory = yield* resolveTurnMemoryContextEffect({
       orgId: input.orgId,
       userId: ownerUserId,
@@ -259,36 +265,33 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       providerKind: "coding-agent",
       providerId: input.provider.id,
       env: input.env,
+      memoryEnabled: effectiveMemoryEnabled,
     });
     if (turnMemory.error) {
       session = appendAgentChatMessage(session, "system", turnMemory.error);
     }
-    const vaultForTaint = yield* resolveDashboardManagedHomeEffect({
-      orgId: input.orgId,
-      env: input.env,
-    }).pipe(Effect.catch(() => Effect.succeed(null)));
-    const sessionIfcLabels =
-      vaultForTaint && turnMemory.sources.length > 0 && ownerUserId
-        ? yield* Effect.promise(() =>
-            sessionIfcLabelsFromTurnSources({
-              vault: vaultForTaint,
-              sources: turnMemory.sources,
-              requesterUserId: ownerUserId,
-            })
-          )
-        : [];
-    if (sessionIfcLabels.length > 0) {
+    const withheldNotice = withheldTurnNotesNotice(turnMemory.withheld, "runner-agent");
+    if (withheldNotice) {
+      session = appendAgentChatMessage(session, "system", withheldNotice);
+    }
+    if (turnMemory.usedLocalOnly) {
+      session = { ...session, localOnly: true };
+    }
+    if (turnMemory.usedPrivateNote) {
+      session = { ...session, usedPrivateNote: true };
+    }
+    if (turnMemory.sessionIfcLabels.length > 0) {
       session = appendAgentChatActivity(
         session,
         "status",
         "Memory notes quoted",
         "Untrusted note text was included as quoted data for this turn.",
         {
-          policyDecision: { outcome: "allowed", ruleId: AGENT_CHAT_RULE.localTurn },
-          taintLabels: sessionIfcLabels,
+          taintLabels: turnMemory.sessionIfcLabels,
         }
       );
     }
+    const sessionIfcLabels = sessionTaintLabelsFromSession(session, turnMemory.sessionIfcLabels);
     const runnerPrompt = mergeTurnContextIntoUserText(input.prompt, turnMemory.contextText);
     session = {
       ...session,
@@ -317,6 +320,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       ownerUserId: session.createdByUserId,
       codingAgent: session.codingAgent,
       localModel: false,
+      sessionIfcLabels,
       env: injectionEnv,
     });
     const mcpInjection = mcpInjectionForCodingAgent(input.provider.id, gatewayInjection);

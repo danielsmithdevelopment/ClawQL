@@ -21,7 +21,7 @@ import {
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
-import { mergeTurnContextIntoUserText } from "@/lib/managed/live/agent-chat-context";
+import { applyTurnContextToMessages } from "@/lib/managed/live/agent-chat-context";
 import {
   attachTurnCheckpointEffect,
   audit,
@@ -72,17 +72,12 @@ export const completeLocalAgentChatTurnEffect = (input: {
     const beforeGitRef = input.beforeGitRef;
     const beforeUntrackedPaths = input.beforeUntrackedPaths;
     try {
-      const messages = historyForLocal(session).map((row, index, rows) => {
-        if (row.role !== "user" || index !== rows.length - 1) return row;
-        return {
-          ...row,
-          content: mergeTurnContextIntoUserText(row.content, input.turnContextText),
-        };
-      });
+      const baseMessages = historyForLocal(session);
       const meshHandoff = yield* meshLocalHandoffIfVerifiedEffect({
         orgId: input.orgId,
         model: modelId,
-        messages,
+        messages: baseMessages,
+        turnContextText: input.turnContextText,
         env,
       });
       if (meshHandoff) {
@@ -110,6 +105,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
         });
         return saved;
       }
+      const messages = applyTurnContextToMessages(baseMessages, input.turnContextText);
       const reply = yield* Effect.tryPromise({
         try: () =>
           completeLocalChat({

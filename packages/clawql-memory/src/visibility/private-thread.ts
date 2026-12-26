@@ -54,19 +54,26 @@ export async function markCurrentTurnIfPrivateNote(input: {
 export async function markReturnedPrivateNotes(input: {
   readonly vault: string;
   readonly notes: readonly { readonly markdown: string }[];
-}): Promise<void> {
-  const ctx = getMcpRequestContext();
-  if (ctx?.tokenUse !== "agent-chat-turn") return;
-  const sessionId = ctx.sessionId?.trim();
-  if (!sessionId) return;
+  /** Explicit Agent Chat session id when called outside an MCP request context. */
+  readonly sessionId?: string | null;
+}): Promise<boolean> {
   const { noteAccessFromMarkdown } = await import("./can-read-note.js");
   const usedPrivate = input.notes.some(
     (note) => noteAccessFromMarkdown(note.markdown).visibility === "private"
   );
-  if (!usedPrivate) return;
+  if (!usedPrivate) return false;
+  const explicitSessionId = input.sessionId?.trim();
+  let sessionId = explicitSessionId;
+  if (!sessionId) {
+    const ctx = getMcpRequestContext();
+    if (ctx?.tokenUse !== "agent-chat-turn") return false;
+    sessionId = ctx.sessionId?.trim();
+  }
+  if (!sessionId) return false;
   await Effect.runPromise(
     markAgentChatThreadUsedPrivateNoteEffect({ vault: input.vault, sessionId })
   );
+  return true;
 }
 
 export const agentChatThreadUsedPrivateNoteEffect = (input: {

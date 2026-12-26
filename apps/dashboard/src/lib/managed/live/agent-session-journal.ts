@@ -296,6 +296,8 @@ export type AgentChatSession = {
   readonly localOnly?: boolean;
   /** T43: thread used a private note or document. Guest links are refused. */
   readonly usedPrivateNote?: boolean;
+  /** T15: whether memory recall runs on turns in this thread. Defaults to true. */
+  readonly memoryEnabled?: boolean;
   /** Last runner event applied to this thread. Old sessions load as 0. */
   readonly runnerEventSeq?: number;
   /** T14: where the cloud-model key came from. Launch records `"org"` only. */
@@ -570,6 +572,7 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     projectId: normalizeOptionalString(row.projectId),
     localOnly: row.localOnly === true,
     usedPrivateNote: row.usedPrivateNote === true,
+    memoryEnabled: row.memoryEnabled !== false,
     runnerEventSeq:
       typeof row.runnerEventSeq === "number" && Number.isFinite(row.runnerEventSeq)
         ? row.runnerEventSeq
@@ -900,6 +903,7 @@ export function createAgentChatSession(input: {
   readonly repository?: AgentChatRepositoryBinding | null;
   readonly createdByUserId?: string | null;
   readonly parentSessionId?: string | null;
+  readonly memoryEnabled?: boolean;
 }): AgentChatSession {
   const at = nowIso();
   return {
@@ -939,6 +943,7 @@ export function createAgentChatSession(input: {
     projectId: null,
     localOnly: false,
     usedPrivateNote: false,
+    memoryEnabled: input.memoryEnabled !== false,
     keySource: null,
     turnStopRequestedAt: null,
   };

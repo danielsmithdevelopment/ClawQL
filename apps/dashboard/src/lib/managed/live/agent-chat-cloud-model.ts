@@ -12,7 +12,7 @@ import {
 } from "clawql-inference/plugin";
 import { Effect } from "effect";
 
-import { mergeTurnContextIntoUserText } from "@/lib/managed/live/agent-chat-context";
+import { applyTurnContextToMessages } from "@/lib/managed/live/agent-chat-context";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
 import type { AgentChatProvider } from "@/lib/managed/live/agent-chat-local";
@@ -258,7 +258,10 @@ function contextTokensFromRow(row: Record<string, unknown>): number | undefined 
   return undefined;
 }
 
-function parseOpenAiModels(body: unknown): { readonly models: string[]; readonly contextTokensByModel: Record<string, number> } {
+function parseOpenAiModels(body: unknown): {
+  readonly models: string[];
+  readonly contextTokensByModel: Record<string, number>;
+} {
   if (!body || typeof body !== "object" || !("data" in body)) {
     return { models: [], contextTokensByModel: {} };
   }
@@ -278,7 +281,10 @@ function parseOpenAiModels(body: unknown): { readonly models: string[]; readonly
   return { models, contextTokensByModel };
 }
 
-function parseAnthropicModels(body: unknown): { readonly models: string[]; readonly contextTokensByModel: Record<string, number> } {
+function parseAnthropicModels(body: unknown): {
+  readonly models: string[];
+  readonly contextTokensByModel: Record<string, number>;
+} {
   if (!body || typeof body !== "object") return { models: [], contextTokensByModel: {} };
   const data = (body as { data?: unknown }).data;
   if (!Array.isArray(data)) return { models: [], contextTokensByModel: {} };
@@ -339,7 +345,7 @@ const writeModelCacheEffect = (input: {
     const current = yield* readModelCacheEffect(input.orgId, input.env);
     const now = new Date().toISOString();
     const prior = current.providers[input.providerId];
-  const nextEntry: ModelListCacheEntry = input.failed
+    const nextEntry: ModelListCacheEntry = input.failed
       ? {
           models: prior?.models ?? [],
           fetchedAt: prior?.fetchedAt ?? now,
@@ -471,8 +477,7 @@ export const listCloudModelProvidersEffect = (
         Effect.gen(function* () {
           const cached = cache?.providers[item.spec.id];
           const failedRecently =
-            cached?.failedAt &&
-            Date.now() - Date.parse(cached.failedAt) < MODEL_LIST_FAIL_TTL_MS;
+            cached?.failedAt && Date.now() - Date.parse(cached.failedAt) < MODEL_LIST_FAIL_TTL_MS;
           if (failedRecently) {
             return {
               spec: item.spec,
@@ -709,16 +714,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       }
     }
 
-    const chatMessages = history.messages.map((row, index, rows) => {
-      const role = row.role;
-      const content =
-        role === "user" &&
-        index === rows.length - 1 &&
-        input.turnContextText?.trim()
-          ? mergeTurnContextIntoUserText(row.content, input.turnContextText)
-          : row.content;
-      return { role, content };
-    });
+    const chatMessages = applyTurnContextToMessages(history.messages, input.turnContextText);
     const secretBlock = inferenceSecretPolicyBlock(chatMessages);
     if (secretBlock) {
       endLiveTurn(session.id);

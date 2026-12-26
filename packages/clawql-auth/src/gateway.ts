@@ -108,6 +108,11 @@ export type AtrClaims = {
    * API keys: creator. Turn tokens: thread owner. Older keys omit this.
    */
   ownerUserId?: string;
+  /**
+   * T15: untrusted IFC labels from memory notes quoted into an Agent Chat turn.
+   * Gateway feeds these into session IFC via `extraLabels` so writes/sends gate.
+   */
+  sessionIfcLabels?: string[];
 };
 
 export type ApiKeyClaimsResolveResult =
