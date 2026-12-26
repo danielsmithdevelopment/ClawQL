@@ -40,7 +40,7 @@ export const rememberRunnerControlResultEffect = (input: {
     const path = yield* controlResultsPathEffect(input);
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => {
+        updateJsonObject(path, (current: Record<string, unknown> | null) => {
           const file = (current ?? { results: {} }) as ControlResultsFile;
           const results = { ...file.results, [input.row.requestId]: input.row };
           const keys = Object.keys(results);
@@ -61,9 +61,12 @@ export const readControlResultEffect = (input: {
 }): Effect.Effect<ControlResultRow | null, Error> =>
   Effect.gen(function* () {
     const path = yield* controlResultsPathEffect(input);
-    const raw = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
-      catch: () => null,
+    const raw = yield* Effect.sync(() => {
+      try {
+        return readJsonObjectFile(path) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
     });
     if (!raw || typeof raw !== "object") return null;
     const file = raw as ControlResultsFile;

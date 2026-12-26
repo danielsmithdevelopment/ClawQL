@@ -6,6 +6,7 @@ import {
   newControlRequestId,
   type ConsoleToRunnerEnvelope,
   type ConsoleToRunnerEvent,
+  type RunnerControlCommand,
 } from "clawql-agents";
 import { Effect } from "effect";
 
@@ -13,7 +14,6 @@ import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-gu
 import {
   enqueueRunnerCommandEffect,
   RunnerChannelError,
-  type RunnerRecord,
 } from "@/lib/managed/live/runner-channel";
 import {
   getRunnerRecordEffect,
@@ -70,7 +70,7 @@ export const invokeRunnerControlEffect = (input: {
   readonly orgId: string;
   readonly session: AgentChatSession;
   readonly actorUserId: string;
-  readonly command: Extract<ConsoleToRunnerEvent, { type: "control.invoke" }>["command"];
+  readonly command: RunnerControlCommand;
   readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
 }): Effect.Effect<unknown, Error> =>
@@ -86,10 +86,10 @@ export const invokeRunnerControlEffect = (input: {
     const runner = yield* getRunnerRecordEffect({ orgId: input.orgId, runnerId, env }).pipe(
       Effect.mapError((e) => new RunnerControlError(503, e.message))
     );
-    if (!runner || !isRunnerOnline(runner)) {
+    if (!runner || !isRunnerOnline(runner, new Date())) {
       return yield* Effect.fail(new RunnerControlError(409, "Your computer is offline."));
     }
-  const requestId = newControlRequestId();
+    const requestId = newControlRequestId();
     yield* enqueueRunnerCommandEffect({
       orgId: input.orgId,
       runnerId,

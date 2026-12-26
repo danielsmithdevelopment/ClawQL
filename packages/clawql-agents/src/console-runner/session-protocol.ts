@@ -171,6 +171,25 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
 ]);
 export type ConsoleToRunnerEvent = typeof ConsoleToRunnerEventSchema.Type;
 
+/** T42 control.invoke command payload (explicit for dashboard consumers). */
+export type RunnerControlCommand =
+  | { readonly kind: "checkpoint.rewind"; readonly checkpointId: string }
+  | {
+      readonly kind: "workspace.diff";
+      readonly scope: "turn" | "uncommitted" | "branch";
+      readonly checkpointId?: string;
+      readonly hideWhitespace?: boolean;
+    }
+  | { readonly kind: "pull_request.push"; readonly branch: string; readonly commitMessage: string }
+  | { readonly kind: "workspace.files.list" }
+  | { readonly kind: "workspace.file.read"; readonly path: string }
+  | {
+      readonly kind: "workspace.file.write";
+      readonly path: string;
+      readonly content: string;
+      readonly ifMatchContentHash: string;
+    };
+
 /** Runner → console notifications. */
 export const RunnerToConsoleEventSchema = Schema.Union([
   Schema.Struct({

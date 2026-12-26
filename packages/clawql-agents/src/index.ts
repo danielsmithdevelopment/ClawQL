@@ -370,6 +370,7 @@ export type {
   ConsoleRunnerSessionStatus,
   ConsoleToRunnerEnvelope,
   ConsoleToRunnerEvent,
+  RunnerControlCommand,
   DecodeSessionEnvelopeError,
   HighTierProof,
   MessageRole,
