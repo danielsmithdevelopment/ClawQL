@@ -148,7 +148,7 @@ export const runCodingAgentTurnEffect = (input: {
       ...appendAgentChatActivity(
         session,
         "status",
-        mcpAttached ? "ClawQL MCP attached" : "ClawQL MCP skipped",
+        mcpAttached ? "Ontologiql MCP attached" : "Ontologiql MCP skipped",
         publicMcpInjectionNote(mcpInjection)
       ),
     };

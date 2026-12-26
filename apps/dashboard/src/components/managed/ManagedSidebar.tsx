@@ -88,7 +88,7 @@ export function ManagedSidebar() {
   return (
     <aside className="flex h-full min-h-0 w-[min(15.5rem,calc(100vw-3rem))] shrink-0 flex-col bg-[var(--cloud-sidebar)] text-slate-100 md:w-[15.5rem]">
       <div className="px-4 pt-5 pb-3">
-        <Link href="/" className="flex items-center gap-2" aria-label="ClawQL Cloud home">
+        <Link href="/" className="flex items-center gap-2" aria-label="Ontologiql Cloud home">
           <img
             src="/brand/clawql-wordmark-dark.png"
             srcSet="/brand/clawql-wordmark-dark.png 1x, /brand/clawql-wordmark-dark@2x.png 2x"

@@ -95,7 +95,7 @@ export function AuditPage() {
       <PageChrome
         crumbs={["Audit"]}
         title="Audit"
-        description="Every action through ClawQL, written once and hash-chained so individual entry edits show up on verification."
+        description="Every action through Ontologiql, written once and hash-chained so individual entry edits show up on verification."
         actions={
           <Button type="button" variant="outline" onClick={() => setView("log")}>
             View audit log
@@ -124,7 +124,7 @@ export function AuditPage() {
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="text-sm font-semibold text-slate-900">What changed</h3>
             <p className="mt-1 text-sm text-slate-500">
-              Compared with your offsite copy of the hourly roots, which no one at ClawQL can write
+              Compared with your offsite copy of the hourly roots, which no one at Ontologiql can write
               to.
             </p>
             <table className="mt-4 w-full text-left text-sm">
@@ -204,7 +204,7 @@ export function AuditPage() {
       <PageChrome
         crumbs={["Audit"]}
         title="Audit"
-        description="Every action through ClawQL, written once and hash-chained so individual entry edits show up on verification."
+        description="Every action through Ontologiql, written once and hash-chained so individual entry edits show up on verification."
         actions={
           <Button type="button" variant="outline" onClick={() => setView("log")}>
             View audit log
@@ -231,7 +231,7 @@ export function AuditPage() {
     <PageChrome
       crumbs={["Audit"]}
       title="Audit"
-      description="Every action through ClawQL, written once and hash-chained so individual entry edits show up on verification."
+      description="Every action through Ontologiql, written once and hash-chained so individual entry edits show up on verification."
       actions={
         <>
           {incident ? (

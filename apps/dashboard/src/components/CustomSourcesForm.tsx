@@ -176,8 +176,8 @@ export function CustomSourcesForm() {
     return (
       <section className="rounded-xl border border-white/10 bg-claw-panel p-6">
         <p className="text-sm text-zinc-400">
-          Custom sources are available in <strong className="text-zinc-200">ClawQL Desktop</strong> (local MCP).
-          Use <code className="rounded bg-white/10 px-1">clawql sources add &lt;url&gt;</code> from the CLI in cluster
+          Custom sources are available in <strong className="text-zinc-200">Ontologiql Desktop</strong> (local MCP).
+          Use <code className="rounded bg-white/10 px-1">ontologiql sources add &lt;url&gt;</code> from the CLI in cluster
           deployments.
         </p>
       </section>
@@ -193,7 +193,7 @@ export function CustomSourcesForm() {
             <h3 className="text-base font-semibold text-white">Custom integrations</h3>
             <p className="mt-2 max-w-2xl text-sm text-zinc-400">
               Add OpenAPI, Discovery, GraphQL, gRPC, MCP, or CLI sources from a URL — same as{' '}
-              <code className="rounded bg-white/10 px-1">clawql sources add</code>. Saved to{' '}
+              <code className="rounded bg-white/10 px-1">ontologiql sources add</code>. Saved to{' '}
               <code className="rounded bg-white/10 px-1">
                 {sourcesPath ?? runtime?.sourcesFilePath ?? '~/.ClawQL/sources.json'}
               </code>

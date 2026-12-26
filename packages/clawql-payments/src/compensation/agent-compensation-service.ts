@@ -522,7 +522,7 @@ export function agentCompensationLiveLayer(
                 typeof record.args.usdcWallet === "string" ? record.args.usdcWallet : undefined,
               creatorId: record.agentId,
               tenantId: record.tenantId,
-              description: `ClawQL agent compensation cash-out (${source})`,
+              description: `Ontologiql agent compensation cash-out (${source})`,
               correlationId: record.correlationId ?? record.actionId,
             })
             .pipe(

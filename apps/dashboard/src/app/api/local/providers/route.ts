@@ -16,7 +16,7 @@ export const runtime = 'nodejs'
 function desktopOnly() {
   if (!isDesktopMode()) {
     return NextResponse.json(
-      { error: 'Local provider vault API is only available in ClawQL Desktop mode.' },
+      { error: 'Local provider vault API is only available in Ontologiql Desktop mode.' },
       { status: 403 },
     )
   }

@@ -54,7 +54,7 @@ export function assertEmailDomainAllowed(
   }
   if (allowed.length > 0 && !allowed.includes(domain)) {
     throw new Error(
-      `Email domain "${domain}" is not allowed for this ClawQL tenant (allowed: ${allowed.join(", ")})`
+      `Email domain "${domain}" is not allowed for this Ontologiql tenant (allowed: ${allowed.join(", ")})`
     );
   }
 }
