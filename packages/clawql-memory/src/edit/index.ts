@@ -17,6 +17,8 @@ export {
   isUntrustedIfcLabelEffect,
   readIfcLabelsFromMarkdown,
   readIfcLabelsFromMarkdownEffect,
+  mergeTagsOnMarkdown,
+  replaceIfcLabelsOnMarkdown,
   stampIfcLabelsOnMarkdown,
   stampIfcLabelsOnMarkdownEffect,
 } from "./ifc-note-labels.js";
