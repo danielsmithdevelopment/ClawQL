@@ -235,6 +235,12 @@ describe("postgres json state path helpers", () => {
         env
       )
     ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Connections/secrets-generation.json", env)
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Connections/secrets-generation.json", env)
+    ).toBe(true);
     expect(shouldUsePostgresJsonState("/home/clawql/notes.json", env)).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/store.json", env)).toBe(false);
     expect(

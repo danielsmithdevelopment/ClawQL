@@ -36,10 +36,13 @@ export function resetJsonObjectFileReadCountForTests(): void {
   jsonObjectFileReads = 0;
 }
 
-export async function readJsonObjectFile(path: string): Promise<Record<string, unknown> | null> {
+export async function readJsonObjectFile(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Record<string, unknown> | null> {
   jsonObjectFileReads += 1;
-  if (shouldUsePostgresJsonState(path)) {
-    return readPostgresJsonObject(path);
+  if (shouldUsePostgresJsonState(path, env)) {
+    return readPostgresJsonObject(path, env);
   }
   let raw: string;
   try {
@@ -76,6 +79,8 @@ function fsyncDirBestEffort(dir: string): void {
 export type WriteJsonObjectFileAtomicOptions = {
   /** File mode for the temp file (honored by rename on POSIX). Default `0o600`. */
   readonly mode?: number;
+  /** Optional environment override for Postgres state routing. */
+  readonly env?: NodeJS.ProcessEnv;
 };
 
 /**
@@ -87,11 +92,12 @@ export async function writeJsonObjectFileAtomic(
   value: unknown,
   options?: WriteJsonObjectFileAtomicOptions
 ): Promise<void> {
-  if (shouldUsePostgresJsonState(path)) {
+  const env = options?.env ?? process.env;
+  if (shouldUsePostgresJsonState(path, env)) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error(`corrupt JSON object file (expected object): ${path}`);
     }
-    await writePostgresJsonObject(path, value as Record<string, unknown>);
+    await writePostgresJsonObject(path, value as Record<string, unknown>, env);
     return;
   }
   const dir = dirname(path);
@@ -129,18 +135,19 @@ export type UpdateJsonObjectChange = (
  */
 export async function updateJsonObject(
   path: string,
-  change: UpdateJsonObjectChange
+  change: UpdateJsonObjectChange,
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<Record<string, unknown>> {
-  if (shouldUsePostgresJsonState(path)) {
-    return updatePostgresJsonObject(path, async (current) => change(current));
+  if (shouldUsePostgresJsonState(path, env)) {
+    return updatePostgresJsonObject(path, async (current) => change(current), env);
   }
   return withWxFileLock(path, async () => {
-    const current = await readJsonObjectFile(path);
+    const current = await readJsonObjectFile(path, env);
     const next = await change(current);
     if (!next || typeof next !== "object" || Array.isArray(next)) {
       throw new Error(`updateJsonObject change must return an object: ${path}`);
     }
-    await writeJsonObjectFileAtomic(path, next);
+    await writeJsonObjectFileAtomic(path, next, { env });
     return next;
   });
 }

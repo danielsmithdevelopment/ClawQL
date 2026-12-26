@@ -24,6 +24,12 @@ import {
   type ReviewItem,
 } from "@/lib/managed/fixtures-ops";
 import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
+import {
+  canAccessAgentChatSession,
+  loadPrivateAgentChatThreadIdsEffect,
+  PRIVATE_THREAD_REDACTED_TITLE,
+  sessionUsesPrivateNotes,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
 import { auditOrKeep, auditRequired } from "@/lib/managed/live/agent-chat-turn/save";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
@@ -89,6 +95,9 @@ function mapRiskOverridesToPolicies(
 export const listManagedReviewEffect = (
   input: {
     readonly orgId?: string | null;
+    readonly actorUserId?: string | null;
+    readonly isAdmin?: boolean;
+    readonly canApprove?: boolean;
     readonly env?: NodeJS.ProcessEnv;
   } = {}
 ): Effect.Effect<{
@@ -187,19 +196,38 @@ export const listManagedReviewEffect = (
           env,
           includeArchived: true,
         }).pipe(Effect.catch(() => Effect.succeed([])));
+        const privateThreadIds =
+          chatSessions.length > 0
+            ? yield* loadPrivateAgentChatThreadIdsEffect({ orgId: input.orgId ?? "", env })
+            : new Set<string>();
         for (const session of chatSessions) {
           const pending = session.pendingPermission;
           if (!pending) continue;
+          const usesPrivateNotes = sessionUsesPrivateNotes(session, privateThreadIds);
+          const canOpenThread = canAccessAgentChatSession({
+            session,
+            actorUserId: input.actorUserId,
+            isAdmin: input.isAdmin,
+            usesPrivateNotes,
+          });
+          // Only someone who may open the thread sees pending.prompt or thread title.
+          // Non-owner approvers on non-private threads may still decide (T45) with redacted metadata.
+          // Private-note threads open and decide for their owner only (T43).
+          if (!canOpenThread && (usesPrivateNotes || input.canApprove !== true)) {
+            continue;
+          }
           items.push({
             id: pending.id,
             kind: "permission",
             kindLabel: "PERMISSION",
-            title: pending.prompt,
+            title: canOpenThread ? pending.prompt : "Approval required",
             badge: "Approval required",
             badgeTone: "warn",
-            listMeta: session.parentSessionId
-              ? `${session.title}, child of ${session.parentSessionId}, ${relativeTime(pending.createdAt)}`
-              : `${session.title}, ${relativeTime(pending.createdAt)}`,
+            listMeta: canOpenThread
+              ? session.parentSessionId
+                ? `${session.title}, child of ${session.parentSessionId}, ${relativeTime(pending.createdAt)}`
+                : `${session.title}, ${relativeTime(pending.createdAt)}`
+              : `${usesPrivateNotes ? PRIVATE_THREAD_REDACTED_TITLE : "Thread details hidden"}, ${relativeTime(pending.createdAt)}`,
             statusLine: "Waiting on a person",
             statusTone: "warn",
             argumentDigest: pending.argumentDigest ?? null,

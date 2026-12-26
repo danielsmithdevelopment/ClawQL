@@ -8,6 +8,7 @@ import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 import { requestOpenAgentChatPullRequestEffect } from "@/lib/managed/live/agent-chat-pr";
 import { watchAgentChatPullRequestChecksEffect } from "@/lib/managed/live/agent-chat-pr-watch";
 
+import { authorizeActionSession } from "./session-auth";
 import type { AgentChatActionContext } from "./types";
 
 export async function handleOpenPullRequest(ctx: AgentChatActionContext): Promise<Response> {
@@ -18,6 +19,8 @@ export async function handleOpenPullRequest(ctx: AgentChatActionContext): Promis
   if (!body.sessionId?.trim()) {
     return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
   }
+  const allowed = await authorizeActionSession({ auth, sessionId: body.sessionId.trim() });
+  if (!allowed.ok) return allowed.response;
   const exit = await Effect.runPromiseExit(
     requestOpenAgentChatPullRequestEffect({
       sessionId: body.sessionId.trim(),
@@ -39,6 +42,8 @@ export async function handleWatchPullRequest(ctx: AgentChatActionContext): Promi
   if (!body.sessionId?.trim()) {
     return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
   }
+  const allowed = await authorizeActionSession({ auth, sessionId: body.sessionId.trim() });
+  if (!allowed.ok) return allowed.response;
   const exit = await Effect.runPromiseExit(
     watchAgentChatPullRequestChecksEffect({
       sessionId: body.sessionId.trim(),

@@ -1,9 +1,14 @@
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
-import { requireManagedOrgSession } from "@/lib/api-auth";
+import { requireManagedOrgSession, sessionIsAdmin } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
-import { effectExitFailureMessage } from "@/lib/effect-exit-message";
+import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
+import {
+  filterAgentChatSessionsForActorEffect,
+  isAgentChatSessionForbiddenError,
+  loadAuthorizedAgentChatSessionEffect,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { listAgentChatGuestLinksEffect } from "@/lib/managed/live/agent-chat-guest-links";
 import { listAgentChatDiffEffect } from "@/lib/managed/live/agent-chat-diff-modes";
@@ -64,6 +69,48 @@ function managedOnly(): NextResponse | null {
   return null;
 }
 
+async function authorizeSessionForGet(input: {
+  readonly sessionId: string;
+  readonly orgId: string;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
+}): Promise<{ readonly ok: true } | { readonly ok: false; readonly response: NextResponse }> {
+  const exit = await Effect.runPromiseExit(
+    loadAuthorizedAgentChatSessionEffect({
+      sessionId: input.sessionId,
+      orgId: input.orgId,
+      actorUserId: input.actorUserId,
+      isAdmin: input.isAdmin,
+    })
+  );
+  if (exit._tag === "Failure") {
+    const first = firstEffectFailureError(exit.cause);
+    if (isAgentChatSessionForbiddenError(first)) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: effectExitFailureMessage(exit, "Forbidden") },
+          { status: 403 }
+        ),
+      };
+    }
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Could not load session", detail: effectExitFailureMessage(exit) },
+        { status: 500 }
+      ),
+    };
+  }
+  if (!exit.value) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Session not found" }, { status: 404 }),
+    };
+  }
+  return { ok: true };
+}
+
 export async function GET(req: Request) {
   const denied = managedOnly();
   if (denied) return denied;
@@ -95,10 +142,21 @@ export async function GET(req: Request) {
     listAgentChatProvidersEffect(process.env, auth.session.orgId, auth.session.userId)
   );
 
+  const isAdmin = sessionIsAdmin(auth.session);
+  const checkSessionAccess = (targetSessionId: string) =>
+    authorizeSessionForGet({
+      sessionId: targetSessionId,
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin,
+    });
+
   if (browser || browserFrame) {
     if (!sessionId) {
       return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
     }
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     try {
       if (browserFrame) {
         const frame = await fetchHostedBrowserFrame({
@@ -138,6 +196,8 @@ export async function GET(req: Request) {
     if (!sessionId) {
       return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
     }
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     try {
       if (workspaceFile) {
         const file = await readAgentChatWorkspaceFile({
@@ -213,6 +273,8 @@ export async function GET(req: Request) {
     sessionId &&
     (diffScopeRaw === "turn" || diffScopeRaw === "branch" || diffScopeRaw === "unstaged")
   ) {
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     const exit = await Effect.runPromiseExit(
       listAgentChatDiffEffect({
         sessionId,
@@ -238,6 +300,8 @@ export async function GET(req: Request) {
   }
 
   if (sessionId && checkpointRef) {
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     const exit = await Effect.runPromiseExit(
       getAgentChatCheckpointEffect({
         sessionId,
@@ -263,6 +327,8 @@ export async function GET(req: Request) {
   }
 
   if (sessionId && guestLinks) {
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     const exit = await Effect.runPromiseExit(
       listAgentChatGuestLinksEffect({
         sessionId,
@@ -283,6 +349,8 @@ export async function GET(req: Request) {
   }
 
   if (sessionId) {
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     const reconciled = await Effect.runPromiseExit(
       reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId }).pipe(
         Effect.flatMap(() => reconcileBlockedAgentChatSessionsEffect({ orgId: auth.session.orgId }))
@@ -376,8 +444,16 @@ export async function GET(req: Request) {
       { status: 500 }
     );
   }
+  const visible = await Effect.runPromise(
+    filterAgentChatSessionsForActorEffect({
+      sessions: exit.value,
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin,
+    })
+  );
   return NextResponse.json({
-    sessions: exit.value,
+    sessions: visible,
     providers,
     hostExecution: hostExecutionFlag(),
     source: "live",

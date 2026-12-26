@@ -46,11 +46,26 @@ import {
   mutateAgentChatJournalEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+import { listManagedAuditEffect } from "@/lib/managed/live/audit";
+import {
+  appendManagedAuditChainEntryEffect,
+  loadManagedAuditChainRecordsEffect,
+  verifyManagedAuditChainEffect,
+  type ManagedAuditChainEntryPayload,
+} from "@/lib/managed/live/audit-chain";
+import {
+  addOrRotateConnectionAccountEffect,
+  removeConnectionAccountEffect,
+} from "@/lib/managed/live/connection-accounts";
 import {
   loadManagedDocumentDataPolicyBundleEffect,
   loadManagedDocumentDataPolicyEffect,
   saveManagedDocumentDataPolicyEffect,
 } from "@/lib/managed/live/data-policy";
+import {
+  invalidateOrgConnectionSecretsCache,
+  resolveOrgConnectionProviderEnvAsync,
+} from "../../../src/provider-vault/org-connection-secrets";
 import {
   issueManagedKeyEffect,
   listManagedKeysEffect,
@@ -233,6 +248,34 @@ export type TwoServerWorkerCall =
       readonly runnerId: string;
       readonly requestId: string;
     }
+  | {
+      readonly op: "appendAuditChainEntry";
+      readonly entry: ManagedAuditChainEntryPayload;
+      readonly retry?: boolean;
+    }
+  | { readonly op: "loadAuditChainRecords"; readonly orgId: string }
+  | { readonly op: "verifyAuditChain"; readonly orgId: string }
+  | { readonly op: "listManagedAudit"; readonly orgId: string }
+  | {
+      readonly op: "addOrRotateConnectionAccount";
+      readonly orgId: string;
+      readonly userId: string;
+      readonly providerId: string;
+      readonly secret: string;
+      readonly accountId?: string;
+    }
+  | {
+      readonly op: "removeConnectionAccount";
+      readonly orgId: string;
+      readonly userId: string;
+      readonly accountId: string;
+    }
+  | {
+      readonly op: "resolveConnectionProviderEnv";
+      readonly orgId: string;
+      readonly ttlMs?: number;
+    }
+  | { readonly op: "reset" }
   | { readonly op: "shutdown" };
 
 export type WorkerRpcRequest = {
@@ -639,6 +682,71 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
           env,
         })
       );
+
+    case "appendAuditChainEntry":
+      return Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          entry: call.entry,
+          retry: call.retry,
+          env,
+        })
+      );
+
+    case "loadAuditChainRecords":
+      return Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId: call.orgId, env }));
+
+    case "verifyAuditChain":
+      return Effect.runPromise(verifyManagedAuditChainEffect({ orgId: call.orgId, env }));
+
+    case "listManagedAudit":
+      return Effect.runPromise(listManagedAuditEffect({ orgId: call.orgId, env }));
+
+    case "addOrRotateConnectionAccount": {
+      const authTime = Math.floor(Date.now() / 1000);
+      const payload = Buffer.from(JSON.stringify({ auth_time: authTime })).toString("base64url");
+      return Effect.runPromise(
+        addOrRotateConnectionAccountEffect({
+          session: {
+            ...MOCK_MANAGED_SESSION,
+            orgId: call.orgId,
+            userId: call.userId,
+            role: "Billing admin",
+            mode: "mock",
+            accessToken: `hdr.${payload}.sig`,
+          },
+          providerId: call.providerId,
+          secret: call.secret,
+          accountId: call.accountId,
+          env,
+        })
+      );
+    }
+
+    case "removeConnectionAccount":
+      return Effect.runPromise(
+        removeConnectionAccountEffect({
+          session: {
+            ...MOCK_MANAGED_SESSION,
+            orgId: call.orgId,
+            userId: call.userId,
+            role: "Billing admin",
+            mode: "mock",
+          },
+          accountId: call.accountId,
+          env,
+        })
+      );
+
+    case "resolveConnectionProviderEnv":
+      return resolveOrgConnectionProviderEnvAsync(call.orgId, env, {
+        rootHome: env.CLAWQL_HOME,
+        ttlMs: call.ttlMs,
+      });
+
+    case "reset":
+      invalidateOrgConnectionSecretsCache();
+      await resetStatePostgresPoolForTests();
+      return { ok: true };
 
     case "shutdown":
       await resetStatePostgresPoolForTests();

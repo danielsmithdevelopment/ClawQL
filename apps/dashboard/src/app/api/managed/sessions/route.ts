@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { isManagedConsole } from "@/lib/console-surface";
 import { listManagedSessionsEffect } from "@/lib/managed/live/sessions";
 
-import { requireManagedOrgSession } from "@/lib/api-auth";
+import { requireManagedOrgSession, sessionIsAdmin } from "@/lib/api-auth";
 export const runtime = "nodejs";
 
 export async function GET(req: Request) {
@@ -14,6 +14,12 @@ export async function GET(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
-  const result = await Effect.runPromise(listManagedSessionsEffect({ orgId: auth.session.orgId }));
+  const result = await Effect.runPromise(
+    listManagedSessionsEffect({
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
+    })
+  );
   return NextResponse.json(result);
 }

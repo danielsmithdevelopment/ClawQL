@@ -11,6 +11,7 @@ import type { DocumentDataPolicy } from "clawql-core/data-policy";
 import { Effect } from "effect";
 
 import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import { assertCanAccessAgentChatSessionEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
 import { redactTextForExternalShare } from "@/lib/managed/live/document-external-share";
 import { clockTime } from "@/lib/managed/live/impersonation";
@@ -516,6 +517,7 @@ export const createAgentChatGuestLinkEffect = (input: {
   readonly sessionId: string;
   readonly actorUserId: string;
   readonly actor: string;
+  readonly isAdmin?: boolean;
   readonly expiresAt?: string | null;
   readonly ttlMs?: number | null;
   readonly env?: NodeJS.ProcessEnv;
@@ -532,6 +534,15 @@ export const createAgentChatGuestLinkEffect = (input: {
     });
     if (!session || session.deletedAt) {
       return yield* Effect.fail(new AgentChatGuestLinkError("Session not found", 404));
+    }
+    if (input.isAdmin !== undefined || Boolean(session.createdByUserId?.trim())) {
+      yield* assertCanAccessAgentChatSessionEffect({
+        session,
+        orgId: input.orgId,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+        env: input.env,
+      }).pipe(Effect.mapError((err) => new AgentChatGuestLinkError(err.message, 403)));
     }
     if (session.localOnly) {
       return yield* Effect.fail(
@@ -621,6 +632,7 @@ export const revokeAgentChatGuestLinkEffect = (input: {
   readonly linkId: string;
   readonly actorUserId: string;
   readonly actor: string;
+  readonly isAdmin?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
 }): Effect.Effect<AgentChatGuestLinkPublic, Error> =>
@@ -632,6 +644,15 @@ export const revokeAgentChatGuestLinkEffect = (input: {
     });
     if (!session || session.deletedAt) {
       return yield* Effect.fail(new AgentChatGuestLinkError("Session not found", 404));
+    }
+    if (input.isAdmin !== undefined || Boolean(session.createdByUserId?.trim())) {
+      yield* assertCanAccessAgentChatSessionEffect({
+        session,
+        orgId: input.orgId,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+        env: input.env,
+      }).pipe(Effect.mapError((err) => new AgentChatGuestLinkError(err.message, 403)));
     }
     const now = input.now ?? new Date();
     const path = yield* resolveAgentChatGuestLinkPathEffect(input);

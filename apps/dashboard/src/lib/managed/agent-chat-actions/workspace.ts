@@ -8,6 +8,7 @@ import {
   writeAgentChatWorkspaceFile,
 } from "@/lib/managed/live/agent-chat-workspace-tools";
 
+import { authorizeActionSession } from "./session-auth";
 import type { AgentChatActionContext } from "./types";
 
 export async function handleStartDevServer(ctx: AgentChatActionContext): Promise<Response> {
@@ -15,6 +16,8 @@ export async function handleStartDevServer(ctx: AgentChatActionContext): Promise
   if (!body.sessionId?.trim()) {
     return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
   }
+  const allowed = await authorizeActionSession({ auth, sessionId: body.sessionId.trim() });
+  if (!allowed.ok) return allowed.response;
   try {
     const { startAgentChatDevServer } = await import("@/lib/managed/live/agent-chat-dev-server");
     const started = await startAgentChatDevServer({
@@ -58,6 +61,8 @@ export async function handleWorkspaceCommandOrWrite(
   if (!body.sessionId?.trim()) {
     return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
   }
+  const allowed = await authorizeActionSession({ auth, sessionId: body.sessionId.trim() });
+  if (!allowed.ok) return allowed.response;
   try {
     if (body.action === "write_workspace_file") {
       if (!body.path?.trim() || typeof body.content !== "string") {

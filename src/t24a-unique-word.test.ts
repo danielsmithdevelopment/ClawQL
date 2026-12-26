@@ -4,7 +4,7 @@
  * T15 Agent Chat memory stays out of scope here.
  */
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -22,6 +22,7 @@ import {
 import { ConfiguredInferenceGateway } from "../packages/clawql-inference/src/gateway.js";
 import { createInferenceHttpApp } from "../packages/clawql-inference/src/api/server.js";
 import { matchesExportFilter } from "../packages/clawql-inference/src/export/filter.js";
+import { exportRecords } from "../packages/clawql-inference/src/export/run-export.js";
 import { buildInferenceRecord } from "../packages/clawql-inference/src/store/types.js";
 import { runMemoryIngest } from "../packages/clawql-memory/src/ingest/ingest.js";
 import { syncMemoryDbFromDocuments } from "../packages/clawql-memory/src/db/memory-db.js";
@@ -300,6 +301,78 @@ describe("T24a unique-word in-scope paths", () => {
       {}
     );
     expect(exported).toBe(false);
+
+    const exportDir = join(home, "training-export");
+    const jsonlOut = join(exportDir, "dataset.jsonl");
+    const bundleDir = join(exportDir, "portal-bundle");
+    const exportBatch = [
+      buildInferenceRecord({
+        id: "r-upload-pdf",
+        request: {
+          messages: [
+            {
+              role: "user",
+              content: `Summarize Memory/uploads/contract.pdf source:untrusted-upload ${UNIQUE}`,
+            },
+          ],
+          model: "ollama/llama3",
+        },
+        response: { content: `Summary contains ${UNIQUE}`, model: "ollama/llama3" },
+        provider: "ollama",
+        model: "llama3",
+        latencyMs: 5,
+      }),
+      buildInferenceRecord({
+        id: "r-local-note",
+        request: {
+          messages: [{ role: "user", content: "Summarize my notes" }],
+          model: "ollama/llama3",
+        },
+        response: { content: `data:local-only note ${UNIQUE}`, model: "ollama/llama3" },
+        provider: "ollama",
+        model: "llama3",
+        latencyMs: 5,
+      }),
+      buildInferenceRecord({
+        id: "r-ordinary",
+        request: {
+          messages: [{ role: "user", content: "Ordinary handbook question" }],
+          model: "openai/gpt-4o",
+        },
+        response: { content: "Ordinary handbook answer", model: "openai/gpt-4o" },
+        provider: "openai",
+        model: "gpt-4o",
+        latencyMs: 5,
+      }),
+    ];
+    const jsonlResult = await exportRecords({
+      records: exportBatch,
+      output: jsonlOut,
+      format: "openai-jsonl",
+      noPiiScrub: true,
+    });
+    expect(jsonlResult.rowCount).toBe(1);
+    const jsonlContent = await readFile(jsonlOut, "utf8");
+    const manifestContent = await readFile(jsonlResult.manifestPath!, "utf8");
+    expect(jsonlContent).toContain("Ordinary handbook answer");
+    expect(jsonlContent).not.toContain(UNIQUE);
+    expect(manifestContent).not.toContain(UNIQUE);
+
+    const bundleResult = await exportRecords({
+      records: exportBatch,
+      output: bundleDir,
+      format: "portal-bundle",
+      noPiiScrub: true,
+    });
+    expect(bundleResult.rowCount).toBe(1);
+    const bundleFiles = await readdir(bundleDir);
+    expect(bundleFiles).toContain("training.jsonl");
+    const bundleData = await readFile(join(bundleDir, "training.jsonl"), "utf8");
+    expect(bundleData).toContain("Ordinary handbook answer");
+    for (const fileName of bundleFiles) {
+      const content = await readFile(join(bundleDir, fileName), "utf8");
+      expect(content).not.toContain(UNIQUE);
+    }
 
     expect(received.join("\n")).not.toContain(UNIQUE);
   });

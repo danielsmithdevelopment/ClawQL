@@ -22,11 +22,20 @@ import {
   readHashicorpConnectionSecrets,
   writeHashicorpConnectionSecrets,
 } from "./hashicorp-connection-secrets.js";
-import { getMcpRequestContext, resolveContainedOrgHomeEffect } from "clawql-core";
+import {
+  CONNECTION_SECRETS_GENERATION_STATE_REL,
+  bumpConnectionSecretsGenerationState,
+  getMcpRequestContext,
+  readConnectionSecretsGeneration,
+  readJsonObjectFile,
+  resolveContainedOrgHomeEffect,
+  shouldUsePostgresJsonState,
+} from "clawql-core";
 import { Effect } from "effect";
 import { getClawqlHome } from "../onboarding/paths.js";
 import { vaultProviderDataToEnv } from "./catalog.js";
 
+export { CONNECTION_SECRETS_GENERATION_STATE_REL };
 export const CONNECTION_SECRETS_GENERATION_REL = "vault/connection-secrets.generation";
 
 const DEFAULT_TTL_MS = 15_000;
@@ -62,14 +71,22 @@ export type OrgConnectionMaterializeResult = {
 
 type CacheEntry = {
   readonly fingerprint: string;
+  readonly generation: string;
+  readonly accounts?: AccountsFile | null;
   readonly env: Record<string, string>;
   readonly vault: Record<string, string>;
   readonly decryptFailures: readonly string[];
   readonly expiresAtMs: number;
 };
 
+type VaultOrgBundle = {
+  readonly secrets: SecretsFile;
+  readonly accounts?: AccountsFile | null;
+  readonly generation: string;
+};
+
 const cache = new Map<string, CacheEntry>();
-const vaultSecrets = new Map<string, SecretsFile>();
+const vaultSecrets = new Map<string, VaultOrgBundle>();
 const prefetchInflight = new Map<string, Promise<void>>();
 
 function truthy(raw: string | undefined): boolean {
@@ -112,12 +129,54 @@ function readGeneration(orgHome: string): string {
   }
 }
 
-/** Bump generation so gateway caches drop credentials on rotate/remove. */
+function stateEnvForRoot(env: NodeJS.ProcessEnv, rootHome?: string): NodeJS.ProcessEnv {
+  if (!rootHome || env.CLAWQL_HOME?.trim() === rootHome) return env;
+  return { ...env, CLAWQL_HOME: rootHome };
+}
+
+function usesSharedPostgresGeneration(orgHome: string, env: NodeJS.ProcessEnv): boolean {
+  return shouldUsePostgresJsonState(join(orgHome, CONNECTION_SECRETS_GENERATION_STATE_REL), env);
+}
+
+/**
+ * Read the current connection-secrets generation counter. Uses shared Postgres
+ * `Connections/secrets-generation.json` when `CLAWQL_STATE_DATABASE_URL` is set,
+ * or the local generation file in file mode.
+ */
+export async function readConnectionSecretsGenerationAsync(
+  orgHome: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<string> {
+  if (usesSharedPostgresGeneration(orgHome, env)) {
+    const gen = await readConnectionSecretsGeneration({ orgHome, env });
+    return String(gen);
+  }
+  return readGeneration(orgHome);
+}
+
+/** Bump generation so gateway caches drop credentials on rotate/remove (file mode). */
 export function bumpConnectionSecretsGeneration(orgHome: string): void {
   const path = join(orgHome, CONNECTION_SECRETS_GENERATION_REL);
   const current = Number.parseInt(readGeneration(orgHome), 10);
   const next = Number.isFinite(current) ? current + 1 : 1;
   writeFileSync(path, `${next}\n`, "utf8");
+}
+
+/**
+ * Bump generation so gateway caches across all replicas drop credentials
+ * immediately on set/rotate/delete. Writes ONLY `{ version, generation, updatedAt }`
+ * to Postgres `clawql_state` when `CLAWQL_STATE_DATABASE_URL` is set.
+ */
+export async function bumpConnectionSecretsGenerationAsync(
+  orgHome: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<string> {
+  if (usesSharedPostgresGeneration(orgHome, env)) {
+    const updated = await bumpConnectionSecretsGenerationState({ orgHome, env });
+    return String(updated.generation);
+  }
+  bumpConnectionSecretsGeneration(orgHome);
+  return readGeneration(orgHome);
 }
 
 export function invalidateOrgConnectionSecretsCache(orgId?: string): void {
@@ -148,15 +207,31 @@ export function resolveOrgConnectionHome(
   return rootHome;
 }
 
-function buildFingerprint(orgHome: string, env: NodeJS.ProcessEnv): string {
+function buildFingerprint(
+  orgHome: string,
+  env: NodeJS.ProcessEnv,
+  sharedGeneration?: string
+): string {
   const accountsPath = join(orgHome, "Connections", "accounts.json");
   const secretsPath = join(orgHome, "vault", "connection-secrets.json");
   return [
     fileFingerprint(accountsPath),
     fileFingerprint(secretsPath),
-    readGeneration(orgHome),
+    sharedGeneration ?? readGeneration(orgHome),
     hashicorpVaultConfigured(env) ? "vault" : "disk",
   ].join("|");
+}
+
+async function readAccountsFileAsync(
+  orgHome: string,
+  stateEnv: NodeJS.ProcessEnv
+): Promise<AccountsFile | null> {
+  const accountsPath = join(orgHome, "Connections", "accounts.json");
+  if (shouldUsePostgresJsonState(accountsPath, stateEnv)) {
+    const row = await readJsonObjectFile(accountsPath, stateEnv);
+    if (row) return row as AccountsFile;
+  }
+  return readJsonSilent<AccountsFile>(accountsPath);
 }
 
 function oauthTokenUrl(providerId: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
@@ -245,12 +320,17 @@ async function refreshOAuthAccessTokenAsync(
 export function materializeOrgConnectionSecrets(
   orgHome: string,
   orgId: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  accountsOverride?: AccountsFile | null
 ): OrgConnectionMaterializeResult {
-  const accountsFile = readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
+  const accountsFile =
+    accountsOverride !== undefined
+      ? accountsOverride
+      : (vaultSecrets.get(orgId)?.accounts ??
+        readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json")));
   let secretsFile: SecretsFile | null;
   if (hashicorpVaultConfigured(env)) {
-    secretsFile = vaultSecrets.get(orgId) ?? null;
+    secretsFile = vaultSecrets.get(orgId)?.secrets ?? null;
     if (!secretsFile) {
       console.error(
         `[clawql-mcp] Vault connection secrets are not cached yet (org=${orgId}); lookup reads cache only`
@@ -359,10 +439,14 @@ async function refreshVaultOAuthSecrets(
   orgHome: string,
   orgId: string,
   secretsFile: SecretsFile,
-  env: NodeJS.ProcessEnv
-): Promise<SecretsFile> {
-  const accountsFile = readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
-  if (!accountsFile?.accounts?.length || !secretsFile.secrets) return secretsFile;
+  env: NodeJS.ProcessEnv,
+  accountsOverride?: AccountsFile | null
+): Promise<{ readonly secrets: SecretsFile; readonly bumpedGeneration?: string }> {
+  const accountsFile =
+    accountsOverride !== undefined
+      ? accountsOverride
+      : readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
+  if (!accountsFile?.accounts?.length || !secretsFile.secrets) return { secrets: secretsFile };
   const secretMap = { ...secretsFile.secrets };
   let changed = false;
   for (const account of accountsFile.accounts) {
@@ -394,21 +478,28 @@ async function refreshVaultOAuthSecrets(
       /* leave the stored blob; materialize records decrypt failure */
     }
   }
-  if (!changed) return { version: 1, secrets: secretMap };
+  if (!changed) return { secrets: { version: 1, secrets: secretMap } };
   const next = { version: 1, secrets: secretMap };
   await writeHashicorpConnectionSecrets(orgId, next, env);
-  bumpConnectionSecretsGeneration(orgHome);
-  return next;
+  const bumpedGeneration = await bumpConnectionSecretsGenerationAsync(orgHome, env);
+  return { secrets: next, bumpedGeneration };
+}
+
+function generationNum(raw: string | undefined): number {
+  const n = Number.parseInt(raw ?? "0", 10);
+  return Number.isFinite(n) ? n : 0;
 }
 
 /**
- * Resolve this org's Vault secrets before a tool runs.
- * The execute-path lookup then reads the cache and does not call Vault.
+ * Resolve this org's connection secrets (and check the shared Postgres
+ * generation counter when `CLAWQL_STATE_DATABASE_URL` is set) before a tool
+ * runs. The sync execute-path lookup then reads the cache and does not call
+ * Vault or Postgres.
  */
 export async function prefetchOrgConnectionSecrets(
   orgId: string | null | undefined,
   env: NodeJS.ProcessEnv = process.env,
-  opts?: { readonly rootHome?: string }
+  opts?: { readonly rootHome?: string; readonly nowMs?: number; readonly ttlMs?: number }
 ): Promise<void> {
   const multi = isMultiTenant(env);
   const effectiveOrgId =
@@ -418,11 +509,128 @@ export async function prefetchOrgConnectionSecrets(
     null;
   if (multi && !effectiveOrgId) return;
   const rootHome = opts?.rootHome ?? getClawqlHome();
-  const orgHome = resolveOrgConnectionHome(effectiveOrgId, env, rootHome);
+  const stateEnv = stateEnvForRoot(env, opts?.rootHome);
+  const orgHome = resolveOrgConnectionHome(effectiveOrgId, stateEnv, rootHome);
   if (!orgHome) return;
   const aadOrgId = effectiveOrgId ?? "local";
-  if (!hashicorpVaultConfigured(env)) {
-    resolveOrgConnectionProviderEnv(effectiveOrgId, env, { rootHome });
+  const key = cacheKeyFor(aadOrgId, multi);
+  const now = opts?.nowMs ?? Date.now();
+  const ttl = opts?.ttlMs ?? DEFAULT_TTL_MS;
+  const useSharedGen = usesSharedPostgresGeneration(orgHome, stateEnv);
+  const useVault = hashicorpVaultConfigured(stateEnv);
+
+  if (useSharedGen) {
+    let sharedGen: string;
+    try {
+      sharedGen = await readConnectionSecretsGenerationAsync(orgHome, stateEnv);
+    } catch (cause) {
+      // Fail closed: drop any cached secrets if we cannot verify generation.
+      cache.delete(key);
+      vaultSecrets.delete(aadOrgId);
+      throw cause;
+    }
+
+    const hit = cache.get(key);
+    if (hit && hit.generation !== sharedGen) {
+      cache.delete(key);
+      vaultSecrets.delete(aadOrgId);
+    }
+    const bundle = vaultSecrets.get(aadOrgId);
+    if (bundle && bundle.generation !== sharedGen) {
+      vaultSecrets.delete(aadOrgId);
+    }
+
+    const freshHit = cache.get(key);
+    const expectedFp = buildFingerprint(orgHome, stateEnv, sharedGen);
+    if (
+      freshHit &&
+      freshHit.generation === sharedGen &&
+      freshHit.fingerprint === expectedFp &&
+      freshHit.expiresAtMs > now &&
+      (!useVault || (vaultSecrets.has(aadOrgId) && !freshHit.decryptFailures.includes("vault")))
+    ) {
+      return;
+    }
+
+    const inflightKey = `${aadOrgId}:${sharedGen}`;
+    const existing = prefetchInflight.get(inflightKey);
+    if (existing) {
+      await existing;
+      return;
+    }
+
+    const task = (async () => {
+      const accounts = await readAccountsFileAsync(orgHome, stateEnv);
+      let currentGen = sharedGen;
+      if (useVault) {
+        try {
+          let secrets = await readHashicorpConnectionSecrets(aadOrgId, stateEnv);
+          if (!secrets.secrets || Object.keys(secrets.secrets).length === 0) {
+            const disk = readJsonSilent<SecretsFile>(
+              join(orgHome, "vault", "connection-secrets.json")
+            );
+            if (disk?.secrets && Object.keys(disk.secrets).length > 0) {
+              await writeHashicorpConnectionSecrets(aadOrgId, disk, stateEnv);
+              try {
+                unlinkSync(join(orgHome, "vault", "connection-secrets.json"));
+              } catch {
+                /* disk copy may already be gone */
+              }
+              secrets = disk;
+            }
+          }
+          const refreshed = await refreshVaultOAuthSecrets(
+            orgHome,
+            aadOrgId,
+            secrets,
+            stateEnv,
+            accounts
+          );
+          secrets = refreshed.secrets;
+          if (refreshed.bumpedGeneration) {
+            currentGen = refreshed.bumpedGeneration;
+          }
+          if (generationNum(currentGen) < generationNum(cache.get(key)?.generation)) {
+            return;
+          }
+          vaultSecrets.set(aadOrgId, { secrets, accounts, generation: currentGen });
+        } catch (e: unknown) {
+          const reason = e instanceof Error ? e.message : "vault_unavailable";
+          console.error(`[clawql-mcp] Vault prefetch failed (org=${aadOrgId}): ${reason}`);
+          vaultSecrets.set(aadOrgId, {
+            secrets: { version: 1, secrets: {} },
+            accounts,
+            generation: currentGen,
+          });
+        }
+      }
+
+      if (generationNum(currentGen) < generationNum(cache.get(key)?.generation)) {
+        return;
+      }
+      const materialized = materializeOrgConnectionSecrets(orgHome, aadOrgId, stateEnv, accounts);
+      cache.set(key, {
+        fingerprint: buildFingerprint(orgHome, stateEnv, currentGen),
+        generation: currentGen,
+        accounts,
+        env: materialized.env,
+        vault: materialized.vault,
+        decryptFailures: materialized.decryptFailures,
+        expiresAtMs: now + ttl,
+      });
+    })();
+
+    prefetchInflight.set(inflightKey, task);
+    try {
+      await task;
+    } finally {
+      prefetchInflight.delete(inflightKey);
+    }
+    return;
+  }
+
+  if (!useVault) {
+    resolveOrgConnectionProviderEnv(effectiveOrgId, stateEnv, opts);
     return;
   }
   const existing = prefetchInflight.get(aadOrgId);
@@ -432,11 +640,11 @@ export async function prefetchOrgConnectionSecrets(
   }
   const task = (async () => {
     try {
-      let secrets = await readHashicorpConnectionSecrets(aadOrgId, env);
+      let secrets = await readHashicorpConnectionSecrets(aadOrgId, stateEnv);
       if (!secrets.secrets || Object.keys(secrets.secrets).length === 0) {
         const disk = readJsonSilent<SecretsFile>(join(orgHome, "vault", "connection-secrets.json"));
         if (disk?.secrets && Object.keys(disk.secrets).length > 0) {
-          await writeHashicorpConnectionSecrets(aadOrgId, disk, env);
+          await writeHashicorpConnectionSecrets(aadOrgId, disk, stateEnv);
           try {
             unlinkSync(join(orgHome, "vault", "connection-secrets.json"));
           } catch {
@@ -445,14 +653,21 @@ export async function prefetchOrgConnectionSecrets(
           secrets = disk;
         }
       }
-      secrets = await refreshVaultOAuthSecrets(orgHome, aadOrgId, secrets, env);
-      vaultSecrets.set(aadOrgId, secrets);
-      cache.delete(cacheKeyFor(aadOrgId, multi));
-      resolveOrgConnectionProviderEnv(effectiveOrgId, env, { rootHome });
+      const refreshed = await refreshVaultOAuthSecrets(orgHome, aadOrgId, secrets, stateEnv);
+      secrets = refreshed.secrets;
+      vaultSecrets.set(aadOrgId, {
+        secrets,
+        generation: refreshed.bumpedGeneration ?? readGeneration(orgHome),
+      });
+      cache.delete(key);
+      resolveOrgConnectionProviderEnv(effectiveOrgId, stateEnv, opts);
     } catch (e: unknown) {
       const reason = e instanceof Error ? e.message : "vault_unavailable";
       console.error(`[clawql-mcp] Vault prefetch failed (org=${aadOrgId}): ${reason}`);
-      vaultSecrets.set(aadOrgId, { version: 1, secrets: {} });
+      vaultSecrets.set(aadOrgId, {
+        secrets: { version: 1, secrets: {} },
+        generation: readGeneration(orgHome),
+      });
     }
   })();
   prefetchInflight.set(aadOrgId, task);
@@ -483,29 +698,51 @@ export function resolveOrgConnectionProviderEnv(
   if (multi && !effectiveOrgId) return {};
 
   const rootHome = opts?.rootHome ?? getClawqlHome();
-  const orgHome = resolveOrgConnectionHome(effectiveOrgId, env, rootHome);
+  const stateEnv = stateEnvForRoot(env, opts?.rootHome);
+  const orgHome = resolveOrgConnectionHome(effectiveOrgId, stateEnv, rootHome);
   if (!orgHome) return {};
 
   // Single-tenant flat layout still needs an AAD org id; use managed id or "local".
   const aadOrgId = effectiveOrgId ?? "local";
   const key = cacheKeyFor(aadOrgId, multi);
-  const fingerprint = buildFingerprint(orgHome, env);
+  const useSharedGen = usesSharedPostgresGeneration(orgHome, stateEnv);
+  const hit = cache.get(key);
+  const generation = useSharedGen
+    ? (hit?.generation ?? vaultSecrets.get(aadOrgId)?.generation ?? "0")
+    : readGeneration(orgHome);
+  const fingerprint = buildFingerprint(orgHome, stateEnv, generation);
   const now = opts?.nowMs ?? Date.now();
   const ttl = opts?.ttlMs ?? DEFAULT_TTL_MS;
-  const hit = cache.get(key);
   if (hit && hit.fingerprint === fingerprint && hit.expiresAtMs > now) {
     return hit.env;
   }
 
-  const materialized = materializeOrgConnectionSecrets(orgHome, aadOrgId, env);
+  const accounts = hit?.accounts ?? vaultSecrets.get(aadOrgId)?.accounts;
+  const materialized = materializeOrgConnectionSecrets(orgHome, aadOrgId, stateEnv, accounts);
   cache.set(key, {
     fingerprint,
+    generation,
+    accounts,
     env: materialized.env,
     vault: materialized.vault,
     decryptFailures: materialized.decryptFailures,
     expiresAtMs: now + ttl,
   });
   return materialized.env;
+}
+
+/**
+ * Async variant that checks the shared Postgres generation counter before
+ * serving from cache, immediately invalidating stale credentials when another
+ * replica sets, rotates, or deletes a connection secret.
+ */
+export async function resolveOrgConnectionProviderEnvAsync(
+  orgId: string | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+  opts?: { readonly nowMs?: number; readonly ttlMs?: number; readonly rootHome?: string }
+): Promise<Record<string, string>> {
+  await prefetchOrgConnectionSecrets(orgId, env, opts);
+  return resolveOrgConnectionProviderEnv(orgId, env, opts);
 }
 
 /** Registry providers for the caller's org (does not touch process.env). */

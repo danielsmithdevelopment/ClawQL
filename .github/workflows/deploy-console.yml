@@ -172,6 +172,8 @@ jobs:
           docker buildx build \
             --file apps/dashboard/Dockerfile \
             --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --output "type=oci,tar=false,dest=${DEST}" \
             --cache-from type=gha,scope=deploy-console-dashboard \
             --cache-to type=gha,mode=max,scope=deploy-console-dashboard \
@@ -311,6 +313,8 @@ jobs:
             --file docker/Dockerfile \
             --target runtime \
             --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
             --output "type=oci,tar=false,dest=${DEST}" \
             --cache-from type=gha,scope=deploy-console-gateway \
             --cache-to type=gha,mode=max,scope=deploy-console-gateway \
@@ -398,19 +402,40 @@ jobs:
     name: Verified release digests
     needs: [build-console, build-gateway]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
+      packages: read
     outputs:
       digest: ${{ steps.summary.outputs.console_digest }}
       console_digest: ${{ steps.summary.outputs.console_digest }}
       gateway_digest: ${{ steps.summary.outputs.gateway_digest }}
+      revision: ${{ steps.rev.outputs.revision }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Login to GHCR
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
+
+      - name: Install skopeo
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+
+      - name: Verify console and gateway digests share the same revision
+        id: rev
+        env:
+          CONSOLE_DIGEST: ${{ needs.build-console.outputs.digest }}
+          GATEWAY_DIGEST: ${{ needs.build-gateway.outputs.digest }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/deploy/verify-image-revisions.sh"
+
       - name: Record verified console and gateway digests
         id: summary
         env:
           CONSOLE_DIGEST: ${{ needs.build-console.outputs.digest }}
           GATEWAY_DIGEST: ${{ needs.build-gateway.outputs.digest }}
+          VERIFIED_REVISION: ${{ steps.rev.outputs.revision }}
         run: |
           set -euo pipefail
           if [[ ! "${CONSOLE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -421,11 +446,14 @@ jobs:
             echo "::error::Invalid gateway digest from build-gateway job" >&2
             exit 1
           fi
-          echo "console_digest=${CONSOLE_DIGEST}" >> "$GITHUB_OUTPUT"
-          echo "gateway_digest=${GATEWAY_DIGEST}" >> "$GITHUB_OUTPUT"
+          {
+            echo "console_digest=${CONSOLE_DIGEST}"
+            echo "gateway_digest=${GATEWAY_DIGEST}"
+          } >> "$GITHUB_OUTPUT"
           {
             echo "### Verified image digests (same commit)"
             echo ""
+            echo "- **Revision:** \`${VERIFIED_REVISION}\`"
             echo "- **Console:** \`${DASHBOARD_IMAGE_NAME}@${CONSOLE_DIGEST}\`"
             echo "- **Gateway:** \`${GATEWAY_IMAGE_NAME}@${GATEWAY_DIGEST}\`"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -473,6 +501,21 @@ jobs:
           cosign verify "${GATEWAY_IMAGE_NAME}@${GATEWAY_DIGEST}" \
             --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
             --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
+
+      - name: Login to GHCR (staging revision check)
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
+
+      - name: Install skopeo (staging revision check)
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+
+      - name: Verify console and gateway revisions match before staging deploy
+        env:
+          CONSOLE_DIGEST: ${{ needs.build.outputs.console_digest }}
+          GATEWAY_DIGEST: ${{ needs.build.outputs.gateway_digest }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/deploy/verify-image-revisions.sh"
 
       - name: Deploy console and gateway to staging by digest
         env:
@@ -543,6 +586,21 @@ jobs:
           cosign verify "${GATEWAY_IMAGE_NAME}@${GATEWAY_DIGEST}" \
             --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
             --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
+
+      - name: Login to GHCR (production revision check)
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
+
+      - name: Install skopeo (production revision check)
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+
+      - name: Verify console and gateway revisions match before production deploy
+        env:
+          CONSOLE_DIGEST: ${{ needs.build.outputs.console_digest }}
+          GATEWAY_DIGEST: ${{ needs.build.outputs.gateway_digest }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/deploy/verify-image-revisions.sh"
 
       - name: Deploy console and gateway to production by digest
         env:
