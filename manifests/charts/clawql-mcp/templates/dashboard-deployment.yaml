@@ -82,6 +82,10 @@
 {{- if or (eq $cleanTombPath $homeMount) (hasPrefix (printf "%s/" $homeMount) $cleanTombPath) -}}
 {{- fail (printf "dashboard managed profile refuses to start: CLAWQL_ERASURE_TOMBSTONES_PATH (%s) must not be inside CLAWQL_HOME (%s)" $cleanTombPath $homeMount) -}}
 {{- end -}}
+{{- $tombClaimCheck := trim ($managed.erasureTombstonesExistingClaim | default ((.Values.backups | default dict).erasureTombstonesExistingClaim | default "")) -}}
+{{- if not $tombClaimCheck -}}
+{{- fail "dashboard managed profile refuses to start: erasure tombstones must use a permanent volume (set dashboard.managed.erasureTombstonesExistingClaim)" -}}
+{{- end -}}
 {{- $vaultAddr := include "clawql-mcp.dashboardManagedVaultAddr" . -}}
 {{- $vaultParsed := urlParse $vaultAddr -}}
 {{- $vaultHost := $vaultParsed.hostname | default "" | lower -}}
@@ -435,7 +439,7 @@ spec:
           persistentVolumeClaim:
             claimName: {{ $tombClaim | quote }}
           {{- else }}
-          emptyDir: {}
+          {{- fail "dashboard managed profile refuses to start: erasure tombstones must use a permanent volume (set dashboard.managed.erasureTombstonesExistingClaim)" }}
           {{- end }}
         {{- end }}
         - name: dashboard-tmp

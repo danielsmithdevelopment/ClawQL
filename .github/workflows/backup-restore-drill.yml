@@ -14,9 +14,18 @@ on:
       - "scripts/ops/backup-restore-e2e.ts"
       - "scripts/ops/backup-bundle-crypto.mjs"
       - "scripts/ops/backup-bundle-crypto.test.mjs"
+      - "scripts/ops/backup-object-store.mjs"
+      - "scripts/ops/backup-daily-job.sh"
+      - "scripts/ops/backup-restore-from-bucket.sh"
+      - "scripts/ops/backup-minio-docker-e2e.sh"
+      - "scripts/ops/check-postgres-pitr.sh"
+      - "scripts/ops/verify-backup-bucket-lock.mjs"
       - "scripts/ops/apply-erasure-tombstones.ts"
+      - "scripts/ops/apply-erasure-tombstones.mjs"
+      - "docker/Dockerfile.backup"
       - "packages/clawql-core/src/utils/postgres-json-state.ts"
       - "packages/clawql-core/src/utils/backup-erasure-tombstones*"
+      - "packages/clawql-core/src/utils/backup-object-store*"
       - "packages/clawql-payments/src/provisioning/account-deletion-service.ts"
       - "packages/clawql-memory/src/erase/erase.ts"
       - "apps/dashboard/src/lib/managed/live/org-delete.ts"
@@ -112,7 +121,10 @@ jobs:
       - name: Run backup crypto and tombstone unit tests
         run: |
           node --test scripts/ops/backup-bundle-crypto.test.mjs
-          npx vitest run packages/clawql-core/src/utils/backup-erasure-tombstones.test.ts
+          npx vitest run \
+            packages/clawql-core/src/utils/backup-erasure-tombstones.test.ts \
+            packages/clawql-core/src/utils/backup-object-store.test.ts \
+            src/http/gateway-hosted-startup.test.ts
 
       - name: Run full E2E encrypted backup-restore drill (Postgres 16)
         run: |
@@ -150,3 +162,13 @@ jobs:
             }));
           ')"
           curl -fsS -X POST -H 'Content-Type: application/json' -d "${PAYLOAD}" "${ALERT_WEBHOOK_URL}"
+
+  backup-image-minio-e2e:
+    name: Backup Docker image + S3 Object Lock + Postgres 16 PITR full wipe & restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Run full S3 Object Lock + Postgres 16 PITR backup/wipe/restore drill in docker/Dockerfile.backup
+        run: bash scripts/ops/backup-minio-docker-e2e.sh

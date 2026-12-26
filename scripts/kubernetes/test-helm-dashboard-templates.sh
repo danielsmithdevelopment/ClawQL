@@ -130,6 +130,8 @@ must_fail_managed "missing CLAWQL_ERASURE_TOMBSTONES_PATH" \
   --set dashboard.managed.erasureTombstonesPath=""
 must_fail_managed "CLAWQL_ERASURE_TOMBSTONES_PATH inside CLAWQL_HOME" \
   --set dashboard.managed.erasureTombstonesPath="/app/.clawql/.clawql/erasure-tombstones.json"
+must_fail_managed "missing erasureTombstonesExistingClaim" \
+  --set dashboard.managed.erasureTombstonesExistingClaim=""
 must_fail_managed "extraEnv overrides CLAWQL_ERASURE_TOMBSTONES_PATH" \
   --set "dashboard.extraEnv[0].name=CLAWQL_ERASURE_TOMBSTONES_PATH" \
   --set "dashboard.extraEnv[0].value=/app/.clawql/bad.json"
@@ -281,7 +283,9 @@ if gateway is None:
 for needle in (
     'name: CLAWQL_MANAGED_MULTI_TENANT\n              value: "1"',
     'name: CLAWQL_HOME\n              value: "/app/.clawql"',
+    'name: CLAWQL_ERASURE_TOMBSTONES_PATH\n              value: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json"',
     'claimName: "clawql-dashboard-home"',
+    'claimName: "clawql-erasure-tombstones"',
     "name: CLAWQL_STATE_DATABASE_URL",
     "name: CLAWQL_STATE_SYSTEM_DATABASE_URL",
     "runAsUser: 1000",

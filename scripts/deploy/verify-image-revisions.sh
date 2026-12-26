@@ -76,7 +76,23 @@ if [[ "${CONSOLE_REV}" != "${GATEWAY_REV}" ]]; then
   exit 1
 fi
 
-echo "OK: console and gateway digests share org.opencontainers.image.revision=${CONSOLE_REV}"
+BACKUP_IMAGE_NAME="${BACKUP_IMAGE_NAME:-ghcr.io/danielsmithdevelopment/clawql-backup}"
+BACKUP_DIGEST="${BACKUP_DIGEST:-}"
+if [[ -n "${BACKUP_DIGEST}" ]]; then
+  if [[ ! "${BACKUP_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "::error::BACKUP_DIGEST must match ^sha256:[0-9a-f]{64}$" >&2
+    exit 1
+  fi
+  BACKUP_REF="${BACKUP_IMAGE_NAME}@${BACKUP_DIGEST}"
+  BACKUP_REV="$(inspect_revision "${BACKUP_REF}" "backup")"
+  if [[ "${CONSOLE_REV}" != "${BACKUP_REV}" ]]; then
+    echo "::error::Backup image revision does not match console/gateway: console=${CONSOLE_REV} vs backup=${BACKUP_REV} (${BACKUP_REF}). Refusing to deploy mismatched digests." >&2
+    exit 1
+  fi
+  echo "OK: console, gateway, and backup digests share org.opencontainers.image.revision=${CONSOLE_REV}"
+else
+  echo "OK: console and gateway digests share org.opencontainers.image.revision=${CONSOLE_REV}"
+fi
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   echo "revision=${CONSOLE_REV}" >>"${GITHUB_OUTPUT}"

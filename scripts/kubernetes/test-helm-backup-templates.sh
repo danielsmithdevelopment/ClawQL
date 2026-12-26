@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # T32: validate scheduled backup CronJob Helm templates (off by default,
-# fail-closed when enabled without destination/secrets/out-of-band tombstones,
+# fail-closed when enabled without bucket/secrets/permanent tombstones PVC/valid digest,
+# dedicated backup image deployed by immutable digest, no fake WAL CronJob,
 # strict kubeconform validation when enabled).
 set -euo pipefail
 
@@ -10,6 +11,7 @@ cd "${ROOT}"
 CHART="manifests/charts/clawql-mcp"
 LINT="${CHART}/values-lint.yaml"
 CI_PROD="${CHART}/ci/values-dashboard-managed.yaml"
+TEST_DIGEST="sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 if ! command -v helm >/dev/null 2>&1; then
   echo "FAIL: helm is required" >&2
@@ -22,10 +24,9 @@ fi
 
 TMP_OFF="$(mktemp --suffix=.yaml)"
 TMP_ON="$(mktemp --suffix=.yaml)"
-TMP_WAL="$(mktemp --suffix=.yaml)"
 KUBECONFORM_CACHE="${KUBECONFORM_CACHE:-/tmp/clawql-kubeconform-cache}"
 mkdir -p "${KUBECONFORM_CACHE}"
-trap 'rm -f "${TMP_OFF}" "${TMP_ON}" "${TMP_WAL}"' EXIT
+trap 'rm -f "${TMP_OFF}" "${TMP_ON}"' EXIT
 
 # 1. Default (backups.enabled=false) must render ZERO backup CronJobs.
 helm template test "${CHART}" --namespace clawql \
@@ -48,7 +49,7 @@ must_fail_backup() {
       -f "${CI_PROD}" \
       --set kyverno.imageSignaturePolicy.enabled=false \
       --set backups.enabled=true \
-      --set backups.destination=s3://clawql-backups-test/daily \
+      --set backups.bucket=clawql-backups-test \
       --set backups.encryptionKeyExistingSecret.name=clawql-backup-secrets \
       --set backups.postgresDumpUrlExistingSecret.name=clawql-backup-secrets \
       "$@" 2>&1
@@ -60,39 +61,54 @@ must_fail_backup() {
   echo "OK: backup render refused (${desc})"
 }
 
-must_fail_backup "missing backups.destination" --set backups.destination=""
-must_fail_backup "missing encryptionKeyExistingSecret.name" --set backups.encryptionKeyExistingSecret.name=""
-must_fail_backup "missing postgresDumpUrlExistingSecret.name" --set backups.postgresDumpUrlExistingSecret.name=""
+must_fail_backup "missing backups.bucket and destination" \
+  --set backups.bucket="" \
+  --set backups.destination=""
+must_fail_backup "missing encryptionKeyExistingSecret.name" \
+  --set backups.encryptionKeyExistingSecret.name=""
+must_fail_backup "missing postgresDumpUrlExistingSecret.name" \
+  --set backups.postgresDumpUrlExistingSecret.name=""
 must_fail_backup "missing erasureTombstonesPath" \
   --set dashboard.managed.erasureTombstonesPath="" \
   --set backups.erasureTombstonesPath=""
 must_fail_backup "erasureTombstonesPath inside CLAWQL_HOME" \
   --set backups.erasureTombstonesPath="/app/.clawql/tombstones.json"
-must_fail_backup "walArchiving enabled without destination" \
-  --set backups.walArchiving.enabled=true \
-  --set backups.walArchiving.destination=""
+must_fail_backup "missing erasureTombstonesExistingClaim" \
+  --set dashboard.managed.erasureTombstonesExistingClaim="" \
+  --set backups.erasureTombstonesExistingClaim=""
+must_fail_backup "invalid backups.image.digest" \
+  --set-string backups.image.digest="sha256:not-a-valid-digest"
 
-# 2. Valid daily backup CronJob renders and passes kubeconform -strict.
+# 2. Valid daily backup CronJob (deployed by immutable digest) renders and passes kubeconform -strict.
 helm template test "${CHART}" --namespace clawql \
   -f "${LINT}" \
   -f "${CI_PROD}" \
   --set kyverno.imageSignaturePolicy.enabled=false \
   --set backups.enabled=true \
-  --set backups.destination=s3://clawql-backups-prod/daily \
+  --set backups.bucket=clawql-backups-prod \
+  --set backups.endpoint=https://s3.us-west-2.amazonaws.com \
+  --set backups.prefix=clawql-backups \
   --set backups.schedule="0 3 * * *" \
   --set backups.retentionDays=35 \
   --set backups.pitrDays=14 \
   --set backups.encryptionKeyExistingSecret.name=clawql-backup-secrets \
   --set backups.postgresDumpUrlExistingSecret.name=clawql-backup-secrets \
   --set backups.destinationCredentialsExistingSecret=clawql-backup-s3-creds \
+  --set-string "backups.image.digest=${TEST_DIGEST}" \
   >"${TMP_ON}"
 
 kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" -skip Kyverno,ClusterPolicy "${TMP_ON}"
 
-python3 - "${TMP_ON}" <<'PY'
+if grep -q -- '-backup-wal' "${TMP_ON}"; then
+  echo "FAIL: fake -backup-wal CronJob must not be rendered" >&2
+  exit 1
+fi
+
+python3 - "${TMP_ON}" "${TEST_DIGEST}" <<'PY'
 import sys, yaml
 
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1], encoding="utf-8")) if d]
+digest = sys.argv[2]
 cronjobs = [d for d in docs if d.get("kind") == "CronJob"]
 daily = [c for c in cronjobs if c["metadata"]["name"].endswith("-backup-daily")]
 assert len(daily) == 1, f"expected 1 daily backup CronJob, got {len(daily)}"
@@ -102,39 +118,25 @@ assert cj["spec"]["schedule"] == "0 3 * * *"
 assert cj["spec"]["concurrencyPolicy"] == "Forbid"
 pod_spec = cj["spec"]["jobTemplate"]["spec"]["template"]["spec"]
 c = pod_spec["containers"][0]
+assert c["image"] == f"ghcr.io/danielsmithdevelopment/clawql-backup@{digest}", f"unexpected image {c['image']}"
+assert c["command"] == ["bash", "/app/scripts/ops/backup-daily-job.sh"]
 env_map = {e["name"]: e for e in c["env"]}
-assert env_map["CLAWQL_BACKUP_DESTINATION"]["value"] == "s3://clawql-backups-prod/daily"
+assert env_map["CLAWQL_BACKUP_BUCKET"]["value"] == "clawql-backups-prod"
 assert env_map["CLAWQL_BACKUP_RETENTION_DAYS"]["value"] == "35"
 assert env_map["CLAWQL_BACKUP_PITR_DAYS"]["value"] == "14"
+assert env_map["CLAWQL_BACKUP_REQUIRE_PITR"]["value"] == "1"
+assert env_map["CLAWQL_BACKUP_REQUIRE_IMMUTABLE"]["value"] == "1"
 assert env_map["CLAWQL_ERASURE_TOMBSTONES_PATH"]["value"] == "/var/lib/clawql-tombstones/erasure-tombstones.enc.json"
 assert "secretKeyRef" in env_map["CLAWQL_BACKUP_ENCRYPTION_KEY"]["valueFrom"]
 assert "secretKeyRef" in env_map["DATABASE_URL"]["valueFrom"]
 mounts = {m["name"]: m for m in c["volumeMounts"]}
 assert mounts["dashboard-home"]["readOnly"] is True
 assert mounts["erasure-tombstones"]["readOnly"] is True
+vols = {v["name"]: v for v in pod_spec["volumes"]}
+assert vols["erasure-tombstones"]["persistentVolumeClaim"]["claimName"] == "clawql-erasure-tombstones"
 assert c["securityContext"]["runAsNonRoot"] is True
 assert c["securityContext"]["allowPrivilegeEscalation"] is False
-print("OK: daily backup CronJob schema, secretKeyRef, read-only mounts, and securityContext verified")
+print("OK: daily backup CronJob digest image, permanent tombstones PVC, bucket env, PITR/immutable guards, and securityContext verified")
 PY
-
-# 3. WAL archiving CronJob renders cleanly alongside daily CronJob when enabled.
-helm template test "${CHART}" --namespace clawql \
-  -f "${LINT}" \
-  -f "${CI_PROD}" \
-  --set kyverno.imageSignaturePolicy.enabled=false \
-  --set backups.enabled=true \
-  --set backups.destination=s3://clawql-backups-prod/daily \
-  --set backups.encryptionKeyExistingSecret.name=clawql-backup-secrets \
-  --set backups.postgresDumpUrlExistingSecret.name=clawql-backup-secrets \
-  --set backups.walArchiving.enabled=true \
-  --set backups.walArchiving.destination=s3://clawql-backups-prod/wal \
-  >"${TMP_WAL}"
-
-kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" -skip Kyverno,ClusterPolicy "${TMP_WAL}"
-if ! grep -q -- '-backup-wal' "${TMP_WAL}"; then
-  echo "FAIL: expected -backup-wal CronJob when backups.walArchiving.enabled=true" >&2
-  exit 1
-fi
-echo "OK: WAL archiving CronJob rendered and validated with kubeconform"
 
 echo "helm-backup-template-tests OK"

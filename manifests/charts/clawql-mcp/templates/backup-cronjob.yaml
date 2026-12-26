@@ -1,8 +1,13 @@
 {{- $backups := .Values.backups | default dict -}}
 {{- if ($backups.enabled | default false) -}}
+{{- $bucket := trim ($backups.bucket | default "") -}}
 {{- $dest := trim ($backups.destination | default "") -}}
-{{- if not $dest -}}
-{{- fail "backups.enabled=true requires backups.destination (off-host backup URI, e.g. s3://bucket/prefix)" -}}
+{{- if and (not $bucket) (not $dest) -}}
+{{- fail "backups.enabled=true requires backups.bucket (or backups.destination URI, e.g. s3://bucket/prefix)" -}}
+{{- end -}}
+{{- if and (not $bucket) $dest -}}
+{{- $stripped := trimPrefix "s3://" (trimPrefix "r2://" $dest) -}}
+{{- $bucket = index (splitList "/" $stripped) 0 -}}
 {{- end -}}
 {{- $encSecret := $backups.encryptionKeyExistingSecret | default dict -}}
 {{- if not (trim ($encSecret.name | default "")) -}}
@@ -22,6 +27,10 @@
 {{- if or (eq $cleanTombPath $homeMount) (hasPrefix (printf "%s/" $homeMount) $cleanTombPath) -}}
 {{- fail (printf "backups.enabled=true refuses erasureTombstonesPath (%s) inside CLAWQL_HOME (%s)" $cleanTombPath $homeMount) -}}
 {{- end -}}
+{{- $tombClaim := trim ($backups.erasureTombstonesExistingClaim | default ($managed.erasureTombstonesExistingClaim | default "")) -}}
+{{- if not $tombClaim -}}
+{{- fail "backups.enabled=true requires a permanent volume for erasure tombstones (set backups.erasureTombstonesExistingClaim or dashboard.managed.erasureTombstonesExistingClaim)" -}}
+{{- end -}}
 {{- $retentionDays := int ($backups.retentionDays | default 35) -}}
 {{- if lt $retentionDays 1 -}}
 {{- fail "backups.retentionDays must be >= 1" -}}
@@ -30,18 +39,23 @@
 {{- if lt $pitrDays 1 -}}
 {{- fail "backups.pitrDays must be >= 1" -}}
 {{- end -}}
-{{- $wal := $backups.walArchiving | default dict -}}
-{{- $walOn := $wal.enabled | default false -}}
-{{- $walDest := trim ($wal.destination | default "") -}}
-{{- if and $walOn (not $walDest) -}}
-{{- fail "backups.walArchiving.enabled=true requires backups.walArchiving.destination" -}}
-{{- end -}}
 {{- $img := $backups.image | default dict -}}
-{{- $imgRepo := $img.repository | default .Values.image.repository -}}
-{{- $imgTag := $img.tag | default .Values.image.tag | default .Chart.AppVersion -}}
+{{- $imgRepo := $img.repository | default "ghcr.io/danielsmithdevelopment/clawql-backup" -}}
+{{- $imgTag := $img.tag | default .Chart.AppVersion -}}
+{{- $imgDigest := trim ($img.digest | default "") -}}
+{{- if and $imgDigest (not (regexMatch "^sha256:[0-9a-f]{64}$" $imgDigest)) -}}
+{{- fail (printf "backups.image.digest must match ^sha256:[0-9a-f]{64}$ (got %q)" $imgDigest) -}}
+{{- end -}}
 {{- $tombMount := $backups.erasureTombstonesMountPath | default ($managed.erasureTombstonesMountPath | default "/var/lib/clawql-tombstones") -}}
-{{- $tombClaim := trim ($backups.erasureTombstonesExistingClaim | default ($managed.erasureTombstonesExistingClaim | default "")) -}}
 {{- $homeClaim := trim (((.Values.dashboard | default dict).home | default dict).existingClaim | default "") -}}
+{{- $requirePitr := true -}}
+{{- if hasKey $backups "requirePitr" -}}
+{{- $requirePitr = $backups.requirePitr -}}
+{{- end -}}
+{{- $requireImmutable := true -}}
+{{- if hasKey $backups "requireImmutable" -}}
+{{- $requireImmutable = $backups.requireImmutable -}}
+{{- end -}}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -78,7 +92,11 @@ spec:
               type: RuntimeDefault
           containers:
             - name: daily-backup
+              {{- if $imgDigest }}
+              image: "{{ $imgRepo }}@{{ $imgDigest }}"
+              {{- else }}
               image: "{{ $imgRepo }}:{{ $imgTag }}"
+              {{- end }}
               imagePullPolicy: {{ $img.pullPolicy | default "IfNotPresent" }}
               securityContext:
                 runAsNonRoot: true
@@ -90,21 +108,37 @@ spec:
                   drop:
                     - ALL
               command:
-                - /bin/sh
-                - -ec
-                - |
-                  bash scripts/ops/backup-restore-drill.sh --run --encrypt --with-postgres --skip-verify --scratch /tmp/clawql-backup-job
+                - bash
+                - /app/scripts/ops/backup-daily-job.sh
               env:
                 - name: CLAWQL_HOME
                   value: {{ $homeMount | quote }}
+                - name: CLAWQL_BACKUP_BUCKET
+                  value: {{ $bucket | quote }}
+                {{- if trim ($backups.endpoint | default "") }}
+                - name: CLAWQL_BACKUP_ENDPOINT
+                  value: {{ $backups.endpoint | quote }}
+                {{- end }}
+                - name: CLAWQL_BACKUP_REGION
+                  value: {{ ($backups.region | default "us-east-1") | quote }}
+                - name: CLAWQL_BACKUP_PREFIX
+                  value: {{ ($backups.prefix | default "clawql-backups") | quote }}
+                {{- if $dest }}
                 - name: CLAWQL_BACKUP_DESTINATION
                   value: {{ $dest | quote }}
+                {{- end }}
                 - name: CLAWQL_BACKUP_RETENTION_DAYS
                   value: {{ $retentionDays | quote }}
                 - name: CLAWQL_BACKUP_PITR_DAYS
                   value: {{ $pitrDays | quote }}
                 - name: CLAWQL_BACKUP_OBJECT_LOCK_MODE
                   value: {{ ($backups.objectLockMode | default "GOVERNANCE") | quote }}
+                - name: CLAWQL_BACKUP_LOCK_PROVIDER
+                  value: {{ ($backups.lockProvider | default "auto") | quote }}
+                - name: CLAWQL_BACKUP_REQUIRE_PITR
+                  value: {{ ternary "1" "0" $requirePitr | quote }}
+                - name: CLAWQL_BACKUP_REQUIRE_IMMUTABLE
+                  value: {{ ternary "1" "0" $requireImmutable | quote }}
                 - name: CLAWQL_ERASURE_TOMBSTONES_PATH
                   value: {{ $tombstonesPath | quote }}
                 - name: CLAWQL_BACKUP_ENCRYPTION_KEY
@@ -142,95 +176,8 @@ spec:
               emptyDir: {}
               {{- end }}
             - name: erasure-tombstones
-              {{- if $tombClaim }}
               persistentVolumeClaim:
                 claimName: {{ $tombClaim | quote }}
-              {{- else }}
-              emptyDir: {}
-              {{- end }}
             - name: backup-tmp
               emptyDir: {}
-{{- if $walOn }}
----
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: {{ include "clawql-mcp.fullname" . }}-backup-wal
-  labels:
-    {{- include "clawql-mcp.labels" . | nindent 4 }}
-    app.kubernetes.io/component: backup-wal
-spec:
-  schedule: {{ ($wal.schedule | default "*/5 * * * *") | quote }}
-  {{- if trim ($backups.timeZone | default "") }}
-  timeZone: {{ $backups.timeZone | quote }}
-  {{- end }}
-  concurrencyPolicy: Forbid
-  successfulJobsHistoryLimit: 3
-  failedJobsHistoryLimit: 5
-  jobTemplate:
-    spec:
-      activeDeadlineSeconds: 300
-      backoffLimit: 1
-      template:
-        metadata:
-          labels:
-            {{- include "clawql-mcp.selectorLabels" . | nindent 12 }}
-            app.kubernetes.io/component: backup-wal
-        spec:
-          restartPolicy: OnFailure
-          serviceAccountName: {{ include "clawql-mcp.serviceAccountName" . }}
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
-            fsGroup: 1000
-            seccompProfile:
-              type: RuntimeDefault
-          containers:
-            - name: wal-archive-check
-              image: "{{ $imgRepo }}:{{ $imgTag }}"
-              imagePullPolicy: {{ $img.pullPolicy | default "IfNotPresent" }}
-              securityContext:
-                runAsNonRoot: true
-                runAsUser: 1000
-                runAsGroup: 1000
-                allowPrivilegeEscalation: false
-                readOnlyRootFilesystem: true
-                capabilities:
-                  drop:
-                    - ALL
-              command:
-                - /bin/sh
-                - -ec
-                - |
-                  echo "Checking WAL/PITR archive freshness for ${CLAWQL_BACKUP_WAL_DESTINATION} (window=${CLAWQL_BACKUP_PITR_DAYS}d)"
-              env:
-                - name: CLAWQL_BACKUP_WAL_DESTINATION
-                  value: {{ $walDest | quote }}
-                - name: CLAWQL_BACKUP_PITR_DAYS
-                  value: {{ $pitrDays | quote }}
-                - name: DATABASE_URL
-                  valueFrom:
-                    secretKeyRef:
-                      name: {{ $pgSecret.name | quote }}
-                      key: {{ ($pgSecret.key | default "backupDatabaseUrl") | quote }}
-              {{- if trim ($backups.destinationCredentialsExistingSecret | default "") }}
-              envFrom:
-                - secretRef:
-                    name: {{ $backups.destinationCredentialsExistingSecret | quote }}
-              {{- end }}
-              resources:
-                requests:
-                  cpu: 50m
-                  memory: 128Mi
-                limits:
-                  cpu: 250m
-                  memory: 256Mi
-              volumeMounts:
-                - name: backup-tmp
-                  mountPath: /tmp
-          volumes:
-            - name: backup-tmp
-              emptyDir: {}
-{{- end }}
 {{- end }}

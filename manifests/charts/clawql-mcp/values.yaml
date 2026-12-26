@@ -1944,6 +1944,7 @@ kyverno:
       - "ghcr.io/danielsmithdevelopment/clawql-panguard-mcp-bridge*"
       - "ghcr.io/danielsmithdevelopment/clawql-website*"
       - "ghcr.io/danielsmithdevelopment/clawql-dashboard*"
+      - "ghcr.io/danielsmithdevelopment/clawql-backup*"
       # OpenClaw vendor mirror (same Cosign identity as clawql-* — see container-mirror workflow).
       - "ghcr.io/danielsmithdevelopment/openclaw-vendor*"
     # Optional: docker-registry Secrets in namespace **kyverno** for verifyImages when GHCR packages are private.
@@ -1981,8 +1982,9 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
-# T32 scheduled backups (OFF by default). Configure `backups.destination` and
-# operator-provisioned secret refs before setting `backups.enabled=true`.
+# T32 scheduled backups (OFF by default). Configure `backups.bucket` (or
+# `backups.destination`) and operator-provisioned secret refs before setting
+# `backups.enabled=true`.
 backups:
   enabled: false
   schedule: "0 3 * * *"
@@ -1991,14 +1993,23 @@ backups:
   successfulJobsHistoryLimit: 7
   failedJobsHistoryLimit: 7
   activeDeadlineSeconds: 3600
-  # Off-host backup target URI (e.g. s3://clawql-backups-prod/daily or r2://...).
-  # Required when backups.enabled=true.
+  # Off-host S3/R2 backup target. Set `bucket` (plus optional `endpoint`, `region`,
+  # `prefix`) or legacy `destination` URI (e.g. s3://clawql-backups-prod/daily).
+  bucket: ""
+  endpoint: ""
+  region: "us-east-1"
+  prefix: "clawql-backups"
   destination: ""
-  # Target retention policy (days). Match cloud lifecycle + Object Lock rules.
+  # Target retention policy (days). Match cloud lifecycle + Object Lock / R2 lock rules.
   retentionDays: 35
   pitrDays: 14
   objectLockMode: "GOVERNANCE"
-  # Out-of-band erasure tombstones path (falls back to dashboard.managed.erasureTombstonesPath).
+  # Bucket deletion-protection verifier provider: s3 | r2 | auto
+  lockProvider: "auto"
+  # Fail backup job if Postgres PITR (wal_level + archive_mode) or bucket lock is off.
+  requirePitr: true
+  requireImmutable: true
+  # Out-of-band erasure tombstones path + permanent PVC (falls back to dashboard.managed.*).
   erasureTombstonesPath: ""
   erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
   erasureTombstonesExistingClaim: ""
@@ -2008,15 +2019,13 @@ backups:
   postgresDumpUrlExistingSecret:
     name: ""
     key: backupDatabaseUrl
-  # Optional Secret loaded via envFrom for off-host upload credentials (e.g. AWS/R2).
+  # Optional Secret loaded via envFrom for off-host S3/R2 & Cloudflare API credentials.
   destinationCredentialsExistingSecret: ""
-  walArchiving:
-    enabled: false
-    schedule: "*/5 * * * *"
-    destination: ""
+  # Dedicated small backup image (docker/Dockerfile.backup); deploy by immutable digest.
   image:
-    repository: ghcr.io/danielsmithdevelopment/clawql-mcp
-    tag: ""
+    repository: ghcr.io/danielsmithdevelopment/clawql-backup
+    tag: "8.0.0"
+    digest: ""
     pullPolicy: IfNotPresent
   resources:
     requests:
