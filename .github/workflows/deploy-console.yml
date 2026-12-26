@@ -1,20 +1,29 @@
-# T30b — build once, deploy to staging by digest, gate production on environment approval.
-# Does not deploy production without the protected `production` environment.
+# T30b — manual-start console deploy pipeline.
+# Builds once (OCI layout -> Trivy HIGH/CRITICAL scan -> skopeo push to GHCR -> Cosign v2 keyless sign),
+# deploys to staging by immutable digest (`image@sha256:...`) with health checks and automatic rollback,
+# and optionally promotes the exact same verified digest to production after protected environment approval.
+#
+# Manual `workflow_dispatch` only — no `push:` trigger so pushes to `main` never auto-create
+# unprotected GitHub environments.
 name: Deploy Ontologiql console
 
 on:
   workflow_dispatch:
     inputs:
       image_digest:
-        description: "Optional pre-built dashboard image digest (sha256:...). Leave empty to build in this run."
+        description: "Optional pre-built ghcr.io/danielsmithdevelopment/clawql-dashboard digest (sha256:...). Leave empty to build, scan, push, and sign in this run."
         required: false
         type: string
-  push:
-    branches: [main]
-    paths:
-      - "apps/dashboard/**"
-      - "manifests/charts/clawql-mcp/**"
-      - ".github/workflows/deploy-console.yml"
+        default: ""
+      deploy_target:
+        description: "Target: staging (default), staging-and-production (staging then gated production promotion on main), or production-rollback (requires image_digest on main)."
+        required: false
+        type: choice
+        default: staging
+        options:
+          - staging
+          - staging-and-production
+          - production-rollback
 
 concurrency:
   group: deploy-console-${{ github.ref }}
@@ -22,48 +31,298 @@ concurrency:
 
 permissions:
   contents: read
-  id-token: write
-  packages: write
+
+env:
+  DASHBOARD_IMAGE_NAME: ghcr.io/danielsmithdevelopment/clawql-dashboard
+  TRIVY_SCAN_IMAGE: ghcr.io/aquasecurity/trivy:0.59.1
+  # Align Cosign verify gate with docker-publish.yml and Kyverno verifyImages.
+  COSIGN_VERIFY_CERT_IDENTITY_REGEXP: "^https://github.com/${{ github.repository }}/.*"
+  COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP: "^https://token\\.actions\\.githubusercontent\\.com.*"
 
 jobs:
   build:
-    name: Build and sign console image
+    name: Build, sign, and verify console digest
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
     outputs:
-      digest: ${{ steps.meta.outputs.digest }}
+      digest: ${{ steps.final.outputs.digest }}
     steps:
+      # actions/checkout@v7.0.0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Resolve digest
-        id: meta
+
+      - name: Validate workflow inputs
+        id: validate
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+          DEPLOY_TARGET: ${{ inputs.deploy_target }}
         run: |
           set -euo pipefail
-          if [ -n "${{ inputs.image_digest }}" ]; then
-            echo "digest=${{ inputs.image_digest }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "digest=build-${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          if [ "${DEPLOY_TARGET}" = "production-rollback" ] && [ -z "${IMAGE_DIGEST}" ]; then
+            echo "::error::deploy_target=production-rollback requires image_digest (sha256:...)" >&2
+            exit 1
           fi
+          if [ -n "${IMAGE_DIGEST}" ]; then
+            if [[ ! "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::image_digest must match ^sha256:[0-9a-f]{64}$" >&2
+              exit 1
+            fi
+            echo "mode=reuse" >> "$GITHUB_OUTPUT"
+            echo "digest=${IMAGE_DIGEST}" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=build" >> "$GITHUB_OUTPUT"
+            echo "digest=" >> "$GITHUB_OUTPUT"
+          fi
+
+      # docker/setup-buildx-action@v4.2.0
+      - name: Set up Docker Buildx
+        if: steps.validate.outputs.mode == 'build'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - name: Login to GHCR
+        if: steps.validate.outputs.mode == 'build'
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
+
+      # docker/metadata-action@v6.1.0 — immutable commit-SHA tag only; deploy uses @sha256:... digest.
+      - name: Docker metadata
+        id: meta
+        if: steps.validate.outputs.mode == 'build'
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
+        with:
+          images: ${{ env.DASHBOARD_IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Install skopeo
+        if: steps.validate.outputs.mode == 'build'
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+
+      - name: Preflight — dashboard COPY sources not dockerignored
+        if: steps.validate.outputs.mode == 'build'
+        run: |
+          set -euo pipefail
+          test -f .env.example
+          test -f scripts/kubernetes/provider-vault-key-catalog.ts
+          test -f src/provider-vault/catalog.ts
+          grep -qE '^!\.env\.example$' .dockerignore
+          grep -qE '^!scripts/kubernetes/provider-vault-key-catalog\.ts$' .dockerignore
+          if grep -qE '^scripts$' .dockerignore; then
+            echo ".dockerignore must not use bare 'scripts' (blocks negation); use scripts/** + !" >&2
+            exit 1
+          fi
+
+      - name: Build console OCI layout (single artifact — scanned and pushed)
+        if: steps.validate.outputs.mode == 'build'
+        run: |
+          set -euo pipefail
+          DEST="${RUNNER_TEMP}/clawql-dashboard-oci"
+          rm -rf "${DEST}"
+          mkdir -p "${DEST}"
+          docker buildx build \
+            --file apps/dashboard/Dockerfile \
+            --platform linux/amd64,linux/arm64 \
+            --output "type=oci,tar=false,dest=${DEST}" \
+            --cache-from type=gha,scope=deploy-console-dashboard \
+            --cache-to type=gha,mode=max,scope=deploy-console-dashboard \
+            --provenance=mode=max \
+            --sbom=true \
+            .
+
+      - name: Trivy scan OCI layout (HIGH / CRITICAL — before registry push)
+        if: steps.validate.outputs.mode == 'build'
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/repo:ro" \
+            -v "${RUNNER_TEMP}/clawql-dashboard-oci:/work/oci:ro" \
+            "${TRIVY_SCAN_IMAGE}" \
+            image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            --ignorefile /repo/.trivyignore \
+            --input /work/oci
+
+      - name: Push OCI layout to GHCR (skopeo — same bytes Trivy scanned)
+        id: oci_push
+        if: steps.validate.outputs.mode == 'build'
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          AUTH=(--authfile "${DOCKER_CONFIG:-$HOME/.docker}/config.json")
+          SRC="oci:${RUNNER_TEMP}/clawql-dashboard-oci"
+          if [ -z "${IMAGE_TAGS//[$'\t\r\n ']}" ]; then
+            echo "No image tags from metadata-action" >&2
+            exit 1
+          fi
+          while IFS= read -r dest; do
+            [ -z "${dest// }" ] && continue
+            bash "${GITHUB_WORKSPACE}/scripts/ci/skopeo-copy-ghcr-retry.sh" "${SRC}" "${dest}"
+          done <<< "${IMAGE_TAGS}"
+          FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
+          DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected digest from skopeo inspect" >&2
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      # Pin Cosign v2 — matches docker-publish.yml and Kyverno verifyImages legacy Sigstore bundles.
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: v2.4.3
+
+      - name: Cosign sign (keyless OIDC, recursive)
+        if: steps.validate.outputs.mode == 'build'
+        env:
+          BUILT_DIGEST: ${{ steps.oci_push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${BUILT_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid built digest before cosign sign" >&2
+            exit 1
+          fi
+          cosign sign --yes --recursive "${DASHBOARD_IMAGE_NAME}@${BUILT_DIGEST}"
+
+      - name: Resolve and verify signed digest
+        id: final
+        env:
+          REUSE_DIGEST: ${{ steps.validate.outputs.digest }}
+          BUILT_DIGEST: ${{ steps.oci_push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          DIGEST="${REUSE_DIGEST:-${BUILT_DIGEST}}"
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Resolved digest must match ^sha256:[0-9a-f]{64}$" >&2
+            exit 1
+          fi
+          cosign verify "${DASHBOARD_IMAGE_NAME}@${DIGEST}" \
+            --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
+            --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Console image digest"
+            echo ""
+            echo "- **Verified image:** \`${DASHBOARD_IMAGE_NAME}@${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   staging:
     name: Deploy staging (by digest)
-    needs: build
+    needs: [build]
+    if: inputs.deploy_target != 'production-rollback'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     environment: staging
+    permissions:
+      contents: read
+      packages: read
     steps:
-      - name: Deploy staging placeholder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      # azure/setup-helm@v5.0.1
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
+        with:
+          version: v3.17.0
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: v2.4.3
+
+      - name: Verify Cosign signature before staging deploy
+        env:
+          DEPLOY_DIGEST: ${{ needs.build.outputs.digest }}
         run: |
           set -euo pipefail
-          echo "Would deploy digest ${{ needs.build.outputs.digest }} to staging"
-          echo "Run T22 Part 1 smoke on staging before approving production."
+          if [[ ! "${DEPLOY_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid digest from build job" >&2
+            exit 1
+          fi
+          cosign verify "${DASHBOARD_IMAGE_NAME}@${DEPLOY_DIGEST}" \
+            --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
+            --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
+
+      - name: Deploy console to staging by digest
+        env:
+          DEPLOY_ENV: staging
+          DEPLOY_DIGEST: ${{ needs.build.outputs.digest }}
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+          HELM_VALUES_YAML: ${{ secrets.HELM_VALUES_YAML }}
+          HELM_VALUES_B64: ${{ secrets.HELM_VALUES_B64 }}
+          HELM_RELEASE: ${{ vars.HELM_RELEASE || 'clawql' }}
+          KUBE_NAMESPACE: ${{ vars.KUBE_NAMESPACE || 'clawql' }}
+          DASHBOARD_DEPLOYMENT: ${{ vars.DASHBOARD_DEPLOYMENT || '' }}
+          DASHBOARD_SERVICE: ${{ vars.DASHBOARD_SERVICE || '' }}
+          CONSOLE_URL: ${{ vars.CONSOLE_URL || '' }}
+          ROLLOUT_TIMEOUT: ${{ vars.ROLLOUT_TIMEOUT || '5m' }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/deploy/deploy-console-helm.sh"
 
   production:
-    name: Deploy production (same digest)
+    name: Deploy production (same verified digest)
     needs: [build, staging]
-    if: github.ref == 'refs/heads/main'
+    if: >-
+      !cancelled() &&
+      github.ref == 'refs/heads/main' &&
+      needs.build.result == 'success' &&
+      (
+        (inputs.deploy_target == 'staging-and-production' && needs.staging.result == 'success') ||
+        (inputs.deploy_target == 'production-rollback' && inputs.image_digest != '')
+      )
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     environment: production
+    permissions:
+      contents: read
+      packages: read
     steps:
-      - name: Deploy production placeholder
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      # azure/setup-helm@v5.0.1
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
+        with:
+          version: v3.17.0
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: v2.4.3
+
+      - name: Verify Cosign signature before production deploy
+        env:
+          DEPLOY_DIGEST: ${{ needs.build.outputs.digest }}
         run: |
           set -euo pipefail
-          echo "Production deploy requires manual environment approval."
-          echo "Digest: ${{ needs.build.outputs.digest }}"
+          if [[ ! "${DEPLOY_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid digest from build job" >&2
+            exit 1
+          fi
+          cosign verify "${DASHBOARD_IMAGE_NAME}@${DEPLOY_DIGEST}" \
+            --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
+            --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
+
+      - name: Deploy console to production by digest
+        env:
+          DEPLOY_ENV: production
+          DEPLOY_DIGEST: ${{ needs.build.outputs.digest }}
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+          HELM_VALUES_YAML: ${{ secrets.HELM_VALUES_YAML }}
+          HELM_VALUES_B64: ${{ secrets.HELM_VALUES_B64 }}
+          HELM_RELEASE: ${{ vars.HELM_RELEASE || 'clawql' }}
+          KUBE_NAMESPACE: ${{ vars.KUBE_NAMESPACE || 'clawql' }}
+          DASHBOARD_DEPLOYMENT: ${{ vars.DASHBOARD_DEPLOYMENT || '' }}
+          DASHBOARD_SERVICE: ${{ vars.DASHBOARD_SERVICE || '' }}
+          CONSOLE_URL: ${{ vars.CONSOLE_URL || '' }}
+          ROLLOUT_TIMEOUT: ${{ vars.ROLLOUT_TIMEOUT || '5m' }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/deploy/deploy-console-helm.sh"
