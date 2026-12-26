@@ -20,7 +20,7 @@ import {
   readSessionStartCommit,
   worktreeRecordPath,
 } from "./customer-workspace.js";
-import { runGitBeforeAgent, runSafeGit } from "./safe-git.js";
+import { runGitBeforeAgent, runSafeGit, SafeGitError } from "./safe-git.js";
 
 export const RUNNER_DIFF_MAX_FILES = 200;
 export const RUNNER_DIFF_MAX_FILE_BYTES = 200 * 1024;
@@ -31,6 +31,17 @@ export type RunnerWorktreeChange = {
   readonly path: string;
   readonly status: "added" | "removed" | "changed";
   readonly diff: string;
+};
+
+export type RunnerWorktreeDiffRefusal = {
+  readonly reason: string;
+  readonly changedConfigKeys: readonly string[];
+};
+
+export type RunnerWorktreeDiffResult = {
+  readonly changes: readonly RunnerWorktreeChange[];
+  readonly truncated: boolean;
+  readonly refused?: RunnerWorktreeDiffRefusal;
 };
 
 const DIFF_MAX_BUFFER = 8 * 1024 * 1024;
@@ -44,12 +55,12 @@ function git(
   const effectiveEnv = env ?? process.env;
   if (sessionId) {
     const record = loadStoredWorktreeRecord(sessionId, effectiveEnv);
-    return runSafeGit(record, args, { maxBuffer: DIFF_MAX_BUFFER });
+    return runSafeGit(record, args, { maxBuffer: DIFF_MAX_BUFFER, configScope: "exec_only" });
   }
   const rememberedSessionId = readSessionIdForWorktree(cwd, effectiveEnv);
   if (rememberedSessionId && existsSync(worktreeRecordPath(rememberedSessionId, effectiveEnv))) {
     const record = loadStoredWorktreeRecord(rememberedSessionId, effectiveEnv);
-    return runSafeGit(record, args, { maxBuffer: DIFF_MAX_BUFFER });
+    return runSafeGit(record, args, { maxBuffer: DIFF_MAX_BUFFER, configScope: "exec_only" });
   }
   return runGitBeforeAgent(cwd, args, { maxBuffer: DIFF_MAX_BUFFER });
 }
@@ -260,10 +271,7 @@ export function diffSessionWorktree(
   startCommit?: string | null,
   env?: NodeJS.ProcessEnv,
   sessionId?: string
-): {
-  readonly changes: readonly RunnerWorktreeChange[];
-  readonly truncated: boolean;
-} {
+): RunnerWorktreeDiffResult {
   if (!existsSync(workspaceRoot)) return { changes: [], truncated: false };
   try {
     if (
@@ -271,7 +279,17 @@ export function diffSessionWorktree(
     ) {
       return { changes: [], truncated: false };
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof SafeGitError) {
+      return {
+        changes: [],
+        truncated: false,
+        refused: {
+          reason: error.message,
+          changedConfigKeys: error.changedKeys,
+        },
+      };
+    }
     return { changes: [], truncated: false };
   }
 
@@ -283,7 +301,22 @@ export function diffSessionWorktree(
 
   const rows: RunnerWorktreeChange[] = [];
   const seen = new Set<string>();
-  const nameStatus = git(workspaceRoot, gitDiffArgs(base, ["--name-status", "-z"]), sessionId, env);
+  let nameStatus: string;
+  try {
+    nameStatus = git(workspaceRoot, gitDiffArgs(base, ["--name-status", "-z"]), sessionId, env);
+  } catch (error) {
+    if (error instanceof SafeGitError) {
+      return {
+        changes: [],
+        truncated: false,
+        refused: {
+          reason: error.message,
+          changedConfigKeys: error.changedKeys,
+        },
+      };
+    }
+    throw error;
+  }
   for (const row of parseNameStatusZ(nameStatus)) {
     if (!relativeOk(row.path)) continue;
     if (!row.code.startsWith("D") && !parentsInsideWorktree(workspaceRoot, row.path)) continue;
@@ -293,19 +326,44 @@ export function diffSessionWorktree(
     try {
       const paths = row.oldPath ? [row.oldPath, row.path] : [row.path];
       diff = git(workspaceRoot, [...gitDiffArgs(base, ["-z"]), "--", ...paths], sessionId, env);
-    } catch {
+    } catch (error) {
+      if (error instanceof SafeGitError) {
+        return {
+          changes: [],
+          truncated: false,
+          refused: {
+            reason: error.message,
+            changedConfigKeys: error.changedKeys,
+          },
+        };
+      }
       // Keep an empty diff when git cannot describe the path.
     }
     rows.push({ path: row.path, status: statusOf(row.code), diff: clipDiff(diff) });
     if (rows.length >= RUNNER_DIFF_MAX_FILES) return { changes: rows, truncated: true };
   }
 
-  const untracked = git(
-    workspaceRoot,
-    ["ls-files", "--others", "--exclude-standard", "-z"],
-    sessionId,
-    env
-  );
+  let untracked: string;
+  try {
+    untracked = git(
+      workspaceRoot,
+      ["ls-files", "--others", "--exclude-standard", "-z"],
+      sessionId,
+      env
+    );
+  } catch (error) {
+    if (error instanceof SafeGitError) {
+      return {
+        changes: [],
+        truncated: false,
+        refused: {
+          reason: error.message,
+          changedConfigKeys: error.changedKeys,
+        },
+      };
+    }
+    throw error;
+  }
   for (const path of splitNul(untracked)) {
     const rel = path;
     if (!rel || seen.has(rel) || !relativeOk(rel)) continue;

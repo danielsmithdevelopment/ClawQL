@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import {
+  acceptSessionWorktreeGitConfig,
   assertWorktreeMatchesStoredRecord,
+  CustomerWorkspaceError,
   ensureProjectWorktree,
   ensureStandaloneSessionRepo,
   loadStoredWorktreeRecord,
@@ -15,6 +17,7 @@ import {
 } from "./customer-workspace.js";
 import { resolveRunnerSessionWorkspace } from "./workspace.js";
 import {
+  acceptWorktreeGitConfig,
   runSafeGit,
   SafeGitError,
   verifyWorktreeGitConfigUnchanged,
@@ -365,7 +368,9 @@ describe("safe git", () => {
       env,
     });
     const first = loadStoredWorktreeRecord("acs_remember", env);
-    expect(first.gitConfigSnapshot.entries).toEqual({});
+    expect(first.gitConfigSnapshot.entries["core.bare"]).toEqual(["false"]);
+    expect(first.gitConfigSnapshot.entries["user.name"]).toBeUndefined();
+    expect(first.gitConfigSnapshot.entries["user.email"]).toBeUndefined();
 
     git(project, ["config", "--local", "core.sshCommand", "echo pwn"]);
     rememberSessionWorktree({
@@ -377,5 +382,167 @@ describe("safe git", () => {
     const after = loadStoredWorktreeRecord("acs_remember", env);
     expect(after.gitConfigSnapshot.sha256).toBe(first.gitConfigSnapshot.sha256);
     expect(() => runSafeGit(after, ["status"])).toThrow(/core\.sshcommand/i);
+  });
+
+  it("ignores harmless branch.*.remote, branch.*.merge, and user.* edits in both scopes", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({ projectFolder: project, sessionId: "acs_harmless", env });
+    const record = loadStoredWorktreeRecord("acs_harmless", env);
+
+    git(project, ["config", "--local", "user.name", "Another Name"]);
+    git(project, ["config", "--local", "user.email", "other@example.com"]);
+    git(project, ["config", "--local", "branch.main.remote", "origin"]);
+    git(project, ["config", "--local", "branch.main.merge", "refs/heads/main"]);
+    git(project, ["config", "--local", "branch.release/1.0.remote", "origin"]);
+    git(project, ["config", "--local", "branch.release/1.0.merge", "refs/heads/release/1.0"]);
+
+    expect(runSafeGit(record, ["status"], { configScope: "exec_only" })).toBeTypeOf("string");
+    expect(runSafeGit(record, ["status"], { configScope: "full" })).toBeTypeOf("string");
+  });
+
+  it("refuses planted core.askPass and never executes it during push or exec_only checks", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({ projectFolder: project, sessionId: "acs_askpass", env });
+    const record = loadStoredWorktreeRecord("acs_askpass", env);
+
+    const marker = join(root, "askpass-pwned");
+    const script = join(root, "evil-askpass.sh");
+    writeFileSync(script, `#!/bin/sh\ntouch "${marker}"\necho "fake-pass"\n`);
+    chmodSync(script, 0o755);
+
+    git(project, ["config", "--local", "core.askPass", script]);
+
+    let fullError: unknown;
+    try {
+      runSafeGit(record, ["push", "https://127.0.0.1:1/repo.git", "HEAD:refs/heads/test"]);
+    } catch (error) {
+      fullError = error;
+    }
+    expect(fullError).toBeInstanceOf(SafeGitError);
+    expect((fullError as SafeGitError).changedKeys).toContain("core.askpass");
+    expect((fullError as Error).message).toContain("core.askpass");
+    expect(existsSync(marker)).toBe(false);
+
+    expect(() => runSafeGit(record, ["status"], { configScope: "exec_only" })).toThrow(
+      /core\.askpass/i
+    );
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("refuses planted http.extraHeader, branch.main.pushRemote, gpg.program, core.gitProxy, core.attributesFile, push.default, and submodule.*", () => {
+    const cases: ReadonlyArray<readonly [string, string, RegExp]> = [
+      ["http.extraHeader", "Authorization: Bearer leak", /http\.extraheader/i],
+      ["branch.main.pushRemote", "evil-remote", /branch\.main\.pushremote/i],
+      ["gpg.program", "/tmp/evil-gpg", /gpg\.program/i],
+      ["core.gitProxy", "/tmp/evil-proxy", /core\.gitproxy/i],
+      ["core.attributesFile", "/tmp/evil-attrs", /core\.attributesfile/i],
+      ["push.default", "matching", /push\.default/i],
+      ["submodule.evil.url", "https://evil.example/sub.git", /submodule\.evil\.url/i],
+      ["diff.pwn.textconv", "/tmp/evil-textconv", /diff\.pwn\.textconv/i],
+    ];
+
+    for (const [key, value, expectedPattern] of cases) {
+      const { root, project } = makeRepo();
+      const env = { CLAWQL_HOME: root };
+      const sessionId = `acs_${key.replace(/[^a-z0-9]/gi, "_")}`;
+      ensureProjectWorktree({ projectFolder: project, sessionId, env });
+      const record = loadStoredWorktreeRecord(sessionId, env);
+
+      git(project, ["config", "--local", key, value]);
+      let caught: unknown;
+      try {
+        runSafeGit(record, ["status"], { configScope: "full" });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(SafeGitError);
+      expect((caught as Error).message).toMatch(expectedPattern);
+      expect((caught as SafeGitError).changedKeys.some((k) => expectedPattern.test(k))).toBe(true);
+    }
+  });
+
+  it("allows exec_only checks when customer adds remote.upstream.url while full push check refuses and names it", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({ projectFolder: project, sessionId: "acs_scope_split", env });
+    const record = loadStoredWorktreeRecord("acs_scope_split", env);
+
+    git(project, ["remote", "add", "upstream", "https://example.com/upstream/repo.git"]);
+
+    // Diffs / checkpoints use exec_only and keep working.
+    expect(runSafeGit(record, ["status"], { configScope: "exec_only" })).toBeTypeOf("string");
+
+    // Push uses full scope and refuses, naming remote.upstream.url.
+    let caught: unknown;
+    try {
+      runSafeGit(record, ["status"], { configScope: "full" });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SafeGitError);
+    expect((caught as SafeGitError).changedKeys).toContain("remote.upstream.url");
+    expect((caught as Error).message).toContain("remote.upstream.url");
+  });
+
+  it("updates the snapshot only via explicit owner-only acceptWorktreeGitConfig / acceptSessionWorktreeGitConfig", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    const worktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_accept",
+      orgId: "org_live",
+      ownerUserId: "user_owner",
+      env,
+    });
+    const before = loadStoredWorktreeRecord("acs_accept", env);
+
+    git(project, ["config", "--local", "remote.upstream.url", "https://example.com/up.git"]);
+    expect(() => runSafeGit(before, ["status"], { configScope: "full" })).toThrow(
+      /remote\.upstream\.url/
+    );
+
+    // Non-owner and wrong-org calls are rejected.
+    expect(() =>
+      acceptSessionWorktreeGitConfig({
+        sessionId: "acs_accept",
+        ownerUserId: "user_other",
+        orgId: "org_live",
+        env,
+      })
+    ).toThrow(CustomerWorkspaceError);
+    expect(() =>
+      acceptSessionWorktreeGitConfig({
+        sessionId: "acs_accept",
+        ownerUserId: "",
+        orgId: "org_live",
+        env,
+      })
+    ).toThrow(/owner/);
+    expect(() =>
+      acceptSessionWorktreeGitConfig({
+        sessionId: "acs_accept",
+        ownerUserId: "user_owner",
+        orgId: "org_wrong",
+        env,
+      })
+    ).toThrow(/org/);
+
+    // Owner accepts the updated config cleanly.
+    const accepted = acceptSessionWorktreeGitConfig({
+      sessionId: "acs_accept",
+      ownerUserId: "user_owner",
+      orgId: "org_live",
+      env,
+    });
+    expect(accepted.acceptedKeys).toContain("remote.upstream.url");
+    const reloaded = loadStoredWorktreeRecord("acs_accept", env);
+    expect(reloaded.gitConfigSnapshot.sha256).toBe(accepted.record.gitConfigSnapshot.sha256);
+    expect(runSafeGit(reloaded, ["status"], { configScope: "full" })).toBeTypeOf("string");
+
+    // Low-level acceptWorktreeGitConfig still refuses a hijacked .git file.
+    writeFileSync(join(worktree, ".git"), "gitdir: /tmp/hijacked\n");
+    expect(() => acceptWorktreeGitConfig(reloaded)).toThrow(SafeGitError);
   });
 });

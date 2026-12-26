@@ -1,8 +1,8 @@
 /**
  * The only git entry the runner uses.
  * Git dir, common dir, and work tree come from the runner record, never from a search.
- * Before git runs outside the sandbox, pointer files and security-sensitive local git
- * config keys are verified against the snapshot recorded when the thread started.
+ * Before git runs outside the sandbox, pointer files and local/worktree git config
+ * are verified against the snapshot recorded when the thread started.
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,6 +20,8 @@ export type SafeGitConfigSnapshot = {
   readonly sha256: string;
 };
 
+export type SafeGitConfigScope = "exec_only" | "full";
+
 export type SafeGitRecord = SafeGitWorktreePointers & {
   readonly gitFile: string;
   readonly commonDirFile: string;
@@ -27,29 +29,33 @@ export type SafeGitRecord = SafeGitWorktreePointers & {
   readonly gitConfigSnapshot: SafeGitConfigSnapshot;
 };
 
+export type VerifyWorktreeGitConfigOptions = {
+  readonly configScope?: SafeGitConfigScope;
+};
+
 export type RunSafeGitOptions = {
   readonly maxBuffer?: number;
   readonly timeout?: number;
   readonly env?: NodeJS.ProcessEnv;
+  readonly configScope?: SafeGitConfigScope;
 };
 
 export class SafeGitError extends Error {
-  constructor(message: string) {
+  readonly changedKeys: readonly string[];
+  constructor(message: string, changedKeys: readonly string[] = []) {
     super(message);
     this.name = "SafeGitError";
+    this.changedKeys = changedKeys;
   }
 }
 
-export const WATCHED_GIT_CONFIG_PREFIXES = [
+export const EXEC_CAPABLE_GIT_CONFIG_PREFIXES = [
   "filter.",
-  "credential.",
-  "url.",
+  "diff.",
+  "core.",
   "include.",
   "includeif.",
-  "remote.",
 ] as const;
-
-export const WATCHED_GIT_CONFIG_EXACT_KEYS = ["core.sshcommand"] as const;
 
 const SAFE_ARGS = [
   "-c",
@@ -59,6 +65,8 @@ const SAFE_ARGS = [
   "-c",
   "commit.gpgsign=false",
   "-c",
+  "tag.gpgsign=false",
+  "-c",
   "diff.external=",
 ] as const;
 
@@ -66,12 +74,37 @@ const CONFIG_READ_TIMEOUT_MS = 5_000;
 const CONFIG_READ_MAX_BUFFER = 4 * 1024 * 1024;
 const NULL_DEVICE = process.platform === "win32" ? "NUL" : "/dev/null";
 
-export function isWatchedGitConfigKey(key: string): boolean {
+/**
+ * Harmless local config keys excluded from the thread-start snapshot:
+ * `branch.*.remote`, `branch.*.merge`, and `user.*`.
+ * Every other local/worktree config key is captured and verified.
+ */
+export function isIgnoredGitConfigKey(key: string): boolean {
   const lower = key.toLowerCase();
-  if ((WATCHED_GIT_CONFIG_EXACT_KEYS as readonly string[]).includes(lower)) {
-    return true;
+  if (lower.startsWith("user.")) return true;
+  if (lower.startsWith("branch.")) {
+    const firstDot = lower.indexOf(".");
+    const lastDot = lower.lastIndexOf(".");
+    if (lastDot > firstDot + 1) {
+      const field = lower.slice(lastDot + 1);
+      if (field === "remote" || field === "merge") return true;
+    }
   }
-  return WATCHED_GIT_CONFIG_PREFIXES.some((prefix) => lower.startsWith(prefix));
+  return false;
+}
+
+/** True for every local/worktree config key captured in `SafeGitConfigSnapshot`. */
+export function isWatchedGitConfigKey(key: string): boolean {
+  return Boolean(key) && !isIgnoredGitConfigKey(key);
+}
+
+/**
+ * Settings that can execute a program during local git operations such as diffs
+ * and checkpoints: `filter.*`, `diff.*`, `core.*`, `include.*`, `includeIf.*`.
+ */
+export function isExecCapableGitConfigKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return EXEC_CAPABLE_GIT_CONFIG_PREFIXES.some((prefix) => lower.startsWith(prefix));
 }
 
 function stripGitConfigEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -121,8 +154,9 @@ export function isValidSafeGitConfigSnapshot(value: unknown): value is SafeGitCo
     !candidate.entries ||
     typeof candidate.entries !== "object" ||
     Array.isArray(candidate.entries)
-  )
+  ) {
     return false;
+  }
   for (const [key, values] of Object.entries(candidate.entries)) {
     if (!key || !Array.isArray(values)) return false;
     for (const item of values) {
@@ -133,14 +167,17 @@ export function isValidSafeGitConfigSnapshot(value: unknown): value is SafeGitCo
   return computeGitConfigSnapshotHash(typedEntries) === candidate.sha256;
 }
 
-function parseNullDelimitedConfig(raw: string): SafeGitConfigSnapshot {
+function parseScopedNullDelimitedConfig(raw: string): SafeGitConfigSnapshot {
   const collected = new Map<string, (string | null)[]>();
   const chunks = raw.split("\0");
-  for (const chunk of chunks) {
-    if (!chunk) continue;
-    const newline = chunk.indexOf("\n");
-    const key = newline === -1 ? chunk : chunk.slice(0, newline);
-    const value = newline === -1 ? null : chunk.slice(newline + 1);
+  if (chunks.length > 0 && chunks[chunks.length - 1] === "") chunks.pop();
+  for (let i = 0; i + 1 < chunks.length; i += 2) {
+    const scope = chunks[i];
+    const entry = chunks[i + 1];
+    if ((scope !== "local" && scope !== "worktree") || !entry) continue;
+    const newline = entry.indexOf("\n");
+    const key = newline === -1 ? entry : entry.slice(0, newline);
+    const value = newline === -1 ? null : entry.slice(newline + 1);
     if (!isWatchedGitConfigKey(key)) continue;
     const list = collected.get(key);
     if (list) list.push(value);
@@ -158,8 +195,9 @@ function parseNullDelimitedConfig(raw: string): SafeGitConfigSnapshot {
 }
 
 /**
- * Read only the repository's local/worktree git config (plus any files included
- * from it) without executing filters, hooks, fsmonitor, or other external commands.
+ * Read the repository's entire local/worktree git config (plus any files included
+ * from it, excluding only `branch.*.remote`, `branch.*.merge`, and `user.*`)
+ * without executing filters, hooks, fsmonitor, or other external commands.
  */
 export function readLocalGitConfigSnapshot(
   pointers: SafeGitWorktreePointers
@@ -185,6 +223,7 @@ export function readLocalGitConfigSnapshot(
         "core.hooksPath=/dev/null",
         "config",
         "--list",
+        "--show-scope",
         "--null",
         "--includes",
       ],
@@ -202,7 +241,7 @@ export function readLocalGitConfigSnapshot(
       `Refused git outside the sandbox: could not read local git config (${cause instanceof Error ? cause.message : "unknown error"}).`
     );
   }
-  return parseNullDelimitedConfig(raw);
+  return parseScopedNullDelimitedConfig(raw);
 }
 
 function arraysEqual(a: readonly (string | null)[], b: readonly (string | null)[]): boolean {
@@ -215,11 +254,13 @@ function arraysEqual(a: readonly (string | null)[], b: readonly (string | null)[
 
 export function diffGitConfigSnapshots(
   expected: SafeGitConfigSnapshot,
-  actual: SafeGitConfigSnapshot
+  actual: SafeGitConfigSnapshot,
+  configScope: SafeGitConfigScope = "full"
 ): string[] {
   const keys = new Set<string>([...Object.keys(expected.entries), ...Object.keys(actual.entries)]);
   const changed: string[] = [];
   for (const key of keys) {
+    if (configScope === "exec_only" && !isExecCapableGitConfigKey(key)) continue;
     const prev = expected.entries[key];
     const next = actual.entries[key];
     if (!prev || !next || !arraysEqual(prev, next)) {
@@ -255,25 +296,61 @@ export function readGitPointerFiles(record: SafeGitRecord): void {
 }
 
 /**
- * Re-read the repository's local/worktree config and refuse if any watched key
- * (`filter.*`, `core.sshCommand`, `credential.*`, `url.*`, `include.*`,
- * `includeIf.*`, `remote.*`) was added, removed, or modified since thread start,
- * or if the recorded snapshot is missing/invalid.
+ * Re-read the repository's local/worktree config and refuse if settings in the
+ * requested scope changed since thread start, or if the recorded snapshot is
+ * missing/invalid.
+ *
+ * - `"exec_only"`: refuse only on execution-capable settings (`filter.*`,
+ *   `diff.*`, `core.*`, `include.*`, `includeIf.*`), used for diffs/checkpoints.
+ * - `"full"` (default): compare the entire local/worktree git config (everything
+ *   except `branch.*.remote`, `branch.*.merge`, and `user.*`), used before push.
  */
-export function verifyWorktreeGitConfigUnchanged(record: SafeGitRecord): void {
+export function verifyWorktreeGitConfigUnchanged(
+  record: SafeGitRecord,
+  options?: VerifyWorktreeGitConfigOptions
+): void {
   if (!isValidSafeGitConfigSnapshot(record.gitConfigSnapshot)) {
     throw new SafeGitError(
       "Refused git outside the sandbox: stored git config snapshot is missing or invalid."
     );
   }
+  const scope: SafeGitConfigScope = options?.configScope ?? "full";
   const live = readLocalGitConfigSnapshot(record);
-  const changedKeys = diffGitConfigSnapshots(record.gitConfigSnapshot, live);
-  if (changedKeys.length > 0 || live.sha256 !== record.gitConfigSnapshot.sha256) {
-    const detail = changedKeys.length > 0 ? changedKeys.join(", ") : "snapshot hash mismatch";
+  const changedKeys = diffGitConfigSnapshots(record.gitConfigSnapshot, live, scope);
+  if (changedKeys.length > 0) {
     throw new SafeGitError(
-      `Refused git outside the sandbox: local git config changed since thread start (${detail}).`
+      `Refused git outside the sandbox: local git config changed since thread start (${changedKeys.join(", ")}).`,
+      changedKeys
     );
   }
+  if (scope === "full" && live.sha256 !== record.gitConfigSnapshot.sha256) {
+    throw new SafeGitError(
+      "Refused git outside the sandbox: local git config changed since thread start (snapshot hash mismatch)."
+    );
+  }
+}
+
+/**
+ * Capture a fresh local/worktree git config snapshot for an existing verified
+ * worktree record. Verifies pointer files first so hijacked `.git` pointers are
+ * never accepted. Call only after explicit thread-owner confirmation.
+ */
+export function acceptWorktreeGitConfig(record: SafeGitRecord): {
+  readonly record: SafeGitRecord;
+  readonly acceptedKeys: readonly string[];
+} {
+  readGitPointerFiles(record);
+  const live = readLocalGitConfigSnapshot(record);
+  const acceptedKeys = isValidSafeGitConfigSnapshot(record.gitConfigSnapshot)
+    ? diffGitConfigSnapshots(record.gitConfigSnapshot, live, "full")
+    : Object.keys(live.entries).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return {
+    record: {
+      ...record,
+      gitConfigSnapshot: live,
+    },
+    acceptedKeys,
+  };
 }
 
 export function runSafeGit(
@@ -282,7 +359,7 @@ export function runSafeGit(
   options?: RunSafeGitOptions
 ): string {
   readGitPointerFiles(record);
-  verifyWorktreeGitConfigUnchanged(record);
+  verifyWorktreeGitConfigUnchanged(record, { configScope: options?.configScope });
   const baseEnv = stripGitConfigEnv(options?.env ?? process.env);
   return execFileSync("git", [...SAFE_ARGS, ...args], {
     cwd: record.workTree,

@@ -16,12 +16,14 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import { Effect } from "effect";
 
 import {
+  acceptWorktreeGitConfig,
   isValidSafeGitConfigSnapshot,
   readLocalGitConfigSnapshot,
   runGitBeforeAgent,
   SafeGitError,
   verifyWorktreeGitConfigUnchanged,
   type SafeGitRecord,
+  type VerifyWorktreeGitConfigOptions,
 } from "./safe-git.js";
 
 export class CustomerWorkspaceError extends Error {
@@ -211,7 +213,8 @@ export function readWorktreeRecord(worktree: string): SafeGitRecord {
 /** Compare live git pointer files and local git config with the copy saved when the thread started. */
 export function assertWorktreeMatchesStoredRecord(
   sessionId: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: VerifyWorktreeGitConfigOptions
 ): SafeGitRecord {
   const stored = loadStoredWorktreeRecord(sessionId, env);
   let live: SafeGitRecord;
@@ -235,8 +238,56 @@ export function assertWorktreeMatchesStoredRecord(
       "The worktree git files are not the ones the runner saved."
     );
   }
-  verifyWorktreeGitConfigUnchanged(stored);
+  verifyWorktreeGitConfigUnchanged(stored, options);
   return stored;
+}
+
+/**
+ * Explicitly accept the current local/worktree git config for a thread and
+ * persist the refreshed snapshot. Enforces strict thread-owner verification
+ * (and org match when provided) and verifies worktree pointer files first.
+ */
+export function acceptSessionWorktreeGitConfig(input: {
+  readonly sessionId: string;
+  readonly ownerUserId: string;
+  readonly orgId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): {
+  readonly record: SafeGitRecord;
+  readonly acceptedKeys: readonly string[];
+} {
+  const env = input.env ?? process.env;
+  const sessionId = assertSessionId(input.sessionId);
+  const callerOwner = input.ownerUserId.trim();
+  if (!callerOwner) {
+    throw new CustomerWorkspaceError(
+      "owner_required",
+      "Only the thread owner may accept git config changes."
+    );
+  }
+  const sessionRow = readSessionWorktreeRecord({ sessionId, env });
+  const storedOwner = sessionRow?.ownerUserId?.trim() || "";
+  if (!storedOwner) {
+    throw new CustomerWorkspaceError(
+      "owner_required",
+      "This thread has no recorded owner; git config changes cannot be accepted."
+    );
+  }
+  if (storedOwner !== callerOwner) {
+    throw new CustomerWorkspaceError(
+      "owner_mismatch",
+      "Only the thread owner may accept git config changes."
+    );
+  }
+  const callerOrg = input.orgId?.trim() || "";
+  const storedOrg = sessionRow?.orgId?.trim() || "";
+  if (callerOrg && storedOrg && callerOrg !== storedOrg) {
+    throw new CustomerWorkspaceError("org_mismatch", "Runner org does not match this thread.");
+  }
+  const stored = loadStoredWorktreeRecord(sessionId, env);
+  const accepted = acceptWorktreeGitConfig(stored);
+  saveWorktreeRecord(sessionId, accepted.record, env);
+  return accepted;
 }
 
 function persistRecord(sessionId: string, worktree: string, env: NodeJS.ProcessEnv): void {
@@ -271,6 +322,8 @@ function ensureStoredWorktreeRecordIfWorktree(
 export function ensureProjectWorktree(input: {
   readonly projectFolder: string;
   readonly sessionId: string;
+  readonly orgId?: string | null;
+  readonly ownerUserId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): string {
   const env = input.env ?? process.env;
@@ -289,12 +342,14 @@ export function ensureProjectWorktree(input: {
   if (existsSync(worktree)) {
     if (!existsSync(worktreeRecordPath(sessionId, env))) persistRecord(sessionId, worktree, env);
     const existing = readSessionWorktrees(env).find((row) => row.sessionId === sessionId);
-    if (!existing?.startCommit) {
+    if (!existing?.startCommit || input.orgId || input.ownerUserId) {
       rememberSessionWorktree({
         sessionId,
         projectFolder: folder,
         worktree,
-        startCommit: gitHead(worktree),
+        startCommit: existing?.startCommit ?? gitHead(worktree),
+        orgId: input.orgId,
+        ownerUserId: input.ownerUserId,
         env,
       });
     }
@@ -308,6 +363,8 @@ export function ensureProjectWorktree(input: {
     projectFolder: folder,
     worktree,
     startCommit: gitHead(worktree),
+    orgId: input.orgId,
+    ownerUserId: input.ownerUserId,
     env,
   });
   return worktree;

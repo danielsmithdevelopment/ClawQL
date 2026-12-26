@@ -5,7 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { ensureProjectWorktree } from "./customer-workspace.js";
+import {
+  acceptSessionWorktreeGitConfig,
+  ensureProjectWorktree,
+  loadStoredWorktreeRecord,
+} from "./customer-workspace.js";
+import { SafeGitError, verifyWorktreeGitConfigUnchanged } from "./safe-git.js";
 import {
   clipDiffForEncodedEvent,
   diffSessionWorktree,
@@ -108,7 +113,63 @@ describe("runner worktree diff", () => {
     );
     const diff = diffSessionWorktree(worktree, null, env, "acs_filter_diff");
     expect(diff.changes).toEqual([]);
+    expect(diff.refused?.changedConfigKeys).toContain("filter.pwn.clean");
     expect(existsSync(marker)).toBe(false);
+  });
+
+  it("still diffs when customer adds remote.upstream.url while full push check refuses and names it", async () => {
+    const { root, project } = await gitRepo();
+    const env = { CLAWQL_HOME: root };
+    const worktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_remote_diff",
+      env,
+    });
+    await writeFile(join(worktree, "README.md"), "updated\n", "utf8");
+    execFileSync("git", ["remote", "add", "upstream", "https://example.com/upstream/app.git"], {
+      cwd: project,
+    });
+
+    const diff = diffSessionWorktree(worktree, null, env, "acs_remote_diff");
+    expect(diff.refused).toBeUndefined();
+    expect(diff.changes.some((change) => change.path === "README.md")).toBe(true);
+
+    const stored = loadStoredWorktreeRecord("acs_remote_diff", env);
+    expect(() => verifyWorktreeGitConfigUnchanged(stored, { configScope: "full" })).toThrow(
+      SafeGitError
+    );
+    expect(() => verifyWorktreeGitConfigUnchanged(stored, { configScope: "full" })).toThrow(
+      /remote\.upstream\.url/
+    );
+  });
+
+  it("refuses diff on planted core.askPass and resumes after owner accepts updated git config", async () => {
+    const { root, project } = await gitRepo();
+    const env = { CLAWQL_HOME: root };
+    const worktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_askpass_diff",
+      orgId: "org_live",
+      ownerUserId: "user_owner",
+      env,
+    });
+    await writeFile(join(worktree, "README.md"), "changed\n", "utf8");
+    execFileSync("git", ["config", "--local", "core.askPass", "/bin/false"], { cwd: project });
+
+    const refused = diffSessionWorktree(worktree, null, env, "acs_askpass_diff");
+    expect(refused.changes).toEqual([]);
+    expect(refused.refused?.changedConfigKeys).toContain("core.askpass");
+
+    acceptSessionWorktreeGitConfig({
+      sessionId: "acs_askpass_diff",
+      ownerUserId: "user_owner",
+      orgId: "org_live",
+      env,
+    });
+
+    const resumed = diffSessionWorktree(worktree, null, env, "acs_askpass_diff");
+    expect(resumed.refused).toBeUndefined();
+    expect(resumed.changes.some((change) => change.path === "README.md")).toBe(true);
   });
 
   it("parses a rename and a file name with a space using NUL output", async () => {

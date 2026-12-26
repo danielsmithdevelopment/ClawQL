@@ -170,6 +170,7 @@ export { createConsoleRunnerCore } from "./session-core.js";
 export type { ConsoleRunnerCore, ConsoleRunnerCoreOptions, LiveSession } from "./session-core.js";
 export { RUNNER_DISCONNECTED, RunnerDisconnectedError, runCloudClient } from "./cloud-client.js";
 export {
+  acceptSessionWorktreeGitConfig,
   assertProjectFolderAllowed,
   assertWorktreeMatchesStoredRecord,
   ensureProjectWorktree,
@@ -189,12 +190,14 @@ export {
 } from "./customer-workspace.js";
 export type { SessionWorktreeRecord } from "./customer-workspace.js";
 export {
+  EXEC_CAPABLE_GIT_CONFIG_PREFIXES,
   SafeGitError,
-  WATCHED_GIT_CONFIG_EXACT_KEYS,
-  WATCHED_GIT_CONFIG_PREFIXES,
+  acceptWorktreeGitConfig,
   agentGitEnv,
   computeGitConfigSnapshotHash,
   diffGitConfigSnapshots,
+  isExecCapableGitConfigKey,
+  isIgnoredGitConfigKey,
   isValidSafeGitConfigSnapshot,
   isWatchedGitConfigKey,
   readGitPointerFiles,
@@ -205,9 +208,11 @@ export {
 } from "./safe-git.js";
 export type {
   RunSafeGitOptions,
+  SafeGitConfigScope,
   SafeGitConfigSnapshot,
   SafeGitRecord,
   SafeGitWorktreePointers,
+  VerifyWorktreeGitConfigOptions,
 } from "./safe-git.js";
 export {
   diffSessionWorktree,
@@ -216,6 +221,11 @@ export {
   RUNNER_DIFF_MAX_FILE_BYTES,
   RUNNER_EVENT_MAX_BYTES,
   RUNNER_DIFF_SHORTENED,
+} from "./worktree-diff.js";
+export type {
+  RunnerWorktreeChange,
+  RunnerWorktreeDiffRefusal,
+  RunnerWorktreeDiffResult,
 } from "./worktree-diff.js";
 export {
   clearRunnerCredentials,
