@@ -26,19 +26,19 @@ const op = (id: string, specIndex = 0): Operation => ({
   specIndex,
 });
 
-const doc = (title: string): OpenAPIDoc =>
-  ({
-    openapi: "3.0.0",
-    info: { title, version: "1" },
-    paths: {
-      "/pets": {
-        get: {
-          operationId: "listPets",
-          responses: { "200": { description: "ok" } },
-        },
+const doc = (title: string): OpenAPIDoc => ({
+  openapi: "3.0.0",
+  info: { title, version: "1" },
+  paths: {
+    "/pets": {
+      get: {
+        operationId: "listPets",
+        responses: { "200": { description: "ok" } },
       },
     },
-  }) as OpenAPIDoc;
+  },
+  components: { schemas: {} },
+});
 
 describe("catalog-sqlite", () => {
   let dir: string;

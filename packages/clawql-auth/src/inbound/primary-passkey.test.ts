@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { createMemorySecretStore } from "../stores/memory.js";
@@ -101,8 +101,10 @@ describe("primaryPasskeyLoginEffect", () => {
       })
     );
     expect(missing._tag).toBe("Failure");
-    if (missing._tag === "Failure" && missing.cause._tag === "Fail") {
-      expect((missing.cause.error as PrimaryPasskeyError).reason).toBe("unknown_credential");
+    if (missing._tag === "Failure") {
+      expect((Cause.squash(missing.cause) as PrimaryPasskeyError).reason).toBe(
+        "unknown_credential"
+      );
     }
 
     await Effect.runPromise(
@@ -139,8 +141,8 @@ describe("primaryPasskeyLoginEffect", () => {
       })
     );
     expect(replay._tag).toBe("Failure");
-    if (replay._tag === "Failure" && replay.cause._tag === "Fail") {
-      expect((replay.cause.error as PrimaryPasskeyError).reason).toBe("challenge_consumed");
+    if (replay._tag === "Failure") {
+      expect((Cause.squash(replay.cause) as PrimaryPasskeyError).reason).toBe("challenge_consumed");
     }
   });
 });

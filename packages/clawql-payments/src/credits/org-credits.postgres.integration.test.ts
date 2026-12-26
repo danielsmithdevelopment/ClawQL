@@ -28,7 +28,7 @@ describe("org-credits file mode", () => {
     const home = await mkdtemp(join(tmpdir(), "clawql-org-credits-file-"));
     const previousUrl = process.env.CLAWQL_STATE_DATABASE_URL;
     delete process.env.CLAWQL_STATE_DATABASE_URL;
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...process.env,
       CLAWQL_HOME: home,
       CLAWQL_CREDITS_ENABLED: "1",

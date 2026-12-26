@@ -269,7 +269,7 @@ describe("CPC dashboard", () => {
             members: [],
             periodEndPolicy: "expire_to_pool",
             planId: "internal",
-            billingMode: "prepaid_credits",
+            billingMode: "credits_only",
             createdVia: "self_serve",
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),

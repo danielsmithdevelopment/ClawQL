@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import type { AuthEvent } from "../audit/auth-events.js";
@@ -103,8 +103,8 @@ describe("VaultDynamicSecretProvider", () => {
     });
     const exit = await Effect.runPromiseExit(provider.getDynamicSecret("database/creds/readonly"));
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect(exit.cause.error).toBeInstanceOf(VaultDynamicSecretError);
+    if (exit._tag === "Failure") {
+      expect(Cause.squash(exit.cause)).toBeInstanceOf(VaultDynamicSecretError);
     }
   });
 });

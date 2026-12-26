@@ -2,6 +2,38 @@
 
 Hosted gateway startup needs NATS. Set `NATS_URL` or `CLAWQL_NATS_URL` to a `tls://` or `wss://` address, and set NATS credentials with `CLAWQL_NATS_USER` and `CLAWQL_NATS_PASS`, or `CLAWQL_NATS_TOKEN`, or `CLAWQL_NATS_CREDS_FILE`. Do not set `CLAWQL_NATS_ALLOW_INSECURE` on a hosted deployment. That flag is only for the journey and staging compose stacks, which use a local `nats://` server with no login.
 
+## Staging validation and deploy by digest (before DNS)
+
+Do not run production steps until Daniel approves the staging digest.
+
+1. Confirm staging matches production chart values (`manifests/charts/clawql-mcp/values-managed-production.yaml` plus staging overlay: managed multi-tenant, origins, state and pending database URL secrets, passkey RP ID, Vault address, NATS TLS with credentials, and no `CLAWQL_NATS_ALLOW_INSECURE`). See [`staging-environment.md`](./staging-environment.md).
+2. Run `ontologiql state migrate --from-files --dry-run` against staging with a throwaway database and fix any count or hash mismatches.
+3. Start `.github/workflows/deploy-console.yml` manually via `workflow_dispatch` (the workflow has no `push:` trigger):
+   - Use `deploy_target=staging` to build, Trivy-scan, push to `ghcr.io/danielsmithdevelopment/clawql-dashboard`, sign with Cosign keyless OIDC, and deploy to `staging` by immutable `sha256:...` digest (`dashboard.image.digest`).
+   - Use `deploy_target=staging-and-production` (on `main`) when ready to hold the verified digest at the protected `production` environment gate after staging passes.
+4. Confirm the workflow's automatic post-deploy health checks pass on staging (`kubectl rollout status`, running Deployment image matches `ghcr.io/danielsmithdevelopment/clawql-dashboard@sha256:...`, `GET /api/k8s/health` returns `200` with `syncAllowed: false`, `GET /api/status` returns `200` with `console: true` and `ok: true`, and `GET /api/e2e/reset` returns `404`). If any step fails, the workflow rolls back the Helm release automatically to the last deployed revision.
+5. On staging, run the T22 Part 1 journey checks: sign-up, add a model key, pair a computer, and complete one Agent Chat turn.
+
+## Production deploy (Daniel approval required)
+
+1. Approve the protected `production` GitHub environment for the `deploy-console.yml` run whose staging digest passed T22 Part 1.
+2. Confirm the workflow verifies the Cosign signature and deploys the **same `sha256:...` image digest** tested on staging, then passes rollout status and health checks (`/api/k8s/health`, `/api/status`, and `/api/e2e/reset` returning `404`).
+3. Run post-deploy smoke on production: sign-in, Agent Chat cloud-model turn, and runner connection count in monitoring.
+4. Point `ontologiql.com`, `cloud.ontologiql.com`, and `docs.ontologiql.com` per the T41 DNS runbook.
+
+## Rollback
+
+1. If a rollout or post-deploy health check fails during `.github/workflows/deploy-console.yml`, `scripts/deploy/deploy-console-helm.sh` automatically runs `helm rollback` to the previous deployed Helm revision and fails the job.
+2. To roll back manually after a deploy has completed, start `.github/workflows/deploy-console.yml` via `workflow_dispatch` on `main` with `deploy_target=production-rollback` and `image_digest=sha256:<previous-digest>` from the last green `deploy-console` run, then approve the `production` environment.
+3. Confirm any database schema change was additive only; if not, restore Postgres from the last continuous backup before retrying.
+4. Re-run sign-in, `/api/k8s/health`, `/api/status`, and Agent Chat smoke on the rolled-back digest.
+
+## Undo DNS
+
+1. Keep DNS TTL low until production is stable.
+2. Revert the Cloudflare and origin records for `ontologiql.com`, `cloud.ontologiql.com`, and `docs.ontologiql.com` to the prior addresses documented in the T41 DNS runbook.
+3. Expect propagation within one TTL window and verify traffic resolves back to the previous target before closing the incident.
+
 ## Billing (live Stripe)
 
 Agents must not run live mode. Only Daniel runs live Stripe setup.

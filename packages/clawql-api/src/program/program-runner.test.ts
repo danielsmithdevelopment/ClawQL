@@ -105,7 +105,7 @@ describe("parseProgramPlanEffect", () => {
       )
     );
     expect("ok" in plan && plan.ok === false).toBe(false);
-    if ("ok" in plan && plan.ok === false) throw new Error("unexpected");
+    if ("ok" in plan) throw new Error("unexpected");
     expect(plan.mode).toBe("parallel");
     expect(plan.calls).toHaveLength(2);
     expect(plan.kind).toBe("plan");
@@ -131,7 +131,7 @@ describe("parseProgramPlanEffect", () => {
       )
     );
     expect("ok" in plan && plan.ok === false).toBe(false);
-    if ("ok" in plan && plan.ok === false) throw new Error("unexpected");
+    if ("ok" in plan) throw new Error("unexpected");
     expect(plan.calls[0]).toMatchObject({ tool: "sleep", durationMs: 10 });
   });
 
@@ -146,7 +146,7 @@ describe("parseProgramPlanEffect", () => {
       )
     );
     expect("ok" in plan && plan.ok === false).toBe(false);
-    if ("ok" in plan && plan.ok === false) throw new Error("unexpected");
+    if ("ok" in plan) throw new Error("unexpected");
     expect(plan.calls[0]).toMatchObject({ tool: "await_approval", executionId: "pex_1" });
   });
 
@@ -174,7 +174,7 @@ describe("parseProgramPlanEffect", () => {
       )
     );
     expect("ok" in plan && plan.ok === false).toBe(false);
-    if ("ok" in plan && plan.ok === false) throw new Error("unexpected");
+    if ("ok" in plan) throw new Error("unexpected");
     expect(plan.calls[0]).toMatchObject({ tool: "model_call", prompt: "hi", model: "m1" });
   });
 

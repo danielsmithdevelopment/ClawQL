@@ -233,7 +233,8 @@ describe("memory-db", () => {
     await expect(loadVaultMerkleSnapshotFromDb(dir)).resolves.toMatchObject({ leafCount: 1 });
     const snap = getCuckooMetricsSnapshot();
     expect(snap.rebuildCount).toBe(1);
-    expect(snap.lastRebuild?.chunkKeyCount).toBeGreaterThanOrEqual(1);
+    const lastRebuild = snap.lastRebuild as { chunkKeyCount?: number } | null | undefined;
+    expect(lastRebuild?.chunkKeyCount).toBeGreaterThanOrEqual(1);
   });
 
   it("CLAWQL_CUCKOO_METRICS verifies maybe lookups against vault_chunk", async () => {

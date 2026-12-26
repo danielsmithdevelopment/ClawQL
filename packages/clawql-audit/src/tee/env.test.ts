@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { createWormTeeSignerFromEnvEffect } from "./env.js";
-import { verifyTEESignature } from "./signer.js";
+import { verifyTEESignature, type TEEAttestationReport } from "./signer.js";
 
 describe("createWormTeeSignerFromEnvEffect", () => {
   afterEach(() => {
@@ -35,7 +35,10 @@ describe("createWormTeeSignerFromEnvEffect", () => {
       sessionId: "env-tee",
       teeSignature: sig,
     };
-    const withKeys = signer as { publicKeyPem: string; attestation: { platform: string } };
+    const withKeys = signer as unknown as {
+      publicKeyPem: string;
+      attestation: TEEAttestationReport;
+    };
     const ok = await Effect.runPromise(
       verifyTEESignature(entry, withKeys.publicKeyPem, withKeys.attestation)
     );

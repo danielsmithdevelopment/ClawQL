@@ -105,6 +105,7 @@ describe("spec-search", () => {
         parameters: {
           limit: { location: "query", required: false, type: "integer", description: "n" },
         },
+        scopes: [],
       } as Operation,
     ];
     const hits = searchOperations(operations, "widget", 1);
@@ -130,6 +131,7 @@ describe("spec-search", () => {
     const catalog = buildSearchCatalogMeta(all.length, all.length, {
       operation: all.length,
       skill: 0,
+      doc: 0,
     });
     expect(catalog.catalogStatus).toBe("complete");
     expect(catalog.message).toBe("COMPLETE");

@@ -122,6 +122,7 @@ describe("executeProposeSeedRevisionFromEvalEffect", () => {
     );
 
     expect(res.ok).toBe(true);
+    if (!("action" in res)) throw new Error("expected proposed revision result");
     expect(res.action).toBe("proposed");
     expect(res.dryRun).toBe(true);
     expect(

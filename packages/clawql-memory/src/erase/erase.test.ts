@@ -336,7 +336,9 @@ describe("runMemoryErase", () => {
     });
 
     const wormEvents: MemoryWormEvent[] = [];
-    const unreg = registerMemoryWormSink((e) => wormEvents.push(e));
+    const unreg = registerMemoryWormSink((e) => {
+      wormEvents.push(e);
+    });
     const erased = await runMemoryErase({ path });
     unreg();
     expect(erased.ok).toBe(true);
@@ -404,7 +406,9 @@ describe("runMemoryErase", () => {
     expect(raw).toContain("CLAWQL_ENCRYPTED_V1:");
 
     const wormEvents: MemoryWormEvent[] = [];
-    const unreg = registerMemoryWormSink((e) => wormEvents.push(e));
+    const unreg = registerMemoryWormSink((e) => {
+      wormEvents.push(e);
+    });
     const erased = await runMemoryErase({ path, correlationId: "u3-test" });
     unreg();
     expect(erased.ok).toBe(true);

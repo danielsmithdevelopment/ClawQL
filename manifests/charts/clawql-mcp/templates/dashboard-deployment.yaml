@@ -1,4 +1,8 @@
 {{- if .Values.dashboard.enabled -}}
+{{- $dashDigest := trim (.Values.dashboard.image.digest | default "") -}}
+{{- if and $dashDigest (not (regexMatch "^sha256:[0-9a-f]{64}$" $dashDigest)) -}}
+{{- fail (printf "dashboard.image.digest must match ^sha256:[0-9a-f]{64}$ (got %q)" $dashDigest) -}}
+{{- end -}}
 {{- /* V1 / audit 8.01 — cluster dashboard must never ship harness / mock flags. */ -}}
 {{- $v1Forbidden := list "CLAWQL_E2E_HARNESS" "CLAWQL_MANAGED_AUTH_MOCK" "CLAWQL_DESKTOP_MANAGED_FIXTURE" -}}
 {{- range (.Values.dashboard.extraEnv | default list) -}}
@@ -167,7 +171,11 @@ spec:
         {{- toYaml (.Values.dashboard.podSecurityContext | default dict) | nindent 8 }}
       containers:
         - name: dashboard
+          {{- if $dashDigest }}
+          image: "{{ .Values.dashboard.image.repository }}@{{ $dashDigest }}"
+          {{- else }}
           image: "{{ .Values.dashboard.image.repository }}:{{ .Values.dashboard.image.tag }}"
+          {{- end }}
           imagePullPolicy: {{ .Values.dashboard.image.pullPolicy }}
           securityContext:
             {{- toYaml (.Values.dashboard.securityContext | default dict) | nindent 12 }}

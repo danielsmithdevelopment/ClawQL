@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   isPathInsideHome,
   orgIdFromStatePath,
-  resolveStateHome,
   resolveStateNamespace,
   shouldUsePostgresJsonState,
 } from "./postgres-json-state.js";
@@ -191,12 +190,6 @@ describe("postgres json state path helpers", () => {
       )
     ).toBe(true);
     expect(
-      shouldUsePostgresJsonState(
-        "/home/clawql/orgs/org-a/Dashboard/agent-chat-cloud-turn/acs_1.json",
-        env
-      )
-    ).toBe(true);
-    expect(
       shouldUsePostgresJsonState("/home/clawql/Payments/credits-balances/org_a.json", env)
     ).toBe(true);
     expect(
@@ -228,13 +221,19 @@ describe("postgres json state path helpers", () => {
     );
   });
 
-  it("uses CLAWQL_STATE_HOME as the Postgres namespace when set", () => {
-    const env = {
-      CLAWQL_HOME: "/var/clawql/host-a",
-      CLAWQL_STATE_HOME: "/var/clawql/shared-cluster",
-    };
-    expect(resolveStateHome(env)).toBe("/var/clawql/host-a");
-    expect(resolveStateNamespace(env)).toBe("/var/clawql/shared-cluster");
-    expect(resolveStateNamespace({ CLAWQL_HOME: "/var/clawql/host-a" })).toBe("/var/clawql/host-a");
+  it("uses CLAWQL_STATE_HOME when set and falls back to CLAWQL_HOME", () => {
+    expect(resolveStateNamespace({ CLAWQL_HOME: "/tmp/server-a" })).toBe("/tmp/server-a");
+    expect(
+      resolveStateNamespace({
+        CLAWQL_HOME: "/tmp/server-a",
+        CLAWQL_STATE_HOME: "cluster-shared",
+      })
+    ).toBe("cluster-shared");
+    expect(
+      resolveStateNamespace({
+        CLAWQL_HOME: "/tmp/server-b",
+        CLAWQL_STATE_HOME: "cluster-shared",
+      })
+    ).toBe("cluster-shared");
   });
 });

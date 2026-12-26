@@ -767,6 +767,9 @@ jobs:
       - name: Typecheck & build
         run: npm run build
 
+      - name: Typecheck all workspace packages
+        run: npm run typecheck:packages
+
       - name: Assert dist registers cache + audit (non-negotiable MCP)
         run: bash scripts/ci/assert-dist-mcp-nonnegotiable-tools.sh
 
@@ -1029,7 +1032,8 @@ jobs:
             npx vitest run \
               src/lib/managed/live/runners-postgres-race.test.ts \
               src/lib/managed/live/org-export.postgres.integration.test.ts \
-              src/lib/managed/live/agent-session-journal.postgres.integration.test.ts
+              src/lib/managed/live/agent-session-journal.postgres.integration.test.ts \
+              src/lib/managed/live/two-server.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:

@@ -69,6 +69,7 @@ export function encryptAgentSessionThread(
       delete next[field];
     }
   }
+  next.queuedCount = Array.isArray(secrets.queued) ? secrets.queued.length : 0;
   next.encryptedSecrets = encryptConnectionSecret(
     JSON.stringify(secrets),
     env,
