@@ -176,6 +176,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
   readonly repositoryId?: string | null;
   readonly requestedFullName?: string | null;
   readonly memoryEnabled?: boolean;
+  readonly attachedNotePaths?: readonly string[];
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     if (!isHostedExecutionBlocked(input.env)) {
@@ -288,6 +289,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       providerKind: "coding-agent",
       providerId: input.provider.id,
       env: input.env,
+      attachedNotePaths: input.attachedNotePaths,
       memoryEnabled: effectiveMemoryEnabled,
     });
     if (turnMemory.error) {

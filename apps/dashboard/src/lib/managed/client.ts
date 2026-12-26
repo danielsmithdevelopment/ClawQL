@@ -295,6 +295,10 @@ export async function uploadManagedMemoryFile(
   source: "live";
   upload: ManagedMemoryUpload;
   notePath: string;
+  originalPath?: string;
+  needsTextRecognition?: boolean;
+  truncated?: boolean;
+  notice?: string;
 }> {
   const form = new FormData();
   form.append("file", file);
@@ -308,6 +312,10 @@ export async function uploadManagedMemoryFile(
     source?: "live";
     upload?: ManagedMemoryUpload;
     notePath?: string;
+    originalPath?: string;
+    needsTextRecognition?: boolean;
+    truncated?: boolean;
+    notice?: string;
     error?: string;
     maxBytes?: number;
   };
@@ -323,6 +331,12 @@ export async function uploadManagedMemoryFile(
     source: body.source ?? "live",
     upload: body.upload,
     notePath: body.notePath,
+    ...(body.originalPath ? { originalPath: body.originalPath } : {}),
+    ...(typeof body.needsTextRecognition === "boolean"
+      ? { needsTextRecognition: body.needsTextRecognition }
+      : {}),
+    ...(typeof body.truncated === "boolean" ? { truncated: body.truncated } : {}),
+    ...(body.notice ? { notice: body.notice } : {}),
   };
 }
 
@@ -1277,6 +1291,7 @@ export async function sendManagedAgentChat(input: {
   runnerId?: string | null;
   projectId?: string | null;
   memoryEnabled?: boolean;
+  attachedNotePaths?: readonly string[];
 }): Promise<{
   session: ManagedAgentChatSession;
   source: "live";

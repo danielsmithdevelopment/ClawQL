@@ -34,6 +34,13 @@ export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Prom
     { env: process.env }
   );
 
+  const attachedNotePaths = Array.isArray(body.attachedNotePaths)
+    ? body.attachedNotePaths
+        .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
+        .map((value) => value.trim())
+        .slice(0, 12)
+    : undefined;
+
   const exit = await Effect.runPromiseExit(
     sendAgentChatTurnEffect({
       prompt: body.prompt ?? "",
@@ -50,6 +57,7 @@ export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Prom
       repositoryId: body.repositoryId?.trim() || null,
       runnerId: body.runnerId?.trim() || null,
       projectId: body.projectId?.trim() || null,
+      ...(attachedNotePaths && attachedNotePaths.length > 0 ? { attachedNotePaths } : {}),
       ...(typeof body.memoryEnabled === "boolean" ? { memoryEnabled: body.memoryEnabled } : {}),
     })
   );

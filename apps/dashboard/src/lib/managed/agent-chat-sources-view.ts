@@ -15,12 +15,18 @@ export function sourcesToggleLabel(count: number): string {
 }
 
 export function memorySourceHref(
-  source: Pick<ManagedAgentChatTurnSource, "notePath" | "page">
+  source: Pick<ManagedAgentChatTurnSource, "notePath" | "page"> & {
+    readonly snippet?: string | null;
+  }
 ): string {
   const qs = new URLSearchParams();
   qs.set("note", source.notePath);
   if (typeof source.page === "number" && Number.isFinite(source.page)) {
     qs.set("page", String(source.page));
+  }
+  const passage = source.snippet?.replace(/[…]+$/g, "").trim();
+  if (passage && passage.length >= 4) {
+    qs.set("passage", passage.slice(0, 140));
   }
   return `/memory?${qs.toString()}`;
 }

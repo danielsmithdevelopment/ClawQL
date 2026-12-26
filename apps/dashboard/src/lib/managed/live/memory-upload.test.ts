@@ -114,7 +114,10 @@ describe("memory console upload", () => {
 
   it("extracts text from Word-like PDF fixture via pdfjs-dist", async () => {
     const pdf = await readFile(join(fixturesDir, "word-like-renewal.pdf"));
-    const text = await extractPdfPlaintext(pdf);
+    const extracted = await extractPdfPlaintext(pdf);
+    const text = extracted.pages.map((p) => p.text).join("\n");
+    expect(extracted.pages.length).toBeGreaterThanOrEqual(1);
+    expect(extracted.truncated).toBe(false);
     expect(text).toContain("escrow holdback");
     expect(text).toContain("Renewal Terms");
     expect(text.toLowerCase()).not.toContain("no extractable text");
@@ -124,7 +127,8 @@ describe("memory console upload", () => {
     const pdf = await readFile(join(fixturesDir, "word-like-renewal.pdf"));
     // maxPages=0 would be clamped by getter; pass opts directly.
     const empty = await extractPdfPlaintext(pdf, { maxPages: 0, timeoutMs: 30_000 });
-    expect(empty).toBe("");
+    expect(empty.pages).toEqual([]);
+    expect(empty.truncated).toBe(true);
     // Immediate deadline → stop before pages.
     let t = 1_000_000;
     const timedOut = await extractPdfPlaintext(pdf, {
@@ -135,12 +139,14 @@ describe("memory console upload", () => {
         return t;
       },
     });
-    expect(timedOut).toBe("");
+    expect(timedOut.pages).toEqual([]);
+    expect(timedOut.truncated).toBe(true);
   });
 
   it("extracts text from Google Docs–style PDF fixture via pdfjs-dist", async () => {
     const pdf = await readFile(join(fixturesDir, "google-docs-msa.pdf"));
-    const text = await extractPdfPlaintext(pdf);
+    const extracted = await extractPdfPlaintext(pdf);
+    const text = extracted.pages.map((p) => p.text).join("\n");
     expect(text).toContain("googledocs-msa-confidentiality-clause-991");
     expect(text).toContain("Vendor Master Service Agreement");
     expect(text.toLowerCase()).not.toContain("no extractable text");

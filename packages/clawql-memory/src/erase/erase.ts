@@ -152,15 +152,61 @@ function causeMessage(cause: Cause.Cause<unknown>): string {
   return String(squashed);
 }
 
+const DOCUMENT_ORIGINAL_REF_RE = /\bDocuments\/[a-f0-9]{64}\.[a-z0-9]{1,12}\b/gi;
+
+function extractDocumentOriginalRefs(text: string): string[] {
+  const out = new Set<string>();
+  for (const match of text.matchAll(DOCUMENT_ORIGINAL_REF_RE)) {
+    if (match[0]) out.add(match[0]);
+  }
+  return [...out];
+}
+
+async function deleteUnreferencedDocumentOriginals(
+  vault: string,
+  candidates: readonly string[]
+): Promise<void> {
+  if (candidates.length === 0) return;
+  const { listVaultMarkdownRelPaths } = await import("../vault/slug-index.js");
+  const stillReferenced = new Set<string>();
+  try {
+    const remainingPaths = await listVaultMarkdownRelPaths(vault, "Memory", 0);
+    for (const rel of remainingPaths) {
+      try {
+        const text = await readVaultTextFile(vault, rel);
+        for (const ref of extractDocumentOriginalRefs(text)) {
+          stillReferenced.add(ref.toLowerCase());
+        }
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    // If we cannot scan Memory/, stay conservative and avoid deleting shared originals.
+    return;
+  }
+  for (const originalRel of candidates) {
+    if (stillReferenced.has(originalRel.toLowerCase())) continue;
+    try {
+      const absOriginal = resolveVaultPath(vault, originalRel);
+      await unlink(absOriginal);
+    } catch {
+      // Missing original is already gone.
+    }
+  }
+}
+
 /** Absolute IO inside the vault write lock (Promise only at this host edge). */
 async function eraseUnderVaultLock(
   vault: string,
   rel: string,
   state: EraseLockState
 ): Promise<void> {
+  let referencedOriginals: string[] = [];
   try {
     const body = await readVaultTextFile(vault, rel);
     state.contentHash = sha256Hex(body);
+    referencedOriginals = extractDocumentOriginalRefs(body);
   } catch {
     try {
       const raw = await readVaultFileRaw(vault, rel);
@@ -207,6 +253,10 @@ async function eraseUnderVaultLock(
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     if (!/ENOENT|no such file/i.test(msg)) throw e;
+  }
+
+  if (referencedOriginals.length > 0) {
+    await deleteUnreferencedDocumentOriginals(vault, referencedOriginals);
   }
 
   if (state.noteId) {

@@ -1,0 +1,56 @@
+/**
+ * T16 step 8 — Authenticated original document serving route.
+ *
+ * Enforces session authentication, org isolation (org B gets 404), and T43
+ * `canReadNote` visibility on the linked note. Sends `Content-Disposition` and
+ * `X-Content-Type-Options: nosniff` and never renders uploaded HTML/SVG.
+ */
+import { Effect } from "effect";
+import { NextResponse } from "next/server";
+
+import { requireManagedOrgSession } from "@/lib/api-auth";
+import { isManagedConsole } from "@/lib/console-surface";
+import { resolveReadableOriginalDocumentEffect } from "@/lib/managed/live/memory-upload";
+
+export const runtime = "nodejs";
+
+export async function GET(req: Request) {
+  if (!isManagedConsole()) {
+    return NextResponse.json({ error: "Managed console only" }, { status: 404 });
+  }
+  const auth = await requireManagedOrgSession(req);
+  if (!auth.ok) return auth.response;
+
+  const url = new URL(req.url);
+  const notePath = url.searchParams.get("notePath")?.trim() || null;
+  const uploadId = url.searchParams.get("uploadId")?.trim() || null;
+  const download = url.searchParams.get("download") === "1";
+
+  if (!notePath && !uploadId) {
+    return NextResponse.json({ error: "notePath or uploadId is required" }, { status: 400 });
+  }
+
+  const resolved = await Effect.runPromise(
+    resolveReadableOriginalDocumentEffect({
+      orgId: auth.session.orgId,
+      requesterUserId: auth.session.userId,
+      notePath,
+      uploadId,
+      download,
+    })
+  ).catch(() => null);
+
+  if (!resolved) {
+    return NextResponse.json({ error: "Document not found" }, { status: 404 });
+  }
+
+  return new NextResponse(new Uint8Array(resolved.bytes), {
+    status: 200,
+    headers: {
+      "Content-Type": resolved.contentType,
+      "Content-Disposition": resolved.contentDisposition,
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store",
+    },
+  });
+}

@@ -129,6 +129,7 @@ import {
   saveManagedAgentChatToMemory,
   sendManagedAgentChat,
   setManagedAgentChatMemoryEnabled,
+  uploadManagedMemoryFile,
   fetchManagedPairedComputers,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
@@ -150,6 +151,7 @@ import { AgentChatSidePanes } from "@/components/managed/agent-chat/AgentChatSid
 import { AgentChatThreadList } from "@/components/managed/agent-chat/AgentChatThreadList";
 import {
   AgentChatPageModelProvider,
+  type AgentChatAttachment,
   type AgentChatPageModel,
   type AgentChatSavedMemoryNotice,
   type AgentChatSaveMemoryDraft,
@@ -205,6 +207,7 @@ export function AgentChatPage() {
   const [newThreadMemoryEnabled, setNewThreadMemoryEnabled] = useState(true);
   const [saveMemoryDraft, setSaveMemoryDraft] = useState<AgentChatSaveMemoryDraft>(null);
   const [savedMemoryNotice, setSavedMemoryNotice] = useState<AgentChatSavedMemoryNotice>(null);
+  const [attachments, setAttachments] = useState<AgentChatAttachment[]>([]);
   const [partialSessionId, setPartialSessionId] = useState<string | null>(null);
   if (partialSessionId !== selectedId) {
     setPartialSessionId(selectedId);
@@ -745,6 +748,48 @@ export function AgentChatPage() {
     }
   }
 
+  async function onAttachFiles(files: readonly File[]) {
+    if (files.length === 0) return;
+    setError(null);
+    for (const file of files) {
+      const id = `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      setAttachments((prev) => [
+        ...prev,
+        { id, filename: file.name || "document", status: "uploading" },
+      ]);
+      try {
+        setAttachments((prev) =>
+          prev.map((row) => (row.id === id ? { ...row, status: "reading" } : row))
+        );
+        const uploaded = await uploadManagedMemoryFile(file, "private");
+        setAttachments((prev) =>
+          prev.map((row) =>
+            row.id === id
+              ? {
+                  ...row,
+                  status: "ready",
+                  notePath: uploaded.notePath,
+                  notice: uploaded.notice,
+                  needsTextRecognition: uploaded.needsTextRecognition,
+                }
+              : row
+          )
+        );
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Could not attach this file.";
+        setAttachments((prev) =>
+          prev.map((row) => (row.id === id ? { ...row, status: "failed", error: message } : row))
+        );
+      }
+    }
+  }
+
+  function onRemoveAttachment(id: string) {
+    setAttachments((prev) => prev.filter((row) => row.id !== id));
+  }
+
+  const attachmentsReady = attachments.every((row) => row.status === "ready");
+
   const boundProviderId =
     selected?.providerId && !composingNew && !changeAgent ? selected.providerId : providerId;
   const selectedProvider = providers.find((provider) => provider.id === boundProviderId) ?? null;
@@ -791,6 +836,7 @@ export function AgentChatPage() {
     boundProviderId &&
     boundModelId &&
     selectedProvider &&
+    attachmentsReady &&
     (!needsRepository || repositoryReady) &&
     (hostExecution || !codingAgentSelected || !composingNew || Boolean(runnerId))
   );
@@ -803,6 +849,9 @@ export function AgentChatPage() {
     setBusy(true);
     setError(null);
     try {
+      const attachedNotePaths = attachments
+        .filter((row) => row.status === "ready" && row.notePath)
+        .map((row) => row.notePath!);
       const res = await sendManagedAgentChat({
         prompt,
         sessionId: composingNew ? undefined : selected?.id,
@@ -819,8 +868,10 @@ export function AgentChatPage() {
         repositoryId: composingNew && repositoryReady ? repoId : null,
         runnerId: hostExecution ? null : runnerId || selected?.runnerId || null,
         projectId: hostExecution ? null : projectId || selected?.projectId || null,
+        ...(attachedNotePaths.length > 0 ? { attachedNotePaths } : {}),
         ...(composingNew || !selected ? { memoryEnabled: newThreadMemoryEnabled } : {}),
       });
+      setAttachments([]);
       let session = res.session;
       if (res.browserComplete) {
         localCompleteInFlight.current = session.id;
@@ -1166,6 +1217,10 @@ export function AgentChatPage() {
     setSavedMemoryNotice,
     onOpenSaveToMemory,
     onConfirmSaveToMemory,
+    attachments,
+    attachmentsReady,
+    onAttachFiles,
+    onRemoveAttachment,
   };
 
   return (
