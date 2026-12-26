@@ -299,9 +299,7 @@ export type ControlResultRunnerEvent = {
 };
 
 export type RunnerToConsoleEvent =
-  | RunnerToConsoleEventFromSchema
-  | CheckpointCreatedRunnerEvent
-  | ControlResultRunnerEvent;
+  RunnerToConsoleEventFromSchema | CheckpointCreatedRunnerEvent | ControlResultRunnerEvent;
 
 export const ConsoleToRunnerEnvelopeSchema = Schema.Struct({
   protocolVersion: Schema.Literal(CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION),
