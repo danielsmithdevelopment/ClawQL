@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
+import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
@@ -37,7 +38,7 @@ export function SettingsPage() {
   const [section, setSection] = useState<Section>("general");
   const searchParams = useSearchParams();
   const e2eRole = searchParams.get("e2eRole");
-  const memberReadOnly = e2eRole === "member";
+  const memberReadOnly = e2eRole === "member" || !/admin|owner/i.test(session.role);
   const [settings, setSettings] = useState<ManagedSettingsBundle | null>(null);
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
   const [nameDraft, setNameDraft] = useState(orgName);
@@ -248,6 +249,7 @@ export function SettingsPage() {
 
         {section === "privacy" ? (
           <div className="space-y-4" data-testid="settings-privacy">
+            <DocumentDataPolicySection readOnly={memberReadOnly} />
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-slate-900">Retention</h2>

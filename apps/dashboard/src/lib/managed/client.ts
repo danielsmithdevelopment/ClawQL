@@ -229,9 +229,67 @@ export async function fetchManagedMemory(input?: {
   return getJson(`/api/managed/memory${qs ? `?${qs}` : ""}`);
 }
 
+export async function fetchManagedDocumentDataPolicy(): Promise<{
+  policy: import("clawql-core/data-policy").DocumentDataPolicy;
+  needsAdminChoice: boolean;
+  policyLoadFailed?: boolean;
+}> {
+  return getJson("/api/managed/data-policy");
+}
+
+export async function saveManagedDocumentDataPolicy(input: {
+  documents: import("clawql-core/data-policy").DocumentDataPolicy["documents"];
+  allowedProviders: readonly string[];
+}): Promise<import("clawql-core/data-policy").DocumentDataPolicy> {
+  const res = await fetch("/api/managed/data-policy", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    policy?: import("clawql-core/data-policy").DocumentDataPolicy;
+    error?: string;
+  };
+  if (!res.ok || !body.policy) {
+    throw new Error(body.error || `Could not save document policy (${res.status})`);
+  }
+  return body.policy;
+}
+
+export async function setManagedMemoryUploadLocalOnly(input: {
+  notePath: string;
+  localOnly: boolean;
+}): Promise<{ ok: true; notePath: string; localOnly: boolean; labels: readonly string[] }> {
+  const res = await fetch("/api/managed/memory", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "set_upload_local_only",
+      notePath: input.notePath,
+      localOnly: input.localOnly,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: true;
+    notePath?: string;
+    localOnly?: boolean;
+    labels?: readonly string[];
+    error?: string;
+  };
+  if (!res.ok || !body.ok || !body.notePath) {
+    throw new Error(body.error || `Could not update upload (${res.status})`);
+  }
+  return {
+    ok: true,
+    notePath: body.notePath,
+    localOnly: body.localOnly === true,
+    labels: body.labels ?? [],
+  };
+}
+
 export async function uploadManagedMemoryFile(
   file: File,
-  visibility: "org" | "private" = "org",
+  visibility: "org" | "private" = "org"
 ): Promise<{
   ok: true;
   source: "live";
