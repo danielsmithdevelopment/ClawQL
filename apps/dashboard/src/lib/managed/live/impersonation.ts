@@ -12,6 +12,7 @@ import {
   readJsonObjectFile,
   resolveStateHome,
   shouldUsePostgresJsonState,
+  stateDatabaseUrl,
   stateSystemDatabaseUrl,
   updateJsonObject,
 } from "clawql-core";
@@ -51,10 +52,6 @@ const historyRef = Ref.makeUnsafe<SupportImpersonation[]>([]);
 const auditRuntimeByOrgRef = Ref.makeUnsafe<Map<string, ManagedAuditRuntimeEntry[]>>(new Map());
 
 const IMPERSONATION_STATE_SEGMENTS = ["Dashboard", "support-impersonation.json"] as const;
-const IMPERSONATION_DURABLE_AUDIT_SEGMENTS = [
-  "Dashboard",
-  "support-impersonation-audit.json",
-] as const;
 const MANAGED_AUDIT_RUNTIME_SEGMENTS = ["Dashboard", "managed-audit-runtime.json"] as const;
 
 type ImpersonationStateFile = {
@@ -64,8 +61,10 @@ type ImpersonationStateFile = {
 
 export type DurableImpersonationAuditRecord = Record<string, unknown> & {
   readonly writtenAt: string;
-  readonly contentHash: string;
-  readonly prevHash?: string;
+  readonly contentHash?: string;
+  readonly hash?: string;
+  readonly prev_hash?: string;
+  readonly seq?: number;
 };
 
 function canUsePostgresStore(storePath: string, env: NodeJS.ProcessEnv): boolean {
@@ -87,12 +86,6 @@ function asManagedAuditRuntimeEntries(
   raw: Record<string, unknown> | null
 ): ManagedAuditRuntimeEntry[] {
   return Array.isArray(raw?.entries) ? (raw.entries as ManagedAuditRuntimeEntry[]) : [];
-}
-
-function asDurableImpersonationAuditEntries(
-  raw: Record<string, unknown> | null
-): DurableImpersonationAuditRecord[] {
-  return Array.isArray(raw?.entries) ? (raw.entries as DurableImpersonationAuditRecord[]) : [];
 }
 
 const resolveImpersonationStorePathOrNullEffect = (input: {
@@ -282,45 +275,28 @@ export const resolveImpersonationAuditJsonlPathEffect = (input: {
     Effect.orDie
   );
 
-/** Append-only durable line (hash-chained within the file or shared Postgres JSON state). */
+/**
+ * Append-only durable impersonation audit record.
+ * When `CLAWQL_STATE_DATABASE_URL` is set, writes directly to the append-only,
+ * hash-chained Postgres `clawql_audit_chain` table (tenant RLS + immutable triggers).
+ * Without Postgres, appends a content-hashed JSONL line under the org home.
+ */
 const appendDurableAuditEffect = (input: {
   readonly orgId: string;
+  readonly chainEntry: ManagedAuditRuntimeEntry;
   readonly body: Record<string, unknown>;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const pgStorePath = yield* resolveImpersonationStorePathOrNullEffect({
-      orgId: input.orgId,
-      segments: IMPERSONATION_DURABLE_AUDIT_SEGMENTS,
-      env,
-    });
-    if (pgStorePath && canUsePostgresStore(pgStorePath, env)) {
-      yield* Effect.tryPromise({
-        try: () =>
-          updateJsonObject(
-            pgStorePath,
-            (current) => {
-              const entries = asDurableImpersonationAuditEntries(current);
-              const prevHash = entries.length > 0 ? entries[entries.length - 1]!.contentHash : "";
-              const contentHash = createHash("sha256")
-                .update(JSON.stringify({ prevHash, body: input.body }))
-                .digest("hex");
-              const record: DurableImpersonationAuditRecord = {
-                ...input.body,
-                writtenAt: new Date().toISOString(),
-                prevHash,
-                contentHash,
-              };
-              return { entries: [...entries, record] };
-            },
-            env
-          ).then(() => undefined),
-        catch: (e) =>
-          e instanceof Error
-            ? e
-            : new Error(`durable impersonation audit write failed: ${String(e)}`),
-      });
+    if (stateDatabaseUrl(env)) {
+      const { appendManagedAuditChainEntryEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/audit-chain")
+      );
+      yield* appendManagedAuditChainEntryEffect({
+        entry: input.chainEntry,
+        env,
+      }).pipe(Effect.asVoid);
       return;
     }
     const jsonlPath = yield* resolveImpersonationAuditJsonlPathEffect({
@@ -356,17 +332,16 @@ export const listDurableImpersonationAuditEffect = (input: {
     const env = input.env ?? process.env;
     const orgId = input.orgId.trim();
     if (!orgId) return [];
-    const pgStorePath = yield* resolveImpersonationStorePathOrNullEffect({
-      orgId,
-      segments: IMPERSONATION_DURABLE_AUDIT_SEGMENTS,
-      env,
-    });
-    if (pgStorePath && canUsePostgresStore(pgStorePath, env)) {
-      const raw = yield* Effect.tryPromise({
-        try: () => readJsonObjectFile(pgStorePath, env),
-        catch: (e) => (e instanceof Error ? e : new Error(String(e))),
-      }).pipe(Effect.orElseSucceed(() => null));
-      return asDurableImpersonationAuditEntries(raw);
+    if (stateDatabaseUrl(env)) {
+      const { loadManagedAuditChainRecordsEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/audit-chain")
+      );
+      const records = yield* loadManagedAuditChainRecordsEffect({ orgId, env }).pipe(
+        Effect.orElseSucceed(() => [])
+      );
+      return records.filter((row) =>
+        row.action.startsWith("support.impersonation.")
+      ) as readonly DurableImpersonationAuditRecord[];
     }
     const jsonlPath = yield* resolveImpersonationAuditJsonlPathEffect({ orgId, env });
     return yield* Effect.tryPromise({
@@ -495,10 +470,21 @@ export const startImpersonationEffect = (input: {
       startedAt: new Date().toISOString(),
     };
 
+    const startAuditEntry: ManagedAuditRuntimeEntry = {
+      id: record.id,
+      orgId: record.orgId,
+      time: clockTime(),
+      actor: input.actor.email,
+      action: `support.impersonation.start → ${record.targetEmail}`,
+      outcome: reason,
+      tone: "warn",
+    };
+
     // Durable audit before activating — refuse start if the write fails.
     yield* appendDurableAuditEffect({
       orgId: record.orgId,
       env: input.env,
+      chainEntry: startAuditEntry,
       body: {
         type: "SUPPORT_IMPERSONATION_START",
         impersonationId: record.id,
@@ -554,18 +540,7 @@ export const startImpersonationEffect = (input: {
       yield* Ref.set(historyRef, [record, ...hist].slice(0, 500));
     }
 
-    yield* pushAuditEffect(
-      {
-        id: record.id,
-        orgId: record.orgId,
-        time: clockTime(),
-        actor: input.actor.email,
-        action: `support.impersonation.start → ${record.targetEmail}`,
-        outcome: reason,
-        tone: "warn",
-      },
-      env
-    );
+    yield* pushAuditEffect(startAuditEntry, env);
 
     return record;
   });
@@ -634,22 +609,22 @@ export const stopImpersonationEffect = (input: {
       endedAt: new Date().toISOString(),
     };
 
-    yield* pushAuditEffect(
-      {
-        id: newId("imp_end"),
-        orgId: active.orgId,
-        time: clockTime(),
-        actor: input.actorEmail,
-        action: `support.impersonation.stop → ${active.targetEmail}`,
-        outcome: `Ended after start ${active.startedAt}`,
-        tone: "ok",
-      },
-      env
-    );
+    const stopAuditEntry: ManagedAuditRuntimeEntry = {
+      id: newId("imp_end"),
+      orgId: active.orgId,
+      time: clockTime(),
+      actor: input.actorEmail,
+      action: `support.impersonation.stop → ${active.targetEmail}`,
+      outcome: `Ended after start ${active.startedAt}`,
+      tone: "ok",
+    };
+
+    yield* pushAuditEffect(stopAuditEntry, env);
 
     const auditAttempt = yield* appendDurableAuditEffect({
       orgId: active.orgId,
       env,
+      chainEntry: stopAuditEntry,
       body: {
         type: "SUPPORT_IMPERSONATION_STOP",
         impersonationId: active.id,
