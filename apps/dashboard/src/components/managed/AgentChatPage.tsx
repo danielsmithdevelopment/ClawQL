@@ -126,12 +126,14 @@ import {
   watchManagedAgentChatPullRequest,
   revertManagedAgentChatTurn,
   sendManagedAgentChat,
+  fetchManagedPairedComputers,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
   type ManagedAgentChatChange,
   type ManagedAgentChatDiffScope,
   type ManagedAgentChatGuestLink,
   type ManagedAgentChatProvider,
+  type ManagedPairedComputer,
   type ManagedAgentChatRepository,
   type ManagedAgentChatSession,
 } from "@/lib/managed/client";
@@ -177,6 +179,13 @@ export function AgentChatPage() {
   const canRunShell = /admin|owner/i.test(managedSession.role);
   const [sessions, setSessions] = useState<ManagedAgentChatSession[]>([]);
   const [providers, setProviders] = useState<ManagedAgentChatProvider[]>([]);
+  const advertiseProviders = (
+    rows: ManagedAgentChatProvider[],
+    sessions: readonly { readonly providerId?: string | null }[]
+  ) => {
+    const usedLocal = sessions.some((session) => session.providerId === "local");
+    return rows.filter((provider) => provider.kind !== "local" || provider.available || usedLocal);
+  };
   const [providerId, setProviderId] = useState("");
   const [modelId, setModelId] = useState("");
   const [repoFullName, setRepoFullName] = useState("");
@@ -198,6 +207,9 @@ export function AgentChatPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [hostExecution, setHostExecution] = useState(true);
+  const [computers, setComputers] = useState<readonly ManagedPairedComputer[]>([]);
+  const [runnerId, setRunnerId] = useState("");
+  const [projectId, setProjectId] = useState("");
   const [composingNew, setComposingNew] = useState(false);
   const [openChange, setOpenChange] = useState<string | null>(null);
   const [checkpointView, setCheckpointView] = useState<string | "latest">("latest");
@@ -236,10 +248,30 @@ export function AgentChatPage() {
     ? null
     : (sessions.find((session) => session.id === selectedId) ?? null);
 
+  useEffect(() => {
+    if (hostExecution) return;
+    let cancelled = false;
+    const load = () => {
+      void fetchManagedPairedComputers()
+        .then((listed) => {
+          if (!cancelled) setComputers(listed);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [hostExecution]);
+
   const reload = useCallback(
     async (sessionId?: string | null) => {
       const res = await fetchManagedAgentChat(sessionId ?? undefined, { includeArchived });
-      setProviders(res.providers ?? []);
+      setProviders(
+        advertiseProviders(res.providers ?? [], res.sessions ?? (res.session ? [res.session] : []))
+      );
       setHostExecution(res.hostExecution !== false);
       if (res.session) {
         setSessions((prev) => {
@@ -298,12 +330,14 @@ export function AgentChatPage() {
         if (cancelled) return;
         const listed = sortAgentChatSessionsByAttention(res.sessions ?? []);
         setSessions(listed);
-        setProviders(res.providers ?? []);
+        const advertised = advertiseProviders(res.providers ?? [], listed);
+        setProviders(advertised);
         setHostExecution(res.hostExecution !== false);
-        const ready = (res.providers ?? []).find(
-          (provider) => provider.available && provider.models[0]
+        const ready = advertised.find((provider) => provider.available && provider.models[0]);
+        const fallback = advertised.find(
+          (provider) =>
+            Boolean(provider.models[0]) || (provider.kind === "cloud-model" && provider.available)
         );
-        const fallback = (res.providers ?? []).find((provider) => provider.models[0]);
         const initial = ready ?? fallback;
         setProviderId(initial?.id ?? "");
         setModelId(initial?.models[0] ?? "");
@@ -654,20 +688,47 @@ export function AgentChatPage() {
     selected?.providerId === boundProviderId && !composingNew && !changeAgent
       ? (selected.modelId ?? "")
       : "";
+  const cloudTyped =
+    selectedProvider?.kind === "cloud-model" &&
+    selectedProvider.available &&
+    Boolean(modelId.trim());
   const boundModelId =
-    threadModelId && selectedProvider?.models.includes(threadModelId)
+    threadModelId &&
+    (selectedProvider?.models.includes(threadModelId) || selectedProvider?.kind === "cloud-model")
       ? threadModelId
-      : modelId && selectedProvider?.models.includes(modelId)
+      : modelId && (selectedProvider?.models.includes(modelId) || cloudTyped)
         ? modelId
         : (selectedProvider?.models[0] ?? "");
   const modelChoices = selectedProvider?.models ?? [];
   const codingAgentSelected = selectedProvider?.kind === "coding-agent";
-  const needsRepository = composingNew && codingAgentSelected;
+  const needsRepository = composingNew && codingAgentSelected && hostExecution;
   const repositoryReady = Boolean(repoFullName.trim().includes("/"));
+  const chosenComputer = computers.find((row) => row.id === runnerId && row.mine) ?? null;
+  const computerStatus = (() => {
+    if (hostExecution || !codingAgentSelected) return null;
+    if (computers.filter((row) => row.mine).length === 0)
+      return "Connect your computer to use coding agents.";
+    if (!chosenComputer && composingNew) return "Choose a computer and project for this thread.";
+    const computer =
+      chosenComputer ?? computers.find((row) => row.id === selected?.runnerId) ?? null;
+    if (!computer) return null;
+    if (computer.revokedAt) return "This computer was disconnected.";
+    if (!computer.online) return "Your computer is offline. This will not run until it is back.";
+    const agent = computer.capabilities?.agents.find((row) => row.id === boundProviderId);
+    if (agent && !agent.available) {
+      return agent.reason?.trim() || "That agent is not installed on your computer.";
+    }
+    if (computer.online) return "online";
+    return null;
+  })();
   // Unavailable agents stay sendable so ADR 0020 can journal a blocked thread
   // with the install reason instead of a silent disabled composer.
   const canSend = Boolean(
-    boundProviderId && boundModelId && selectedProvider && (!needsRepository || repositoryReady)
+    boundProviderId &&
+    boundModelId &&
+    selectedProvider &&
+    (!needsRepository || repositoryReady) &&
+    (hostExecution || !codingAgentSelected || !composingNew || Boolean(runnerId))
   );
   const anyProviderAvailable = providers.some((provider) => provider.available);
   const threadLocked = Boolean(selected?.providerId) && !composingNew && !changeAgent;
@@ -692,6 +753,8 @@ export function AgentChatPage() {
               }
             : null,
         repositoryId: composingNew && repositoryReady ? repoId : null,
+        runnerId: hostExecution ? null : runnerId || selected?.runnerId || null,
+        projectId: hostExecution ? null : projectId || selected?.projectId || null,
       });
       let session = res.session;
       if (res.browserComplete) {
@@ -1012,6 +1075,12 @@ export function AgentChatPage() {
     codingAgentSelected,
     needsRepository,
     repositoryReady,
+    computers,
+    runnerId,
+    setRunnerId,
+    projectId,
+    setProjectId,
+    computerStatus,
     threadLocked,
     onRequestPullRequest,
     onRenameSession,
@@ -1027,7 +1096,6 @@ export function AgentChatPage() {
 
   return (
     <AgentChatPageModelProvider value={model}>
-      return (
       <PageChrome
         fill
         headerClassName={phoneThreadOpen ? "max-md:hidden" : undefined}

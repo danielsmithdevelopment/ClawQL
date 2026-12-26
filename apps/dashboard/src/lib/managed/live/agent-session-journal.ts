@@ -217,6 +217,8 @@ export type AgentChatPendingPermission = {
   readonly decidedAt: string | null;
   /** Set while a decide is in flight so two clicks apply at most once. */
   readonly decidingAt?: string | null;
+  /** Hosted runner: sent until the computer confirms, then applied. */
+  readonly delivery?: "sent" | "applied" | null;
 };
 
 export type AgentChatBrowserCapture = {
@@ -296,6 +298,10 @@ export type AgentChatSession = {
   readonly usedPrivateNote?: boolean;
   /** Last runner event applied to this thread. Old sessions load as 0. */
   readonly runnerEventSeq?: number;
+  /** T14: where the cloud-model key came from. Launch records `"org"` only. */
+  readonly keySource?: "org" | null;
+  /** Set when Stop is requested so any dashboard replica can cancel an in-flight cloud turn. */
+  readonly turnStopRequestedAt?: string | null;
 };
 
 type JournalFile = {
@@ -465,6 +471,7 @@ function normalizePendingPermission(raw: unknown): AgentChatPendingPermission | 
     decidedBy: normalizeOptionalString(row.decidedBy),
     decidedAt: normalizeOptionalString(row.decidedAt),
     decidingAt: normalizeOptionalString(row.decidingAt),
+    delivery: row.delivery === "sent" || row.delivery === "applied" ? row.delivery : null,
   };
 }
 
@@ -567,6 +574,8 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
       typeof row.runnerEventSeq === "number" && Number.isFinite(row.runnerEventSeq)
         ? row.runnerEventSeq
         : 0,
+    keySource: row.keySource === "org" ? "org" : null,
+    turnStopRequestedAt: normalizeOptionalString(row.turnStopRequestedAt),
   };
 }
 
@@ -766,6 +775,7 @@ export const getAgentChatSessionEffect = (input: {
   readonly id: string;
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
+  readonly includeDeleted?: boolean;
 }): Effect.Effect<AgentChatSession | null, Error> =>
   Effect.gen(function* () {
     const path = yield* resolveAgentSessionJournalPathEffect(input);
@@ -780,8 +790,10 @@ export const getAgentChatSessionEffect = (input: {
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    // Archived threads stay openable by id; soft-deleted threads are gone from get.
-    if (!session || session.deletedAt) return null;
+    // Archived threads stay openable by id; soft-deleted threads are gone from get
+    // unless the runner channel still needs the row for cleanup.
+    if (!session) return null;
+    if (session.deletedAt && input.includeDeleted !== true) return null;
     return session;
   });
 
@@ -927,6 +939,8 @@ export function createAgentChatSession(input: {
     projectId: null,
     localOnly: false,
     usedPrivateNote: false,
+    keySource: null,
+    turnStopRequestedAt: null,
   };
 }
 

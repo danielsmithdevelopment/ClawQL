@@ -28,7 +28,7 @@ export async function GET(req: Request) {
   }
 
   const url = new URL(req.url);
-  const next = safeNextPath(url.searchParams.get("next"), "/", url.origin);
+  const next = safeNextPath(url.searchParams.get("next"), "/agent-chat", url.origin);
   const code = url.searchParams.get("code")?.trim() ?? "";
   const tokenHash = url.searchParams.get("token_hash")?.trim() ?? "";
   const type = url.searchParams.get("type")?.trim() ?? "";

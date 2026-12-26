@@ -30,6 +30,7 @@ import {
 } from "@/lib/managed/live/hosted-execution-guard";
 import { officialCodingAgentCatalog } from "@/lib/managed/live/agent-chat-inventory";
 import { loadStoredSettingsEffect } from "@/lib/managed/live/settings-save";
+import { listCloudModelProvidersEffect } from "@/lib/managed/live/agent-chat-cloud-model";
 
 export const PROMPT_LIMIT = 8_000;
 
@@ -125,37 +126,67 @@ export const listLaunchableCodingAgentsEffect = (
 
 export const listAgentChatProvidersEffect = (
   env: NodeJS.ProcessEnv = process.env,
-  orgId?: string | null
+  orgId?: string | null,
+  actorUserId?: string | null
 ): Effect.Effect<readonly AgentChatProvider[], Error> =>
   Effect.gen(function* () {
     const local = yield* probeLocalModelProviderEffect(env, orgId);
+    const cloud = yield* listCloudModelProvidersEffect(env, orgId);
+    // Keep the local row so the existing browser path still works. Stage 1 UI
+    // hides it unless a local model is actually available.
+    const localRows = [local];
     if (isHostedExecutionBlocked(env)) {
-      const registered = orgId
-        ? yield* listAgentChatRegisteredAcpAgentsEffect({ orgId, env })
+      const { listRunnersEffect, isRunnerOnline } = yield* Effect.promise(
+        () => import("@/lib/managed/live/runners")
+      );
+      const runners = orgId
+        ? yield* listRunnersEffect({ orgId, env }).pipe(Effect.orElseSucceed(() => []))
         : [];
-      const coding: AgentChatProvider[] = [
+      const mine = actorUserId ? runners.filter((row) => row.ownerUserId === actorUserId) : [];
+      const online = mine.filter((row) => isRunnerOnline(row, new Date()));
+      const registered = orgId ? yield* listAgentChatRegisteredAcpAgentsEffect({ orgId, env }) : [];
+      const catalog = [
         ...officialCodingAgentCatalog().map((agent) => ({
           id: agent.id,
           label: agent.label,
-          kind: "coding-agent" as const,
-          available: false,
-          models: ["Agent default"],
-          reason: HOSTED_CODING_AGENT_UNAVAILABLE_REASON,
-          credentialSource: "none" as const,
-          baseUrl: resolvedLocalModelBaseUrl(env),
+          models: ["Agent default"] as readonly string[],
         })),
         ...registered.map((agent) => ({
           id: agent.id,
           label: agent.name,
-          kind: "coding-agent" as const,
-          available: false,
-          models: [] as readonly string[],
-          reason: HOSTED_CODING_AGENT_UNAVAILABLE_REASON,
-          credentialSource: "none" as const,
-          baseUrl: resolvedLocalModelBaseUrl(env),
+          models: ["Agent default"] as readonly string[],
         })),
       ];
-      return [local, ...coding];
+      const coding: AgentChatProvider[] = catalog.map((agent) => {
+        const reported = online
+          .flatMap((row) => row.capabilities?.agents ?? [])
+          .find((row) => row.id === agent.id && row.available);
+        const anyReported = mine
+          .flatMap((row) => row.capabilities?.agents ?? [])
+          .find((row) => row.id === agent.id);
+        const available = Boolean(reported);
+        let reason: string | null = HOSTED_CODING_AGENT_UNAVAILABLE_REASON;
+        if (available) reason = null;
+        else if (mine.length > 0 && online.length === 0) {
+          reason = "Your computer is offline. This will not run until it is back.";
+        } else if (anyReported && !anyReported.available) {
+          reason =
+            anyReported.reason?.trim() || `${agent.label} is not installed on your computer.`;
+        } else if (mine.length > 0) {
+          reason = `${agent.label} is not installed on your computer.`;
+        }
+        return {
+          id: agent.id,
+          label: agent.label,
+          kind: "coding-agent" as const,
+          available,
+          models: agent.models,
+          reason,
+          credentialSource: "none" as const,
+          baseUrl: resolvedLocalModelBaseUrl(env),
+        };
+      });
+      return [...cloud, ...localRows, ...coding];
     }
     const agents = yield* listLaunchableCodingAgentsEffect(env, orgId);
     const requireOrgVault = orgId
@@ -215,6 +246,5 @@ export const listAgentChatProvidersEffect = (
         baseUrl: resolvedLocalModelBaseUrl(env),
       });
     }
-    // Local provider stays for no-agent fallback only — not a bypass of the pipeline.
-    return [local, ...coding];
+    return [...cloud, ...localRows, ...coding];
   });

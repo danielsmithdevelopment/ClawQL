@@ -169,10 +169,31 @@ export function AgentChatMessageList() {
               </EmptyTitle>
               <EmptyDescription>
                 {anyProviderAvailable
-                  ? "Choose a repository, provider, and model, then send. Coding agents clone a real checkout into the session workspace."
-                  : "Install an official coding-agent CLI on this server, or run a local model on loopback. Sending with an unavailable agent records a blocked thread with the reason — it does not invent a reply."}
+                  ? "Choose a provider and model, then send. Add a model key to chat, or connect a computer to run a coding agent."
+                  : "Add a model key to chat with a cloud model, or connect a computer to run a coding agent."}
               </EmptyDescription>
             </EmptyHeader>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <Link
+                href="/connections"
+                className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground"
+                data-testid="agent-chat-add-model-key"
+              >
+                Add a model key
+              </Link>
+              <Link
+                href="/agent-chat/setup"
+                className="inline-flex h-8 items-center rounded-md border px-3 text-sm font-medium"
+                data-testid="agent-chat-connect-computer-choice"
+                onClick={() => {
+                  document
+                    .querySelector("[data-testid='agent-chat-connect-computer']")
+                    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                }}
+              >
+                Connect a computer
+              </Link>
+            </div>
           </Empty>
         ) : (
           <>
@@ -454,14 +475,22 @@ export function AgentChatMessageList() {
             <ShieldIcon />
           </ItemMedia>
           <ItemContent>
-            <ItemTitle>Permission requested</ItemTitle>
-            <ItemDescription>{selected.pendingPermission.prompt}</ItemDescription>
+            <ItemTitle>
+              {selected.pendingPermission.delivery === "sent"
+                ? "Decision sent"
+                : "Permission requested"}
+            </ItemTitle>
+            <ItemDescription>
+              {selected.pendingPermission.delivery === "sent"
+                ? "The decision was sent to your computer."
+                : selected.pendingPermission.prompt}
+            </ItemDescription>
           </ItemContent>
           <ItemActions>
             <Button
               type="button"
               size="sm"
-              disabled={busy}
+              disabled={busy || selected.pendingPermission.delivery === "sent"}
               data-testid="agent-chat-allow-once"
               onClick={() => void onDecide("allow-once")}
             >
@@ -476,7 +505,7 @@ export function AgentChatMessageList() {
               type="button"
               size="sm"
               variant="outline"
-              disabled={busy}
+              disabled={busy || selected.pendingPermission.delivery === "sent"}
               data-testid="agent-chat-reject"
               onClick={() => void onDecide("reject-once")}
             >

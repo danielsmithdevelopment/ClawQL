@@ -10,6 +10,7 @@ import type {
   ManagedAgentChatProvider,
   ManagedAgentChatRepository,
   ManagedAgentChatSession,
+  ManagedPairedComputer,
 } from "@/lib/managed/client";
 
 export type AgentChatPendingConfirm = null | {
@@ -109,6 +110,12 @@ export type AgentChatPageModel = {
   readonly codingAgentSelected: boolean;
   readonly needsRepository: boolean;
   readonly repositoryReady: boolean;
+  readonly computers: readonly ManagedPairedComputer[];
+  readonly runnerId: string;
+  readonly setRunnerId: Dispatch<SetStateAction<string>>;
+  readonly projectId: string;
+  readonly setProjectId: Dispatch<SetStateAction<string>>;
+  readonly computerStatus: string | null;
   readonly threadLocked: boolean;
   readonly onRequestPullRequest: () => Promise<void>;
   readonly boundModelId: string;

@@ -455,6 +455,7 @@ export type ManagedAgentChatSession = {
     readonly decision?: "allow-once" | "reject-once" | null;
     readonly decidedBy?: string | null;
     readonly decidedAt?: string | null;
+    readonly delivery?: "sent" | "applied" | null;
   } | null;
   readonly workspaceLabel?: string | null;
   readonly activity?: readonly ManagedAgentChatActivity[];
@@ -513,6 +514,7 @@ export type ManagedAgentChatSession = {
   readonly archivedAt?: string | null;
   /** Soft-delete timestamp; list/get hide these rows. */
   readonly deletedAt?: string | null;
+  readonly keySource?: "org" | null;
   readonly lastCommandResult?: {
     readonly kind: "setup" | "check" | "shell";
     readonly command: string;
@@ -534,6 +536,8 @@ export type ManagedAgentChatSession = {
   } | null;
   readonly handoffFromSessionId?: string | null;
   readonly parentSessionId?: string | null;
+  readonly runnerId?: string | null;
+  readonly projectId?: string | null;
 };
 
 export type ManagedAgentChatRepository = {
@@ -1265,6 +1269,8 @@ export async function sendManagedAgentChat(input: {
   repository?: { fullName: string; ref?: string } | null;
   /** ADR 0023: prefer a registered repository id. */
   repositoryId?: string | null;
+  runnerId?: string | null;
+  projectId?: string | null;
 }): Promise<{
   session: ManagedAgentChatSession;
   source: "live";

@@ -81,6 +81,10 @@ describe("agent-chat-model-secrets precedence (ADR 0022)", () => {
     expect(modelEnvKeysForProvider("claude")).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"]);
     expect(modelEnvKeysForProvider("codex")).toContain("OPENAI_API_KEY");
     expect(modelEnvKeysForProvider("grok")).toEqual(["XAI_API_KEY"]);
+    expect(modelEnvKeysForProvider("anthropic")).toEqual(["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"]);
+    expect(modelEnvKeysForProvider("openai")).toEqual(["OPENAI_API_KEY"]);
+    expect(modelEnvKeysForProvider("google")).toEqual(["GOOGLE_API_KEY", "GEMINI_API_KEY"]);
+    expect(modelEnvKeysForProvider("xai")).toEqual(["XAI_API_KEY"]);
   });
 
   it("aggregates org_vault when any relevant key is org-sourced", () => {

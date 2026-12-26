@@ -53,6 +53,7 @@ const nextConfig = {
     "clawql-api",
     "clawql-auth",
     "clawql-core",
+    "clawql-inference",
     "clawql-payments",
   ],
   async headers() {
