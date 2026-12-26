@@ -79,6 +79,7 @@ import {
   applyRunnerEventsEffect,
   bindAgentChatSessionToRunnerEffect,
   enqueueRunnerCommandEffect,
+  sweepExpiredRunnerCommandsEffect,
 } from "@/lib/managed/live/runner-channel";
 import { readAgentChatPartialEffect } from "@/lib/managed/live/runner-channel-partials";
 import {
@@ -256,6 +257,11 @@ export type TwoServerWorkerCall =
   | {
       readonly op: "deleteExpiredControlResults";
       readonly orgId: string;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "sweepExpiredRunnerCommands";
+      readonly orgId?: string;
       readonly nowIso?: string;
     }
   | {
@@ -700,6 +706,15 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
     case "deleteExpiredControlResults":
       return Effect.runPromise(
         deleteExpiredControlResultsEffect({
+          orgId: call.orgId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
+      );
+
+    case "sweepExpiredRunnerCommands":
+      return Effect.runPromise(
+        sweepExpiredRunnerCommandsEffect({
           orgId: call.orgId,
           now: call.nowIso ? new Date(call.nowIso) : undefined,
           env,

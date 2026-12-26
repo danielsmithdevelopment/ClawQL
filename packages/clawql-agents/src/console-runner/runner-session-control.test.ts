@@ -512,21 +512,17 @@ describe("runner session control (T42 PR 1: Files & restart handling)", () => {
     expect(captured?.protocolVersion).toBe(CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION);
   });
 
-  it("reports truncated=true for >200 files, browses folders via dir, and finds files past 200 via query", async () => {
+  it("lists direct children when not searching (250 files in apps/ never hides package.json), reports truncation inside apps/, and searches recursively", async () => {
     const worktree = await mkdtemp(join(tmpdir(), "clawql-ctrl-many-"));
     const { mkdir } = await import("node:fs/promises");
-    await mkdir(join(worktree, "alpha"), { recursive: true });
-    await mkdir(join(worktree, "zeta"), { recursive: true });
-    for (let i = 1; i <= 150; i += 1) {
+    await mkdir(join(worktree, "apps"), { recursive: true });
+    await writeFile(join(worktree, "package.json"), '{"name":"demo"}\n', "utf8");
+    for (let i = 1; i <= 250; i += 1) {
       const n = String(i).padStart(3, "0");
-      await writeFile(join(worktree, "alpha", `a-${n}.txt`), `a${n}\n`, "utf8");
-    }
-    for (let i = 1; i <= 110; i += 1) {
-      const n = String(i).padStart(3, "0");
-      await writeFile(join(worktree, "zeta", `z-${n}.txt`), `z${n}\n`, "utf8");
+      await writeFile(join(worktree, "apps", `f-${n}.txt`), `f${n}\n`, "utf8");
     }
     await writeFile(
-      join(worktree, "zeta", "needle-beyond-200.ts"),
+      join(worktree, "apps", "needle-beyond-200.ts"),
       "export const ok = true;\n",
       "utf8"
     );
@@ -538,7 +534,8 @@ describe("runner session control (T42 PR 1: Files & restart handling)", () => {
       turnWorking: false,
     };
 
-    // Root listing has 261 files -> caps at 200 and explicitly reports truncated=true, totalSeen=261, and directories.
+    // Top-level listing (no query) lists direct children ONLY: apps/ directory + package.json,
+    // NEVER hidden by 250 files inside apps/.
     const rootRes = await handleRunnerControlInvoke(session, {
       type: "control.invoke",
       requestId: newControlRequestId(),
@@ -555,27 +552,27 @@ describe("runner session control (T42 PR 1: Files & restart handling)", () => {
       totalSeen: number;
     };
     expect(rootBody.dir).toBe("");
-    expect(rootBody.directories).toEqual(["alpha", "zeta"]);
-    expect(rootBody.paths).toHaveLength(200);
-    expect(rootBody.truncated).toBe(true);
-    expect(rootBody.totalSeen).toBe(261);
+    expect(rootBody.directories).toEqual(["apps"]);
+    expect(rootBody.paths).toEqual(["package.json"]);
+    expect(rootBody.truncated).toBe(false);
+    expect(rootBody.totalSeen).toBe(2);
 
-    // Browsing into "zeta" returns all 111 files in zeta without truncation.
+    // Opening "apps" directly (251 direct files) caps at 200 and explicitly reports truncated=true.
     const dirRes = await handleRunnerControlInvoke(session, {
       type: "control.invoke",
       requestId: newControlRequestId(),
       ownerUserId: "user_owner",
-      command: { kind: "workspace.files.list", dir: "zeta" },
+      command: { kind: "workspace.files.list", dir: "apps" },
     });
     expect(dirRes.ok).toBe(true);
     const dirBody = JSON.parse(dirRes.payloadJson!) as typeof rootBody;
-    expect(dirBody.dir).toBe("zeta");
-    expect(dirBody.paths).toHaveLength(111);
-    expect(dirBody.truncated).toBe(false);
-    expect(dirBody.totalSeen).toBe(111);
-    expect(dirBody.paths).toContain("zeta/needle-beyond-200.ts");
+    expect(dirBody.dir).toBe("apps");
+    expect(dirBody.directories).toEqual([]);
+    expect(dirBody.paths).toHaveLength(200);
+    expect(dirBody.truncated).toBe(true);
+    expect(dirBody.totalSeen).toBe(251);
 
-    // Searching from root finds files beyond the first 200.
+    // Searching from root walks recursively across the subtree and finds files beyond the first 200.
     const searchRes = await handleRunnerControlInvoke(session, {
       type: "control.invoke",
       requestId: newControlRequestId(),
@@ -585,7 +582,8 @@ describe("runner session control (T42 PR 1: Files & restart handling)", () => {
     expect(searchRes.ok).toBe(true);
     const searchBody = JSON.parse(searchRes.payloadJson!) as typeof rootBody;
     expect(searchBody.query).toBe("needle-beyond-200");
-    expect(searchBody.paths).toEqual(["zeta/needle-beyond-200.ts"]);
+    expect(searchBody.directories).toEqual([]);
+    expect(searchBody.paths).toEqual(["apps/needle-beyond-200.ts"]);
     expect(searchBody.truncated).toBe(false);
     expect(searchBody.totalSeen).toBe(1);
 
@@ -599,7 +597,7 @@ describe("runner session control (T42 PR 1: Files & restart handling)", () => {
     expect(escapeDir.ok).toBe(false);
   });
 
-  it("refuses an expired workspace.file.write command without modifying disk", async () => {
+  it("enforces relative ttlRemainingMs cleanly even when customer wall clock is 5 minutes fast", async () => {
     const worktree = await mkdtemp(join(tmpdir(), "clawql-ctrl-exp-"));
     await writeFile(join(worktree, "doc.txt"), "before\n", "utf8");
     const session = {
@@ -617,30 +615,96 @@ describe("runner session control (T42 PR 1: Files & restart handling)", () => {
     });
     const opened = JSON.parse(readRes.payloadJson!) as { contentHash: string };
 
-    // Expired command (expiresAt <= now) must fail with command_expired and leave disk untouched.
-    const expiredWrite = await handleRunnerControlInvoke(
+    // Server wall clock is 16:00:00Z (expiresAt 16:01:30Z, ttlRemainingMs 88_000).
+    // Customer computer wall clock is 5 minutes fast: 16:05:00Z!
+    const serverExpiresAt = "2026-12-26T16:01:30.000Z";
+    const customerReceivedAtMs = Date.parse("2026-12-26T16:05:00.000Z");
+
+    // 1. Immediately after receipt (even though customer clock is >3.5m past server expiresAt),
+    //    command SUCCEEDS because local elapsed (250ms) < ttlRemainingMs (88_000ms).
+    const skewedSuccess = await handleRunnerControlInvoke(
       session,
       {
         type: "control.invoke",
         requestId: newControlRequestId(),
         ownerUserId: "user_owner",
-        expiresAt: "2026-12-26T16:00:00.000Z",
+        expiresAt: serverExpiresAt,
+        ttlRemainingMs: 88_000,
         command: {
           kind: "workspace.file.write",
           path: "doc.txt",
-          content: "late-write-must-not-happen\n",
+          content: "clock-skew-ok\n",
           ifMatchContentHash: opened.contentHash,
         },
       },
       {
         sessionId: "acs_exp",
         seq: 2,
-        at: "2026-12-26T16:01:31.000Z",
-        nowMs: Date.parse("2026-12-26T16:01:31.000Z"),
+        at: new Date(customerReceivedAtMs + 250).toISOString(),
+        receivedAtMs: customerReceivedAtMs,
+        nowMs: customerReceivedAtMs + 250,
+      }
+    );
+    expect(skewedSuccess.ok).toBe(true);
+    const updatedHash = (JSON.parse(skewedSuccess.payloadJson!) as { contentHash: string })
+      .contentHash;
+    expect(await readFile(join(worktree, "doc.txt"), "utf8")).toBe("clock-skew-ok\n");
+
+    // 2. Waiting past ttlRemainingMs on the runner's own clock MUST fail with command_expired
+    //    and leave disk untouched.
+    const expiredWrite = await handleRunnerControlInvoke(
+      session,
+      {
+        type: "control.invoke",
+        requestId: newControlRequestId(),
+        ownerUserId: "user_owner",
+        expiresAt: serverExpiresAt,
+        ttlRemainingMs: 88_000,
+        command: {
+          kind: "workspace.file.write",
+          path: "doc.txt",
+          content: "late-write-must-not-happen\n",
+          ifMatchContentHash: updatedHash,
+        },
+      },
+      {
+        sessionId: "acs_exp",
+        seq: 3,
+        at: new Date(customerReceivedAtMs + 88_001).toISOString(),
+        receivedAtMs: customerReceivedAtMs,
+        nowMs: customerReceivedAtMs + 88_001,
       }
     );
     expect(expiredWrite.ok).toBe(false);
     expect(expiredWrite.error).toContain("command_expired");
-    expect(await readFile(join(worktree, "doc.txt"), "utf8")).toBe("before\n");
+    expect(await readFile(join(worktree, "doc.txt"), "utf8")).toBe("clock-skew-ok\n");
+
+    // 3. Zero remaining TTL fails immediately without modifying disk.
+    const zeroTtlWrite = await handleRunnerControlInvoke(
+      session,
+      {
+        type: "control.invoke",
+        requestId: newControlRequestId(),
+        ownerUserId: "user_owner",
+        expiresAt: serverExpiresAt,
+        ttlRemainingMs: 0,
+        command: {
+          kind: "workspace.file.write",
+          path: "doc.txt",
+          content: "zero-ttl-must-not-happen\n",
+          ifMatchContentHash: updatedHash,
+        },
+      },
+      {
+        sessionId: "acs_exp",
+        seq: 4,
+        at: new Date(customerReceivedAtMs).toISOString(),
+        receivedAtMs: customerReceivedAtMs,
+        nowMs: customerReceivedAtMs,
+      }
+    );
+    expect(zeroTtlWrite.ok).toBe(false);
+    expect(zeroTtlWrite.error).toContain("command_expired");
+    expect(await readFile(join(worktree, "doc.txt"), "utf8")).toBe("clock-skew-ok\n");
   });
 });

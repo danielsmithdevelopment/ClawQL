@@ -45,7 +45,10 @@ import {
   RunnerStoreError,
   type RunnerRecord,
 } from "@/lib/managed/live/runners";
-import { rememberRunnerControlResultEffect } from "@/lib/managed/live/agent-chat-runner-control-store";
+import {
+  rememberRunnerControlResultEffect,
+  sweepExpiredControlResultsEffect,
+} from "@/lib/managed/live/agent-chat-runner-control-store";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { RunnerRecord as RunnerCapabilities } from "@/lib/managed/live/runner-types";
 
@@ -433,6 +436,9 @@ export const ensureRunnerExpirySweeperStarted = (env: NodeJS.ProcessEnv = proces
     for (const row of watchedRunners.values()) {
       void Effect.runPromise(expireRunnerCommandsEffect(row)).catch(() => undefined);
     }
+    void Effect.runPromise(sweepExpiredControlResultsEffect({ env: activeEnv })).catch(
+      () => undefined
+    );
   }, expireIntervalMs(env));
   expireTimer.unref?.();
 };
@@ -552,7 +558,11 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
   readonly orgId?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
-}): Effect.Effect<{ readonly checked: number; readonly expiredRunners: number }> =>
+}): Effect.Effect<{
+  readonly checked: number;
+  readonly expiredRunners: number;
+  readonly expiredControlResults: number;
+}> =>
   Effect.gen(function* () {
     const env = input?.env ?? process.env;
     const now = input?.now ?? new Date();
@@ -577,7 +587,12 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
         );
         if (ok) expiredRunners += 1;
       }
-      return { checked: watched.length, expiredRunners };
+      const expiredControlResults = yield* sweepExpiredControlResultsEffect({
+        orgId: filterOrg ?? undefined,
+        env,
+        now,
+      }).pipe(Effect.orElseSucceed(() => 0));
+      return { checked: watched.length, expiredRunners, expiredControlResults };
     }
 
     let checked = 0;
@@ -596,7 +611,12 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
       );
       if (ok) expiredRunners += 1;
     }
-    return { checked, expiredRunners };
+    const expiredControlResults = yield* sweepExpiredControlResultsEffect({
+      orgId: filterOrg ?? undefined,
+      env,
+      now,
+    }).pipe(Effect.orElseSucceed(() => 0));
+    return { checked, expiredRunners, expiredControlResults };
   });
 
 export const expireRunnerCommandsForSessionEffect = (input: {
@@ -753,6 +773,22 @@ export const enqueueRunnerCommandEffect = (input: {
     )
   );
 
+function withDeliveryTtlRemaining(command: QueuedCommand, nowMs: number): QueuedCommand {
+  if (command.envelope.event.type !== "control.invoke") return command;
+  const expiresMs = Date.parse(command.expiresAt);
+  const ttlRemainingMs = Number.isFinite(expiresMs) ? Math.max(0, expiresMs - nowMs) : 0;
+  return {
+    ...command,
+    envelope: {
+      ...command.envelope,
+      event: {
+        ...command.envelope.event,
+        ttlRemainingMs,
+      },
+    },
+  };
+}
+
 export const acknowledgeAndListRunnerCommandsEffect = (input: {
   readonly orgId: string;
   readonly runnerId: string;
@@ -763,6 +799,7 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const now = input.now ?? new Date();
+    const nowMs = now.getTime();
     if (shouldUseSharedRunnerWatch(env)) {
       ensureRunnerExpirySweeperStarted(env);
     }
@@ -771,7 +808,7 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
     const raw = yield* readJsonEffect(path, env);
     const file = asCommands(raw);
     const notExpired = (command: QueuedCommand): boolean =>
-      command.persist === true || Date.parse(command.expiresAt) > now.getTime();
+      command.persist === true || Date.parse(command.expiresAt) > nowMs;
     if (input.ack != null && Number.isFinite(input.ack)) {
       const ack = input.ack;
       if (file.commands.some((command) => command.seq <= ack)) {
@@ -798,7 +835,9 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
               body: { error: "The channel is temporarily unavailable" },
             }),
         });
-        const activeRemaining = remaining.filter(notExpired);
+        const activeRemaining = remaining
+          .filter(notExpired)
+          .map((command) => withDeliveryTtlRemaining(command, nowMs));
         if (activeRemaining.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
         yield* syncSharedRunnerWatchEffect({
           orgId: input.orgId,
@@ -811,7 +850,9 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
         return activeRemaining;
       }
     }
-    const active = file.commands.filter(notExpired);
+    const active = file.commands
+      .filter(notExpired)
+      .map((command) => withDeliveryTtlRemaining(command, nowMs));
     if (active.length === 0) {
       watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
     }
@@ -1130,6 +1171,7 @@ const applyOneEventEffect = (input: {
             })
         )
       );
+      ensureRunnerExpirySweeperStarted(input.env ?? process.env);
       return;
     }
     if (event.type === "message.delta") {

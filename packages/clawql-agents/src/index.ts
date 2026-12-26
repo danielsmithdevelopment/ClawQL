@@ -453,6 +453,7 @@ export type {
   ConsoleRunnerAiProvider,
   ConsoleRunnerCore,
   ConsoleRunnerCoreOptions,
+  ConsoleRunnerHandleOptions,
   LiveSession,
   RunSafeGitOptions,
   RunnerWorktreeChange,
