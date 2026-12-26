@@ -196,6 +196,24 @@ describe("postgres json state path helpers", () => {
       )
     ).toBe(true);
     expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/Dashboard/agent-chat-control-results/ctrl_0123456789abcdef.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-control-results/ctrl_0123456789abcdef.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-control-results/sub/ctrl_1.json",
+        env
+      )
+    ).toBe(false);
+    expect(
       shouldUsePostgresJsonState("/home/clawql/Payments/credits-balances/org_a.json", env)
     ).toBe(true);
     expect(

@@ -105,8 +105,8 @@ export function isPathInsideHome(path: string, home: string): boolean {
  * workspace text, density-bag tool arguments, money-request invite tokens,
  * repository commands, ACP launch arguments, and path-map HMAC keys must
  * never enter `clawql_state`, including helper reads and writes.
- * Org-credits purchase tokens and Agent Chat session secret fields are
- * encrypted before they are stored as rows.
+ * Org-credits purchase tokens, Agent Chat session secret fields, and Agent Chat
+ * runner control results are encrypted before they are stored as rows.
  */
 export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   if (!isPathInsideHome(path, home)) return false;
@@ -252,6 +252,7 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^Dashboard\/runner-channel-watch\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-partials\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-cloud-turn\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-control-results\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-sessions\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/org-credits\.json$/.test(rel)) return true;
   if (/^Payments\/credits-balances\/[^/]+\.json$/.test(rel)) return true;
@@ -988,6 +989,61 @@ export async function writePostgresJsonObject(
          updated_at = now()`,
         [homeKey, key, orgId, JSON.stringify(value)]
       );
+    });
+  });
+}
+
+/**
+ * Atomically read and remove one JSON object row. Returns `null` when missing.
+ */
+export async function takePostgresJsonObject(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Record<string, unknown> | null> {
+  return runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const homeKey = resolveStateNamespace(env);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query<{ body: unknown }>(
+        `DELETE FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2 RETURNING body`,
+        [homeKey, key]
+      );
+      if (result.rowCount === 0 || !result.rows[0]) return null;
+      return parseBody(path, result.rows[0].body);
+    });
+  });
+}
+
+/**
+ * Delete JSON object rows under `pathPrefix` whose top-level ISO-8601
+ * `body->>'expiresAt'` timestamp is at or before `nowIso`.
+ * Runs under the same tenant/system RLS transaction as other state helpers.
+ */
+export async function deleteExpiredPostgresJsonObjectsByPrefix(input: {
+  readonly orgId: string | null;
+  readonly pathPrefix: string;
+  readonly nowIso: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const prefix = input.pathPrefix.trim();
+    if (!prefix) return 0;
+    const orgId = input.orgId?.trim() || null;
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND starts_with(path, $2)
+           AND (body ? 'expiresAt')
+           AND (body->>'expiresAt') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+           AND (body->>'expiresAt')::timestamptz <= $3::timestamptz`,
+        [homeKey, prefix, input.nowIso]
+      );
+      return result.rowCount ?? 0;
     });
   });
 }

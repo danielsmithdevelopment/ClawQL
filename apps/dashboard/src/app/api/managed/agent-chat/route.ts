@@ -19,9 +19,10 @@ import {
 import { listAgentChatRegisteredRepositoriesEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
 import {
-  listAgentChatWorkspaceFiles,
+  browseAgentChatWorkspaceFiles,
   readAgentChatWorkspaceFile,
 } from "@/lib/managed/live/agent-chat-workspace-tools";
+import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
 import {
   fetchHostedBrowserFrame,
   readHostedBrowserStatus,
@@ -135,12 +136,7 @@ export async function GET(req: Request) {
   const hostedBlocked = isHostedExecutionBlocked(process.env);
   if (
     hostedBlocked &&
-    (workspaceFiles ||
-      Boolean(workspaceFile) ||
-      browser ||
-      browserFrame ||
-      diffScopeRaw === "branch" ||
-      diffScopeRaw === "unstaged")
+    (browser || browserFrame || diffScopeRaw === "branch" || diffScopeRaw === "unstaged")
   ) {
     return hostedExecutionBlockedResponse();
   }
@@ -211,15 +207,35 @@ export async function GET(req: Request) {
           orgId: auth.session.orgId,
           sessionId,
           path: workspaceFile,
+          actorUserId: auth.session.userId,
         });
         return NextResponse.json({ file, source: "live" });
       }
-      const files = await listAgentChatWorkspaceFiles({
+      const dir = url.searchParams.get("dir")?.trim() || undefined;
+      const query = url.searchParams.get("query")?.trim() || undefined;
+      const listing = await browseAgentChatWorkspaceFiles({
         orgId: auth.session.orgId,
         sessionId,
+        dir,
+        query,
+        actorUserId: auth.session.userId,
       });
-      return NextResponse.json({ files, source: "live" });
+      return NextResponse.json({
+        files: listing.paths,
+        directories: listing.directories,
+        dir: listing.dir,
+        query: listing.query,
+        truncated: listing.truncated,
+        totalSeen: listing.totalSeen,
+        source: "live",
+      });
     } catch (error) {
+      if (error instanceof RunnerControlError) {
+        return NextResponse.json(
+          { error: error.message, ...(error.code ? { code: error.code } : {}) },
+          { status: error.status }
+        );
+      }
       return NextResponse.json(
         { error: error instanceof Error ? error.message : "Could not read the workspace" },
         { status: 400 }

@@ -45,6 +45,7 @@ import {
   RunnerStoreError,
   type RunnerRecord,
 } from "@/lib/managed/live/runners";
+import { rememberRunnerControlResultEffect } from "@/lib/managed/live/agent-chat-runner-control-store";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { RunnerRecord as RunnerCapabilities } from "@/lib/managed/live/runner-types";
 
@@ -263,12 +264,17 @@ function runnerWatchStorePath(runnerId: string, env: NodeJS.ProcessEnv): string 
   return join(resolveStateHome(env), "Dashboard", "runner-channel-watch", `${runnerId}.json`);
 }
 
-function shouldUseSharedRunnerWatch(env: NodeJS.ProcessEnv, runnerId = "rnr_0000000000000000"): boolean {
+function shouldUseSharedRunnerWatch(
+  env: NodeJS.ProcessEnv,
+  runnerId = "rnr_0000000000000000"
+): boolean {
   if (!stateSystemDatabaseUrl(env)) return false;
   return shouldUsePostgresJsonState(runnerWatchStorePath(runnerId, env), env);
 }
 
-function asWatchedRunnerDeadline(raw: Record<string, unknown> | null): WatchedRunnerDeadline | null {
+function asWatchedRunnerDeadline(
+  raw: Record<string, unknown> | null
+): WatchedRunnerDeadline | null {
   if (!raw) return null;
   if (
     typeof raw.orgId === "string" &&
@@ -349,9 +355,7 @@ const syncSharedRunnerWatchEffect = (input: {
     }).pipe(
       Effect.catch((err) =>
         Effect.sync(() => {
-          console.error(
-            `[runner-channel] shared watch sync failed: ${err.message || String(err)}`
-          );
+          console.error(`[runner-channel] shared watch sync failed: ${err.message || String(err)}`);
         })
       )
     );
@@ -520,7 +524,12 @@ export const expireRunnerCommandsEffect = (input: {
           body: { error: "The channel is temporarily unavailable" },
         }),
     });
-    for (const sessionId of new Set(removedExpired.map((command) => command.sessionId))) {
+    const failedTurnSessions = new Set(
+      removedExpired
+        .filter((command) => command.envelope.event.type !== "control.invoke")
+        .map((command) => command.sessionId)
+    );
+    for (const sessionId of failedTurnSessions) {
       yield* failTurnEffect({ orgId: input.orgId, sessionId, env: input.env });
     }
     if (remainingCount === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
@@ -624,6 +633,8 @@ export const enqueueRunnerCommandsEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
   readonly persist?: boolean;
+  /** Override per-command expiry window (e.g. 90s for synchronous control calls). */
+  readonly ttlMs?: number;
 }): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
   Effect.gen(function* () {
     if (input.envelopes.length === 0) return [];
@@ -651,6 +662,10 @@ export const enqueueRunnerCommandsEffect = (input: {
     }
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
     const now = input.now ?? new Date();
+    const effectiveTtlMs =
+      input.ttlMs !== undefined && Number.isFinite(input.ttlMs) && input.ttlMs > 0
+        ? input.ttlMs
+        : commandTtlMs(input.env ?? process.env);
     let queued: QueuedCommand[] = [];
     let full = false;
     let nextDeadline: string | null = null;
@@ -674,7 +689,7 @@ export const enqueueRunnerCommandsEffect = (input: {
               createdAt: now.toISOString(),
               expiresAt: input.persist
                 ? "9999-12-31T00:00:00.000Z"
-                : new Date(now.getTime() + commandTtlMs(env)).toISOString(),
+                : new Date(now.getTime() + effectiveTtlMs).toISOString(),
               persist: input.persist === true,
               envelope: { ...envelope, seq: file.nextSeq + index },
             }));
@@ -717,6 +732,8 @@ export const enqueueRunnerCommandEffect = (input: {
   readonly now?: Date;
   /** Thread cleanup stays queued until the computer picks it up. */
   readonly persist?: boolean;
+  /** Override per-command expiry window (e.g. 90s for synchronous control calls). */
+  readonly ttlMs?: number;
 }): Effect.Effect<QueuedCommand, RunnerChannelError> =>
   enqueueRunnerCommandsEffect({
     orgId: input.orgId,
@@ -725,6 +742,7 @@ export const enqueueRunnerCommandEffect = (input: {
     env: input.env,
     now: input.now,
     persist: input.persist,
+    ttlMs: input.ttlMs,
   }).pipe(
     Effect.flatMap((rows) =>
       rows[0]
@@ -744,13 +762,16 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
 }): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    const now = input.now ?? new Date();
     if (shouldUseSharedRunnerWatch(env)) {
       ensureRunnerExpirySweeperStarted(env);
     }
-    yield* expireRunnerCommandsEffect(input);
+    yield* expireRunnerCommandsEffect({ ...input, now });
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
     const raw = yield* readJsonEffect(path, env);
     const file = asCommands(raw);
+    const notExpired = (command: QueuedCommand): boolean =>
+      command.persist === true || Date.parse(command.expiresAt) > now.getTime();
     if (input.ack != null && Number.isFinite(input.ack)) {
       const ack = input.ack;
       if (file.commands.some((command) => command.seq <= ack)) {
@@ -777,22 +798,24 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
               body: { error: "The channel is temporarily unavailable" },
             }),
         });
-        if (remaining.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+        const activeRemaining = remaining.filter(notExpired);
+        if (activeRemaining.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
         yield* syncSharedRunnerWatchEffect({
           orgId: input.orgId,
           runnerId: input.runnerId,
           nextExpiresAt: nextDeadline,
           force: true,
-          now: input.now,
+          now,
           env,
         });
-        return remaining;
+        return activeRemaining;
       }
     }
-    if (file.commands.length === 0) {
+    const active = file.commands.filter(notExpired);
+    if (active.length === 0) {
       watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
     }
-    return file.commands;
+    return active;
   });
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -834,9 +857,8 @@ export const waitForRunnerCommandsEffect = (input: {
           if (touchExit._tag === "Failure") {
             throw runnerAuthFailure(firstEffectFailureError(touchExit.cause));
           }
-          const { drainHostedQueuedPromptsForRunnerEffect } = await import(
-            "@/lib/managed/live/agent-chat-turn/hosted-runner-turn"
-          );
+          const { drainHostedQueuedPromptsForRunnerEffect } =
+            await import("@/lib/managed/live/agent-chat-turn/hosted-runner-turn");
           await Effect.runPromise(
             drainHostedQueuedPromptsForRunnerEffect({
               orgId: touchExit.value.orgId,
@@ -952,6 +974,7 @@ export const applyRunnerEventsEffect = (input: {
       }
       yield* applyOneEventEffect({
         orgId: input.orgId,
+        runnerId: input.runner.id,
         session,
         envelope,
         env: input.env,
@@ -1077,6 +1100,7 @@ const writeCursorEffect = (input: {
 
 const applyOneEventEffect = (input: {
   readonly orgId: string;
+  readonly runnerId: string;
   readonly session: AgentChatSession;
   readonly envelope: SessionEnvelope;
   readonly env?: NodeJS.ProcessEnv;
@@ -1084,6 +1108,30 @@ const applyOneEventEffect = (input: {
   Effect.gen(function* () {
     if (input.envelope.direction !== "runner_to_console") return;
     const event = input.envelope.event;
+    if (event.type === "control.result") {
+      yield* rememberRunnerControlResultEffect({
+        orgId: input.orgId,
+        row: {
+          requestId: event.requestId,
+          runnerId: input.runnerId,
+          sessionId: input.session.id,
+          at: input.envelope.at,
+          ok: event.ok,
+          error: event.error,
+          payloadJson: event.payloadJson,
+        },
+        env: input.env,
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            })
+        )
+      );
+      return;
+    }
     if (event.type === "message.delta") {
       yield* noteAgentChatDeltaEffect({
         orgId: input.orgId,
@@ -1204,6 +1252,19 @@ export const parseRunnerCapabilities = (
       ready: model.ready,
     };
   }
+  const optionalBool = (key: string): boolean | undefined | null => {
+    const val = row[key];
+    if (val === undefined) return undefined;
+    if (typeof val !== "boolean") return null;
+    return val;
+  };
+  const files = optionalBool("files");
+  const rewind = optionalBool("rewind");
+  const diffs = optionalBool("diffs");
+  const pullRequests = optionalBool("pullRequests");
+  if (files === null || rewind === null || diffs === null || pullRequests === null) {
+    return null;
+  }
   return {
     agents,
     projects,
@@ -1211,6 +1272,10 @@ export const parseRunnerCapabilities = (
     localModel,
     runnerVersion: row.runnerVersion.slice(0, 40),
     protocolVersion: row.protocolVersion,
+    ...(files !== undefined ? { files } : {}),
+    ...(rewind !== undefined ? { rewind } : {}),
+    ...(diffs !== undefined ? { diffs } : {}),
+    ...(pullRequests !== undefined ? { pullRequests } : {}),
   };
 };
 

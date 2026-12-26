@@ -154,11 +154,13 @@ function gitHead(cwd: string): string | null {
   }
 }
 
-type SessionWorktreeRecord = {
+export type SessionWorktreeRecord = {
   readonly sessionId: string;
   readonly projectFolder: string | null;
   readonly worktree: string;
   readonly startCommit?: string | null;
+  readonly orgId?: string | null;
+  readonly ownerUserId?: string | null;
 };
 
 function sessionWorktreePath(env: NodeJS.ProcessEnv): string {
@@ -191,6 +193,8 @@ export function rememberSessionWorktree(input: {
   readonly projectFolder: string | null;
   readonly worktree: string;
   readonly startCommit?: string | null;
+  readonly orgId?: string | null;
+  readonly ownerUserId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): void {
   const env = input.env ?? process.env;
@@ -201,8 +205,20 @@ export function rememberSessionWorktree(input: {
     projectFolder: input.projectFolder,
     worktree: input.worktree,
     startCommit: input.startCommit ?? previous?.startCommit ?? gitHead(input.worktree),
+    orgId: input.orgId?.trim() || previous?.orgId || null,
+    ownerUserId: input.ownerUserId?.trim() || previous?.ownerUserId || null,
   });
   writeSessionWorktrees(next, env);
+}
+
+export function readSessionWorktreeRecord(input: {
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): SessionWorktreeRecord | null {
+  const env = input.env ?? process.env;
+  const id = input.sessionId.trim();
+  if (!id) return null;
+  return readSessionWorktrees(env).find((item) => item.sessionId === id) ?? null;
 }
 
 export function readSessionStartCommit(input: {

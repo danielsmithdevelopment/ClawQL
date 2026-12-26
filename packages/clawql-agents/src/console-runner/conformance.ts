@@ -194,6 +194,101 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
       },
     },
   },
+  {
+    name: "console control.invoke workspace.files.list",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 10,
+      at: "2026-12-18T00:00:10.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_0123456789abcdef",
+        ownerUserId: "user_owner",
+        expiresAt: "2026-12-18T00:01:40.000Z",
+        command: { kind: "workspace.files.list", dir: "src", query: "app" },
+      },
+    },
+  },
+  {
+    name: "console control.invoke workspace.file.read",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 11,
+      at: "2026-12-18T00:00:11.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_1123456789abcdef",
+        ownerUserId: "user_owner",
+        command: { kind: "workspace.file.read", path: "README.md" },
+      },
+    },
+  },
+  {
+    name: "console control.invoke workspace.file.write",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 12,
+      at: "2026-12-18T00:00:12.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_2123456789abcdef",
+        ownerUserId: "user_owner",
+        command: {
+          kind: "workspace.file.write",
+          path: "README.md",
+          content: "updated\n",
+          ifMatchContentHash: "a".repeat(64),
+        },
+      },
+    },
+  },
+  {
+    name: "runner control.result ok",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId: "sess_demo",
+      seq: 13,
+      at: "2026-12-18T00:00:13.000Z",
+      event: {
+        type: "control.result",
+        requestId: "ctrl_0123456789abcdef",
+        ok: true,
+        error: null,
+        payloadJson: JSON.stringify({
+          dir: "src",
+          query: "app",
+          directories: [],
+          paths: ["src/app.ts"],
+          truncated: false,
+          totalSeen: 1,
+        }),
+      },
+    },
+  },
+  {
+    name: "runner control.result error",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId: "sess_demo",
+      seq: 14,
+      at: "2026-12-18T00:00:14.000Z",
+      event: {
+        type: "control.result",
+        requestId: "ctrl_2123456789abcdef",
+        ok: false,
+        error: "This file changed since it was opened. Reload and try again.",
+        payloadJson: null,
+      },
+    },
+  },
 ];
 
 /** Encode → JSON → decode must preserve the fixture envelope. */

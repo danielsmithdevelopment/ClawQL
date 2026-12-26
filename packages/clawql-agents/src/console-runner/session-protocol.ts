@@ -13,6 +13,14 @@ import { Effect, Schema } from "effect";
 
 export const CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION = 1 as const;
 
+/** T42 Files control limits shared by console and runner. */
+export const RUNNER_CONTROL_MAX_FILES = 200;
+export const RUNNER_CONTROL_FILE_MAX_BYTES = 200_000;
+export const RUNNER_CONTROL_FILE_MAX_CHARS = 200_000;
+export const RUNNER_CONTROL_ENVELOPE_MAX_BYTES = 256 * 1024;
+export const RUNNER_CONTROL_ERROR_MAX_CHARS = 500;
+export const RUNNER_CONTROL_WAIT_TIMEOUT_MS = 90_000;
+
 export const ConsoleRunnerSessionStatusSchema = Schema.Literals([
   "working",
   "waiting_approval",
@@ -86,6 +94,88 @@ export const ModelSecretRefSchema = Schema.Struct({
 });
 export type ModelSecretRef = typeof ModelSecretRefSchema.Type;
 
+export const WorkspaceFilesListControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("workspace.files.list"),
+  dir: Schema.optionalKey(Schema.String),
+  query: Schema.optionalKey(Schema.String),
+});
+export type WorkspaceFilesListControlCommand = {
+  readonly kind: "workspace.files.list";
+  readonly dir?: string;
+  readonly query?: string;
+};
+
+export type WorkspaceFilesListResult = {
+  readonly dir: string;
+  readonly query: string;
+  readonly directories: readonly string[];
+  readonly paths: readonly string[];
+  readonly truncated: boolean;
+  readonly totalSeen: number;
+};
+
+export const WorkspaceFileReadControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("workspace.file.read"),
+  path: Schema.String,
+});
+export type WorkspaceFileReadControlCommand = {
+  readonly kind: "workspace.file.read";
+  readonly path: string;
+};
+
+export const WorkspaceFileWriteControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("workspace.file.write"),
+  path: Schema.String,
+  content: Schema.String,
+  ifMatchContentHash: Schema.String,
+});
+export type WorkspaceFileWriteControlCommand = {
+  readonly kind: "workspace.file.write";
+  readonly path: string;
+  readonly content: string;
+  readonly ifMatchContentHash: string;
+};
+
+export const RunnerControlCommandSchema = Schema.Union([
+  WorkspaceFilesListControlCommandSchema,
+  WorkspaceFileReadControlCommandSchema,
+  WorkspaceFileWriteControlCommandSchema,
+]);
+export type RunnerControlCommand =
+  | WorkspaceFilesListControlCommand
+  | WorkspaceFileReadControlCommand
+  | WorkspaceFileWriteControlCommand;
+
+export const ControlInvokeEventSchema = Schema.Struct({
+  type: Schema.Literal("control.invoke"),
+  requestId: Schema.String,
+  ownerUserId: Schema.String,
+  expiresAt: Schema.optionalKey(Schema.String),
+  command: RunnerControlCommandSchema,
+});
+export type ControlInvokeConsoleEvent = {
+  readonly type: "control.invoke";
+  readonly requestId: string;
+  readonly ownerUserId: string;
+  readonly expiresAt?: string;
+  readonly command: RunnerControlCommand;
+};
+
+export const ControlResultEventSchema = Schema.Struct({
+  type: Schema.Literal("control.result"),
+  requestId: Schema.String,
+  ok: Schema.Boolean,
+  error: Schema.NullOr(Schema.String),
+  payloadJson: Schema.NullOr(Schema.String),
+});
+export type ControlResultRunnerEvent = {
+  readonly type: "control.result";
+  readonly requestId: string;
+  readonly ok: boolean;
+  readonly error: string | null;
+  readonly payloadJson: string | null;
+};
+
 /** Console → runner commands. */
 export const ConsoleToRunnerEventSchema = Schema.Union([
   Schema.Struct({
@@ -105,6 +195,8 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     additionalDirectories: Schema.optionalKey(Schema.Array(Schema.String)),
     /** T08: customer-computer project. Empty workspaceRoot means the runner chooses. */
     projectId: Schema.optionalKey(Schema.String),
+    /** Thread owner (T42 controls refuse any other user, including admins). */
+    ownerUserId: Schema.optionalKey(Schema.String),
     /** Last runner event seq the cloud already stored for this thread. */
     lastSeq: Schema.optionalKey(Schema.Number),
   }),
@@ -130,6 +222,7 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     argumentDigest: Schema.NullOr(Schema.String),
     highTierProof: Schema.NullOr(HighTierProofSchema),
   }),
+  ControlInvokeEventSchema,
 ]);
 export type ConsoleToRunnerEvent = typeof ConsoleToRunnerEventSchema.Type;
 
@@ -198,6 +291,7 @@ export const RunnerToConsoleEventSchema = Schema.Union([
     type: Schema.Literal("session.heartbeat"),
     seqAck: Schema.Number,
   }),
+  ControlResultEventSchema,
 ]);
 export type RunnerToConsoleEvent = typeof RunnerToConsoleEventSchema.Type;
 
