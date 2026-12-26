@@ -1,8 +1,8 @@
 /**
- * Tests for scripts/check-customer-facing-wording.mjs:
+ * Tests for scripts/check-customer-facing-wording.mjs (full T41b — PR A + PR B):
  * - imported banned strings are caught
- * - planted "ClawQL Cloud" and "ClawQL" fail on customer-facing pages, emails,
- *   manifests, and CLI help text
+ * - planted "ClawQL Cloud", "clawql.com", and "clawql <cmd>" fail on marketing
+ *   pages, docs chrome, console pages, emails, manifests, and CLI help
  * - explicit allowlist ("built on ClawQL", package names, CLAWQL_* settings,
  *   ~/.ClawQL paths, and GitHub repo URLs) passes
  */
@@ -57,11 +57,15 @@ describe("customer-facing wording check", () => {
     }
   });
 
-  it('fails on a planted "ClawQL Cloud" in marketing pages and docs chrome', () => {
+  it('fails on a planted "ClawQL Cloud" across www, docs, console, emails, manifests, and CLI help', () => {
     const dir = mkdtempSync(join(tmpdir(), "clawql-wording-brand-"));
     try {
       mkdirSync(join(dir, "apps/www/src/app"), { recursive: true });
       mkdirSync(join(dir, "apps/docs-astro/public"), { recursive: true });
+      mkdirSync(join(dir, "apps/dashboard/src/components"), { recursive: true });
+      mkdirSync(join(dir, "apps/dashboard/public"), { recursive: true });
+      mkdirSync(join(dir, "packages/clawql-payments/src/credits"), { recursive: true });
+      mkdirSync(join(dir, "src/onboarding"), { recursive: true });
 
       writeFileSync(
         join(dir, "apps/www/src/app/page.tsx"),
@@ -73,6 +77,26 @@ describe("customer-facing wording check", () => {
         JSON.stringify({ name: "ClawQL documentation", short_name: "ClawQL" }),
         "utf8"
       );
+      writeFileSync(
+        join(dir, "apps/dashboard/src/components/Header.tsx"),
+        'export function Header() { return <h1>Welcome to ClawQL Cloud</h1> }\n',
+        "utf8"
+      );
+      writeFileSync(
+        join(dir, "apps/dashboard/public/manifest.webmanifest"),
+        JSON.stringify({ name: "ClawQL Cloud", short_name: "ClawQL" }),
+        "utf8"
+      );
+      writeFileSync(
+        join(dir, "packages/clawql-payments/src/credits/team-invite-email.ts"),
+        'export const subject = "You are invited to ClawQL";\n',
+        "utf8"
+      );
+      writeFileSync(
+        join(dir, "src/onboarding/cli.ts"),
+        'export const help = "ClawQL onboarding — run clawql onboard";\n',
+        "utf8"
+      );
 
       const result = runChecker([], dir);
       assert.notEqual(result.status, 0, result.stdout + result.stderr);
@@ -80,6 +104,11 @@ describe("customer-facing wording check", () => {
       assert.match(out, /page\.tsx.*legacy-brand-name/);
       assert.match(out, /page\.tsx.*legacy-brand-domain/);
       assert.match(out, /site\.webmanifest.*legacy-brand-name/);
+      assert.match(out, /Header\.tsx.*legacy-brand-name/);
+      assert.match(out, /manifest\.webmanifest.*legacy-brand-name/);
+      assert.match(out, /team-invite-email\.ts.*legacy-brand-name/);
+      assert.match(out, /cli\.ts.*legacy-brand-name/);
+      assert.match(out, /cli\.ts.*legacy-cli-command/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -336,7 +336,7 @@ export function ProviderVaultForm() {
         setMessage(
           desktopMode
             ? `Saved to ${runtime?.providersVaultPath ?? '~/.ClawQL/vault/providers.json'}. Restart MCP clients to pick up new credentials.`
-            : 'Saved to Vault, synced the cluster Secret, and restarted ClawQL.',
+            : 'Saved to Vault, synced the cluster Secret, and restarted Ontologiql.',
         )
 
         setVaultHydrated(false)
@@ -387,14 +387,14 @@ export function ProviderVaultForm() {
         <p className="mt-2 max-w-2xl text-sm text-zinc-600 dark:text-zinc-400">
           {desktopMode ? (
             <>
-              Paste tokens from your vendor consoles. ClawQL stores them locally in{' '}
+              Paste tokens from your vendor consoles. Ontologiql stores them locally in{' '}
               <code className="rounded bg-zinc-100 px-1 dark:bg-white/10">~/.ClawQL/vault/providers.json</code>{' '}
               (same shape as HashiCorp Vault KV). MCP loads them on startup via{' '}
-              <code className="rounded bg-zinc-100 px-1 dark:bg-white/10">clawql init</code>.
+              <code className="rounded bg-zinc-100 px-1 dark:bg-white/10">ontologiql init</code>.
             </>
           ) : (
             <>
-              Paste tokens from your vendor consoles (GitHub, Slack, Paperless, etc.). ClawQL stores them in{' '}
+              Paste tokens from your vendor consoles (GitHub, Slack, Paperless, etc.). Ontologiql stores them in{' '}
               <strong className="font-medium text-zinc-800 dark:text-zinc-200">Vault</strong>, syncs the cluster Secret,
               and restarts the MCP server — no <code className="rounded bg-zinc-100 px-1 dark:bg-white/10">vault</code>{' '}
               CLI required.

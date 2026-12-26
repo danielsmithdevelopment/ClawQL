@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 /**
- * CI guard: forbid internal engineering tokens and legacy brand copy ("ClawQL")
- * in customer-visible surfaces (marketing site, managed console UI, manifests,
- * transactional emails, Stripe product copy, docs chrome, and CLI help text).
+ * CI guard: forbid internal engineering tokens and legacy brand copy ("ClawQL",
+ * `clawql.com`, `clawql <cmd>`) across all customer-visible surfaces:
+ * - Marketing site (`apps/www/src`)
+ * - Managed console UI, layout, and manifest (`apps/dashboard`)
+ * - Transactional emails, payment HTML, and Stripe display names (`packages/clawql-payments`)
+ * - CLI help and doctor output (`src/onboarding/cli.ts`, `src/onboarding/doctor.ts`)
+ * - Docs chrome and manifest (`apps/docs-astro`)
  *
  * Scans quoted string literals, JSX/Astro text nodes, and manifest text fields.
- * Comments and non-UI paths (tests, e2e fixtures) are out of scope.
+ * Comments and non-UI paths (tests, e2e fixtures, dedicated redirect modules) are excluded.
  *
  * Run: npm run check:customer-facing-wording
  * Self-test: node scripts/check-customer-facing-wording.mjs --self-test
@@ -78,10 +82,10 @@ const BANNED = [
 ];
 
 /**
- * Legacy brand rules (T41b): customer-facing pages, emails, manifests, Stripe
- * display names, docs chrome, and CLI help text must say "Ontologiql", show
- * `ontologiql` CLI commands, and use `ontologiql.com` addresses, apart from
- * the explicit technical allowlist below.
+ * Legacy brand rules (T41b complete: PR A + PR B): customer-facing pages,
+ * emails, manifests, Stripe display names, docs chrome, and CLI help text must
+ * say "Ontologiql", show `ontologiql` CLI commands, and use `ontologiql.com`
+ * addresses, apart from the explicit technical allowlist below.
  */
 const LEGACY_BRAND_BANS = [
   {
@@ -101,12 +105,7 @@ const LEGACY_BRAND_BANS = [
   },
 ];
 
-/**
- * Explicit allowlist of fragments that may retain "ClawQL" inside a scanned
- * string (T41b): attribution ("built on ClawQL" / "powered by ClawQL"), npm
- * package names, CLAWQL_* setting/env var names, local ~/.ClawQL paths,
- * GitHub repo URLs, and Kubernetes CRD kind names.
- */
+/** Explicit allowlist of technical/attribution tokens that may retain "ClawQL". */
 const LEGACY_BRAND_ALLOWLIST_PATTERNS = [
   /\b(?:built\s+on|powered\s+by)\s+ClawQL\b/gi,
   /https?:\/\/(?:raw\.githubusercontent\.com|github\.com)\/danielsmithdevelopment\/ClawQL[^\s"'`)\]]*/g,
@@ -133,6 +132,16 @@ function stripAllowlistedLegacyBrand(text) {
 const SCAN_ROOTS = [
   "apps/www/src",
   "apps/dashboard/src/components",
+  "apps/dashboard/src/app/layout.tsx",
+  "apps/dashboard/public/manifest.webmanifest",
+  "packages/clawql-payments/src/credits/invite-email.ts",
+  "packages/clawql-payments/src/credits/team-invite-email.ts",
+  "packages/clawql-payments/src/stripe/stripe-catalog-service.ts",
+  "packages/clawql-payments/src/credits/hateoas-html.ts",
+  "packages/clawql-payments/src/credits/hateoas-http.ts",
+  "packages/clawql-payments/src/provisioning/dashboard-html.ts",
+  "src/onboarding/cli.ts",
+  "src/onboarding/doctor.ts",
   "apps/docs-astro/src/layouts/DocsLayout.astro",
   "apps/docs-astro/src/lib/site.ts",
   "apps/docs-astro/public/site.webmanifest",
@@ -141,8 +150,7 @@ const SCAN_ROOTS = [
 const SCAN_EXTS = new Set([".ts", ".tsx", ".js", ".jsx", ".astro", ".webmanifest"]);
 
 /**
- * Benchmark methodology pages may mention "harness" (and CLI/engineering help
- * files like cli.ts / doctor.ts also describe local harness profiles).
+ * Benchmark methodology pages may mention "harness".
  * Legacy brand ("ClawQL") is STILL enforced on these files.
  */
 const HARNESS_ALLOWLIST_EXACT = new Set([
@@ -164,10 +172,7 @@ const REDIRECT_ALLOWLIST_EXACT = new Set([
   "apps/dashboard/src/lib/managed/legacy-cloud-host.ts",
 ]);
 
-/**
- * CLI/internal files where only the legacy-brand-name check applies (internal
- * engineering words such as "wired" or "harness" appear in operator CLI help).
- */
+/** CLI/payments files where only the legacy-brand rules apply. */
 const BRAND_ONLY_FILES = new Set([
   "src/onboarding/cli.ts",
   "src/onboarding/doctor.ts",
@@ -206,9 +211,6 @@ function listFiles() {
   return files.sort();
 }
 
-/**
- * True when a `/` at `pos` starts a JS/TS regex literal rather than division.
- */
 function startsRegexLiteral(src, pos) {
   let k = pos - 1;
   while (k >= 0 && (src[k] === " " || src[k] === "\t" || src[k] === "\r" || src[k] === "\n")) {
@@ -221,7 +223,6 @@ function startsRegexLiteral(src, pos) {
   return /\b(?:return|case|throw|in|of|typeof|void|delete|new)$/.test(tail);
 }
 
-/** Advance past a JS/TS regex literal starting at `start` (returns index after closing `/flags`). */
 function scanRegexLiteral(src, start) {
   let pos = start + 1;
   let inClass = false;
@@ -231,7 +232,7 @@ function scanRegexLiteral(src, start) {
       pos += 2;
       continue;
     }
-    if (ch === "\n") return start + 1; // not a valid regex literal
+    if (ch === "\n") return start + 1;
     if (ch === "[") inClass = true;
     else if (ch === "]") inClass = false;
     else if (ch === "/" && !inClass) {
@@ -263,14 +264,12 @@ function stripComments(src) {
       i = stop;
       continue;
     }
-    // keep regex literals intact so quotes inside /"/g do not open strings
     if (src[i] === "/" && startsRegexLiteral(src, i)) {
       const end = scanRegexLiteral(src, i);
       out += src.slice(i, end);
       i = end;
       continue;
     }
-    // keep strings intact (including // and /* inside them)
     if (src[i] === '"' || src[i] === "'" || src[i] === "`") {
       const q = src[i];
       out += q;
@@ -296,7 +295,6 @@ function stripComments(src) {
   return out;
 }
 
-/** Extract visible text fields from a JSON webmanifest file. */
 function extractManifestChunks(src) {
   const chunks = [];
   const fieldRe = /"(name|short_name|description)"\s*:\s*"((?:\\.|[^"\\])*)"/g;
@@ -307,12 +305,6 @@ function extractManifestChunks(src) {
   return chunks;
 }
 
-/**
- * Collect customer-visible chunks: quoted literals + JSX/HTML text between tags.
- * Uses a single-pass scanner that handles nested template expressions `${...}`
- * so quotes inside `${...}` never desync string boundaries.
- * Skips import/from path strings and require() paths.
- */
 function extractVisibleChunks(src, rel = "") {
   if (extname(rel) === ".webmanifest") {
     return extractManifestChunks(src);
@@ -325,7 +317,24 @@ function extractVisibleChunks(src, rel = "") {
     return /\b(?:from|import|require)\s*$/.test(before) || /import\s*\(\s*$/.test(before);
   };
 
-  let i = 0;
+  const scanQuoted = (start, q) => {
+    let pos = start + 1;
+    while (pos < stripped.length) {
+      if (stripped[pos] === "\\") {
+        pos += 2;
+        continue;
+      }
+      if (stripped[pos] === q) {
+        if (!isImportPathBefore(start)) {
+          chunks.push({ text: stripped.slice(start + 1, pos), index: start });
+        }
+        return pos + 1;
+      }
+      pos += 1;
+    }
+    return pos;
+  };
+
   const scanTemplate = (start) => {
     let segStart = start + 1;
     let pos = start + 1;
@@ -368,24 +377,7 @@ function extractVisibleChunks(src, rel = "") {
     return pos;
   };
 
-  const scanQuoted = (start, q) => {
-    let pos = start + 1;
-    while (pos < stripped.length) {
-      if (stripped[pos] === "\\") {
-        pos += 2;
-        continue;
-      }
-      if (stripped[pos] === q) {
-        if (!isImportPathBefore(start)) {
-          chunks.push({ text: stripped.slice(start + 1, pos), index: start });
-        }
-        return pos + 1;
-      }
-      pos += 1;
-    }
-    return pos;
-  };
-
+  let i = 0;
   while (i < stripped.length) {
     const ch = stripped[i];
     if (ch === "/" && startsRegexLiteral(stripped, i)) {
@@ -403,7 +395,6 @@ function extractVisibleChunks(src, rel = "") {
     i += 1;
   }
 
-  // JSX / HTML text nodes: >text< (only in JSX / Astro files so TS `=>` / generics aren't misparsed)
   const ext = extname(rel);
   if (ext === ".tsx" || ext === ".jsx" || ext === ".astro" || !ext) {
     const jsxRe = />([^<{][^<]*?)</g;
@@ -496,19 +487,16 @@ function scanFile(rel) {
         }
       }
     }
-    // Legacy brand check on public site & docs surfaces (console/CLI/emails enforced in PR A).
-    if (n.startsWith("apps/www/") || n.startsWith("apps/docs-astro/")) {
-      const brandText = stripAllowlistedLegacyBrand(chunk.text);
-      for (const ban of LEGACY_BRAND_BANS) {
-        if (ban.re.test(brandText)) {
-          hits.push({
-            file: n,
-            line: lineNumberAt(src, chunk.index),
-            id: ban.id,
-            tip: ban.tip,
-            excerpt: chunk.text.replace(/\s+/g, " ").trim().slice(0, 160),
-          });
-        }
+    const brandText = stripAllowlistedLegacyBrand(chunk.text);
+    for (const ban of LEGACY_BRAND_BANS) {
+      if (ban.re.test(brandText)) {
+        hits.push({
+          file: n,
+          line: lineNumberAt(src, chunk.index),
+          id: ban.id,
+          tip: ban.tip,
+          excerpt: chunk.text.replace(/\s+/g, " ").trim().slice(0, 160),
+        });
       }
     }
   }
@@ -575,7 +563,6 @@ function selfTest() {
     if (brandHits < 1) throw new Error(`self-test expected legacy-brand-name hit on ClawQL Cloud`);
     if (goodHits !== 0) throw new Error(`self-test expected 0 hits on good, got ${goodHits}`);
 
-    // Comments must not trigger
     const commentSrc =
       '// go-live counsel TBD invented BFF wired pre-GA (demo) harness ClawQL Cloud\nexport const x = "ok"\n';
     let commentHits = 0;

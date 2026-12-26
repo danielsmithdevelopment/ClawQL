@@ -135,7 +135,7 @@ export function paypalOrdersLiveLayer(
                   purchase_units: [
                     {
                       amount: { currency_code: currency, value },
-                      description: input.description ?? "ClawQL payment",
+                      description: input.description ?? "Ontologiql payment",
                     },
                   ],
                   application_context: {

@@ -169,7 +169,7 @@ export function DashboardShell({ catalog: _catalog }: { catalog: EnvCatalog }) {
               title="Agent Chat"
               description={
                 storageReady
-                  ? 'Create a chat with + in the sidebar. History is stored under your ClawQL vault (Dashboard/chats/).'
+                  ? 'Create a chat with + in the sidebar. History is stored under your Ontologiql vault (Dashboard/chats/).'
                   : 'Loading chat history from vault…'
               }
             />

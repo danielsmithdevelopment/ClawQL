@@ -4,6 +4,8 @@ Ordered cutover runbook for switching the public website (`ontologiql.com`), doc
 
 Do **not** merge the public website/docs cutover PR (#1925) or enable redirects until every prerequisite step below is verified.
 
+> **Already merged on `main`:** PR A (#1928 — console screens, manifest, emails, payments/Stripe display names, auth defaults, CLI help, and `product-identity.ts` live-address wiring) is already merged on `main` and no longer waits for DNS or logos.
+
 ## Order of operations
 
 ### 1. DNS live (Part E item 8a)
@@ -44,12 +46,11 @@ done
 npx -p clawql-mcp@8.0.0 ontologiql --version
 ```
 
-### 5. Merge PR A, then merge PR B (#1925)
+### 5. Merge PR B (#1925)
 
-1. Merge **PR A** (`cursor/t41b-console-cli-name-0e26` — console screens, manifest, emails, payments/Stripe display names, auth defaults, CLI help). Wait for CI and deploy verification.
-2. Merge **PR B** (#1925, `cursor/t41b-ontologiql-name-0e26` — `apps/www`, `apps/docs-astro`, `docs/**`, `product-identity.ts` live URL/email flip, and flag-gated redirects).
-3. Wait for the `apps/www` and `apps/docs-astro` deploy workflows to finish. Note that all host redirects stay **OFF by default** (`CLAWQL_ENABLE_ONTOLOGIQL_REDIRECTS` unset / `"false"`), so both old and new hosts serve cleanly during verification.
-4. Smoke-check the new hosts before flipping redirects:
+1. Merge **PR B** (#1925, `cursor/t41b-ontologiql-name-0e26` — `apps/www`, `apps/docs-astro`, `docs/**`, `product-identity.ts` live URL/email flip to `ontologiql.com`, and flag-gated redirects).
+2. Wait for the `apps/www` and `apps/docs-astro` deploy workflows to finish. Note that all host redirects stay **OFF by default** (`CLAWQL_ENABLE_ONTOLOGIQL_REDIRECTS` unset / `"false"`), so both old and new hosts serve cleanly during verification.
+3. Smoke-check the new hosts before flipping redirects:
 
 ```bash
 curl -fsSI https://ontologiql.com/

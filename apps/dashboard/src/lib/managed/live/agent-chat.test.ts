@@ -774,7 +774,7 @@ describe("cloud agent chat journal", () => {
       })
     );
     expect(session.status).toBe("idle");
-    const attach = session.activity?.find((row) => row.title === "ClawQL MCP attached");
+    const attach = session.activity?.find((row) => row.title === "Ontologiql MCP attached");
     expect(attach?.detail).toMatch(/NativeToolGate/);
     expect(attach?.detail).toMatch(/per-turn token/);
     expect(JSON.stringify(session.activity)).not.toMatch(/tok_must_not_leak/);
@@ -833,8 +833,8 @@ describe("cloud agent chat journal", () => {
       })
     );
     expect(session.status).toBe("idle");
-    expect(session.activity?.some((row) => row.title === "ClawQL MCP attached")).toBe(false);
-    const skipped = session.activity?.find((row) => row.title === "ClawQL MCP skipped");
+    expect(session.activity?.some((row) => row.title === "Ontologiql MCP attached")).toBe(false);
+    const skipped = session.activity?.find((row) => row.title === "Ontologiql MCP skipped");
     expect(skipped?.detail).toMatch(/not attached per turn/);
     expect(skipped?.detail).toMatch(/OpenClaw ACP rejects per-session MCP servers/);
     expect(skipped?.detail).toMatch(/cannot verify that configuration/);
@@ -870,7 +870,7 @@ describe("cloud agent chat journal", () => {
         env,
       })
     );
-    expect(session.activity?.some((row) => row.title === "ClawQL MCP skipped")).toBe(true);
+    expect(session.activity?.some((row) => row.title === "Ontologiql MCP skipped")).toBe(true);
     const tool = session.activity?.find((row) => row.kind === "tool");
     expect(tool?.policyDecision).toBeNull();
   });
@@ -1338,9 +1338,9 @@ describe("cloud agent chat journal", () => {
         "agent-chat fixture"
       );
       expect(session.hostLabel).toBe("runner-host-ci");
-      expect(session.activity?.some((row) => row.title === "ClawQL MCP attached")).toBe(false);
-      expect(session.activity?.some((row) => row.title === "ClawQL MCP skipped")).toBe(true);
-      expect(session.activity?.find((row) => row.title === "ClawQL MCP skipped")?.detail).toMatch(
+      expect(session.activity?.some((row) => row.title === "Ontologiql MCP attached")).toBe(false);
+      expect(session.activity?.some((row) => row.title === "Ontologiql MCP skipped")).toBe(true);
+      expect(session.activity?.find((row) => row.title === "Ontologiql MCP skipped")?.detail).toMatch(
         /CLAWQL_MANAGED_GATEWAY_URL|turn token|MCP not attached/
       );
       expect(JSON.stringify(session.messages)).not.toMatch(/mcpServers/);
