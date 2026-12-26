@@ -735,12 +735,12 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
     expect(colleagueReviewRaw).not.toContain("PRIVATE_PROMPT_502");
     expect(colleagueReviewRaw).not.toContain("Owner confidential medical title");
 
-    // Non-admin approver can see the non-private approval item id to decide (T45),
-    // WITHOUT seeing pending.prompt or thread title, and never sees the private item.
+    // Non-admin approver cannot open another member's thread, so Review excludes
+    // BOTH the non-private and private permissions (nobody approves what they cannot read).
     const approverReviewRaw = await (
       await REVIEW_GET(chatRequest(APPROVER_TOKEN, "/api/managed/review"))
     ).text();
-    expect(approverReviewRaw).toContain("perm_non_private_1");
+    expect(approverReviewRaw).not.toContain("perm_non_private_1");
     expect(approverReviewRaw).not.toContain("NON_PRIVATE_PROMPT_401");
     expect(approverReviewRaw).not.toContain("Team deploy title");
     expect(approverReviewRaw).not.toContain("perm_private_2");
@@ -757,5 +757,206 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
     expect(adminReviewRaw).not.toContain("PRIVATE_PROMPT_502");
     expect(adminReviewRaw).not.toContain("Owner confidential medical title");
     expect(adminReviewRaw).not.toContain("perm_private_2");
+  });
+
+  it("allows permission decisions only for callers who can open the thread (owner, non-admin approver, and org admin across private and non-private threads)", async () => {
+    const OWNER_APPROVER_TOKEN = "tok-owner-approver";
+    stub.users.set(OWNER_APPROVER_TOKEN, {
+      id: OWNER_ID,
+      email: "owner@example.test",
+      app_metadata: { org_id: ORG, role: "Approver" },
+      user_metadata: {},
+    });
+
+    const APPROVER_TOKEN = "tok-approver-2";
+    const APPROVER_ID = "user-approver-2";
+    stub.users.set(APPROVER_TOKEN, {
+      id: APPROVER_ID,
+      email: "approver2@example.test",
+      app_metadata: { org_id: ORG, role: "Approver" },
+      user_metadata: {},
+    });
+    await ensureInternalWireMember({
+      orgId: ORG,
+      userId: APPROVER_ID,
+      email: "approver2@example.test",
+      orgRole: "member",
+    });
+
+    async function seedParkedThread(opts: {
+      readonly permissionId: string;
+      readonly title: string;
+      readonly prompt: string;
+      readonly usedPrivateNote?: boolean;
+      readonly markPrivateStoreFile?: boolean;
+    }): Promise<string> {
+      const saved = await Effect.runPromise(
+        mutateAgentChatJournalEffect({
+          orgId: ORG,
+          mutate: (sessions) => {
+            let next = createAgentChatSession({
+              title: opts.title,
+              codingAgent: "Cursor",
+              providerId: "cursor",
+              providerLabel: "Cursor",
+              modelId: "Agent default",
+              createdByUserId: OWNER_ID,
+            });
+            next = {
+              ...next,
+              status: "waiting_approval",
+              usedPrivateNote: opts.usedPrivateNote === true,
+              pendingPermission: {
+                id: opts.permissionId,
+                prompt: opts.prompt,
+                createdAt: new Date().toISOString(),
+                argumentDigest: `dig_${opts.permissionId}`,
+                wormEntryId: null,
+                argumentsJson: null,
+                decision: null,
+                decidedBy: null,
+                decidedAt: null,
+              },
+            };
+            return { sessions: replaceAgentChatSession(sessions, next), result: next };
+          },
+        })
+      );
+      if (opts.markPrivateStoreFile) {
+        const vault = await Effect.runPromise(
+          resolveDashboardManagedHomeEffect({ orgId: ORG, env: process.env })
+        );
+        await Effect.runPromise(
+          markAgentChatThreadUsedPrivateNoteEffect({ vault, sessionId: saved.id })
+        );
+      }
+      return saved.id;
+    }
+
+    await seedParkedThread({
+      permissionId: "perm_decide_non_priv_admin",
+      title: "Team change for admin",
+      prompt: "Run safe linter TEAM_NON_PRIV_601",
+    });
+    await seedParkedThread({
+      permissionId: "perm_decide_non_priv_owner",
+      title: "Team change for owner",
+      prompt: "Run safe formatter TEAM_NON_PRIV_602",
+    });
+    await seedParkedThread({
+      permissionId: "perm_decide_priv_flag",
+      title: "Private flag thread",
+      prompt: "Read private note PRIV_FLAG_603",
+      usedPrivateNote: true,
+    });
+    await seedParkedThread({
+      permissionId: "perm_decide_priv_file",
+      title: "Private marker-file thread",
+      prompt: "Read private file PRIV_FILE_604",
+      markPrivateStoreFile: true,
+    });
+
+    const { POST } = await import("./route");
+    const { GET: REVIEW_GET } = await import("../review/route");
+
+    // 1. Non-admin member with Approver role sees NONE of another member's parked permissions
+    //    on Review and gets 403 on approve_challenge and decide_permission for every one.
+    const approverReview = await (
+      await REVIEW_GET(chatRequest(APPROVER_TOKEN, "/api/managed/review"))
+    ).text();
+    for (const permId of [
+      "perm_decide_non_priv_admin",
+      "perm_decide_non_priv_owner",
+      "perm_decide_priv_flag",
+      "perm_decide_priv_file",
+    ]) {
+      expect(approverReview).not.toContain(permId);
+      const challengeRes = await POST(
+        chatRequest(APPROVER_TOKEN, "/api/managed/agent-chat", {
+          method: "POST",
+          body: JSON.stringify({ action: "approve_challenge", permissionId: permId }),
+        })
+      );
+      expect(challengeRes.status).toBe(403);
+      const decideRes = await POST(
+        chatRequest(APPROVER_TOKEN, "/api/managed/agent-chat", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "decide_permission",
+            permissionId: permId,
+            decision: "reject-once",
+          }),
+        })
+      );
+      expect(decideRes.status).toBe(403);
+    }
+
+    // 2. Org admin sees non-private permissions on Review and can decide on a non-private thread,
+    //    but CANNOT see or decide on either private thread (usedPrivateNote or private-threads.json).
+    const adminReview = await (
+      await REVIEW_GET(chatRequest(ADMIN_TOKEN, "/api/managed/review"))
+    ).text();
+    expect(adminReview).toContain("perm_decide_non_priv_admin");
+    expect(adminReview).not.toContain("perm_decide_priv_flag");
+    expect(adminReview).not.toContain("perm_decide_priv_file");
+
+    for (const privPermId of ["perm_decide_priv_flag", "perm_decide_priv_file"]) {
+      const adminChallengePriv = await POST(
+        chatRequest(ADMIN_TOKEN, "/api/managed/agent-chat", {
+          method: "POST",
+          body: JSON.stringify({ action: "approve_challenge", permissionId: privPermId }),
+        })
+      );
+      expect(adminChallengePriv.status).toBe(403);
+      const adminDecidePriv = await POST(
+        chatRequest(ADMIN_TOKEN, "/api/managed/agent-chat", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "decide_permission",
+            permissionId: privPermId,
+            decision: "reject-once",
+          }),
+        })
+      );
+      expect(adminDecidePriv.status).toBe(403);
+    }
+
+    const adminDecideNonPriv = await POST(
+      chatRequest(ADMIN_TOKEN, "/api/managed/agent-chat", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "decide_permission",
+          permissionId: "perm_decide_non_priv_admin",
+          decision: "reject-once",
+        }),
+      })
+    );
+    expect(adminDecideNonPriv.status).toBe(200);
+
+    // 3. Owner (with Approver role) sees and can decide on BOTH their non-private and private threads.
+    const ownerReview = await (
+      await REVIEW_GET(chatRequest(OWNER_APPROVER_TOKEN, "/api/managed/review"))
+    ).text();
+    expect(ownerReview).toContain("perm_decide_non_priv_owner");
+    expect(ownerReview).toContain("perm_decide_priv_flag");
+    expect(ownerReview).toContain("perm_decide_priv_file");
+
+    for (const ownerPermId of [
+      "perm_decide_non_priv_owner",
+      "perm_decide_priv_flag",
+      "perm_decide_priv_file",
+    ]) {
+      const ownerDecide = await POST(
+        chatRequest(OWNER_APPROVER_TOKEN, "/api/managed/agent-chat", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "decide_permission",
+            permissionId: ownerPermId,
+            decision: "reject-once",
+          }),
+        })
+      );
+      expect(ownerDecide.status).toBe(200);
+    }
   });
 });

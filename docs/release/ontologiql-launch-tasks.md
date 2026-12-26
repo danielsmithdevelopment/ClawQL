@@ -1366,6 +1366,7 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 7. Deleting your own account when you are the only admin must be handled clearly.
 8. Update the export so it can be read by a person: Markdown, JSON and the original files.
 9. Events stay in the `CLAWQL_EVENTS` stream for 7 days. Deleting an org must remove that org's events, or the deletion text must say that those events remain until the 7 days end.
+10. **`clawql_audit_chain` is append-only (#1930):** Postgres enforces `BEFORE UPDATE` (`clawql_audit_chain_abort_update`) and `BEFORE DELETE` (`clawql_audit_chain_abort_delete`) triggers so rows cannot be updated or deleted from `clawql_audit_chain`. Before shipping automated 90-day org deletion, T35 must explicitly decide with Daniel how a deleted company's `clawql_audit_chain` records are handled after 90 days (for example: regulated append-only retention of document-free/pseudonymized entries on the approved "kept" list, cryptographic erasure/crypto-shredding of any identifying metadata, or a dedicated legal-hold partition/archive lifecycle). Do **not** silently weaken or drop the append-only triggers.
 
 **Done when:** step 3's test passes and fails when a new store is added without an entry.
 

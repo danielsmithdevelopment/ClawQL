@@ -16,7 +16,7 @@ import {
   bumpConnectionSecretsGenerationEffect,
   readJsonObjectFile,
   shouldUsePostgresJsonState,
-  writeJsonObjectFileAtomic,
+  updateJsonObject,
 } from "clawql-core";
 import { Effect } from "effect";
 import { randomBytes } from "node:crypto";
@@ -27,7 +27,7 @@ import {
   hashicorpVaultConfigured,
   orgIdFromHome,
   readHashicorpConnectionSecretsEffect,
-  writeHashicorpConnectionSecretsEffect,
+  updateHashicorpConnectionSecretsEffect,
 } from "@/lib/managed/live/hashicorp-connection-secrets";
 
 import { accessTokenAuthTimeSec, recentAuthSatisfied } from "@/lib/managed/approve-webauthn";
@@ -266,30 +266,53 @@ export const listEnabledConnectionProvidersEffect = (input: {
     return file.providers;
   });
 
-const writeAccountsEffect = (
+const updateAccountsEffect = <T>(
   home: string,
-  file: AccountsFile,
-  env: NodeJS.ProcessEnv = process.env
-): Effect.Effect<void, ConnectionAccountsError> =>
+  env: NodeJS.ProcessEnv,
+  mutate: (accounts: readonly ConnectionAccountRecord[]) => {
+    readonly accounts: ConnectionAccountRecord[];
+    readonly result: T;
+  }
+): Effect.Effect<T, ConnectionAccountsError> =>
   Effect.tryPromise({
-    try: () =>
-      writeJsonObjectFileAtomic(join(home, "Connections", "accounts.json"), file, { env }),
+    try: async () => {
+      let result!: T;
+      await updateJsonObject(
+        join(home, "Connections", "accounts.json"),
+        (current) => {
+          const existing = Array.isArray(current?.accounts)
+            ? (current.accounts as ConnectionAccountRecord[])
+            : [];
+          const next = mutate(existing);
+          result = next.result;
+          return { version: 1, accounts: next.accounts };
+        },
+        env
+      );
+      return result;
+    },
     catch: (cause) =>
-      new ConnectionAccountsError(
-        cause instanceof Error ? cause.message : String(cause),
-        500,
-        "accounts_write_failed"
-      ),
+      cause instanceof ConnectionAccountsError
+        ? cause
+        : new ConnectionAccountsError(
+            cause instanceof Error ? cause.message : String(cause),
+            500,
+            "accounts_write_failed"
+          ),
   });
 
-const writeSecretsEffect = (
+const updateSecretsEffect = (
   home: string,
-  file: SecretsFile,
+  change: (current: Record<string, string>) => Record<string, string>,
   env: NodeJS.ProcessEnv = process.env
-): Effect.Effect<void, ConnectionAccountsError> =>
+): Effect.Effect<SecretsFile, ConnectionAccountsError> =>
   Effect.gen(function* () {
     if (hashicorpVaultConfigured(env)) {
-      yield* writeHashicorpConnectionSecretsEffect(orgIdFromHome(home), file, env).pipe(
+      const updated = yield* updateHashicorpConnectionSecretsEffect(
+        orgIdFromHome(home),
+        change,
+        env
+      ).pipe(
         Effect.mapError(
           (cause) => new ConnectionAccountsError(cause.message, 503, "vault_write_failed")
         )
@@ -309,10 +332,29 @@ const writeSecretsEffect = (
             "secrets_write_failed"
           ),
       });
-      return;
+      return updated.file;
     }
-    yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(join(home, CONNECTION_SECRETS_REL_PATH), file),
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const updated = await updateJsonObject(
+          join(home, CONNECTION_SECRETS_REL_PATH),
+          (current) => {
+            const rawSecrets =
+              current?.secrets && typeof current.secrets === "object" && !Array.isArray(current.secrets)
+                ? (current.secrets as Record<string, string>)
+                : {};
+            return { version: 1, secrets: change({ ...rawSecrets }) };
+          },
+          env
+        );
+        return {
+          version: 1 as const,
+          secrets:
+            updated.secrets && typeof updated.secrets === "object" && !Array.isArray(updated.secrets)
+              ? (updated.secrets as Record<string, string>)
+              : {},
+        };
+      },
       catch: (cause) =>
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
@@ -320,22 +362,6 @@ const writeSecretsEffect = (
           "secrets_write_failed"
         ),
     });
-  });
-
-const writeRegistryEffect = (
-  home: string,
-  file: RegistryFile,
-  env: NodeJS.ProcessEnv = process.env
-): Effect.Effect<void, ConnectionAccountsError> =>
-  Effect.tryPromise({
-    try: () =>
-      writeJsonObjectFileAtomic(join(home, "Connections", "registry.json"), file, { env }),
-    catch: (cause) =>
-      new ConnectionAccountsError(
-        cause instanceof Error ? cause.message : String(cause),
-        500,
-        "registry_write_failed"
-      ),
   });
 
 const readSecretsFileEffect = (
@@ -356,8 +382,11 @@ const readSecretsFileEffect = (
         catch: () => emptySecrets(),
       }).pipe(Effect.catch(() => Effect.succeed(emptySecrets())));
       if (Object.keys(disk.secrets).length > 0) {
-        yield* writeSecretsEffect(home, disk, env);
-        return disk;
+        return yield* updateSecretsEffect(
+          home,
+          (current) => ({ ...disk.secrets, ...current }),
+          env
+        );
       }
       return fromVault;
     }
@@ -418,30 +447,28 @@ const ensureProviderRegisteredEffect = (
   providerId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void, ConnectionAccountsError> =>
-  Effect.gen(function* () {
-    const file = yield* Effect.tryPromise({
-      try: () =>
-        readStateJsonFile<RegistryFile>(
-          join(home, "Connections", "registry.json"),
-          emptyRegistry(),
-          env
-        ),
-      catch: (cause) =>
-        new ConnectionAccountsError(
-          cause instanceof Error ? cause.message : String(cause),
-          500,
-          "registry_read_failed"
-        ),
-    });
-    if (file.providers.includes(providerId)) return;
-    yield* writeRegistryEffect(
-      home,
-      {
-        version: 1,
-        providers: [...file.providers, providerId],
-      },
-      env
-    );
+  Effect.tryPromise({
+    try: async () => {
+      await updateJsonObject(
+        join(home, "Connections", "registry.json"),
+        (current) => {
+          const existing = Array.isArray(current?.providers)
+            ? (current.providers as string[])
+            : [];
+          if (existing.includes(providerId)) {
+            return { version: 1, providers: existing };
+          }
+          return { version: 1, providers: [...existing, providerId] };
+        },
+        env
+      );
+    },
+    catch: (cause) =>
+      new ConnectionAccountsError(
+        cause instanceof Error ? cause.message : String(cause),
+        500,
+        "registry_write_failed"
+      ),
   });
 
 export type AddConnectionAccountInput = {
@@ -526,22 +553,25 @@ export const addOrRotateConnectionAccountEffect = (
     }
 
     const home = yield* resolveHomeEffect({ orgId: input.session.orgId, env });
-    const accountsPath = join(home, "Connections", "accounts.json");
-    const accountsFile = yield* Effect.tryPromise({
-      try: () => readStateJsonFile<AccountsFile>(accountsPath, emptyAccounts(), env),
-      catch: (cause) =>
-        new ConnectionAccountsError(
-          cause instanceof Error ? cause.message : String(cause),
-          500,
-          "accounts_read_failed"
-        ),
-    });
-
     const now = new Date().toISOString();
     const lastFour = connectionSecretLastFour(secret);
-    let account: ConnectionAccountRecord;
+    const targetAccountId = input.accountId ?? newAccountId();
 
     if (input.accountId) {
+      const accountsFile = yield* Effect.tryPromise({
+        try: () =>
+          readStateJsonFile<AccountsFile>(
+            join(home, "Connections", "accounts.json"),
+            emptyAccounts(),
+            env
+          ),
+        catch: (cause) =>
+          new ConnectionAccountsError(
+            cause instanceof Error ? cause.message : String(cause),
+            500,
+            "accounts_read_failed"
+          ),
+      });
       const existing = accountsFile.accounts.find((a) => a.id === input.accountId);
       if (!existing) {
         return yield* Effect.fail(
@@ -553,17 +583,53 @@ export const addOrRotateConnectionAccountEffect = (
           new ConnectionAccountsError("Provider mismatch for rotate", 400, "provider_mismatch")
         );
       }
-      account = {
-        ...existing,
-        lastFour,
-        handle: input.handle?.trim() || existing.handle,
-        ownership: input.ownership ?? existing.ownership,
-        status: "connected",
-        updatedAt: now,
-      };
-    } else {
-      account = {
-        id: newAccountId(),
+    }
+
+    let ciphertext: string;
+    try {
+      ciphertext = encryptConnectionSecret(secret, env, {
+        orgId: input.session.orgId,
+        accountId: targetAccountId,
+      });
+    } catch (e: unknown) {
+      return yield* Effect.fail(
+        new ConnectionAccountsError(
+          e instanceof Error ? e.message : "Could not encrypt secret",
+          500,
+          "encrypt_failed"
+        )
+      );
+    }
+
+    yield* updateSecretsEffect(
+      home,
+      (current) => ({ ...current, [targetAccountId]: ciphertext }),
+      env
+    );
+    const account = yield* updateAccountsEffect(home, env, (accounts) => {
+      if (input.accountId) {
+        const existing = accounts.find((a) => a.id === input.accountId);
+        if (!existing) {
+          throw new ConnectionAccountsError("Unknown account", 404, "account_not_found");
+        }
+        if (existing.providerId !== providerId) {
+          throw new ConnectionAccountsError("Provider mismatch for rotate", 400, "provider_mismatch");
+        }
+        const rotated: ConnectionAccountRecord = {
+          ...existing,
+          lastFour,
+          handle: input.handle?.trim() || existing.handle,
+          ownership: input.ownership ?? existing.ownership,
+          status: "connected",
+          updatedAt: now,
+        };
+        return {
+          accounts: accounts.map((a) => (a.id === rotated.id ? rotated : a)),
+          result: rotated,
+        };
+      }
+      const created: ConnectionAccountRecord = {
+        id: targetAccountId,
         connectionId: providerId,
         providerId,
         handle: input.handle?.trim() || `${catalog.name} account`,
@@ -576,38 +642,8 @@ export const addOrRotateConnectionAccountEffect = (
         updatedAt: now,
         createdByUserId: input.session.userId,
       };
-    }
-
-    let ciphertext: string;
-    try {
-      ciphertext = encryptConnectionSecret(secret, env, {
-        orgId: input.session.orgId,
-        accountId: account.id,
-      });
-    } catch (e: unknown) {
-      return yield* Effect.fail(
-        new ConnectionAccountsError(
-          e instanceof Error ? e.message : "Could not encrypt secret",
-          500,
-          "encrypt_failed"
-        )
-      );
-    }
-
-    const secretsFile = yield* readSecretsFileEffect(home, env);
-    const nextSecrets: SecretsFile = {
-      version: 1,
-      secrets: { ...secretsFile.secrets, [account.id]: ciphertext },
-    };
-    const nextAccounts: AccountsFile = {
-      version: 1,
-      accounts: input.accountId
-        ? accountsFile.accounts.map((a) => (a.id === account.id ? account : a))
-        : [...accountsFile.accounts, account],
-    };
-
-    yield* writeSecretsEffect(home, nextSecrets, env);
-    yield* writeAccountsEffect(home, nextAccounts, env);
+      return { accounts: [...accounts, created], result: created };
+    });
     yield* bumpSecretsGenerationEffect(home, env);
     yield* ensureProviderRegisteredEffect(home, providerId, env);
 
@@ -667,42 +703,80 @@ export const upsertOAuthConnectionAccountEffect = (input: {
       );
     }
     const home = yield* resolveHomeEffect({ orgId: input.session.orgId, env });
-    const accountsFile = yield* Effect.tryPromise({
-      try: () =>
-        readStateJsonFile<AccountsFile>(
-          join(home, "Connections", "accounts.json"),
-          emptyAccounts(),
-          env
-        ),
-      catch: (cause) =>
-        new ConnectionAccountsError(
-          cause instanceof Error ? cause.message : String(cause),
-          500,
-          "accounts_read_failed"
-        ),
-    });
     const now = new Date().toISOString();
     const lastFour = connectionSecretLastFour(access);
-    let account: ConnectionAccountRecord;
+    const targetAccountId = input.accountId ?? newAccountId();
+
     if (input.accountId) {
+      const accountsFile = yield* Effect.tryPromise({
+        try: () =>
+          readStateJsonFile<AccountsFile>(
+            join(home, "Connections", "accounts.json"),
+            emptyAccounts(),
+            env
+          ),
+        catch: (cause) =>
+          new ConnectionAccountsError(
+            cause instanceof Error ? cause.message : String(cause),
+            500,
+            "accounts_read_failed"
+          ),
+      });
       const existing = accountsFile.accounts.find((a) => a.id === input.accountId);
       if (!existing) {
         return yield* Effect.fail(
           new ConnectionAccountsError("Unknown account", 404, "account_not_found")
         );
       }
-      account = {
-        ...existing,
-        lastFour,
-        handle: input.handle?.trim() || existing.handle,
-        ownership: input.ownership ?? existing.ownership,
-        authMethod: "oauth_code",
-        status: "connected",
-        updatedAt: now,
-      };
-    } else {
-      account = {
-        id: newAccountId(),
+    }
+
+    const payload = JSON.stringify({
+      kind: "oauth_token",
+      token: input.token,
+    });
+    let ciphertext: string;
+    try {
+      ciphertext = encryptConnectionSecret(payload, env, {
+        orgId: input.session.orgId,
+        accountId: targetAccountId,
+      });
+    } catch (e: unknown) {
+      return yield* Effect.fail(
+        new ConnectionAccountsError(
+          e instanceof Error ? e.message : "Could not encrypt OAuth token",
+          500,
+          "encrypt_failed"
+        )
+      );
+    }
+
+    yield* updateSecretsEffect(
+      home,
+      (current) => ({ ...current, [targetAccountId]: ciphertext }),
+      env
+    );
+    const account = yield* updateAccountsEffect(home, env, (accounts) => {
+      if (input.accountId) {
+        const existing = accounts.find((a) => a.id === input.accountId);
+        if (!existing) {
+          throw new ConnectionAccountsError("Unknown account", 404, "account_not_found");
+        }
+        const rotated: ConnectionAccountRecord = {
+          ...existing,
+          lastFour,
+          handle: input.handle?.trim() || existing.handle,
+          ownership: input.ownership ?? existing.ownership,
+          authMethod: "oauth_code",
+          status: "connected",
+          updatedAt: now,
+        };
+        return {
+          accounts: accounts.map((a) => (a.id === rotated.id ? rotated : a)),
+          result: rotated,
+        };
+      }
+      const created: ConnectionAccountRecord = {
+        id: targetAccountId,
         connectionId: providerId,
         providerId,
         handle: input.handle?.trim() || `${catalog.name} (OAuth)`,
@@ -715,47 +789,8 @@ export const upsertOAuthConnectionAccountEffect = (input: {
         updatedAt: now,
         createdByUserId: input.session.userId,
       };
-    }
-
-    const payload = JSON.stringify({
-      kind: "oauth_token",
-      token: input.token,
+      return { accounts: [...accounts, created], result: created };
     });
-    let ciphertext: string;
-    try {
-      ciphertext = encryptConnectionSecret(payload, env, {
-        orgId: input.session.orgId,
-        accountId: account.id,
-      });
-    } catch (e: unknown) {
-      return yield* Effect.fail(
-        new ConnectionAccountsError(
-          e instanceof Error ? e.message : "Could not encrypt OAuth token",
-          500,
-          "encrypt_failed"
-        )
-      );
-    }
-
-    const secretsFile = yield* readSecretsFileEffect(home, env);
-    yield* writeSecretsEffect(
-      home,
-      {
-        version: 1,
-        secrets: { ...secretsFile.secrets, [account.id]: ciphertext },
-      },
-      env
-    );
-    yield* writeAccountsEffect(
-      home,
-      {
-        version: 1,
-        accounts: input.accountId
-          ? accountsFile.accounts.map((a) => (a.id === account.id ? account : a))
-          : [...accountsFile.accounts, account],
-      },
-      env
-    );
     yield* bumpSecretsGenerationEffect(home, env);
     yield* ensureProviderRegisteredEffect(home, providerId, env);
 
@@ -814,19 +849,25 @@ export const removeConnectionAccountEffect = (input: {
       );
     }
 
-    const secretsFile = yield* readSecretsFileEffect(home, env);
-    const nextSecrets = { ...secretsFile.secrets };
-    delete nextSecrets[input.accountId];
-
-    yield* writeSecretsEffect(home, { version: 1, secrets: nextSecrets }, env);
-    yield* writeAccountsEffect(
+    yield* updateSecretsEffect(
       home,
-      {
-        version: 1,
-        accounts: accountsFile.accounts.filter((a) => a.id !== input.accountId),
+      (current) => {
+        const next = { ...current };
+        delete next[input.accountId];
+        return next;
       },
       env
     );
+    const removed = yield* updateAccountsEffect(home, env, (accounts) => {
+      const target = accounts.find((a) => a.id === input.accountId);
+      if (!target) {
+        throw new ConnectionAccountsError("Unknown account", 404, "account_not_found");
+      }
+      return {
+        accounts: accounts.filter((a) => a.id !== input.accountId),
+        result: target,
+      };
+    });
     // Generation bump ensures gateway in-memory cache drops this secret immediately (VLT-11).
     yield* bumpSecretsGenerationEffect(home, env);
 
@@ -835,7 +876,7 @@ export const removeConnectionAccountEffect = (input: {
         orgId: input.session.orgId,
         actor: input.session.displayName || input.session.email,
         action: "connection.remove_account",
-        outcome: `Removed ${existing.providerId} account (…${existing.lastFour})`,
+        outcome: `Removed ${removed.providerId} account (…${removed.lastFour})`,
         tone: "warn",
       },
       env

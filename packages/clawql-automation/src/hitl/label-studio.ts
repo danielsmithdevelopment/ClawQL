@@ -311,7 +311,7 @@ function extractWebhookFields(body: unknown): {
  */
 async function handleLabelStudioWebhookRequestImpl(req: Request, res: Response): Promise<void> {
   const deps = getHitlWebhookDeps();
-  if (!deps.enforceWebhookRateLimit(req, res)) return;
+  if (!(await deps.enforceWebhookRateLimit(req, res))) return;
   if (!getWebhookTokenExpected() && !webhookAllowUnauthenticated()) {
     res.status(503).json({
       ok: false,

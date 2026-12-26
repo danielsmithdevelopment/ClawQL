@@ -20,6 +20,7 @@ const { Pool } = pg;
 
 export const CLAWQL_STATE_TABLE = "clawql_state";
 export const CLAWQL_AUDIT_CHAIN_TABLE = "clawql_audit_chain";
+export const CLAWQL_RATE_LIMITS_TABLE = "clawql_rate_limits";
 export const CLAWQL_STATE_TENANT_ROLE = "clawql_state_tenant";
 export const CLAWQL_STATE_SYSTEM_ROLE = "clawql_state_system";
 /** NOLOGIN owner of the path-list function. FORCE RLS still applies to this role. */
@@ -104,8 +105,8 @@ export function isPathInsideHome(path: string, home: string): boolean {
  * workspace text, density-bag tool arguments, money-request invite tokens,
  * repository commands, ACP launch arguments, and path-map HMAC keys must
  * never enter `clawql_state`, including helper reads and writes.
- * Org-credits purchase tokens and Agent Chat session secret fields are
- * encrypted before they are stored as rows.
+ * Org-credits purchase tokens, Agent Chat session secret fields, and Agent Chat
+ * runner control results are encrypted before they are stored as rows.
  */
 export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   if (!isPathInsideHome(path, home)) return false;
@@ -212,6 +213,8 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/agent-chat-browser-local-handoffs.json",
   "Dashboard/agent-chat-runners.json",
   "Dashboard/runners.json",
+  "Dashboard/support-impersonation.json",
+  "Dashboard/managed-audit-runtime.json",
   "Dashboard/local-inference.json",
   "Dashboard/passkey-recovery.json",
   "Dashboard/webauthn-credentials.json",
@@ -246,8 +249,10 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^agents\/registry\/orgs\/[^/]+\/instances\.json$/.test(rel)) return true;
   if (/^network\/registry\/orgs\/[^/]+\/gateways\.json$/.test(rel)) return true;
   if (/^Dashboard\/runner-channel\/[^/]+\/(commands|events-cursor)\.json$/.test(rel)) return true;
+  if (/^Dashboard\/runner-channel-watch\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-partials\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-cloud-turn\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-control-results\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-sessions\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/org-credits\.json$/.test(rel)) return true;
   if (/^Payments\/credits-balances\/[^/]+\.json$/.test(rel)) return true;
@@ -574,6 +579,52 @@ CREATE OR REPLACE TRIGGER clawql_audit_chain_abort_delete
   BEFORE DELETE ON ${CLAWQL_AUDIT_CHAIN_TABLE}
   FOR EACH STATEMENT
   EXECUTE FUNCTION clawql_audit_chain_append_only();
+
+CREATE TABLE IF NOT EXISTS ${CLAWQL_RATE_LIMITS_TABLE} (
+  home text NOT NULL,
+  scope text NOT NULL,
+  bucket_key text NOT NULL,
+  window_start_ms bigint NOT NULL,
+  count integer NOT NULL,
+  expires_at_ms bigint NOT NULL,
+  PRIMARY KEY (home, scope, bucket_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_clawql_rate_limits_expires
+  ON ${CLAWQL_RATE_LIMITS_TABLE} (home, expires_at_ms);
+
+REVOKE ALL ON ${CLAWQL_RATE_LIMITS_TABLE} FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_RATE_LIMITS_TABLE} TO ${CLAWQL_STATE_SYSTEM_ROLE};
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = '${CLAWQL_RATE_LIMITS_TABLE}'
+      AND c.relrowsecurity
+      AND c.relforcerowsecurity
+  ) THEN
+    ALTER TABLE ${CLAWQL_RATE_LIMITS_TABLE} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE ${CLAWQL_RATE_LIMITS_TABLE} FORCE ROW LEVEL SECURITY;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_RATE_LIMITS_TABLE}'
+      AND policyname = 'clawql_rate_limits_system_iso'
+  ) THEN
+    CREATE POLICY clawql_rate_limits_system_iso ON ${CLAWQL_RATE_LIMITS_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_SYSTEM_ROLE}
+      USING (true)
+      WITH CHECK (true);
+  END IF;
+END
+$$;
 `;
 
 async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
@@ -597,8 +648,12 @@ async function assertLoginCannotOwnOrAssumeSystem(
     `SELECT c.relname AS name, pg_get_userbyid(c.relowner) AS owner, current_user AS login
      FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}')
-     ORDER BY CASE WHEN c.relname = '${CLAWQL_STATE_TABLE}' THEN 0 ELSE 1 END`
+     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}', '${CLAWQL_RATE_LIMITS_TABLE}')
+     ORDER BY CASE
+       WHEN c.relname = '${CLAWQL_STATE_TABLE}' THEN 0
+       WHEN c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}' THEN 1
+       ELSE 2
+     END`
   );
   for (const row of owner.rows) {
     if (row.owner === row.login) {
@@ -636,6 +691,7 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
     `SELECT
        to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_AUDIT_CHAIN_TABLE}') IS NOT NULL
+         AND to_regclass('public.${CLAWQL_RATE_LIMITS_TABLE}') IS NOT NULL
          AND EXISTS (
            SELECT 1 FROM information_schema.columns
            WHERE table_schema = 'public'
@@ -656,6 +712,14 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = 'public'
            AND c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}'
+           AND c.relrowsecurity
+           AND c.relforcerowsecurity
+       ) AND EXISTS (
+         SELECT 1
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_RATE_LIMITS_TABLE}'
            AND c.relrowsecurity
            AND c.relforcerowsecurity
        ) AS rls_forced,
@@ -679,6 +743,11 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          WHERE schemaname = 'public'
            AND tablename = '${CLAWQL_AUDIT_CHAIN_TABLE}'
            AND policyname = 'clawql_audit_chain_tenant_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_RATE_LIMITS_TABLE}'
+           AND policyname = 'clawql_rate_limits_system_iso'
        ) AND EXISTS (
          SELECT 1 FROM pg_trigger t
          JOIN pg_class c ON c.oid = t.tgrelid
@@ -880,6 +949,25 @@ export async function readPostgresJsonObject(
   });
 }
 
+export async function deletePostgresJsonObject(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<boolean> {
+  return runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const homeKey = resolveStateNamespace(env);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
+    return withRoleTransaction(env, orgId, async (client) => {
+      const deleted = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2`,
+        [homeKey, key]
+      );
+      return (deleted.rowCount ?? 0) > 0;
+    });
+  });
+}
+
 export async function writePostgresJsonObject(
   path: string,
   value: Record<string, unknown>,
@@ -901,6 +989,61 @@ export async function writePostgresJsonObject(
          updated_at = now()`,
         [homeKey, key, orgId, JSON.stringify(value)]
       );
+    });
+  });
+}
+
+/**
+ * Atomically read and remove one JSON object row. Returns `null` when missing.
+ */
+export async function takePostgresJsonObject(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Record<string, unknown> | null> {
+  return runStatePromise(async () => {
+    const home = resolveStateHome(env);
+    const homeKey = resolveStateNamespace(env);
+    const key = canonicalStatePath(path, home);
+    const orgId = orgIdFromStatePath(path, home);
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query<{ body: unknown }>(
+        `DELETE FROM ${CLAWQL_STATE_TABLE} WHERE home = $1 AND path = $2 RETURNING body`,
+        [homeKey, key]
+      );
+      if (result.rowCount === 0 || !result.rows[0]) return null;
+      return parseBody(path, result.rows[0].body);
+    });
+  });
+}
+
+/**
+ * Delete JSON object rows under `pathPrefix` whose top-level ISO-8601
+ * `body->>'expiresAt'` timestamp is at or before `nowIso`.
+ * Runs under the same tenant/system RLS transaction as other state helpers.
+ */
+export async function deleteExpiredPostgresJsonObjectsByPrefix(input: {
+  readonly orgId: string | null;
+  readonly pathPrefix: string;
+  readonly nowIso: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const prefix = input.pathPrefix.trim();
+    if (!prefix) return 0;
+    const orgId = input.orgId?.trim() || null;
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND starts_with(path, $2)
+           AND (body ? 'expiresAt')
+           AND (body->>'expiresAt') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+           AND (body->>'expiresAt')::timestamptz <= $3::timestamptz`,
+        [homeKey, prefix, input.nowIso]
+      );
+      return result.rowCount ?? 0;
     });
   });
 }
@@ -1172,14 +1315,16 @@ export async function truncateStateTableForTests(
 ): Promise<void> {
   await bootstrapStateSchemaAsAdmin(env);
   await withAdminLock(env, async (client) => {
-    await client.query(`TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}`);
+    await client.query(
+      `TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}, ${CLAWQL_RATE_LIMITS_TABLE}`
+    );
   });
 }
 
 /** Drop the state tables so the next helper call must see admin bootstrap again. */
 export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   await withAdminLock(env, async (client) => {
-    for (const table of [CLAWQL_STATE_TABLE, CLAWQL_AUDIT_CHAIN_TABLE]) {
+    for (const table of [CLAWQL_STATE_TABLE, CLAWQL_AUDIT_CHAIN_TABLE, CLAWQL_RATE_LIMITS_TABLE]) {
       const present = await client.query<{ present: boolean }>(
         `SELECT to_regclass('public.${table}') IS NOT NULL AS present`
       );
@@ -1192,6 +1337,7 @@ export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.en
         }
       }
     }
+    await client.query(`DROP TABLE IF EXISTS ${CLAWQL_RATE_LIMITS_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_AUDIT_CHAIN_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_STATE_TABLE}`);
   });
@@ -1374,6 +1520,182 @@ export function readPostgresAuditChainTipEffect(input: {
       cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "audit-chain-tip"),
   });
 }
+
+export type PostgresRateLimitConsumeInput = {
+  readonly scope: string;
+  readonly bucketKey: string;
+  readonly windowMs: number;
+  readonly limit: number;
+  readonly nowMs?: number;
+  readonly pruneExpired?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+};
+
+export type PostgresRateLimitConsumeResult = {
+  readonly allowed: boolean;
+  readonly count: number;
+  readonly windowStartMs: number;
+  readonly expiresAtMs: number;
+  readonly retryAfterSec: number;
+};
+
+let rateLimitConsumeCount = 0;
+const RATE_LIMIT_OPPORTUNISTIC_PRUNE_EVERY = 64;
+
+/**
+ * Atomically increment one per-key fixed-window bucket in `clawql_rate_limits`
+ * via a single `INSERT ... ON CONFLICT DO UPDATE` statement (no read-compare-retry).
+ */
+export async function consumePostgresRateLimit(
+  input: PostgresRateLimitConsumeInput
+): Promise<PostgresRateLimitConsumeResult> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const scope = input.scope.trim();
+    const bucketKey = input.bucketKey.trim();
+    if (!scope || !bucketKey) {
+      throw new StateDatabaseError({ reason: "rate limit scope and bucketKey are required" });
+    }
+    const windowMs = Math.max(1, Math.floor(input.windowMs));
+    const limit = Math.max(1, Math.floor(input.limit));
+    const nowMs = Math.floor(input.nowMs ?? Date.now());
+    const nextExpiresAtMs = nowMs + windowMs;
+    rateLimitConsumeCount += 1;
+    const shouldPrune =
+      input.pruneExpired === true ||
+      rateLimitConsumeCount % RATE_LIMIT_OPPORTUNISTIC_PRUNE_EVERY === 0;
+
+    return withRoleTransaction(env, null, async (client) => {
+      const result = await client.query<{
+        count: number;
+        window_start_ms: string;
+        expires_at_ms: string;
+      }>(
+        `INSERT INTO ${CLAWQL_RATE_LIMITS_TABLE}
+           (home, scope, bucket_key, window_start_ms, count, expires_at_ms)
+         VALUES ($1, $2, $3, $4::bigint, 1, $5::bigint)
+         ON CONFLICT (home, scope, bucket_key) DO UPDATE SET
+           window_start_ms = CASE
+             WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN $4::bigint
+             ELSE ${CLAWQL_RATE_LIMITS_TABLE}.window_start_ms
+           END,
+           count = CASE
+             WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN 1
+             ELSE ${CLAWQL_RATE_LIMITS_TABLE}.count + 1
+           END,
+           expires_at_ms = CASE
+             WHEN ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms <= $4::bigint THEN $5::bigint
+             ELSE ${CLAWQL_RATE_LIMITS_TABLE}.expires_at_ms
+           END
+         RETURNING count, window_start_ms, expires_at_ms`,
+        [homeKey, scope, bucketKey, String(nowMs), String(nextExpiresAtMs)]
+      );
+      if (shouldPrune) {
+        await client.query(
+          `DELETE FROM ${CLAWQL_RATE_LIMITS_TABLE} WHERE home = $1 AND expires_at_ms <= $2::bigint`,
+          [homeKey, String(nowMs)]
+        );
+      }
+      const row = result.rows[0]!;
+      const count = Number(row.count);
+      const windowStartMs = Number(row.window_start_ms);
+      const expiresAtMs = Number(row.expires_at_ms);
+      const allowed = count <= limit;
+      const retryAfterSec = allowed ? 0 : Math.max(1, Math.ceil((expiresAtMs - nowMs) / 1000));
+      return { allowed, count, windowStartMs, expiresAtMs, retryAfterSec };
+    });
+  });
+}
+
+export async function decrementPostgresRateLimit(input: {
+  readonly scope: string;
+  readonly bucketKey: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  await runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    await withRoleTransaction(env, null, async (client) => {
+      await client.query(
+        `UPDATE ${CLAWQL_RATE_LIMITS_TABLE}
+         SET count = GREATEST(0, count - 1)
+         WHERE home = $1 AND scope = $2 AND bucket_key = $3`,
+        [homeKey, input.scope.trim(), input.bucketKey.trim()]
+      );
+    });
+  });
+}
+
+export async function resetPostgresRateLimitKey(input: {
+  readonly scope: string;
+  readonly bucketKey: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  await runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    await withRoleTransaction(env, null, async (client) => {
+      await client.query(
+        `DELETE FROM ${CLAWQL_RATE_LIMITS_TABLE}
+         WHERE home = $1 AND scope = $2 AND bucket_key = $3`,
+        [homeKey, input.scope.trim(), input.bucketKey.trim()]
+      );
+    });
+  });
+}
+
+export async function pruneExpiredPostgresRateLimits(input?: {
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  return runStatePromise(async () => {
+    const env = input?.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const nowMs = Math.floor(input?.nowMs ?? Date.now());
+    return withRoleTransaction(env, null, async (client) => {
+      const deleted = await client.query(
+        `DELETE FROM ${CLAWQL_RATE_LIMITS_TABLE}
+         WHERE home = $1 AND expires_at_ms <= $2::bigint`,
+        [homeKey, String(nowMs)]
+      );
+      return deleted.rowCount ?? 0;
+    });
+  });
+}
+
+export function consumePostgresRateLimitEffect(
+  input: PostgresRateLimitConsumeInput
+): Effect.Effect<PostgresRateLimitConsumeResult, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => consumePostgresRateLimit(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "rate-limit-consume"),
+  });
+}
+
+export class RateLimitStoreService extends Context.Service<
+  RateLimitStoreService,
+  {
+    readonly consume: (
+      input: PostgresRateLimitConsumeInput
+    ) => Effect.Effect<PostgresRateLimitConsumeResult, StateDatabaseError>;
+    readonly pruneExpired: (input?: {
+      readonly nowMs?: number;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => Effect.Effect<number, StateDatabaseError>;
+  }
+>()("clawql/RateLimitStoreService") {}
+
+export const RateLimitStoreLive = Layer.succeed(RateLimitStoreService, {
+  consume: consumePostgresRateLimitEffect,
+  pruneExpired: (input) =>
+    Effect.tryPromise({
+      try: () => pruneExpiredPostgresRateLimits(input),
+      catch: (cause) =>
+        cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "rate-limit-prune"),
+    }),
+});
 
 export class AuditChainStoreService extends Context.Service<
   AuditChainStoreService,

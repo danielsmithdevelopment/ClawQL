@@ -5,7 +5,7 @@ import { isManagedConsole } from "@/lib/console-surface";
 import { getOrg } from "clawql-payments";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { createManagedPortalSessionEffect } from "@/lib/managed/live/billing-portal";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 import { requireManagedAdminSession } from "@/lib/api-auth";
 export const runtime = "nodejs";
@@ -17,7 +17,7 @@ export async function POST(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "billing-portal",
     userId: auth.session.userId,

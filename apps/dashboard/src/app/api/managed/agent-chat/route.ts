@@ -19,14 +19,18 @@ import {
 import { listAgentChatRegisteredRepositoriesEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
 import {
-  listAgentChatWorkspaceFiles,
+  browseAgentChatWorkspaceFiles,
   readAgentChatWorkspaceFile,
 } from "@/lib/managed/live/agent-chat-workspace-tools";
+import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
 import {
   fetchHostedBrowserFrame,
   readHostedBrowserStatus,
 } from "@/lib/managed/live/agent-chat-hosted-browser";
-import { expireRunnerCommandsForSessionEffect } from "@/lib/managed/live/runner-channel";
+import {
+  expireRunnerCommandsForSessionEffect,
+  sweepExpiredRunnerCommandsEffect,
+} from "@/lib/managed/live/runner-channel";
 import {
   listAgentChatProvidersEffect,
   noteAgentChatConsoleRestartEffect,
@@ -44,7 +48,7 @@ import {
   resolveAgentChatPostHandler,
   type AgentChatPostBody,
 } from "@/lib/managed/agent-chat-actions";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 import {
   hostedExecutionBlockedBody,
   isHostedExecutionBlocked,
@@ -132,12 +136,7 @@ export async function GET(req: Request) {
   const hostedBlocked = isHostedExecutionBlocked(process.env);
   if (
     hostedBlocked &&
-    (workspaceFiles ||
-      Boolean(workspaceFile) ||
-      browser ||
-      browserFrame ||
-      diffScopeRaw === "branch" ||
-      diffScopeRaw === "unstaged")
+    (browser || browserFrame || diffScopeRaw === "branch" || diffScopeRaw === "unstaged")
   ) {
     return hostedExecutionBlockedResponse();
   }
@@ -208,15 +207,35 @@ export async function GET(req: Request) {
           orgId: auth.session.orgId,
           sessionId,
           path: workspaceFile,
+          actorUserId: auth.session.userId,
         });
         return NextResponse.json({ file, source: "live" });
       }
-      const files = await listAgentChatWorkspaceFiles({
+      const dir = url.searchParams.get("dir")?.trim() || undefined;
+      const query = url.searchParams.get("query")?.trim() || undefined;
+      const listing = await browseAgentChatWorkspaceFiles({
         orgId: auth.session.orgId,
         sessionId,
+        dir,
+        query,
+        actorUserId: auth.session.userId,
       });
-      return NextResponse.json({ files, source: "live" });
+      return NextResponse.json({
+        files: listing.paths,
+        directories: listing.directories,
+        dir: listing.dir,
+        query: listing.query,
+        truncated: listing.truncated,
+        totalSeen: listing.totalSeen,
+        source: "live",
+      });
     } catch (error) {
+      if (error instanceof RunnerControlError) {
+        return NextResponse.json(
+          { error: error.message, ...(error.code ? { code: error.code } : {}) },
+          { status: error.status }
+        );
+      }
       return NextResponse.json(
         { error: error instanceof Error ? error.message : "Could not read the workspace" },
         { status: 400 }
@@ -415,7 +434,12 @@ export async function GET(req: Request) {
 
   const reconciled = await Effect.runPromiseExit(
     reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId }).pipe(
-      Effect.flatMap(() => reconcileBlockedAgentChatSessionsEffect({ orgId: auth.session.orgId }))
+      Effect.flatMap(() => reconcileBlockedAgentChatSessionsEffect({ orgId: auth.session.orgId })),
+      Effect.tap(() =>
+        sweepExpiredRunnerCommandsEffect({ orgId: auth.session.orgId }).pipe(
+          Effect.orElseSucceed(() => undefined)
+        )
+      )
     )
   );
   if (reconciled._tag === "Failure") {
@@ -480,7 +504,7 @@ export async function POST(req: Request) {
     body.action === "pty_input" ||
     body.action === "pty_resize" ||
     body.action === "pty_read";
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: terminalAction ? "agent-chat-terminal" : "agent-chat",
     userId: auth.session.userId,

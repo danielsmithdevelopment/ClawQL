@@ -4,9 +4,18 @@
  * and append-only JSONL under the org-scoped home (durable across reloads).
  */
 import { createHash } from "node:crypto";
-import { appendFile, mkdir } from "node:fs/promises";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
+import {
+  orgIdFromStatePath,
+  readJsonObjectFile,
+  resolveStateHome,
+  shouldUsePostgresJsonState,
+  stateDatabaseUrl,
+  stateSystemDatabaseUrl,
+  updateJsonObject,
+} from "clawql-core";
 import { Effect, Ref } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -42,6 +51,57 @@ const historyRef = Ref.makeUnsafe<SupportImpersonation[]>([]);
 /** Per-org runtime audit feeds (impersonation, passkey enroll, …). */
 const auditRuntimeByOrgRef = Ref.makeUnsafe<Map<string, ManagedAuditRuntimeEntry[]>>(new Map());
 
+const IMPERSONATION_STATE_SEGMENTS = ["Dashboard", "support-impersonation.json"] as const;
+const MANAGED_AUDIT_RUNTIME_SEGMENTS = ["Dashboard", "managed-audit-runtime.json"] as const;
+
+type ImpersonationStateFile = {
+  readonly activeByActor: Record<string, SupportImpersonation>;
+  readonly history: SupportImpersonation[];
+};
+
+export type DurableImpersonationAuditRecord = Record<string, unknown> & {
+  readonly writtenAt: string;
+  readonly contentHash?: string;
+  readonly hash?: string;
+  readonly prev_hash?: string;
+  readonly seq?: number;
+};
+
+function canUsePostgresStore(storePath: string, env: NodeJS.ProcessEnv): boolean {
+  if (!shouldUsePostgresJsonState(storePath, env)) return false;
+  const orgId = orgIdFromStatePath(storePath, resolveStateHome(env));
+  return orgId !== null || Boolean(stateSystemDatabaseUrl(env));
+}
+
+function asImpersonationStateFile(raw: Record<string, unknown> | null): ImpersonationStateFile {
+  const activeRaw =
+    raw?.activeByActor && typeof raw.activeByActor === "object" && !Array.isArray(raw.activeByActor)
+      ? (raw.activeByActor as Record<string, SupportImpersonation>)
+      : {};
+  const history = Array.isArray(raw?.history) ? (raw.history as SupportImpersonation[]) : [];
+  return { activeByActor: { ...activeRaw }, history };
+}
+
+function asManagedAuditRuntimeEntries(
+  raw: Record<string, unknown> | null
+): ManagedAuditRuntimeEntry[] {
+  return Array.isArray(raw?.entries) ? (raw.entries as ManagedAuditRuntimeEntry[]) : [];
+}
+
+const resolveImpersonationStorePathOrNullEffect = (input: {
+  readonly orgId?: string | null;
+  readonly segments: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string | null> => {
+  const env = input.env ?? process.env;
+  const orgId = input.orgId?.trim() || null;
+  return resolveManagedStorePathEffect({
+    orgId,
+    segments: input.segments,
+    env,
+  }).pipe(Effect.orElseSucceed(() => null));
+};
+
 export function canImpersonate(role: string): boolean {
   const r = role.trim().toLowerCase();
   return (
@@ -64,19 +124,63 @@ function newId(prefix: string): string {
 }
 
 export const listSupportAuditRuntimeEffect = (
-  orgId: string
+  orgId: string,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<readonly ManagedAuditRuntimeEntry[]> =>
   Effect.gen(function* () {
     const key = orgId.trim();
     if (!key) return [];
+    const storePath = yield* resolveImpersonationStorePathOrNullEffect({
+      orgId: key,
+      segments: MANAGED_AUDIT_RUNTIME_SEGMENTS,
+      env,
+    });
+    if (storePath && canUsePostgresStore(storePath, env)) {
+      const raw = yield* Effect.tryPromise({
+        try: () => readJsonObjectFile(storePath, env),
+        catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+      }).pipe(Effect.orElseSucceed(() => null));
+      return asManagedAuditRuntimeEntries(raw).filter((entry) => entry.orgId === key);
+    }
     const map = yield* Ref.get(auditRuntimeByOrgRef);
     return map.get(key) ?? [];
   });
 
-const pushAuditEffect = (entry: ManagedAuditRuntimeEntry): Effect.Effect<void> =>
+const pushAuditEffect = (
+  entry: ManagedAuditRuntimeEntry,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<void> =>
   Effect.gen(function* () {
     const orgKey = entry.orgId.trim();
     if (!orgKey) return;
+    const storePath = yield* resolveImpersonationStorePathOrNullEffect({
+      orgId: orgKey,
+      segments: MANAGED_AUDIT_RUNTIME_SEGMENTS,
+      env,
+    });
+    if (storePath && canUsePostgresStore(storePath, env)) {
+      yield* Effect.tryPromise({
+        try: () =>
+          updateJsonObject(
+            storePath,
+            (current) => {
+              const cur = asManagedAuditRuntimeEntries(current);
+              return { entries: [entry, ...cur].slice(0, 200) };
+            },
+            env
+          ).then(() => undefined),
+        catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+      }).pipe(
+        Effect.catch((err) =>
+          Effect.sync(() => {
+            console.error(
+              `[managed-audit] runtime feed Postgres write failed: ${err.message || String(err)}`
+            );
+          })
+        )
+      );
+      return;
+    }
     const map = new Map(yield* Ref.get(auditRuntimeByOrgRef));
     const cur = map.get(orgKey) ?? [];
     map.set(orgKey, [entry, ...cur].slice(0, 200));
@@ -106,7 +210,7 @@ const appendManagedAuditRuntime = (
     tone: entry.tone,
   };
   return Effect.gen(function* () {
-    yield* pushAuditEffect(sealed);
+    yield* pushAuditEffect(sealed, env);
     // Durable hash chain for Home/Audit integrity status. Most callers keep
     // the in-memory feed when a disk write fails. Policy and key changes
     // require the durable record before they take effect.
@@ -171,16 +275,33 @@ export const resolveImpersonationAuditJsonlPathEffect = (input: {
     Effect.orDie
   );
 
-/** Append-only durable line (hash-chained within the file). */
+/**
+ * Append-only durable impersonation audit record.
+ * When `CLAWQL_STATE_DATABASE_URL` is set, writes directly to the append-only,
+ * hash-chained Postgres `clawql_audit_chain` table (tenant RLS + immutable triggers).
+ * Without Postgres, appends a content-hashed JSONL line under the org home.
+ */
 const appendDurableAuditEffect = (input: {
   readonly orgId: string;
+  readonly chainEntry: ManagedAuditRuntimeEntry;
   readonly body: Record<string, unknown>;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (stateDatabaseUrl(env)) {
+      const { appendManagedAuditChainEntryEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/audit-chain")
+      );
+      yield* appendManagedAuditChainEntryEffect({
+        entry: input.chainEntry,
+        env,
+      }).pipe(Effect.asVoid);
+      return;
+    }
     const jsonlPath = yield* resolveImpersonationAuditJsonlPathEffect({
       orgId: input.orgId,
-      env: input.env,
+      env,
     });
     // Fail closed: write errors propagate so start/stop cannot succeed without
     // a durable record (do not swallow disk / permission failures).
@@ -202,10 +323,58 @@ const appendDurableAuditEffect = (input: {
     });
   });
 
+/** List durable support impersonation start/stop audit records for an org. */
+export const listDurableImpersonationAuditEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<readonly DurableImpersonationAuditRecord[]> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgId = input.orgId.trim();
+    if (!orgId) return [];
+    if (stateDatabaseUrl(env)) {
+      const { loadManagedAuditChainRecordsEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/audit-chain")
+      );
+      const records = yield* loadManagedAuditChainRecordsEffect({ orgId, env }).pipe(
+        Effect.orElseSucceed(() => [])
+      );
+      return records.filter((row) =>
+        row.action.startsWith("support.impersonation.")
+      ) as readonly DurableImpersonationAuditRecord[];
+    }
+    const jsonlPath = yield* resolveImpersonationAuditJsonlPathEffect({ orgId, env });
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const text = await readFile(jsonlPath, "utf8");
+        return text
+          .split("\n")
+          .filter((line) => line.trim().length > 0)
+          .map((line) => JSON.parse(line) as DurableImpersonationAuditRecord);
+      },
+      catch: () => [],
+    }).pipe(Effect.orElseSucceed(() => []));
+  });
+
 export const getActiveImpersonationEffect = (
-  actorUserId: string
+  actorUserId: string,
+  options?: { readonly orgId?: string | null; readonly env?: NodeJS.ProcessEnv }
 ): Effect.Effect<SupportImpersonation | null> =>
   Effect.gen(function* () {
+    const env = options?.env ?? process.env;
+    const storePath = yield* resolveImpersonationStorePathOrNullEffect({
+      orgId: options?.orgId,
+      segments: IMPERSONATION_STATE_SEGMENTS,
+      env,
+    });
+    if (storePath && canUsePostgresStore(storePath, env)) {
+      const raw = yield* Effect.tryPromise({
+        try: () => readJsonObjectFile(storePath, env),
+        catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+      }).pipe(Effect.orElseSucceed(() => null));
+      const state = asImpersonationStateFile(raw);
+      return state.activeByActor[actorUserId] ?? null;
+    }
     const map = yield* Ref.get(activeByActorRef);
     return map.get(actorUserId) ?? null;
   });
@@ -301,10 +470,21 @@ export const startImpersonationEffect = (input: {
       startedAt: new Date().toISOString(),
     };
 
+    const startAuditEntry: ManagedAuditRuntimeEntry = {
+      id: record.id,
+      orgId: record.orgId,
+      time: clockTime(),
+      actor: input.actor.email,
+      action: `support.impersonation.start → ${record.targetEmail}`,
+      outcome: reason,
+      tone: "warn",
+    };
+
     // Durable audit before activating — refuse start if the write fails.
     yield* appendDurableAuditEffect({
       orgId: record.orgId,
       env: input.env,
+      chainEntry: startAuditEntry,
       body: {
         type: "SUPPORT_IMPERSONATION_START",
         impersonationId: record.id,
@@ -322,22 +502,45 @@ export const startImpersonationEffect = (input: {
       }))
     );
 
-    const map = new Map(yield* Ref.get(activeByActorRef));
-    map.set(input.actor.userId, record);
-    yield* Ref.set(activeByActorRef, map);
-
-    const hist = yield* Ref.get(historyRef);
-    yield* Ref.set(historyRef, [record, ...hist].slice(0, 500));
-
-    yield* pushAuditEffect({
-      id: record.id,
+    const env = input.env ?? process.env;
+    const stateStorePath = yield* resolveImpersonationStorePathOrNullEffect({
       orgId: record.orgId,
-      time: clockTime(),
-      actor: input.actor.email,
-      action: `support.impersonation.start → ${record.targetEmail}`,
-      outcome: reason,
-      tone: "warn",
+      segments: IMPERSONATION_STATE_SEGMENTS,
+      env,
     });
+    if (stateStorePath && canUsePostgresStore(stateStorePath, env)) {
+      yield* Effect.tryPromise({
+        try: () =>
+          updateJsonObject(
+            stateStorePath,
+            (current) => {
+              const file = asImpersonationStateFile(current);
+              return {
+                activeByActor: {
+                  ...file.activeByActor,
+                  [input.actor.userId]: record,
+                },
+                history: [record, ...file.history].slice(0, 500),
+              };
+            },
+            env
+          ).then(() => undefined),
+        catch: (e) => ({
+          _tag: "AuditWriteFailed" as const,
+          message:
+            e instanceof Error ? e.message : "Failed to persist active impersonation session",
+        }),
+      });
+    } else {
+      const map = new Map(yield* Ref.get(activeByActorRef));
+      map.set(input.actor.userId, record);
+      yield* Ref.set(activeByActorRef, map);
+
+      const hist = yield* Ref.get(historyRef);
+      yield* Ref.set(historyRef, [record, ...hist].slice(0, 500));
+    }
+
+    yield* pushAuditEffect(startAuditEntry, env);
 
     return record;
   });
@@ -356,22 +559,57 @@ export type StopImpersonationResult = {
 export const stopImpersonationEffect = (input: {
   readonly actorUserId: string;
   readonly actorEmail: string;
+  readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<StopImpersonationResult | null> =>
   Effect.gen(function* () {
-    const map = new Map(yield* Ref.get(activeByActorRef));
-    const active = map.get(input.actorUserId);
-    if (!active) return null;
+    const env = input.env ?? process.env;
+    const stateStorePath = yield* resolveImpersonationStorePathOrNullEffect({
+      orgId: input.orgId,
+      segments: IMPERSONATION_STATE_SEGMENTS,
+      env,
+    });
+
+    let active: SupportImpersonation | null = null;
+    if (stateStorePath && canUsePostgresStore(stateStorePath, env)) {
+      yield* Effect.tryPromise({
+        try: () =>
+          updateJsonObject(
+            stateStorePath,
+            (current) => {
+              // Postgres retries on CAS conflict — reset captured state each attempt.
+              active = null;
+              const file = asImpersonationStateFile(current);
+              const existing = file.activeByActor[input.actorUserId];
+              if (!existing) {
+                return { activeByActor: file.activeByActor, history: file.history };
+              }
+              active = existing;
+              const nextActive = { ...file.activeByActor };
+              delete nextActive[input.actorUserId];
+              return { activeByActor: nextActive, history: file.history };
+            },
+            env
+          ).then(() => undefined),
+        catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+      }).pipe(Effect.orDie);
+      if (!active) return null;
+    } else {
+      const map = new Map(yield* Ref.get(activeByActorRef));
+      const existing = map.get(input.actorUserId);
+      if (!existing) return null;
+      active = existing;
+      // Clear first — stopping must not depend on the audit disk.
+      map.delete(input.actorUserId);
+      yield* Ref.set(activeByActorRef, map);
+    }
+
     const ended: SupportImpersonation = {
       ...active,
       endedAt: new Date().toISOString(),
     };
 
-    // Clear first — stopping must not depend on the audit disk.
-    map.delete(input.actorUserId);
-    yield* Ref.set(activeByActorRef, map);
-
-    yield* pushAuditEffect({
+    const stopAuditEntry: ManagedAuditRuntimeEntry = {
       id: newId("imp_end"),
       orgId: active.orgId,
       time: clockTime(),
@@ -379,11 +617,14 @@ export const stopImpersonationEffect = (input: {
       action: `support.impersonation.stop → ${active.targetEmail}`,
       outcome: `Ended after start ${active.startedAt}`,
       tone: "ok",
-    });
+    };
+
+    yield* pushAuditEffect(stopAuditEntry, env);
 
     const auditAttempt = yield* appendDurableAuditEffect({
       orgId: active.orgId,
-      env: input.env,
+      env,
+      chainEntry: stopAuditEntry,
       body: {
         type: "SUPPORT_IMPERSONATION_STOP",
         impersonationId: active.id,
