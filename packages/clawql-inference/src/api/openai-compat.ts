@@ -469,6 +469,7 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
           aiProvider: resolvedProvider ?? undefined,
           orgId,
           tenantId: existingCtx?.tenantId,
+          ownerUserId: keyOrg?.ownerUserId,
         },
         () =>
           maybeEnrichMessages({
@@ -586,6 +587,7 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
           aiProvider: resolvedProvider ?? undefined,
           orgId,
           tenantId: existingCtx?.tenantId,
+          ownerUserId: keyOrg?.ownerUserId,
         },
         () =>
           options.gateway.complete({

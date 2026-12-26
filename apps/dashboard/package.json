@@ -48,6 +48,7 @@
     "clawql-auth": "file:../../packages/clawql-auth",
     "clawql-core": "file:../../packages/clawql-core",
     "clawql-gdp": "file:../../packages/clawql-gdp",
+    "clawql-inference": "file:../../packages/clawql-inference",
     "clawql-memory": "file:../../packages/clawql-memory",
     "clawql-payments": "file:../../packages/clawql-payments",
     "clsx": "^2.1.1",

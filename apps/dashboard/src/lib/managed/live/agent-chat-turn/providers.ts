@@ -30,6 +30,7 @@ import {
 } from "@/lib/managed/live/hosted-execution-guard";
 import { officialCodingAgentCatalog } from "@/lib/managed/live/agent-chat-inventory";
 import { loadStoredSettingsEffect } from "@/lib/managed/live/settings-save";
+import { listCloudModelProvidersEffect } from "@/lib/managed/live/agent-chat-cloud-model";
 
 export const PROMPT_LIMIT = 8_000;
 
@@ -129,10 +130,12 @@ export const listAgentChatProvidersEffect = (
 ): Effect.Effect<readonly AgentChatProvider[], Error> =>
   Effect.gen(function* () {
     const local = yield* probeLocalModelProviderEffect(env, orgId);
+    const cloud = yield* listCloudModelProvidersEffect(env, orgId);
+    // Keep the local row so the existing browser path still works. Stage 1 UI
+    // hides it unless a local model is actually available.
+    const localRows = [local];
     if (isHostedExecutionBlocked(env)) {
-      const registered = orgId
-        ? yield* listAgentChatRegisteredAcpAgentsEffect({ orgId, env })
-        : [];
+      const registered = orgId ? yield* listAgentChatRegisteredAcpAgentsEffect({ orgId, env }) : [];
       const coding: AgentChatProvider[] = [
         ...officialCodingAgentCatalog().map((agent) => ({
           id: agent.id,
@@ -155,7 +158,7 @@ export const listAgentChatProvidersEffect = (
           baseUrl: resolvedLocalModelBaseUrl(env),
         })),
       ];
-      return [local, ...coding];
+      return [...cloud, ...localRows, ...coding];
     }
     const agents = yield* listLaunchableCodingAgentsEffect(env, orgId);
     const requireOrgVault = orgId
@@ -215,6 +218,5 @@ export const listAgentChatProvidersEffect = (
         baseUrl: resolvedLocalModelBaseUrl(env),
       });
     }
-    // Local provider stays for no-agent fallback only — not a bypass of the pipeline.
-    return [local, ...coding];
+    return [...cloud, ...localRows, ...coding];
   });

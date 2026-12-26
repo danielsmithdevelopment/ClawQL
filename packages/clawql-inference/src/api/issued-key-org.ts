@@ -14,6 +14,7 @@ import { extractPresentedApiKey, type AuthHeaderSource } from "../keys/validate.
 export type IssuedKeyOrg = {
   readonly orgId?: string;
   readonly aiProvider?: string;
+  readonly ownerUserId?: string;
 };
 
 export const HOSTED_V1_MISSING_ORG_ERROR =
@@ -44,10 +45,12 @@ export const issuedKeyOrgFromHeadersEffect = (
     if (!result.ok) return null;
     const orgId = result.record.orgId?.trim() || undefined;
     const aiProvider = result.record.aiProvider?.trim() || undefined;
-    if (orgId && aiProvider) return { orgId, aiProvider };
-    if (orgId) return { orgId };
-    if (aiProvider) return { aiProvider };
-    return {};
+    const ownerUserId = result.record.ownerUserId?.trim() || undefined;
+    return {
+      ...(orgId ? { orgId } : {}),
+      ...(aiProvider ? { aiProvider } : {}),
+      ...(ownerUserId ? { ownerUserId } : {}),
+    };
   });
 
 export async function issuedKeyOrgFromHeaders(

@@ -44,6 +44,7 @@ import {
   loadDocumentDataPolicyEffect,
 } from "clawql-core";
 import { readIfcLabelsFromMarkdown } from "../edit/ifc-note-labels.js";
+import { noteAccessFromMarkdown } from "../visibility/can-read-note.js";
 import {
   rebuildSqliteMemoryArtifacts,
   syncMemoryArtifactsToPostgres,
@@ -59,7 +60,7 @@ import {
   type MerkleSnapshotRow,
 } from "../cache/artifact-cache.js";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 let sqlJsPromise: ReturnType<typeof initSqlJs> | null = null;
 
@@ -207,6 +208,17 @@ function migrate(db: Database): void {
     `);
     db.run(
       "INSERT INTO schema_migrations (version, name, applied_at) VALUES (2, 'cuckoo_merkle_v1', ?)",
+      [isoNow()]
+    );
+  }
+
+  if (v < 3) {
+    db.exec(`
+      ALTER TABLE vault_document ADD COLUMN owner_user_id TEXT;
+      ALTER TABLE vault_document ADD COLUMN visibility TEXT;
+    `);
+    db.run(
+      "INSERT INTO schema_migrations (version, name, applied_at) VALUES (3, 'note_visibility_v1', ?)",
       [isoNow()]
     );
   }
@@ -795,8 +807,9 @@ export function syncMemoryDbFromDocumentsEffect(
       const delDoc = db.prepare("DELETE FROM vault_document WHERE path = ?");
       const insDoc = db.prepare(
         `INSERT INTO vault_document (
-        path, title, body_sha256, byte_length, mtime_ms, index_body_sha256, chunk_strategy, indexed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        path, title, body_sha256, byte_length, mtime_ms, index_body_sha256, chunk_strategy, indexed_at,
+        owner_user_id, visibility
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       const insChunk = db.prepare(
         `INSERT INTO vault_chunk (
@@ -818,6 +831,7 @@ export function syncMemoryDbFromDocumentsEffect(
           delEdges.run([path]);
           delDoc.run([path]);
 
+          const access = noteAccessFromMarkdown(doc.text);
           insDoc.run([
             path,
             title,
@@ -827,6 +841,8 @@ export function syncMemoryDbFromDocumentsEffect(
             plan.indexBodySha256,
             plan.strategy,
             indexedAt,
+            access.ownerUserId ?? null,
+            access.visibility === "unreadable" ? "unreadable" : access.visibility,
           ]);
 
           const dualVecToSqlite = vectorDualWriteToMemoryDb();

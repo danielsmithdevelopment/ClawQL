@@ -53,7 +53,7 @@ export function AuthCallbackClient() {
         if (!cancelled) {
           window.history.replaceState(null, "", window.location.pathname + window.location.search);
           // Prefer server-sanitized `next` only (never the raw query / hash param).
-          const dest = body.next || "/";
+          const dest = body.next || "/agent-chat";
           if (isManagedHomePath(dest)) prefetchManagedHome();
           router.prefetch(dest);
           setLeavingTo(dest);

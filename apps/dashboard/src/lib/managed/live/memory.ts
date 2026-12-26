@@ -5,6 +5,8 @@ import {
   executeMemoryEraseAuthorizedEffect,
 } from "clawql-memory/erase/erase";
 import { runWithVaultRoot } from "clawql-memory/vault/config";
+import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
+import { readVaultTextFile } from "clawql-memory/vault/utils";
 import { Effect } from "effect";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -186,8 +188,13 @@ const listLiveVaultResultsEffect = (input: {
   readonly kind?: string;
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
+  readonly requesterUserId?: string | null;
 }): Effect.Effect<LiveMemoryBundle> =>
-  listOrgVaultNotesEffect({ orgId: input.orgId, env: input.env }).pipe(
+  listOrgVaultNotesEffect({
+    orgId: input.orgId,
+    env: input.env,
+    requesterUserId: input.requesterUserId,
+  }).pipe(
     Effect.map((listed) => ({
       results: filterVaultNotes(listed.notes, input).map(vaultToResult),
       capped: listed.capped,
@@ -202,6 +209,7 @@ export const listManagedMemoryEffect = (
     readonly kind?: string;
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
+    readonly requesterUserId?: string | null;
   } = {}
 ): Effect.Effect<{
   readonly results: readonly ManagedMemoryResult[];
@@ -233,6 +241,7 @@ export const getManagedMemoryEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
+    readonly requesterUserId?: string | null;
   } = {}
 ): Effect.Effect<{
   readonly result: ManagedMemoryResult | null;
@@ -253,6 +262,7 @@ export const getManagedMemoryEffect = (
   const liveDetail: Effect.Effect<Detail> = getOrgVaultNoteEffect(id, {
     orgId: input.orgId,
     env,
+    requesterUserId: input.requesterUserId,
   }).pipe(
     Effect.map((note): Detail =>
       note ? { result: vaultToResult(note), fields: [] } : { result: null, fields: [] }
@@ -273,6 +283,7 @@ export const listManagedMemoryUploadsEffect = (
   input: {
     readonly orgId?: string | null;
     readonly env?: NodeJS.ProcessEnv;
+    readonly requesterUserId?: string | null;
   } = {}
 ): Effect.Effect<{
   readonly uploads: readonly ManagedMemoryUpload[];
@@ -303,8 +314,24 @@ export const listManagedMemoryUploadsEffect = (
       const uploads = yield* readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
         Effect.catch(() => Effect.succeed([] as ManagedMemoryUploadRecord[]))
       );
+      const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
+        Effect.mapError((e) => new Error(e.detail ?? e.reason)),
+        Effect.catch(() => Effect.succeed("")),
+      );
+      const visible: ManagedMemoryUploadRecord[] = [];
+      for (const row of uploads.filter((u) => !u.erased)) {
+        if (!vault || !row.notePath) continue;
+        const readable = yield* Effect.tryPromise({
+          try: async () => {
+            const raw = await readVaultTextFile(vault, row.notePath);
+            return canReadNoteMarkdown(raw, input.requesterUserId ?? null);
+          },
+          catch: () => new Error("unreadable"),
+        }).pipe(Effect.catch(() => Effect.succeed(false)));
+        if (readable) visible.push(row);
+      }
       return {
-        uploads: uploads.filter((u) => !u.erased),
+        uploads: visible,
         erasurePreview: EMPTY_ERASURE_PREVIEW,
       } satisfies Bundle;
     });

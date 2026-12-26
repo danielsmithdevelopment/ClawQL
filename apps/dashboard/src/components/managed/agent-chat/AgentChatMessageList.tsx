@@ -169,10 +169,31 @@ export function AgentChatMessageList() {
               </EmptyTitle>
               <EmptyDescription>
                 {anyProviderAvailable
-                  ? "Choose a repository, provider, and model, then send. Coding agents clone a real checkout into the session workspace."
-                  : "Install an official coding-agent CLI on this server, or run a local model on loopback. Sending with an unavailable agent records a blocked thread with the reason — it does not invent a reply."}
+                  ? "Choose a provider and model, then send. Add a model key to chat, or connect a computer to run a coding agent."
+                  : "Add a model key to chat with a cloud model, or connect a computer to run a coding agent."}
               </EmptyDescription>
             </EmptyHeader>
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+              <Link
+                href="/connections"
+                className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground"
+                data-testid="agent-chat-add-model-key"
+              >
+                Add a model key
+              </Link>
+              <Link
+                href="/agent-chat/setup"
+                className="inline-flex h-8 items-center rounded-md border px-3 text-sm font-medium"
+                data-testid="agent-chat-connect-computer-choice"
+                onClick={() => {
+                  document
+                    .querySelector("[data-testid='agent-chat-connect-computer']")
+                    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                }}
+              >
+                Connect a computer
+              </Link>
+            </div>
           </Empty>
         ) : (
           <>
@@ -255,6 +276,9 @@ export function AgentChatMessageList() {
                   data-testid="agent-chat-guest-warning"
                 >
                   Anyone with this link can read the whole conversation until it expires.
+                  {selected.usedPrivateNote
+                    ? " This thread used a private note or document, so it cannot be shared by guest link."
+                    : ""}
                 </p>
                 <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   Expiry

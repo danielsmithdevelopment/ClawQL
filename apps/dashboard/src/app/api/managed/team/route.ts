@@ -72,6 +72,8 @@ export async function POST(req: Request) {
     acceptSecurityKeys?: boolean;
     acceptAuditRecorded?: boolean;
     sendEmail?: boolean;
+    privateItems?: string;
+    transferToUserId?: string;
   };
 
   if (body.action === "revoke") {
@@ -141,6 +143,12 @@ export async function POST(req: Request) {
           orgId: auth.session.orgId,
           memberTenantId,
           session: auth.session,
+          privateItems:
+            body.privateItems === "transfer" || body.privateItems === "delete"
+              ? body.privateItems
+              : undefined,
+          transferToUserId:
+            typeof body.transferToUserId === "string" ? body.transferToUserId : undefined,
         })
       );
       return NextResponse.json({ ok: true, ...result });
