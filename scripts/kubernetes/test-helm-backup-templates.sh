@@ -23,6 +23,8 @@ fi
 TMP_OFF="$(mktemp --suffix=.yaml)"
 TMP_ON="$(mktemp --suffix=.yaml)"
 TMP_WAL="$(mktemp --suffix=.yaml)"
+KUBECONFORM_CACHE="${KUBECONFORM_CACHE:-/tmp/clawql-kubeconform-cache}"
+mkdir -p "${KUBECONFORM_CACHE}"
 trap 'rm -f "${TMP_OFF}" "${TMP_ON}" "${TMP_WAL}"' EXIT
 
 # 1. Default (backups.enabled=false) must render ZERO backup CronJobs.
@@ -85,7 +87,7 @@ helm template test "${CHART}" --namespace clawql \
   --set backups.destinationCredentialsExistingSecret=clawql-backup-s3-creds \
   >"${TMP_ON}"
 
-kubeconform -strict -summary -skip Kyverno,ClusterPolicy "${TMP_ON}"
+kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" -skip Kyverno,ClusterPolicy "${TMP_ON}"
 
 python3 - "${TMP_ON}" <<'PY'
 import sys, yaml
@@ -128,7 +130,7 @@ helm template test "${CHART}" --namespace clawql \
   --set backups.walArchiving.destination=s3://clawql-backups-prod/wal \
   >"${TMP_WAL}"
 
-kubeconform -strict -summary -skip Kyverno,ClusterPolicy "${TMP_WAL}"
+kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" -skip Kyverno,ClusterPolicy "${TMP_WAL}"
 if ! grep -q -- '-backup-wal' "${TMP_WAL}"; then
   echo "FAIL: expected -backup-wal CronJob when backups.walArchiving.enabled=true" >&2
   exit 1

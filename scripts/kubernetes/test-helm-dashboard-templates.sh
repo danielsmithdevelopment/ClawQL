@@ -25,12 +25,14 @@ TMP_ENABLED="$(mktemp --suffix=.yaml)"
 TMP_PROD="$(mktemp --suffix=.yaml)"
 TMP_PG="$(mktemp --suffix=.yaml)"
 TMP_ERR="$(mktemp)"
+KUBECONFORM_CACHE="${KUBECONFORM_CACHE:-/tmp/clawql-kubeconform-cache}"
+mkdir -p "${KUBECONFORM_CACHE}"
 trap 'rm -f "${TMP_ENABLED}" "${TMP_PROD}" "${TMP_PG}" "${TMP_ERR}"' EXIT
 
 _LINT_SECRET=(-f "${LINT}")
 
 # Prove kubeconform rejects the old Deployment shape (spec indented under metadata).
-if kubeconform -strict -summary "${OLD_FIXTURE}" >"${TMP_ERR}" 2>&1; then
+if kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" "${OLD_FIXTURE}" >"${TMP_ERR}" 2>&1; then
   echo "FAIL: kubeconform accepted the old dashboard Deployment (spec under metadata)" >&2
   cat "${TMP_ERR}" >&2
   exit 1
@@ -75,7 +77,7 @@ if not found:
 print("OK: dashboard Deployment spec starts at column 0")
 PY
 
-KUBE_ENABLED="$(kubeconform -strict -summary "${TMP_ENABLED}")" || {
+KUBE_ENABLED="$(kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" "${TMP_ENABLED}")" || {
   echo "FAIL: kubeconform rejected the dashboard-on render" >&2
   echo "${KUBE_ENABLED}" >&2
   exit 1
@@ -180,7 +182,7 @@ helm template test "${CHART}" --namespace clawql \
   --set kyverno.imageSignaturePolicy.enabled=false \
   >"${TMP_PROD}"
 
-KUBE_PROD="$(kubeconform -strict -summary -ignore-missing-schemas "${TMP_PROD}")" || {
+KUBE_PROD="$(kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" -ignore-missing-schemas "${TMP_PROD}")" || {
   echo "FAIL: kubeconform rejected the production managed render" >&2
   echo "${KUBE_PROD}" >&2
   exit 1
@@ -314,7 +316,7 @@ helm template test "${CHART}" --namespace clawql \
   --set-string "dashboard.image.digest=${TEST_DIGEST}" \
   --set-string "image.digest=${TEST_GATEWAY_DIGEST}" \
   >"${TMP_DIGEST}"
-kubeconform -strict -summary -ignore-missing-schemas "${TMP_DIGEST}" >/dev/null
+kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" -ignore-missing-schemas "${TMP_DIGEST}" >/dev/null
 if ! grep -q "image: \"ghcr.io/danielsmithdevelopment/clawql-dashboard@${TEST_DIGEST}\"" "${TMP_DIGEST}"; then
   echo "FAIL: dashboard.image.digest did not render immutable repository@sha256:... image reference" >&2
   rm -f "${TMP_DIGEST}"
