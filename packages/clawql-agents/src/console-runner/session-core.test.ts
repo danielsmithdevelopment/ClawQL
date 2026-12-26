@@ -588,9 +588,7 @@ describe("console runner session core", () => {
     await core.handle(envelope("acs_stop_start", 3, { type: "session.cancel" }), "org_live");
     await prompt;
     expect(
-      seen.some(
-        (row) => row.event.type === "message.append" && row.event.text === "should-not-run"
-      )
+      seen.some((row) => row.event.type === "message.append" && row.event.text === "should-not-run")
     ).toBe(false);
     const idle = seen.filter(
       (row) => row.event.type === "session.status" && row.event.status === "idle"
