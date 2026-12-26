@@ -1,0 +1,775 @@
+/**
+ * Two-server Postgres state integration tests (T31 step 6).
+ *
+ * Simulates TWO real console server processes (`serverA` and `serverB`) with
+ * completely separate disk directories (`homeA` and `homeB`, never sharing any
+ * filesystem path) backed by ONE shared Postgres database
+ * (`CLAWQL_STATE_DATABASE_URL`).
+ *
+ * Skips cleanly when `CLAWQL_STATE_DATABASE_URL` is unset.
+ */
+import {
+  acquireStatePostgresTestLock,
+  queryStateAsRoleForTests,
+  releaseStatePostgresTestLock,
+  resetStatePostgresPoolForTests,
+  stateDatabaseUrl,
+  truncateStateTableForTests,
+} from "clawql-core";
+import type { DocumentDataPolicy, DocumentReleaseDecision } from "clawql-core/data-policy";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import type {
+  AgentChatGuestLinkPublic,
+  AgentChatGuestView,
+} from "@/lib/managed/live/agent-chat-guest-links";
+import type { AgentChatSession } from "@/lib/managed/live/agent-session-journal";
+import type { ManagedDocumentDataPolicyBundle } from "@/lib/managed/live/data-policy";
+import type { AgentChatPartial } from "@/lib/managed/live/runner-channel-partials";
+import type { ApplyRunnerEventsResult } from "@/lib/managed/live/runner-channel";
+import type { RunnerRecord } from "@/lib/managed/live/runners";
+import {
+  createTwoServerCluster,
+  listDiskFilesRecursive,
+  type TwoServerCluster,
+} from "@/test-utils/two-server-harness";
+
+const dbUrl = stateDatabaseUrl();
+const defaultSystemDbUrl =
+  "postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state";
+const defaultAdminDbUrl =
+  "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state";
+
+const ALLOWLISTED_STATE_FILE_RE =
+  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json)/;
+
+function runnerEnvelope(
+  sessionId: string,
+  seq: number,
+  event: Record<string, unknown>
+): Record<string, unknown> {
+  return {
+    protocolVersion: 1,
+    direction: "runner_to_console",
+    sessionId,
+    seq,
+    at: new Date().toISOString(),
+    event,
+  };
+}
+
+describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Postgres)", () => {
+  const saved: Record<string, string | undefined> = {};
+
+  beforeAll(async () => {
+    for (const key of [
+      "CLAWQL_STATE_DATABASE_URL",
+      "CLAWQL_STATE_SYSTEM_DATABASE_URL",
+      "CLAWQL_STATE_DATABASE_ADMIN_URL",
+    ]) {
+      saved[key] = process.env[key];
+    }
+    process.env.CLAWQL_STATE_DATABASE_URL = dbUrl!;
+    process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL =
+      process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ?? defaultSystemDbUrl;
+    process.env.CLAWQL_STATE_DATABASE_ADMIN_URL =
+      process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ?? defaultAdminDbUrl;
+    await acquireStatePostgresTestLock();
+  }, 90_000);
+
+  afterAll(async () => {
+    await resetStatePostgresPoolForTests();
+    await releaseStatePostgresTestLock();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  async function withTwoServers<T>(fn: (cluster: TwoServerCluster) => Promise<T>): Promise<T> {
+    await resetStatePostgresPoolForTests();
+    await truncateStateTableForTests();
+    const cluster = await createTwoServerCluster({
+      dbUrl: dbUrl!,
+      systemDbUrl: process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ?? defaultSystemDbUrl,
+      adminDbUrl: process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ?? defaultAdminDbUrl,
+    });
+    try {
+      const [pingA, pingB] = await Promise.all([
+        cluster.serverA.call<{ pid: number; home: string; homeKey: string }>({ op: "ping" }),
+        cluster.serverB.call<{ pid: number; home: string; homeKey: string }>({ op: "ping" }),
+      ]);
+      expect(pingA.pid).not.toBe(pingB.pid);
+      expect(pingA.home).toBe(cluster.homeA);
+      expect(pingB.home).toBe(cluster.homeB);
+      expect(pingA.home).not.toBe(pingB.home);
+      expect(pingA.homeKey).toBe(cluster.clusterKey);
+      expect(pingB.homeKey).toBe(cluster.clusterKey);
+      return await fn(cluster);
+    } finally {
+      await cluster.close();
+      await resetStatePostgresPoolForTests();
+    }
+  }
+
+  it("Agent Chat encrypted session created on Server A is read and mutated on Server B with zero disk fallback", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+      const orgId = "org_two_srv_chat";
+      const secretArgs = '{"token":"two-server-secret-arg-value"}';
+      const secretOutput = "two-server-secret-stdout-value";
+
+      const created = await serverA.call<AgentChatSession>({
+        op: "createChatSession",
+        orgId,
+        sessionId: "acs_two_srv_001",
+        title: "Encrypted two-server thread",
+        createdByUserId: "user-alice",
+        initialText: "Prompt started on Server A",
+        sensitiveArgsJson: secretArgs,
+        sensitiveCommandOutput: secretOutput,
+      });
+      expect(created.id).toBe("acs_two_srv_001");
+
+      // Server B's disk must be completely empty before and after reads/writes.
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+
+      const listedOnB = await serverB.call<AgentChatSession[]>({
+        op: "listChatSessions",
+        orgId,
+      });
+      expect(listedOnB.map((row) => row.id)).toEqual(["acs_two_srv_001"]);
+      expect(listedOnB[0]?.messages.map((m) => m.text)).toEqual(["Prompt started on Server A"]);
+      expect(listedOnB[0]?.pendingPermission?.argumentsJson).toBe(secretArgs);
+      expect(listedOnB[0]?.lastCommandResult?.output).toBe(secretOutput);
+
+      // Mutate/append on Server B, then verify Server A sees Server B's update.
+      await serverB.call<AgentChatSession>({
+        op: "appendChatMessage",
+        orgId,
+        sessionId: "acs_two_srv_001",
+        role: "assistant",
+        text: "Reply persisted by Server B",
+      });
+
+      const readBackOnA = await serverA.call<AgentChatSession | null>({
+        op: "getChatSession",
+        orgId,
+        sessionId: "acs_two_srv_001",
+      });
+      expect(readBackOnA?.messages.map((m) => m.text)).toEqual([
+        "Prompt started on Server A",
+        "Reply persisted by Server B",
+      ]);
+      expect(readBackOnA?.pendingPermission?.argumentsJson).toBe(secretArgs);
+      expect(readBackOnA?.lastCommandResult?.output).toBe(secretOutput);
+
+      // Verify raw Postgres row holds encrypted ciphertext, not cleartext secrets.
+      const rawRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: "SELECT path, body FROM clawql_state WHERE home = $1 AND path = $2",
+        params: [clusterKey, `orgs/${orgId}/Dashboard/agent-sessions/acs_two_srv_001.json`],
+      });
+      expect(rawRows.rows).toHaveLength(1);
+      const rawText = JSON.stringify(rawRows.rows[0]);
+      expect(rawText).toContain("clawql-conn-v1:");
+      expect(rawText).not.toContain("two-server-secret-arg-value");
+      expect(rawText).not.toContain("two-server-secret-stdout-value");
+
+      // Neither server wrote any Agent Chat session files to disk.
+      expect(
+        (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+    });
+  }, 45_000);
+
+  it("Runner pairing, check-in, partial streaming, and EVT-06 once-only event delivery work across Server A and Server B", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB }) => {
+      const orgId = "org_two_srv_runner";
+
+      await serverA.call({
+        op: "provisionOrg",
+        orgId,
+        adminUserId: "admin-1",
+        adminEmail: "admin@two-srv.test",
+        memberUserId: "user-runner",
+        memberEmail: "runner@two-srv.test",
+      });
+
+      // Server A issues pairing code -> Server B consumes it.
+      const issued = await serverA.call<{ code: string }>({
+        op: "issuePairingCode",
+        orgId,
+        ownerUserId: "user-runner",
+      });
+      const paired = await serverB.call<{ runnerId: string; token: string }>({
+        op: "consumePairingCode",
+        code: issued.code,
+        label: "MacBook Pro",
+        platform: "darwin",
+        runnerVersion: "0.2.0",
+      });
+
+      // Server A authenticates runner check-in and lists runner.
+      const authedOnA = await serverA.call<{ orgId: string; runner: RunnerRecord }>({
+        op: "authenticateRunner",
+        token: paired.token,
+        touch: true,
+      });
+      expect(authedOnA.orgId).toBe(orgId);
+      expect(authedOnA.runner.id).toBe(paired.runnerId);
+
+      const runnersOnA = await serverA.call<RunnerRecord[]>({
+        op: "listRunners",
+        orgId,
+      });
+      expect(runnersOnA).toHaveLength(1);
+      expect(runnersOnA[0]?.lastSeenAt).toBeTruthy();
+
+      // Create chat session on Server A, bind to runner on Server B, enqueue command on Server A, ack on Server B.
+      await serverA.call({
+        op: "createChatSession",
+        orgId,
+        sessionId: "acs_runner_001",
+        title: "Cross-replica runner turn",
+        createdByUserId: "user-runner",
+      });
+      await serverB.call({
+        op: "bindSessionToRunner",
+        orgId,
+        sessionId: "acs_runner_001",
+        runnerId: paired.runnerId,
+      });
+      const queued = await serverA.call<{ seq: number; commandId: string }>({
+        op: "enqueueRunnerCommand",
+        orgId,
+        runnerId: paired.runnerId,
+        envelope: {
+          protocolVersion: 1,
+          direction: "console_to_runner",
+          sessionId: "acs_runner_001",
+          seq: 0,
+          at: new Date().toISOString(),
+          event: {
+            type: "permission.decide",
+            permissionId: "perm_two_srv_1",
+            outcome: "allow-once",
+            argumentDigest: null,
+            highTierProof: null,
+          },
+        },
+      });
+      const polledOnB = await serverB.call<Array<{ seq: number; commandId: string }>>({
+        op: "ackAndListRunnerCommands",
+        orgId,
+        runnerId: paired.runnerId,
+        ack: null,
+      });
+      expect(polledOnB.map((c) => c.commandId)).toEqual([queued.commandId]);
+
+      const afterAckOnB = await serverB.call<Array<{ seq: number }>>({
+        op: "ackAndListRunnerCommands",
+        orgId,
+        runnerId: paired.runnerId,
+        ack: queued.seq,
+      });
+      expect(afterAckOnB).toEqual([]);
+      expect(
+        await serverA.call<Array<{ seq: number }>>({
+          op: "ackAndListRunnerCommands",
+          orgId,
+          runnerId: paired.runnerId,
+          ack: null,
+        })
+      ).toEqual([]);
+
+      // Partial streaming alternating rapidly (<250ms) across Server A and Server B.
+      const d1 = await serverA.call<ApplyRunnerEventsResult>({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: [
+          runnerEnvelope("acs_runner_001", 1, {
+            type: "message.delta",
+            id: "msg_stream_1",
+            textDelta: "Hello ",
+          }),
+        ],
+      });
+      expect(d1).toEqual({ ok: true, applied: 1 });
+
+      const partialAfter1OnB = await serverB.call<AgentChatPartial | null>({
+        op: "readPartial",
+        orgId,
+        sessionId: "acs_runner_001",
+      });
+      expect(partialAfter1OnB?.text).toBe("Hello ");
+      expect(partialAfter1OnB?.seq).toBe(1);
+
+      const d2 = await serverA.call<ApplyRunnerEventsResult>({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: [
+          runnerEnvelope("acs_runner_001", 2, {
+            type: "message.delta",
+            id: "msg_stream_1",
+            textDelta: "from A ",
+          }),
+        ],
+      });
+      expect(d2).toEqual({ ok: true, applied: 1 });
+
+      const d3 = await serverB.call<ApplyRunnerEventsResult>({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: [
+          runnerEnvelope("acs_runner_001", 3, {
+            type: "message.delta",
+            id: "msg_stream_1",
+            textDelta: "and B!",
+          }),
+        ],
+      });
+      expect(d3).toEqual({ ok: true, applied: 1 });
+
+      const [partialOnA, partialOnB] = await Promise.all([
+        serverA.call<AgentChatPartial | null>({
+          op: "readPartial",
+          orgId,
+          sessionId: "acs_runner_001",
+        }),
+        serverB.call<AgentChatPartial | null>({
+          op: "readPartial",
+          orgId,
+          sessionId: "acs_runner_001",
+        }),
+      ]);
+      expect(partialOnA?.text).toBe("Hello from A and B!");
+      expect(partialOnB?.text).toBe("Hello from A and B!");
+
+      // EVT-06 sequential duplicate replay across replicas: Server A applies seq 4, Server B skips it.
+      const appendEnv4 = runnerEnvelope("acs_runner_001", 4, {
+        type: "message.append",
+        id: "msg_stream_1",
+        role: "agent",
+        text: "Hello from A and B!",
+      });
+      expect(
+        await serverA.call<ApplyRunnerEventsResult>({
+          op: "applyRunnerEvents",
+          token: paired.token,
+          envelopes: [appendEnv4],
+        })
+      ).toEqual({ ok: true, applied: 1 });
+      expect(
+        await serverB.call<ApplyRunnerEventsResult>({
+          op: "applyRunnerEvents",
+          token: paired.token,
+          envelopes: [appendEnv4],
+        })
+      ).toEqual({ ok: true, applied: 0 });
+
+      // Partial must now be cleared on BOTH replicas (no stale in-memory partial on Server A or B).
+      expect(
+        await serverA.call<AgentChatPartial | null>({
+          op: "readPartial",
+          orgId,
+          sessionId: "acs_runner_001",
+        })
+      ).toBeNull();
+      expect(
+        await serverB.call<AgentChatPartial | null>({
+          op: "readPartial",
+          orgId,
+          sessionId: "acs_runner_001",
+        })
+      ).toBeNull();
+
+      // EVT-06 concurrent duplicate delivery to Server A and Server B simultaneously.
+      const appendEnv5 = runnerEnvelope("acs_runner_001", 5, {
+        type: "message.append",
+        id: "msg_evt06_race",
+        role: "agent",
+        text: "Delivered concurrently to both replicas",
+      });
+      await Promise.all([
+        serverA.call<ApplyRunnerEventsResult>({
+          op: "applyRunnerEvents",
+          token: paired.token,
+          envelopes: [appendEnv5],
+        }),
+        serverB.call<ApplyRunnerEventsResult>({
+          op: "applyRunnerEvents",
+          token: paired.token,
+          envelopes: [appendEnv5],
+        }),
+      ]);
+
+      // Alternating status events on Server B (seq 6) and Server A (seq 7).
+      expect(
+        await serverB.call<ApplyRunnerEventsResult>({
+          op: "applyRunnerEvents",
+          token: paired.token,
+          envelopes: [
+            runnerEnvelope("acs_runner_001", 6, {
+              type: "session.status",
+              status: "working",
+              reason: null,
+            }),
+          ],
+        })
+      ).toEqual({ ok: true, applied: 1 });
+      expect(
+        await serverA.call<ApplyRunnerEventsResult>({
+          op: "applyRunnerEvents",
+          token: paired.token,
+          envelopes: [
+            runnerEnvelope("acs_runner_001", 7, {
+              type: "session.status",
+              status: "idle",
+              reason: null,
+            }),
+          ],
+        })
+      ).toEqual({ ok: true, applied: 1 });
+
+      const finalOnB = await serverB.call<AgentChatSession | null>({
+        op: "getChatSession",
+        orgId,
+        sessionId: "acs_runner_001",
+      });
+      expect(finalOnB?.status).toBe("idle");
+      expect(finalOnB?.runnerEventSeq).toBe(7);
+      expect(finalOnB?.messages.filter((m) => m.id === "msg_stream_1")).toHaveLength(1);
+      expect(finalOnB?.messages.filter((m) => m.id === "msg_evt06_race")).toHaveLength(1);
+
+      // Revoke runner on Server B -> Server A immediately refuses the token.
+      await serverB.call({
+        op: "revokeRunner",
+        orgId,
+        runnerId: paired.runnerId,
+        actorUserId: "user-runner",
+        actorIsAdmin: false,
+      });
+      await expect(
+        serverA.call({ op: "authenticateRunner", token: paired.token, touch: false })
+      ).rejects.toThrow(/Pairing failed/i);
+
+      // Zero allowlisted state files written to either disk.
+      expect(
+        (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+      expect(
+        (await listDiskFilesRecursive(homeB)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+    });
+  }, 45_000);
+
+  it("Document data policy saved on Server A is enforced immediately on Server B with zero disk file on Server B", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB }) => {
+      const orgId = "org_two_srv_policy";
+
+      // Before any policy exists, Server B fails closed to local_only.
+      const beforeBundle = await serverB.call<ManagedDocumentDataPolicyBundle>({
+        op: "loadDataPolicyBundle",
+        orgId,
+      });
+      expect(beforeBundle.needsAdminChoice).toBe(true);
+      const beforeDecision = await serverB.call<DocumentReleaseDecision>({
+        op: "decideDocumentRelease",
+        orgId,
+        labels: ["source:untrusted-upload"],
+        isDocument: true,
+        destination: { kind: "third-party", provider: "anthropic" },
+      });
+      expect(beforeDecision).toEqual({ release: false, reason: "local_only" });
+
+      // Server A allows cloud documents for anthropic only.
+      await serverA.call<DocumentDataPolicy>({
+        op: "saveDataPolicy",
+        orgId,
+        userId: "admin-policy",
+        documents: "cloud_allowed",
+        allowedProviders: ["anthropic"],
+      });
+
+      // Server B immediately sees and enforces Server A's policy with zero disk files.
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+
+      const bundleOnB = await serverB.call<ManagedDocumentDataPolicyBundle>({
+        op: "loadDataPolicyBundle",
+        orgId,
+      });
+      expect(bundleOnB.needsAdminChoice).toBe(false);
+      expect(bundleOnB.policy.documents).toBe("cloud_allowed");
+      expect(bundleOnB.policy.allowedProviders).toEqual(["anthropic"]);
+
+      expect(
+        await serverB.call<DocumentReleaseDecision>({
+          op: "decideDocumentRelease",
+          orgId,
+          labels: ["source:untrusted-upload"],
+          isDocument: true,
+          destination: { kind: "third-party", provider: "anthropic" },
+        })
+      ).toEqual({ release: true });
+
+      expect(
+        await serverB.call<DocumentReleaseDecision>({
+          op: "decideDocumentRelease",
+          orgId,
+          labels: ["source:untrusted-upload"],
+          isDocument: true,
+          destination: { kind: "third-party", provider: "openai" },
+        })
+      ).toEqual({ release: false, reason: "provider_not_allowed" });
+
+      // Server B switches policy back to local_only -> Server A immediately enforces local_only.
+      await serverB.call<DocumentDataPolicy>({
+        op: "saveDataPolicy",
+        orgId,
+        userId: "admin-policy",
+        documents: "local_only",
+        allowedProviders: [],
+      });
+
+      expect(
+        await serverA.call<DocumentReleaseDecision>({
+          op: "decideDocumentRelease",
+          orgId,
+          labels: ["source:untrusted-upload"],
+          isDocument: true,
+          destination: { kind: "third-party", provider: "anthropic" },
+        })
+      ).toEqual({ release: false, reason: "local_only" });
+
+      // Neither server wrote Dashboard/data-policy.json to disk.
+      expect(
+        (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+      expect(
+        (await listDiskFilesRecursive(homeB)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+    });
+  }, 45_000);
+
+  it("Private thread marker written on Server A immediately refuses guest link creation and viewing on Server B", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB }) => {
+      const orgId = "org_two_srv_private";
+
+      // Create a normal (non-private) session on Server A.
+      await serverA.call<AgentChatSession>({
+        op: "createChatSession",
+        orgId,
+        sessionId: "acs_priv_001",
+        title: "Becomes private later",
+        createdByUserId: "user-owner",
+        initialText: "General discussion",
+      });
+
+      // Server B creates a guest link BEFORE the thread touches a private note.
+      const createdLink = await serverB.call<{
+        link: AgentChatGuestLinkPublic;
+        token: string;
+        path: string;
+      }>({
+        op: "createGuestLink",
+        orgId,
+        sessionId: "acs_priv_001",
+        actorUserId: "user-owner",
+        actor: "owner@two-srv.test",
+      });
+
+      // Server A can open the guest link created on Server B.
+      const viewOnA = await serverA.call<AgentChatGuestView>({
+        op: "readGuestView",
+        orgId,
+        token: createdLink.token,
+      });
+      expect(viewOnA.title).toBe("Becomes private later");
+
+      // Now Server A records that this thread used a private note in Postgres
+      // (Dashboard/agent-chat-private-threads.json).
+      await serverA.call({
+        op: "markPrivateThread",
+        orgId,
+        sessionId: "acs_priv_001",
+      });
+
+      // Server B immediately sees the private-thread marker and refuses BOTH
+      // creating a new guest link and reading the previously issued guest link.
+      expect(
+        await serverB.call<boolean>({
+          op: "isPrivateThread",
+          orgId,
+          sessionId: "acs_priv_001",
+        })
+      ).toBe(true);
+
+      await expect(
+        serverB.call({
+          op: "createGuestLink",
+          orgId,
+          sessionId: "acs_priv_001",
+          actorUserId: "user-owner",
+          actor: "owner@two-srv.test",
+        })
+      ).rejects.toThrow(/private note or document/i);
+
+      await expect(
+        serverB.call({
+          op: "readGuestView",
+          orgId,
+          token: createdLink.token,
+        })
+      ).rejects.toThrow(/private note or document/i);
+
+      // Neither server wrote private-threads or guest-links JSON files to disk.
+      expect(
+        (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+      expect(
+        (await listDiskFilesRecursive(homeB)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+    });
+  }, 45_000);
+
+  it("Org credits, team membership, invites, and issued API keys written on Server A are read and revoked accurately on Server B", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB }) => {
+      const orgId = "org_two_srv_billing";
+
+      const provisioned = await serverA.call<{ ok: true; poolTenantId: string }>({
+        op: "provisionOrg",
+        orgId,
+        adminUserId: "admin-bill",
+        adminEmail: "admin@billing.test",
+        memberUserId: "member-bill",
+        memberEmail: "member@billing.test",
+        stripeCheckoutSessionId: "cs_two_server_encrypted_secret",
+      });
+
+      await serverA.call({
+        op: "createTeamInvite",
+        orgId,
+        actorTenantId: "admin-bill",
+        email: "newcomer@billing.test",
+        orgRole: "member",
+      });
+
+      await serverA.call({
+        op: "fundOrgPool",
+        orgId,
+        amountCents: 25_000,
+        idempotencyKey: "fund-two-srv-1",
+      });
+
+      await serverA.call({
+        op: "allocateCredits",
+        orgId,
+        toMemberTenantId: "member-bill",
+        amountCents: 7_500,
+        actorTenantId: "admin-bill",
+        idempotencyKey: "alloc-two-srv-1",
+      });
+
+      const issuedKey = await serverA.call<{
+        key: { id: string; name: string };
+        secret: string;
+      }>({
+        op: "issueApiKey",
+        orgId,
+        subjectId: "member-bill",
+        name: "Server A Production Key",
+        scope: ["execute", "memory"],
+      });
+
+      // Server B's disk must be completely empty before reading anything.
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+
+      // Server B reads org record (including encrypted billing fields) and team roster.
+      const orgOnB = await serverB.call<{
+        orgId: string;
+        stripeCheckoutSessionId?: string;
+        members: Array<{ memberTenantId: string; email?: string; status: string }>;
+      } | null>({
+        op: "getOrg",
+        orgId,
+      });
+      expect(orgOnB?.orgId).toBe(orgId);
+      expect(orgOnB?.stripeCheckoutSessionId).toBe("cs_two_server_encrypted_secret");
+      expect(orgOnB?.members.map((m) => m.memberTenantId)).toContain("member-bill");
+
+      const teamOnB = await serverB.call<{
+        people: Array<{ email: string; invitePending?: boolean }>;
+        source: "live" | "fixture";
+      }>({
+        op: "listTeam",
+        orgId,
+        actorTenantId: "admin-bill",
+      });
+      expect(teamOnB.source).toBe("live");
+      expect(teamOnB.people.map((p) => p.email)).toEqual(
+        expect.arrayContaining(["member@billing.test", "newcomer@billing.test"])
+      );
+      expect(teamOnB.people.find((p) => p.email === "newcomer@billing.test")?.invitePending).toBe(
+        true
+      );
+
+      // Server B reads exact credit balances for org pool and member.
+      const poolOnB = await serverB.call<{ balanceCents: number }>({
+        op: "getCreditBalance",
+        tenantId: provisioned.poolTenantId,
+      });
+      const memberBalanceOnB = await serverB.call<{ balanceCents: number }>({
+        op: "getCreditBalance",
+        tenantId: "member-bill",
+      });
+      expect(poolOnB.balanceCents).toBe(17_500);
+      expect(memberBalanceOnB.balanceCents).toBe(7_500);
+
+      // Server B lists and validates the API key issued on Server A.
+      const keysOnB = await serverB.call<{ keys: Array<{ id: string; name: string }> }>({
+        op: "listApiKeys",
+        orgId,
+      });
+      expect(keysOnB.keys.map((k) => k.id)).toEqual([issuedKey.key.id]);
+
+      const validatedOnB = await serverB.call<{
+        ok: boolean;
+        record?: { id: string; orgId?: string; subjectId: string };
+      }>({
+        op: "validateApiKey",
+        orgId,
+        secret: issuedKey.secret,
+      });
+      expect(validatedOnB.ok).toBe(true);
+      expect(validatedOnB.record?.id).toBe(issuedKey.key.id);
+      expect(validatedOnB.record?.orgId).toBe(orgId);
+      expect(validatedOnB.record?.subjectId).toBe("member-bill");
+
+      // Revoke the API key on Server B -> Server A sees it revoked immediately.
+      await serverB.call({
+        op: "revokeApiKey",
+        orgId,
+        keyId: issuedKey.key.id,
+      });
+      const keysOnAAfterRevoke = await serverA.call<{ keys: Array<{ id: string }> }>({
+        op: "listApiKeys",
+        orgId,
+      });
+      expect(keysOnAAfterRevoke.keys).toEqual([]);
+      const validatedOnAAfterRevoke = await serverA.call<{ ok: boolean; reason?: string }>({
+        op: "validateApiKey",
+        orgId,
+        secret: issuedKey.secret,
+      });
+      expect(validatedOnAAfterRevoke).toMatchObject({ ok: false, reason: "revoked" });
+
+      // Zero allowlisted state files written to either server's disk.
+      expect(
+        (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+    });
+  }, 45_000);
+});
