@@ -20,7 +20,7 @@ import { execFileSync } from "node:child_process";
 import {
   hashicorpVaultConfigured,
   readHashicorpConnectionSecrets,
-  writeHashicorpConnectionSecrets,
+  updateHashicorpConnectionSecrets,
 } from "./hashicorp-connection-secrets.js";
 import {
   CONNECTION_SECRETS_GENERATION_STATE_REL,
@@ -448,6 +448,7 @@ async function refreshVaultOAuthSecrets(
       : readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
   if (!accountsFile?.accounts?.length || !secretsFile.secrets) return { secrets: secretsFile };
   const secretMap = { ...secretsFile.secrets };
+  const refreshedEntries: Record<string, string> = {};
   let changed = false;
   for (const account of accountsFile.accounts) {
     if (account.authMethod !== "oauth_code") continue;
@@ -468,21 +469,26 @@ async function refreshVaultOAuthSecrets(
         refreshToken: refreshed.refreshToken || refresh,
         expiresAtMs: refreshed.expiresAtMs,
       };
-      secretMap[account.id] = encryptConnectionSecret(
+      const nextCipher = encryptConnectionSecret(
         JSON.stringify({ ...parsed, token: nextToken }),
         env,
         { orgId, accountId: account.id }
       );
+      secretMap[account.id] = nextCipher;
+      refreshedEntries[account.id] = nextCipher;
       changed = true;
     } catch {
       /* leave the stored blob; materialize records decrypt failure */
     }
   }
   if (!changed) return { secrets: { version: 1, secrets: secretMap } };
-  const next = { version: 1, secrets: secretMap };
-  await writeHashicorpConnectionSecrets(orgId, next, env);
+  const updated = await updateHashicorpConnectionSecrets(
+    orgId,
+    (current) => ({ ...current, ...refreshedEntries }),
+    env
+  );
   const bumpedGeneration = await bumpConnectionSecretsGenerationAsync(orgHome, env);
-  return { secrets: next, bumpedGeneration };
+  return { secrets: updated.file, bumpedGeneration };
 }
 
 function generationNum(raw: string | undefined): number {
@@ -570,13 +576,17 @@ export async function prefetchOrgConnectionSecrets(
               join(orgHome, "vault", "connection-secrets.json")
             );
             if (disk?.secrets && Object.keys(disk.secrets).length > 0) {
-              await writeHashicorpConnectionSecrets(aadOrgId, disk, stateEnv);
+              const migrated = await updateHashicorpConnectionSecrets(
+                aadOrgId,
+                (current) => ({ ...disk.secrets, ...current }),
+                stateEnv
+              );
               try {
                 unlinkSync(join(orgHome, "vault", "connection-secrets.json"));
               } catch {
                 /* disk copy may already be gone */
               }
-              secrets = disk;
+              secrets = migrated.file;
             }
           }
           const refreshed = await refreshVaultOAuthSecrets(
@@ -644,13 +654,17 @@ export async function prefetchOrgConnectionSecrets(
       if (!secrets.secrets || Object.keys(secrets.secrets).length === 0) {
         const disk = readJsonSilent<SecretsFile>(join(orgHome, "vault", "connection-secrets.json"));
         if (disk?.secrets && Object.keys(disk.secrets).length > 0) {
-          await writeHashicorpConnectionSecrets(aadOrgId, disk, stateEnv);
+          const migrated = await updateHashicorpConnectionSecrets(
+            aadOrgId,
+            (current) => ({ ...disk.secrets, ...current }),
+            stateEnv
+          );
           try {
             unlinkSync(join(orgHome, "vault", "connection-secrets.json"));
           } catch {
             /* disk copy may already be gone */
           }
-          secrets = disk;
+          secrets = migrated.file;
         }
       }
       const refreshed = await refreshVaultOAuthSecrets(orgHome, aadOrgId, secrets, stateEnv);

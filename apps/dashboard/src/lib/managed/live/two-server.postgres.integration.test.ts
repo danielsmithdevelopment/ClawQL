@@ -28,7 +28,10 @@ import type {
   ManagedAuditChainRecord,
   ManagedAuditChainStatus,
 } from "@/lib/managed/live/audit-chain";
-import type { AddConnectionAccountResult } from "@/lib/managed/live/connection-accounts";
+import type {
+  AddConnectionAccountResult,
+  ConnectionAccountRecord,
+} from "@/lib/managed/live/connection-accounts";
 
 import type {
   AgentChatGuestLinkPublic,
@@ -981,10 +984,22 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
     });
   }, 45_000);
 
-  it("Connection secret rotate and delete on Server A immediately invalidates Server B cache with zero secret plaintext in Postgres", async () => {
+  async function startMockCasVaultServer(opts?: {
+    /** Hold the first N GETs to the same path until all N arrive so concurrent writes collide on CAS. */
+    readonly barrierGets?: number;
+  }): Promise<{
+    readonly addr: string;
+    readonly token: string;
+    readonly getCount: () => number;
+    readonly casConflicts: () => number;
+    readonly close: () => Promise<void>;
+  }> {
     const vaultStore = new Map<string, { version: number; secrets: Record<string, string> }>();
     let vaultGetCount = 0;
+    let vaultCasConflicts = 0;
     const vaultToken = "two-server-mock-vault-token";
+    let barrierRemaining = opts?.barrierGets ?? 0;
+    const barrierWaiters: Array<() => void> = [];
 
     const vaultServer = createServer((req, res) => {
       if (req.headers["x-vault-token"] !== vaultToken) {
@@ -995,14 +1010,39 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
       const key = req.url ?? "";
       if (req.method === "GET") {
         vaultGetCount += 1;
-        const entry = vaultStore.get(key);
-        res.setHeader("content-type", "application/json");
-        if (!entry) {
-          res.statusCode = 404;
-          res.end(JSON.stringify({ errors: [] }));
+        const respond = () => {
+          const entry = vaultStore.get(key);
+          res.setHeader("content-type", "application/json");
+          if (!entry) {
+            res.statusCode = 404;
+            res.end(JSON.stringify({ errors: [] }));
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              data: {
+                data: { version: 1, secrets: entry.secrets },
+                metadata: { version: entry.version },
+              },
+            })
+          );
+        };
+        if (barrierRemaining > 0) {
+          barrierRemaining -= 1;
+          barrierWaiters.push(respond);
+          if (barrierRemaining === 0) {
+            for (const release of barrierWaiters.splice(0)) release();
+          } else {
+            setTimeout(() => {
+              if (barrierWaiters.length > 0) {
+                barrierRemaining = 0;
+                for (const release of barrierWaiters.splice(0)) release();
+              }
+            }, 2_000);
+          }
           return;
         }
-        res.end(JSON.stringify({ data: { data: { version: 1, secrets: entry.secrets } } }));
+        respond();
         return;
       }
       if (req.method === "POST") {
@@ -1011,11 +1051,28 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
           raw += chunk.toString("utf8");
         });
         req.on("end", () => {
-          const parsed = JSON.parse(raw) as { data?: { secrets?: Record<string, string> } };
-          const prev = vaultStore.get(key)?.version ?? 0;
-          const nextVersion = prev + 1;
-          vaultStore.set(key, { version: nextVersion, secrets: parsed.data?.secrets ?? {} });
+          const parsed = JSON.parse(raw) as {
+            options?: { cas?: number };
+            data?: { secrets?: Record<string, string> };
+          };
+          const currentVersion = vaultStore.get(key)?.version ?? 0;
+          const cas = parsed.options?.cas;
           res.setHeader("content-type", "application/json");
+          if (typeof cas !== "number" || cas !== currentVersion) {
+            vaultCasConflicts += 1;
+            res.statusCode = 400;
+            res.end(
+              JSON.stringify({
+                errors: ["check-and-set parameter did not match the current version"],
+              })
+            );
+            return;
+          }
+          const nextVersion = currentVersion + 1;
+          vaultStore.set(key, {
+            version: nextVersion,
+            secrets: { ...(parsed.data?.secrets ?? {}) },
+          });
           res.end(JSON.stringify({ data: { version: nextVersion } }));
         });
         return;
@@ -1029,6 +1086,20 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
     if (!address || typeof address === "string") {
       throw new Error("Mock Vault server did not bind");
     }
+    return {
+      addr: `http://127.0.0.1:${address.port}`,
+      token: vaultToken,
+      getCount: () => vaultGetCount,
+      casConflicts: () => vaultCasConflicts,
+      close: () =>
+        new Promise<void>((resolve, reject) =>
+          vaultServer.close((err) => (err ? reject(err) : resolve()))
+        ),
+    };
+  }
+
+  it("Connection secret rotate and delete on Server A immediately invalidates Server B cache with zero secret plaintext in Postgres", async () => {
+    const vault = await startMockCasVaultServer();
 
     try {
       await withTwoServers(
@@ -1064,7 +1135,7 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
             ttlMs: longTtlMs,
           });
           expect(envOnB1.CLAWQL_GITHUB_TOKEN).toBe(initialSecret);
-          const getsAfterWarm = vaultGetCount;
+          const getsAfterWarm = vault.getCount();
 
           // Repeated lookup on Server B at same generation serves from in-memory cache.
           const envOnB1Cached = await serverB.call<Record<string, string>>({
@@ -1073,7 +1144,7 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
             ttlMs: longTtlMs,
           });
           expect(envOnB1Cached.CLAWQL_GITHUB_TOKEN).toBe(initialSecret);
-          expect(vaultGetCount).toBe(getsAfterWarm);
+          expect(vault.getCount()).toBe(getsAfterWarm);
 
           // 3. Server A rotates the secret (bumps shared generation to 2).
           await serverA.call<AddConnectionAccountResult>({
@@ -1155,15 +1226,153 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         },
         {
           extraEnv: {
-            VAULT_ADDR: `http://127.0.0.1:${address.port}`,
-            VAULT_TOKEN: vaultToken,
+            VAULT_ADDR: vault.addr,
+            VAULT_TOKEN: vault.token,
           },
         }
       );
     } finally {
-      await new Promise<void>((resolve, reject) =>
-        vaultServer.close((err) => (err ? reject(err) : resolve()))
+      await vault.close();
+    }
+  }, 45_000);
+
+  it("Two servers adding different connections concurrently preserve both in accounts.json, registry.json, and Vault (CAS) with zero lost entries", async () => {
+    // Hold the first 2 concurrent GETs so Server A and Server B are guaranteed to
+    // both observe version 0 and trigger a real HTTP 400 Vault KV v2 CAS conflict.
+    const vault = await startMockCasVaultServer({ barrierGets: 2 });
+
+    try {
+      await withTwoServers(
+        async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+          const orgId = "org_two_srv_conn_cas";
+          const githubSecret = "ghp_concurrent_server_a_1111";
+          const linearSecret = "lin_api_concurrent_server_b_2222";
+          const notionSecret = "secret_concurrent_server_a_3333";
+          const cfSecret = "cf_token_concurrent_server_b_4444";
+
+          await serverA.call({
+            op: "provisionOrg",
+            orgId,
+            adminUserId: "admin-cas",
+            adminEmail: "admin@cas.test",
+            memberUserId: "member-cas",
+            memberEmail: "member@cas.test",
+          });
+
+          // Wave 1: Server A adds GitHub and Server B adds Linear concurrently.
+          const [addedGithub, addedLinear] = await Promise.all([
+            serverA.call<AddConnectionAccountResult>({
+              op: "addOrRotateConnectionAccount",
+              orgId,
+              userId: "admin-cas",
+              providerId: "github",
+              secret: githubSecret,
+            }),
+            serverB.call<AddConnectionAccountResult>({
+              op: "addOrRotateConnectionAccount",
+              orgId,
+              userId: "admin-cas",
+              providerId: "linear",
+              secret: linearSecret,
+            }),
+          ]);
+          expect(addedGithub.account.providerId).toBe("github");
+          expect(addedLinear.account.providerId).toBe("linear");
+          // Confirm a real Vault KV v2 CAS conflict occurred and was retried cleanly.
+          expect(vault.casConflicts()).toBeGreaterThanOrEqual(1);
+
+          // Wave 2: second concurrent pair across Server A (Notion) and Server B (Cloudflare).
+          await Promise.all([
+            serverA.call<AddConnectionAccountResult>({
+              op: "addOrRotateConnectionAccount",
+              orgId,
+              userId: "admin-cas",
+              providerId: "notion",
+              secret: notionSecret,
+            }),
+            serverB.call<AddConnectionAccountResult>({
+              op: "addOrRotateConnectionAccount",
+              orgId,
+              userId: "admin-cas",
+              providerId: "cloudflare",
+              secret: cfSecret,
+            }),
+          ]);
+
+          // Both servers see all 4 accounts in Connections/accounts.json and all 4 in Connections/registry.json.
+          const [accountsOnA, accountsOnB, providersOnA, providersOnB, envOnA, envOnB] =
+            await Promise.all([
+              serverA.call<ConnectionAccountRecord[]>({ op: "listConnectionAccounts", orgId }),
+              serverB.call<ConnectionAccountRecord[]>({ op: "listConnectionAccounts", orgId }),
+              serverA.call<string[]>({ op: "listEnabledConnectionProviders", orgId }),
+              serverB.call<string[]>({ op: "listEnabledConnectionProviders", orgId }),
+              serverA.call<Record<string, string>>({
+                op: "resolveConnectionProviderEnv",
+                orgId,
+              }),
+              serverB.call<Record<string, string>>({
+                op: "resolveConnectionProviderEnv",
+                orgId,
+              }),
+            ]);
+
+          const expectedProviders = ["cloudflare", "github", "linear", "notion"];
+          expect(accountsOnA.map((a) => a.providerId).sort()).toEqual(expectedProviders);
+          expect(accountsOnB.map((a) => a.providerId).sort()).toEqual(expectedProviders);
+          expect(accountsOnA.every((a) => a.status === "connected")).toBe(true);
+          expect(accountsOnB.every((a) => a.status === "connected")).toBe(true);
+
+          expect([...providersOnA].sort()).toEqual(expectedProviders);
+          expect([...providersOnB].sort()).toEqual(expectedProviders);
+
+          // All 4 secrets survived in Vault and decrypt accurately on both servers.
+          const expectedEnv = {
+            CLAWQL_GITHUB_TOKEN: githubSecret,
+            LINEAR_API_KEY: linearSecret,
+            NOTION_API_TOKEN: notionSecret,
+            CLAWQL_CLOUDFLARE_API_TOKEN: cfSecret,
+          };
+          expect(envOnA).toMatchObject(expectedEnv);
+          expect(envOnB).toMatchObject(expectedEnv);
+
+          // Generation counter bumped atomically for all 4 concurrent writes (zero lost bumps)
+          // and Postgres holds zero secret values.
+          const genRows = await queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "SELECT path, body FROM clawql_state WHERE home = $1 AND path = $2",
+            params: [clusterKey, `orgs/${orgId}/Connections/secrets-generation.json`],
+          });
+          expect(genRows.rows).toHaveLength(1);
+          const genBody = (genRows.rows[0] as { body: Record<string, unknown> }).body;
+          expect(genBody.generation).toBe(4);
+
+          const allTenantState = await queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "SELECT path, body FROM clawql_state WHERE home = $1",
+            params: [clusterKey],
+          });
+          const dump = JSON.stringify(allTenantState.rows);
+          for (const secret of [githubSecret, linearSecret, notionSecret, cfSecret]) {
+            expect(dump).not.toContain(secret);
+          }
+          expect(dump).not.toContain("clawql-conn-v1:");
+
+          expect(
+            (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+          ).toEqual([]);
+          expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+        },
+        {
+          extraEnv: {
+            VAULT_ADDR: vault.addr,
+            VAULT_TOKEN: vault.token,
+          },
+        }
       );
+    } finally {
+      await vault.close();
     }
   }, 45_000);
 });
