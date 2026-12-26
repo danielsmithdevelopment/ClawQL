@@ -4,13 +4,41 @@
  */
 
 import { Effect } from "effect";
-import {
-  parseFrontmatterBlock,
-  splitFrontmatter,
-  type ParsedFrontmatter,
-} from "../okf/frontmatter.js";
+import { parseFrontmatterBlock, type ParsedFrontmatter } from "../okf/frontmatter.js";
+import { splitNoteHeader } from "../visibility/can-read-note.js";
 
 export const CLAWQL_TAINTED_TAG = "clawql-tainted";
+
+function normalizeNoteNewlines(markdown: string): string {
+  return markdown
+    .replace(/^\uFEFF/, "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+}
+
+type NoteParts =
+  | { readonly kind: "unreadable" }
+  | { readonly kind: "none"; readonly body: string }
+  | { readonly kind: "ok"; readonly frontmatter: string; readonly body: string };
+
+function splitNoteForEdit(normalized: string): NoteParts {
+  const header = splitNoteHeader(normalized);
+  if (header.kind === "unreadable") return { kind: "unreadable" };
+  if (header.kind === "none") return { kind: "none", body: normalized };
+  const lines = normalized.split("\n");
+  let close = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if ((lines[i] ?? "").trim() === "---") {
+      close = i;
+      break;
+    }
+  }
+  return {
+    kind: "ok",
+    frontmatter: header.frontmatter,
+    body: lines.slice(close + 1).join("\n"),
+  };
+}
 
 function asTags(v: unknown): string[] {
   if (Array.isArray(v)) return v.filter((t): t is string => typeof t === "string" && !!t.trim());
@@ -22,9 +50,9 @@ function asTags(v: unknown): string[] {
  * Read IFC labels stamped on a note (C18/C19 BB3). Same `asTags` rules as stamp.
  */
 export function readIfcLabelsFromMarkdown(markdown: string): string[] {
-  const { frontmatter } = splitFrontmatter(markdown);
-  if (!frontmatter) return [];
-  const parsed = parseFrontmatterBlock(frontmatter);
+  const parts = splitNoteForEdit(normalizeNoteNewlines(markdown));
+  if (parts.kind !== "ok") return [];
+  const parsed = parseFrontmatterBlock(parts.frontmatter);
   return asTags(parsed.ifc_labels);
 }
 
@@ -83,6 +111,54 @@ function serializeFrontmatterMap(map: ParsedFrontmatter): string {
   return lines.join("\n");
 }
 
+function applyTaintTag(parsed: ParsedFrontmatter, mergedLabels: readonly string[]): void {
+  const tainted = mergedLabels.some((lbl) => lbl.trim().toLowerCase().includes("untrusted"));
+  if (!tainted) return;
+  const tags = asTags(parsed.tags);
+  if (!tags.includes(CLAWQL_TAINTED_TAG)) {
+    parsed.tags = [...tags, CLAWQL_TAINTED_TAG];
+  }
+}
+
+/**
+ * Replace `ifc_labels` using the shared frontmatter parser (handles CRLF and multiline YAML).
+ * Throws when the leading header is open but has no closing `---` (fail closed).
+ */
+export function replaceIfcLabelsOnMarkdown(markdown: string, labels: readonly string[]): string {
+  const normalized = normalizeNoteNewlines(markdown);
+  const parts = splitNoteForEdit(normalized);
+  if (parts.kind === "unreadable") {
+    throw new Error("note_frontmatter_unreadable");
+  }
+  const cleaned = [...new Set(labels.map((l) => l.trim()).filter(Boolean))];
+  const parsed: ParsedFrontmatter =
+    parts.kind === "ok"
+      ? parseFrontmatterBlock(parts.frontmatter)
+      : { title: "untitled", type: "context", clawql_okf: true };
+  if (cleaned.length > 0) parsed.ifc_labels = cleaned;
+  else delete parsed.ifc_labels;
+  applyTaintTag(parsed, cleaned);
+  const body = parts.kind === "ok" ? parts.body : parts.body;
+  return `${serializeFrontmatterMap(parsed)}${body.replace(/^\n*/, "")}`;
+}
+
+/** Merge unique `tags` without regex frontmatter edits. */
+export function mergeTagsOnMarkdown(markdown: string, addTags: readonly string[]): string {
+  const normalized = normalizeNoteNewlines(markdown);
+  const parts = splitNoteForEdit(normalized);
+  if (parts.kind === "unreadable") {
+    throw new Error("note_frontmatter_unreadable");
+  }
+  const parsed: ParsedFrontmatter =
+    parts.kind === "ok"
+      ? parseFrontmatterBlock(parts.frontmatter)
+      : { title: "untitled", type: "context", clawql_okf: true };
+  const tags = new Set([...asTags(parsed.tags), ...addTags.map((t) => t.trim()).filter(Boolean)]);
+  parsed.tags = [...tags];
+  const body = parts.kind === "ok" ? parts.body : parts.body;
+  return `${serializeFrontmatterMap(parsed)}${body.replace(/^\n*/, "")}`;
+}
+
 /**
  * Merge IFC labels into frontmatter `ifc_labels` and optionally tag `clawql-tainted`.
  */
@@ -94,10 +170,14 @@ export function stampIfcLabelsOnMarkdownEffect(
     const cleaned = [...new Set(labels.map((l) => l.trim()).filter(Boolean))];
     if (cleaned.length === 0) return markdown;
 
-    const { frontmatter, body } = splitFrontmatter(markdown);
-    const parsed: ParsedFrontmatter = frontmatter
-      ? parseFrontmatterBlock(frontmatter)
-      : { title: "untitled", type: "context", clawql_okf: true };
+    const normalized = normalizeNoteNewlines(markdown);
+    const parts = splitNoteForEdit(normalized);
+    if (parts.kind === "unreadable") return markdown;
+
+    const parsed: ParsedFrontmatter =
+      parts.kind === "ok"
+        ? parseFrontmatterBlock(parts.frontmatter)
+        : { title: "untitled", type: "context", clawql_okf: true };
 
     const existing = asTags(parsed.ifc_labels);
     const mergedLabels = [...new Set([...existing, ...cleaned])];
@@ -111,15 +191,10 @@ export function stampIfcLabelsOnMarkdownEffect(
       }
     }
     if (tainted) {
-      const tags = asTags(parsed.tags);
-      if (!tags.includes(CLAWQL_TAINTED_TAG)) {
-        parsed.tags = [...tags, CLAWQL_TAINTED_TAG];
-      }
+      applyTaintTag(parsed, mergedLabels);
     }
 
-    if (!frontmatter) {
-      return `${serializeFrontmatterMap(parsed)}${body.replace(/^\n*/, "")}`;
-    }
+    const body = parts.kind === "ok" ? parts.body : parts.body;
     return `${serializeFrontmatterMap(parsed)}${body.replace(/^\n*/, "")}`;
   });
 }
