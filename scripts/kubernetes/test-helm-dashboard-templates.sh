@@ -163,6 +163,8 @@ must_fail_managed "gateway Vault login role missing" \
   --set-string gatewayVault.kubernetesAuth.role=""
 must_fail_managed "invalid dashboard image digest" \
   --set-string dashboard.image.digest="sha256:not-a-valid-digest"
+must_fail_managed "invalid gateway image digest" \
+  --set-string image.digest="sha256:not-a-valid-digest"
 
 helm template test "${CHART}" --namespace clawql \
   "${_LINT_SECRET[@]}" \
@@ -296,12 +298,14 @@ PY
 # State Postgres stays optional until T29b.
 TMP_DIGEST="$(mktemp --suffix=.yaml)"
 TEST_DIGEST="sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+TEST_GATEWAY_DIGEST="sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
 helm template test "${CHART}" --namespace clawql \
   "${_LINT_SECRET[@]}" \
   -f "${PROD}" \
   -f "${CI_PROD}" \
   --set kyverno.imageSignaturePolicy.enabled=false \
   --set-string "dashboard.image.digest=${TEST_DIGEST}" \
+  --set-string "image.digest=${TEST_GATEWAY_DIGEST}" \
   >"${TMP_DIGEST}"
 kubeconform -strict -summary -ignore-missing-schemas "${TMP_DIGEST}" >/dev/null
 if ! grep -q "image: \"ghcr.io/danielsmithdevelopment/clawql-dashboard@${TEST_DIGEST}\"" "${TMP_DIGEST}"; then
@@ -309,8 +313,13 @@ if ! grep -q "image: \"ghcr.io/danielsmithdevelopment/clawql-dashboard@${TEST_DI
   rm -f "${TMP_DIGEST}"
   exit 1
 fi
+if ! grep -q "image: \"ghcr.io/danielsmithdevelopment/clawql-mcp@${TEST_GATEWAY_DIGEST}\"" "${TMP_DIGEST}"; then
+  echo "FAIL: image.digest did not render immutable gateway repository@sha256:... image reference" >&2
+  rm -f "${TMP_DIGEST}"
+  exit 1
+fi
 rm -f "${TMP_DIGEST}"
-echo "OK: dashboard.image.digest renders immutable repository@sha256:... image"
+echo "OK: dashboard.image.digest and image.digest render immutable repository@sha256:... images"
 
 TMP_NO_STATE="$(mktemp --suffix=.yaml)"
 helm template test "${CHART}" --namespace clawql \

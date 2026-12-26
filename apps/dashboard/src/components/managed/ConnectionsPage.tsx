@@ -108,7 +108,7 @@ export function ConnectionsPage() {
         description={
           tab === "groups"
             ? "A key group decides what its keys can reach. Give each team only what its agents need."
-            : "The services your agents can reach, and the keys that let clients reach ClawQL. Agents get capabilities, never the credentials."
+            : "The services your agents can reach, and the keys that let clients reach Ontologiql. Agents get capabilities, never the credentials."
         }
         actions={
           tab === "keys" ? (

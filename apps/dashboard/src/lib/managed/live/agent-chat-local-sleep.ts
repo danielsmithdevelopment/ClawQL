@@ -132,7 +132,7 @@ export function classifyLocalCompletionFailure(input: {
   return {
     kind: "sleep_or_stopped",
     code,
-    message: `Likely sleep or a stopped local model endpoint, not a ClawQL defect. ${hint}`,
+    message: `Likely sleep or a stopped local model endpoint, not an Ontologiql defect. ${hint}`,
   };
 }
 

@@ -420,7 +420,7 @@ export function payoutLiveLayer(
                   amount: amountCents,
                   currency: "usd",
                   destination: connectAccountId!,
-                  description: input.description?.trim() || "ClawQL creator payout",
+                  description: input.description?.trim() || "Ontologiql creator payout",
                   metadata: {
                     clawql_tenant: tenantId,
                     clawql_payout: "1",
