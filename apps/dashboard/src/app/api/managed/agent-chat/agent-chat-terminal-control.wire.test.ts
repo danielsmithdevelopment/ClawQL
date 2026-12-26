@@ -800,8 +800,9 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
         res.statusCode = 404;
         res.end("not found");
       } catch (error) {
+        console.error("[t42-terminal-wire-test-server]", error);
         res.statusCode = 500;
-        res.end(error instanceof Error ? error.message : String(error));
+        res.end("internal test server error");
       }
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
