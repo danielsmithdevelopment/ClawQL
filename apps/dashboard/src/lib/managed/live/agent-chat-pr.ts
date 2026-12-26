@@ -7,6 +7,11 @@ import { randomBytes } from "node:crypto";
 import { access } from "node:fs/promises";
 import { promisify } from "node:util";
 
+import {
+  decideReleaseForText,
+  destinationFromAiProvider,
+  LOCAL_ONLY_DOCUMENT_POLICY,
+} from "clawql-core/data-policy";
 import { Effect } from "effect";
 
 import {
@@ -96,24 +101,47 @@ export function parseOpenPullRequestArgs(
   }
 }
 
+const PR_EXTERNAL_DESTINATION = destinationFromAiProvider(null);
+
+function releaseAllowedForPullRequest(text: string, path?: string): boolean {
+  return decideReleaseForText({
+    text,
+    path,
+    policy: LOCAL_ONLY_DOCUMENT_POLICY,
+    destination: PR_EXTERNAL_DESTINATION,
+  }).release;
+}
+
 export function generateAgentChatPullRequestCopy(session: AgentChatSession): {
   readonly title: string;
   readonly body: string;
   readonly branch: string;
 } {
   const short = session.id.replace(/^acs_/, "").slice(0, 10);
+  const rawTitle = session.title.trim();
   const title =
-    session.title.trim() && session.title !== "Agent Chat session"
-      ? session.title.trim().slice(0, 72)
+    !session.localOnly &&
+    rawTitle &&
+    rawTitle !== "Agent Chat session" &&
+    releaseAllowedForPullRequest(rawTitle)
+      ? rawTitle.slice(0, 72)
       : `Agent Chat ${short}`;
   const operatorLines = session.messages
     .filter((message) => message.role === "operator")
     .map((message) => message.text.trim())
     .filter(Boolean)
-    .slice(-6);
-  const changeLines = session.changes
-    .slice(0, 20)
-    .map((change) => `- ${change.status} ${change.path}`);
+    .slice(-6)
+    .map((line) =>
+      releaseAllowedForPullRequest(line)
+        ? `- ${line.slice(0, 200)}`
+        : "- (prompt omitted because it references local-only document text)"
+    );
+  const changeLines = session.changes.slice(0, 20).map((change) => {
+    const safePath = releaseAllowedForPullRequest(change.path, change.path)
+      ? change.path
+      : "[local-only document path omitted]";
+    return `- ${change.status} ${safePath}`;
+  });
   const body = [
     "## Summary",
     "",
@@ -125,7 +153,7 @@ export function generateAgentChatPullRequestCopy(session: AgentChatSession): {
     ...(session.localOnly
       ? ["- (prompts omitted because this thread used local-only document text)"]
       : operatorLines.length > 0
-        ? operatorLines.map((line) => `- ${line.slice(0, 200)}`)
+        ? operatorLines
         : ["- (no operator prompts recorded)"]),
     "",
     "## Files touched in the console workspace",
@@ -410,6 +438,16 @@ export const executeOpenAgentChatPullRequestEffect = (input: {
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    if (
+      !releaseAllowedForPullRequest(input.args.title) ||
+      !releaseAllowedForPullRequest(input.args.body)
+    ) {
+      return yield* Effect.fail(
+        new Error(
+          "Pull request title or body contains local-only document text and cannot be sent."
+        )
+      );
+    }
     const workspace = yield* resolveManagedStorePathEffect({
       orgId: input.orgId,
       env,

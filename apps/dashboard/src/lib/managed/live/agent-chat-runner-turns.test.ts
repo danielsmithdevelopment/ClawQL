@@ -1,7 +1,27 @@
 import { readFile, writeFile } from "node:fs/promises";
 
 import { Effect } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const childProcessCalls = vi.hoisted(() => [] as string[]);
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const track = <T extends (...args: never[]) => unknown>(name: string, fn: T): T =>
+    ((...args: never[]) => {
+      childProcessCalls.push(name);
+      return fn(...args);
+    }) as T;
+  return {
+    ...actual,
+    spawn: track("spawn", actual.spawn),
+    exec: track("exec", actual.exec),
+    execFile: track("execFile", actual.execFile),
+    spawnSync: track("spawnSync", actual.spawnSync),
+    execSync: track("execSync", actual.execSync),
+    execFileSync: track("execFileSync", actual.execFileSync),
+  };
+});
 
 import { POST as postEvents } from "@/app/api/runner/v1/events/route";
 import { POST as postHello } from "@/app/api/runner/v1/hello/route";
@@ -107,9 +127,11 @@ describe("T10 coding-agent turns on the customer's computer", () => {
     });
     await ensureInternalWireMember({ orgId: ORG_B, userId: "user-c", email: "c@example.test" });
     resetRunnerChannelTimersForTests();
+    childProcessCalls.length = 0;
   });
 
   afterEach(async () => {
+    expect(childProcessCalls).toEqual([]);
     await stub.close();
     for (const key of envKeys) {
       if (prevEnv[key] === undefined) delete process.env[key];
@@ -856,7 +878,7 @@ describe("T10 coding-agent turns on the customer's computer", () => {
         actor: "a@example.test",
       })
     );
-  await postRunnerEvents(paired.token, [
+    await postRunnerEvents(paired.token, [
       event(started.id, 3, {
         type: "session.status",
         status: "idle",

@@ -97,7 +97,8 @@ export function buildManagedErrorPayload(
     error instanceof Error
       ? redactErrorMessage(error.message || error.name || "Error")
       : redactErrorMessage(String(error));
-  const name = error instanceof Error ? error.name : undefined;
+  const name =
+    error instanceof Error ? redactErrorMessage(error.name || "Error").slice(0, 128) : undefined;
   const digest =
     error && typeof error === "object" && "digest" in error
       ? String((error as { digest: unknown }).digest).slice(0, 128)
@@ -126,10 +127,7 @@ function emitStructuredLog(payload: ManagedErrorCapturePayload): void {
   }
 }
 
-async function recordOtelException(
-  payload: ManagedErrorCapturePayload,
-  error: unknown
-): Promise<void> {
+async function recordOtelException(payload: ManagedErrorCapturePayload): Promise<void> {
   if (!dashboardOtelTracingEnabled() || !hasOtlpEndpointConfigured()) return;
   try {
     const { trace, SpanStatusCode } = await import("@opentelemetry/api");
@@ -141,11 +139,10 @@ async function recordOtelException(
         if (payload.routeType) span.setAttribute("clawql.dashboard.route_type", payload.routeType);
         if (payload.orgId) span.setAttribute("clawql.org_id", payload.orgId);
         span.setStatus({ code: SpanStatusCode.ERROR, message: payload.message });
-        if (error instanceof Error) {
-          span.recordException(error);
-        } else {
-          span.recordException(new Error(payload.message));
-        }
+        span.recordException({
+          name: payload.name ?? "Error",
+          message: payload.message,
+        });
       } finally {
         span.end();
       }
@@ -164,7 +161,7 @@ export function captureManagedServerError(
 ): void {
   const payload = buildManagedErrorPayload(error, context);
   emitStructuredLog(payload);
-  void recordOtelException(payload, error);
+  void recordOtelException(payload);
   void notifyOnCall(payload);
 }
 
