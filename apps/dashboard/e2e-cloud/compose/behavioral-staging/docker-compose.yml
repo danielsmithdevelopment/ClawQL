@@ -145,6 +145,7 @@ services:
       CLAWQL_MANAGED_MULTI_TENANT: "1"
       CLAWQL_HOSTED_BILLING: "1"
       CLAWQL_CLIENT_IP_SOURCE: none
+      CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-staging-gateway-erasure-tombstones.json
       NATS_URL: nats://nats:4222
       CLAWQL_NATS_ALLOW_INSECURE: "1"
       VAULT_ADDR: http://vault:8200

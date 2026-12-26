@@ -326,13 +326,17 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
       CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
     };
 
-    const unrefOrig =
-      "Documents/1111111111111111111111111111111111111111111111111111111111111111.pdf";
-    const sharedOrig =
-      "Documents/2222222222222222222222222222222222222222222222222222222222222222.pdf";
+    const unrefSha = "1111111111111111111111111111111111111111111111111111111111111111";
+    const sharedSha = "2222222222222222222222222222222222222222222222222222222222222222";
+    const unrefOrig = `Documents/${unrefSha}.pdf`;
+    const sharedOrig = `Documents/${sharedSha}.pdf`;
+    const unrefPagesDir = `Documents/pages/${unrefSha}`;
+    const sharedPagesDir = `Documents/pages/${sharedSha}`;
 
     await mkdir(join(restoredHome, "orgs", "org_docs", "Memory", "uploads"), { recursive: true });
     await mkdir(join(restoredHome, "orgs", "org_docs", "Documents"), { recursive: true });
+    await mkdir(join(restoredHome, "orgs", "org_docs", unrefPagesDir), { recursive: true });
+    await mkdir(join(restoredHome, "orgs", "org_docs", sharedPagesDir), { recursive: true });
     await mkdir(join(restoredHome, "orgs", "org_docs", "Auth"), { recursive: true });
 
     await writeFile(
@@ -341,6 +345,11 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
       "utf8"
     );
     await writeFile(join(restoredHome, "orgs", "org_docs", unrefOrig), "%PDF solo\n", "utf8");
+    await writeFile(
+      join(restoredHome, "orgs", "org_docs", unrefPagesDir, "page-1.png"),
+      "PNG_UNREF_PAGE",
+      "utf8"
+    );
     await writeFile(
       join(restoredHome, "orgs", "org_docs", "Memory", "uploads", "shared-a.md"),
       "# shared a\n",
@@ -352,6 +361,11 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
       "utf8"
     );
     await writeFile(join(restoredHome, "orgs", "org_docs", sharedOrig), "%PDF shared\n", "utf8");
+    await writeFile(
+      join(restoredHome, "orgs", "org_docs", sharedPagesDir, "page-1.png"),
+      "PNG_SHARED_PAGE",
+      "utf8"
+    );
     await writeFile(
       join(restoredHome, "orgs", "org_docs", "Auth", "memory-uploads.json"),
       JSON.stringify({
@@ -403,8 +417,10 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
       await exists(join(restoredHome, "orgs", "org_docs", "Memory", "uploads", "solo.md"))
     ).toBe(false);
     expect(await exists(join(restoredHome, "orgs", "org_docs", unrefOrig))).toBe(false);
+    expect(await exists(join(restoredHome, "orgs", "org_docs", unrefPagesDir))).toBe(false);
     expect(report.originalsRemoved).toContain(join(restoredHome, "orgs", "org_docs", unrefOrig));
-    // shared-b still references sharedOrig, so sharedOrig must remain intact
+    expect(report.pageDirsRemoved).toContain(join(restoredHome, "orgs", "org_docs", unrefPagesDir));
+    // shared-b still references sharedOrig, so sharedOrig and its Documents/pages/ must remain intact
     expect(
       await exists(join(restoredHome, "orgs", "org_docs", "Memory", "uploads", "shared-a.md"))
     ).toBe(false);
@@ -412,6 +428,9 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
       await exists(join(restoredHome, "orgs", "org_docs", "Memory", "uploads", "shared-b.md"))
     ).toBe(true);
     expect(await exists(join(restoredHome, "orgs", "org_docs", sharedOrig))).toBe(true);
+    expect(await exists(join(restoredHome, "orgs", "org_docs", sharedPagesDir, "page-1.png"))).toBe(
+      true
+    );
   });
 
   it("refuses missing or inside-CLAWQL_HOME tombstones path in hosted startup guard", () => {

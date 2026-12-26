@@ -97,6 +97,27 @@ export {
   type ErasedOrgTombstone,
 } from "./backup-erasure-tombstones.js";
 export {
+  BackupObjectStoreError,
+  BackupObjectStoreLive,
+  BackupObjectStoreService,
+  getBackupObject,
+  getBackupObjectEffect,
+  isBackupBucketConfigured,
+  listBackupObjects,
+  listBackupObjectsEffect,
+  putBackupObject,
+  putBackupObjectEffect,
+  qualifyBackupKey,
+  resolveBackupBucketConfig,
+  verifyBackupBucketLock,
+  verifyBackupBucketLockEffect,
+  verifyCloudflareR2BucketLockEffect,
+  verifyS3ObjectLockEffect,
+  type BackupBucketConfig,
+  type BucketLockProvider,
+  type BucketLockVerificationResult,
+} from "./backup-object-store.js";
+export {
   CONNECTION_SECRETS_GENERATION_STATE_REL,
   bumpConnectionSecretsGenerationEffect,
   bumpConnectionSecretsGenerationState,

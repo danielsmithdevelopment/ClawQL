@@ -20,7 +20,7 @@
  *     blocked by DB triggers; retained per T35 90-day / compliance retention).
  */
 
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
@@ -31,6 +31,12 @@ import {
   sanitizeOrgIdEffect,
 } from "../org/sanitize-org-id.js";
 import { readJsonObjectFile, updateJsonObject } from "./atomic-json-file.js";
+import {
+  getBackupObjectEffect,
+  isBackupBucketConfigured,
+  listBackupObjectsEffect,
+  putBackupObjectEffect,
+} from "./backup-object-store.js";
 import {
   deletePostgresOrgStateRowsEffect,
   isPathInsideHome,
@@ -77,6 +83,8 @@ export type ErasedNoteTombstone = {
   readonly notePath: string;
   /** Optional original document path (e.g. `Documents/<sha256>.pdf`) to remove when unreferenced. */
   readonly originalRelPath?: string;
+  /** Optional 64-hex SHA-256 of the original document (for `Documents/pages/<sha256>/` cleanup). */
+  readonly originalSha256?: string;
   readonly pathId?: string;
   readonly contentHash?: string;
   readonly erasedAt: string;
@@ -114,6 +122,7 @@ export type BackupTombstoneReplayReport = {
     readonly originalRelPath?: string;
   }[];
   readonly originalsRemoved: readonly string[];
+  readonly pageDirsRemoved: readonly string[];
   readonly postgresEnabled: boolean;
   readonly postgresOrgRowsDeleted: number;
   readonly postgresSystemRowsDeleted: number;
@@ -272,6 +281,7 @@ function mergeTombstoneEntry(
       orgId: incoming.orgId,
       notePath: incoming.notePath,
       originalRelPath: incoming.originalRelPath ?? existing.originalRelPath,
+      originalSha256: incoming.originalSha256 ?? existing.originalSha256,
       pathId: incoming.pathId ?? existing.pathId,
       contentHash: incoming.contentHash ?? existing.contentHash,
       erasedAt: latestErasedAt,
@@ -408,6 +418,11 @@ function parseStorePayload(raw: unknown, filePath: string): BackupErasureTombsto
         originalRelPath:
           typeof entry.originalRelPath === "string" && entry.originalRelPath.trim()
             ? entry.originalRelPath.trim().replace(/\\/g, "/")
+            : undefined,
+        originalSha256:
+          typeof entry.originalSha256 === "string" &&
+          /^[0-9a-f]{64}$/i.test(entry.originalSha256.trim())
+            ? entry.originalSha256.trim().toLowerCase()
             : undefined,
         pathId: typeof entry.pathId === "string" ? entry.pathId : undefined,
         contentHash: typeof entry.contentHash === "string" ? entry.contentHash : undefined,
@@ -627,17 +642,129 @@ async function scrubMarkdownCatalogLines(filePath: string, notePath: string): Pr
   }
 }
 
-function uploadReferencesOriginal(rec: Record<string, unknown>, originalRelPath: string): boolean {
+function extractOriginalSha256(originalRelPath?: string, explicitSha?: string): string | null {
+  if (explicitSha && /^[0-9a-f]{64}$/i.test(explicitSha.trim())) {
+    return explicitSha.trim().toLowerCase();
+  }
+  if (originalRelPath) {
+    const m = originalRelPath
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\/+/, "")
+      .match(/^Documents\/([0-9a-f]{64})(?:\.[^/]+)?$/i);
+    if (m?.[1]) return m[1].toLowerCase();
+  }
+  return null;
+}
+
+function uploadReferencesOriginal(
+  rec: Record<string, unknown>,
+  originalRelPath: string | undefined,
+  originalSha256: string | null
+): boolean {
   const candidates = [
     rec.originalRelPath,
     rec.originalPath,
     rec.documentPath,
     rec.sourceOriginalPath,
   ];
-  return candidates.some(
-    (v) =>
-      typeof v === "string" && v.trim().replace(/\\/g, "/").replace(/^\/+/, "") === originalRelPath
-  );
+  for (const v of candidates) {
+    if (typeof v !== "string") continue;
+    const norm = v.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+    if (originalRelPath && norm === originalRelPath) return true;
+    if (originalSha256) {
+      const candidateSha = extractOriginalSha256(norm);
+      if (candidateSha === originalSha256) return true;
+    }
+  }
+  if (
+    originalSha256 &&
+    typeof rec.originalSha256 === "string" &&
+    rec.originalSha256.trim().toLowerCase() === originalSha256
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function uploadTombstoneEntryToBucketEffect(
+  entry: BackupErasureTombstoneEntry,
+  env: NodeJS.ProcessEnv
+): Effect.Effect<void, BackupErasureTombstoneError> {
+  return Effect.gen(function* () {
+    if (!isBackupBucketConfigured(env)) return;
+    const keyMaterial = resolveTombstoneEncryptionKey(env);
+    if (!keyMaterial) {
+      return yield* Effect.fail(
+        wrapError(
+          "CLAWQL_ERASURE_TOMBSTONES_KEY or CLAWQL_BACKUP_ENCRYPTION_KEY is required when uploading erasure tombstones to CLAWQL_BACKUP_BUCKET"
+        )
+      );
+    }
+    const payload: BackupErasureTombstoneStoreFile = {
+      version: TOMBSTONE_STORE_VERSION,
+      updatedAt: entry.erasedAt,
+      entries: [entry],
+    };
+    const envelope = encryptStoreJson(`${JSON.stringify(payload, null, 2)}\n`, keyMaterial);
+    const keyHash = createHash("sha256")
+      .update(tombstoneKeyForEntry(entry), "utf8")
+      .digest("hex")
+      .slice(0, 16);
+    const safeTs = entry.erasedAt.replace(/[^0-9A-Za-z]/g, "");
+    const objectKey = `tombstones/entries/${safeTs}-${keyHash}.enc.json`;
+    yield* putBackupObjectEffect({
+      key: objectKey,
+      body: `${JSON.stringify(envelope, null, 2)}\n`,
+      contentType: "application/json",
+      env,
+    }).pipe(Effect.mapError((err) => wrapError(err.reason, err)));
+  });
+}
+
+function readTombstonesFromBucketEffect(
+  env: NodeJS.ProcessEnv
+): Effect.Effect<readonly BackupErasureTombstoneEntry[], BackupErasureTombstoneError> {
+  return Effect.gen(function* () {
+    if (!isBackupBucketConfigured(env)) return [];
+    const keyMaterial = resolveTombstoneEncryptionKey(env);
+    const keys = yield* listBackupObjectsEffect({
+      prefix: "tombstones/entries/",
+      env,
+    }).pipe(Effect.mapError((err) => wrapError(err.reason, err)));
+
+    const entries: BackupErasureTombstoneEntry[] = [];
+    for (const key of keys) {
+      if (!key.endsWith(".enc.json") && !key.endsWith(".json")) continue;
+      const fetched = yield* getBackupObjectEffect({ key, env }).pipe(
+        Effect.mapError((err) => wrapError(err.reason, err))
+      );
+      const parsed = yield* Effect.try({
+        try: () => JSON.parse(fetched.body.toString("utf8")) as unknown,
+        catch: (cause) => wrapError(`corrupt tombstone object in bucket (${key})`, cause),
+      });
+      const store = yield* Effect.try({
+        try: () => {
+          if (isEncryptedEnvelope(parsed)) {
+            if (!keyMaterial) {
+              throw wrapError(
+                `encrypted tombstone object in bucket (${key}) requires CLAWQL_ERASURE_TOMBSTONES_KEY or CLAWQL_BACKUP_ENCRYPTION_KEY`
+              );
+            }
+            const dec = decryptStoreJson(parsed, keyMaterial);
+            return parseStorePayload(JSON.parse(dec), key);
+          }
+          return parseStorePayload(parsed, key);
+        },
+        catch: (cause) =>
+          cause instanceof BackupErasureTombstoneError
+            ? cause
+            : wrapError(`failed to decode tombstone object from bucket (${key})`, cause),
+      });
+      entries.push(...store.entries);
+    }
+    return entries;
+  });
 }
 
 export function recordErasedOrgTombstoneEffect(input: {
@@ -672,7 +799,10 @@ export function recordErasedOrgTombstoneEffect(input: {
       );
     }
 
-    // 2. Out-of-band backup mirror (survives full Postgres + CLAWQL_HOME restore).
+    // 2. Immediate encrypted upload to backup bucket when CLAWQL_BACKUP_BUCKET is configured (fail closed).
+    yield* uploadTombstoneEntryToBucketEffect(entry, env);
+
+    // 3. Out-of-band local/PVC backup mirror (survives full Postgres + CLAWQL_HOME restore).
     return yield* Effect.tryPromise({
       try: () =>
         mutateStore(filePath, key, (current) => mergeTombstoneLists(current.entries, [entry])),
@@ -688,6 +818,7 @@ export function recordErasedNoteTombstoneEffect(input: {
   readonly orgId?: string | null;
   readonly notePath: string;
   readonly originalRelPath?: string;
+  readonly originalSha256?: string;
   readonly pathId?: string;
   readonly contentHash?: string;
   readonly reason?: string;
@@ -719,6 +850,8 @@ export function recordErasedNoteTombstoneEffect(input: {
               : wrapError(`invalid original document path: ${input.originalRelPath}`, cause),
         })
       : undefined;
+    const originalSha256 =
+      extractOriginalSha256(originalRelPath, input.originalSha256) ?? undefined;
     const filePath = input.tombstonesPath
       ? resolve(input.tombstonesPath)
       : resolveBackupErasureTombstonesPath(env);
@@ -728,6 +861,7 @@ export function recordErasedNoteTombstoneEffect(input: {
       orgId,
       notePath,
       originalRelPath,
+      originalSha256,
       pathId: input.pathId?.trim() || undefined,
       contentHash: input.contentHash?.trim() || undefined,
       erasedAt: input.erasedAt ?? new Date().toISOString(),
@@ -741,7 +875,10 @@ export function recordErasedNoteTombstoneEffect(input: {
       );
     }
 
-    // 2. Out-of-band backup mirror (survives full Postgres + CLAWQL_HOME restore).
+    // 2. Immediate encrypted upload to backup bucket when CLAWQL_BACKUP_BUCKET is configured (fail closed).
+    yield* uploadTombstoneEntryToBucketEffect(entry, env);
+
+    // 3. Out-of-band local/PVC backup mirror (survives full Postgres + CLAWQL_HOME restore).
     return yield* Effect.tryPromise({
       try: () =>
         mutateStore(filePath, key, (current) => mergeTombstoneLists(current.entries, [entry])),
@@ -772,21 +909,32 @@ export function readBackupErasureTombstonesEffect(input?: {
           : wrapError(`failed to read erasure tombstones store: ${filePath}`, cause),
     });
 
-    if (!input?.fileOnly && hasPostgresTombstoneStore(env)) {
+    if (input?.fileOnly) {
+      return fileStore;
+    }
+
+    let merged: BackupErasureTombstoneEntry[] = [...fileStore.entries];
+
+    if (hasPostgresTombstoneStore(env)) {
       const pgRows = yield* listPostgresErasureTombstonesEffect(env).pipe(
         Effect.mapError((err) => wrapError(err.reason, err))
       );
       const pgEntries = pgRows
         .map(fromPostgresRow)
         .filter((e): e is BackupErasureTombstoneEntry => e !== null);
-      return {
-        version: TOMBSTONE_STORE_VERSION,
-        updatedAt: fileStore.updatedAt,
-        entries: mergeTombstoneLists(fileStore.entries, pgEntries),
-      };
+      merged = mergeTombstoneLists(merged, pgEntries);
     }
 
-    return fileStore;
+    if (isBackupBucketConfigured(env)) {
+      const bucketEntries = yield* readTombstonesFromBucketEffect(env);
+      merged = mergeTombstoneLists(merged, bucketEntries);
+    }
+
+    return {
+      version: TOMBSTONE_STORE_VERSION,
+      updatedAt: fileStore.updatedAt,
+      entries: merged,
+    };
   });
 }
 
@@ -858,6 +1006,7 @@ export function applyBackupErasureTombstonesEffect(input?: {
     let postgresSystemRowsScrubbed = 0;
     const diskPathsRemoved: string[] = [];
     const originalsRemoved: string[] = [];
+    const pageDirsRemoved: string[] = [];
     const erasedOrgsApplied: string[] = [];
     const erasedNotesApplied: {
       readonly orgId: string | null;
@@ -1055,18 +1204,30 @@ export function applyBackupErasureTombstonesEffect(input?: {
               : [];
           }
 
-          // Remove Documents/<sha256>.<ext> original when no surviving upload references it.
-          if (originalRelPath && originalAbs) {
+          // Remove Documents/<sha256>.<ext> original AND Documents/pages/<sha256>/ scan
+          // page pictures when no surviving upload references them.
+          const targetSha = extractOriginalSha256(originalRelPath, noteEntry.originalSha256);
+          if ((originalRelPath && originalAbs) || targetSha) {
             const stillReferenced = updatedUploads.some(
               (rec) =>
                 rec &&
                 typeof rec === "object" &&
                 rec.erased !== true &&
-                uploadReferencesOriginal(rec, originalRelPath)
+                uploadReferencesOriginal(rec, originalRelPath, targetSha)
             );
             if (!stillReferenced) {
-              const removed = await removeDiskPathIfExists(originalAbs, diskPathsRemoved);
-              if (removed) originalsRemoved.push(originalAbs);
+              if (originalAbs) {
+                const removed = await removeDiskPathIfExists(originalAbs, diskPathsRemoved);
+                if (removed) originalsRemoved.push(originalAbs);
+              }
+              if (targetSha) {
+                const pagesDirAbs = resolveContainedSubpath(
+                  vaultRoot,
+                  `Documents/pages/${targetSha}`
+                );
+                const removedPages = await removeDiskPathIfExists(pagesDirAbs, diskPathsRemoved);
+                if (removedPages) pageDirsRemoved.push(pagesDirAbs);
+              }
             }
           }
 
@@ -1180,6 +1341,7 @@ export function applyBackupErasureTombstonesEffect(input?: {
       erasedOrgsApplied,
       erasedNotesApplied,
       originalsRemoved,
+      pageDirsRemoved,
       postgresEnabled,
       postgresOrgRowsDeleted,
       postgresSystemRowsDeleted,
@@ -1206,6 +1368,7 @@ export async function recordErasedNoteTombstone(input: {
   readonly orgId?: string | null;
   readonly notePath: string;
   readonly originalRelPath?: string;
+  readonly originalSha256?: string;
   readonly pathId?: string;
   readonly contentHash?: string;
   readonly reason?: string;
