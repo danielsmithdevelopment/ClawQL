@@ -1079,6 +1079,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
             tokenUse?: string;
             aiProvider?: string;
             ownerUserId?: string;
+            sessionIfcLabels?: readonly string[];
           };
         }
       ).clawqlClaims;
