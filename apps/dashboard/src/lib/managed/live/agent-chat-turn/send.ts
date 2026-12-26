@@ -98,6 +98,8 @@ export const sendAgentChatTurnEffect = (input: {
   readonly projectId?: string | null;
   /** T15 step 6: when false, skip memory recall for this turn. */
   readonly memoryEnabled?: boolean;
+  /** T16: attached document note paths to prioritize ahead of recalled notes. */
+  readonly attachedNotePaths?: readonly string[];
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -266,6 +268,7 @@ export const sendAgentChatTurnEffect = (input: {
         repositoryId,
         requestedFullName: requestedRepository?.fullName ?? null,
         memoryEnabled: input.memoryEnabled,
+        attachedNotePaths: input.attachedNotePaths,
       });
     }
 
@@ -636,6 +639,7 @@ export const sendAgentChatTurnEffect = (input: {
       providerKind,
       providerId: provider.id,
       env,
+      attachedNotePaths: input.attachedNotePaths,
       memoryEnabled: effectiveMemoryEnabled,
     });
     if (turnMemory.error) {

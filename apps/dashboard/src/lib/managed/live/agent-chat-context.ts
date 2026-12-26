@@ -67,7 +67,10 @@ type PreparedNote = {
   readonly path: string;
   readonly title: string;
   readonly markdown: string;
+  readonly rawBody: string;
   readonly body: string;
+  readonly page: number | null;
+  readonly snippet: string;
   readonly labels: readonly string[];
   readonly isPrivate: boolean;
 };
@@ -100,6 +103,8 @@ async function loadTurnContextDeps() {
     readIfcLabelsFromMarkdown: ifcLabelsMod.readIfcLabelsFromMarkdown,
     executeMemoryRecallCore: recallMod.executeMemoryRecallCore,
     stripVaultFrontmatter: recallMod.stripVaultFrontmatter,
+    stripPageMarkers: recallMod.stripPageMarkers,
+    selectBestMatchingPagesForBudget: recallMod.selectBestMatchingPagesForBudget,
     canReadNoteMarkdown: canReadMod.canReadNoteMarkdown,
     noteAccessFromMarkdown: canReadMod.noteAccessFromMarkdown,
     splitNoteHeader: canReadMod.splitNoteHeader,
@@ -146,7 +151,10 @@ export const resolveTurnMemoryContextEffect = (input: {
   readonly memoryEnabled?: boolean;
 }): Effect.Effect<BuildTurnContextResult, never> =>
   Effect.gen(function* () {
-    if (input.memoryEnabled === false) {
+    if (
+      input.memoryEnabled === false &&
+      (!input.attachedNotePaths || input.attachedNotePaths.length === 0)
+    ) {
       return EMPTY_TURN_CONTEXT;
     }
     const { aiProviderForConsoleAgent } = yield* Effect.promise(() => import("clawql-agents"));
@@ -243,7 +251,8 @@ async function readNoteAtPath(
     if (!deps.canReadNoteMarkdown(markdown, requesterUserId)) return null;
     const access = deps.noteAccessFromMarkdown(markdown);
     const labels = collectNoteLabels(markdown, deps);
-    const body = deps.stripVaultFrontmatter(markdown).trim();
+    const rawBody = deps.stripVaultFrontmatter(markdown).trim();
+    const body = deps.stripPageMarkers(rawBody);
     const title = deps.noteTitleFromMarkdown(rel, markdown);
     if (!body) return null;
     if (
@@ -257,7 +266,10 @@ async function readNoteAtPath(
       path: rel,
       title,
       markdown,
+      rawBody,
       body,
+      page: null,
+      snippet: snippetFromBody(body),
       labels,
       isPrivate: access.visibility === "private",
     };
@@ -270,7 +282,10 @@ export const buildTurnContextEffect = (
   input: BuildTurnContextInput
 ): Effect.Effect<BuildTurnContextResult, never> =>
   Effect.gen(function* () {
-    if (input.memoryEnabled === false) {
+    if (
+      input.memoryEnabled === false &&
+      (!input.attachedNotePaths || input.attachedNotePaths.length === 0)
+    ) {
       return EMPTY_TURN_CONTEXT;
     }
     const query = input.query.trim();
@@ -310,32 +325,35 @@ export const buildTurnContextEffect = (
     }
 
     const releaseDestination = documentReleaseDestination(input);
-    const recall = yield* Effect.tryPromise({
-      try: async () => {
-        const recallPromise = deps.runWithVaultRoot(vault, () =>
-          deps.executeMemoryRecallCore(
-            vault,
-            {
-              query,
-              limit: RECALL_LIMIT,
-              sources: ["vault"],
+    const recall =
+      input.memoryEnabled === false
+        ? { ok: true as const, hits: [], results: [] }
+        : yield* Effect.tryPromise({
+            try: async () => {
+              const recallPromise = deps.runWithVaultRoot(vault, () =>
+                deps.executeMemoryRecallCore(
+                  vault,
+                  {
+                    query,
+                    limit: RECALL_LIMIT,
+                    sources: ["vault"],
+                  },
+                  { requesterUserId }
+                )
+              );
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const timedOut = new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), TURN_CONTEXT_RECALL_TIMEOUT_MS);
+                timer.unref?.();
+              });
+              try {
+                return await Promise.race([recallPromise, timedOut]);
+              } finally {
+                if (timer) clearTimeout(timer);
+              }
             },
-            { requesterUserId }
-          )
-        );
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timedOut = new Promise<null>((resolve) => {
-          timer = setTimeout(() => resolve(null), TURN_CONTEXT_RECALL_TIMEOUT_MS);
-          timer.unref?.();
-        });
-        try {
-          return await Promise.race([recallPromise, timedOut]);
-        } finally {
-          if (timer) clearTimeout(timer);
-        }
-      },
-      catch: () => null,
-    }).pipe(Effect.catch(() => Effect.succeed(null)));
+            catch: () => null,
+          }).pipe(Effect.catch(() => Effect.succeed(null)));
 
     if (recall == null) {
       return {
@@ -389,10 +407,16 @@ export const buildTurnContextEffect = (
         withheld += 1;
         continue;
       }
-      const take = note.body.slice(0, Math.max(0, charBudget));
+      const selected = deps.selectBestMatchingPagesForBudget(note.rawBody, query, charBudget);
+      const take = deps.stripPageMarkers(selected.text);
       if (!take.trim()) continue;
       charBudget -= take.length;
-      allowed.push({ ...note, body: take });
+      allowed.push({
+        ...note,
+        body: take,
+        page: selected.page,
+        snippet: selected.snippet || snippetFromBody(take),
+      });
     }
 
     if (allowed.length === 0) {
@@ -436,8 +460,8 @@ export const buildTurnContextEffect = (
       n: index + 1,
       notePath: note.path,
       title: note.title,
-      page: null,
-      snippet: snippetFromBody(note.body),
+      page: note.page,
+      snippet: note.snippet || snippetFromBody(note.body),
     }));
 
     const usedLocalOnly = allowed.some((note) => noteRequiresLocalOnlyThread(note, policy));

@@ -49,6 +49,10 @@ export type ManagedMemoryResult = {
   readonly badgeTone: "neutral" | "ok" | "warn";
   /** Visible IFC / taint labels (org members keep read access; labels must not be stripped). */
   readonly labels: readonly string[];
+  /** T16: present when the note has a stored original document under Documents/. */
+  readonly originalAvailable?: boolean;
+  readonly originalExt?: string | null;
+  readonly originalFilename?: string | null;
 };
 export type ManagedMemoryField = (typeof MEMORY_FIELDS)[number];
 export type ManagedMemoryUpload = ManagedMemoryUploadRecord | (typeof MEMORY_UPLOADS)[number];
@@ -191,15 +195,47 @@ const listLiveVaultResultsEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly requesterUserId?: string | null;
 }): Effect.Effect<LiveMemoryBundle> =>
-  listOrgVaultNotesEffect({
-    orgId: input.orgId,
-    env: input.env,
-    requesterUserId: input.requesterUserId,
-  }).pipe(
-    Effect.map((listed) => ({
-      results: filterVaultNotes(listed.notes, input).map(vaultToResult),
+  Effect.gen(function* () {
+    const listed = yield* listOrgVaultNotesEffect({
+      orgId: input.orgId,
+      env: input.env,
+      requesterUserId: input.requesterUserId,
+    });
+    const uploadsByNotePath = new Map<
+      string,
+      { readonly originalExt: string | null; readonly originalFilename: string }
+    >();
+    if (input.orgId?.trim()) {
+      const uploads = yield* readManagedMemoryUploadRecordsEffect({
+        orgId: input.orgId,
+        env: input.env,
+      }).pipe(Effect.catch(() => Effect.succeed([])));
+      for (const row of uploads) {
+        if (row.erased || !row.notePath || !row.originalPath) continue;
+        if (uploadsByNotePath.has(row.notePath)) continue;
+        const dot = row.originalPath.lastIndexOf(".");
+        uploadsByNotePath.set(row.notePath, {
+          originalExt: dot >= 0 ? row.originalPath.slice(dot).toLowerCase() : null,
+          originalFilename: row.file,
+        });
+      }
+    }
+    return {
+      results: filterVaultNotes(listed.notes, input).map((note) => {
+        const base = vaultToResult(note);
+        const orig = uploadsByNotePath.get(base.id);
+        return orig
+          ? {
+              ...base,
+              originalAvailable: true,
+              originalExt: orig.originalExt,
+              originalFilename: orig.originalFilename,
+            }
+          : base;
+      }),
       capped: listed.capped,
-    })),
+    } satisfies LiveMemoryBundle;
+  }).pipe(
     // Missing / unreadable Memory/ → honest empty live list (not fixture bleed).
     Effect.catch(() => Effect.succeed({ results: [] as ManagedMemoryResult[], capped: false }))
   );
@@ -260,16 +296,39 @@ export const getManagedMemoryEffect = (
     result: fixtureResult,
     fields: fixtureResult ? MEMORY_FIELDS : [],
   };
-  const liveDetail: Effect.Effect<Detail> = getOrgVaultNoteEffect(id, {
-    orgId: input.orgId,
-    env,
-    requesterUserId: input.requesterUserId,
-  }).pipe(
-    Effect.map((note): Detail =>
-      note ? { result: vaultToResult(note), fields: [] } : { result: null, fields: [] }
-    ),
-    Effect.catch(() => Effect.succeed({ result: null, fields: [] } satisfies Detail))
-  );
+  const liveDetail: Effect.Effect<Detail> = Effect.gen(function* () {
+    const note = yield* getOrgVaultNoteEffect(id, {
+      orgId: input.orgId,
+      env,
+      requesterUserId: input.requesterUserId,
+    });
+    if (!note) return { result: null, fields: [] } satisfies Detail;
+    let originalAvailable = false;
+    let originalExt: string | null = null;
+    let originalFilename: string | null = null;
+    if (input.orgId?.trim()) {
+      const uploads = yield* readManagedMemoryUploadRecordsEffect({
+        orgId: input.orgId,
+        env,
+      }).pipe(Effect.catch(() => Effect.succeed([])));
+      const matched = uploads.find(
+        (row) => !row.erased && row.notePath === note.id && Boolean(row.originalPath)
+      );
+      if (matched?.originalPath) {
+        originalAvailable = true;
+        const dot = matched.originalPath.lastIndexOf(".");
+        originalExt = dot >= 0 ? matched.originalPath.slice(dot).toLowerCase() : null;
+        originalFilename = matched.file;
+      }
+    }
+    return {
+      result: {
+        ...vaultToResult(note),
+        ...(originalAvailable ? { originalAvailable: true, originalExt, originalFilename } : {}),
+      },
+      fields: [],
+    } satisfies Detail;
+  }).pipe(Effect.catch(() => Effect.succeed({ result: null, fields: [] } satisfies Detail)));
   return resolveWithFallbackEffect({
     source: readManagedDataSource(env),
     fixture: fixtureDetail,
@@ -317,7 +376,7 @@ export const listManagedMemoryUploadsEffect = (
       );
       const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
         Effect.mapError((e) => new Error(e.detail ?? e.reason)),
-        Effect.catch(() => Effect.succeed("")),
+        Effect.catch(() => Effect.succeed(""))
       );
       const visible: ManagedMemoryUploadRecord[] = [];
       for (const row of uploads.filter((u) => !u.erased)) {

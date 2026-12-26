@@ -3,6 +3,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AgentChatTerminal } from "@/components/managed/AgentChatTerminal";
+import {
+  FILE_SEARCH_DEBOUNCE_MS,
+  createFileSearchDebouncer,
+  type FileSearchDebouncer,
+} from "@/lib/managed/file-search-debounce";
 import { Button } from "@/components/ui/button";
 import {
   decideManagedAgentChatTerminal,
@@ -43,7 +48,8 @@ export function AgentChatWorkspacePane({
   const [files, setFiles] = useState<readonly string[]>([]);
   const [directories, setDirectories] = useState<readonly string[]>([]);
   const [currentDir, setCurrentDir] = useState("");
-  const [fileQuery, setFileQuery] = useState("");
+  const [fileQueryInput, setFileQueryInput] = useState("");
+  const [committedFileQuery, setCommittedFileQuery] = useState("");
   const [filesTruncated, setFilesTruncated] = useState(false);
   const [filesTotalSeen, setFilesTotalSeen] = useState(0);
   const [openPath, setOpenPath] = useState<string | null>(null);
@@ -59,13 +65,26 @@ export function AgentChatWorkspacePane({
   const [captureMode, setCaptureMode] = useState(false);
   const [typeDraft, setTypeDraft] = useState("");
   const frameRef = useRef<HTMLImageElement | null>(null);
+  const searchDebouncerRef = useRef<FileSearchDebouncer | null>(null);
+
+  useEffect(() => {
+    const debouncer = createFileSearchDebouncer(
+      (next) => setCommittedFileQuery(next),
+      FILE_SEARCH_DEBOUNCE_MS
+    );
+    searchDebouncerRef.current = debouncer;
+    return () => {
+      debouncer.cancel();
+      searchDebouncerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!hostExecution || !session || pane !== "files") return;
     let cancelled = false;
     void fetchManagedAgentChatWorkspaceListing(session.id, {
       dir: currentDir || undefined,
-      query: fileQuery.trim() || undefined,
+      query: committedFileQuery.trim() || undefined,
     })
       .then((listed) => {
         if (cancelled) return;
@@ -82,7 +101,7 @@ export function AgentChatWorkspacePane({
     return () => {
       cancelled = true;
     };
-  }, [currentDir, fileQuery, hostExecution, pane, session]);
+  }, [committedFileQuery, currentDir, hostExecution, pane, session]);
 
   useEffect(() => {
     if (!hostExecution || !session || pane !== "terminal" || !canRunShell) return;
@@ -142,10 +161,9 @@ export function AgentChatWorkspacePane({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap gap-1 border-b px-2 py-2 max-md:hidden">
-        {(
-          hostExecution
-            ? (["changes", "files", "terminal", "preview"] as const)
-            : (["changes"] as const)
+        {(hostExecution
+          ? (["changes", "files", "terminal", "preview"] as const)
+          : (["changes"] as const)
         ).map((item) => (
           <Button
             key={item}
@@ -178,8 +196,18 @@ export function AgentChatWorkspacePane({
                 type="search"
                 data-testid="agent-chat-files-search"
                 className="h-8 min-w-36 flex-1 rounded-md border bg-background px-2 text-xs"
-                value={fileQuery}
-                onChange={(event) => setFileQuery(event.target.value)}
+                value={fileQueryInput}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setFileQueryInput(next);
+                  searchDebouncerRef.current?.schedule(next);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    searchDebouncerRef.current?.flush(fileQueryInput);
+                  }
+                }}
                 placeholder="Search files..."
               />
               {currentDir ? (
@@ -206,8 +234,9 @@ export function AgentChatWorkspacePane({
           ) : null}
           {session && filesTruncated ? (
             <p className="text-xs text-muted-foreground" data-testid="agent-chat-files-truncated">
-              Showing {files.length} of {filesTotalSeen} files. Open a folder or search to narrow
-              results.
+              {committedFileQuery.trim()
+                ? `Showing ${files.length} of ${filesTotalSeen} matching files. Narrow your search to see more.`
+                : `Showing ${files.length + directories.length} of ${filesTotalSeen} items. Open a folder or search to narrow results.`}
             </p>
           ) : null}
           {session && directories.length > 0 ? (

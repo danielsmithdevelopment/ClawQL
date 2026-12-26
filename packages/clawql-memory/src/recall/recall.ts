@@ -12,6 +12,15 @@ import { stripVaultFrontmatter } from "../vault/markdown.js";
 
 /** Re-export for tests and callers that imported from this module. */
 export { extractWikilinkTargets } from "../vault/markdown.js";
+export {
+  extractPageSections,
+  findLastPageBeforeOffset,
+  findMatchedPageAndSnippet,
+  formatPageMarkedText,
+  selectBestMatchingPagesForBudget,
+  stripPageMarkers,
+  type PageSection,
+} from "../vault/page-markers.js";
 import { Effect } from "effect";
 
 export type OntologySchemaName = string;
@@ -52,6 +61,8 @@ export type RecallHit = {
   reason: "keyword" | "link" | "vector" | "structured_predicate";
   linkFrom?: string;
   snippet: string;
+  /** T16: 1-based page number from the last `<!-- page: N -->` marker before the match, when present. */
+  page?: number | null;
   /** IFC labels from note frontmatter (BB3). */
   ifcLabels?: string[];
 };

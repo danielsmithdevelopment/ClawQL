@@ -167,14 +167,27 @@ export {
   permissionTimeoutMs,
 } from "./permission-digest.js";
 export { createConsoleRunnerCore } from "./session-core.js";
-export type { ConsoleRunnerCore, ConsoleRunnerCoreOptions, LiveSession } from "./session-core.js";
+export type {
+  ConsoleRunnerCore,
+  ConsoleRunnerCoreOptions,
+  ConsoleRunnerHandleOptions,
+  LiveSession,
+} from "./session-core.js";
 export { RUNNER_DISCONNECTED, RunnerDisconnectedError, runCloudClient } from "./cloud-client.js";
 export {
+  acceptSessionWorktreeGitConfig,
   assertProjectFolderAllowed,
+  assertWorktreeMatchesStoredRecord,
   ensureProjectWorktree,
+  ensureStandaloneSessionRepo,
+  loadStoredWorktreeRecord,
+  loadStoredWorktreeRecordEffect,
   projectDisplayName,
   readSessionWorktreeRecord,
+  readWorktreeRecord,
   runnerHome,
+  saveWorktreeRecord,
+  worktreeRecordPath,
   CustomerWorkspaceError,
   rememberSessionWorktree,
   removeSessionWorktree,
@@ -182,12 +195,42 @@ export {
 } from "./customer-workspace.js";
 export type { SessionWorktreeRecord } from "./customer-workspace.js";
 export {
+  EXEC_CAPABLE_GIT_CONFIG_PREFIXES,
+  SafeGitError,
+  acceptWorktreeGitConfig,
+  agentGitEnv,
+  computeGitConfigSnapshotHash,
+  diffGitConfigSnapshots,
+  isExecCapableGitConfigKey,
+  isIgnoredGitConfigKey,
+  isValidSafeGitConfigSnapshot,
+  isWatchedGitConfigKey,
+  readGitPointerFiles,
+  readLocalGitConfigSnapshot,
+  runGitBeforeAgent,
+  runSafeGit,
+  verifyWorktreeGitConfigUnchanged,
+} from "./safe-git.js";
+export type {
+  RunSafeGitOptions,
+  SafeGitConfigScope,
+  SafeGitConfigSnapshot,
+  SafeGitRecord,
+  SafeGitWorktreePointers,
+  VerifyWorktreeGitConfigOptions,
+} from "./safe-git.js";
+export {
   diffSessionWorktree,
   clipDiffForEncodedEvent,
   RUNNER_DIFF_MAX_FILES,
   RUNNER_DIFF_MAX_FILE_BYTES,
   RUNNER_EVENT_MAX_BYTES,
   RUNNER_DIFF_SHORTENED,
+} from "./worktree-diff.js";
+export type {
+  RunnerWorktreeChange,
+  RunnerWorktreeDiffRefusal,
+  RunnerWorktreeDiffResult,
 } from "./worktree-diff.js";
 export {
   clearRunnerCredentials,

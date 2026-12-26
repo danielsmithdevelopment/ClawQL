@@ -1,10 +1,13 @@
 /**
  * Console Memory upload BFF — ingest PDF / Markdown / text into the org vault
- * via clawql-memory ingest, with IFC/taint labels and an audit entry.
- *
- * Writes stay under `$CLAWQL_HOME/orgs/<orgId>/Memory/uploads/` only.
+ * via clawql-memory ingest, with IFC/taint labels, page markers, original file
+ * storage under `Documents/<sha256>.<ext>`, and an audit entry (T16).
  */
-import { writeJsonObjectFileAtomic, readJsonObjectFile } from "clawql-core";
+import { createHash, randomBytes } from "node:crypto";
+import { access, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, extname, join, resolve, sep } from "node:path";
+
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { DATA_LOCAL_ONLY_LABEL } from "clawql-core/data-policy";
 import { syncMemoryDbFromDocuments } from "clawql-memory/db/memory-db";
 import {
@@ -15,6 +18,7 @@ import {
 } from "clawql-memory/edit/ifc-note-labels";
 import { executeMemoryIngestCore } from "clawql-memory/ingest/ingest";
 import { slugifyTitle } from "clawql-memory/ingest/slug";
+import { formatPageMarkedText } from "clawql-memory/recall/recall";
 import { opaqueNoteIdForVaultPath } from "clawql-memory/visibility/admin-private";
 import {
   canReadNoteMarkdown,
@@ -28,14 +32,17 @@ import {
   writeVaultTextFileAtomic,
 } from "clawql-memory/vault/utils";
 import { Effect } from "effect";
-import { mkdir, stat } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 import { enforceOrgPlanResource, recordOrgPlanUsage, releaseOrgMemory } from "clawql-payments";
+import {
+  isUnsafeInlineDocument,
+  SUPPORTED_DOCUMENT_EXTENSIONS,
+  SUPPORTED_DOCUMENT_MIME_TYPES,
+} from "@/lib/managed/document-upload-types";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
-import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { CLAWQL_TAINTED_TAG } from "@/lib/managed/live/memory-vault";
+import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import {
   resolveDashboardManagedHomeEffect,
   resolveManagedStorePathEffect,
@@ -58,16 +65,34 @@ export const MEMORY_CONSOLE_UPLOAD_IFC_LABELS = [
 ] as const;
 
 export const MEMORY_CONSOLE_UPLOAD_FOLDER = "uploads";
+export const MEMORY_CONSOLE_DOCUMENTS_FOLDER = "Documents";
+export const PDF_MIN_READABLE_CHARS = 32;
+export const PDF_NEEDS_TEXT_RECOGNITION_STATUS = "Needs text recognition";
+export const PDF_SCAN_CHAT_NOTICE = "This PDF is a scan and has not been read yet.";
 
-export const MEMORY_CONSOLE_UPLOAD_EXTENSIONS = new Set([".pdf", ".md", ".markdown", ".txt"]);
+export const MEMORY_CONSOLE_UPLOAD_EXTENSIONS = SUPPORTED_DOCUMENT_EXTENSIONS;
+export const MEMORY_CONSOLE_UPLOAD_MIME_TYPES = SUPPORTED_DOCUMENT_MIME_TYPES;
 
-export const MEMORY_CONSOLE_UPLOAD_MIME_TYPES = new Set([
-  "application/pdf",
-  "text/plain",
-  "text/markdown",
-  "text/x-markdown",
-  "application/octet-stream", // browsers often omit type; extension still gates
-]);
+export type PdfExtractedPage = {
+  readonly page: number;
+  readonly text: string;
+};
+
+export type PdfExtractResult = {
+  readonly pages: readonly PdfExtractedPage[];
+  readonly truncated: boolean;
+  readonly totalPages: number;
+  readonly pagesRead: number;
+};
+
+export class PdfUploadError extends Error {
+  readonly code: "pdf_corrupt" | "pdf_password_protected";
+  constructor(code: "pdf_corrupt" | "pdf_password_protected", message: string) {
+    super(message);
+    this.name = "PdfUploadError";
+    this.code = code;
+  }
+}
 
 export type ManagedMemoryUploadRecord = {
   readonly id: string;
@@ -87,6 +112,14 @@ export type ManagedMemoryUploadRecord = {
   readonly erased?: boolean;
   readonly sizeBytes: number;
   readonly contentType: string;
+  /** T16: content-addressed original file under org folder (`Documents/<sha256>.<ext>`). */
+  readonly originalPath?: string;
+  readonly sha256?: string;
+  readonly needsTextRecognition?: boolean;
+  readonly truncated?: boolean;
+  readonly pagesRead?: number;
+  readonly totalPages?: number;
+  readonly notice?: string;
 };
 
 type UploadStore = {
@@ -102,9 +135,16 @@ export function getMemoryConsoleUploadMaxBytes(env: NodeJS.ProcessEnv = process.
   return Number.isFinite(n) && n > 0 ? n : MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT;
 }
 
+/** Preserve Unicode letters/numbers while stripping path separators, control chars, and leading dots. */
 export function normalizeUploadFilename(name: string): string {
   const base = basename(name.replace(/\\/g, "/")).trim();
-  return base.replace(/[^\w.\- ()[\]]+/g, "_").slice(0, 180) || "upload";
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f/\\]+/g, "_")
+    .replace(/[^\p{L}\p{N}.\- ()[\]_]+/gu, "_")
+    .replace(/^\.+/, "")
+    .slice(0, 180)
+    .trim();
+  return cleaned || "upload";
 }
 
 export function classifyUploadFile(input: {
@@ -148,10 +188,71 @@ export function getMemoryConsolePdfExtractTimeoutMs(env: NodeJS.ProcessEnv = pro
   return Math.min(n, 120_000);
 }
 
+function pageItemsToLines(items: readonly unknown[]): string {
+  const lines: string[] = [];
+  let current = "";
+  let lastY: number | null = null;
+
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object" || !("str" in raw)) continue;
+    const item = raw as {
+      str?: unknown;
+      hasEOL?: unknown;
+      transform?: unknown;
+    };
+    const str = typeof item.str === "string" ? item.str : "";
+    const y =
+      Array.isArray(item.transform) && typeof item.transform[5] === "number"
+        ? item.transform[5]
+        : null;
+
+    if (lastY !== null && y !== null && Math.abs(y - lastY) > 2) {
+      if (current.trim()) lines.push(current.trimEnd());
+      current = "";
+    }
+    if (str.length > 0) {
+      if (current.length > 0 && !current.endsWith(" ") && !str.startsWith(" ")) {
+        current += " ";
+      }
+      current += str;
+    }
+    if (item.hasEOL === true) {
+      if (current.trim()) lines.push(current.trimEnd());
+      current = "";
+      lastY = null;
+    } else if (y !== null) {
+      lastY = y;
+    }
+  }
+  if (current.trim()) lines.push(current.trimEnd());
+  return lines
+    .join("\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function classifyPdfLoadError(cause: unknown): PdfUploadError {
+  const name =
+    cause && typeof cause === "object" && "name" in cause
+      ? String((cause as { name?: unknown }).name ?? "")
+      : "";
+  const message = cause instanceof Error ? cause.message : String(cause ?? "");
+  if (
+    name === "PasswordException" ||
+    /password|encrypted|need a password|incorrect password/i.test(message)
+  ) {
+    return new PdfUploadError(
+      "pdf_password_protected",
+      "This PDF is password-protected and could not be read."
+    );
+  }
+  return new PdfUploadError("pdf_corrupt", "This PDF file is damaged and could not be read.");
+}
+
 /**
- * Extract plaintext from a PDF via pdfjs-dist (handles compressed streams used by
- * Word / Google Docs exports). No OCR — scanned image-only PDFs still get a titled stub.
- * Caps pages and wall-clock time so a 10 MB PDF with thousands of tiny pages cannot tie up the server.
+ * Extract page-structured plaintext from a PDF via pdfjs-dist while keeping line breaks.
+ * Caps pages and wall-clock time so huge PDFs cannot tie up the server.
  */
 export async function extractPdfPlaintext(
   bytes: Uint8Array,
@@ -160,7 +261,7 @@ export async function extractPdfPlaintext(
     readonly timeoutMs?: number;
     readonly nowMs?: () => number;
   }
-): Promise<string> {
+): Promise<PdfExtractResult> {
   const maxPages = opts?.maxPages ?? getMemoryConsolePdfMaxPages();
   const timeoutMs = opts?.timeoutMs ?? getMemoryConsolePdfExtractTimeoutMs();
   const now = opts?.nowMs ?? Date.now;
@@ -176,28 +277,116 @@ export async function extractPdfPlaintext(
     useWorkerFetch: false,
     disableFontFace: true,
   });
-  const pdf = await loadingTask.promise;
+  let pdf: Awaited<typeof loadingTask.promise>;
   try {
-    const parts: string[] = [];
-    const pageLimit = Math.min(pdf.numPages, maxPages);
+    pdf = await loadingTask.promise;
+  } catch (cause) {
+    throw classifyPdfLoadError(cause);
+  }
+  try {
+    const totalPages = pdf.numPages;
+    const pageLimit = Math.min(totalPages, Math.max(0, maxPages));
+    const pages: PdfExtractedPage[] = [];
+    let pagesRead = 0;
+    let timedOut = false;
+
     for (let pageNum = 1; pageNum <= pageLimit; pageNum += 1) {
-      if (now() > deadline) break;
+      if (now() > deadline) {
+        timedOut = true;
+        break;
+      }
       const page = await pdf.getPage(pageNum);
       const content = await page.getTextContent();
-      const line = content.items
-        .map((item) => ("str" in item && typeof item.str === "string" ? item.str : ""))
-        .filter((s) => s.length > 0)
-        .join(" ");
-      if (line.trim()) parts.push(line);
+      const text = pageItemsToLines(content.items);
+      pagesRead = pageNum;
+      pages.push({ page: pageNum, text });
     }
-    return parts
-      .join("\n")
-      .replace(/[ \t]+\n/g, "\n")
-      .replace(/\s+/g, " ")
-      .trim();
+
+    const truncated = totalPages > pageLimit || timedOut;
+    return {
+      pages,
+      truncated,
+      totalPages,
+      pagesRead,
+    };
   } finally {
     await pdf.destroy();
   }
+}
+
+export type BytesToIngestResult = {
+  readonly text: string;
+  readonly needsTextRecognition: boolean;
+  readonly truncated: boolean;
+  readonly pagesRead?: number;
+  readonly totalPages?: number;
+  readonly notice?: string;
+};
+
+export async function bytesToIngestDetails(input: {
+  readonly ext: string;
+  readonly filename: string;
+  readonly bytes: Uint8Array;
+  readonly maxPages?: number;
+  readonly timeoutMs?: number;
+}): Promise<BytesToIngestResult> {
+  if (input.ext === ".pdf") {
+    const extracted = await extractPdfPlaintext(input.bytes, {
+      maxPages: input.maxPages,
+      timeoutMs: input.timeoutMs,
+    });
+    const readableChars = extracted.pages
+      .map((p) => p.text)
+      .join("")
+      .replace(/\s+/g, "").length;
+    const truncationNotice =
+      extracted.truncated && extracted.totalPages > 0
+        ? extracted.pagesRead > 0
+          ? `Read pages 1–${extracted.pagesRead} of ${extracted.totalPages} (page limit reached).`
+          : `Read 0 of ${extracted.totalPages} pages (limit reached).`
+        : undefined;
+
+    if (readableChars < PDF_MIN_READABLE_CHARS) {
+      const partial = extracted.pages
+        .map((p) => p.text)
+        .filter(Boolean)
+        .join("\n")
+        .trim();
+      const stub = [
+        `PDF upload: ${input.filename}`,
+        `Size: ${input.bytes.byteLength} bytes`,
+        PDF_SCAN_CHAT_NOTICE,
+        ...(partial ? [`Partial text: ${partial}`] : []),
+      ].join("\n");
+      return {
+        text: stub,
+        needsTextRecognition: true,
+        truncated: extracted.truncated,
+        pagesRead: extracted.pagesRead,
+        totalPages: extracted.totalPages,
+        notice: truncationNotice
+          ? `${PDF_SCAN_CHAT_NOTICE} ${truncationNotice}`
+          : PDF_SCAN_CHAT_NOTICE,
+      };
+    }
+
+    const nonEmptyPages = extracted.pages.filter((p) => p.text.trim().length > 0);
+    const marked = formatPageMarkedText(nonEmptyPages);
+    return {
+      text: marked,
+      needsTextRecognition: false,
+      truncated: extracted.truncated,
+      pagesRead: extracted.pagesRead,
+      totalPages: extracted.totalPages,
+      notice: truncationNotice,
+    };
+  }
+
+  return {
+    text: new TextDecoder("utf-8", { fatal: false }).decode(input.bytes).replace(/^\uFEFF/, ""),
+    needsTextRecognition: false,
+    truncated: false,
+  };
 }
 
 export async function bytesToIngestText(input: {
@@ -205,23 +394,8 @@ export async function bytesToIngestText(input: {
   readonly filename: string;
   readonly bytes: Uint8Array;
 }): Promise<string> {
-  if (input.ext === ".pdf") {
-    let extracted = "";
-    try {
-      extracted = await extractPdfPlaintext(input.bytes);
-    } catch {
-      extracted = "";
-    }
-    if (extracted.length >= 32) return extracted;
-    return [
-      `PDF upload: ${input.filename}`,
-      `Size: ${input.bytes.byteLength} bytes`,
-      extracted
-        ? `Partial text: ${extracted}`
-        : "No extractable text stream (scanned or image-only PDF).",
-    ].join("\n");
-  }
-  return new TextDecoder("utf-8", { fatal: false }).decode(input.bytes).replace(/^\uFEFF/, "");
+  const details = await bytesToIngestDetails(input);
+  return details.text;
 }
 
 /** True when Content-Length (whole body) clearly exceeds the per-file cap + multipart slack. */
@@ -257,6 +431,20 @@ const resolveUploadsStorePathEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
+function parseUploadRecords(parsed: Record<string, unknown> | null): ManagedMemoryUploadRecord[] {
+  if (!parsed) return [];
+  const uploads = parsed.uploads;
+  if (!Array.isArray(uploads)) return [];
+  return uploads.filter(
+    (u): u is ManagedMemoryUploadRecord =>
+      !!u &&
+      typeof u === "object" &&
+      typeof (u as ManagedMemoryUploadRecord).id === "string" &&
+      typeof (u as ManagedMemoryUploadRecord).file === "string" &&
+      typeof (u as ManagedMemoryUploadRecord).notePath === "string"
+  );
+}
+
 export const readManagedMemoryUploadRecordsEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -264,38 +452,76 @@ export const readManagedMemoryUploadRecordsEffect = (input: {
   Effect.gen(function* () {
     const path = yield* resolveUploadsStorePathEffect(input);
     const parsed = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    if (!parsed) return [] as ManagedMemoryUploadRecord[];
-    const uploads = parsed.uploads;
-    if (!Array.isArray(uploads)) return [];
-    return uploads.filter(
-      (u): u is ManagedMemoryUploadRecord =>
-        !!u &&
-        typeof u === "object" &&
-        typeof (u as ManagedMemoryUploadRecord).id === "string" &&
-        typeof (u as ManagedMemoryUploadRecord).file === "string" &&
-        typeof (u as ManagedMemoryUploadRecord).notePath === "string"
-    );
+    return parseUploadRecords(parsed);
   });
 
-const writeUploadRecordsEffect = (
-  records: readonly ManagedMemoryUploadRecord[],
-  input: { readonly orgId: string; readonly env?: NodeJS.ProcessEnv }
-): Effect.Effect<void, Error> =>
+/** Atomic CAS update on `Auth/memory-uploads.json` (file lock locally, CAS in Postgres). */
+const mutateUploadRecordsEffect = <A>(
+  input: { readonly orgId: string; readonly env?: NodeJS.ProcessEnv },
+  change: (current: readonly ManagedMemoryUploadRecord[]) => {
+    readonly uploads: readonly ManagedMemoryUploadRecord[];
+    readonly result: A;
+  }
+): Effect.Effect<A, Error> =>
   Effect.gen(function* () {
     const path = yield* resolveUploadsStorePathEffect(input);
-    const store: UploadStore = {
-      version: 1,
-      uploads: [...records],
-      updatedAt: new Date().toISOString(),
-    };
+    let captured!: A;
     yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, store, { mode: 0o600 }),
+      try: () =>
+        updateJsonObject(
+          path,
+          (raw) => {
+            const current = parseUploadRecords(raw);
+            const next = change(current);
+            captured = next.result;
+            const store: UploadStore = {
+              version: 1,
+              uploads: [...next.uploads],
+              updatedAt: new Date().toISOString(),
+            };
+            return store as unknown as Record<string, unknown>;
+          },
+          input.env
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    return captured;
   });
+
+const SAFE_ORIGINAL_REL_RE = /^Documents\/[a-f0-9]{64}\.[a-z0-9]{1,12}$/i;
+
+export function isSafeOriginalDocumentRelPath(rel: string): boolean {
+  return SAFE_ORIGINAL_REL_RE.test(rel.trim().replace(/\\/g, "/"));
+}
+
+async function storeOriginalDocumentFile(input: {
+  readonly vault: string;
+  readonly sha256: string;
+  readonly ext: string;
+  readonly bytes: Uint8Array;
+}): Promise<string> {
+  const cleanExt = input.ext.toLowerCase();
+  const rel = `${MEMORY_CONSOLE_DOCUMENTS_FOLDER}/${input.sha256}${cleanExt}`;
+  if (!isSafeOriginalDocumentRelPath(rel)) {
+    throw new Error("invalid_original_path");
+  }
+  const docsDir = join(input.vault, MEMORY_CONSOLE_DOCUMENTS_FOLDER);
+  await mkdir(docsDir, { recursive: true });
+  const abs = join(input.vault, rel);
+  try {
+    await access(abs);
+    // Content-addressed duplicate already present on disk.
+    return rel;
+  } catch {
+    const tmp = `${abs}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    await writeFile(tmp, input.bytes, { mode: 0o600 });
+    await rename(tmp, abs);
+    return rel;
+  }
+}
 
 export const markManagedMemoryUploadErasedEffect = (input: {
   readonly orgId: string;
@@ -303,16 +529,40 @@ export const markManagedMemoryUploadErasedEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
-    const existing = yield* readManagedMemoryUploadRecordsEffect(input);
     const wanted = input.notePath.trim().replace(/\\/g, "/");
-    const next = existing.map((u) =>
-      u.notePath === wanted || u.id === wanted
-        ? { ...u, status: "Erased", tone: "neutral" as const, erased: true }
-        : u
-    );
-    yield* writeUploadRecordsEffect(next, input);
-    const erased = existing.find((u) => u.notePath === wanted || u.id === wanted);
-    if (erased && !erased.erased) {
+    const { removed, remaining } = yield* mutateUploadRecordsEffect(input, (existing) => {
+      const matched = existing.filter((u) => u.notePath === wanted || u.id === wanted);
+      const kept = existing.filter((u) => u.notePath !== wanted && u.id !== wanted);
+      return { uploads: kept, result: { removed: matched, remaining: kept } };
+    });
+
+    const vault = yield* resolveDashboardManagedHomeEffect({
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+
+    if (vault && removed.length > 0) {
+      const stillReferencedOriginals = new Set(
+        remaining
+          .filter((u) => !u.erased && u.originalPath)
+          .map((u) => u.originalPath!.toLowerCase())
+      );
+      for (const rec of removed) {
+        const orig = rec.originalPath?.trim();
+        if (!orig || !isSafeOriginalDocumentRelPath(orig)) continue;
+        if (stillReferencedOriginals.has(orig.toLowerCase())) continue;
+        const docsRoot = resolve(vault, MEMORY_CONSOLE_DOCUMENTS_FOLDER);
+        const absOriginal = resolve(vault, orig);
+        if (!absOriginal.startsWith(`${docsRoot}${sep}`)) continue;
+        yield* Effect.tryPromise({
+          try: () => rm(absOriginal, { force: true }),
+          catch: () => undefined,
+        }).pipe(Effect.ignore);
+      }
+    }
+
+    const erased = removed.find((u) => !u.erased);
+    if (erased) {
       const amountMb = Math.max(1, Math.ceil((erased.sizeBytes ?? 0) / (1024 * 1024)));
       yield* Effect.tryPromise({
         try: () => releaseOrgMemory({ orgId: input.orgId, amountMb, env: input.env }),
@@ -375,6 +625,10 @@ export type UploadManagedMemoryFileInput = {
   readonly env?: NodeJS.ProcessEnv;
   /** T43: default `org` ("Everyone in the company"). */
   readonly visibility?: "org" | "private";
+  /** Optional PDF extraction page cap override (tests). */
+  readonly maxPdfPages?: number;
+  /** Optional ingest implementation override (tests). */
+  readonly ingestImpl?: typeof executeMemoryIngestCore;
 };
 
 export type UploadManagedMemoryFileResult = {
@@ -382,6 +636,10 @@ export type UploadManagedMemoryFileResult = {
   readonly source: "live";
   readonly upload: ManagedMemoryUploadRecord;
   readonly notePath: string;
+  readonly originalPath: string;
+  readonly needsTextRecognition: boolean;
+  readonly truncated: boolean;
+  readonly notice?: string;
 };
 
 export const uploadManagedMemoryFileEffect = (
@@ -432,16 +690,17 @@ export const uploadManagedMemoryFileEffect = (
     const filename = normalizeUploadFilename(input.filename);
     const titleBase = filename.replace(/\.[^.]+$/, "") || filename;
     const title = titleBase.slice(0, 120);
-    const text = yield* Effect.tryPromise({
+    const details = yield* Effect.tryPromise({
       try: () =>
-        bytesToIngestText({
+        bytesToIngestDetails({
           ext: classified.ext,
           filename,
           bytes: input.bytes,
+          maxPages: input.maxPdfPages,
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    if (!text.trim()) {
+    if (!details.text.trim()) {
       return yield* Effect.fail(new Error("empty_content"));
     }
 
@@ -449,81 +708,138 @@ export const uploadManagedMemoryFileEffect = (
       Effect.mapError((e) => new Error(e.detail ?? e.reason))
     );
 
-    // Ensure org vault root exists before clawql-memory takes the write lock
-    // (open(lock, "wx") fails with ENOENT and would otherwise look like lock contention).
-    yield* Effect.tryPromise({
-      try: () => mkdir(join(vault, "Memory", MEMORY_CONSOLE_UPLOAD_FOLDER), { recursive: true }),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-
-    const ingest = yield* Effect.tryPromise({
+    const sha256 = createHash("sha256").update(input.bytes).digest("hex");
+    const originalPath = yield* Effect.tryPromise({
       try: () =>
-        executeMemoryIngestCore(vault, {
-          title,
-          insights: text,
-          folder: MEMORY_CONSOLE_UPLOAD_FOLDER,
-          append: false,
-          type: "context",
-          tags: [CLAWQL_TAINTED_TAG, "clawql-console-upload"],
-          agentId: "console",
-          description: `Console upload: ${filename}`,
-          sources: [
-            {
-              kind: "console_upload",
-              filename,
-              bytes: String(input.bytes.byteLength),
-            },
-          ],
-          rebuild: { embeddings: false },
-          ownerUserId: input.session.userId,
-          visibility: input.visibility === "private" ? "private" : "org",
+        storeOriginalDocumentFile({
+          vault,
+          sha256,
+          ext: classified.ext,
+          bytes: input.bytes,
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
-    if (!ingest.ok || !ingest.path) {
-      return yield* Effect.fail(new Error(ingest.error ?? "ingest_failed"));
-    }
-
-    const notePath = assertNotePathInOrgUploads(ingest.path);
-
-    yield* Effect.tryPromise({
-      try: async () => {
-        const raw = await readVaultTextFile(vault, notePath);
-        const stamped = stampConsoleUploadIfcLabels(raw);
-        await writeVaultTextFileAtomic(vault, notePath, stamped);
-      },
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    const cleanupOrphanedOriginalEffect = Effect.gen(function* () {
+      const currentRecords = yield* readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
+        Effect.catch(() => Effect.succeed([] as ManagedMemoryUploadRecord[]))
+      );
+      const stillReferenced = currentRecords.some(
+        (row) => !row.erased && row.originalPath?.toLowerCase() === originalPath.toLowerCase()
+      );
+      if (stillReferenced) return;
+      const docsRoot = resolve(vault, MEMORY_CONSOLE_DOCUMENTS_FOLDER);
+      const absOriginal = resolve(vault, originalPath);
+      if (!absOriginal.startsWith(`${docsRoot}${sep}`)) return;
+      yield* Effect.tryPromise({
+        try: () => rm(absOriginal, { force: true }),
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
     });
 
-    const actor = input.session.displayName || input.session.email || "Console";
-    const uploaderUserId = input.session.userId.trim();
-    if (!uploaderUserId) {
-      return yield* Effect.fail(new Error("uploader_required"));
-    }
-    const now = new Date();
-    const upload: ManagedMemoryUploadRecord = {
-      id: `up_${slugifyTitle(title)}_${now.getTime().toString(36)}`,
-      file: filename,
-      meta: `${classified.ext.replace(".", "").toUpperCase()}, ${formatBytes(input.bytes.byteLength)}`,
-      addedBy: actor,
-      uploaderUserId,
-      pipeline: "Console upload",
-      added: now.toISOString(),
-      status: "Indexed",
-      tone: "ok",
-      source: "people",
-      notePath,
-      labels: [...MEMORY_CONSOLE_UPLOAD_IFC_LABELS, CLAWQL_TAINTED_TAG],
-      sizeBytes: input.bytes.byteLength,
-      contentType: (input.contentType ?? "").split(";")[0]?.trim() || classified.ext,
-    };
+    const ingestFn = input.ingestImpl ?? executeMemoryIngestCore;
+    const saved = yield* Effect.gen(function* () {
+      // Ensure org vault root exists before clawql-memory takes the write lock
+      // (open(lock, "wx") fails with ENOENT and would otherwise look like lock contention).
+      yield* Effect.tryPromise({
+        try: () => mkdir(join(vault, "Memory", MEMORY_CONSOLE_UPLOAD_FOLDER), { recursive: true }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
 
-    const existing = yield* readManagedMemoryUploadRecordsEffect({ orgId, env });
-    yield* writeUploadRecordsEffect([upload, ...existing.filter((u) => u.notePath !== notePath)], {
-      orgId,
-      env,
-    });
+      const ingest = yield* Effect.tryPromise({
+        try: () =>
+          ingestFn(vault, {
+            title,
+            insights: details.text,
+            folder: MEMORY_CONSOLE_UPLOAD_FOLDER,
+            append: false,
+            createNew: true,
+            type: "context",
+            tags: [CLAWQL_TAINTED_TAG, "clawql-console-upload"],
+            ifcLabels: [...MEMORY_CONSOLE_UPLOAD_IFC_LABELS],
+            agentId: "console",
+            description: `Console upload: ${filename}`,
+            sources: [
+              {
+                kind: "console_upload",
+                filename,
+                bytes: String(input.bytes.byteLength),
+                original_path: originalPath,
+                sha256,
+              },
+            ],
+            rebuild: { embeddings: false },
+            ownerUserId: input.session.userId,
+            visibility: input.visibility === "private" ? "private" : "org",
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+
+      if (!ingest.ok || !ingest.path) {
+        return yield* Effect.fail(new Error(ingest.error ?? "ingest_failed"));
+      }
+
+      const notePath = assertNotePathInOrgUploads(ingest.path);
+
+      yield* Effect.tryPromise({
+        try: async () => {
+          const raw = await readVaultTextFile(vault, notePath);
+          const stamped = stampConsoleUploadIfcLabels(raw);
+          await writeVaultTextFileAtomic(vault, notePath, stamped);
+        },
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+
+      const actor = input.session.displayName || input.session.email || "Console";
+      const uploaderUserId = input.session.userId.trim();
+      if (!uploaderUserId) {
+        return yield* Effect.fail(new Error("uploader_required"));
+      }
+      const now = new Date();
+      const metaParts = [
+        classified.ext.replace(".", "").toUpperCase(),
+        formatBytes(input.bytes.byteLength),
+      ];
+      if (details.truncated && details.totalPages && details.pagesRead !== undefined) {
+        metaParts.push(`Pages 1–${details.pagesRead} of ${details.totalPages}`);
+      } else if (details.totalPages && details.totalPages > 0) {
+        metaParts.push(`${details.totalPages} ${details.totalPages === 1 ? "page" : "pages"}`);
+      }
+      const upload: ManagedMemoryUploadRecord = {
+        id: `up_${slugifyTitle(title)}_${now.getTime().toString(36)}_${randomBytes(3).toString("hex")}`,
+        file: filename,
+        meta: metaParts.join(", "),
+        addedBy: actor,
+        uploaderUserId,
+        pipeline: "Console upload",
+        added: now.toISOString(),
+        status: details.needsTextRecognition ? PDF_NEEDS_TEXT_RECOGNITION_STATUS : "Indexed",
+        tone: details.needsTextRecognition || details.truncated ? "warn" : "ok",
+        source: "people",
+        notePath,
+        labels: [...MEMORY_CONSOLE_UPLOAD_IFC_LABELS, CLAWQL_TAINTED_TAG],
+        sizeBytes: input.bytes.byteLength,
+        contentType: (input.contentType ?? "").split(";")[0]?.trim() || classified.ext,
+        originalPath,
+        sha256,
+        needsTextRecognition: details.needsTextRecognition,
+        ...(details.truncated ? { truncated: true } : {}),
+        ...(details.pagesRead !== undefined ? { pagesRead: details.pagesRead } : {}),
+        ...(details.totalPages !== undefined ? { totalPages: details.totalPages } : {}),
+        ...(details.notice ? { notice: details.notice } : {}),
+      };
+
+      yield* mutateUploadRecordsEffect({ orgId, env }, (existing) => ({
+        uploads: [upload, ...existing.filter((u) => u.notePath !== notePath)],
+        result: undefined,
+      }));
+
+      return { actor, notePath, upload };
+    }).pipe(
+      Effect.catch((err) => cleanupOrphanedOriginalEffect.pipe(Effect.andThen(Effect.fail(err))))
+    );
+
+    const { actor, notePath, upload } = saved;
 
     yield* Effect.tryPromise({
       try: async () => {
@@ -538,8 +854,8 @@ export const uploadManagedMemoryFileEffect = (
         orgId,
         actor,
         action: "memory.upload",
-        outcome: `Uploaded ${filename} → ${notePath}`,
-        tone: "ok",
+        outcome: `Uploaded ${filename} → ${notePath} (${originalPath})`,
+        tone: details.needsTextRecognition ? "warn" : "ok",
       },
       env
     );
@@ -549,6 +865,10 @@ export const uploadManagedMemoryFileEffect = (
       source: "live" as const,
       upload,
       notePath,
+      originalPath,
+      needsTextRecognition: details.needsTextRecognition,
+      truncated: details.truncated,
+      ...(details.notice ? { notice: details.notice } : {}),
     };
   });
 
@@ -557,6 +877,106 @@ function formatBytes(n: number): string {
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+export type ResolvedOriginalDocument = {
+  readonly bytes: Uint8Array;
+  readonly filename: string;
+  readonly contentType: string;
+  readonly contentDisposition: string;
+  readonly originalPath: string;
+  readonly notePath: string;
+};
+
+function safeDispositionFilename(name: string): {
+  readonly ascii: string;
+  readonly encoded: string;
+} {
+  const clean = normalizeUploadFilename(name).replace(/["\\]/g, "_");
+  const ascii = clean.replace(/[^\x20-\x7e]/g, "_") || "document";
+  const encoded = encodeURIComponent(clean);
+  return { ascii, encoded };
+}
+
+/**
+ * Resolve an uploaded original file (`Documents/<sha256>.<ext>`) with org isolation
+ * and T43 `canReadNote` visibility enforcement on the linked note.
+ * Never returns HTML/SVG with an inline renderable content-type.
+ */
+export const resolveReadableOriginalDocumentEffect = (input: {
+  readonly orgId: string;
+  readonly requesterUserId: string;
+  readonly notePath?: string | null;
+  readonly uploadId?: string | null;
+  readonly download?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<ResolvedOriginalDocument | null, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const orgId = input.orgId.trim();
+    const requesterUserId = input.requesterUserId.trim();
+    if (!orgId || !requesterUserId) return null;
+
+    const uploads = yield* readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
+      Effect.catch(() => Effect.succeed([] as ManagedMemoryUploadRecord[]))
+    );
+    const wantedNote = input.notePath?.trim().replace(/\\/g, "/").replace(/^\/+/, "") || "";
+    const wantedId = input.uploadId?.trim() || "";
+    const record = uploads.find(
+      (u) =>
+        !u.erased && ((wantedId && u.id === wantedId) || (wantedNote && u.notePath === wantedNote))
+    );
+    if (!record || !record.originalPath || !isSafeOriginalDocumentRelPath(record.originalPath)) {
+      return null;
+    }
+
+    const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
+      Effect.catch(() => Effect.succeed(null))
+    );
+    if (!vault) return null;
+
+    // Enforce T43 canReadNote on the linked note before exposing any bytes.
+    const noteMarkdown = yield* Effect.tryPromise({
+      try: () => readVaultTextFile(vault, record.notePath),
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null as string | null)));
+    if (!noteMarkdown || !canReadNoteMarkdown(noteMarkdown, requesterUserId)) {
+      return null;
+    }
+
+    const docsRoot = resolve(vault, MEMORY_CONSOLE_DOCUMENTS_FOLDER);
+    const absOriginal = resolve(vault, record.originalPath);
+    if (!absOriginal.startsWith(`${docsRoot}${sep}`)) {
+      return null;
+    }
+
+    const bytes = yield* Effect.tryPromise({
+      try: async () => new Uint8Array(await readFile(absOriginal)),
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null as Uint8Array | null)));
+    if (!bytes) return null;
+
+    const ext = extname(record.originalPath).toLowerCase();
+    const unsafe = isUnsafeInlineDocument({ ext, contentType: record.contentType });
+    const contentType = unsafe
+      ? "application/octet-stream"
+      : ext === ".pdf"
+        ? "application/pdf"
+        : ext === ".md" || ext === ".markdown" || ext === ".txt"
+          ? "text/plain; charset=utf-8"
+          : "application/octet-stream";
+    const dispositionKind = unsafe || input.download === true ? "attachment" : "inline";
+    const names = safeDispositionFilename(record.file);
+    const contentDisposition = `${dispositionKind}; filename="${names.ascii}"; filename*=UTF-8''${names.encoded}`;
+
+    return {
+      bytes,
+      filename: record.file,
+      contentType,
+      contentDisposition,
+      originalPath: record.originalPath,
+      notePath: record.notePath,
+    };
+  });
 
 export function setUploadLocalOnlyLabel(markdown: string, enabled: boolean): string {
   const labels = new Set(readIfcLabelsFromMarkdown(markdown));
@@ -608,7 +1028,12 @@ export const setManagedMemoryUploadLocalOnlyEffect = (input: {
   readonly localOnly: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<
-  { readonly ok: true; readonly notePath: string; readonly localOnly: boolean; readonly labels: string[] },
+  {
+    readonly ok: true;
+    readonly notePath: string;
+    readonly localOnly: boolean;
+    readonly labels: string[];
+  },
   Error
 > =>
   Effect.gen(function* () {
@@ -655,11 +1080,12 @@ export const setManagedMemoryUploadLocalOnlyEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const labels = readIfcLabelsFromMarkdown(stamped);
-    const existing = yield* readManagedMemoryUploadRecordsEffect({ orgId, env });
-    const next = existing.map((row) =>
-      row.notePath === rel ? { ...row, labels: labels.length ? labels : row.labels } : row
-    );
-    yield* writeUploadRecordsEffect(next, { orgId, env });
+    yield* mutateUploadRecordsEffect({ orgId, env }, (existing) => ({
+      uploads: existing.map((row) =>
+        row.notePath === rel ? { ...row, labels: labels.length ? labels : row.labels } : row
+      ),
+      result: undefined,
+    }));
     const noteId = yield* Effect.tryPromise({
       try: () => opaqueNoteIdForVaultPath({ vault, path: rel }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),

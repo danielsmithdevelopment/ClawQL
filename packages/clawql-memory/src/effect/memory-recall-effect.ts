@@ -3,6 +3,7 @@ import { readVaultTextFile } from "../vault/utils.js";
 import { slugifyTitle } from "../ingest/slug.js";
 import { listVaultMarkdownRelPaths, buildSlugToVaultPath } from "../vault/slug-index.js";
 import { extractWikilinkTargets, stripVaultFrontmatter } from "../vault/markdown.js";
+import { findMatchedPageAndSnippet } from "../vault/page-markers.js";
 import { isOkfRetracted, isOkfStale, parseVaultFrontmatter } from "../okf/frontmatter.js";
 import {
   mapVaultResultToNormalizedHit,
@@ -630,13 +631,16 @@ export function executeMemoryRecallCoreEffect(
           if (inherited > score) score = inherited;
         }
         const ifcLabels = readIfcLabelsFromMarkdown(t);
+        const body = stripVaultFrontmatter(t);
+        const matched = findMatchedPageAndSnippet(body, query, snippetChars);
         scoredHits.push({
           path: cur.rel,
           score,
           depth: cur.depth,
           reason: cur.reason,
           linkFrom: cur.from,
-          snippet: buildSnippet(t, query, snippetChars),
+          snippet: matched.snippet || buildSnippet(t, query, snippetChars),
+          ...(matched.page != null ? { page: matched.page } : {}),
           ...(ifcLabels.length > 0 ? { ifcLabels } : {}),
         });
       }

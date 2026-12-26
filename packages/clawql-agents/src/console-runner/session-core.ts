@@ -129,13 +129,19 @@ function scheduleCancelForce(session: LiveSession): void {
 /** Cap transcript replay when the agent cannot load a saved session. */
 export const THREAD_TRANSCRIPT_PROMPT_MAX_CHARS = 24_000;
 
+export type ConsoleRunnerHandleOptions = {
+  readonly receivedAtMs?: number;
+  readonly nowMs?: number;
+};
+
 export type ConsoleRunnerCore = {
   readonly sessions: Map<string, LiveSession>;
   readonly hostLabel: string;
   handle(
     envelope: SessionEnvelope,
     orgId: string,
-    emit?: (envelope: SessionEnvelope) => void
+    emit?: (envelope: SessionEnvelope) => void,
+    options?: ConsoleRunnerHandleOptions
   ): Promise<void>;
 };
 
@@ -333,30 +339,62 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           worktree: session.workspaceRoot,
           env,
         });
-        const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env);
-        const nextPaths = new Set(diff.changes.map((change) => change.path));
-        for (const previous of readThreadChangePaths(session.sessionId, env)) {
-          if (!nextPaths.has(previous)) {
-            emitTo(session, { type: "change.remove", path: previous });
-          }
-        }
-        for (const change of diff.changes) {
-          const clipped = clipDiffForEncodedEvent({
-            sessionId: session.sessionId,
-            seq: session.seq + 1,
-            at: nowIso(),
-            path: change.path,
-            status: change.status,
-            diff: change.diff,
+        const diff = diffSessionWorktree(
+          session.workspaceRoot,
+          startCommit,
+          env,
+          session.sessionId
+        );
+        if (diff.refused) {
+          const settings =
+            diff.refused.changedConfigKeys.length > 0
+              ? diff.refused.changedConfigKeys.join(", ")
+              : null;
+          const notice = settings
+            ? `Git diff paused: local git config changed (${settings}). Keeping the last known change list until the thread owner accepts the updated git config.`
+            : `Git diff paused: ${diff.refused.reason} Keeping the last known change list until the thread owner accepts the updated git config.`;
+          emitTo(session, {
+            type: "message.append",
+            id: `msg_${session.sessionId}_${randomBytes(6).toString("hex")}`,
+            role: "system",
+            text: notice,
           });
           emitTo(session, {
-            type: "change.upsert",
-            path: change.path,
-            status: change.status,
-            diff: clipped,
+            type: "activity.append",
+            id: `act_${session.sessionId}_${randomBytes(6).toString("hex")}`,
+            kind: "status",
+            title: "Git config changed",
+            detail: notice,
+            policyDecision: null,
+            taintLabels: null,
+            wormEntryId: null,
+            checkpointRef: null,
           });
+        } else {
+          const nextPaths = new Set(diff.changes.map((change) => change.path));
+          for (const previous of readThreadChangePaths(session.sessionId, env)) {
+            if (!nextPaths.has(previous)) {
+              emitTo(session, { type: "change.remove", path: previous });
+            }
+          }
+          for (const change of diff.changes) {
+            const clipped = clipDiffForEncodedEvent({
+              sessionId: session.sessionId,
+              seq: session.seq + 1,
+              at: nowIso(),
+              path: change.path,
+              status: change.status,
+              diff: change.diff,
+            });
+            emitTo(session, {
+              type: "change.upsert",
+              path: change.path,
+              status: change.status,
+              diff: clipped,
+            });
+          }
+          rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
         }
-        rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
       }
     };
     const emitTurnIdle = (reason: string | null) => {
@@ -568,15 +606,16 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
   return {
     sessions,
     hostLabel,
-    handle(envelope, orgId, emit) {
-      return handleNow(envelope, orgId, emit);
+    handle(envelope, orgId, emit, handleOptions) {
+      return handleNow(envelope, orgId, emit, handleOptions);
     },
   };
 
   async function handleNow(
     envelope: SessionEnvelope,
     orgId: string,
-    emit?: (envelope: SessionEnvelope) => void
+    emit?: (envelope: SessionEnvelope) => void,
+    handleOptions?: ConsoleRunnerHandleOptions
   ): Promise<void> {
     const sink = emit ?? options.emit;
     const event = envelope.event as ConsoleToRunnerEvent;
@@ -786,6 +825,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
               sessionId: restored.sessionId,
               seq: restored.seq + 1,
               at: nowIso(),
+              receivedAtMs: handleOptions?.receivedAtMs,
+              nowMs: handleOptions?.nowMs,
             });
             emitTo(restored, result, sink);
             return;
@@ -932,6 +973,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         sessionId: session.sessionId,
         seq: session.seq + 1,
         at: nowIso(),
+        receivedAtMs: handleOptions?.receivedAtMs,
+        nowMs: handleOptions?.nowMs,
       });
       emitTo(session, result, sink);
       return;

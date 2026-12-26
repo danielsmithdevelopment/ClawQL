@@ -6,6 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
+import { PdfSourceViewer } from "@/components/managed/PdfSourceViewer";
 import { TabBar } from "@/components/managed/TabBar";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,6 +18,8 @@ import {
 } from "@/lib/managed/client";
 import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
 import type { ManagedMemoryUploadRecord } from "@/lib/managed/live/memory-upload";
+import { parsePassageFromHash } from "@/lib/managed/agent-chat-sources-view";
+import { SUPPORTED_DOCUMENT_ACCEPT_ATTR } from "@/lib/managed/document-upload-types";
 import {
   MEMORY_NOTE_UNAVAILABLE_MESSAGE,
   resolveSelectedMemoryNote,
@@ -37,6 +40,17 @@ export function MemoryPage() {
   const searchParams = useSearchParams();
   const initialQ = searchParams.get("q")?.trim() ?? "";
   const initialNote = searchParams.get("note")?.trim() ?? "";
+  const initialPageRaw = Number.parseInt(searchParams.get("page")?.trim() ?? "", 10);
+  const initialPage =
+    Number.isFinite(initialPageRaw) && initialPageRaw >= 1 ? initialPageRaw : null;
+  const [hashPassage, setHashPassage] = useState<string>(() =>
+    typeof window !== "undefined" ? parsePassageFromHash(window.location.hash) : ""
+  );
+  useEffect(() => {
+    const onHashChange = () => setHashPassage(parsePassageFromHash(window.location.hash));
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<Tab>("explorer");
   const [query, setQuery] = useState(initialQ);
@@ -244,7 +258,7 @@ export function MemoryPage() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf,.md,.markdown,.txt,application/pdf,text/plain,text/markdown"
+            accept={SUPPORTED_DOCUMENT_ACCEPT_ATTR}
             className="sr-only"
             data-testid="memory-upload-input"
             aria-label="Upload a memory document"
@@ -451,6 +465,24 @@ export function MemoryPage() {
                     </ul>
                   ) : null}
                   <p className="mt-3 text-sm text-slate-700">{selected.summary}</p>
+                  {selected.originalAvailable && selected.originalExt === ".pdf" ? (
+                    <PdfSourceViewer
+                      notePath={selected.id}
+                      initialPage={initialPage}
+                      passage={hashPassage || null}
+                      filename={selected.originalFilename ?? null}
+                    />
+                  ) : selected.originalAvailable ? (
+                    <div className="mt-3">
+                      <a
+                        href={`/api/managed/documents/original?notePath=${encodeURIComponent(selected.id)}&download=1`}
+                        className="text-xs text-sky-700 hover:underline"
+                        data-testid="memory-original-download"
+                      >
+                        Download original source
+                      </a>
+                    </div>
+                  ) : null}
                   <div
                     className="mt-4 flex flex-wrap gap-2"
                     data-testid="memory-visibility-actions"

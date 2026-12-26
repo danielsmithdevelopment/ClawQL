@@ -61,6 +61,8 @@ export type AgentChatPostBody = {
   linkId?: string;
   memoryEnabled?: boolean;
   visibility?: "private" | "org";
+  /** T16: vault note paths of documents attached in the composer. */
+  attachedNotePaths?: readonly string[];
 };
 
 export type AgentChatOrgAuth = Extract<

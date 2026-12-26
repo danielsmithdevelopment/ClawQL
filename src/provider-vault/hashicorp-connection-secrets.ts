@@ -223,13 +223,18 @@ export async function writeHashicorpConnectionSecrets(
  * Atomic read-merge-write using Vault KV v2 check-and-set (`options.cas`).
  * Re-reads the latest secret bundle and retries on CAS conflict (HTTP 400/409)
  * so concurrent writes from multiple replicas never overwrite each other.
+ * Returning `null` from `change` skips the Vault write as a no-op.
  */
 export async function updateHashicorpConnectionSecrets(
   orgId: string,
-  change: (current: Record<string, string>) => Record<string, string>,
+  change: (current: Record<string, string>) => Record<string, string> | null,
   env: NodeJS.ProcessEnv = process.env,
   options?: UpdateHashicorpConnectionSecretsOptions
-): Promise<{ readonly version: number; readonly file: ConnectionSecretsFile }> {
+): Promise<{
+  readonly version: number;
+  readonly file: ConnectionSecretsFile;
+  readonly written: boolean;
+}> {
   const maxAttempts = Math.max(1, options?.maxAttempts ?? DEFAULT_VAULT_CAS_MAX_ATTEMPTS);
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (attempt > 0) {
@@ -238,6 +243,13 @@ export async function updateHashicorpConnectionSecrets(
     }
     const current = await readHashicorpConnectionSecretsWithVersion(orgId, env);
     const nextSecrets = change({ ...(current.file.secrets ?? {}) });
+    if (nextSecrets === null) {
+      return {
+        version: current.metadataVersion,
+        file: current.file,
+        written: false,
+      };
+    }
     const res = await vaultFetch(env, secretPath(orgId), {
       method: "POST",
       body: JSON.stringify({
@@ -250,6 +262,7 @@ export async function updateHashicorpConnectionSecrets(
       return {
         version: body.data?.version ?? current.metadataVersion + 1,
         file: { version: 1, secrets: nextSecrets },
+        written: true,
       };
     }
     const detail = await res.text().catch(() => "");

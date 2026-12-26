@@ -3,8 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "predev": "node scripts/generate-env-catalog.mjs && node scripts/generate-provider-catalog.mjs",
-    "prebuild": "node scripts/generate-env-catalog.mjs && node scripts/generate-provider-catalog.mjs",
+    "predev": "node scripts/generate-env-catalog.mjs && node scripts/generate-provider-catalog.mjs && node scripts/copy-pdf-worker.mjs",
+    "prebuild": "node scripts/generate-env-catalog.mjs && node scripts/generate-provider-catalog.mjs && node scripts/copy-pdf-worker.mjs",
     "dev": "next dev --port 3040 --webpack",
     "agent-chat:runner": "node scripts/agent-chat-runner-host.mjs",
     "build": "next build --webpack",
