@@ -164,6 +164,7 @@ const POSTGRES_STATE_FILES = new Set([
   "stripe-prices.clock.json",
   "ManagedGateway/gateway.json",
   "Web/audit.meta.json",
+  "Web/webhook-rate-limit.json",
   "Payments/x402-gates.json",
   "Payments/usage.json",
   "Payments/audit.meta.json",
@@ -209,6 +210,10 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/agent-chat-browser-local-handoffs.json",
   "Dashboard/agent-chat-runners.json",
   "Dashboard/runners.json",
+  "Dashboard/runner-channel-watch.json",
+  "Dashboard/support-impersonation.json",
+  "Dashboard/support-impersonation-audit.json",
+  "Dashboard/managed-audit-runtime.json",
   "Dashboard/local-inference.json",
   "Dashboard/passkey-recovery.json",
   "Dashboard/webauthn-credentials.json",
@@ -242,6 +247,7 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^agents\/registry\/orgs\/[^/]+\/instances\.json$/.test(rel)) return true;
   if (/^network\/registry\/orgs\/[^/]+\/gateways\.json$/.test(rel)) return true;
   if (/^Dashboard\/runner-channel\/[^/]+\/(commands|events-cursor)\.json$/.test(rel)) return true;
+  if (/^Dashboard\/rate-limit\/[a-z0-9_-]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-partials\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-sessions\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/org-credits\.json$/.test(rel)) return true;

@@ -29,6 +29,7 @@ export {
   resetStatePostgresPoolForTests,
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
+  stateSystemDatabaseUrl,
   truncateStateTableForTests,
 } from "./postgres-json-state.js";
 export {
