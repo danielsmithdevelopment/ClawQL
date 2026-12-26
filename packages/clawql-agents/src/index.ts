@@ -356,6 +356,7 @@ export {
   runnerHome,
   CustomerWorkspaceError,
   clearRunnerCredentials,
+  newControlRequestId,
   newProjectId,
   readRunnerCredentials,
   readRunnerProjects,

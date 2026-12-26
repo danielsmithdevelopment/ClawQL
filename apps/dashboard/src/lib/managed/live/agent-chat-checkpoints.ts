@@ -56,6 +56,48 @@ const resolveCheckpointDirEffect = (input: {
     segments: ["Dashboard", "agent-checkpoints", input.sessionId],
   });
 
+/** T42 — server stores only checkpoint ids for runner-hosted threads (no beforeFiles). */
+export const persistRunnerHostedCheckpointEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly sessionId: string;
+  readonly checkpointId: string;
+  readonly messageId?: string | null;
+  readonly changeCount?: number;
+  readonly changesTruncated?: boolean;
+  readonly at?: string;
+}): Effect.Effect<AgentChatCheckpoint, Error> =>
+  Effect.gen(function* () {
+    const dir = yield* resolveCheckpointDirEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env: input.env,
+    });
+    const id = input.checkpointId.trim();
+    if (!id.startsWith("ckpt_")) return yield* Effect.fail(new Error("Invalid checkpoint id"));
+    const checkpoint: AgentChatCheckpoint = {
+      id,
+      sessionId: input.sessionId,
+      at: input.at ?? new Date().toISOString(),
+      messageId: input.messageId ?? null,
+      changes: [],
+      beforeFiles: null,
+      beforeGitRef: null,
+      beforeUntrackedPaths: null,
+      beforeFilesTruncated: false,
+      changesTruncated: input.changesTruncated === true,
+    };
+    const path = join(dir, `${checkpoint.id}.json`);
+    yield* Effect.tryPromise({
+      try: async () => {
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, `${JSON.stringify(checkpoint, null, 2)}\n`, "utf8");
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return checkpoint;
+  });
+
 export const persistAgentChatCheckpointEffect = (input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;

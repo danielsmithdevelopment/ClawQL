@@ -93,6 +93,13 @@ export function applyRunnerEnvelopeToSession(
         changes: (session.changes ?? []).filter((row) => row.path !== event.path),
         updatedAt: envelope.at,
       };
+    case "checkpoint.created": {
+      return {
+        ...session,
+        checkpointRef: event.checkpointId,
+        updatedAt: envelope.at,
+      };
+    }
     case "change.upsert": {
       // Protocol v1 carries path/status/diff only; C2 fields default via normalize.
       const nextChange = normalizeAgentChatChange({

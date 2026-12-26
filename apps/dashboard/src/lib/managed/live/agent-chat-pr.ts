@@ -13,7 +13,11 @@ import {
   envForGithubCli,
   resolveAgentChatGithubTokenEffect,
 } from "@/lib/managed/live/agent-chat-github-token";
-import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
+import { invokeRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-control";
+import {
+  assertHostExecutionAllowed,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
 
 import { permissionArgumentDigest } from "@/lib/managed/live/agent-chat-permissions";
 import { notifyAgentChatParkedEffect } from "@/lib/managed/live/agent-chat-push";
@@ -416,20 +420,37 @@ export const executeOpenAgentChatPullRequestEffect = (input: {
       segments: ["Dashboard", "agent-workspaces", input.session.id],
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
-    yield* Effect.tryPromise({
-      try: async () => {
-        await ensureGitRepo(workspace, env);
-        await commitAndPush({
-          workspace,
+    const runnerHosted =
+      isHostedExecutionBlocked(env) && Boolean(input.session.runnerId?.trim());
+    if (runnerHosted) {
+      const ownerUserId = input.session.createdByUserId?.trim() ?? "";
+      yield* invokeRunnerControlEffect({
+        orgId: input.orgId,
+        session: input.session,
+        actorUserId: ownerUserId,
+        command: {
+          kind: "pull_request.push",
           branch: input.args.branch,
-          title: input.args.title,
-          body: input.args.body,
-          actor: input.actor,
-          env,
-        });
-      },
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
+          commitMessage: `${input.args.title}\n\n${input.args.body}`.slice(0, 4000),
+        },
+        env,
+      });
+    } else {
+      yield* Effect.tryPromise({
+        try: async () => {
+          await ensureGitRepo(workspace, env);
+          await commitAndPush({
+            workspace,
+            branch: input.args.branch,
+            title: input.args.title,
+            body: input.args.body,
+            actor: input.actor,
+            env,
+          });
+        },
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
 
     const pullRequest = yield* Effect.tryPromise({
       try: () =>

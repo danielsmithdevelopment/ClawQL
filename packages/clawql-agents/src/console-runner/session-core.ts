@@ -29,6 +29,11 @@ import {
   rememberThreadAcpSessionId,
   rememberThreadChangePaths,
 } from "./runner-files.js";
+import {
+  beginRunnerTurnCheckpoint,
+  finishRunnerTurnCheckpoint,
+  handleRunnerControlInvoke,
+} from "./runner-session-control.js";
 import { clipDiffForEncodedEvent, diffSessionWorktree } from "./worktree-diff.js";
 import { resolveRunnerModelSecretEnv } from "./model-secrets.js";
 import { permissionRequestDetails, permissionTimeoutMs } from "./permission-digest.js";
@@ -91,6 +96,9 @@ export type LiveSession = {
   sink: (envelope: SessionEnvelope) => void;
   /** Set when session.cancel stops the in-flight prompt. */
   cancelReason: string | null;
+  ownerUserId: string | null;
+  turnWorking: boolean;
+  lastCheckpointId: string | null;
 };
 
 /** Cap transcript replay when the agent cannot load a saved session. */
@@ -233,7 +241,10 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
   };
 
   async function runPrompt(session: LiveSession, text: string): Promise<void> {
+    session.turnWorking = true;
     emitTo(session, { type: "session.status", status: "working", reason: null });
+    const pendingCheckpoint =
+      mode === "customer" ? await beginRunnerTurnCheckpoint(session, env) : null;
     const launch = await options.resolveLaunch(session.codingAgent, session.orgId);
     if (!launch) {
       emitTo(session, {
@@ -471,8 +482,34 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         }
         rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
       }
+      if (mode === "customer" && pendingCheckpoint) {
+        session.lastCheckpointId = pendingCheckpoint.checkpointId;
+        const created = finishRunnerTurnCheckpoint({
+          session,
+          pending: pendingCheckpoint,
+          changeCount: readThreadChangePaths(session.sessionId, env).length,
+          changesTruncated: false,
+          messageId,
+          env,
+        });
+        if (created) {
+          emitTo(session, created);
+          emitTo(session, {
+            type: "activity.append",
+            id: `act_${session.seq + 1}`,
+            kind: "status",
+            title: "Checkpoint",
+            detail: created.checkpointId,
+            policyDecision: null,
+            taintLabels: null,
+            wormEntryId: null,
+            checkpointRef: created.checkpointId,
+          });
+        }
+      }
       emitTurnIdle(session.cancelReason);
       session.cancelReason = null;
+      session.turnWorking = false;
     } catch (error) {
       flushDelta();
       emitTo(session, {
@@ -483,6 +520,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       });
       emitTurnIdle(session.cancelReason);
       session.cancelReason = null;
+      session.turnWorking = false;
     }
   }
 
@@ -567,6 +605,9 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         promptChain: Promise.resolve(),
         sink,
         cancelReason: null,
+        ownerUserId: event.ownerUserId?.trim() || null,
+        turnWorking: false,
+        lastCheckpointId: null,
       };
       sessions.set(envelope.sessionId, session);
       emitTo(session, {
@@ -711,6 +752,13 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         optionId: event.outcome === "allow-always" ? "allow-once" : event.outcome,
       });
       emitTo(session, { type: "session.status", status: "working", reason: null }, sink);
+      return;
+    }
+
+    if (event.type === "control.invoke") {
+      session.sink = sink;
+      const result = await handleRunnerControlInvoke(session, event, env);
+      emitTo(session, result);
       return;
     }
 

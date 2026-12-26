@@ -343,6 +343,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
             localModel: null,
             runnerVersion: options.runnerVersion,
             protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+            workspaceControl: { rewind: true, pullRequest: true, files: true },
           },
         }),
       });

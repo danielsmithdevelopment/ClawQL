@@ -132,6 +132,8 @@ export {
   permissionRequestDetails,
   permissionTimeoutMs,
 } from "./permission-digest.js";
+export { newControlRequestId } from "./runner-session-control.js";
+export { GIT_SAFE_PREFIX, runGitInDir, runGitPushInDir } from "./safe-git.js";
 export { createConsoleRunnerCore } from "./session-core.js";
 export type { ConsoleRunnerCore, ConsoleRunnerCoreOptions, LiveSession } from "./session-core.js";
 export { RUNNER_DISCONNECTED, RunnerDisconnectedError, runCloudClient } from "./cloud-client.js";

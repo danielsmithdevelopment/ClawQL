@@ -39,6 +39,23 @@ describe("console ↔ runner session protocol (D1)", () => {
     ).toThrow();
   });
 
+  it("decodes T42 control.invoke", () => {
+    const envelope = decodeSessionEnvelopeSync({
+      protocolVersion: 1,
+      direction: "console_to_runner",
+      sessionId: "acs_1",
+      seq: 3,
+      at: "2026-12-26T00:00:00.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_deadbeef",
+        ownerUserId: "user-1",
+        command: { kind: "workspace.files.list" },
+      },
+    });
+    expect(envelope.event.type).toBe("control.invoke");
+  });
+
   it("rejects unknown event type", () => {
     expect(() =>
       decodeSessionEnvelopeSync({

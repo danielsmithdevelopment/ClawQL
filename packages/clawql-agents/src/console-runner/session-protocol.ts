@@ -105,6 +105,8 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     additionalDirectories: Schema.optionalKey(Schema.Array(Schema.String)),
     /** T08: customer-computer project. Empty workspaceRoot means the runner chooses. */
     projectId: Schema.optionalKey(Schema.String),
+    /** Thread owner (T42 controls refuse other users). */
+    ownerUserId: Schema.optionalKey(Schema.String),
     /** Last runner event seq the cloud already stored for this thread. */
     lastSeq: Schema.optionalKey(Schema.Number),
   }),
@@ -129,6 +131,42 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     outcome: PermissionOutcomeSchema,
     argumentDigest: Schema.NullOr(Schema.String),
     highTierProof: Schema.NullOr(HighTierProofSchema),
+  }),
+  /** T42 — rewind, diffs, files, pull-request push (not terminal/preview). */
+  Schema.Struct({
+    type: Schema.Literal("control.invoke"),
+    requestId: Schema.String,
+    ownerUserId: Schema.String,
+    command: Schema.Union([
+      Schema.Struct({
+        kind: Schema.Literal("checkpoint.rewind"),
+        checkpointId: Schema.String,
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("workspace.diff"),
+        scope: Schema.Literals(["turn", "uncommitted", "branch"]),
+        checkpointId: Schema.optionalKey(Schema.String),
+        hideWhitespace: Schema.optionalKey(Schema.Boolean),
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("pull_request.push"),
+        branch: Schema.String,
+        commitMessage: Schema.String,
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("workspace.files.list"),
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("workspace.file.read"),
+        path: Schema.String,
+      }),
+      Schema.Struct({
+        kind: Schema.Literal("workspace.file.write"),
+        path: Schema.String,
+        content: Schema.String,
+        ifMatchContentHash: Schema.String,
+      }),
+    ]),
   }),
 ]);
 export type ConsoleToRunnerEvent = typeof ConsoleToRunnerEventSchema.Type;
@@ -197,6 +235,20 @@ export const RunnerToConsoleEventSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("session.heartbeat"),
     seqAck: Schema.Number,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("checkpoint.created"),
+    checkpointId: Schema.String,
+    messageId: Schema.NullOr(Schema.String),
+    changeCount: Schema.Number,
+    changesTruncated: Schema.Boolean,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("control.result"),
+    requestId: Schema.String,
+    ok: Schema.Boolean,
+    error: Schema.NullOr(Schema.String),
+    payloadJson: Schema.NullOr(Schema.String),
   }),
 ]);
 export type RunnerToConsoleEvent = typeof RunnerToConsoleEventSchema.Type;
