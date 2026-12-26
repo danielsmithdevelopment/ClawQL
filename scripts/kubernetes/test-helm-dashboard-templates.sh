@@ -124,6 +124,13 @@ must_fail_managed "extraEnv overrides CLAWQL_CONSOLE_ORIGIN" \
 must_fail_managed "extraEnv overrides CLAWQL_PASSKEY_RP_ID" \
   --set "dashboard.extraEnv[0].name=CLAWQL_PASSKEY_RP_ID" \
   --set "dashboard.extraEnv[0].value=evil.example"
+must_fail_managed "missing CLAWQL_ERASURE_TOMBSTONES_PATH" \
+  --set dashboard.managed.erasureTombstonesPath=""
+must_fail_managed "CLAWQL_ERASURE_TOMBSTONES_PATH inside CLAWQL_HOME" \
+  --set dashboard.managed.erasureTombstonesPath="/app/.clawql/.clawql/erasure-tombstones.json"
+must_fail_managed "extraEnv overrides CLAWQL_ERASURE_TOMBSTONES_PATH" \
+  --set "dashboard.extraEnv[0].name=CLAWQL_ERASURE_TOMBSTONES_PATH" \
+  --set "dashboard.extraEnv[0].value=/app/.clawql/bad.json"
 must_fail_managed "console data folder is not a permanent volume" \
   --set dashboard.home.existingClaim=""
 must_fail_managed "state database without system database" \

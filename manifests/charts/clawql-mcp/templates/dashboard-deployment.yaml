@@ -73,6 +73,15 @@
 {{- if not $homeClaim -}}
 {{- fail "dashboard managed profile refuses to start: console data folder must use a permanent volume (set dashboard.home.existingClaim)" -}}
 {{- end -}}
+{{- $homeMount := trim ((.Values.dashboard.home | default dict).mountPath | default "/app/.clawql") | trimSuffix "/" -}}
+{{- $tombstonesPath := trim ($managed.erasureTombstonesPath | default ((.Values.backups | default dict).erasureTombstonesPath | default "")) -}}
+{{- if not $tombstonesPath -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_ERASURE_TOMBSTONES_PATH is missing (set dashboard.managed.erasureTombstonesPath outside CLAWQL_HOME)" -}}
+{{- end -}}
+{{- $cleanTombPath := clean $tombstonesPath -}}
+{{- if or (eq $cleanTombPath $homeMount) (hasPrefix (printf "%s/" $homeMount) $cleanTombPath) -}}
+{{- fail (printf "dashboard managed profile refuses to start: CLAWQL_ERASURE_TOMBSTONES_PATH (%s) must not be inside CLAWQL_HOME (%s)" $cleanTombPath $homeMount) -}}
+{{- end -}}
 {{- $vaultAddr := include "clawql-mcp.dashboardManagedVaultAddr" . -}}
 {{- $vaultParsed := urlParse $vaultAddr -}}
 {{- $vaultHost := $vaultParsed.hostname | default "" | lower -}}
@@ -80,7 +89,7 @@
 {{- fail "dashboard managed profile refuses to start: Vault address must not be empty or loopback" -}}
 {{- end -}}
 {{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" -}}
-{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" -}}
+{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" "CLAWQL_ERASURE_TOMBSTONES_PATH" -}}
 {{- range (.Values.dashboard.extraEnv | default list) -}}
 {{- if has .name $secretEnvNames -}}
 {{- fail (printf "dashboard managed profile refuses plaintext extraEnv %s; use secretKeyRef" .name) -}}
@@ -255,6 +264,9 @@ spec:
               value: {{ $managed.consoleOrigin | quote }}
             - name: CLAWQL_PASSKEY_RP_ID
               value: {{ $managed.passkeyRpId | quote }}
+            {{- $tombstonesEnvPath := trim ($managed.erasureTombstonesPath | default ((.Values.backups | default dict).erasureTombstonesPath | default "")) }}
+            - name: CLAWQL_ERASURE_TOMBSTONES_PATH
+              value: {{ $tombstonesEnvPath | quote }}
             {{- $managedGw := trim ($managed.managedGatewayUrl | default "") }}
             {{- if not $managedGw }}
             {{- if .Values.managedGateway.enabled }}
@@ -382,6 +394,10 @@ spec:
               mountPath: {{ .Values.obsidianVaultPath | quote }}
             - name: dashboard-home
               mountPath: {{ (.Values.dashboard.home.mountPath | default "/app/.clawql") | quote }}
+            {{- if $managedOn }}
+            - name: erasure-tombstones
+              mountPath: {{ ($managed.erasureTombstonesMountPath | default ((.Values.backups | default dict).erasureTombstonesMountPath | default "/var/lib/clawql-tombstones")) | quote }}
+            {{- end }}
             - name: dashboard-tmp
               mountPath: /tmp
             - name: dashboard-next-cache
@@ -412,6 +428,16 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- if $managedOn }}
+        - name: erasure-tombstones
+          {{- $tombClaim := trim ($managed.erasureTombstonesExistingClaim | default ((.Values.backups | default dict).erasureTombstonesExistingClaim | default "")) }}
+          {{- if $tombClaim }}
+          persistentVolumeClaim:
+            claimName: {{ $tombClaim | quote }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- end }}
         - name: dashboard-tmp
           emptyDir: {}
         - name: dashboard-next-cache

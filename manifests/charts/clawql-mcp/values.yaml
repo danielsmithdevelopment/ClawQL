@@ -1530,6 +1530,11 @@ dashboard:
       publicKey: publicKey
       privateKey: privateKey
       subjectKey: subject
+    # T32 out-of-band erasure tombstones path. Must resolve outside dashboard.home.mountPath
+    # so restoring CLAWQL_HOME never wipes post-backup erasures.
+    erasureTombstonesPath: ""
+    erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
+    erasureTombstonesExistingClaim: ""
   # Optional in-cluster OpenClaw chat HTTP endpoint for Agent Chat.
   # Empty: auto-wires to OpenClaw chat-bridge when openclaw.enabled && openclaw.chatBridge.enabled.
   # Example override: http://<release>-openclaw.<ns>.svc.cluster.local:8787/v1/chat
@@ -1975,3 +1980,48 @@ kyverno:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# T32 scheduled backups (OFF by default). Configure `backups.destination` and
+# operator-provisioned secret refs before setting `backups.enabled=true`.
+backups:
+  enabled: false
+  schedule: "0 3 * * *"
+  timeZone: ""
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 7
+  activeDeadlineSeconds: 3600
+  # Off-host backup target URI (e.g. s3://clawql-backups-prod/daily or r2://...).
+  # Required when backups.enabled=true.
+  destination: ""
+  # Target retention policy (days). Match cloud lifecycle + Object Lock rules.
+  retentionDays: 35
+  pitrDays: 14
+  objectLockMode: "GOVERNANCE"
+  # Out-of-band erasure tombstones path (falls back to dashboard.managed.erasureTombstonesPath).
+  erasureTombstonesPath: ""
+  erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
+  erasureTombstonesExistingClaim: ""
+  encryptionKeyExistingSecret:
+    name: ""
+    key: backupEncryptionKey
+  postgresDumpUrlExistingSecret:
+    name: ""
+    key: backupDatabaseUrl
+  # Optional Secret loaded via envFrom for off-host upload credentials (e.g. AWS/R2).
+  destinationCredentialsExistingSecret: ""
+  walArchiving:
+    enabled: false
+    schedule: "*/5 * * * *"
+    destination: ""
+  image:
+    repository: ghcr.io/danielsmithdevelopment/clawql-mcp
+    tag: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi
