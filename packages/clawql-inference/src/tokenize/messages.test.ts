@@ -15,7 +15,7 @@ describe("tokenizeChatMessagesAsync", () => {
   });
 
   it("no-ops when CLAWQL_INFERENCE_TOKENIZE=0", async () => {
-    const messages = [{ role: "user", content: "hello" }];
+    const messages = [{ role: "user" as const, content: "hello" }];
     const out = await tokenizeChatMessagesAsync(messages, {
       CLAWQL_INFERENCE_TOKENIZE: "0",
     });

@@ -1,5 +1,5 @@
 import { ReauthNotifyError, type ReauthNotifyPayload } from "clawql-auth";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -42,16 +42,17 @@ describe("createTelegramReauthNotifier", () => {
   });
 
   it("prefers payload.notifyTarget over default chat id", async () => {
-    const fetchImpl = vi.fn(
-      async () => new Response("{}", { status: 200 })
-    ) as unknown as typeof fetch;
+    const fetchMock = vi.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        new Response("{}", { status: 200 })
+    );
     const notifier = createTelegramReauthNotifier({
       botToken: "tok",
       defaultChatId: "1",
-      fetchImpl,
+      fetchImpl: fetchMock as unknown as typeof fetch,
     });
     await Effect.runPromise(notifier.notify({ ...basePayload, notifyTarget: "99" }));
-    const init = fetchImpl.mock.calls[0]![1] as RequestInit;
+    const init = fetchMock.mock.calls[0]![1] as RequestInit;
     expect(JSON.parse(String(init.body)).chat_id).toBe("99");
   });
 
@@ -66,9 +67,10 @@ describe("createTelegramReauthNotifier", () => {
     });
     const exit = await Effect.runPromiseExit(notifier.notify(basePayload));
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect(exit.cause.error).toBeInstanceOf(ReauthNotifyError);
-      expect((exit.cause.error as ReauthNotifyError).reason).toMatch(/telegram_http_401/);
+    if (exit._tag === "Failure") {
+      const err = Cause.squash(exit.cause);
+      expect(err).toBeInstanceOf(ReauthNotifyError);
+      expect((err as ReauthNotifyError).reason).toMatch(/telegram_http_401/);
     }
   });
 });

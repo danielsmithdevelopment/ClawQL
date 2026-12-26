@@ -36,7 +36,7 @@ async function sealDialectFixed(prev: WORMEntry | null, chainIndex: number): Pro
     metadata: { reason: "encodeCanonicalCbor_boot", appendedVia: "process" },
   };
   const hash = await Effect.runPromise(
-    recomputeEntryHash(body, DEFAULT_CBOR_CHAIN_METADATA.defaultVersion)
+    recomputeEntryHash(body, DEFAULT_CBOR_CHAIN_METADATA.serializationVersion)
   );
   return { ...body, hash };
 }

@@ -1,12 +1,9 @@
 import { Effect } from "effect";
 
 export function readHttpErrorEffect(res: Response): Effect.Effect<string> {
-  return Effect.tryPromise({
-    try: async () => {
-      const text = await res.text().catch(() => "");
-      return text.slice(0, 400);
-    },
-    catch: () => "",
+  return Effect.promise(async () => {
+    const text = await res.text().catch(() => "");
+    return text.slice(0, 400);
   });
 }
 

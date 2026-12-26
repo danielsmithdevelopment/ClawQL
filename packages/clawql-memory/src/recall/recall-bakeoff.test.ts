@@ -89,6 +89,7 @@ describe("recall bakeoff regressions (grep vs IDF vs vector)", () => {
     const chunks = docs.map((d, i) => ({
       documentPath: d.path,
       chunkId: `c${i}`,
+      text: d.text,
       embedding: bagEmbed(d.text, concepts),
     }));
     const qEmb = bagEmbed(query, concepts);

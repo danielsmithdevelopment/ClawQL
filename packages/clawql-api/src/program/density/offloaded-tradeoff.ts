@@ -160,7 +160,7 @@ export function runOffloadedTradeoffEffect(opts?: {
     // Warm the page cache with a non-timed pass.
     yield* sampleWakeMsEffect(rt, warmupIds);
 
-    const byOrder: OffloadedTradeoffEvidence["wake"]["byOrder"] = [];
+    const byOrder: Array<OffloadedTradeoffEvidence["wake"]["byOrder"][number]> = [];
     let coldEviction = "skipped";
     /** Page-cache KiB immediately after first successful sample eviction (before cold wake). */
     let pageCacheAfterCold: number | null = null;

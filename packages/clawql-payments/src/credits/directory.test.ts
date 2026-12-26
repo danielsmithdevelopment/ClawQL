@@ -29,7 +29,7 @@ describe("payments directory email + username", () => {
   ): Promise<A> => Effect.runPromise(program.pipe(Effect.provide(creditsDirectoryLiveLayer(e))));
 
   const withDir = <A, E>(
-    body: (directory: CreditsDirectoryService["Type"]) => Effect.Effect<A, E, never>,
+    body: (directory: CreditsDirectoryService["Service"]) => Effect.Effect<A, E, never>,
     e: NodeJS.ProcessEnv = env
   ): Promise<A> =>
     run(
@@ -42,7 +42,7 @@ describe("payments directory email + username", () => {
 
   /** Run an expected-failure directory op and return the DirectoryError. */
   const failure = (
-    body: (directory: CreditsDirectoryService["Type"]) => Effect.Effect<unknown, DirectoryError>,
+    body: (directory: CreditsDirectoryService["Service"]) => Effect.Effect<unknown, DirectoryError>,
     e: NodeJS.ProcessEnv = env
   ): Promise<DirectoryError> =>
     run(

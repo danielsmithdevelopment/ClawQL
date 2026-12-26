@@ -220,7 +220,6 @@ describe("applyStripeSubscriptionBilling", () => {
     const day0 = 1_700_000_000;
     const day21 = day0 + 21 * 86400;
     const day50 = day0 + 50 * 86400;
-    await patchOrgBilling({ orgId: "acme", billingAdminEmail: "admin@acme.test" }, env);
     await applyStripeSubscriptionBilling({
       subscriptionId: "sub_current",
       customerId: "cus_acme",

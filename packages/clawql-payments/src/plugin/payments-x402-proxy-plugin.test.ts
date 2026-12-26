@@ -1,3 +1,4 @@
+import { InMemoryWormAuditSinkLive } from "clawql-core";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -39,9 +40,10 @@ describe("createPaymentsX402ProxyPlugin", () => {
 
     await expect(
       Effect.runPromise(
-        hook
-          .handler({ session: hookSession, toolName: "search", args: {} })
-          .pipe(Effect.catch((err) => Effect.fail(err)))
+        hook.handler({ session: hookSession, toolName: "search", args: {} }).pipe(
+          Effect.catch((err) => Effect.fail(err)),
+          Effect.provide(InMemoryWormAuditSinkLive)
+        )
       )
     ).resolves.toEqual({ allow: true });
   });
@@ -56,7 +58,11 @@ describe("mcpX402BeforeCallToolEffect integration", () => {
     const plugin = createPaymentsX402ProxyPlugin({ env, passive: false });
     const hook = plugin.hooks![0];
     await expect(
-      Effect.runPromise(hook.handler({ session: hookSession, toolName: "cache", args: {} }))
+      Effect.runPromise(
+        hook
+          .handler({ session: hookSession, toolName: "cache", args: {} })
+          .pipe(Effect.provide(InMemoryWormAuditSinkLive))
+      )
     ).resolves.toEqual({ allow: true });
   });
 });

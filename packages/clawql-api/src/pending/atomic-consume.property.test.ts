@@ -73,12 +73,7 @@ async function parkApprove(
   operationId: string,
   args: Record<string, unknown>,
   opts?: {
-    risk?: {
-      level: "MEDIUM" | "HIGH";
-      policy: "mandate";
-      source: string;
-      reason: string;
-    };
+    risk?: Parameters<typeof parkMandateExecute>[0]["risk"];
     idempotencyCapable?: boolean;
   }
 ) {

@@ -55,7 +55,7 @@ describe("provider-registry", () => {
   it("resolves atlassian group to jira + bitbucket", async () => {
     const items = await resolveBundledProviderGroup("atlassian");
     expect(items?.map((x) => x.label)).toEqual(["jira", "bitbucket"]);
-    expect(items?.every((x) => x.abs.includes("/providers/atlassian/"))).toBe(true);
+    expect(items?.every((x) => "abs" in x && x.abs.includes("/providers/atlassian/"))).toBe(true);
   });
 
   it("resolves google merged group from manifest", async () => {
@@ -64,7 +64,9 @@ describe("provider-registry", () => {
     expect(items!.length).toBeGreaterThan(10);
     expect(items!.some((x) => x.label === "compute-v1")).toBe(true);
     expect(
-      items!.some((x) => x.abs.endsWith("/providers/google/apis/compute-v1/discovery.json"))
+      items!.some(
+        (x) => "abs" in x && x.abs.endsWith("/providers/google/apis/compute-v1/discovery.json")
+      )
     ).toBe(true);
   });
 
@@ -74,7 +76,9 @@ describe("provider-registry", () => {
     expect(items!.length).toBe(50);
     expect(items!.some((x) => x.label === "ec2-2016-11-15")).toBe(true);
     expect(
-      items!.some((x) => x.abs.endsWith("/providers/aws/apis/ec2-2016-11-15/openapi.yaml"))
+      items!.some(
+        (x) => "abs" in x && x.abs.endsWith("/providers/aws/apis/ec2-2016-11-15/openapi.yaml")
+      )
     ).toBe(true);
   });
 
