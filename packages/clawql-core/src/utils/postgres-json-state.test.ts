@@ -201,6 +201,15 @@ describe("postgres json state path helpers", () => {
     expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/settings.json", env)).toBe(
       true
     );
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Dashboard/data-policy.json", env)
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-private-threads.json",
+        env
+      )
+    ).toBe(true);
     expect(shouldUsePostgresJsonState("/home/clawql/notes.json", env)).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/store.json", env)).toBe(false);
     expect(
