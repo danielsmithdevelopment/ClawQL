@@ -1,27 +1,53 @@
 /**
- * T44 step 2 — Durable, fair, cancellable background document conversion job queue.
+ * T44 — Durable, multi-server, fair, cancellable background document conversion job queue.
  *
- * - Persists job records in `Auth/document-jobs.json` via atomic CAS `updateJsonObject()`
- *   (stored in Postgres `clawql_state` with org RLS when `CLAWQL_STATE_DATABASE_URL` is set;
- *   atomic JSON file fallback when unset).
- * - Persists staged bytes in `Documents/.staging/<jobId><ext>` (mode 0600) so server
- *   restarts recover interrupted `reading` jobs back to `waiting` cleanly.
+ * - One Postgres row per job in `clawql_document_jobs` (forced tenant RLS, indexed by
+ *   `(home, org_id, status, lease_expires_at, created_at)`) when `CLAWQL_STATE_DATABASE_URL`
+ *   is set, and one atomic JSON file per job (`Auth/document-jobs/<jobId>.json`) in file mode.
+ * - Shared staging storage in `clawql_document_staging` (`bytea` + forced tenant RLS) in
+ *   Postgres mode so Server A can enqueue and Server B (separate disk) can process; local
+ *   `Documents/.staging/<jobId><ext>` fallback in file mode. Staged bytes are deleted as soon
+ *   as processing finishes or is cancelled.
+ * - Multi-server lease (`leaseOwner`, `leaseExpiresAt`, 60s TTL renewed every 15s while reading):
+ *   another replica only recovers a `reading` job whose lease has expired (`leaseExpiresAt < now`).
  * - Retries at most twice (`DOCUMENT_JOB_MAX_RETRIES = 2`, max 3 total attempts).
- * - Schedules fairly across users via per-user round-robin so one person's large batch
- *   (e.g. 500 files) never starves another user's upload or Agent Chat turn.
- * - Preserves T43 visibility (`org` | `private`) and T24 `data:local-only` labels.
+ * - Fair per-user scheduling (oldest `startedAt` `NULLS FIRST`) so a 500-file batch from one
+ *   user never starves another user's upload or Agent Chat turn.
+ * - Mid-read cancellation removes any just-created note, upload record, original, and page
+ *   pictures so a cancelled job never leaves a finished note in Memory.
+ * - Startup recovery (`startDocumentJobStartupRecovery`) resumes waiting and expired-lease jobs
+ *   at server boot via `apps/dashboard/src/instrumentation.ts`.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { join, resolve, sep } from "node:path";
 
-import { readJsonObjectFile, updateJsonObject } from "clawql-core";
+import {
+  claimNextFairPostgresDocumentJob,
+  deletePostgresDocumentJob,
+  deletePostgresDocumentStagingBytes,
+  getPostgresDocumentJob,
+  listPostgresDocumentJobs,
+  listPostgresOrgsWithPendingDocumentJobs,
+  readPostgresDocumentStagingBytes,
+  recoverExpiredPostgresDocumentJobs,
+  renewPostgresDocumentJobLease,
+  resolveStateHome,
+  stateDatabaseUrl,
+  updatePostgresDocumentJobAtomic,
+  upsertPostgresDocumentJob,
+  withWxFileLock,
+  writePostgresDocumentStagingBytes,
+  type PostgresDocumentJobRow,
+} from "clawql-core";
 import type { OfficeExtractOptions } from "clawql-memory/recall/recall";
 import { Effect } from "effect";
 
 import {
   classifyUploadFile,
   getMemoryConsoleUploadMaxBytes,
+  markManagedMemoryUploadErasedEffect,
   normalizeUploadFilename,
   uploadManagedMemoryFileEffect,
   type ManagedMemoryUploadRecord,
@@ -38,8 +64,14 @@ export type DocumentJobStatus = "waiting" | "reading" | "ready" | "failed" | "ca
 /** Maximum automatic retries after an initial failure (at most 2 retries = 3 total attempts). */
 export const DOCUMENT_JOB_MAX_RETRIES = 2;
 
+/** Multi-server lease TTL (60s) and renewal cadence (15s) while a job is `reading`. */
+export const DOCUMENT_JOB_LEASE_TTL_MS = 60_000;
+export const DOCUMENT_JOB_LEASE_RENEW_INTERVAL_MS = 15_000;
+
+const DOCUMENT_JOBS_DIR_SEGMENTS = ["Auth", "document-jobs"] as const;
 const DOCUMENT_JOBS_STAGING_FOLDER = "Documents/.staging";
 const MAX_CONCURRENT_BACKGROUND_JOBS = 2;
+const DEFAULT_LEASE_OWNER = `${hostname()}:${process.pid}:${randomBytes(3).toString("hex")}`;
 
 export type DocumentConversionJob = {
   readonly id: string;
@@ -61,6 +93,9 @@ export type DocumentConversionJob = {
   readonly updatedAt: string;
   readonly startedAt?: string;
   readonly finishedAt?: string;
+  readonly leaseOwner?: string;
+  readonly leaseExpiresAt?: string;
+  /** Present while staged bytes exist (`"pg:<jobId>"` in Postgres mode, relative path in file mode). */
   readonly stagingRelPath?: string;
   readonly notePath?: string;
   readonly uploadId?: string;
@@ -68,101 +103,107 @@ export type DocumentConversionJob = {
   readonly error?: string;
 };
 
-type DocumentJobStore = {
-  version: 1;
-  jobs: DocumentConversionJob[];
-  lastServedUserId: string | null;
-  updatedAt: string;
-};
-
 const activeControllers = new Map<string, AbortController>();
 const activeDrains = new Map<string, Promise<void>>();
 
-const resolveJobsStorePathEffect = (input: {
+function isPostgresJobsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(stateDatabaseUrl(env));
+}
+
+function toPostgresRow(job: DocumentConversionJob): PostgresDocumentJobRow {
+  return {
+    jobId: job.id,
+    uploaderUserId: job.uploaderUserId,
+    status: job.status,
+    leaseOwner: job.leaseOwner ?? null,
+    leaseExpiresAt: job.leaseExpiresAt ?? null,
+    startedAt: job.startedAt ?? null,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    payload: job as unknown as Record<string, unknown>,
+  };
+}
+
+function isValidJob(raw: unknown): raw is DocumentConversionJob {
+  if (!raw || typeof raw !== "object") return false;
+  const obj = raw as Record<string, unknown>;
+  return typeof obj.id === "string" && typeof obj.status === "string" && typeof obj.orgId === "string";
+}
+
+function safeJobId(jobId: string): string {
+  const cleaned = jobId.trim();
+  if (!/^[a-zA-Z0-9_-]{4,128}$/.test(cleaned)) {
+    throw new Error("invalid_job_id");
+  }
+  return cleaned;
+}
+
+const resolveJobsDirEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<string, Error> =>
   resolveManagedStorePathEffect({
     orgId: input.orgId,
-    segments: ["Auth", "document-jobs.json"],
+    segments: [...DOCUMENT_JOBS_DIR_SEGMENTS],
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
-function parseJobStore(raw: Record<string, unknown> | null): DocumentJobStore {
-  const list = raw && Array.isArray(raw.jobs) ? (raw.jobs as DocumentConversionJob[]) : [];
-  const lastServed =
-    raw && typeof raw.lastServedUserId === "string" ? raw.lastServedUserId : null;
-  const updatedAt =
-    raw && typeof raw.updatedAt === "string" ? raw.updatedAt : new Date().toISOString();
-  return {
-    version: 1,
-    jobs: list.filter(
-      (j): j is DocumentConversionJob =>
-        Boolean(j && typeof j.id === "string" && typeof j.status === "string")
-    ),
-    lastServedUserId: lastServed,
-    updatedAt,
-  };
+async function writeJobFileAtomic(dir: string, job: DocumentConversionJob): Promise<void> {
+  const id = safeJobId(job.id);
+  await mkdir(dir, { recursive: true });
+  const abs = join(dir, `${id}.json`);
+  const tmp = `${abs}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(job, null, 2)}\n`, { mode: 0o600, encoding: "utf8" });
+  await rename(tmp, abs);
 }
 
-export const readDocumentJobsEffect = (input: {
-  readonly orgId: string;
-  readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<DocumentConversionJob[], Error> =>
-  Effect.gen(function* () {
-    const path = yield* resolveJobsStorePathEffect(input);
-    const raw = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path, input.env),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    return parseJobStore(raw).jobs;
-  });
-
-const mutateJobStoreEffect = <A>(
-  input: { readonly orgId: string; readonly env?: NodeJS.ProcessEnv },
-  change: (store: DocumentJobStore) => {
-    readonly jobs: readonly DocumentConversionJob[];
-    readonly lastServedUserId?: string | null;
-    readonly result: A;
+async function readJobFile(dir: string, jobId: string): Promise<DocumentConversionJob | null> {
+  try {
+    const id = safeJobId(jobId);
+    const raw = await readFile(join(dir, `${id}.json`), "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    return isValidJob(parsed) ? parsed : null;
+  } catch {
+    return null;
   }
-): Effect.Effect<A, Error> =>
-  Effect.gen(function* () {
-    const path = yield* resolveJobsStorePathEffect(input);
-    let captured!: A;
-    yield* Effect.tryPromise({
-      try: () =>
-        updateJsonObject(
-          path,
-          (raw) => {
-            const current = parseJobStore(raw);
-            const next = change(current);
-            captured = next.result;
-            const out: DocumentJobStore = {
-              version: 1,
-              jobs: [...next.jobs],
-              lastServedUserId:
-                next.lastServedUserId !== undefined
-                  ? next.lastServedUserId
-                  : current.lastServedUserId,
-              updatedAt: new Date().toISOString(),
-            };
-            return out as unknown as Record<string, unknown>;
-          },
-          input.env
-        ),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    return captured;
-  });
+}
+
+async function listJobFiles(dir: string): Promise<DocumentConversionJob[]> {
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return [];
+  }
+  const jobs: DocumentConversionJob[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const raw = await readFile(join(dir, name), "utf8");
+      const parsed = JSON.parse(raw) as unknown;
+      if (isValidJob(parsed)) jobs.push(parsed);
+    } catch {
+      // Skip unreadable/temp files
+    }
+  }
+  jobs.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  return jobs;
+}
+
+async function withFileJobsLock<T>(dir: string, fn: () => Promise<T>): Promise<T> {
+  await mkdir(dir, { recursive: true });
+  return withWxFileLock(join(dir, ".queue.lock"), fn);
+}
 
 /**
- * Pure fair per-user round-robin picker: chooses the oldest `waiting` job belonging
- * to the next distinct user after `lastServedUserId` (wrapping around), so a 500-file
- * batch from user A never delays user B's single file.
+ * Pure fair per-user picker: chooses the oldest `waiting` job belonging to the user
+ * with the oldest `startedAt` (`null` / never served first; or next user after
+ * `lastServedUserId` when explicitly supplied), so a 500-file batch from user A
+ * never starves user B.
  */
 export function pickNextFairDocumentJob(
   jobs: readonly DocumentConversionJob[],
-  lastServedUserId: string | null
+  lastServedUserId: string | null = null
 ): DocumentConversionJob | null {
   const waiting = jobs
     .filter((j) => j.status === "waiting")
@@ -177,26 +218,66 @@ export function pickNextFairDocumentJob(
       firstByUser.set(job.uploaderUserId, job);
     }
   }
-  if (userOrder.length === 1 || !lastServedUserId) {
+  if (userOrder.length === 1) {
     return firstByUser.get(userOrder[0]!) ?? null;
   }
-  const idx = userOrder.indexOf(lastServedUserId);
-  const nextUser =
-    idx >= 0 ? userOrder[(idx + 1) % userOrder.length]! : userOrder[0]!;
-  return firstByUser.get(nextUser) ?? null;
+
+  if (lastServedUserId) {
+    const idx = userOrder.indexOf(lastServedUserId);
+    const nextUser = idx >= 0 ? userOrder[(idx + 1) % userOrder.length]! : userOrder[0]!;
+    return firstByUser.get(nextUser) ?? null;
+  }
+
+  // Compute each user's most recent `startedAt` across all jobs; oldest (`null` first) goes next.
+  const lastStartedByUser = new Map<string, string>();
+  for (const job of jobs) {
+    if (!job.startedAt) continue;
+    const prev = lastStartedByUser.get(job.uploaderUserId);
+    if (!prev || job.startedAt > prev) {
+      lastStartedByUser.set(job.uploaderUserId, job.startedAt);
+    }
+  }
+
+  const rankedUsers = [...userOrder].sort((a, b) => {
+    const sa = lastStartedByUser.get(a);
+    const sb = lastStartedByUser.get(b);
+    if (!sa && sb) return -1;
+    if (sa && !sb) return 1;
+    if (sa && sb && sa !== sb) return sa.localeCompare(sb);
+    const ja = firstByUser.get(a)!;
+    const jb = firstByUser.get(b)!;
+    return ja.createdAt.localeCompare(jb.createdAt) || ja.id.localeCompare(jb.id);
+  });
+
+  return firstByUser.get(rankedUsers[0]!) ?? null;
 }
 
-async function writeStagedBytes(input: {
-  readonly vault: string;
+async function storeStagingBytes(input: {
+  readonly orgId: string;
   readonly jobId: string;
   readonly ext: string;
   readonly bytes: Uint8Array;
+  readonly env: NodeJS.ProcessEnv;
 }): Promise<string> {
+  if (isPostgresJobsEnabled(input.env)) {
+    await writePostgresDocumentStagingBytes({
+      orgId: input.orgId,
+      jobId: input.jobId,
+      bytes: input.bytes,
+      env: input.env,
+    });
+    return `pg:${input.jobId}`;
+  }
+  const vault = await Effect.runPromise(
+    resolveDashboardManagedHomeEffect({ orgId: input.orgId, env: input.env }).pipe(
+      Effect.mapError((e) => new Error(e.detail ?? e.reason))
+    )
+  );
   const cleanExt = input.ext.toLowerCase().replace(/[^.a-z0-9]/g, "");
-  const rel = `${DOCUMENT_JOBS_STAGING_FOLDER}/${input.jobId}${cleanExt}`;
-  const stagingRoot = resolve(input.vault, DOCUMENT_JOBS_STAGING_FOLDER);
+  const rel = `${DOCUMENT_JOBS_STAGING_FOLDER}/${safeJobId(input.jobId)}${cleanExt}`;
+  const stagingRoot = resolve(vault, DOCUMENT_JOBS_STAGING_FOLDER);
   await mkdir(stagingRoot, { recursive: true });
-  const abs = resolve(input.vault, rel);
+  const abs = resolve(vault, rel);
   if (!abs.startsWith(`${stagingRoot}${sep}`)) {
     throw new Error("invalid_staging_path");
   }
@@ -206,14 +287,147 @@ async function writeStagedBytes(input: {
   return rel;
 }
 
-async function removeStagedBytes(vault: string, stagingRelPath?: string): Promise<void> {
-  const rel = stagingRelPath?.trim();
+async function loadStagingBytes(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly stagingRelPath?: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<Uint8Array> {
+  if (isPostgresJobsEnabled(input.env) || input.stagingRelPath?.startsWith("pg:")) {
+    const bytes = await readPostgresDocumentStagingBytes({
+      orgId: input.orgId,
+      jobId: input.jobId,
+      env: input.env,
+    });
+    if (!bytes) throw new Error("staged_file_missing");
+    return bytes;
+  }
+  const rel = input.stagingRelPath?.trim();
+  if (!rel) throw new Error("missing_staged_file");
+  const vault = await Effect.runPromise(
+    resolveDashboardManagedHomeEffect({ orgId: input.orgId, env: input.env }).pipe(
+      Effect.mapError((e) => new Error(e.detail ?? e.reason))
+    )
+  );
+  const stagingRoot = resolve(vault, DOCUMENT_JOBS_STAGING_FOLDER);
+  const abs = resolve(vault, rel);
+  if (!abs.startsWith(`${stagingRoot}${sep}`)) {
+    throw new Error("invalid_staging_path");
+  }
+  return new Uint8Array(await readFile(abs));
+}
+
+async function removeStagingBytes(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly ext?: string;
+  readonly stagingRelPath?: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  if (isPostgresJobsEnabled(input.env) || input.stagingRelPath?.startsWith("pg:")) {
+    await deletePostgresDocumentStagingBytes({
+      orgId: input.orgId,
+      jobId: input.jobId,
+      env: input.env,
+    }).catch(() => undefined);
+    return;
+  }
+  const vault = await Effect.runPromise(
+    resolveDashboardManagedHomeEffect({ orgId: input.orgId, env: input.env }).pipe(
+      Effect.catch(() => Effect.succeed(null))
+    )
+  );
+  if (!vault) return;
+  const rel =
+    input.stagingRelPath?.trim() ||
+    (input.ext
+      ? `${DOCUMENT_JOBS_STAGING_FOLDER}/${safeJobId(input.jobId)}${input.ext.toLowerCase().replace(/[^.a-z0-9]/g, "")}`
+      : "");
   if (!rel) return;
   const stagingRoot = resolve(vault, DOCUMENT_JOBS_STAGING_FOLDER);
   const abs = resolve(vault, rel);
   if (!abs.startsWith(`${stagingRoot}${sep}`)) return;
-  await rm(abs, { force: true });
+  await rm(abs, { force: true }).catch(() => undefined);
 }
+
+export const readDocumentJobsEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<DocumentConversionJob[], Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (isPostgresJobsEnabled(env)) {
+      const rows = yield* Effect.tryPromise({
+        try: () => listPostgresDocumentJobs({ orgId: input.orgId, env }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      return rows.filter(isValidJob);
+    }
+    const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
+    return yield* Effect.tryPromise({
+      try: () => listJobFiles(dir),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+export const getDocumentJobEffect = (input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<DocumentConversionJob | null, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (isPostgresJobsEnabled(env)) {
+      const raw = yield* Effect.tryPromise({
+        try: () => getPostgresDocumentJob({ orgId: input.orgId, jobId: input.jobId, env }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      return isValidJob(raw) ? raw : null;
+    }
+    const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
+    return yield* Effect.tryPromise({
+      try: () => readJobFile(dir, input.jobId),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+const mutateOneJobEffect = (input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly change: (current: DocumentConversionJob | null) => DocumentConversionJob | null;
+}): Effect.Effect<DocumentConversionJob | null, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (isPostgresJobsEnabled(env)) {
+      const updated = yield* Effect.tryPromise({
+        try: () =>
+          updatePostgresDocumentJobAtomic<DocumentConversionJob>({
+            orgId: input.orgId,
+            jobId: input.jobId,
+            env,
+            change: (cur) => {
+              const next = input.change(cur);
+              return next ? { next, row: toPostgresRow(next) } : { next: null };
+            },
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      return isValidJob(updated) ? updated : null;
+    }
+    const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
+    return yield* Effect.tryPromise({
+      try: () =>
+        withFileJobsLock(dir, async () => {
+          const cur = await readJobFile(dir, input.jobId);
+          const next = input.change(cur);
+          if (!next) return cur;
+          await writeJobFileAtomic(dir, next);
+          return next;
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
 
 export const enqueueDocumentConversionJobEffect = (input: {
   readonly session: ManagedSession;
@@ -244,21 +458,18 @@ export const enqueueDocumentConversionJobEffect = (input: {
     if (input.bytes.byteLength <= 0) return yield* Effect.fail(new Error("empty_file"));
     if (input.bytes.byteLength > maxBytes) return yield* Effect.fail(new Error("file_too_large"));
 
-    const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
-      Effect.mapError((e) => new Error(e.detail ?? e.reason))
-    );
-
     const now = new Date().toISOString();
     const jobId = `docjob_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
     const filename = normalizeUploadFilename(input.filename);
 
     const stagingRelPath = yield* Effect.tryPromise({
       try: () =>
-        writeStagedBytes({
-          vault,
+        storeStagingBytes({
+          orgId,
           jobId,
           ext: classified.ext,
           bytes: input.bytes,
+          env,
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
@@ -283,53 +494,126 @@ export const enqueueDocumentConversionJobEffect = (input: {
       stagingRelPath,
     };
 
-    yield* mutateJobStoreEffect({ orgId, env }, (store) => ({
-      jobs: [job, ...store.jobs],
-      result: undefined,
-    }));
+    if (isPostgresJobsEnabled(env)) {
+      yield* Effect.tryPromise({
+        try: () => upsertPostgresDocumentJob({ orgId, row: toPostgresRow(job), env }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    } else {
+      const dir = yield* resolveJobsDirEffect({ orgId, env });
+      yield* Effect.tryPromise({
+        try: () => writeJobFileAtomic(dir, job),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
 
     return job;
   });
 
 /**
- * Recover jobs that were left in `reading` state before a server restart.
- * Jobs with remaining retries move back to `waiting`; exhausted jobs become `failed`.
+ * Recover ONLY `reading` jobs whose lease has expired (`leaseExpiresAt < now`) or is missing.
+ * Active leases held by another server replica are never disturbed!
  */
 export const recoverInterruptedDocumentJobsEffect = (input: {
   readonly orgId: string;
+  readonly nowMs?: number;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<{ readonly requeued: number; readonly failed: number }, Error> =>
-  mutateJobStoreEffect(input, (store) => {
-    const now = new Date().toISOString();
-    let requeued = 0;
-    let failed = 0;
-    const nextJobs = store.jobs.map((job) => {
-      if (job.status !== "reading") return job;
-      if (activeControllers.has(job.id)) return job;
-      if (job.retries < DOCUMENT_JOB_MAX_RETRIES) {
-        requeued += 1;
-        return {
-          ...job,
-          status: "waiting" as const,
-          retries: job.retries + 1,
-          updatedAt: now,
-        };
-      }
-      failed += 1;
-      return {
-        ...job,
-        status: "failed" as const,
-        updatedAt: now,
-        finishedAt: now,
-        error: "Interrupted during server restart after maximum retries.",
-      };
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const nowMs = input.nowMs ?? Date.now();
+    if (isPostgresJobsEnabled(env)) {
+      return yield* Effect.tryPromise({
+        try: () =>
+          recoverExpiredPostgresDocumentJobs({
+            orgId: input.orgId,
+            maxRetries: DOCUMENT_JOB_MAX_RETRIES,
+            nowMs,
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+
+    const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
+    return yield* Effect.tryPromise({
+      try: () =>
+        withFileJobsLock(dir, async () => {
+          const jobs = await listJobFiles(dir);
+          const nowIso = new Date(nowMs).toISOString();
+          let requeued = 0;
+          let failed = 0;
+          for (const job of jobs) {
+            if (job.status !== "reading") continue;
+            const expiresMs = job.leaseExpiresAt ? Date.parse(job.leaseExpiresAt) : Number.NaN;
+            // Never disturb an active lease whose TTL has not expired.
+            if (Number.isFinite(expiresMs) && expiresMs > nowMs) continue;
+            if (job.retries < DOCUMENT_JOB_MAX_RETRIES) {
+              requeued += 1;
+              await writeJobFileAtomic(dir, {
+                ...job,
+                status: "waiting",
+                retries: job.retries + 1,
+                leaseOwner: undefined,
+                leaseExpiresAt: undefined,
+                updatedAt: nowIso,
+              });
+            } else {
+              failed += 1;
+              await writeJobFileAtomic(dir, {
+                ...job,
+                status: "failed",
+                leaseOwner: undefined,
+                leaseExpiresAt: undefined,
+                updatedAt: nowIso,
+                finishedAt: nowIso,
+                error: "Interrupted after maximum retries (lease expired).",
+              });
+            }
+          }
+          return { requeued, failed };
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    return { jobs: nextJobs, result: { requeued, failed } };
   });
+
+async function cleanupCancelledJobArtifacts(input: {
+  readonly session: ManagedSession;
+  readonly orgId: string;
+  readonly notePath: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  try {
+    const { eraseManagedMemorySubjectEffect } = await import("@/lib/managed/live/memory");
+    await Effect.runPromise(
+      eraseManagedMemorySubjectEffect({
+        session: input.session,
+        subject: input.notePath,
+        actor: input.session.displayName || input.session.email || "Console",
+        acceptIrreversible: true,
+        acceptAuditKept: true,
+        orgId: input.orgId,
+        env: input.env,
+      }).pipe(Effect.catch(() => Effect.void))
+    );
+  } catch {
+    // Fall through to upload/original cleanup
+  }
+  await Effect.runPromise(
+    markManagedMemoryUploadErasedEffect({
+      orgId: input.orgId,
+      notePath: input.notePath,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.void))
+  );
+}
 
 export type ProcessNextJobOptions = {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly leaseOwner?: string;
+  readonly leaseTtlMs?: number;
+  readonly leaseRenewIntervalMs?: number;
   readonly maxPdfPages?: number;
   readonly officeOptions?: OfficeExtractOptions;
   readonly doclingFetchImpl?: typeof fetch;
@@ -339,72 +623,145 @@ export type ProcessNextJobOptions = {
 };
 
 /**
- * Claim the next fair waiting job and process it. Returns `null` when no waiting job exists.
+ * Claim the next fair waiting job with a lease and process it.
+ * Returns `null` when no waiting job exists.
  */
 export const processNextDocumentJobEffect = (
   input: ProcessNextJobOptions
 ): Effect.Effect<DocumentConversionJob | null, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const claimed = yield* mutateJobStoreEffect({ orgId: input.orgId, env }, (store) => {
-      const picked = pickNextFairDocumentJob(store.jobs, store.lastServedUserId);
-      if (!picked) return { jobs: store.jobs, result: null as DocumentConversionJob | null };
-      const now = new Date().toISOString();
-      const updated: DocumentConversionJob = {
-        ...picked,
-        status: "reading",
-        attempts: picked.attempts + 1,
-        startedAt: now,
-        updatedAt: now,
-        error: undefined,
-      };
-      return {
-        jobs: store.jobs.map((j) => (j.id === picked.id ? updated : j)),
-        lastServedUserId: picked.uploaderUserId,
-        result: updated,
-      };
-    });
+    const leaseOwner = input.leaseOwner?.trim() || DEFAULT_LEASE_OWNER;
+    const leaseTtlMs = input.leaseTtlMs ?? DOCUMENT_JOB_LEASE_TTL_MS;
+    const renewEveryMs = input.leaseRenewIntervalMs ?? DOCUMENT_JOB_LEASE_RENEW_INTERVAL_MS;
+
+    // Recover any expired leases first (active leases on other replicas stay untouched).
+    yield* recoverInterruptedDocumentJobsEffect({ orgId: input.orgId, env }).pipe(
+      Effect.catch(() => Effect.succeed({ requeued: 0, failed: 0 }))
+    );
+
+    let claimed: DocumentConversionJob | null = null;
+    if (isPostgresJobsEnabled(env)) {
+      const raw = yield* Effect.tryPromise({
+        try: () =>
+          claimNextFairPostgresDocumentJob({
+            orgId: input.orgId,
+            leaseOwner,
+            leaseTtlMs,
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      claimed = isValidJob(raw) ? raw : null;
+    } else {
+      const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
+      claimed = yield* Effect.tryPromise({
+        try: () =>
+          withFileJobsLock(dir, async () => {
+            const jobs = await listJobFiles(dir);
+            const picked = pickNextFairDocumentJob(jobs, null);
+            if (!picked) return null;
+            const nowMs = Date.now();
+            const nowIso = new Date(nowMs).toISOString();
+            const leaseExpiresIso = new Date(nowMs + Math.max(1_000, leaseTtlMs)).toISOString();
+            const next: DocumentConversionJob = {
+              ...picked,
+              status: "reading",
+              attempts: picked.attempts + 1,
+              leaseOwner,
+              leaseExpiresAt: leaseExpiresIso,
+              startedAt: nowIso,
+              updatedAt: nowIso,
+              error: undefined,
+            };
+            await writeJobFileAtomic(dir, next);
+            return next;
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
 
     if (!claimed) return null;
 
     const controller = new AbortController();
     activeControllers.set(claimed.id, controller);
 
-    const vault = yield* resolveDashboardManagedHomeEffect({ orgId: input.orgId, env }).pipe(
-      Effect.mapError((e) => new Error(e.detail ?? e.reason))
-    );
+    // Renew lease periodically while reading so long OCR/Office jobs never get stolen mid-flight.
+    const renewTimer = setInterval(() => {
+      if (controller.signal.aborted) return;
+      if (isPostgresJobsEnabled(env)) {
+        void renewPostgresDocumentJobLease({
+          orgId: input.orgId,
+          jobId: claimed!.id,
+          leaseOwner,
+          leaseTtlMs,
+          env,
+        }).catch(() => undefined);
+      } else {
+        void Effect.runPromise(
+          mutateOneJobEffect({
+            orgId: input.orgId,
+            jobId: claimed!.id,
+            env,
+            change: (cur) => {
+              if (!cur || cur.status !== "reading" || cur.leaseOwner !== leaseOwner) return null;
+              const nowMs = Date.now();
+              return {
+                ...cur,
+                leaseExpiresAt: new Date(nowMs + Math.max(1_000, leaseTtlMs)).toISOString(),
+                updatedAt: new Date(nowMs).toISOString(),
+              };
+            },
+          })
+        ).catch(() => undefined);
+      }
+    }, Math.max(500, renewEveryMs));
+    renewTimer.unref?.();
+
+    const session: ManagedSession = {
+      mode: "supabase",
+      userId: claimed.uploaderUserId,
+      orgId: claimed.orgId,
+      orgName: claimed.orgId,
+      planLabel: "Managed",
+      initials: (claimed.uploaderDisplayName || "U").slice(0, 2).toUpperCase(),
+      email: claimed.uploaderEmail,
+      displayName: claimed.uploaderDisplayName,
+      role: "Member",
+    };
 
     try {
-      const stagingRel = claimed.stagingRelPath;
-      if (!stagingRel) {
-        throw new Error("missing_staged_file");
-      }
-      const stagingRoot = resolve(vault, DOCUMENT_JOBS_STAGING_FOLDER);
-      const absStaging = resolve(vault, stagingRel);
-      if (!absStaging.startsWith(`${stagingRoot}${sep}`)) {
-        throw new Error("invalid_staging_path");
-      }
-
       const rawBytes = yield* Effect.tryPromise({
-        try: async () => new Uint8Array(await readFile(absStaging)),
-        catch: () => new Error("staged_file_missing"),
+        try: () =>
+          loadStagingBytes({
+            orgId: input.orgId,
+            jobId: claimed!.id,
+            stagingRelPath: claimed!.stagingRelPath,
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
 
-      if (controller.signal.aborted) {
-        throw new Error("job_cancelled");
+      // Check cancellation BEFORE starting conversion.
+      const preCheck = yield* getDocumentJobEffect({
+        orgId: input.orgId,
+        jobId: claimed.id,
+        env,
+      });
+      if (controller.signal.aborted || !preCheck || preCheck.status === "cancelled") {
+        yield* Effect.tryPromise({
+          try: () =>
+            removeStagingBytes({
+              orgId: input.orgId,
+              jobId: claimed!.id,
+              ext: claimed!.ext,
+              stagingRelPath: claimed!.stagingRelPath,
+              env,
+            }),
+          catch: () => undefined,
+        }).pipe(Effect.ignore);
+        return preCheck ?? { ...claimed, status: "cancelled" };
       }
-
-      const session: ManagedSession = {
-        mode: "supabase",
-        userId: claimed.uploaderUserId,
-        orgId: claimed.orgId,
-        orgName: claimed.orgId,
-        planLabel: "Managed",
-        initials: (claimed.uploaderDisplayName || "U").slice(0, 2).toUpperCase(),
-        email: claimed.uploaderEmail,
-        displayName: claimed.uploaderDisplayName,
-        role: "Member",
-      };
 
       const runUpload = input.uploadImpl ?? uploadManagedMemoryFileEffect;
       const uploadOutcome = yield* runUpload({
@@ -424,34 +781,74 @@ export const processNextDocumentJobEffect = (
 
       if (uploadOutcome._tag === "Success") {
         const res = uploadOutcome.success;
-        // Re-check whether user cancelled while conversion ran.
-        const finalJob = yield* mutateJobStoreEffect({ orgId: input.orgId, env }, (store) => {
-          const cur = store.jobs.find((j) => j.id === claimed.id);
-          if (!cur || cur.status === "cancelled") {
-            return { jobs: store.jobs, result: cur ?? claimed };
-          }
-          const now = new Date().toISOString();
-          const done: DocumentConversionJob = {
-            ...cur,
-            status: "ready",
-            notePath: res.notePath,
-            uploadId: res.upload.id,
-            notice: res.upload.notice,
-            error: undefined,
-            updatedAt: now,
-            finishedAt: now,
-            stagingRelPath: undefined,
-          };
-          return {
-            jobs: store.jobs.map((j) => (j.id === claimed.id ? done : j)),
-            result: done,
-          };
+        let cancelledDuringRead = false;
+        const finalJob = yield* mutateOneJobEffect({
+          orgId: input.orgId,
+          jobId: claimed.id,
+          env,
+          change: (cur) => {
+            if (!cur || cur.status === "cancelled" || controller.signal.aborted) {
+              cancelledDuringRead = true;
+              if (!cur) return null;
+              const now = new Date().toISOString();
+              return {
+                ...cur,
+                status: "cancelled",
+                leaseOwner: undefined,
+                leaseExpiresAt: undefined,
+                notePath: undefined,
+                uploadId: undefined,
+                stagingRelPath: undefined,
+                updatedAt: now,
+                finishedAt: cur.finishedAt ?? now,
+              };
+            }
+            const now = new Date().toISOString();
+            return {
+              ...cur,
+              status: "ready",
+              leaseOwner: undefined,
+              leaseExpiresAt: undefined,
+              notePath: res.notePath,
+              uploadId: res.upload.id,
+              notice: res.upload.notice,
+              error: undefined,
+              updatedAt: now,
+              finishedAt: now,
+              stagingRelPath: undefined,
+            };
+          },
         });
+
+        // Always delete staged bytes once done or cancelled.
         yield* Effect.tryPromise({
-          try: () => removeStagedBytes(vault, stagingRel),
+          try: () =>
+            removeStagingBytes({
+              orgId: input.orgId,
+              jobId: claimed!.id,
+              ext: claimed!.ext,
+              stagingRelPath: claimed!.stagingRelPath,
+              env,
+            }),
           catch: () => undefined,
         }).pipe(Effect.ignore);
-        return finalJob;
+
+        // Item #7: if cancelled while `reading` was in flight, delete the just-created note,
+        // upload record, original file, and page pictures so nothing leaks into Memory!
+        if (cancelledDuringRead) {
+          yield* Effect.tryPromise({
+            try: () =>
+              cleanupCancelledJobArtifacts({
+                session,
+                orgId: input.orgId,
+                notePath: res.notePath,
+                env,
+              }),
+            catch: () => undefined,
+          }).pipe(Effect.ignore);
+        }
+
+        return finalJob ?? claimed;
       }
 
       const errMsg =
@@ -459,7 +856,6 @@ export const processNextDocumentJobEffect = (
           ? uploadOutcome.failure.message
           : String(uploadOutcome.failure);
 
-      // Permanent validation/security errors should not be retried blindly.
       const permanentFailure =
         controller.signal.aborted ||
         errMsg === "job_cancelled" ||
@@ -467,64 +863,75 @@ export const processNextDocumentJobEffect = (
         errMsg === "type_not_allowed" ||
         errMsg === "empty_file" ||
         errMsg === "empty_content" ||
+        errMsg.includes("isolated_converter_required") ||
         /password-protected|zip_bomb|unpacked|compression ratio|damaged|corrupt|unsafe_xml|XML entity/i.test(
           errMsg
         );
 
-      const finalJob = yield* mutateJobStoreEffect({ orgId: input.orgId, env }, (store) => {
-        const cur = store.jobs.find((j) => j.id === claimed.id);
-        if (!cur || cur.status === "cancelled") {
-          return { jobs: store.jobs, result: cur ?? claimed };
-        }
-        const now = new Date().toISOString();
-        if (!permanentFailure && cur.retries < DOCUMENT_JOB_MAX_RETRIES) {
-          const requeued: DocumentConversionJob = {
+      const finalJob = yield* mutateOneJobEffect({
+        orgId: input.orgId,
+        jobId: claimed.id,
+        env,
+        change: (cur) => {
+          if (!cur || cur.status === "cancelled") return cur;
+          const now = new Date().toISOString();
+          if (controller.signal.aborted) {
+            return {
+              ...cur,
+              status: "cancelled",
+              leaseOwner: undefined,
+              leaseExpiresAt: undefined,
+              stagingRelPath: undefined,
+              updatedAt: now,
+              finishedAt: now,
+            };
+          }
+          if (!permanentFailure && cur.retries < DOCUMENT_JOB_MAX_RETRIES) {
+            return {
+              ...cur,
+              status: "waiting",
+              retries: cur.retries + 1,
+              leaseOwner: undefined,
+              leaseExpiresAt: undefined,
+              error: errMsg,
+              updatedAt: now,
+            };
+          }
+          return {
             ...cur,
-            status: "waiting",
-            retries: cur.retries + 1,
+            status: "failed",
+            leaseOwner: undefined,
+            leaseExpiresAt: undefined,
             error: errMsg,
             updatedAt: now,
+            finishedAt: now,
           };
-          return {
-            jobs: store.jobs.map((j) => (j.id === claimed.id ? requeued : j)),
-            result: requeued,
-          };
-        }
-        const failedJob: DocumentConversionJob = {
-          ...cur,
-          status: "failed",
-          error: errMsg,
-          updatedAt: now,
-          finishedAt: now,
-        };
-        return {
-          jobs: store.jobs.map((j) => (j.id === claimed.id ? failedJob : j)),
-          result: failedJob,
-        };
+        },
       });
-      return finalJob;
+      return finalJob ?? claimed;
     } catch (cause) {
       const errMsg = cause instanceof Error ? cause.message : String(cause);
-      const finalJob = yield* mutateJobStoreEffect({ orgId: input.orgId, env }, (store) => {
-        const cur = store.jobs.find((j) => j.id === claimed.id);
-        if (!cur || cur.status === "cancelled") {
-          return { jobs: store.jobs, result: cur ?? claimed };
-        }
-        const now = new Date().toISOString();
-        const failedJob: DocumentConversionJob = {
-          ...cur,
-          status: controller.signal.aborted ? "cancelled" : "failed",
-          error: controller.signal.aborted ? undefined : errMsg,
-          updatedAt: now,
-          finishedAt: now,
-        };
-        return {
-          jobs: store.jobs.map((j) => (j.id === claimed.id ? failedJob : j)),
-          result: failedJob,
-        };
+      const finalJob = yield* mutateOneJobEffect({
+        orgId: input.orgId,
+        jobId: claimed.id,
+        env,
+        change: (cur) => {
+          if (!cur || cur.status === "cancelled") return cur;
+          const now = new Date().toISOString();
+          return {
+            ...cur,
+            status: controller.signal.aborted ? "cancelled" : "failed",
+            leaseOwner: undefined,
+            leaseExpiresAt: undefined,
+            error: controller.signal.aborted ? undefined : errMsg,
+            updatedAt: now,
+            finishedAt: now,
+          };
+        },
       });
-      return finalJob;
+      return finalJob ?? claimed;
     } finally {
+      clearInterval(renewTimer);
       activeControllers.delete(claimed.id);
     }
   });
@@ -541,43 +948,79 @@ export const cancelDocumentJobEffect = (input: {
     const controller = activeControllers.get(input.jobId);
     if (controller) controller.abort();
 
-    const cancelled = yield* mutateJobStoreEffect({ orgId: input.orgId, env }, (store) => {
-      const target = store.jobs.find((j) => j.id === input.jobId);
-      if (!target) return { jobs: store.jobs, result: null as DocumentConversionJob | null };
-      if (!input.isAdmin && target.uploaderUserId !== input.requesterUserId) {
-        return { jobs: store.jobs, result: null as DocumentConversionJob | null };
-      }
-      if (target.status === "ready") {
-        return { jobs: store.jobs, result: target };
-      }
-      const now = new Date().toISOString();
-      const updated: DocumentConversionJob = {
-        ...target,
-        status: "cancelled",
-        updatedAt: now,
-        finishedAt: now,
-        stagingRelPath: undefined,
-      };
-      return {
-        jobs: store.jobs.map((j) => (j.id === input.jobId ? updated : j)),
-        result: updated,
-      };
+    let allowed = false;
+    let existingNotePath: string | null = null;
+    let existingExt = "";
+    let existingStaging: string | undefined;
+
+    const updated = yield* mutateOneJobEffect({
+      orgId: input.orgId,
+      jobId: input.jobId,
+      env,
+      change: (target) => {
+        if (!target) return null;
+        if (!input.isAdmin && target.uploaderUserId !== input.requesterUserId) {
+          return null;
+        }
+        allowed = true;
+        existingExt = target.ext;
+        existingStaging = target.stagingRelPath;
+        if (target.status === "ready") {
+          return target;
+        }
+        if (target.notePath) existingNotePath = target.notePath;
+        const now = new Date().toISOString();
+        return {
+          ...target,
+          status: "cancelled",
+          leaseOwner: undefined,
+          leaseExpiresAt: undefined,
+          stagingRelPath: undefined,
+          updatedAt: now,
+          finishedAt: now,
+        };
+      },
     });
 
-    if (cancelled) {
-      const vault = yield* resolveDashboardManagedHomeEffect({ orgId: input.orgId, env }).pipe(
-        Effect.catch(() => Effect.succeed(null))
-      );
-      if (vault) {
-        yield* Effect.tryPromise({
-          try: () =>
-            removeStagedBytes(vault, `${DOCUMENT_JOBS_STAGING_FOLDER}/${cancelled.id}${cancelled.ext}`),
-          catch: () => undefined,
-        }).pipe(Effect.ignore);
-      }
+    if (!allowed || !updated) return null;
+
+    yield* Effect.tryPromise({
+      try: () =>
+        removeStagingBytes({
+          orgId: input.orgId,
+          jobId: updated.id,
+          ext: existingExt,
+          stagingRelPath: existingStaging,
+          env,
+        }),
+      catch: () => undefined,
+    }).pipe(Effect.ignore);
+
+    if (existingNotePath && updated.status === "cancelled") {
+      const cleanupSession: ManagedSession = {
+        mode: "supabase",
+        userId: updated.uploaderUserId,
+        orgId: updated.orgId,
+        orgName: updated.orgId,
+        planLabel: "Managed",
+        initials: "CN",
+        email: updated.uploaderEmail,
+        displayName: updated.uploaderDisplayName,
+        role: "Member",
+      };
+      yield* Effect.tryPromise({
+        try: () =>
+          cleanupCancelledJobArtifacts({
+            session: cleanupSession,
+            orgId: input.orgId,
+            notePath: existingNotePath!,
+            env,
+          }),
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
     }
 
-    return cancelled;
+    return updated;
   });
 
 export const retryDocumentJobEffect = (input: {
@@ -587,28 +1030,32 @@ export const retryDocumentJobEffect = (input: {
   readonly isAdmin?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<DocumentConversionJob | null, Error> =>
-  mutateJobStoreEffect(input, (store) => {
-    const target = store.jobs.find((j) => j.id === input.jobId);
-    if (!target) return { jobs: store.jobs, result: null as DocumentConversionJob | null };
-    if (!input.isAdmin && target.uploaderUserId !== input.requesterUserId) {
-      return { jobs: store.jobs, result: null as DocumentConversionJob | null };
-    }
-    if (target.status !== "failed" || !target.stagingRelPath) {
-      return { jobs: store.jobs, result: null as DocumentConversionJob | null };
-    }
-    const now = new Date().toISOString();
-    const updated: DocumentConversionJob = {
-      ...target,
-      status: "waiting",
-      retries: 0,
-      error: undefined,
-      updatedAt: now,
-      finishedAt: undefined,
-    };
-    return {
-      jobs: store.jobs.map((j) => (j.id === input.jobId ? updated : j)),
-      result: updated,
-    };
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    let ok = false;
+    const updated = yield* mutateOneJobEffect({
+      orgId: input.orgId,
+      jobId: input.jobId,
+      env,
+      change: (target) => {
+        if (!target) return null;
+        if (!input.isAdmin && target.uploaderUserId !== input.requesterUserId) return null;
+        if (target.status !== "failed" || !target.stagingRelPath) return null;
+        ok = true;
+        const now = new Date().toISOString();
+        return {
+          ...target,
+          status: "waiting",
+          retries: 0,
+          leaseOwner: undefined,
+          leaseExpiresAt: undefined,
+          error: undefined,
+          updatedAt: now,
+          finishedAt: undefined,
+        };
+      },
+    });
+    return ok ? updated : null;
   });
 
 export const deleteDocumentJobRecordsEffect = (input: {
@@ -620,38 +1067,59 @@ export const deleteDocumentJobRecordsEffect = (input: {
 }): Effect.Effect<number, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const { removed } = yield* mutateJobStoreEffect({ orgId: input.orgId, env }, (store) => {
-      const matched: DocumentConversionJob[] = [];
-      const kept: DocumentConversionJob[] = [];
-      for (const j of store.jobs) {
-        const hit =
-          (input.jobId && j.id === input.jobId) ||
-          (input.notePath && j.notePath === input.notePath) ||
-          (input.uploadId && j.uploadId === input.uploadId);
-        if (hit) {
-          matched.push(j);
-          const ctrl = activeControllers.get(j.id);
-          if (ctrl) ctrl.abort();
-        } else {
-          kept.push(j);
-        }
-      }
-      return { jobs: kept, result: { removed: matched } };
-    });
-
-    const vault = yield* resolveDashboardManagedHomeEffect({ orgId: input.orgId, env }).pipe(
-      Effect.catch(() => Effect.succeed(null))
+    const jobs = yield* readDocumentJobsEffect({ orgId: input.orgId, env });
+    const matched = jobs.filter(
+      (j) =>
+        (input.jobId && j.id === input.jobId) ||
+        (input.notePath && j.notePath === input.notePath) ||
+        (input.uploadId && j.uploadId === input.uploadId)
     );
-    if (vault && removed.length > 0) {
-      for (const job of removed) {
+    if (matched.length === 0) return 0;
+
+    if (isPostgresJobsEnabled(env)) {
+      for (const job of matched) {
+        const ctrl = activeControllers.get(job.id);
+        if (ctrl) ctrl.abort();
         yield* Effect.tryPromise({
-          try: () => removeStagedBytes(vault, job.stagingRelPath),
+          try: () => deletePostgresDocumentJob({ orgId: input.orgId, jobId: job.id, env }),
+          catch: () => undefined,
+        }).pipe(Effect.ignore);
+        yield* Effect.tryPromise({
+          try: () =>
+            removeStagingBytes({
+              orgId: input.orgId,
+              jobId: job.id,
+              ext: job.ext,
+              stagingRelPath: job.stagingRelPath,
+              env,
+            }),
           catch: () => undefined,
         }).pipe(Effect.ignore);
       }
+      return matched.length;
     }
 
-    return removed.length;
+    const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
+    for (const job of matched) {
+      const ctrl = activeControllers.get(job.id);
+      if (ctrl) ctrl.abort();
+      yield* Effect.tryPromise({
+        try: () => rm(join(dir, `${safeJobId(job.id)}.json`), { force: true }),
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
+      yield* Effect.tryPromise({
+        try: () =>
+          removeStagingBytes({
+            orgId: input.orgId,
+            jobId: job.id,
+            ext: job.ext,
+            stagingRelPath: job.stagingRelPath,
+            env,
+          }),
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
+    }
+    return matched.length;
   });
 
 /**
@@ -661,6 +1129,7 @@ export const deleteDocumentJobRecordsEffect = (input: {
 export function scheduleDocumentJobDrain(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly leaseOwner?: string;
 }): void {
   const key = input.orgId.trim();
   if (!key || activeDrains.has(key)) return;
@@ -675,7 +1144,11 @@ export function scheduleDocumentJobDrain(input: {
         for (;;) {
           await new Promise<void>((r) => setImmediate(r));
           const processed = await Effect.runPromise(
-            processNextDocumentJobEffect({ orgId: key, env: input.env })
+            processNextDocumentJobEffect({
+              orgId: key,
+              env: input.env,
+              leaseOwner: input.leaseOwner,
+            })
           ).catch(() => null);
           if (!processed) break;
         }
@@ -689,4 +1162,47 @@ export function scheduleDocumentJobDrain(input: {
   })();
 
   activeDrains.set(key, task);
+}
+
+/**
+ * Item #6 — Discover all orgs with waiting or expired-lease `reading` jobs on server boot,
+ * recover expired leases, and kick the background worker immediately without waiting for a
+ * new upload. Wired into `apps/dashboard/src/instrumentation.ts`.
+ */
+export async function startDocumentJobStartupRecovery(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{ readonly orgsResumed: readonly string[] }> {
+  const orgIds = new Set<string>();
+
+  if (isPostgresJobsEnabled(env)) {
+    const pgOrgs = await listPostgresOrgsWithPendingDocumentJobs(env).catch(() => [] as string[]);
+    for (const id of pgOrgs) orgIds.add(id);
+  } else {
+    const home = resolveStateHome(env);
+    const orgsRoot = join(home, "orgs");
+    const entries = await readdir(orgsRoot, { withFileTypes: true }).catch(() => []);
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const orgId = ent.name;
+      const jobsDir = join(orgsRoot, orgId, ...DOCUMENT_JOBS_DIR_SEGMENTS);
+      const jobs = await listJobFiles(jobsDir);
+      const nowMs = Date.now();
+      const hasPending = jobs.some(
+        (j) =>
+          j.status === "waiting" ||
+          (j.status === "reading" &&
+            (!j.leaseExpiresAt || Date.parse(j.leaseExpiresAt) <= nowMs))
+      );
+      if (hasPending) orgIds.add(orgId);
+    }
+  }
+
+  const resumed = [...orgIds];
+  for (const orgId of resumed) {
+    await Effect.runPromise(
+      recoverInterruptedDocumentJobsEffect({ orgId, env })
+    ).catch(() => undefined);
+    scheduleDocumentJobDrain({ orgId, env });
+  }
+  return { orgsResumed: resumed };
 }

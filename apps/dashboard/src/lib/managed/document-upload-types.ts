@@ -1,10 +1,8 @@
 /**
  * Single shared list of document upload types supported by Agent Chat, Memory, and Documents (T16 / T44).
  *
- * Per T44 Step 1 ("Offer only the types that work"), this list includes only formats verified
- * to extract cleanly on our server without external services: PDF (text, mixed, and scanned
- * with optional self-hosted Docling OCR), Word (.docx), Excel (.xlsx), PowerPoint (.pptx),
- * Markdown (.md/.markdown), and plain text (.txt).
+ * Includes PDF (text, mixed, and scanned), Word (.docx), Excel (.xlsx), PowerPoint (.pptx),
+ * scanned images (PNG, JPEG, TIFF via self-hosted Docling OCR), Markdown, and plain text.
  */
 
 export type SupportedDocumentType = {
@@ -33,10 +31,41 @@ export const SUPPORTED_DOCUMENT_UPLOAD_TYPES: readonly SupportedDocumentType[] =
     mimeTypes: ["application/vnd.openxmlformats-officedocument.presentationml.presentation"],
     label: "PowerPoint",
   },
+  { ext: ".png", mimeTypes: ["image/png"], label: "Image (PNG)" },
+  { ext: ".jpg", mimeTypes: ["image/jpeg"], label: "Image (JPEG)" },
+  { ext: ".jpeg", mimeTypes: ["image/jpeg"], label: "Image (JPEG)" },
+  { ext: ".tif", mimeTypes: ["image/tiff"], label: "Image (TIFF)" },
+  { ext: ".tiff", mimeTypes: ["image/tiff"], label: "Image (TIFF)" },
   { ext: ".md", mimeTypes: ["text/markdown", "text/x-markdown"], label: "Markdown" },
   { ext: ".markdown", mimeTypes: ["text/markdown", "text/x-markdown"], label: "Markdown" },
   { ext: ".txt", mimeTypes: ["text/plain"], label: "Text" },
 ] as const;
+
+export const IMAGE_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".tif",
+  ".tiff",
+]);
+
+export const OFFICE_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
+  ".docx",
+  ".xlsx",
+  ".pptx",
+]);
+
+export const CONVERTER_CONTAINER_EXTENSIONS: ReadonlySet<string> = new Set([
+  ".pdf",
+  ".docx",
+  ".xlsx",
+  ".pptx",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".tif",
+  ".tiff",
+]);
 
 export const SUPPORTED_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set(
   SUPPORTED_DOCUMENT_UPLOAD_TYPES.map((entry) => entry.ext)
@@ -52,7 +81,7 @@ export const SUPPORTED_DOCUMENT_ACCEPT_ATTR = SUPPORTED_DOCUMENT_UPLOAD_TYPES.ma
 ).join(",");
 
 export const SUPPORTED_DOCUMENT_LABELS_TEXT =
-  "PDF, Word, Excel, PowerPoint, Markdown, or text";
+  "PDF, Word, Excel, PowerPoint, PNG, JPEG, TIFF, Markdown, or text";
 
 export function labelForDocumentExtension(ext: string): string {
   const clean = ext.trim().toLowerCase();

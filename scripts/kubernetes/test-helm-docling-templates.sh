@@ -13,6 +13,8 @@ _LINT_SECRET=(-f manifests/charts/clawql-mcp/values-lint.yaml)
 helm template test manifests/charts/clawql-mcp --namespace clawql \
   "${_LINT_SECRET[@]}" \
   --set kyverno.imageSignaturePolicy.enabled=false \
+  --set dashboard.enabled=true \
+  --set dashboard.networkPolicy.enabled=true \
   --set documentPipeline.enabled=true \
   --set documentPipeline.docling.enabled=true \
   --set providerIngress.enabled=true \
@@ -54,6 +56,26 @@ for pattern, message in checks:
 
 if "app.kubernetes.io/component: docling" in disabled:
     print("ERROR: docling rendered when documentPipeline.docling.enabled=false")
+    sys.exit(1)
+
+docs = [d for d in enabled.split("\n---\n") if d.strip()]
+dashboard_deploys = [
+    d for d in docs
+    if "kind: Deployment" in d and "app.kubernetes.io/component: dashboard" in d
+]
+if not dashboard_deploys:
+    print("ERROR: dashboard Deployment not rendered when dashboard.enabled=true")
+    sys.exit(1)
+if "name: DOCLING_BASE_URL" not in dashboard_deploys[0]:
+    print("ERROR: dashboard Deployment missing DOCLING_BASE_URL when docling is enabled")
+    sys.exit(1)
+
+dashboard_nps = [
+    d for d in docs
+    if "kind: NetworkPolicy" in d and "app.kubernetes.io/component: dashboard" in d
+]
+if not dashboard_nps or "app.kubernetes.io/component: docling" not in dashboard_nps[0]:
+    print("ERROR: dashboard NetworkPolicy missing egress rule to docling")
     sys.exit(1)
 
 PY

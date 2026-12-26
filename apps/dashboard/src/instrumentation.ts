@@ -26,6 +26,16 @@ export async function register(): Promise<void> {
   } catch (err) {
     console.error("[dashboard] cancelled-org retention job failed to start:", err);
   }
+  if (process.env.VITEST !== "true" || process.env.CLAWQL_TEST_BOOT_DOCUMENT_JOBS === "1") {
+    try {
+      const { startDocumentJobStartupRecovery } = await import(
+        "@/lib/managed/live/document-jobs"
+      );
+      await startDocumentJobStartupRecovery();
+    } catch (err) {
+      console.error("[dashboard] document job startup recovery failed:", err);
+    }
+  }
 }
 
 export const onRequestError: Instrumentation.onRequestError = async (err, request, context) => {

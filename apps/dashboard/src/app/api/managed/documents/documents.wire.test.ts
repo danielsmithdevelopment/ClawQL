@@ -97,13 +97,19 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
       expect(posted.jobs.length).toBe(2);
       expect(posted.rejected.length).toBe(1);
 
-      // Process jobs synchronously to avoid polling races in tests.
-      while (
+      // Drain and wait for background workers started by POST to finish settling.
+      for (let i = 0; i < 40; i++) {
         await Effect.runPromise(
           processNextDocumentJobEffect({ orgId: testSession.orgId, env: process.env })
-        )
-      ) {
-        // drain
+        );
+        const jRes = await jobsRoute.GET(
+          new Request("http://127.0.0.1/api/managed/documents/jobs")
+        );
+        const jBody = (await jRes.json()) as { jobs: Array<{ status: string }> };
+        if (jBody.jobs.length === 2 && jBody.jobs.every((j) => j.status === "ready")) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
       }
 
       const listRes = await GET(

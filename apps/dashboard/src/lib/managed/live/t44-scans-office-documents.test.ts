@@ -18,6 +18,7 @@ import { readVaultTextFile } from "clawql-memory/vault/utils";
 import { Effect } from "effect";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { afterEach, describe, expect, it } from "vitest";
+import { readFile, writeFile } from "node:fs/promises";
 
 import { memorySourceHref } from "@/lib/managed/agent-chat-sources-view";
 import {
@@ -43,6 +44,7 @@ import {
 } from "@/lib/managed/live/documents";
 import { listManagedMemoryEffect } from "@/lib/managed/live/memory";
 import {
+  ISOLATED_CONVERTER_REQUIRED_ERROR,
   PDF_NEEDS_TEXT_RECOGNITION_STATUS,
   readManagedMemoryUploadRecordsEffect,
   resolveReadableOriginalDocumentEffect,
@@ -266,15 +268,24 @@ const TINY_PNG_B64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 describe("T44 — Scans, Office files, background jobs, and Documents page", () => {
-  it("supports PDF, Word, Excel, PowerPoint, Markdown, and text up to 50 MB with exact location markers", async () => {
+  it("supports PDF, Word, Excel, PowerPoint, PNG, JPEG, TIFF, Markdown, and text up to 50 MB with exact location markers", async () => {
     expect(DOCUMENT_UPLOAD_MAX_BYTES).toBe(50 * 1024 * 1024);
-    for (const ext of [".pdf", ".docx", ".xlsx", ".pptx", ".md", ".markdown", ".txt"]) {
+    for (const ext of [
+      ".pdf",
+      ".docx",
+      ".xlsx",
+      ".pptx",
+      ".png",
+      ".jpg",
+      ".jpeg",
+      ".tif",
+      ".tiff",
+      ".md",
+      ".markdown",
+      ".txt",
+    ]) {
       expect(SUPPORTED_DOCUMENT_EXTENSIONS.has(ext)).toBe(true);
     }
-    // Raw raster images are intentionally omitted without Docling OCR (T44 Step 1).
-    expect(SUPPORTED_DOCUMENT_EXTENSIONS.has(".png")).toBe(false);
-    expect(SUPPORTED_DOCUMENT_EXTENSIONS.has(".jpg")).toBe(false);
-    expect(SUPPORTED_DOCUMENT_EXTENSIONS.has(".tiff")).toBe(false);
 
     const { env, alice } = await setupOrg("org_t44_types");
 
@@ -618,18 +629,37 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
     );
     expect(job.status).toBe("waiting");
 
-    // Simulate process dying while status was `reading`.
-    const jobsPath = join(home, "orgs", alice.orgId, "Auth", "document-jobs.json");
-    await updateJsonObject(
-      jobsPath,
-      (raw) => {
-        const list = (raw?.jobs as DocumentConversionJob[]) ?? [];
-        return {
-          ...(raw ?? { version: 1, lastServedUserId: null }),
-          jobs: list.map((j) => (j.id === job.id ? { ...j, status: "reading", attempts: 1 } : j)),
-        };
-      },
-      env
+    // Simulate process holding an ACTIVE lease (must NOT be recovered) vs EXPIRED lease (MUST be recovered).
+    const jobFilePath = join(home, "orgs", alice.orgId, "Auth", "document-jobs", `${job.id}.json`);
+    const currentJob = JSON.parse(await readFile(jobFilePath, "utf8")) as DocumentConversionJob;
+    await writeFile(
+      jobFilePath,
+      JSON.stringify({
+        ...currentJob,
+        status: "reading",
+        attempts: 1,
+        leaseOwner: "server-other",
+        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      }),
+      "utf8"
+    );
+
+    const activeCheck = await Effect.runPromise(
+      recoverInterruptedDocumentJobsEffect({ orgId: alice.orgId, env })
+    );
+    expect(activeCheck.requeued).toBe(0);
+
+    // Now expire the lease (simulating server death past TTL).
+    await writeFile(
+      jobFilePath,
+      JSON.stringify({
+        ...currentJob,
+        status: "reading",
+        attempts: 1,
+        leaseOwner: "server-dead",
+        leaseExpiresAt: new Date(Date.now() - 5_000).toISOString(),
+      }),
+      "utf8"
     );
 
     const recovered = await Effect.runPromise(
@@ -847,5 +877,133 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
       })
     );
     expect(missingOrig).toBeNull();
+  });
+
+  it("routes Office/PDF/images through Docling when configured, refuses in-process unpacking in hosted mode, and cleans up notes on mid-read cancel", async () => {
+    const { home, env, alice } = await setupOrg("org_t44_isolated");
+
+    // 1. Hosted mode WITHOUT DOCLING_BASE_URL must refuse in-process Office/PDF unpacking (Item #4).
+    const hostedNoDoclingEnv: NodeJS.ProcessEnv = {
+      ...env,
+      CLAWQL_CONSOLE_SURFACE: "managed",
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_REQUIRE_ISOLATED_CONVERTER: "1",
+    };
+    delete hostedNoDoclingEnv.DOCLING_BASE_URL;
+
+    await expect(
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session: alice,
+          filename: "hosted-blocked.docx",
+          bytes: makeDocxBytes("Blocked", "Must not unpack in console process."),
+          env: hostedNoDoclingEnv,
+        })
+      )
+    ).rejects.toThrow(ISOLATED_CONVERTER_REQUIRED_ERROR);
+
+    // 2. When DOCLING_BASE_URL IS configured, Office + PNG/JPEG/TIFF route through Docling json_content (Items #1, #4, #9).
+    const doclingCalls: string[] = [];
+    const fakeDoclingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const f = form.get("files") as File;
+      doclingCalls.push(f.name);
+      return new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              pages: { "1": { page_no: 1 }, "2": { page_no: 2 } },
+              texts: [
+                { label: "section_header", text: "Docling Isolated Section", prov: [{ page_no: 1 }] },
+                {
+                  label: "text",
+                  text: `Converted remotely for ${f.name} REMOTE_PAGE2_OK.`,
+                  prov: [{ page_no: 2 }],
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const hostedWithDoclingEnv = { ...hostedNoDoclingEnv, DOCLING_BASE_URL: "http://127.0.0.1:5001" };
+    // Send arbitrary non-ZIP bytes with .docx ext — proves in-process ZIP parser was NEVER called!
+    const docxViaDocling = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "isolated.docx",
+        bytes: Buffer.from("NOT_UNPACKED_IN_PROCESS"),
+        env: hostedWithDoclingEnv,
+        doclingFetchImpl: fakeDoclingFetch,
+      })
+    );
+    expect(doclingCalls).toContain("isolated.docx");
+    const vault = join(home, "orgs", alice.orgId);
+    const docxNote = await readVaultTextFile(vault, docxViaDocling.notePath);
+    expect(docxNote).toContain("<!-- heading: Docling Isolated Section -->");
+    expect(docxNote).toContain("REMOTE_PAGE2_OK");
+
+    // PNG / JPEG / TIFF OCR through Docling stamps scan notice and stores original in Documents/.
+    const pngBytes = Buffer.from(TINY_PNG_B64, "base64");
+    const pngViaDocling = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "receipt.png",
+        bytes: pngBytes,
+        contentType: "image/png",
+        env: hostedWithDoclingEnv,
+        doclingFetchImpl: fakeDoclingFetch,
+      })
+    );
+    expect(pngViaDocling.upload.fromScan).toBe(true);
+    expect(pngViaDocling.upload.notice).toContain(SCAN_DERIVED_TEXT_NOTICE);
+    expect(pngViaDocling.originalPath).toMatch(/^Documents\/[a-f0-9]{64}\.png$/);
+
+    // 3. Mid-read cancellation race test (Item #7): cancel fires while uploadImpl is mid-flight writing a REAL note!
+    const raceJob = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "cancel-mid-read.txt",
+        bytes: Buffer.from("Secret content that must disappear on mid-read cancel."),
+        env,
+      })
+    );
+
+    let createdNotePath = "";
+    let createdOriginalPath = "";
+    const processed = await Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId: alice.orgId,
+        env,
+        uploadImpl: (uploadInput) =>
+          Effect.gen(function* () {
+            // Write the real note, original, and upload record first...
+            const res = yield* uploadManagedMemoryFileEffect(uploadInput);
+            createdNotePath = res.notePath;
+            createdOriginalPath = res.originalPath;
+            // ...then user cancels while `reading` is still finishing!
+            yield* cancelDocumentJobEffect({
+              orgId: alice.orgId,
+              jobId: raceJob.id,
+              requesterUserId: alice.userId,
+              env,
+            });
+            return res;
+          }),
+      })
+    );
+
+    expect(processed?.status).toBe("cancelled");
+    expect(processed?.notePath).toBeUndefined();
+    expect(createdNotePath).toMatch(/^Memory\/uploads\/.+\.md$/);
+    // Just-created note, original, and upload record MUST all be removed!
+    await expect(readVaultTextFile(vault, createdNotePath)).rejects.toThrow();
+    await expect(access(join(vault, createdOriginalPath))).rejects.toThrow();
+    const remainingUploads = await Effect.runPromise(
+      readManagedMemoryUploadRecordsEffect({ orgId: alice.orgId, env })
+    );
+    expect(remainingUploads.some((u) => u.notePath === createdNotePath)).toBe(false);
   });
 });

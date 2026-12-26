@@ -16,6 +16,8 @@
 #   CLAWQL_ENABLE_ANYDOC=1
 
 services:
+  # Untrusted document conversion: Docling runs strictly on an internal-only Docker
+  # network (`docling_isolated`) with zero internet egress and no published host ports.
   docling:
     image: quay.io/docling-project/docling-serve-cpu:v1.14.3
     user: "1001:1001"
@@ -36,14 +38,31 @@ services:
       DOCLING_SERVE_ENABLE_REMOTE_SERVICES: "false"
     networks:
       - docling_isolated
-    ports:
-      - "127.0.0.1:5001:5001"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:5001/health"]
       interval: 30s
       timeout: 5s
       retries: 12
       start_period: 60s
+
+  # Minimal isolated reverse proxy so local host callers can reach `http://127.0.0.1:5001`
+  # while `docling` itself remains on the `internal: true` network with zero internet egress.
+  docling-proxy:
+    image: caddy:2.8.4-alpine
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    command: ["caddy", "reverse-proxy", "--from", ":5001", "--to", "http://docling:5001"]
+    ports:
+      - "127.0.0.1:5001:5001"
+    depends_on:
+      docling:
+        condition: service_started
+    networks:
+      - default
+      - docling_isolated
 
   classifier:
     build:
