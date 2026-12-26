@@ -8,8 +8,6 @@ import {
   parseDocumentDataPolicy,
   type DocumentDataPolicy,
 } from "clawql-core/data-policy";
-import { access } from "node:fs/promises";
-import { constants } from "node:fs";
 import { Effect } from "effect";
 
 import { appendManagedAuditRuntimeStrictEffect } from "@/lib/managed/live/impersonation";
@@ -54,6 +52,7 @@ const NOT_CHOSEN_PRESENTATION_POLICY: DocumentDataPolicy = {
 export type ManagedDocumentDataPolicyBundle = {
   readonly policy: DocumentDataPolicy;
   readonly needsAdminChoice: boolean;
+  readonly policyLoadFailed?: boolean;
 };
 
 export const loadManagedDocumentDataPolicyBundleEffect = (input: {
@@ -67,21 +66,34 @@ export const loadManagedDocumentDataPolicyBundleEffect = (input: {
     if (!path) {
       return { policy: NOT_CHOSEN_PRESENTATION_POLICY, needsAdminChoice: true };
     }
-    const exists = yield* Effect.tryPromise({
-      try: () => access(path, constants.F_OK).then(() => true as const),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    }).pipe(
-      Effect.map(() => true),
-      Effect.catch(() => Effect.succeed(false))
-    );
-    if (!exists) {
-      return { policy: NOT_CHOSEN_PRESENTATION_POLICY, needsAdminChoice: true };
-    }
-    const parsed = yield* Effect.tryPromise({
+    const loadResult = yield* Effect.tryPromise({
       try: () => readJsonObjectFile(path),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    }).pipe(Effect.catch(() => Effect.succeed(null)));
-    const policy = parseDocumentDataPolicy(parsed) ?? LOCAL_ONLY_DOCUMENT_POLICY;
+    }).pipe(
+      Effect.match({
+        onFailure: () => ({ kind: "failed" as const }),
+        onSuccess: (value) => ({ kind: "ok" as const, value }),
+      })
+    );
+    if (loadResult.kind === "failed") {
+      return {
+        policy: NOT_CHOSEN_PRESENTATION_POLICY,
+        needsAdminChoice: false,
+        policyLoadFailed: true,
+      };
+    }
+    const parsed = loadResult.value;
+    if (!parsed) {
+      return { policy: NOT_CHOSEN_PRESENTATION_POLICY, needsAdminChoice: true };
+    }
+    const policy = parseDocumentDataPolicy(parsed);
+    if (!policy) {
+      return {
+        policy: NOT_CHOSEN_PRESENTATION_POLICY,
+        needsAdminChoice: false,
+        policyLoadFailed: true,
+      };
+    }
     return { policy, needsAdminChoice: policy.documents === "not_chosen" };
   });
 

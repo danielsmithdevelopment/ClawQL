@@ -6,11 +6,29 @@
  */
 import { writeJsonObjectFileAtomic, readJsonObjectFile } from "clawql-core";
 import { DATA_LOCAL_ONLY_LABEL } from "clawql-core/data-policy";
+import { syncMemoryDbFromDocuments } from "clawql-memory/db/memory-db";
+import {
+  CLAWQL_TAINTED_TAG as MEMORY_TAINTED_TAG,
+  mergeTagsOnMarkdown,
+  readIfcLabelsFromMarkdown,
+  replaceIfcLabelsOnMarkdown,
+} from "clawql-memory/edit/ifc-note-labels";
 import { executeMemoryIngestCore } from "clawql-memory/ingest/ingest";
 import { slugifyTitle } from "clawql-memory/ingest/slug";
-import { readVaultTextFile, writeVaultTextFileAtomic } from "clawql-memory/vault/utils";
+import { opaqueNoteIdForVaultPath } from "clawql-memory/visibility/admin-private";
+import {
+  canReadNoteMarkdown,
+  noteAccessFromMarkdown,
+} from "clawql-memory/visibility/can-read-note";
+import { runWithVaultRoot } from "clawql-memory/vault/config";
+import { updateProviderIndexPage } from "clawql-memory/vault/provider-index";
+import {
+  readVaultTextFile,
+  withVaultWriteLock,
+  writeVaultTextFileAtomic,
+} from "clawql-memory/vault/utils";
 import { Effect } from "effect";
-import { mkdir } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
@@ -218,55 +236,15 @@ export function isContentLengthOverUploadCap(
   return n > maxBytes + slackBytes;
 }
 
-function splitFrontmatter(raw: string): { frontmatter: string | null; body: string } {
-  if (!raw.startsWith("---\n")) return { frontmatter: null, body: raw };
-  const end = raw.indexOf("\n---\n", 4);
-  if (end === -1) return { frontmatter: null, body: raw };
-  return { frontmatter: raw.slice(4, end), body: raw.slice(end + 5) };
-}
-
 /** Stamp IFC / taint labels onto vault note frontmatter (same shape as MCP ingest). */
 export function stampConsoleUploadIfcLabels(markdown: string): string {
-  const labels = [...MEMORY_CONSOLE_UPLOAD_IFC_LABELS];
-  const { frontmatter, body } = splitFrontmatter(markdown);
-  const ifcLine = `ifc_labels: [${labels.map((l) => JSON.stringify(l)).join(", ")}]`;
-  if (!frontmatter) {
-    return [
-      "---",
-      ifcLine,
-      `tags: ["clawql-ingest", ${JSON.stringify(CLAWQL_TAINTED_TAG)}, "clawql-console-upload"]`,
-      "---",
-      "",
-      body.replace(/^\n*/, ""),
-    ].join("\n");
-  }
-  let fm = frontmatter;
-  if (/^ifc_labels:/m.test(fm)) {
-    fm = fm.replace(/^ifc_labels:\s*.+$/m, ifcLine);
-  } else {
-    fm = `${fm.trimEnd()}\n${ifcLine}`;
-  }
-  if (/^tags:/m.test(fm)) {
-    fm = fm.replace(/^tags:\s*(.+)$/m, (_full, rest: string) => {
-      const trimmed = String(rest).trim();
-      let tags: string[] = [];
-      if (trimmed.startsWith("[")) {
-        try {
-          tags = (JSON.parse(trimmed.replace(/'/g, '"')) as unknown[]).filter(
-            (t): t is string => typeof t === "string"
-          );
-        } catch {
-          tags = [];
-        }
-      }
-      if (!tags.includes(CLAWQL_TAINTED_TAG)) tags.push(CLAWQL_TAINTED_TAG);
-      if (!tags.includes("clawql-console-upload")) tags.push("clawql-console-upload");
-      return `tags: [${tags.map((t) => JSON.stringify(t)).join(", ")}]`;
-    });
-  } else {
-    fm = `${fm.trimEnd()}\ntags: ["clawql-ingest", ${JSON.stringify(CLAWQL_TAINTED_TAG)}, "clawql-console-upload"]`;
-  }
-  return `---\n${fm.trim()}\n---\n${body.replace(/^\n*/, "")}`;
+  const labels = new Set([
+    ...readIfcLabelsFromMarkdown(markdown),
+    ...MEMORY_CONSOLE_UPLOAD_IFC_LABELS,
+  ]);
+  let next = replaceIfcLabelsOnMarkdown(markdown, [...labels]);
+  next = mergeTagsOnMarkdown(next, ["clawql-ingest", MEMORY_TAINTED_TAG, "clawql-console-upload"]);
+  return next;
 }
 
 const resolveUploadsStorePathEffect = (input: {
@@ -580,37 +558,48 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function parseIfcLabelsFromFrontmatter(frontmatter: string): string[] {
-  const match = frontmatter.match(/^ifc_labels:\s*(.+)$/m);
-  if (!match) return [];
-  const raw = match[1]!.trim();
-  if (raw.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(raw.replace(/'/g, '"')) as unknown;
-      if (Array.isArray(parsed)) {
-        return parsed.filter((item): item is string => typeof item === "string" && !!item.trim());
-      }
-    } catch {
-      return [];
-    }
-  }
-  return raw ? [raw.replace(/^["']|["']$/g, "")] : [];
-}
-
 export function setUploadLocalOnlyLabel(markdown: string, enabled: boolean): string {
-  const { frontmatter, body } = splitFrontmatter(markdown);
-  const labels = new Set(frontmatter ? parseIfcLabelsFromFrontmatter(frontmatter) : []);
+  const labels = new Set(readIfcLabelsFromMarkdown(markdown));
   if (enabled) labels.add(DATA_LOCAL_ONLY_LABEL);
   else labels.delete(DATA_LOCAL_ONLY_LABEL);
-  const nextLabels = [...labels];
-  const ifcLine = `ifc_labels: [${nextLabels.map((l) => JSON.stringify(l)).join(", ")}]`;
-  if (!frontmatter) {
-    return ["---", ifcLine, "---", "", body.replace(/^\n*/, "")].join("\n");
+  return replaceIfcLabelsOnMarkdown(markdown, [...labels]);
+}
+
+async function sessionIsBillingAdmin(input: {
+  readonly session: ManagedSession;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  try {
+    await Effect.runPromise(
+      assertSessionBillingAdminEffect({
+        orgId: input.session.orgId,
+        session: input.session,
+        env: input.env,
+      })
+    );
+    return true;
+  } catch {
+    return false;
   }
-  let fm = frontmatter;
-  if (/^ifc_labels:/m.test(fm)) fm = fm.replace(/^ifc_labels:\s*.+$/m, ifcLine);
-  else fm = `${fm.trimEnd()}\n${ifcLine}`;
-  return `---\n${fm.trim()}\n---\n${body.replace(/^\n*/, "")}`;
+}
+
+async function syncVaultNoteToMemorySearch(input: {
+  readonly vault: string;
+  readonly rel: string;
+  readonly text: string;
+}): Promise<void> {
+  await runWithVaultRoot(input.vault, async () => {
+    const abs = join(input.vault, input.rel);
+    const st = await stat(abs);
+    await syncMemoryDbFromDocuments(input.vault, [
+      { path: input.rel, text: input.text, mtimeMs: st.mtimeMs },
+    ]);
+    await withVaultWriteLock(input.vault, () =>
+      updateProviderIndexPage(input.vault, {
+        lexicalUpserts: [{ path: input.rel, text: input.text }],
+      })
+    );
+  });
 }
 
 export const setManagedMemoryUploadLocalOnlyEffect = (input: {
@@ -630,27 +619,57 @@ export const setManagedMemoryUploadLocalOnlyEffect = (input: {
     const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
       Effect.mapError((e) => new Error(e.detail ?? e.reason))
     );
+    const requester = input.session.userId.trim();
+    if (!requester) return yield* Effect.fail(new Error("requester_required"));
     const raw = yield* Effect.tryPromise({
       try: () => readVaultTextFile(vault, rel),
       catch: () => new Error("note_not_found"),
     });
+    if (!canReadNoteMarkdown(raw, requester)) {
+      return yield* Effect.fail(new Error("note_not_found"));
+    }
+    const access = noteAccessFromMarkdown(raw);
+    if (access.visibility === "unreadable") {
+      return yield* Effect.fail(new Error("note_not_found"));
+    }
+    if (!input.localOnly) {
+      const requesterIsAdmin = yield* Effect.promise(() =>
+        sessionIsBillingAdmin({ session: input.session, env })
+      );
+      const owner = access.ownerUserId?.trim() ?? "";
+      if (owner) {
+        if (owner !== requester && !requesterIsAdmin) {
+          return yield* Effect.fail(new Error("not_owner"));
+        }
+      } else if (!requesterIsAdmin) {
+        return yield* Effect.fail(new Error("not_owner"));
+      }
+    }
     const stamped = setUploadLocalOnlyLabel(raw, input.localOnly);
     yield* Effect.tryPromise({
       try: () => writeVaultTextFileAtomic(vault, rel, stamped),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    const labels = parseIfcLabelsFromFrontmatter(splitFrontmatter(stamped).frontmatter ?? "");
+    yield* Effect.tryPromise({
+      try: () => syncVaultNoteToMemorySearch({ vault, rel, text: stamped }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const labels = readIfcLabelsFromMarkdown(stamped);
     const existing = yield* readManagedMemoryUploadRecordsEffect({ orgId, env });
     const next = existing.map((row) =>
       row.notePath === rel ? { ...row, labels: labels.length ? labels : row.labels } : row
     );
     yield* writeUploadRecordsEffect(next, { orgId, env });
+    const noteId = yield* Effect.tryPromise({
+      try: () => opaqueNoteIdForVaultPath({ vault, path: rel }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     yield* appendManagedAuditRuntimeEffect(
       {
         orgId,
         actor: input.session.displayName || input.session.email || "Console",
         action: "memory.upload_local_only",
-        outcome: `${rel} localOnly=${input.localOnly}`,
+        outcome: `id=${noteId}; localOnly=${input.localOnly}`,
         tone: "ok",
       },
       env

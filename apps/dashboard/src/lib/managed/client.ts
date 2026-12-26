@@ -232,6 +232,7 @@ export async function fetchManagedMemory(input?: {
 export async function fetchManagedDocumentDataPolicy(): Promise<{
   policy: import("clawql-core/data-policy").DocumentDataPolicy;
   needsAdminChoice: boolean;
+  policyLoadFailed?: boolean;
 }> {
   return getJson("/api/managed/data-policy");
 }

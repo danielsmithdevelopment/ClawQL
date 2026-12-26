@@ -5,11 +5,41 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
+  loadManagedDocumentDataPolicyBundleEffect,
   loadManagedDocumentDataPolicyEffect,
   saveManagedDocumentDataPolicyEffect,
 } from "./data-policy";
 
 describe("managed document data policy", () => {
+  it("treats a missing policy file as not chosen in the console bundle", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "clawql-data-policy-bundle-missing-"));
+    const bundle = await Effect.runPromise(
+      loadManagedDocumentDataPolicyBundleEffect({
+        orgId: "org_a",
+        env: { CLAWQL_HOME: dir, CLAWQL_MANAGED_ORG_ID: "org_a" },
+      })
+    );
+    expect(bundle.needsAdminChoice).toBe(true);
+    expect(bundle.policy.documents).toBe("not_chosen");
+    expect(bundle.policyLoadFailed).not.toBe(true);
+  });
+
+  it("marks policyLoadFailed when the stored JSON is corrupt", async () => {
+    const { mkdir, writeFile } = await import("node:fs/promises");
+    const dir = mkdtempSync(join(tmpdir(), "clawql-data-policy-bundle-bad-"));
+    const policyPath = join(dir, "orgs", "org_a", "Dashboard", "data-policy.json");
+    await mkdir(join(dir, "orgs", "org_a", "Dashboard"), { recursive: true });
+    await writeFile(policyPath, "{not-json", "utf8");
+    const bundle = await Effect.runPromise(
+      loadManagedDocumentDataPolicyBundleEffect({
+        orgId: "org_a",
+        env: { CLAWQL_HOME: dir, CLAWQL_MANAGED_ORG_ID: "org_a" },
+      })
+    );
+    expect(bundle.policyLoadFailed).toBe(true);
+    expect(bundle.policy.documents).toBe("not_chosen");
+  });
+
   it("fails closed to local_only when the file is missing", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clawql-data-policy-"));
     const policy = await Effect.runPromise(

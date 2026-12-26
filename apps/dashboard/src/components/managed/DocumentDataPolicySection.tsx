@@ -34,12 +34,18 @@ export function DocumentDataPolicySection(input: {
   const reload = useCallback(() => {
     void fetchManagedDocumentDataPolicy()
       .then((bundle) => {
+        if (bundle.policyLoadFailed) {
+          setPolicy(null);
+          setError("Could not load the policy.");
+          return;
+        }
+        setError(null);
         setPolicy(bundle.policy);
         setNeedsAdminChoice(bundle.needsAdminChoice);
         setDocuments(bundle.policy.documents);
         setProviders(bundle.policy.allowedProviders);
       })
-      .catch(() => setError("Could not load the document data policy."));
+      .catch(() => setError("Could not load the policy."));
   }, []);
 
   useEffect(() => {

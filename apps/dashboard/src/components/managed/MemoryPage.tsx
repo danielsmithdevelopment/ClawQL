@@ -113,8 +113,15 @@ export function MemoryPage() {
     loadExplorer(initialQ);
     loadUploads();
     void fetchManagedDocumentDataPolicy()
-      .then((bundle) => setNeedsAdminChoice(bundle.needsAdminChoice))
-      .catch(() => setNeedsAdminChoice(false));
+      .then((bundle) => {
+        if (bundle.policyLoadFailed) {
+          setActionError("Could not load the policy.");
+          setNeedsAdminChoice(false);
+          return;
+        }
+        setNeedsAdminChoice(bundle.needsAdminChoice);
+      })
+      .catch(() => setActionError("Could not load the policy."));
     loadAdminPrivate();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
   }, []);
