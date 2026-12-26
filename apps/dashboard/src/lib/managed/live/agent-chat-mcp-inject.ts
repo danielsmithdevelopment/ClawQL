@@ -89,7 +89,7 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
         attached: false,
         note: hosted
           ? "Ontologiql tools were not attached because the public gateway address is missing."
-          : "ClawQL MCP not attached — set CLAWQL_MANAGED_GATEWAY_URL (NativeToolGate stays off for this turn).",
+          : "Ontologiql MCP not attached — set CLAWQL_MANAGED_GATEWAY_URL (NativeToolGate stays off for this turn).",
       };
     }
     const url = `${base}/mcp`;
@@ -99,7 +99,7 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
       return {
         servers: [],
         attached: false,
-        note: "ClawQL MCP not attached — orgId and sessionId are required to mint a turn token.",
+        note: "Ontologiql MCP not attached — orgId and sessionId are required to mint a turn token.",
       };
     }
 
@@ -137,13 +137,13 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
         return {
           servers: [server],
           attached: true,
-          note: `ClawQL MCP attached with per-turn token (org+session bound, ${minted.row.expiresIn}s TTL). NativeToolGate applies to ClawQL tools, including Agent Chat environment tools that list, start, prompt, and wait on child threads. Agent-native Edit/Bash stay Outside gateway.`,
+          note: `Ontologiql MCP attached with per-turn token (org+session bound, ${minted.row.expiresIn}s TTL). NativeToolGate applies to Ontologiql tools, including Agent Chat environment tools that list, start, prompt, and wait on child threads. Agent-native Edit/Bash stay Outside gateway.`,
         };
       }
       return {
         servers: [],
         attached: false,
-        note: `ClawQL MCP not attached — turn token mint failed (${minted.reason}). Set CLAWQL_MCP_OAUTH_SIGNING_SECRET (shared with the gateway).`,
+        note: `Ontologiql MCP not attached — turn token mint failed (${minted.reason}). Set CLAWQL_MCP_OAUTH_SIGNING_SECRET (shared with the gateway).`,
       };
     }
 
@@ -158,14 +158,14 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
       return {
         servers: [server],
         attached: true,
-        note: "ClawQL MCP attached via CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC (non-production labs only — not org/session bound). Prefer CLAWQL_MCP_OAUTH_SIGNING_SECRET for per-turn mint.",
+        note: "Ontologiql MCP attached via CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC (non-production labs only — not org/session bound). Prefer CLAWQL_MCP_OAUTH_SIGNING_SECRET for per-turn mint.",
       };
     }
 
     return {
       servers: [],
       attached: false,
-      note: "ClawQL MCP not attached — set CLAWQL_MCP_OAUTH_SIGNING_SECRET (shared with the gateway) to mint a per-turn org+session token.",
+      note: "Ontologiql MCP not attached — set CLAWQL_MCP_OAUTH_SIGNING_SECRET (shared with the gateway) to mint a per-turn org+session token.",
     };
   });
 

@@ -433,7 +433,7 @@ export const SKILLS_RETIRED: readonly RetiredSkill[] = [
     reasonTone: "warn",
     reasonDetail:
       "Tried to call payments.transfer, which it was never approved for. The call was blocked and the skill retired itself.",
-    when: "Sep 18, by ClawQL",
+    when: "Sep 18, by Ontologiql",
     nextStep: "See the blocked call",
   },
   {
@@ -454,7 +454,7 @@ export const SKILLS_RETIRED: readonly RetiredSkill[] = [
     reasonTone: "warn",
     reasonDetail:
       "Due for its 90-day re-review on Sep 1, and nobody re-approved it within 14 days.",
-    when: "Sep 15, by ClawQL",
+    when: "Sep 15, by Ontologiql",
     nextStep: "Re-review",
   },
   {
@@ -1308,7 +1308,7 @@ export const AUDIT_INCIDENT = {
   summary:
     "One stored entry, wrm_4877, was changed after it was written. Found by the scheduled check at 03:15 today.",
   explanation:
-    "ClawQL doesn't edit entries. Someone with write access to the log storage, or a storage corruption, changed this one. Security contacts were alerted at 03:15. Incident inc_1005_01 is open.",
+    "Ontologiql doesn't edit entries. Someone with write access to the log storage, or a storage corruption, changed this one. Security contacts were alerted at 03:15. Incident inc_1005_01 is open.",
   written: {
     time: "Oct 4, 22:41:09",
     actor: "support-bot",
@@ -1703,7 +1703,7 @@ export const SCHEDULES = [
     id: "expiry",
     name: "Key expiry reminder",
     runs: "Every day, 07:00",
-    runsAs: "ClawQL",
+    runsAs: "Ontologiql",
     lastRun: "Done 07:00",
     lastTone: "ok" as const,
     nextRun: "Tomorrow 07:00",
@@ -1712,7 +1712,7 @@ export const SCHEDULES = [
     id: "morning",
     name: "Morning digests",
     runs: "Every day, 08:00 in each person's time zone",
-    runsAs: "ClawQL",
+    runsAs: "Ontologiql",
     lastRun: "Sent to 3 people",
     lastTone: "ok" as const,
     nextRun: "Tomorrow",
@@ -1758,7 +1758,7 @@ export const EVENT_TYPES = [
   },
   {
     event: "notification.sent",
-    when: "ClawQL posts a message, such as a digest to Slack",
+    when: "Ontologiql posts a message, such as a digest to Slack",
     subscriptions: 1,
     last24h: "157",
   },

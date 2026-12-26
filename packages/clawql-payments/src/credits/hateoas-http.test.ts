@@ -89,7 +89,7 @@ describe("credits hateoas http", () => {
       const home = await fetch(`${base}/credits`);
       expect(home.status).toBe(200);
       const homeBody = await home.text();
-      expect(homeBody).toContain("Claw");
+      expect(homeBody).toContain("Ontologi");
       expect(homeBody).toContain("Fraunces");
       expect(homeBody).toContain("Total balance");
       expect(homeBody).toContain(">Top up<");
@@ -128,7 +128,7 @@ describe("credits hateoas http", () => {
       });
       expect(html.status).toBe(200);
       const body = await html.text();
-      expect(body).toContain("Claw");
+      expect(body).toContain("Ontologi");
       expect(body).toContain("@bob");
       expect(body).toContain("$10.00");
       expect(body).toContain("htmx.org");

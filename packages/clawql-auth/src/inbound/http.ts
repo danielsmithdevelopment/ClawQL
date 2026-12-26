@@ -704,7 +704,7 @@ export function attachMcpOAuthRoutes(
             resource,
             authorizationServers: [issuer],
             scopesSupported,
-            resourceName: options.wellKnown!.resourceName ?? "ClawQL MCP",
+            resourceName: options.wellKnown!.resourceName ?? "Ontologiql MCP",
             resourceDocumentation: options.wellKnown!.resourceDocumentation,
           })
         );

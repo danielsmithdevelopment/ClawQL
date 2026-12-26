@@ -106,7 +106,7 @@ export function totpOtpauthUrl(input: {
   accountName: string;
   issuer?: string;
 }): string {
-  const issuer = encodeURIComponent(input.issuer ?? "ClawQL");
+  const issuer = encodeURIComponent(input.issuer ?? "Ontologiql");
   const account = encodeURIComponent(input.accountName);
   return `otpauth://totp/${issuer}:${account}?secret=${input.secretBase32}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
 }
