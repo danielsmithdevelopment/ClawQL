@@ -383,8 +383,19 @@ restore_postgres_scratch() {
     log "decrypted postgres dump (AES-256-GCM verified)"
   fi
   log "restoring dump into scratch CLAWQL_DRILL_PG_URL (not production)"
+  # Strip PG 17+ client header (`SET transaction_timeout = 0;`) if restoring into PG <=16.
+  local pg_major=""
+  pg_major="$(psql "$CLAWQL_DRILL_PG_URL" -Atc "SHOW server_version_num;" 2>/dev/null || true)"
+  local effective_sql="$sql_input"
+  if [[ -n "$pg_major" && "$pg_major" -lt 170000 ]] && grep -q '^SET transaction_timeout = 0;$' "$sql_input"; then
+    effective_sql="${SCRATCH}/compat-postgres.sql"
+    grep -v '^SET transaction_timeout = 0;$' "$sql_input" >"$effective_sql"
+  fi
   # Use ON_ERROR_STOP; dump expects an empty scratch DB.
-  psql "$CLAWQL_DRILL_PG_URL" -v ON_ERROR_STOP=1 -f "$sql_input" >/dev/null
+  psql "$CLAWQL_DRILL_PG_URL" -v ON_ERROR_STOP=1 -f "$effective_sql" >/dev/null
+  if [[ "$effective_sql" != "$sql_input" ]]; then
+    rm -f "$effective_sql"
+  fi
   if [[ "$sql_input" != "$PG_DUMP_OUT" ]]; then
     rm -f "$sql_input"
   fi

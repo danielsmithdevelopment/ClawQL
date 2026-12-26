@@ -886,12 +886,19 @@ async function main(): Promise<void> {
 
     // 4b. Restore Postgres dump into brand-new empty DB (preserving owners, ACLs, RLS, triggers)
     const pgRestoreStartMs = Date.now();
+    const rawDumpPath = join(restoreStage, "postgres-db.sql");
+    // Strip PG 17+ client header (`SET transaction_timeout = 0;`) when restoring into PG 16.
+    const rawDumpSql = await readFile(rawDumpPath, "utf8");
+    const compatDumpSql = rawDumpSql.replace(/^SET transaction_timeout = 0;\r?\n/gm, "");
+    if (compatDumpSql !== rawDumpSql) {
+      await writeFile(rawDumpPath, compatDumpSql, "utf8");
+    }
     await execFileAsync("psql", [
       dstBootstrapUrl,
       "-v",
       "ON_ERROR_STOP=1",
       "-f",
-      join(restoreStage, "postgres-db.sql"),
+      rawDumpPath,
     ]);
     const postgresRestoreDurationMs = Date.now() - pgRestoreStartMs;
 

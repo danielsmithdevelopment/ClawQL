@@ -76,6 +76,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq postgresql-client-16 || sudo apt-get install -y -qq postgresql-client
+          if [[ -d /usr/lib/postgresql/16/bin ]]; then
+            echo "/usr/lib/postgresql/16/bin" >> "${GITHUB_PATH}"
+            export PATH="/usr/lib/postgresql/16/bin:${PATH}"
+          fi
           pg_dump --version
           psql --version
 
