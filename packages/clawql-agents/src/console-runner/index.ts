@@ -137,14 +137,42 @@ export type { ConsoleRunnerCore, ConsoleRunnerCoreOptions, LiveSession } from ".
 export { RUNNER_DISCONNECTED, RunnerDisconnectedError, runCloudClient } from "./cloud-client.js";
 export {
   assertProjectFolderAllowed,
+  assertWorktreeMatchesStoredRecord,
   ensureProjectWorktree,
+  ensureStandaloneSessionRepo,
+  loadStoredWorktreeRecord,
+  loadStoredWorktreeRecordEffect,
   projectDisplayName,
+  readWorktreeRecord,
   runnerHome,
+  saveWorktreeRecord,
+  worktreeRecordPath,
   CustomerWorkspaceError,
   rememberSessionWorktree,
   removeSessionWorktree,
   readSessionStartCommit,
 } from "./customer-workspace.js";
+export {
+  SafeGitError,
+  WATCHED_GIT_CONFIG_EXACT_KEYS,
+  WATCHED_GIT_CONFIG_PREFIXES,
+  agentGitEnv,
+  computeGitConfigSnapshotHash,
+  diffGitConfigSnapshots,
+  isValidSafeGitConfigSnapshot,
+  isWatchedGitConfigKey,
+  readGitPointerFiles,
+  readLocalGitConfigSnapshot,
+  runGitBeforeAgent,
+  runSafeGit,
+  verifyWorktreeGitConfigUnchanged,
+} from "./safe-git.js";
+export type {
+  RunSafeGitOptions,
+  SafeGitConfigSnapshot,
+  SafeGitRecord,
+  SafeGitWorktreePointers,
+} from "./safe-git.js";
 export {
   diffSessionWorktree,
   clipDiffForEncodedEvent,

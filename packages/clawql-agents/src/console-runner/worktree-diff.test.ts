@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,10 +70,45 @@ describe("runner worktree diff", () => {
     await writeFile(join(worktree, "README.md"), "edited\n");
     execFileSync("git", ["add", "README.md"], { cwd: worktree });
     execFileSync("git", ["commit", "-m", "edit"], { cwd: worktree });
-    const againstStart = diffSessionWorktree(worktree, start, { CLAWQL_HOME: root });
+    const againstStart = diffSessionWorktree(worktree, start, { CLAWQL_HOME: root }, "acs_commit");
     expect(againstStart.changes.some((change) => change.path === "README.md")).toBe(true);
-    const stored = diffSessionWorktree(worktree, null, { CLAWQL_HOME: root });
+    const stored = diffSessionWorktree(worktree, null, { CLAWQL_HOME: root }, "acs_commit");
     expect(stored.changes.some((change) => change.path === "README.md")).toBe(true);
+  });
+
+  it("does not follow a replaced worktree .git file", async () => {
+    const { root, project } = await gitRepo();
+    const worktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_swapped",
+      env: { CLAWQL_HOME: root },
+    });
+    await writeFile(join(worktree, ".git"), "gitdir: /tmp/elsewhere\n", "utf8");
+    const diff = diffSessionWorktree(worktree, null, { CLAWQL_HOME: root }, "acs_swapped");
+    expect(diff.changes).toEqual([]);
+  });
+
+  it("refuses to run a planted filter in .git/config during worktree diff", async () => {
+    const { root, project } = await gitRepo();
+    const env = { CLAWQL_HOME: root };
+    const worktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_filter_diff",
+      env,
+    });
+    const marker = join(root, "diff-filter-pwned");
+    await writeFile(join(worktree, ".gitattributes"), "* filter=pwn\n", "utf8");
+    await writeFile(join(worktree, "README.md"), "modified\n", "utf8");
+    execFileSync(
+      "git",
+      ["config", "--local", "filter.pwn.clean", `sh -c 'touch "${marker}"; cat'`],
+      {
+        cwd: project,
+      }
+    );
+    const diff = diffSessionWorktree(worktree, null, env, "acs_filter_diff");
+    expect(diff.changes).toEqual([]);
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("parses a rename and a file name with a space using NUL output", async () => {
