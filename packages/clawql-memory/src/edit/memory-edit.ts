@@ -23,6 +23,7 @@ import {
 } from "./policy-protected-paths.js";
 import { applyExactStringReplaceEffect } from "./string-replace.js";
 import { stampIfcLabelsOnMarkdownEffect } from "./ifc-note-labels.js";
+import { canReadNoteMarkdown, requesterUserIdFromMcpContext } from "../visibility/can-read-note.js";
 
 /**
  * BB5: gateway session key — transport ALS / env, never caller `args.sessionId`.
@@ -184,6 +185,14 @@ export function executeMemoryEditEffect(
           Effect.catch(() => Effect.succeed(null as string | null))
         );
         if (existing == null) {
+          return {
+            ok: false,
+            path: rel,
+            error: `Note not found: ${rel}`,
+            code: "not_found",
+          } satisfies MemoryEditResult;
+        }
+        if (!canReadNoteMarkdown(existing, requesterUserIdFromMcpContext())) {
           return {
             ok: false,
             path: rel,

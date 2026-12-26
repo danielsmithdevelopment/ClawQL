@@ -48,7 +48,7 @@ export function LoginForm({
         throw new Error(body.error || `Sign-in failed (${res.status})`);
       }
       // Prefer server-sanitized `next` only (never the raw query param).
-      const dest = body.next || "/";
+      const dest = body.next || "/agent-chat";
       if (isManagedHomePath(dest)) prefetchManagedHome();
       router.prefetch(dest);
       setLeavingTo(dest);

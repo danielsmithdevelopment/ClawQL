@@ -96,6 +96,41 @@
       "import": "./dist/recall/search-notes.js",
       "require": "./dist/recall/search-notes.cjs"
     },
+    "./visibility/can-read-note": {
+      "types": "./dist/visibility/can-read-note.d.ts",
+      "import": "./dist/visibility/can-read-note.js",
+      "require": "./dist/visibility/can-read-note.cjs"
+    },
+    "./visibility/readable-paths": {
+      "types": "./dist/visibility/readable-paths.d.ts",
+      "import": "./dist/visibility/readable-paths.js",
+      "require": "./dist/visibility/readable-paths.cjs"
+    },
+    "./visibility/private-thread": {
+      "types": "./dist/visibility/private-thread.d.ts",
+      "import": "./dist/visibility/private-thread.js",
+      "require": "./dist/visibility/private-thread.cjs"
+    },
+    "./visibility/change-visibility": {
+      "types": "./dist/visibility/change-visibility.d.ts",
+      "import": "./dist/visibility/change-visibility.js",
+      "require": "./dist/visibility/change-visibility.cjs"
+    },
+    "./visibility/admin-private": {
+      "types": "./dist/visibility/admin-private.d.ts",
+      "import": "./dist/visibility/admin-private.js",
+      "require": "./dist/visibility/admin-private.cjs"
+    },
+    "./visibility/catalog-redact": {
+      "types": "./dist/visibility/catalog-redact.d.ts",
+      "import": "./dist/visibility/catalog-redact.js",
+      "require": "./dist/visibility/catalog-redact.cjs"
+    },
+    "./visibility/note-id": {
+      "types": "./dist/visibility/note-id.d.ts",
+      "import": "./dist/visibility/note-id.js",
+      "require": "./dist/visibility/note-id.cjs"
+    },
     "./recall/onyx-recall": {
       "types": "./dist/recall/onyx-recall.d.ts",
       "import": "./dist/recall/onyx-recall.js",

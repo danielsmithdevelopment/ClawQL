@@ -205,6 +205,7 @@ export {
   createOllamaAdapter,
   createOpenRouterAdapter,
   createOpenAiCompatibleAdapter,
+  inferenceSecretPolicyBlock,
 } from "./plugin/index.js";
 export type { OpenAiCompatProviderSpec, OpenAiCompatibleAdapterConfig } from "./plugin/index.js";
 

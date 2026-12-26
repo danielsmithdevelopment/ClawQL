@@ -294,8 +294,14 @@ export type AgentChatSession = {
   readonly projectId?: string | null;
   /** T24: thread used local-only document text. Old sessions load as false. */
   readonly localOnly?: boolean;
+  /** T43: thread used a private note or document. Guest links are refused. */
+  readonly usedPrivateNote?: boolean;
   /** Last runner event applied to this thread. Old sessions load as 0. */
   readonly runnerEventSeq?: number;
+  /** T14: where the cloud-model key came from. Launch records `"org"` only. */
+  readonly keySource?: "org" | null;
+  /** Set when Stop is requested so any dashboard replica can cancel an in-flight cloud turn. */
+  readonly turnStopRequestedAt?: string | null;
 };
 
 type JournalFile = {
@@ -563,10 +569,13 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     runnerId: normalizeOptionalString(row.runnerId),
     projectId: normalizeOptionalString(row.projectId),
     localOnly: row.localOnly === true,
+    usedPrivateNote: row.usedPrivateNote === true,
     runnerEventSeq:
       typeof row.runnerEventSeq === "number" && Number.isFinite(row.runnerEventSeq)
         ? row.runnerEventSeq
         : 0,
+    keySource: row.keySource === "org" ? "org" : null,
+    turnStopRequestedAt: normalizeOptionalString(row.turnStopRequestedAt),
   };
 }
 
@@ -929,6 +938,9 @@ export function createAgentChatSession(input: {
     runnerId: null,
     projectId: null,
     localOnly: false,
+    usedPrivateNote: false,
+    keySource: null,
+    turnStopRequestedAt: null,
   };
 }
 

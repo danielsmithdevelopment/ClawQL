@@ -271,6 +271,7 @@ export const runRemoteRunnerTurnEffect = (input: {
       orgId: orgId || input.orgId || "",
       sessionId: session.id,
       actorSub: undefined,
+      ownerUserId: session.createdByUserId,
       codingAgent: session.codingAgent,
       localModel: false,
       env: input.env,

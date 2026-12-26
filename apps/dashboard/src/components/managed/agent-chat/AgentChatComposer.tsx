@@ -428,7 +428,10 @@ export function AgentChatComposer() {
                   {providers.map((provider) => (
                     <DropdownMenuItem
                       key={provider.id}
-                      disabled={provider.models.length === 0}
+                      disabled={
+                        provider.models.length === 0 &&
+                        !(provider.kind === "cloud-model" && provider.available)
+                      }
                       data-testid={`agent-chat-provider-option-${provider.id}`}
                       onClick={() => {
                         setProviderId(provider.id);
@@ -461,6 +464,17 @@ export function AgentChatComposer() {
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+              {selectedProvider?.kind === "cloud-model" && selectedProvider.available ? (
+                <input
+                  type="text"
+                  value={modelId}
+                  onChange={(event) => setModelId(event.target.value)}
+                  placeholder="Model name"
+                  data-testid="agent-chat-cloud-model-name"
+                  className="h-8 min-w-36 rounded-md border bg-background px-2 text-sm"
+                  disabled={threadLocked}
+                />
+              ) : null}
             </div>
           </div>
           <div className="flex items-center gap-1.5">
@@ -497,6 +511,22 @@ export function AgentChatComposer() {
         </InputGroupAddon>
       </InputGroup>
       {selectedProvider && !selectedProvider.available && selectedProvider.reason ? (
+        <p className="mt-2 text-sm text-muted-foreground">
+          {selectedProvider.reason === "Add your API key" ? (
+            <>
+              Add your API key.{" "}
+              <a href="/connections" className="text-sky-700 hover:underline">
+                Connections
+              </a>
+            </>
+          ) : (
+            selectedProvider.reason
+          )}
+        </p>
+      ) : null}
+      {selectedProvider?.kind === "cloud-model" &&
+      selectedProvider.available &&
+      selectedProvider.reason ? (
         <p className="mt-2 text-sm text-muted-foreground">{selectedProvider.reason}</p>
       ) : null}
       {selectedProvider?.id === "openclaw" ? (

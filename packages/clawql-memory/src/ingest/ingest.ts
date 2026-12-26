@@ -2,7 +2,7 @@
  * memory_ingest MCP tool — writes Obsidian-compatible Markdown under the vault.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   formatEnterpriseCitationsMarkdownBlock,
   normalizeEnterpriseCitations,
@@ -22,6 +22,12 @@ import {
 } from "../okf/frontmatter.js";
 import { DEFAULT_OKF_MEMORY_TYPE } from "../okf/types.js";
 import { Effect } from "effect";
+import {
+  canReadNoteMarkdown,
+  defaultIngestAccess,
+  noteAccessFromMarkdown,
+  requesterUserIdFromMcpContext,
+} from "../visibility/can-read-note.js";
 
 export { slugifyTitle, extractIngestHashes };
 export type { EnterpriseCitation } from "./enterprise-citations.js";
@@ -99,6 +105,10 @@ export type MemoryIngestInput = {
   rebuild?: {
     embeddings?: boolean;
   };
+  /** T43: console user who owns the note. */
+  ownerUserId?: string;
+  /** T43: `org` or `private`. Missing uses the ingest default. */
+  visibility?: string;
 };
 
 /** Same shape as `memory_recall` / `loadVaultMerkleSnapshotFromDb`. */
@@ -267,7 +277,14 @@ function buildFrontmatter(title: string, input: MemoryIngestInput, when: string)
     sessionId: input.sessionId,
     verified: input.verified,
     sources: input.sources,
+    ownerUserId: input.ownerUserId,
+    visibility: input.visibility,
+    noteId: randomNoteId(),
   });
+}
+
+function randomNoteId(): string {
+  return `n_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
 }
 
 export type PreparedMemoryIngest =
@@ -312,6 +329,15 @@ async function prepareMemoryIngestEffectiveInputImpl(
   };
 
   effective = await presidioRedactMemoryIngestInput(effective);
+  const access = defaultIngestAccess({
+    visibility: effective.visibility,
+    ownerUserId: effective.ownerUserId,
+  });
+  effective = {
+    ...effective,
+    ownerUserId: access.ownerUserId,
+    visibility: access.visibility,
+  };
   return { ok: true, title, effective, fileProvenance };
 }
 
@@ -346,13 +372,15 @@ async function writeMemoryIngestPageImpl(
   const ext = useCqk ? ".cqk" : ".md";
   const folderRaw = effective.folder?.trim().toLowerCase() ?? "";
   const folder = folderRaw.replace(/[^a-z0-9_-]+/g, "").slice(0, 64);
-  const rel = folder ? `${MEMORY_DIR}/${folder}/${slug}${ext}` : `${MEMORY_DIR}/${slug}${ext}`;
+  const baseRel = folder ? `${MEMORY_DIR}/${folder}/${slug}${ext}` : `${MEMORY_DIR}/${slug}${ext}`;
   const append = effective.append !== false;
   const hash = hashIngestSection(effective);
   const when = new Date().toISOString();
 
   return withVaultWriteLock(vault, async () => {
+    let rel = baseRel;
     try {
+      rel = await resolveIngestRel(vault, baseRel, ext, effective);
       return await writeMemoryIngestPageUnderLock(
         vault,
         rel,
@@ -377,6 +405,42 @@ async function writeMemoryIngestPageImpl(
   });
 }
 
+function ingestRelWithSuffix(baseRel: string, n: number, ext: string): string {
+  if (n <= 1) return baseRel;
+  const stem = baseRel.endsWith(ext) ? baseRel.slice(0, -ext.length) : baseRel;
+  return `${stem}-${n}${ext}`;
+}
+
+/**
+ * Pick a vault path for ingest. A private save must not append to a company
+ * note. A title that belongs to another person's private note uses a new file
+ * name instead of "Note not found".
+ */
+async function resolveIngestRel(
+  vault: string,
+  baseRel: string,
+  ext: string,
+  effective: MemoryIngestInput
+): Promise<string> {
+  const requester = requesterUserIdFromMcpContext();
+  const ingestPrivate = effective.visibility === "private";
+  for (let n = 1; n <= 1000; n++) {
+    const rel = ingestRelWithSuffix(baseRel, n, ext);
+    let existing: string;
+    try {
+      existing = await readVaultTextFile(vault, rel);
+    } catch {
+      return rel;
+    }
+    if (!existing) return rel;
+    if (!canReadNoteMarkdown(existing, requester)) continue;
+    const access = noteAccessFromMarkdown(existing);
+    if (ingestPrivate && access.visibility === "org") continue;
+    return rel;
+  }
+  throw new Error("ingest_path_exhausted");
+}
+
 async function writeMemoryIngestPageUnderLock(
   vault: string,
   rel: string,
@@ -392,6 +456,15 @@ async function writeMemoryIngestPageUnderLock(
     existing = await readVaultTextFile(vault, rel);
   } catch {
     // missing file → keep existing as ""
+  }
+
+  if (existing && !canReadNoteMarkdown(existing, requesterUserIdFromMcpContext())) {
+    return {
+      ok: false,
+      path: rel,
+      error: `Note not found: ${rel}`,
+      code: "not_found",
+    };
   }
 
   if (existing && extractIngestHashes(existing).has(hash)) {

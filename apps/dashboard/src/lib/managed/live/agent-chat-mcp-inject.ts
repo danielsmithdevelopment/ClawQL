@@ -72,6 +72,8 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
   readonly actorSub?: string | null;
+  /** T43: thread owner for private notes. */
+  readonly ownerUserId?: string | null;
   readonly codingAgent?: string | null;
   readonly localModel?: boolean;
   readonly env?: NodeJS.ProcessEnv;
@@ -107,6 +109,7 @@ export const resolveAgentChatMcpInjectionEffect = (input: {
         orgId,
         sessionId,
         actorSub: input.actorSub,
+        ownerUserId: input.ownerUserId,
         aiProvider: aiProviderForConsoleAgent({
           agentId: input.codingAgent,
           localModel: input.localModel === true,

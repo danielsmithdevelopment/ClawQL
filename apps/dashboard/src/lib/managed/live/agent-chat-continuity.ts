@@ -13,6 +13,7 @@ import type {
   AgentChatRunnerKind,
   AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+import { isCloudModelProviderId } from "@/lib/managed/live/agent-chat-cloud-model";
 import { hasLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
 
 export const CONTINUITY_REMOTE_SURVIVED =
@@ -27,6 +28,9 @@ export const CONTINUITY_LOCAL_FALLBACK_LOST =
 export const CONTINUITY_LOCAL_MODEL_LOST =
   "Console restarted while this local-model turn was completing. The local turn did not survive the restart.";
 
+export const CONTINUITY_CLOUD_MODEL_LOST =
+  "Console restarted while this cloud-model turn was running. The turn did not survive the restart.";
+
 export type ContinuityVerdict = {
   readonly needed: boolean;
   readonly processSurvived: boolean;
@@ -36,6 +40,10 @@ export type ContinuityVerdict = {
 
 export function isLocalModelTurn(session: { readonly providerId?: string | null }): boolean {
   return session.providerId === "local";
+}
+
+export function isCloudModelTurn(session: { readonly providerId?: string | null }): boolean {
+  return isCloudModelProviderId(session.providerId);
 }
 
 export function continuityJournalAlreadyRecorded(
@@ -79,6 +87,14 @@ export function classifyWorkingTurnContinuity(input: {
       processSurvived: false,
       keepWorking: false,
       reason: CONTINUITY_LOCAL_MODEL_LOST,
+    };
+  }
+  if (isCloudModelProviderId(input.providerId)) {
+    return {
+      needed: true,
+      processSurvived: false,
+      keepWorking: false,
+      reason: CONTINUITY_CLOUD_MODEL_LOST,
     };
   }
   if (input.runnerKind === "remote") {
@@ -178,7 +194,11 @@ export const evaluateSessionContinuityEffect = (input: {
         envelopes: [],
       };
     }
-    if (input.session.runnerKind === "remote" && !isLocalModelTurn(input.session)) {
+    if (
+      input.session.runnerKind === "remote" &&
+      !isLocalModelTurn(input.session) &&
+      !isCloudModelTurn(input.session)
+    ) {
       const probe = yield* probeRemoteAgentProcessEffect({
         sessionId: input.session.id,
         orgId: input.orgId,

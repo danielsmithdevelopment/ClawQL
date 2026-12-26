@@ -86,6 +86,14 @@ export function modelEnvKeysForProvider(providerId: string): readonly AgentChatM
       return ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"];
     case "antigravity":
       return ["GOOGLE_API_KEY", "GEMINI_API_KEY"];
+    case "anthropic":
+      return ["ANTHROPIC_API_KEY", "CLAUDE_API_KEY"];
+    case "openai":
+      return ["OPENAI_API_KEY"];
+    case "google":
+      return ["GOOGLE_API_KEY", "GEMINI_API_KEY"];
+    case "xai":
+      return ["XAI_API_KEY"];
     default:
       return [];
   }

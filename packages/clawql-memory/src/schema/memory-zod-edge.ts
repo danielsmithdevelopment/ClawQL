@@ -114,6 +114,7 @@ export const memoryIngestToolZodShape = {
     })
     .optional()
     .describe(MEMORY_INGEST_REBUILD_DESCRIPTION),
+  visibility: z.enum(["org", "private"]).optional().describe("Who can see this note."),
 } as const;
 
 /** Zod raw shape for MCP `memory_recall` — mirrors {@link MemoryRecallInputSchema}. */

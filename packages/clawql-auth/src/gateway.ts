@@ -103,6 +103,11 @@ export type AtrClaims = {
    * Never taken from a request header, tool argument, or client name.
    */
   aiProvider?: string;
+  /**
+   * T43: person this credential acts as for private notes.
+   * API keys: creator. Turn tokens: thread owner. Older keys omit this.
+   */
+  ownerUserId?: string;
 };
 
 export type ApiKeyClaimsResolveResult =

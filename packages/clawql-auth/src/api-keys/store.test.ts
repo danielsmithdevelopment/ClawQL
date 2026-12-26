@@ -201,4 +201,17 @@ describe("IssuedApiKeyStore", () => {
     const updated = await Effect.runPromise(store.setAiProvider(marked.record.id, "local"));
     expect(updated?.aiProvider).toBe("local");
   });
+
+  it("stores ownerUserId on newly issued keys and leaves older keys without it", async () => {
+    const { store } = await tempStore();
+    const older = await Effect.runPromise(store.issue({ subjectId: "u1", orgId: "org" }));
+    expect(older.record.ownerUserId).toBeUndefined();
+    expect(store.toAtrClaims(older.record).ownerUserId).toBeUndefined();
+
+    const owned = await Effect.runPromise(
+      store.issue({ subjectId: "u2", orgId: "org", ownerUserId: "user-a" })
+    );
+    expect(owned.record.ownerUserId).toBe("user-a");
+    expect(store.toAtrClaims(owned.record).ownerUserId).toBe("user-a");
+  });
 });

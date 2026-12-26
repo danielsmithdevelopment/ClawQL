@@ -179,6 +179,13 @@ export function AgentChatPage() {
   const canRunShell = /admin|owner/i.test(managedSession.role);
   const [sessions, setSessions] = useState<ManagedAgentChatSession[]>([]);
   const [providers, setProviders] = useState<ManagedAgentChatProvider[]>([]);
+  const advertiseProviders = (
+    rows: ManagedAgentChatProvider[],
+    sessions: readonly { readonly providerId?: string | null }[]
+  ) => {
+    const usedLocal = sessions.some((session) => session.providerId === "local");
+    return rows.filter((provider) => provider.kind !== "local" || provider.available || usedLocal);
+  };
   const [providerId, setProviderId] = useState("");
   const [modelId, setModelId] = useState("");
   const [repoFullName, setRepoFullName] = useState("");
@@ -262,7 +269,9 @@ export function AgentChatPage() {
   const reload = useCallback(
     async (sessionId?: string | null) => {
       const res = await fetchManagedAgentChat(sessionId ?? undefined, { includeArchived });
-      setProviders(res.providers ?? []);
+      setProviders(
+        advertiseProviders(res.providers ?? [], res.sessions ?? (res.session ? [res.session] : []))
+      );
       setHostExecution(res.hostExecution !== false);
       if (res.session) {
         setSessions((prev) => {
@@ -321,12 +330,14 @@ export function AgentChatPage() {
         if (cancelled) return;
         const listed = sortAgentChatSessionsByAttention(res.sessions ?? []);
         setSessions(listed);
-        setProviders(res.providers ?? []);
+        const advertised = advertiseProviders(res.providers ?? [], listed);
+        setProviders(advertised);
         setHostExecution(res.hostExecution !== false);
-        const ready = (res.providers ?? []).find(
-          (provider) => provider.available && provider.models[0]
+        const ready = advertised.find((provider) => provider.available && provider.models[0]);
+        const fallback = advertised.find(
+          (provider) =>
+            Boolean(provider.models[0]) || (provider.kind === "cloud-model" && provider.available)
         );
-        const fallback = (res.providers ?? []).find((provider) => provider.models[0]);
         const initial = ready ?? fallback;
         setProviderId(initial?.id ?? "");
         setModelId(initial?.models[0] ?? "");
@@ -677,10 +688,15 @@ export function AgentChatPage() {
     selected?.providerId === boundProviderId && !composingNew && !changeAgent
       ? (selected.modelId ?? "")
       : "";
+  const cloudTyped =
+    selectedProvider?.kind === "cloud-model" &&
+    selectedProvider.available &&
+    Boolean(modelId.trim());
   const boundModelId =
-    threadModelId && selectedProvider?.models.includes(threadModelId)
+    threadModelId &&
+    (selectedProvider?.models.includes(threadModelId) || selectedProvider?.kind === "cloud-model")
       ? threadModelId
-      : modelId && selectedProvider?.models.includes(modelId)
+      : modelId && (selectedProvider?.models.includes(modelId) || cloudTyped)
         ? modelId
         : (selectedProvider?.models[0] ?? "");
   const modelChoices = selectedProvider?.models ?? [];

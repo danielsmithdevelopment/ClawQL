@@ -88,7 +88,11 @@ async function withKeyProvider<T>(req: VirtualKeyRequest, fn: () => Promise<T>):
   const keyOrg = await issuedKeyOrgFromHeaders(req.headers);
   const aiProvider = req.virtualKey?.aiProvider?.trim() || keyOrg?.aiProvider || undefined;
   return runWithMcpRequestContext(
-    { aiProvider, ...(keyOrg?.orgId ? { orgId: keyOrg.orgId, tenantId: keyOrg.orgId } : {}) },
+    {
+      aiProvider,
+      ...(keyOrg?.orgId ? { orgId: keyOrg.orgId, tenantId: keyOrg.orgId } : {}),
+      ...(keyOrg?.ownerUserId ? { ownerUserId: keyOrg.ownerUserId } : {}),
+    },
     fn
   );
 }

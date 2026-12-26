@@ -113,7 +113,7 @@ describe("POST /api/auth/session wire", () => {
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as { next?: string };
-    expect(body.next).toBe("/");
+    expect(body.next).toBe("/agent-chat");
     const setCookie =
       typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
     const access = setCookie.find((c) => c.startsWith("clawql-supabase-access-token="));
