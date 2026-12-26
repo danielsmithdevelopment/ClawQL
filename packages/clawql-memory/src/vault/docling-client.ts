@@ -362,6 +362,9 @@ export function convertViaDoclingEffect(input: {
         });
         form.append("files", blob, input.filename);
         form.append("do_ocr", input.doOcr === false ? "false" : "true");
+        if (input.doOcr !== false) {
+          form.append("ocr_engine", env.DOCLING_OCR_ENGINE?.trim() || "rapidocr");
+        }
         form.append("to_formats", "md");
         form.append("to_formats", "json");
         form.append("include_images", "true");

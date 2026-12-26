@@ -8,10 +8,12 @@ describe("Docling Serve v1 json_content parser (T44)", () => {
     const samplePng =
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     let capturedFormats: string[] = [];
+    let capturedOcrEngine: string | null = null;
 
     const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
       const form = init?.body as FormData;
       capturedFormats = form.getAll("to_formats").map(String);
+      capturedOcrEngine = form.get("ocr_engine") ? String(form.get("ocr_engine")) : null;
       return new Response(
         JSON.stringify({
           document: {
@@ -84,6 +86,7 @@ describe("Docling Serve v1 json_content parser (T44)", () => {
     );
 
     expect(capturedFormats).toEqual(["md", "json"]);
+    expect(capturedOcrEngine).toBe("rapidocr");
     expect(result.ok).toBe(true);
     expect(result.parsedFrom).toBe("json_content");
     expect(result.totalPages).toBe(3);
