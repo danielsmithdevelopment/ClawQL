@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { assertProjectFolderAllowed, ensureProjectWorktree } from "./customer-workspace.js";
 import { permissionArgumentDigest } from "./permission-digest.js";
 import { createConsoleRunnerCore, RUNNER_CANCEL_FORCE_MS } from "./session-core.js";
+import { readThreadTranscript } from "./runner-files.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   type SessionEnvelope,
@@ -58,6 +59,68 @@ async function startCore(input: {
     emit: (envelope) => seen.push(envelope),
   });
   return { core, seen };
+}
+
+async function setupGitProject(): Promise<string> {
+  const project = await mkdtemp(join(tmpdir(), "clawql-partial-project-"));
+  execFileSync("git", ["init"], { cwd: project });
+  execFileSync("git", ["config", "user.email", "dev@example.com"], { cwd: project });
+  execFileSync("git", ["config", "user.name", "Dev"], { cwd: project });
+  await writeFile(join(project, "README.md"), "base\n");
+  execFileSync("git", ["add", "README.md"], { cwd: project });
+  execFileSync("git", ["commit", "-m", "init"], { cwd: project });
+  return project;
+}
+
+function partialTurnStopAgent(finish: "hang" | "cancelled"): string {
+  const tail =
+    finish === "hang"
+      ? "global.promptId = msg.id;"
+      : `setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } }) + "\\n");
+    }, 120);`;
+  return fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      require("node:fs").writeFileSync("stopped-edit.txt", "edited");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "partial-reply" } } } }) + "\\n");
+      ${tail}
+    }`);
+}
+
+function expectStoppedTurnArtifacts(input: {
+  readonly seen: SessionEnvelope[];
+  readonly sessionId: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly promptText: string;
+}): void {
+  expect(
+    input.seen.some(
+      (row) =>
+        row.event.type === "message.append" &&
+        row.event.role === "agent" &&
+        row.event.text === "partial-reply"
+    )
+  ).toBe(true);
+  expect(
+    input.seen.some(
+      (row) => row.event.type === "change.upsert" && row.event.path === "stopped-edit.txt"
+    )
+  ).toBe(true);
+  const transcript = readThreadTranscript(input.sessionId, input.env);
+  expect(transcript.some((row) => row.role === "user" && row.text === input.promptText)).toBe(true);
+  expect(transcript.some((row) => row.role === "assistant" && row.text === "partial-reply")).toBe(
+    true
+  );
+  const idle = input.seen.filter(
+    (row) => row.event.type === "session.status" && row.event.status === "idle"
+  );
+  expect(idle).toHaveLength(1);
+  const last = input.seen[input.seen.length - 1];
+  expect(last?.event.type).toBe("session.status");
+  if (last?.event.type === "session.status") {
+    expect(last.event.status).toBe("idle");
+    expect(last.event.reason).toBe("cancelled");
+  }
 }
 
 function envelope(
@@ -597,6 +660,73 @@ describe("console runner session core", () => {
     expect(idle[0]?.event.type === "session.status" && idle[0].event.reason).toBe("cancelled");
   });
 
+  it("keeps partial reply and file changes after stop", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-stop-partial-"));
+    const project = await setupGitProject();
+    const agentPath = join(root, "fake-acp");
+    await writeFile(agentPath, partialTurnStopAgent("cancelled"), "utf8");
+    await chmod(agentPath, 0o755);
+    const env = { CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" };
+    const { core, seen } = await startCore({ root, agentPath, projectFolder: project });
+    const sessionId = "acs_stop_partial";
+    const promptText = "edit something";
+    await core.handle(
+      envelope(sessionId, 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+        projectId: "proj_app",
+      }),
+      "org_live"
+    );
+    const prompt = core.handle(
+      envelope(sessionId, 2, { type: "session.prompt", text: promptText }),
+      "org_live"
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await core.handle(envelope(sessionId, 3, { type: "session.cancel" }), "org_live");
+    await prompt;
+    expectStoppedTurnArtifacts({ seen, sessionId, env, promptText });
+  });
+
+  it(
+    "keeps partial reply and file changes after forced stop",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "clawql-core-force-partial-"));
+      const project = await setupGitProject();
+      const agentPath = join(root, "fake-acp");
+      await writeFile(agentPath, partialTurnStopAgent("hang"), "utf8");
+      await chmod(agentPath, 0o755);
+      const env = { CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" };
+      const { core, seen } = await startCore({ root, agentPath, projectFolder: project });
+      const sessionId = "acs_force_partial";
+      const promptText = "edit something";
+      await core.handle(
+        envelope(sessionId, 1, {
+          type: "session.start",
+          orgId: "org_live",
+          workspaceRoot: "",
+          codingAgent: "opencode",
+          modelId: null,
+          projectId: "proj_app",
+        }),
+        "org_live"
+      );
+      const prompt = core.handle(
+        envelope(sessionId, 2, { type: "session.prompt", text: promptText }),
+        "org_live"
+      );
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await core.handle(envelope(sessionId, 3, { type: "session.cancel" }), "org_live");
+      await new Promise((resolve) => setTimeout(resolve, RUNNER_CANCEL_FORCE_MS + 800));
+      await prompt;
+      expectStoppedTurnArtifacts({ seen, sessionId, env, promptText });
+    },
+    RUNNER_CANCEL_FORCE_MS + 5_000
+  );
+
   it("forces idle when the agent ignores cancel", async () => {
     vi.useFakeTimers();
     try {
@@ -634,9 +764,11 @@ describe("console runner session core", () => {
         (row) => row.event.type === "session.status" && row.event.status === "idle"
       );
       expect(idle.length).toBeGreaterThanOrEqual(1);
-      expect(idle.at(-1)?.event.type === "session.status" && idle.at(-1)?.event.reason).toBe(
-        "cancelled"
-      );
+      const lastIdle = idle.at(-1);
+      expect(lastIdle?.event.type).toBe("session.status");
+      if (lastIdle?.event.type === "session.status") {
+        expect(lastIdle.event.reason).toBe("cancelled");
+      }
     } finally {
       vi.useRealTimers();
     }

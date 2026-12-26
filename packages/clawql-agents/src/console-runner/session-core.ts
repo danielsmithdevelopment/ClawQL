@@ -287,11 +287,60 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
     let acceptAcpUpdates = true;
     let turnIdleEmitted = false;
+    let turnProgressSaved = false;
+    const finalizeTurnProgress = (): void => {
+      if (turnProgressSaved) return;
+      turnProgressSaved = true;
+      flushDelta();
+      appendThreadTranscript(session.sessionId, "user", text, env);
+      const reply = chunks.join("").trim();
+      if (reply) {
+        emitTo(session, {
+          type: "message.append",
+          id: messageId,
+          role: "agent",
+          text: reply,
+        });
+        appendThreadTranscript(session.sessionId, "assistant", reply, env);
+      }
+      if (mode === "customer") {
+        const startCommit = readSessionStartCommit({
+          sessionId: session.sessionId,
+          worktree: session.workspaceRoot,
+          env,
+        });
+        const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env);
+        const nextPaths = new Set(diff.changes.map((change) => change.path));
+        for (const previous of readThreadChangePaths(session.sessionId, env)) {
+          if (!nextPaths.has(previous)) {
+            emitTo(session, { type: "change.remove", path: previous });
+          }
+        }
+        for (const change of diff.changes) {
+          const clipped = clipDiffForEncodedEvent({
+            sessionId: session.sessionId,
+            seq: session.seq + 1,
+            at: nowIso(),
+            path: change.path,
+            status: change.status,
+            diff: change.diff,
+          });
+          emitTo(session, {
+            type: "change.upsert",
+            path: change.path,
+            status: change.status,
+            diff: clipped,
+          });
+        }
+        rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
+      }
+    };
     const emitTurnIdle = (reason: string | null) => {
       if (turnIdleEmitted) return;
       turnIdleEmitted = true;
       clearCancelForce(session);
       session.promptFinishIdle = null;
+      finalizeTurnProgress();
       emitTo(session, { type: "session.status", status: "idle", reason });
     };
     session.promptFinishIdle = (reason) => emitTurnIdle(reason);
@@ -470,66 +519,20 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         session.cancelReason = null;
         return;
       }
-      if (session.cancelReason) {
-        flushDelta();
-        emitTurnIdle(session.cancelReason);
-        session.cancelReason = null;
-        return;
-      }
-      flushDelta();
-      const reply = chunks.join("").trim();
-      appendThreadTranscript(session.sessionId, "user", text, env);
-      if (reply) {
-        emitTo(session, {
-          type: "message.append",
-          id: messageId,
-          role: "agent",
-          text: reply,
-        });
-        appendThreadTranscript(session.sessionId, "assistant", reply, env);
-      }
-      if (mode === "customer") {
-        const startCommit = readSessionStartCommit({
-          sessionId: session.sessionId,
-          worktree: session.workspaceRoot,
-          env,
-        });
-        const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env);
-        const nextPaths = new Set(diff.changes.map((change) => change.path));
-        for (const previous of readThreadChangePaths(session.sessionId, env)) {
-          if (!nextPaths.has(previous)) {
-            emitTo(session, { type: "change.remove", path: previous });
-          }
-        }
-        for (const change of diff.changes) {
-          const clipped = clipDiffForEncodedEvent({
-            sessionId: session.sessionId,
-            seq: session.seq + 1,
-            at: nowIso(),
-            path: change.path,
-            status: change.status,
-            diff: change.diff,
-          });
-          emitTo(session, {
-            type: "change.upsert",
-            path: change.path,
-            status: change.status,
-            diff: clipped,
-          });
-        }
-        rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
-      }
-      emitTurnIdle(session.cancelReason);
+      const idleReason = session.cancelReason;
+      emitTurnIdle(idleReason);
       session.cancelReason = null;
     } catch (error) {
-      flushDelta();
-      emitTo(session, {
-        type: "session.error",
-        code: "acp_failed",
-        message: runnerFailureText(error),
-        retryable: false,
-      });
-      emitTurnIdle(session.cancelReason);
+      if (!turnIdleEmitted) {
+        emitTo(session, {
+          type: "session.error",
+          code: "acp_failed",
+          message: runnerFailureText(error),
+          retryable: false,
+        });
+      }
+      const idleReason = session.cancelReason;
+      emitTurnIdle(idleReason);
       session.cancelReason = null;
     } finally {
       session.promptFinishIdle = null;
