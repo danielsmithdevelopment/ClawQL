@@ -18,8 +18,26 @@
 services:
   docling:
     image: quay.io/docling-project/docling-serve-cpu:v1.14.3
+    user: "1001:1001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=512m
+      - /home/docling/.cache:size=1g
+    mem_limit: 4g
+    cpus: "2.0"
+    environment:
+      DOCLING_SERVE_MAX_FILE_SIZE: "52428800"
+      DOCLING_SERVE_MAX_NUM_PAGES: "500"
+      DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "120"
+      DOCLING_SERVE_ENABLE_REMOTE_SERVICES: "false"
+    networks:
+      - docling_isolated
     ports:
-      - "5001:5001"
+      - "127.0.0.1:5001:5001"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:5001/health"]
       interval: 30s
@@ -78,3 +96,8 @@ services:
 
 volumes:
   ollama-data:
+
+networks:
+  # Untrusted document conversion: internal network with zero internet egress.
+  docling_isolated:
+    internal: true

@@ -18,7 +18,13 @@ import {
 } from "clawql-memory/edit/ifc-note-labels";
 import { executeMemoryIngestCore } from "clawql-memory/ingest/ingest";
 import { slugifyTitle } from "clawql-memory/ingest/slug";
-import { formatPageMarkedText } from "clawql-memory/recall/recall";
+import {
+  convertViaDoclingEffect,
+  extractOfficeDocumentSync,
+  formatPageMarkedText,
+  SCAN_DERIVED_TEXT_NOTICE,
+  type OfficeExtractOptions,
+} from "clawql-memory/recall/recall";
 import { opaqueNoteIdForVaultPath } from "clawql-memory/visibility/admin-private";
 import {
   canReadNoteMarkdown,
@@ -36,6 +42,7 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 import { enforceOrgPlanResource, recordOrgPlanUsage, releaseOrgMemory } from "clawql-payments";
 import {
+  DOCUMENT_UPLOAD_MAX_BYTES,
   isUnsafeInlineDocument,
   SUPPORTED_DOCUMENT_EXTENSIONS,
   SUPPORTED_DOCUMENT_MIME_TYPES,
@@ -49,8 +56,8 @@ import {
 } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
-/** Default per-file cap (matches MCP `CLAWQL_MEMORY_INGEST_FILE_MAX_BYTES`). */
-export const MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT = 10_000_000;
+/** Default per-file cap: 50 MB (T44 step 6). */
+export const MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT = DOCUMENT_UPLOAD_MAX_BYTES;
 
 /**
  * Multipart MIME overhead allowance when checking Content-Length before parse.
@@ -66,9 +73,11 @@ export const MEMORY_CONSOLE_UPLOAD_IFC_LABELS = [
 
 export const MEMORY_CONSOLE_UPLOAD_FOLDER = "uploads";
 export const MEMORY_CONSOLE_DOCUMENTS_FOLDER = "Documents";
+export const MEMORY_CONSOLE_PAGE_IMAGES_FOLDER = "Documents/pages";
 export const PDF_MIN_READABLE_CHARS = 32;
 export const PDF_NEEDS_TEXT_RECOGNITION_STATUS = "Needs text recognition";
 export const PDF_SCAN_CHAT_NOTICE = "This PDF is a scan and has not been read yet.";
+export { SCAN_DERIVED_TEXT_NOTICE };
 
 export const MEMORY_CONSOLE_UPLOAD_EXTENSIONS = SUPPORTED_DOCUMENT_EXTENSIONS;
 export const MEMORY_CONSOLE_UPLOAD_MIME_TYPES = SUPPORTED_DOCUMENT_MIME_TYPES;
@@ -120,6 +129,20 @@ export type ManagedMemoryUploadRecord = {
   readonly pagesRead?: number;
   readonly totalPages?: number;
   readonly notice?: string;
+  /** T43 visibility captured at upload time ("org" | "private"). */
+  readonly visibility?: "org" | "private";
+  /** T44: true when any text came from a scan or unreadable scan pages were detected. */
+  readonly fromScan?: boolean;
+  /** T44: 1-based page numbers that could not be read (never fabricated). */
+  readonly unreadablePages?: readonly number[];
+  /** T44: count of stored scan page pictures under `Documents/pages/<sha256>/`. */
+  readonly pageImageCount?: number;
+  /** T44: unit label for pages/slides/sheets/sections. */
+  readonly unitLabel?: "pages" | "slides" | "sheets" | "sections";
+  /** T24: true when marked `data:local-only`. */
+  readonly localOnly?: boolean;
+  /** T44: background conversion job id when uploaded through the job queue. */
+  readonly jobId?: string;
 };
 
 type UploadStore = {
@@ -320,6 +343,10 @@ export type BytesToIngestResult = {
   readonly truncated: boolean;
   readonly pagesRead?: number;
   readonly totalPages?: number;
+  readonly unitLabel?: "pages" | "slides" | "sheets" | "sections";
+  readonly fromScan?: boolean;
+  readonly unreadablePages?: readonly number[];
+  readonly pageImages?: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>;
   readonly notice?: string;
 };
 
@@ -329,16 +356,36 @@ export async function bytesToIngestDetails(input: {
   readonly bytes: Uint8Array;
   readonly maxPages?: number;
   readonly timeoutMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly signal?: AbortSignal;
+  readonly officeOptions?: OfficeExtractOptions;
+  readonly doclingFetchImpl?: typeof fetch;
 }): Promise<BytesToIngestResult> {
+  if (input.ext === ".docx" || input.ext === ".xlsx" || input.ext === ".pptx") {
+    const office = extractOfficeDocumentSync({
+      ext: input.ext,
+      bytes: input.bytes,
+      options: {
+        ...input.officeOptions,
+        timeoutMs: input.timeoutMs ?? input.officeOptions?.timeoutMs,
+      },
+    });
+    return {
+      text: office.markedText,
+      needsTextRecognition: false,
+      truncated: office.truncated,
+      pagesRead: office.unitCount,
+      totalPages: office.totalUnits,
+      unitLabel: office.unitLabel,
+      ...(office.notice ? { notice: office.notice } : {}),
+    };
+  }
+
   if (input.ext === ".pdf") {
     const extracted = await extractPdfPlaintext(input.bytes, {
       maxPages: input.maxPages,
       timeoutMs: input.timeoutMs,
     });
-    const readableChars = extracted.pages
-      .map((p) => p.text)
-      .join("")
-      .replace(/\s+/g, "").length;
     const truncationNotice =
       extracted.truncated && extracted.totalPages > 0
         ? extracted.pagesRead > 0
@@ -346,8 +393,61 @@ export async function bytesToIngestDetails(input: {
           : `Read 0 of ${extracted.totalPages} pages (limit reached).`
         : undefined;
 
+    const scannedPageNumbers = extracted.pages
+      .filter((p) => p.text.replace(/\s+/g, "").length < PDF_MIN_READABLE_CHARS)
+      .map((p) => p.page);
+
+    let mergedPages: PdfExtractedPage[] = [...extracted.pages];
+    let fromScan = false;
+    let unreadablePages: number[] = [...scannedPageNumbers];
+    const pageImages: Array<{ readonly page: number; readonly pngBytes: Uint8Array }> = [];
+
+    if (scannedPageNumbers.length > 0) {
+      const docling = await Effect.runPromise(
+        convertViaDoclingEffect({
+          filename: input.filename,
+          bytes: input.bytes,
+          contentType: "application/pdf",
+          env: input.env,
+          timeoutMs: input.timeoutMs,
+          signal: input.signal,
+          fetchImpl: input.doclingFetchImpl,
+        })
+      );
+      if (docling.ok && docling.pages.length > 0) {
+        const doclingByPage = new Map(docling.pages.map((p) => [p.page, p]));
+        const stillUnreadable: number[] = [];
+        mergedPages = extracted.pages.map((p) => {
+          const nativeLen = p.text.replace(/\s+/g, "").length;
+          if (nativeLen >= PDF_MIN_READABLE_CHARS) return p;
+          const ocr = doclingByPage.get(p.page);
+          if (ocr && ocr.text.replace(/\s+/g, "").length > 0) {
+            fromScan = true;
+            if (ocr.imagePngBase64) {
+              pageImages.push({
+                page: p.page,
+                pngBytes: new Uint8Array(Buffer.from(ocr.imagePngBase64, "base64")),
+              });
+            }
+            return {
+              page: p.page,
+              text: `${SCAN_DERIVED_TEXT_NOTICE}\n${ocr.text}`,
+            };
+          }
+          stillUnreadable.push(p.page);
+          return p;
+        });
+        unreadablePages = stillUnreadable;
+      }
+    }
+
+    const readableChars = mergedPages
+      .map((p) => p.text)
+      .join("")
+      .replace(/\s+/g, "").length;
+
     if (readableChars < PDF_MIN_READABLE_CHARS) {
-      const partial = extracted.pages
+      const partial = mergedPages
         .map((p) => p.text)
         .filter(Boolean)
         .join("\n")
@@ -356,29 +456,48 @@ export async function bytesToIngestDetails(input: {
         `PDF upload: ${input.filename}`,
         `Size: ${input.bytes.byteLength} bytes`,
         PDF_SCAN_CHAT_NOTICE,
+        SCAN_DERIVED_TEXT_NOTICE,
+        ...(unreadablePages.length > 0
+          ? [`Could not read page(s): ${unreadablePages.join(", ")}.`]
+          : []),
         ...(partial ? [`Partial text: ${partial}`] : []),
       ].join("\n");
+      const notices = [PDF_SCAN_CHAT_NOTICE, truncationNotice].filter(Boolean);
       return {
         text: stub,
         needsTextRecognition: true,
         truncated: extracted.truncated,
         pagesRead: extracted.pagesRead,
         totalPages: extracted.totalPages,
-        notice: truncationNotice
-          ? `${PDF_SCAN_CHAT_NOTICE} ${truncationNotice}`
-          : PDF_SCAN_CHAT_NOTICE,
+        unitLabel: "pages",
+        fromScan: true,
+        unreadablePages,
+        ...(pageImages.length > 0 ? { pageImages } : {}),
+        notice: notices.join(" "),
       };
     }
 
-    const nonEmptyPages = extracted.pages.filter((p) => p.text.trim().length > 0);
-    const marked = formatPageMarkedText(nonEmptyPages);
+    const nonEmptyPages = mergedPages.filter((p) => p.text.trim().length > 0);
+    const markedBase = formatPageMarkedText(nonEmptyPages);
+    const unreadableNotice =
+      unreadablePages.length > 0
+        ? `Could not read page(s): ${unreadablePages.join(", ")}.`
+        : undefined;
+    const scanBanner =
+      fromScan || unreadablePages.length > 0 ? SCAN_DERIVED_TEXT_NOTICE : undefined;
+    const marked = [scanBanner, unreadableNotice, markedBase].filter(Boolean).join("\n\n");
+    const noticeParts = [scanBanner, unreadableNotice, truncationNotice].filter(Boolean);
     return {
       text: marked,
       needsTextRecognition: false,
       truncated: extracted.truncated,
       pagesRead: extracted.pagesRead,
       totalPages: extracted.totalPages,
-      notice: truncationNotice,
+      unitLabel: "pages",
+      ...(fromScan || unreadablePages.length > 0 ? { fromScan: true } : {}),
+      ...(unreadablePages.length > 0 ? { unreadablePages } : {}),
+      ...(pageImages.length > 0 ? { pageImages } : {}),
+      ...(noticeParts.length > 0 ? { notice: noticeParts.join(" ") } : {}),
     };
   }
 
@@ -523,6 +642,35 @@ async function storeOriginalDocumentFile(input: {
   }
 }
 
+async function storeScanPageImages(input: {
+  readonly vault: string;
+  readonly sha256: string;
+  readonly pageImages: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>;
+}): Promise<number> {
+  if (input.pageImages.length === 0 || !/^[a-f0-9]{64}$/i.test(input.sha256)) return 0;
+  const dir = join(input.vault, MEMORY_CONSOLE_PAGE_IMAGES_FOLDER, input.sha256.toLowerCase());
+  await mkdir(dir, { recursive: true });
+  let count = 0;
+  for (const img of input.pageImages) {
+    if (!Number.isFinite(img.page) || img.page < 1 || img.pngBytes.byteLength === 0) continue;
+    const abs = join(dir, `page-${Math.floor(img.page)}.png`);
+    const tmp = `${abs}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    await writeFile(tmp, img.pngBytes, { mode: 0o600 });
+    await rename(tmp, abs);
+    count += 1;
+  }
+  return count;
+}
+
+async function removeScanPageImagesForSha(vault: string, sha256: string | undefined): Promise<void> {
+  const clean = sha256?.trim().toLowerCase() ?? "";
+  if (!/^[a-f0-9]{64}$/.test(clean)) return;
+  const root = resolve(vault, MEMORY_CONSOLE_PAGE_IMAGES_FOLDER);
+  const absDir = resolve(root, clean);
+  if (!absDir.startsWith(`${root}${sep}`)) return;
+  await rm(absDir, { recursive: true, force: true });
+}
+
 export const markManagedMemoryUploadErasedEffect = (input: {
   readonly orgId: string;
   readonly notePath: string;
@@ -555,7 +703,10 @@ export const markManagedMemoryUploadErasedEffect = (input: {
         const absOriginal = resolve(vault, orig);
         if (!absOriginal.startsWith(`${docsRoot}${sep}`)) continue;
         yield* Effect.tryPromise({
-          try: () => rm(absOriginal, { force: true }),
+          try: async () => {
+            await rm(absOriginal, { force: true });
+            await removeScanPageImagesForSha(vault, rec.sha256);
+          },
           catch: () => undefined,
         }).pipe(Effect.ignore);
       }
@@ -625,8 +776,18 @@ export type UploadManagedMemoryFileInput = {
   readonly env?: NodeJS.ProcessEnv;
   /** T43: default `org` ("Everyone in the company"). */
   readonly visibility?: "org" | "private";
+  /** T24: when true, stamps `data:local-only` on the vault note and upload record. */
+  readonly localOnly?: boolean;
+  /** T44: background job id when created via the document conversion job queue. */
+  readonly jobId?: string;
   /** Optional PDF extraction page cap override (tests). */
   readonly maxPdfPages?: number;
+  /** Optional Office extraction limit overrides (tests). */
+  readonly officeOptions?: OfficeExtractOptions;
+  /** Optional abort signal for cancellable background jobs. */
+  readonly signal?: AbortSignal;
+  /** Optional Docling fetch override (tests). */
+  readonly doclingFetchImpl?: typeof fetch;
   /** Optional ingest implementation override (tests). */
   readonly ingestImpl?: typeof executeMemoryIngestCore;
 };
@@ -697,6 +858,10 @@ export const uploadManagedMemoryFileEffect = (
           filename,
           bytes: input.bytes,
           maxPages: input.maxPdfPages,
+          env,
+          signal: input.signal,
+          officeOptions: input.officeOptions,
+          doclingFetchImpl: input.doclingFetchImpl,
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
@@ -719,6 +884,15 @@ export const uploadManagedMemoryFileEffect = (
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    const pageImageCount = yield* Effect.tryPromise({
+      try: () =>
+        storeScanPageImages({
+          vault,
+          sha256,
+          pageImages: details.pageImages ?? [],
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
 
     const cleanupOrphanedOriginalEffect = Effect.gen(function* () {
       const currentRecords = yield* readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
@@ -732,7 +906,10 @@ export const uploadManagedMemoryFileEffect = (
       const absOriginal = resolve(vault, originalPath);
       if (!absOriginal.startsWith(`${docsRoot}${sep}`)) return;
       yield* Effect.tryPromise({
-        try: () => rm(absOriginal, { force: true }),
+        try: async () => {
+          await rm(absOriginal, { force: true });
+          await removeScanPageImagesForSha(vault, sha256);
+        },
         catch: () => undefined,
       }).pipe(Effect.ignore);
     });
@@ -784,7 +961,10 @@ export const uploadManagedMemoryFileEffect = (
       yield* Effect.tryPromise({
         try: async () => {
           const raw = await readVaultTextFile(vault, notePath);
-          const stamped = stampConsoleUploadIfcLabels(raw);
+          let stamped = stampConsoleUploadIfcLabels(raw);
+          if (input.localOnly) {
+            stamped = setUploadLocalOnlyLabel(stamped, true);
+          }
           await writeVaultTextFileAtomic(vault, notePath, stamped);
         },
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -796,15 +976,24 @@ export const uploadManagedMemoryFileEffect = (
         return yield* Effect.fail(new Error("uploader_required"));
       }
       const now = new Date();
+      const unitWord = details.unitLabel ?? "pages";
+      const unitSingular = unitWord.replace(/s$/, "");
       const metaParts = [
         classified.ext.replace(".", "").toUpperCase(),
         formatBytes(input.bytes.byteLength),
       ];
       if (details.truncated && details.totalPages && details.pagesRead !== undefined) {
-        metaParts.push(`Pages 1–${details.pagesRead} of ${details.totalPages}`);
+        metaParts.push(`${unitWord} 1–${details.pagesRead} of ${details.totalPages}`);
       } else if (details.totalPages && details.totalPages > 0) {
-        metaParts.push(`${details.totalPages} ${details.totalPages === 1 ? "page" : "pages"}`);
+        metaParts.push(
+          `${details.totalPages} ${details.totalPages === 1 ? unitSingular : unitWord}`
+        );
       }
+      const effectiveLabels = [
+        ...MEMORY_CONSOLE_UPLOAD_IFC_LABELS,
+        CLAWQL_TAINTED_TAG,
+        ...(input.localOnly ? [DATA_LOCAL_ONLY_LABEL] : []),
+      ];
       const upload: ManagedMemoryUploadRecord = {
         id: `up_${slugifyTitle(title)}_${now.getTime().toString(36)}_${randomBytes(3).toString("hex")}`,
         file: filename,
@@ -817,12 +1006,21 @@ export const uploadManagedMemoryFileEffect = (
         tone: details.needsTextRecognition || details.truncated ? "warn" : "ok",
         source: "people",
         notePath,
-        labels: [...MEMORY_CONSOLE_UPLOAD_IFC_LABELS, CLAWQL_TAINTED_TAG],
+        labels: effectiveLabels,
         sizeBytes: input.bytes.byteLength,
         contentType: (input.contentType ?? "").split(";")[0]?.trim() || classified.ext,
         originalPath,
         sha256,
         needsTextRecognition: details.needsTextRecognition,
+        visibility: input.visibility === "private" ? "private" : "org",
+        ...(input.localOnly ? { localOnly: true } : {}),
+        ...(input.jobId ? { jobId: input.jobId } : {}),
+        ...(details.fromScan ? { fromScan: true } : {}),
+        ...(details.unreadablePages && details.unreadablePages.length > 0
+          ? { unreadablePages: details.unreadablePages }
+          : {}),
+        ...(pageImageCount > 0 ? { pageImageCount } : {}),
+        ...(details.unitLabel ? { unitLabel: details.unitLabel } : {}),
         ...(details.truncated ? { truncated: true } : {}),
         ...(details.pagesRead !== undefined ? { pagesRead: details.pagesRead } : {}),
         ...(details.totalPages !== undefined ? { totalPages: details.totalPages } : {}),
@@ -978,6 +1176,51 @@ export const resolveReadableOriginalDocumentEffect = (input: {
     };
   });
 
+/**
+ * Resolve a stored scan page picture (`Documents/pages/<sha256>/page-<N>.png`)
+ * with the same auth, org isolation, and T43 `canReadNote` checks as originals.
+ */
+export const resolveReadableScanPageImageEffect = (input: {
+  readonly orgId: string;
+  readonly requesterUserId: string | null;
+  readonly notePath?: string | null;
+  readonly uploadId?: string | null;
+  readonly page: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  { readonly bytes: Uint8Array; readonly contentType: "image/png" } | null,
+  never
+> =>
+  Effect.gen(function* () {
+    const pageNum = Math.floor(input.page);
+    if (!Number.isFinite(pageNum) || pageNum < 1) return null;
+    if (!input.requesterUserId?.trim()) return null;
+    const orig = yield* resolveReadableOriginalDocumentEffect({
+      orgId: input.orgId,
+      requesterUserId: input.requesterUserId,
+      notePath: input.notePath,
+      uploadId: input.uploadId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!orig) return null;
+    const shaMatch = /^Documents\/([a-f0-9]{64})\./i.exec(orig.originalPath);
+    if (!shaMatch) return null;
+    const sha = shaMatch[1]!.toLowerCase();
+    const vault = yield* resolveDashboardManagedHomeEffect({
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!vault) return null;
+    const root = resolve(vault, MEMORY_CONSOLE_PAGE_IMAGES_FOLDER);
+    const abs = resolve(root, sha, `page-${pageNum}.png`);
+    if (!abs.startsWith(`${root}${sep}`)) return null;
+    const bytes = yield* Effect.tryPromise({
+      try: async () => new Uint8Array(await readFile(abs)),
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null as Uint8Array | null)));
+    return bytes ? { bytes, contentType: "image/png" as const } : null;
+  });
+
 export function setUploadLocalOnlyLabel(markdown: string, enabled: boolean): string {
   const labels = new Set(readIfcLabelsFromMarkdown(markdown));
   if (enabled) labels.add(DATA_LOCAL_ONLY_LABEL);
@@ -1082,7 +1325,9 @@ export const setManagedMemoryUploadLocalOnlyEffect = (input: {
     const labels = readIfcLabelsFromMarkdown(stamped);
     yield* mutateUploadRecordsEffect({ orgId, env }, (existing) => ({
       uploads: existing.map((row) =>
-        row.notePath === rel ? { ...row, labels: labels.length ? labels : row.labels } : row
+        row.notePath === rel
+          ? { ...row, labels: labels.length ? labels : row.labels, localOnly: input.localOnly }
+          : row
       ),
       result: undefined,
     }));

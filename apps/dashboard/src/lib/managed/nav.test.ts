@@ -18,6 +18,7 @@ describe("managed nav", () => {
 
   it("shows Agent Chat and Sessions; hides Gateway, Automations, and Skills", () => {
     const hrefs = MANAGED_PRIMARY_NAV.map((i) => i.href);
+    expect(hrefs).toContain("/documents");
     expect(hrefs).toContain("/memory");
     expect(hrefs).toContain("/agent-chat");
     expect(hrefs).toContain("/sessions");
@@ -32,7 +33,7 @@ describe("managed nav", () => {
 
   it("Usage plan Included copy only lists launch-ready surfaces", () => {
     expect(MANAGED_LAUNCH_INCLUDED_SURFACES).toBe(
-      "Agent Chat, Sessions, Review, Memory, Devices, Audit, Connections, Team, Settings, Usage",
+      "Agent Chat, Sessions, Review, Documents, Memory, Devices, Audit, Connections, Team, Settings, Usage",
     );
     expect(MANAGED_LAUNCH_INCLUDED_SURFACES).not.toMatch(/Gateway|Skills|Automations/);
   });

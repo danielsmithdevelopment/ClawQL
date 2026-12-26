@@ -1,0 +1,851 @@
+/**
+ * T44 — Scans, Office files, durable background conversion queue, and Documents page tests.
+ */
+import { createServer } from "node:http";
+import { access, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deflateRawSync } from "node:zlib";
+
+import { DATA_LOCAL_ONLY_LABEL, updateJsonObject } from "clawql-core";
+import { createOrg } from "clawql-payments";
+import {
+  OfficeDocumentError,
+  SCAN_DERIVED_TEXT_NOTICE,
+  stripLocationMarkers,
+} from "clawql-memory/recall/recall";
+import { readVaultTextFile } from "clawql-memory/vault/utils";
+import { Effect } from "effect";
+import { PDFDocument, StandardFonts } from "pdf-lib";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { memorySourceHref } from "@/lib/managed/agent-chat-sources-view";
+import {
+  DOCUMENT_UPLOAD_MAX_BYTES,
+  SUPPORTED_DOCUMENT_EXTENSIONS,
+} from "@/lib/managed/document-upload-types";
+import { buildTurnContextEffect } from "@/lib/managed/live/agent-chat-context";
+import { saveManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
+import {
+  cancelDocumentJobEffect,
+  DOCUMENT_JOB_MAX_RETRIES,
+  enqueueDocumentConversionJobEffect,
+  pickNextFairDocumentJob,
+  processNextDocumentJobEffect,
+  readDocumentJobsEffect,
+  recoverInterruptedDocumentJobsEffect,
+  retryDocumentJobEffect,
+  type DocumentConversionJob,
+} from "@/lib/managed/live/document-jobs";
+import {
+  deleteManagedDocumentEffect,
+  listManagedDocumentsEffect,
+} from "@/lib/managed/live/documents";
+import { listManagedMemoryEffect } from "@/lib/managed/live/memory";
+import {
+  PDF_NEEDS_TEXT_RECOGNITION_STATUS,
+  readManagedMemoryUploadRecordsEffect,
+  resolveReadableOriginalDocumentEffect,
+  resolveReadableScanPageImageEffect,
+  uploadManagedMemoryFileEffect,
+  type ManagedMemoryUploadRecord,
+} from "@/lib/managed/live/memory-upload";
+import type { ManagedSession } from "@/lib/managed/session";
+
+const cleanupDirs: string[] = [];
+
+afterEach(async () => {
+  while (cleanupDirs.length > 0) {
+    const dir = cleanupDirs.pop()!;
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+function crc32(buf: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    crc ^= buf[i]!;
+    for (let j = 0; j < 8; j++) {
+      crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function buildZip(
+  files: ReadonlyArray<{
+    readonly name: string;
+    readonly data: Uint8Array | string;
+    readonly compress?: boolean;
+    readonly encryptedFlag?: boolean;
+  }>
+): Uint8Array {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  for (const file of files) {
+    const nameBuf = Buffer.from(file.name, "utf8");
+    const raw =
+      typeof file.data === "string" ? Buffer.from(file.data, "utf8") : Buffer.from(file.data);
+    const method = file.compress ? 8 : 0;
+    const payload = file.compress ? deflateRawSync(raw) : raw;
+    const crc = crc32(raw);
+    const flag = file.encryptedFlag ? 0x01 : 0x00;
+
+    const lh = Buffer.alloc(30);
+    lh.writeUInt32LE(0x04034b50, 0);
+    lh.writeUInt16LE(20, 4);
+    lh.writeUInt16LE(flag, 6);
+    lh.writeUInt16LE(method, 8);
+    lh.writeUInt32LE(crc, 14);
+    lh.writeUInt32LE(payload.length, 18);
+    lh.writeUInt32LE(raw.length, 22);
+    lh.writeUInt16LE(nameBuf.length, 26);
+    localParts.push(lh, nameBuf, payload);
+
+    const ch = Buffer.alloc(46);
+    ch.writeUInt32LE(0x02014b50, 0);
+    ch.writeUInt16LE(20, 4);
+    ch.writeUInt16LE(20, 6);
+    ch.writeUInt16LE(flag, 8);
+    ch.writeUInt16LE(method, 10);
+    ch.writeUInt32LE(crc, 16);
+    ch.writeUInt32LE(payload.length, 20);
+    ch.writeUInt32LE(raw.length, 24);
+    ch.writeUInt16LE(nameBuf.length, 28);
+    ch.writeUInt32LE(offset, 42);
+    centralParts.push(ch, nameBuf);
+
+    offset += lh.length + nameBuf.length + payload.length;
+  }
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+function makeDocxBytes(heading: string, body: string): Uint8Array {
+  return buildZip([
+    {
+      name: "word/document.xml",
+      data: `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Overview</w:t></w:r></w:p><w:p><w:r><w:t>General introduction.</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>${heading}</w:t></w:r></w:p><w:p><w:r><w:t>${body}</w:t></w:r></w:p></w:body></w:document>`,
+      compress: true,
+    },
+  ]);
+}
+
+function makeXlsxBytes(sheetName: string, rowNum: number, cellText: string): Uint8Array {
+  return buildZip([
+    {
+      name: "xl/workbook.xml",
+      data: `<?xml version="1.0"?><workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Summary" sheetId="1" r:id="rId1"/><sheet name="${sheetName}" sheetId="2" r:id="rId2"/></sheets></workbook>`,
+    },
+    {
+      name: "xl/_rels/workbook.xml.rels",
+      data: `<?xml version="1.0"?><Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>`,
+    },
+    {
+      name: "xl/sharedStrings.xml",
+      data: `<?xml version="1.0"?><sst><si><t>Intro</t></si><si><t>${cellText}</t></si></sst>`,
+    },
+    {
+      name: "xl/worksheets/sheet1.xml",
+      data: `<?xml version="1.0"?><worksheet><sheetData><row r="1"><c t="s"><v>0</v></c></row></sheetData></worksheet>`,
+    },
+    {
+      name: "xl/worksheets/sheet2.xml",
+      data: `<?xml version="1.0"?><worksheet><sheetData><row r="${rowNum}"><c t="s"><v>1</v></c><c><v>98500</v></c></row></sheetData></worksheet>`,
+    },
+  ]);
+}
+
+function makePptxBytes(slides: readonly string[]): Uint8Array {
+  const sldIds = slides
+    .map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 1}"/>`)
+    .join("");
+  const rels = slides
+    .map((_, i) => `<Relationship Id="rId${i + 1}" Target="slides/slide${i + 1}.xml"/>`)
+    .join("");
+  return buildZip([
+    {
+      name: "ppt/presentation.xml",
+      data: `<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst>${sldIds}</p:sldIdLst></p:presentation>`,
+    },
+    {
+      name: "ppt/_rels/presentation.xml.rels",
+      data: `<?xml version="1.0"?><Relationships>${rels}</Relationships>`,
+    },
+    ...slides.map((text, i) => ({
+      name: `ppt/slides/slide${i + 1}.xml`,
+      data: `<?xml version="1.0"?><p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:sld>`,
+    })),
+  ]);
+}
+
+async function makePdfBytes(pages: readonly string[]): Promise<Uint8Array> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (const text of pages) {
+    const p = doc.addPage([612, 792]);
+    if (text) {
+      p.drawText(text, { x: 48, y: 720, size: 12, font });
+    }
+  }
+  return new Uint8Array(await doc.save());
+}
+
+async function setupOrg(orgId = "org_t44"): Promise<{
+  readonly home: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly alice: ManagedSession;
+  readonly bob: ManagedSession;
+}> {
+  const home = await mkdtemp(join(tmpdir(), "clawql-t44-"));
+  cleanupDirs.push(home);
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    CLAWQL_HOME: home,
+    CLAWQL_MANAGED_MULTI_TENANT: "1",
+    CLAWQL_MANAGED_DATA_SOURCE: "live",
+    CLAWQL_MEMORY_DB: "0",
+    CLAWQL_HOSTED_BILLING: "0",
+  };
+  delete env.CLAWQL_STATE_DATABASE_URL;
+  delete env.DOCLING_BASE_URL;
+
+  const alice: ManagedSession = {
+    mode: "mock",
+    userId: "user_alice",
+    orgId,
+    orgName: orgId,
+    planLabel: "Team plan",
+    initials: "AA",
+    email: "alice@example.com",
+    displayName: "Alice Admin",
+    role: "Org admin",
+  };
+  const bob: ManagedSession = {
+    mode: "mock",
+    userId: "user_bob",
+    orgId,
+    orgName: orgId,
+    planLabel: "Team plan",
+    initials: "BM",
+    email: "bob@example.com",
+    displayName: "Bob Member",
+    role: "Member",
+  };
+
+  await createOrg(
+    {
+      orgId,
+      billingAdminTenantId: alice.userId,
+      planId: "internal",
+    },
+    { ...env, CLAWQL_CREDITS_ENABLED: "1" }
+  );
+
+  await Effect.runPromise(
+    saveManagedDocumentDataPolicyEffect({
+      session: alice,
+      documents: "cloud_allowed",
+      allowedProviders: ["anthropic"],
+      env,
+    })
+  );
+
+  return { home, env, alice, bob };
+}
+
+// 1x1 valid PNG (base64) for scan page picture tests
+const TINY_PNG_B64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+describe("T44 — Scans, Office files, background jobs, and Documents page", () => {
+  it("supports PDF, Word, Excel, PowerPoint, Markdown, and text up to 50 MB with exact location markers", async () => {
+    expect(DOCUMENT_UPLOAD_MAX_BYTES).toBe(50 * 1024 * 1024);
+    for (const ext of [".pdf", ".docx", ".xlsx", ".pptx", ".md", ".markdown", ".txt"]) {
+      expect(SUPPORTED_DOCUMENT_EXTENSIONS.has(ext)).toBe(true);
+    }
+    // Raw raster images are intentionally omitted without Docling OCR (T44 Step 1).
+    expect(SUPPORTED_DOCUMENT_EXTENSIONS.has(".png")).toBe(false);
+    expect(SUPPORTED_DOCUMENT_EXTENSIONS.has(".jpg")).toBe(false);
+    expect(SUPPORTED_DOCUMENT_EXTENSIONS.has(".tiff")).toBe(false);
+
+    const { env, alice } = await setupOrg("org_t44_types");
+
+    const docxUp = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "msa-contract.docx",
+        bytes: makeDocxBytes("Indemnification", "Liability cap is 12 months under DOCX_CAP_12M."),
+        env,
+      })
+    );
+    const xlsxUp = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "q4-budget.xlsx",
+        bytes: makeXlsxBytes("Q4 Budget", 14, "XLSX_HOSTING_98500"),
+        env,
+      })
+    );
+    const pptxUp = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "board-deck.pptx",
+        bytes: makePptxBytes([
+          "Welcome Slide",
+          "Revenue Summary",
+          "Renewal target date is PPTX_OCT_15.",
+        ]),
+        env,
+      })
+    );
+    const pdfUp = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "handbook.pdf",
+        bytes: await makePdfBytes([
+          "Page 1 Welcome to the employee handbook overview.",
+          "Page 2 Vacation policy gives 25 days under PDF_PTO_25.",
+        ]),
+        env,
+      })
+    );
+
+    const docxCtx = await Effect.runPromise(
+      buildTurnContextEffect({
+        orgId: alice.orgId,
+        userId: alice.userId,
+        sessionId: "sess_docx",
+        query: "DOCX_CAP_12M liability cap",
+        attachedNotePaths: [docxUp.notePath],
+        destination: "cloud-model",
+        provider: "anthropic",
+        env,
+      })
+    );
+    expect(docxCtx.sources[0]?.location, `docxCtx=${JSON.stringify(docxCtx)}`).toBe(
+      "Heading: Indemnification"
+    );
+    expect(docxCtx.contextText).not.toContain("<!-- heading:");
+    expect(memorySourceHref(docxCtx.sources[0]!)).toContain("loc=Heading");
+    expect(memorySourceHref(docxCtx.sources[0]!)).toContain("#passage=");
+    expect(memorySourceHref(docxCtx.sources[0]!)).not.toContain("?passage=");
+
+    const xlsxCtx = await Effect.runPromise(
+      buildTurnContextEffect({
+        orgId: alice.orgId,
+        userId: alice.userId,
+        sessionId: "sess_xlsx",
+        query: "XLSX_HOSTING_98500",
+        attachedNotePaths: [xlsxUp.notePath],
+        destination: "cloud-model",
+        provider: "anthropic",
+        env,
+      })
+    );
+    expect(xlsxCtx.sources[0]?.location).toBe("Sheet Q4 Budget, row 14");
+    expect(xlsxCtx.contextText).not.toContain("<!-- sheet:");
+    expect(memorySourceHref(xlsxCtx.sources[0]!)).toContain("loc=Sheet+Q4+Budget");
+
+    const pptxCtx = await Effect.runPromise(
+      buildTurnContextEffect({
+        orgId: alice.orgId,
+        userId: alice.userId,
+        sessionId: "sess_pptx",
+        query: "PPTX_OCT_15 renewal",
+        attachedNotePaths: [pptxUp.notePath],
+        destination: "cloud-model",
+        provider: "anthropic",
+        env,
+      })
+    );
+    expect(pptxCtx.sources[0]?.page).toBe(3);
+    expect(pptxCtx.sources[0]?.location).toBe("Slide 3");
+    expect(pptxCtx.contextText).not.toContain("<!-- slide:");
+
+    const pdfCtx = await Effect.runPromise(
+      buildTurnContextEffect({
+        orgId: alice.orgId,
+        userId: alice.userId,
+        sessionId: "sess_pdf",
+        query: "PDF_PTO_25 vacation",
+        attachedNotePaths: [pdfUp.notePath],
+        destination: "cloud-model",
+        provider: "anthropic",
+        env,
+      })
+    );
+    expect(pdfCtx.sources[0]?.page).toBe(2);
+    expect(pdfCtx.contextText).not.toContain("<!-- page:");
+  });
+
+  it("handles scanned PDF without Docling honestly and with self-hosted Docling OCR + scan page pictures + delete cleanup", async () => {
+    const { home, env, alice, bob } = await setupOrg("org_t44_scan");
+    const scannedPdf = await makePdfBytes(["", ""]);
+
+    // 1. Without DOCLING_BASE_URL: honest Needs text recognition + scan notice, never fabricates text.
+    const noOcr = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "invoice-scan.pdf",
+        bytes: scannedPdf,
+        env,
+      })
+    );
+    expect(noOcr.needsTextRecognition).toBe(true);
+    expect(noOcr.upload.status).toBe(PDF_NEEDS_TEXT_RECOGNITION_STATUS);
+    expect(noOcr.upload.fromScan).toBe(true);
+    expect(noOcr.upload.unreadablePages).toEqual([1, 2]);
+    expect(noOcr.notice).toContain("This PDF is a scan and has not been read yet.");
+    const noOcrVault = join(home, "orgs", alice.orgId);
+    expect(await readVaultTextFile(noOcrVault, noOcr.notePath)).toContain(SCAN_DERIVED_TEXT_NOTICE);
+
+    // 2. With self-hosted DOCLING_BASE_URL: OCR reads page 1, page 2 still unreadable -> marked + page picture saved!
+    const doclingEnv = { ...env, DOCLING_BASE_URL: "http://127.0.0.1:5001" };
+    const fakeDoclingFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          document: {
+            pages: [
+              {
+                page_no: 1,
+                text: "Scanned Invoice #8841 Total Due $4,500 under SCAN_OCR_8841.",
+                image_png_base64: TINY_PNG_B64,
+              },
+              { page_no: 2, text: "" },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const withOcr = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "invoice-scan-ocr.pdf",
+        bytes: scannedPdf,
+        visibility: "private",
+        localOnly: true,
+        env: doclingEnv,
+        doclingFetchImpl: fakeDoclingFetch,
+      })
+    );
+
+    expect(withOcr.needsTextRecognition).toBe(false);
+    expect(withOcr.upload.fromScan).toBe(true);
+    expect(withOcr.upload.unreadablePages).toEqual([2]);
+    expect(withOcr.upload.pageImageCount).toBe(1);
+    expect(withOcr.upload.notice).toContain(SCAN_DERIVED_TEXT_NOTICE);
+    expect(withOcr.upload.notice).toContain("Could not read page(s): 2");
+
+    // Verify scan page picture is served to owner Alice and refused to Bob (T43 private!).
+    const imgAlice = await Effect.runPromise(
+      resolveReadableScanPageImageEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        notePath: withOcr.notePath,
+        page: 1,
+        env: doclingEnv,
+      })
+    );
+    expect(imgAlice?.bytes.byteLength).toBeGreaterThan(20);
+
+    const imgBob = await Effect.runPromise(
+      resolveReadableScanPageImageEffect({
+        orgId: bob.orgId,
+        requesterUserId: bob.userId,
+        notePath: withOcr.notePath,
+        page: 1,
+        env: doclingEnv,
+      })
+    );
+    expect(imgBob).toBeNull();
+
+    // Verify private + local-only are preserved on the Documents page.
+    const docsAsAlice = await Effect.runPromise(
+      listManagedDocumentsEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        env: doclingEnv,
+      })
+    );
+    const privateRow = docsAsAlice.documents.find((d) => d.notePath === withOcr.notePath);
+    expect(privateRow?.visibilityLabel).toBe("Only me");
+    expect(privateRow?.cloudModelsAllowed).toBe(false);
+    expect(privateRow?.cloudModelsLabel).toBe("Local only");
+    expect(privateRow?.fromScan).toBe(true);
+
+    const docsAsBob = await Effect.runPromise(
+      listManagedDocumentsEffect({
+        orgId: bob.orgId,
+        requesterUserId: bob.userId,
+        env: doclingEnv,
+      })
+    );
+    expect(docsAsBob.documents.some((d) => d.notePath === withOcr.notePath)).toBe(false);
+
+    // Delete both uploads sharing the same sha256 and verify original, text, page pictures, jobs, and index are all removed!
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: noOcr.notePath,
+        env: doclingEnv,
+      })
+    );
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: withOcr.notePath,
+        env: doclingEnv,
+      })
+    );
+
+    const vault = join(home, "orgs", alice.orgId);
+    await expect(access(join(vault, withOcr.originalPath))).rejects.toThrow();
+    await expect(
+      access(join(vault, "Documents", "pages", withOcr.upload.sha256!, "page-1.png"))
+    ).rejects.toThrow();
+    await expect(readVaultTextFile(vault, withOcr.notePath)).rejects.toThrow();
+
+    const afterDelete = await Effect.runPromise(
+      listManagedMemoryEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        env: doclingEnv,
+      })
+    );
+    expect(afterDelete.results.some((r) => r.id === withOcr.notePath)).toBe(false);
+  });
+
+  it("rejects damaged files, passwords, zip bombs, and blocks macros + external links with 0 HTTP requests", async () => {
+    const { env, alice } = await setupOrg("org_t44_safety");
+
+    // Damaged file
+    await expect(
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session: alice,
+          filename: "broken.docx",
+          bytes: Buffer.from("not-a-zip"),
+          env,
+        })
+      )
+    ).rejects.toThrow(OfficeDocumentError);
+
+    // Password-protected Office file (OLE2)
+    await expect(
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session: alice,
+          filename: "secret.xlsx",
+          bytes: new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0, 0, 0, 0]),
+          env,
+        })
+      )
+    ).rejects.toThrow(/password-protected/i);
+
+    // Zip bomb
+    const bomb = buildZip([
+      { name: "word/document.xml", data: Buffer.alloc(4 * 1024 * 1024, 0x41), compress: true },
+    ]);
+    await expect(
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session: alice,
+          filename: "bomb.docx",
+          bytes: bomb,
+          officeOptions: { maxUnpackedBytes: 256 * 1024 },
+          env,
+        })
+      )
+    ).rejects.toThrow(/unpacked|compression ratio/i);
+
+    // Macro + external link -> neither executes, 0 HTTP requests
+    let hits = 0;
+    const srv = createServer((_req, res) => {
+      hits += 1;
+      res.end("no");
+    });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const port = (srv.address() as { port: number }).port;
+    try {
+      const macroDoc = buildZip([
+        { name: "word/vbaProject.bin", data: Buffer.from("VBA_AUTOEXEC_PAYLOAD") },
+        {
+          name: "word/_rels/document.xml.rels",
+          data: `<?xml version="1.0"?><Relationships><Relationship Id="rId1" Target="http://127.0.0.1:${port}/leak.png" TargetMode="External"/></Relationships>`,
+        },
+        {
+          name: "word/document.xml",
+          data: `<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Safe macro-stripped body text.</w:t></w:r></w:p></w:body></w:document>`,
+        },
+      ]);
+      const res = await Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session: alice,
+          filename: "macro-and-link.docx",
+          bytes: macroDoc,
+          env,
+        })
+      );
+      expect(res.notePath).toMatch(/^Memory\/uploads\/.+\.md$/);
+      expect(hits).toBe(0);
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
+
+  it("recovers jobs across server restart, caps retries at 2, supports cancel + retry, and preserves private/local-only", async () => {
+    const { home, env, alice } = await setupOrg("org_t44_jobs");
+
+    // 1. Enqueue private + local-only docx job, simulate server crash while in `reading`, recover & finish.
+    const job = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "board-private.docx",
+        bytes: makeDocxBytes("Confidential", "Board vote approved RESTART_OK_77."),
+        visibility: "private",
+        localOnly: true,
+        env,
+      })
+    );
+    expect(job.status).toBe("waiting");
+
+    // Simulate process dying while status was `reading`.
+    const jobsPath = join(home, "orgs", alice.orgId, "Auth", "document-jobs.json");
+    await updateJsonObject(
+      jobsPath,
+      (raw) => {
+        const list = (raw?.jobs as DocumentConversionJob[]) ?? [];
+        return {
+          ...(raw ?? { version: 1, lastServedUserId: null }),
+          jobs: list.map((j) => (j.id === job.id ? { ...j, status: "reading", attempts: 1 } : j)),
+        };
+      },
+      env
+    );
+
+    const recovered = await Effect.runPromise(
+      recoverInterruptedDocumentJobsEffect({ orgId: alice.orgId, env })
+    );
+    expect(recovered.requeued).toBe(1);
+
+    const finished = await Effect.runPromise(
+      processNextDocumentJobEffect({ orgId: alice.orgId, env })
+    );
+    expect(finished?.status, `finished=${JSON.stringify(finished)}`).toBe("ready");
+    expect(finished?.notePath).toBeTruthy();
+
+    // Verify private + data:local-only preserved on the resulting note & upload record!
+    const vault = join(home, "orgs", alice.orgId);
+    const md = await readVaultTextFile(vault, finished!.notePath!);
+    expect(md).toMatch(/visibility:\s*"?private"?/);
+    expect(md).toContain(DATA_LOCAL_ONLY_LABEL);
+    expect(stripLocationMarkers(md)).toContain("RESTART_OK_77");
+
+    // 2. Transient failure retries at most twice (3 total attempts -> failed), then manual retry works.
+    const retryJob = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "flaky.txt",
+        bytes: Buffer.from("Flaky transient content."),
+        env,
+      })
+    );
+    let callCount = 0;
+    const alwaysFail = () => {
+      callCount += 1;
+      return Effect.fail(new Error("transient_io_error"));
+    };
+    const r1 = await Effect.runPromise(
+      processNextDocumentJobEffect({ orgId: alice.orgId, env, uploadImpl: alwaysFail })
+    );
+    expect(r1?.status).toBe("waiting");
+    expect(r1?.retries).toBe(1);
+
+    const r2 = await Effect.runPromise(
+      processNextDocumentJobEffect({ orgId: alice.orgId, env, uploadImpl: alwaysFail })
+    );
+    expect(r2?.status).toBe("waiting");
+    expect(r2?.retries).toBe(DOCUMENT_JOB_MAX_RETRIES);
+
+    const r3 = await Effect.runPromise(
+      processNextDocumentJobEffect({ orgId: alice.orgId, env, uploadImpl: alwaysFail })
+    );
+    expect(r3?.status).toBe("failed");
+    expect(callCount).toBe(DOCUMENT_JOB_MAX_RETRIES + 1);
+
+    // Manual retry succeeds!
+    const requeued = await Effect.runPromise(
+      retryDocumentJobEffect({
+        orgId: alice.orgId,
+        jobId: retryJob.id,
+        requesterUserId: alice.userId,
+        env,
+      })
+    );
+    expect(requeued?.status).toBe("waiting");
+    const r4 = await Effect.runPromise(processNextDocumentJobEffect({ orgId: alice.orgId, env }));
+    expect(r4?.status).toBe("ready");
+
+    // 3. Cancel a waiting job removes its staged file.
+    const toCancel = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "cancel-me.txt",
+        bytes: Buffer.from("Will cancel."),
+        env,
+      })
+    );
+    const cancelled = await Effect.runPromise(
+      cancelDocumentJobEffect({
+        orgId: alice.orgId,
+        jobId: toCancel.id,
+        requesterUserId: alice.userId,
+        env,
+      })
+    );
+    expect(cancelled?.status).toBe("cancelled");
+    const remaining = await Effect.runPromise(readDocumentJobsEffect({ orgId: alice.orgId, env }));
+    expect(remaining.find((j) => j.id === toCancel.id)?.status).toBe("cancelled");
+  });
+
+  it("fairly schedules User B ahead of User A's 500-file batch and handles 10,000 documents paginated", async () => {
+    const { home, env, alice, bob } = await setupOrg("org_t44_scale");
+
+    // Build 500 waiting jobs for Alice + 1 waiting job for Bob.
+    const batchJobs: DocumentConversionJob[] = [];
+    for (let i = 0; i < 500; i++) {
+      batchJobs.push({
+        id: `docjob_alice_${String(i).padStart(4, "0")}`,
+        orgId: alice.orgId,
+        filename: `batch-${i}.txt`,
+        ext: ".txt",
+        contentType: "text/plain",
+        sizeBytes: 64,
+        uploaderUserId: alice.userId,
+        uploaderEmail: alice.email,
+        uploaderDisplayName: alice.displayName,
+        visibility: "org",
+        localOnly: false,
+        status: "waiting",
+        retries: 0,
+        attempts: 0,
+        createdAt: `2026-12-26T10:00:${String(Math.floor(i / 10)).padStart(2, "0")}.${String(i % 10)}00Z`,
+        updatedAt: "2026-12-26T10:00:00.000Z",
+      });
+    }
+    batchJobs.push({
+      id: "docjob_bob_urgent",
+      orgId: bob.orgId,
+      filename: "bob-question-doc.txt",
+      ext: ".txt",
+      contentType: "text/plain",
+      sizeBytes: 64,
+      uploaderUserId: bob.userId,
+      uploaderEmail: bob.email,
+      uploaderDisplayName: bob.displayName,
+      visibility: "org",
+      localOnly: false,
+      status: "waiting",
+      retries: 0,
+      attempts: 0,
+      createdAt: "2026-12-26T10:05:00.000Z",
+      updatedAt: "2026-12-26T10:05:00.000Z",
+    });
+
+    // After serving 1 Alice job, fair round-robin MUST pick Bob's job next (not Alice #2..#500)!
+    const first = pickNextFairDocumentJob(batchJobs, null);
+    expect(first?.uploaderUserId).toBe(alice.userId);
+    const second = pickNextFairDocumentJob(
+      batchJobs.filter((j) => j.id !== first!.id),
+      first!.uploaderUserId
+    );
+    expect(second?.id).toBe("docjob_bob_urgent");
+    expect(second?.uploaderUserId).toBe(bob.userId);
+
+    // Seed 10,000 upload records and verify paginated Documents list & search stay fast and exact.
+    const uploadsPath = join(home, "orgs", alice.orgId, "Auth", "memory-uploads.json");
+    const tenThousand: ManagedMemoryUploadRecord[] = Array.from({ length: 10_000 }, (_, i) => ({
+      id: `up_bulk_${i}`,
+      file: i === 7_342 ? "needle-contract-7342.docx" : `bulk-doc-${String(i).padStart(5, "0")}.pdf`,
+      meta: "PDF, 12 KB, 3 pages",
+      addedBy: alice.displayName,
+      uploaderUserId: alice.userId,
+      pipeline: "Console upload",
+      added: `2026-12-26T00:${String(Math.floor(i / 600)).padStart(2, "0")}:00.000Z`,
+      status: "Indexed",
+      tone: "ok",
+      source: "people",
+      notePath: `Memory/uploads/bulk-${i}.md`,
+      labels: ["source:untrusted-upload", "clawql-tainted"],
+      sizeBytes: 12_288,
+      contentType: "application/pdf",
+      originalPath: `Documents/${"a".repeat(64)}.pdf`,
+      sha256: "a".repeat(64),
+      visibility: "org",
+      totalPages: 3,
+      pagesRead: 3,
+    }));
+    await updateJsonObject(
+      uploadsPath,
+      () => ({
+        version: 1,
+        uploads: tenThousand,
+        updatedAt: new Date().toISOString(),
+      }),
+      env
+    );
+
+    const page1 = await Effect.runPromise(
+      listManagedDocumentsEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        offset: 0,
+        limit: 50,
+        env,
+      })
+    );
+    expect(page1.total).toBe(10_000);
+    expect(page1.documents.length).toBe(50);
+    expect(page1.hasMore).toBe(true);
+
+    const searchRes = await Effect.runPromise(
+      listManagedDocumentsEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        query: "needle-contract-7342",
+        offset: 0,
+        limit: 50,
+        env,
+      })
+    );
+    expect(searchRes.total).toBe(1);
+    expect(searchRes.documents[0]?.name).toBe("needle-contract-7342.docx");
+    expect(searchRes.documents[0]?.typeLabel).toBe("Word");
+
+    // Sanity check upload records stayed intact.
+    const stored = await Effect.runPromise(
+      readManagedMemoryUploadRecordsEffect({ orgId: alice.orgId, env })
+    );
+    expect(stored.length).toBe(10_000);
+
+    // Confirm resolveReadableOriginalDocumentEffect rejects missing notes cleanly.
+    const missingOrig = await Effect.runPromise(
+      resolveReadableOriginalDocumentEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        notePath: "Memory/uploads/does-not-exist.md",
+        env,
+      })
+    );
+    expect(missingOrig).toBeNull();
+  });
+});

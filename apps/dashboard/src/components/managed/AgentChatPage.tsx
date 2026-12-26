@@ -207,7 +207,14 @@ export function AgentChatPage() {
   const [newThreadMemoryEnabled, setNewThreadMemoryEnabled] = useState(true);
   const [saveMemoryDraft, setSaveMemoryDraft] = useState<AgentChatSaveMemoryDraft>(null);
   const [savedMemoryNotice, setSavedMemoryNotice] = useState<AgentChatSavedMemoryNotice>(null);
-  const [attachments, setAttachments] = useState<AgentChatAttachment[]>([]);
+  const [attachments, setAttachments] = useState<AgentChatAttachment[]>(() => {
+    if (typeof window === "undefined") return [];
+    const params = new URLSearchParams(window.location.search);
+    const notePath = params.get("attachNote")?.trim() ?? "";
+    if (!notePath) return [];
+    const filename = params.get("attachName")?.trim() || notePath.split("/").pop() || "Document";
+    return [{ id: `doc_${notePath}`, filename, status: "ready", notePath }];
+  });
   const [partialSessionId, setPartialSessionId] = useState<string | null>(null);
   if (partialSessionId !== selectedId) {
     setPartialSessionId(selectedId);
@@ -221,7 +228,10 @@ export function AgentChatPage() {
   const [computers, setComputers] = useState<readonly ManagedPairedComputer[]>([]);
   const [runnerId, setRunnerId] = useState("");
   const [projectId, setProjectId] = useState("");
-  const [composingNew, setComposingNew] = useState(false);
+  const [composingNew, setComposingNew] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return Boolean(new URLSearchParams(window.location.search).get("attachNote")?.trim());
+  });
   const [openChange, setOpenChange] = useState<string | null>(null);
   const [checkpointView, setCheckpointView] = useState<string | "latest">("latest");
   const [diffScope, setDiffScope] = useState<ManagedAgentChatDiffScope>("turn");

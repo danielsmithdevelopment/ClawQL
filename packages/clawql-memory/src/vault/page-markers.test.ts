@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  extractLocationSections,
   findMatchedPageAndSnippet,
+  formatLocationMarkedText,
   formatPageMarkedText,
   selectBestMatchingPagesForBudget,
+  stripLocationMarkers,
   stripPageMarkers,
 } from "./page-markers.js";
 
@@ -51,5 +54,50 @@ describe("page-markers Unicode and non-space language matching (T16)", () => {
     expect(selected.page).toBe(3);
     expect(selected.text).toContain("解約通知期間");
     expect(selected.text).not.toContain("<!-- page:");
+  });
+});
+
+describe("structured location markers for slides, sheets/rows, and headings (T44)", () => {
+  it("matches PowerPoint slides, Excel sheet/row, and Word headings and strips all markers before model context", () => {
+    const pptxBody = formatLocationMarkedText([
+      { kind: "slide", slide: 1, text: "Quarterly Board Review Overview" },
+      { kind: "slide", slide: 2, text: "Customer Growth Metrics" },
+      { kind: "slide", slide: 3, text: "Target renewal date is October 15 under PPTX_RENEWAL_99." },
+    ]);
+    const pptxSel = selectBestMatchingPagesForBudget(pptxBody, "PPTX_RENEWAL_99 renewal date", 500);
+    expect(pptxSel.page).toBe(3);
+    expect(pptxSel.location).toBe("Slide 3");
+    expect(pptxSel.text).not.toContain("<!-- slide:");
+
+    const xlsxBody = formatLocationMarkedText([
+      { kind: "sheet_row", sheet: "Summary", row: 1, text: "Region | Revenue" },
+      {
+        kind: "sheet_row",
+        sheet: "Q4 Budget",
+        row: 14,
+        text: "Cloud Hosting | $48,200 | XLSX_CAP_48200",
+      },
+    ]);
+    const xlsxSel = selectBestMatchingPagesForBudget(xlsxBody, "XLSX_CAP_48200 cloud hosting", 500);
+    expect(xlsxSel.location).toBe("Sheet Q4 Budget, row 14");
+    expect(xlsxSel.text).not.toContain("<!-- sheet:");
+
+    const docxBody = formatLocationMarkedText([
+      { kind: "heading", heading: "Introduction", text: "General agreement background." },
+      {
+        kind: "heading",
+        heading: "Indemnification & Liability",
+        text: "Liability cap is 12 months of fees under DOCX_CAP_12M.",
+      },
+    ]);
+    const docxSel = selectBestMatchingPagesForBudget(docxBody, "DOCX_CAP_12M liability cap", 500);
+    expect(docxSel.location).toBe("Heading: Indemnification & Liability");
+    expect(docxSel.text).not.toContain("<!-- heading:");
+
+    const combined = `${pptxBody}\n\n${xlsxBody}\n\n${docxBody}`;
+    expect(extractLocationSections(combined).length).toBe(7);
+    const stripped = stripLocationMarkers(combined);
+    expect(stripped).not.toMatch(/<!--\s*(?:page|slide|sheet|heading):/i);
+    expect(stripPageMarkers(combined)).toBe(stripped);
   });
 });

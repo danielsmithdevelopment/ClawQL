@@ -159,6 +159,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Auth/api-keys.json",
   "Auth/issued-api-key-orgs.json",
   "Auth/account-deletion-jobs.json",
+  "Auth/document-jobs.json",
   "Auth/memory-uploads.json",
   "Auth/memory-erasure.json",
   "Auth/review-evidence.json",

@@ -70,6 +70,7 @@ type PreparedNote = {
   readonly rawBody: string;
   readonly body: string;
   readonly page: number | null;
+  readonly location: string | null;
   readonly snippet: string;
   readonly labels: readonly string[];
   readonly isPrivate: boolean;
@@ -269,6 +270,7 @@ async function readNoteAtPath(
       rawBody,
       body,
       page: null,
+      location: null,
       snippet: snippetFromBody(body),
       labels,
       isPrivate: access.visibility === "private",
@@ -415,6 +417,7 @@ export const buildTurnContextEffect = (
         ...note,
         body: take,
         page: selected.page,
+        location: selected.location,
         snippet: selected.snippet || snippetFromBody(take),
       });
     }
@@ -461,6 +464,7 @@ export const buildTurnContextEffect = (
       notePath: note.path,
       title: note.title,
       page: note.page,
+      ...(note.location ? { location: note.location } : {}),
       snippet: note.snippet || snippetFromBody(note.body),
     }));
 

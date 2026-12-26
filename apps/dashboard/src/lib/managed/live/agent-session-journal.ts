@@ -50,6 +50,7 @@ export type TurnSource = {
   readonly notePath: string;
   readonly title: string;
   readonly page: number | null;
+  readonly location?: string | null;
   readonly snippet: string;
 };
 

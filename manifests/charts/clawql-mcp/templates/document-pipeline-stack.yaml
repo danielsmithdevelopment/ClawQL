@@ -231,14 +231,44 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: docling
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: docling
           image: "{{ .Values.documentPipeline.docling.image.repository }}:{{ .Values.documentPipeline.docling.image.tag }}"
           imagePullPolicy: {{ .Values.documentPipeline.docling.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: DOCLING_SERVE_MAX_FILE_SIZE
+              value: {{ default 52428800 (.Values.documentPipeline.docling.limits).maxFileSizeBytes | quote }}
+            - name: DOCLING_SERVE_MAX_NUM_PAGES
+              value: {{ default 500 (.Values.documentPipeline.docling.limits).maxPages | quote }}
+            - name: DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT
+              value: {{ default 120 (.Values.documentPipeline.docling.limits).maxDocumentTimeoutSeconds | quote }}
+            - name: DOCLING_SERVE_ENABLE_REMOTE_SERVICES
+              value: "false"
+            - name: TMPDIR
+              value: /tmp
           ports:
             - name: http
               containerPort: {{ .Values.documentPipeline.docling.service.port | int }}
               protocol: TCP
+          volumeMounts:
+            - name: docling-tmp
+              mountPath: /tmp
+            - name: docling-cache
+              mountPath: /home/docling/.cache
           readinessProbe:
             httpGet:
               path: /health
@@ -257,6 +287,42 @@ spec:
             failureThreshold: 6
           resources:
             {{- toYaml .Values.documentPipeline.docling.resources | nindent 12 }}
+      volumes:
+        - name: docling-tmp
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: docling-cache
+          emptyDir:
+            sizeLimit: 2Gi
+{{- if default true (.Values.documentPipeline.docling.networkPolicy).enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "clawql-mcp.doclingName" . }}-isolation
+  labels:
+    {{- include "clawql-mcp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: docling
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "clawql-mcp.name" . }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: docling
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.documentPipeline.docling.service.port | int }}
+  # Untrusted document conversion: deny all outbound internet, database, and Vault/key egress.
+  egress: []
+{{- end }}
 {{- end }}
 {{- if .Values.documentPipeline.classifier.enabled }}
 ---
