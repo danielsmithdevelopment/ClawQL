@@ -27,6 +27,8 @@ export const CLAWQL_STATE_TENANT_ROLE = "clawql_state_tenant";
 export const CLAWQL_STATE_SYSTEM_ROLE = "clawql_state_system";
 /** NOLOGIN owner of the path-list function. FORCE RLS still applies to this role. */
 export const CLAWQL_STATE_PATH_READER_ROLE = "clawql_state_path_reader";
+/** NOLOGIN owner of the control-result expiry sweep function. FORCE RLS restricts it to control-result rows only. */
+export const CLAWQL_STATE_CONTROL_SWEEPER_ROLE = "clawql_state_control_sweeper";
 export const CLAWQL_STATE_ORG_SETTING = "clawql.org_id";
 
 export class StateDatabaseError extends Data.TaggedError("StateDatabaseError")<{
@@ -418,6 +420,9 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${CLAWQL_STATE_PATH_READER_ROLE}') THEN
     CREATE ROLE ${CLAWQL_STATE_PATH_READER_ROLE} NOLOGIN;
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${CLAWQL_STATE_CONTROL_SWEEPER_ROLE}') THEN
+    CREATE ROLE ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE} NOLOGIN;
+  END IF;
 END
 $$;
 
@@ -431,10 +436,20 @@ CREATE TABLE IF NOT EXISTS ${CLAWQL_STATE_TABLE} (
   PRIMARY KEY (home, path)
 );
 
+CREATE INDEX IF NOT EXISTS idx_clawql_state_home_path_prefix
+  ON ${CLAWQL_STATE_TABLE} (home, path text_pattern_ops);
+
+CREATE INDEX IF NOT EXISTS idx_clawql_state_control_results_expires
+  ON ${CLAWQL_STATE_TABLE} (home, ((body->>'expiresAt')))
+  WHERE path ~ '^(?:orgs/[^/]+/)?Dashboard/agent-chat-control-results/[^/]+\\.json$'
+    AND (body ? 'expiresAt');
+
 GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_STATE_TABLE} TO ${CLAWQL_STATE_TENANT_ROLE};
 GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_STATE_TABLE} TO ${CLAWQL_STATE_SYSTEM_ROLE};
 GRANT SELECT ON ${CLAWQL_STATE_TABLE} TO ${CLAWQL_STATE_PATH_READER_ROLE};
 GRANT USAGE, CREATE ON SCHEMA public TO ${CLAWQL_STATE_PATH_READER_ROLE};
+GRANT SELECT, DELETE ON ${CLAWQL_STATE_TABLE} TO ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE};
+GRANT USAGE, CREATE ON SCHEMA public TO ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE};
 
 DO $$
 BEGIN
@@ -494,6 +509,20 @@ BEGIN
       TO ${CLAWQL_STATE_PATH_READER_ROLE}
       USING (true);
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_STATE_TABLE}'
+      AND policyname = 'clawql_state_control_sweeper_iso'
+  ) THEN
+    CREATE POLICY clawql_state_control_sweeper_iso ON ${CLAWQL_STATE_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE}
+      USING (
+        path ~ '^(?:orgs/[^/]+/)?Dashboard/agent-chat-control-results/[^/]+\\.json$'
+      );
+  END IF;
 END
 $$;
 
@@ -510,6 +539,29 @@ REVOKE ALL ON FUNCTION clawql_list_state_paths(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION clawql_list_state_paths(text) TO ${CLAWQL_STATE_SYSTEM_ROLE};
 GRANT ${CLAWQL_STATE_PATH_READER_ROLE} TO CURRENT_USER;
 ALTER FUNCTION clawql_list_state_paths(text) OWNER TO ${CLAWQL_STATE_PATH_READER_ROLE};
+
+CREATE OR REPLACE FUNCTION clawql_delete_expired_control_results(p_home text, p_now_iso text)
+RETURNS integer
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  WITH deleted AS (
+    DELETE FROM ${CLAWQL_STATE_TABLE}
+    WHERE home = p_home
+      AND path ~ '^(?:orgs/[^/]+/)?Dashboard/agent-chat-control-results/[^/]+\\.json$'
+      AND (body ? 'expiresAt')
+      AND (body->>'expiresAt') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+      AND (body->>'expiresAt') <= p_now_iso
+    RETURNING 1
+  )
+  SELECT count(*)::integer FROM deleted;
+$$;
+
+REVOKE ALL ON FUNCTION clawql_delete_expired_control_results(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION clawql_delete_expired_control_results(text, text) TO ${CLAWQL_STATE_SYSTEM_ROLE};
+GRANT ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE} TO CURRENT_USER;
+ALTER FUNCTION clawql_delete_expired_control_results(text, text) OWNER TO ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE};
 
 CREATE TABLE IF NOT EXISTS ${CLAWQL_AUDIT_CHAIN_TABLE} (
   home text NOT NULL,
@@ -818,6 +870,16 @@ async function assertLoginCannotOwnOrAssumeSystem(
       reason: "state database login role must not be a member of clawql_state_path_reader",
     });
   }
+  const controlSweeper = await client.query<{ ok: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM pg_roles WHERE rolname = '${CLAWQL_STATE_CONTROL_SWEEPER_ROLE}'
+     ) AND pg_has_role(current_user, '${CLAWQL_STATE_CONTROL_SWEEPER_ROLE}', 'MEMBER') AS ok`
+  );
+  if (controlSweeper.rows[0]?.ok) {
+    throw new StateDatabaseError({
+      reason: "state database login role must not be a member of clawql_state_control_sweeper",
+    });
+  }
 }
 
 async function schemaIsCurrent(client: PgClient): Promise<boolean> {
@@ -897,6 +959,11 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
        ) AND EXISTS (
          SELECT 1 FROM pg_policies
          WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_STATE_TABLE}'
+           AND policyname = 'clawql_state_control_sweeper_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
            AND tablename = '${CLAWQL_AUDIT_CHAIN_TABLE}'
            AND policyname = 'clawql_audit_chain_tenant_iso'
        ) AND EXISTS (
@@ -937,6 +1004,13 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          WHERE n.nspname = 'public'
            AND p.proname = 'clawql_list_state_paths'
            AND r.rolname = '${CLAWQL_STATE_PATH_READER_ROLE}'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         JOIN pg_roles r ON r.oid = p.proowner
+         WHERE n.nspname = 'public'
+           AND p.proname = 'clawql_delete_expired_control_results'
+           AND r.rolname = '${CLAWQL_STATE_CONTROL_SWEEPER_ROLE}'
        ) AS has_policy`
   );
   const row = result.rows[0];
@@ -1020,6 +1094,9 @@ export async function bootstrapStateSchemaAsAdmin(
       await client.query(`GRANT ${CLAWQL_STATE_SYSTEM_ROLE} TO clawql_state_system_login`);
       await client.query(
         `REVOKE ${CLAWQL_STATE_PATH_READER_ROLE} FROM clawql_state_app, clawql_state_system_login`
+      );
+      await client.query(
+        `REVOKE ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE} FROM clawql_state_app, clawql_state_system_login`
       );
     });
   } finally {
@@ -1302,9 +1379,69 @@ export async function listPostgresJsonStatePathsForOrg(
   });
 }
 
+let listPostgresJsonStatePathsCalls = 0;
+
+/** Test-only: count of `listPostgresJsonStatePaths` calls since last reset. */
+export function listPostgresJsonStatePathsCallCountForTests(): number {
+  return listPostgresJsonStatePathsCalls;
+}
+
+/** Test-only: reset the `listPostgresJsonStatePaths` counter. */
+export function resetListPostgresJsonStatePathsCallCountForTests(): void {
+  listPostgresJsonStatePathsCalls = 0;
+}
+
+/**
+ * Delete expired `Dashboard/agent-chat-control-results/<id>.json` rows across all
+ * orgs in `home` using the partial expiry index, without listing all state paths.
+ * Callable only via the system role; RLS restricts the sweeper role exclusively
+ * to control-result rows.
+ */
+export async function deleteExpiredControlResultRows(input: {
+  readonly nowIso: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const parsedNow = Date.parse(input.nowIso);
+    if (!Number.isFinite(parsedNow)) {
+      throw new StateDatabaseError({
+        reason: `invalid ISO timestamp for control result sweep: ${input.nowIso}`,
+      });
+    }
+    const normalizedNowIso = new Date(parsedNow).toISOString();
+    await ensureSchema(env);
+    const homeKey = resolveStateNamespace(env);
+    const p = getSystemPool(env);
+    const client = await p.connect();
+    try {
+      await assertLoginCannotOwnOrAssumeSystem(client, "system");
+      await client.query("BEGIN");
+      await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_SYSTEM_ROLE}`);
+      const result = await client.query<{ deleted: number }>(
+        `SELECT clawql_delete_expired_control_results($1, $2) AS deleted`,
+        [homeKey, normalizedNowIso]
+      );
+      await client.query("COMMIT");
+      return Number(result.rows[0]?.deleted ?? 0);
+    } catch (cause) {
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        /* connection may already be dead */
+      }
+      if (cause instanceof StateDatabaseError) throw cause;
+      throw wrapDbError(cause, "sweep-control-results");
+    } finally {
+      client.release();
+    }
+  });
+}
+
 export async function listPostgresJsonStatePaths(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string[]> {
+  listPostgresJsonStatePathsCalls += 1;
   return runStatePromise(async () => {
     await ensureSchema(env);
     const homeKey = resolveStateNamespace(env);
