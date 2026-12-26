@@ -17,7 +17,7 @@ export const runtime = 'nodejs'
 function desktopOnly() {
   if (!isDesktopMode()) {
     return NextResponse.json(
-      { error: 'Local custom sources API is only available in Ontologiql Desktop mode.' },
+      { error: 'Local custom sources API is only available in ClawQL Desktop mode.' },
       { status: 403 },
     )
   }

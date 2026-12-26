@@ -141,8 +141,8 @@ describe("StripeBillingService.createCheckoutSession", () => {
       plan: "clock-small",
       orgName: "Acme",
       ownerEmail: "owner@acme.com",
-      successUrl: "https://ontologiql.com/signup/thanks/",
-      cancelUrl: "https://ontologiql.com/signup/",
+      successUrl: "https://clawql.com/signup/thanks/",
+      cancelUrl: "https://clawql.com/signup/",
       env,
     };
 

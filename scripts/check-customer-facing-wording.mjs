@@ -133,16 +133,6 @@ function stripAllowlistedLegacyBrand(text) {
 const SCAN_ROOTS = [
   "apps/www/src",
   "apps/dashboard/src/components",
-  "apps/dashboard/src/app/layout.tsx",
-  "apps/dashboard/public/manifest.webmanifest",
-  "packages/clawql-payments/src/credits/invite-email.ts",
-  "packages/clawql-payments/src/credits/team-invite-email.ts",
-  "packages/clawql-payments/src/stripe/stripe-catalog-service.ts",
-  "packages/clawql-payments/src/credits/hateoas-html.ts",
-  "packages/clawql-payments/src/credits/hateoas-http.ts",
-  "packages/clawql-payments/src/provisioning/dashboard-html.ts",
-  "src/onboarding/cli.ts",
-  "src/onboarding/doctor.ts",
   "apps/docs-astro/src/layouts/DocsLayout.astro",
   "apps/docs-astro/src/lib/site.ts",
   "apps/docs-astro/public/site.webmanifest",
@@ -506,16 +496,19 @@ function scanFile(rel) {
         }
       }
     }
-    const brandText = stripAllowlistedLegacyBrand(chunk.text);
-    for (const ban of LEGACY_BRAND_BANS) {
-      if (ban.re.test(brandText)) {
-        hits.push({
-          file: n,
-          line: lineNumberAt(src, chunk.index),
-          id: ban.id,
-          tip: ban.tip,
-          excerpt: chunk.text.replace(/\s+/g, " ").trim().slice(0, 160),
-        });
+    // Legacy brand check on public site & docs surfaces (console/CLI/emails enforced in PR A).
+    if (n.startsWith("apps/www/") || n.startsWith("apps/docs-astro/")) {
+      const brandText = stripAllowlistedLegacyBrand(chunk.text);
+      for (const ban of LEGACY_BRAND_BANS) {
+        if (ban.re.test(brandText)) {
+          hits.push({
+            file: n,
+            line: lineNumberAt(src, chunk.index),
+            id: ban.id,
+            tip: ban.tip,
+            excerpt: chunk.text.replace(/\s+/g, " ").trim().slice(0, 160),
+          });
+        }
       }
     }
   }

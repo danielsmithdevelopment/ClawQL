@@ -173,9 +173,9 @@ async function commitAndPush(input: {
   const git = gitBin(input.env);
   const env = {
     ...input.env,
-    GIT_AUTHOR_NAME: input.actor.slice(0, 64) || "Ontologiql Agent Chat",
+    GIT_AUTHOR_NAME: input.actor.slice(0, 64) || "ClawQL Agent Chat",
     GIT_AUTHOR_EMAIL: "agent-chat@clawql.local",
-    GIT_COMMITTER_NAME: input.actor.slice(0, 64) || "Ontologiql Agent Chat",
+    GIT_COMMITTER_NAME: input.actor.slice(0, 64) || "ClawQL Agent Chat",
     GIT_COMMITTER_EMAIL: "agent-chat@clawql.local",
   };
   await run(git, ["checkout", "-B", input.branch], input.workspace, env);

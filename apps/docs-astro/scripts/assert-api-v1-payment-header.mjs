@@ -106,19 +106,33 @@ if (String(injPr.resource?.url ?? "").includes("evil.example")) {
   process.exit(1);
 }
 
-// Legacy docs.clawql.com redirects page-by-page to docs.ontologiql.com (308)
+// Legacy docs.clawql.com redirect is OFF by default and redirects 308 only when enabled
 const originMod = await import(
   pathToFileURL(path.join(__dirname, "../functions/request-origin.ts")).href
 );
 const legacyReq = new Request("https://docs.clawql.com/getting-started/cloud?tab=1");
-const legacyRes = originMod.legacyDocsRedirectResponse(legacyReq);
+const offRes = originMod.legacyDocsRedirectResponse(legacyReq, {});
+if (offRes !== null) {
+  console.error("legacy docs.clawql.com must NOT redirect when flag is unset/off", offRes.status);
+  process.exit(1);
+}
+const offExplicit = originMod.legacyDocsRedirectResponse(legacyReq, {
+  CLAWQL_ENABLE_ONTOLOGIQL_REDIRECTS: "false",
+});
+if (offExplicit !== null) {
+  console.error("legacy docs.clawql.com must NOT redirect when flag is false", offExplicit.status);
+  process.exit(1);
+}
+const legacyRes = originMod.legacyDocsRedirectResponse(legacyReq, {
+  CLAWQL_ENABLE_ONTOLOGIQL_REDIRECTS: "true",
+});
 if (
   !legacyRes ||
   legacyRes.status !== 308 ||
   legacyRes.headers.get("location") !== "https://docs.ontologiql.com/getting-started/cloud?tab=1"
 ) {
   console.error(
-    "legacy docs.clawql.com must redirect 308 page-by-page to docs.ontologiql.com",
+    "legacy docs.clawql.com must redirect 308 page-by-page to docs.ontologiql.com when enabled",
     legacyRes?.status,
     legacyRes?.headers.get("location"),
   );

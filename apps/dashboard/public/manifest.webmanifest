@@ -1,7 +1,7 @@
 {
-  "name": "Ontologiql Cloud",
-  "short_name": "Ontologiql",
-  "description": "Managed Ontologiql console — Agent Chat, Review, Sessions, and org controls.",
+  "name": "ClawQL Cloud",
+  "short_name": "ClawQL",
+  "description": "Managed ClawQL console — Agent Chat, Review, Sessions, and org controls.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

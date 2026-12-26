@@ -779,7 +779,7 @@ export function issueEnrollChallengeEffect(input: {
       try: async () => {
         const sw = await import("@simplewebauthn/server");
         const options = await sw.generateRegistrationOptions({
-          rpName: input.rpName ?? "Ontologiql",
+          rpName: input.rpName ?? "ClawQL",
           rpID: input.rpId,
           userName: input.userName,
           userDisplayName: input.displayName,

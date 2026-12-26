@@ -36,14 +36,14 @@ export async function runPaymentsRampFundCreate(
   options: PaymentsRampFundCreateOptions = {}
 ): Promise<number> {
   if (options.limitUsd === undefined || !Number.isFinite(options.limitUsd)) {
-    console.error('Usage: ontologiql payments ramp fund create --limit 500 [--name "Agent spend"]');
+    console.error('Usage: clawql payments ramp fund create --limit 500 [--name "Agent spend"]');
     return 1;
   }
   const result = await runPaymentsEffect(
     Effect.gen(function* () {
       const ramp = yield* RampService;
       return yield* ramp.createFund({
-        displayName: options.name || "Ontologiql agent fund",
+        displayName: options.name || "ClawQL agent fund",
         limitUsd: options.limitUsd!,
         interval: options.interval,
         tenantId: options.tenantId,

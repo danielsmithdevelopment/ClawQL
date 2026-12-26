@@ -23,18 +23,20 @@ Vault-first onboarding, Cursor iOS Cloud Agents, and the local agent sandbox (ma
 
 Vault-first onboarding: one home for memory, provider secrets, and MCP wiring — better than pasting API keys into client config.
 
+> **CLI command note:** The `ontologiql` command ships in `clawql-mcp@8.0.0` and later. On earlier published npm versions, use `clawql` instead of `ontologiql` (or `npx clawql-mcp`).
+
 **One command (end-to-end):**
 
 ```bash
-npx -p clawql-mcp ontologiql onboard --interactive
+npx -p clawql-mcp@8.0.0 ontologiql onboard --interactive
 ```
 
 Or step by step:
 
 ```bash
-npx -p clawql-mcp ontologiql init --interactive   # ~/.ClawQL + vault/providers.json
-npx -p clawql-mcp ontologiql mcp-config --write cursor
-npx -p clawql-mcp ontologiql doctor --smoke
+npx -p clawql-mcp@8.0.0 ontologiql init --interactive   # ~/.ClawQL + vault/providers.json
+npx -p clawql-mcp@8.0.0 ontologiql mcp-config --write cursor
+npx -p clawql-mcp@8.0.0 ontologiql doctor --smoke
 ```
 
 Provider tokens live in **`~/.ClawQL/vault/providers.json`** (same KV shape as HashiCorp **`secret/clawql/providers`**). Memory tools use **`~/.ClawQL/Memory/`** via **`CLAWQL_OBSIDIAN_VAULT_PATH`**.
@@ -48,7 +50,7 @@ Restart Cursor or Claude Desktop after MCP config is written.
 For Headscale mesh + governed Tailcat ephemeral links (ATR-gated audit on tailcat connects), run:
 
 ```bash
-npx -p clawql-mcp ontologiql init --networking
+npx -p clawql-mcp@8.0.0 ontologiql init --networking
 # or: ontologiql network init
 ontologiql network verify
 ```
@@ -62,7 +64,7 @@ You are helping me set up ClawQL (MCP server for API search + execute over OpenA
 
 Goals:
 1. Run vault-first onboarding:
-   npx -p clawql-mcp ontologiql onboard --interactive
+   npx -p clawql-mcp@8.0.0 ontologiql onboard --interactive
    (or: ontologiql init --interactive → ontologiql mcp-config --write cursor → ontologiql doctor --smoke)
 2. Choose deployment if not using stdio: (A) local stdio (default), (B) local HTTP clawql-mcp-http, or (C) Kubernetes Helm — ask if unclear.
 3. Never put API tokens in mcp.json or git. Secrets go in ~/.ClawQL/vault/providers.json (local) or HashiCorp Vault secret/clawql/providers (K8s). Use ontologiql init --from-env .env to import, then remove secrets from repo .env. Add keys later with: ontologiql secrets set github
@@ -96,7 +98,7 @@ Guide: [local-provider-vault.md](https://github.com/danielsmithdevelopment/ClawQ
 
 ```bash
 PORT=8080 npx -p clawql-mcp clawql-mcp-http
-CLAWQL_MCP_URL=http://127.0.0.1:8080 npx -p clawql-mcp ontologiql doctor
+CLAWQL_MCP_URL=http://127.0.0.1:8080 npx -p clawql-mcp@8.0.0 ontologiql doctor
 ```
 
 ---
@@ -184,7 +186,7 @@ Cloud Agents use the repo's MCP configuration. Add `.cursor/mcp.json` (or enable
 On a desktop machine you can generate the same JSON:
 
 ```bash
-npx -p clawql-mcp ontologiql mcp-config --write cursor
+npx -p clawql-mcp@8.0.0 ontologiql mcp-config --write cursor
 ```
 
 Enable the clawql MCP server when starting a Cloud Agent from iOS (the server must be toggled on per run if your client requires it).
@@ -202,7 +204,7 @@ With sync secrets set, MCP auto-pull on start fetches `Memory/` from the bucket.
 Paste the desktop copy-paste prompt above into a Cloud Agent run. The agent can run:
 
 ```bash
-npx -p clawql-mcp ontologiql init --interactive
+npx -p clawql-mcp@8.0.0 ontologiql init --interactive
 ```
 
 Provider secrets should come from Cursor Secrets rather than interactive prompts when possible.

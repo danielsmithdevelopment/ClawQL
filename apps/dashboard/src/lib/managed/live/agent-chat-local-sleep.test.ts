@@ -12,7 +12,7 @@ describe("local completion sleep classifier", () => {
       windowMs: 15_000,
     });
     expect(classified.kind).toBe("sleep_or_stopped");
-    expect(classified.message).toMatch(/not an Ontologiql defect/);
+    expect(classified.message).toMatch(/not a ClawQL defect/);
     expect(classified.message).toMatch(/Energy Saver/);
     expect(classified.message).toMatch(/caffeinate/);
   });
@@ -29,7 +29,7 @@ describe("local completion sleep classifier", () => {
     });
     expect(classified.kind).toBe("sleep_or_stopped");
     expect(classified.message).toMatch(/systemd sleep/);
-    expect(classified.message).toMatch(/not an Ontologiql defect/);
+    expect(classified.message).toMatch(/not a ClawQL defect/);
   });
 
   it("treats a stale last verify plus timeout as sleep or a stopped endpoint", () => {

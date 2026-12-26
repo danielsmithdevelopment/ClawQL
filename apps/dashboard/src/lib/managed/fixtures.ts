@@ -140,7 +140,7 @@ export const HOME_ACTIONS: readonly HomeActionItem[] = [
     title: "Add a new source: Linear API",
     badge: "Proposed by an agent",
     badgeTone: "neutral",
-    body: "support-bot proposed it after a ticket needed Linear fields Ontologiql can't reach yet.",
+    body: "support-bot proposed it after a ticket needed Linear fields ClawQL can't reach yet.",
     meta: "sources_propose, requested 41 min ago",
   },
 ];

@@ -1,28 +1,30 @@
 /**
- * Pass-through edge proxy: docs.clawql.com → clawql-docs-astro.pages.dev.
+ * Pass-through edge proxy: docs.ontologiql.com / docs.clawql.com → clawql-docs-astro.pages.dev.
  *
- * Pages Functions trust `X-Forwarded-Host` (allowlisted to docs.clawql.com) for
- * Link / PAYMENT-REQUIRED / discovery origins — this Worker must not buffer or
- * rewrite response bodies. Location is rewritten only when Pages emits an
- * absolute pages.dev redirect (relative Locations pass unchanged).
- *
- * Prefer a native Pages custom domain (`ensure-docs-clawql-pages-domain.sh`)
- * once Zone DNS Edit is available; every request here counts against Workers
- * quota (including static assets).
+ * Whole-domain redirects from `docs.clawql.com` to `docs.ontologiql.com` are
+ * gated behind `CLAWQL_ENABLE_ONTOLOGIQL_REDIRECTS=true` (default `"false"` in
+ * `wrangler.toml`) so deploying before `docs.ontologiql.com` DNS + certs are
+ * live never takes `docs.clawql.com` down.
  */
 const PAGES_HOST = "clawql-docs-astro.pages.dev";
 const LEGACY_DOCS_HOST = "docs.clawql.com";
 const CANONICAL_DOCS_ORIGIN = "https://docs.ontologiql.com";
 
-export function legacyDocsHostRedirect(url) {
+export function isOntologiqlRedirectsEnabled(env) {
+  const raw = env?.CLAWQL_ENABLE_ONTOLOGIQL_REDIRECTS?.trim().toLowerCase();
+  return raw === "true" || raw === "1";
+}
+
+export function legacyDocsHostRedirect(url, env) {
+  if (!isOntologiqlRedirectsEnabled(env)) return null;
   if (url.hostname.toLowerCase() !== LEGACY_DOCS_HOST) return null;
   return Response.redirect(`${CANONICAL_DOCS_ORIGIN}${url.pathname}${url.search}`, 308);
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env = {}) {
     const incoming = new URL(request.url);
-    const redirect = legacyDocsHostRedirect(incoming);
+    const redirect = legacyDocsHostRedirect(incoming, env);
     if (redirect) return redirect;
     const target = new URL(request.url);
     target.hostname = PAGES_HOST;
@@ -49,7 +51,7 @@ export default {
       );
     }
     // pages.dev _headers set X-Robots-Tag for the Pages hostname; do not
-    // forward that onto docs.clawql.com (canonical production host).
+    // forward that onto the canonical production host.
     outHeaders.delete("X-Robots-Tag");
 
     return new Response(upstream.body, {

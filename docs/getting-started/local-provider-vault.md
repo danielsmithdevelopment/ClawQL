@@ -4,6 +4,8 @@
 
 **Local path (default for `npx clawql-mcp`):** the same KV **property names** in a file on disk. MCP loads them at startup — **no secrets in `mcp.json`**.
 
+> **CLI command note:** The `ontologiql` command ships in `clawql-mcp@8.0.0` and later. On earlier published npm versions, use `clawql` instead of `ontologiql`.
+
 ---
 
 ## Layout
@@ -25,31 +27,31 @@ After **`ontologiql init`**:
 
 ```bash
 # End-to-end first run (init + MCP config + smoke)
-npx -p clawql-mcp ontologiql onboard --interactive
+npx -p clawql-mcp@8.0.0 ontologiql onboard --interactive
 
 # Scaffold home + memory paths
-npx -p clawql-mcp ontologiql init
+npx -p clawql-mcp@8.0.0 ontologiql init
 
 # Prompt for default-stack API tokens → providers.json (hidden input on Unix TTY)
-npx -p clawql-mcp ontologiql init --interactive
+npx -p clawql-mcp@8.0.0 ontologiql init --interactive
 
 # Import from an existing .env (recognized keys only)
-npx -p clawql-mcp ontologiql init --from-env .env
+npx -p clawql-mcp@8.0.0 ontologiql init --from-env .env
 
 # Push to HashiCorp Vault when VAULT_TOKEN (+ VAULT_ADDR) is set
-npx -p clawql-mcp ontologiql init --push-vault
+npx -p clawql-mcp@8.0.0 ontologiql init --push-vault
 
 # Manage secrets without editing JSON
-npx -p clawql-mcp ontologiql secrets list
-npx -p clawql-mcp ontologiql secrets set github
+npx -p clawql-mcp@8.0.0 ontologiql secrets list
+npx -p clawql-mcp@8.0.0 ontologiql secrets set github
 
 # Health: memory vault, provider coverage, MCP smoke test
-npx -p clawql-mcp ontologiql doctor
-npx -p clawql-mcp ontologiql doctor --smoke
+npx -p clawql-mcp@8.0.0 ontologiql doctor
+npx -p clawql-mcp@8.0.0 ontologiql doctor --smoke
 
 # MCP JSON for Cursor (stdio — secrets not included)
-npx -p clawql-mcp ontologiql mcp-config
-npx -p clawql-mcp ontologiql mcp-config --write cursor
+npx -p clawql-mcp@8.0.0 ontologiql mcp-config
+npx -p clawql-mcp@8.0.0 ontologiql mcp-config --write cursor
 ```
 
 ---
@@ -85,7 +87,7 @@ Full list: [vault-provider-secrets.md](../deployment/vault-provider-secrets.md).
 ```bash
 # After filling ~/.ClawQL/vault/providers.json or .env
 VAULT_ADDR=http://127.0.0.1:8200 VAULT_TOKEN=… \
-  npx -p clawql-mcp ontologiql init --push-vault
+  npx -p clawql-mcp@8.0.0 ontologiql init --push-vault
 
 # Or existing import script
 IMPORT_MODE=providers npm run import-dotenv-to-vault:http

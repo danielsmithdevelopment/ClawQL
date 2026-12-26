@@ -18,6 +18,7 @@ import {
 
 interface Env {
   ASSETS: { fetch: (request: Request) => Promise<Response> };
+  CLAWQL_ENABLE_ONTOLOGIQL_REDIRECTS?: string;
 }
 
 type MarkdownMap = Record<string, string>;
@@ -62,7 +63,10 @@ export async function onRequestGet(context: {
   next: () => Promise<Response>;
   env: Env;
 }) {
-  const legacyRedirect = legacyDocsRedirectResponse(context.request);
+  const legacyRedirect = legacyDocsRedirectResponse(
+    context.request,
+    context.env as unknown as Readonly<Record<string, string | undefined>>,
+  );
   if (legacyRedirect) return legacyRedirect;
   const { origin, viaProxy } = publicOrigin(context.request);
   const accept = context.request.headers.get("accept") ?? "";

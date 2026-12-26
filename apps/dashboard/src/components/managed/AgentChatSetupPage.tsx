@@ -377,7 +377,7 @@ export function AgentChatSetupPage() {
                 }}
               >
                 <p className="text-xs text-muted-foreground">
-                  Customer MCP servers stay Outside gateway. Ontologiql does not enforce NativeToolGate
+                  Customer MCP servers stay Outside gateway. ClawQL does not enforce NativeToolGate
                   on a server the gateway never saw. A command must name a program on PATH, with no
                   shell metacharacters. Commands and skill paths are stored by the org and never
                   read from the checkout. Skills stay hidden from launch nav.

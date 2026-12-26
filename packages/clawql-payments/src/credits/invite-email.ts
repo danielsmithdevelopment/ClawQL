@@ -50,9 +50,7 @@ export function creditsInviteEmailProvider(
 }
 
 export function creditsInviteEmailFrom(env: NodeJS.ProcessEnv = process.env): string {
-  return (
-    env.CLAWQL_CREDITS_INVITE_EMAIL_FROM?.trim() || "Ontologiql Payments <noreply@ontologiql.com>"
-  );
+  return env.CLAWQL_CREDITS_INVITE_EMAIL_FROM?.trim() || "ClawQL Payments <noreply@clawql.local>";
 }
 
 export type MoneyRequestInviteEmailInput = {
@@ -102,10 +100,10 @@ export function buildMoneyRequestInviteEmail(
   const fromLabel = input.fromLabel?.trim() || "Someone";
   const subject =
     env.CLAWQL_CREDITS_INVITE_EMAIL_SUBJECT?.trim() ||
-    `${fromLabel} requested $${amountUsd.toFixed(2)} via Ontologiql`;
+    `${fromLabel} requested $${amountUsd.toFixed(2)} via ClawQL`;
 
   const lines = [
-    `${fromLabel} requested $${amountUsd.toFixed(2)} in Ontologiql prepaid credits.`,
+    `${fromLabel} requested $${amountUsd.toFixed(2)} in ClawQL prepaid credits.`,
     input.note?.trim() ? `Note: ${input.note.trim()}` : undefined,
     input.expiresAt ? `Expires: ${input.expiresAt}` : undefined,
     "",
@@ -113,19 +111,19 @@ export function buildMoneyRequestInviteEmail(
     input.inviteUrl,
     "",
     "Or claim in the CLI:",
-    `ontologiql payments credits request claim-invite --request-id ${input.requestId}${
+    `clawql payments credits request claim-invite --request-id ${input.requestId}${
       input.inviteToken ? ` --token ${input.inviteToken}` : " --token <TOKEN>"
     } --tenant-id <your-id>`,
     "",
     "Money only moves after you accept and confirm (stage → confirm + optional TOTP).",
-    "— Ontologiql Payments",
+    "— ClawQL Payments",
   ].filter((l): l is string => l !== undefined);
 
   const text = lines.join("\n");
   const html = `
 <!DOCTYPE html>
 <html><body style="font-family:Georgia,serif;color:#0b1f1c;background:#f4fbf8;padding:24px">
-  <h1 style="font-size:1.4rem;margin:0 0 8px">Ontologiql</h1>
+  <h1 style="font-size:1.4rem;margin:0 0 8px">ClawQL</h1>
   <p>${escapeHtml(fromLabel)} requested <strong>$${amountUsd.toFixed(2)}</strong> in prepaid credits.</p>
   ${input.note?.trim() ? `<p style="color:#3d5a54">Note: ${escapeHtml(input.note.trim())}</p>` : ""}
   <p><a href="${escapeHtml(input.inviteUrl)}" style="display:inline-block;background:#0d6e62;color:#fff;padding:10px 16px;text-decoration:none;border-radius:4px">Open invite</a></p>

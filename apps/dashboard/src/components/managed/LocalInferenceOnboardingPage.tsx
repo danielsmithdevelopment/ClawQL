@@ -684,7 +684,7 @@ export function LocalInferenceOnboardingPage() {
             worker.
           </p>
           <p className="mt-3 text-sm">
-            Use the browser install control for Ontologiql Cloud, or open{" "}
+            Use the browser install control for ClawQL Cloud, or open{" "}
             <Link href="/" className="text-sky-700 hover:underline">
               Home
             </Link>{" "}

@@ -336,7 +336,7 @@ function renderHateoasHtmlDoc(input: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${esc(input.title)} · Ontologiql</title>
+  <title>${esc(input.title)} · ClawQL</title>
   ${fontLinks()}
   <script src="https://unpkg.com/htmx.org@2.0.4" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LPqG9RFHx" crossorigin="anonymous"></script>
   <style>${MINI_UI_STYLES}</style>
@@ -431,7 +431,7 @@ function renderCreditsMiniHomeDoc(input: MiniHomeInput): string {
 
   const body = `
     <div class="topbar">
-      <h1 class="brand">Ontologi<span>ql</span></h1>
+      <h1 class="brand">Claw<span>QL</span></h1>
       <span class="tenant">${esc(input.label ?? input.tenantId)}</span>
     </div>
     <section class="balance-block" aria-label="Balance">
@@ -476,8 +476,8 @@ function renderCreditsMiniHomeDoc(input: MiniHomeInput): string {
     </script>
   `;
   return renderCreditsHateoasPageDoc({
-    title: "Ontologiql Payments",
-    heading: "Ontologiql",
+    title: "ClawQL Payments",
+    heading: "ClawQL",
     summary: "Prepaid credits home",
     bodyHtml: body,
     hideLinksPanel: true,
@@ -555,7 +555,7 @@ function renderCreditsRequestComposeDoc(tenantId: string): string {
         var amount = String(fd.get("amount") || "").trim();
         var note = String(fd.get("note") || "").trim();
         var from = String(fd.get("from") || "").trim();
-        var cmd = "ontologiql payments credits request --from-tenant " + from +
+        var cmd = "clawql payments credits request --from-tenant " + from +
           " --to " + JSON.stringify(to) + " --amount " + amount +
           (note ? " --note " + JSON.stringify(note) : "");
         var out = document.getElementById("req-out");
@@ -583,8 +583,8 @@ function renderCreditsTopupDoc(tenantId: string): string {
     <a class="back" href="/credits?${esc(q)}">← Home</a>
     <h1 class="page-title">Top up</h1>
     <p class="lede">Fund prepaid credits via bank link + ACH (CLI).</p>
-    <pre>ontologiql payments credits bank-link --tenant-id ${esc(tenantId)}
-ontologiql payments credits topup --tenant-id ${esc(tenantId)} --amount 50</pre>
+    <pre>clawql payments credits bank-link --tenant-id ${esc(tenantId)}
+clawql payments credits topup --tenant-id ${esc(tenantId)} --amount 50</pre>
     <p class="note" style="margin-top:1rem">No debit card or cash deposit in this surface — bank ACH only.</p>
   `;
   return renderCreditsHateoasPageDoc({
@@ -661,7 +661,7 @@ function renderCreditsTransferApproveDoc(input: TransferApproveInput): string {
   const body = `
     <a class="back" href="/credits">← Home</a>
     <div class="topbar" style="margin-top:0.75rem">
-      <h1 class="brand">Ontologi<span>ql</span></h1>
+      <h1 class="brand">Claw<span>QL</span></h1>
     </div>
     <section class="hero" aria-label="Authorize transfer">
       <p class="lede">Magic link · review before money moves</p>
@@ -695,7 +695,7 @@ function renderCreditsTransferApproveDoc(input: TransferApproveInput): string {
   `;
   return renderCreditsHateoasPageDoc({
     title: "Authorize transfer",
-    heading: "Ontologiql",
+    heading: "ClawQL",
     summary: `Authorize $${dollars} transfer`,
     bodyHtml: body,
     hideLinksPanel: true,
@@ -718,7 +718,7 @@ function renderCreditsTransferConfirmedDoc(input: {
   const body = `
     <a class="back" href="/credits">← Home</a>
     <div class="topbar" style="margin-top:0.75rem">
-      <h1 class="brand">Ontologi<span>ql</span></h1>
+      <h1 class="brand">Claw<span>QL</span></h1>
     </div>
     <section class="hero">
       <p class="lede">Transfer authorized</p>
@@ -732,7 +732,7 @@ function renderCreditsTransferConfirmedDoc(input: {
   `;
   return renderCreditsHateoasPageDoc({
     title: "Transfer authorized",
-    heading: "Ontologiql",
+    heading: "ClawQL",
     summary: "Credits transfer confirmed",
     bodyHtml: body,
     hideLinksPanel: true,
@@ -789,7 +789,7 @@ function renderCreditsStagedTransferDoc(input: {
       ${input.requestStatus ? `<p class="muted">Request status: ${esc(input.requestStatus)}</p>` : ""}
       <details class="meta-block">
         <summary>CLI fallback</summary>
-        <pre>ontologiql payments credits transfer --confirm --action-id ${esc(input.actionId)} --code ${esc(input.confirmationCode)}${input.totpRequired ? " --totp NNNNNN" : ""}</pre>
+        <pre>clawql payments credits transfer --confirm --action-id ${esc(input.actionId)} --code ${esc(input.confirmationCode)}${input.totpRequired ? " --totp NNNNNN" : ""}</pre>
       </details>
     </div>
   `;

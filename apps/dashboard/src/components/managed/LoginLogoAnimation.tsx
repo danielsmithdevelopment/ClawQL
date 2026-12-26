@@ -56,7 +56,7 @@ export function LoginLogoAnimation({ onDone }: { onDone: () => void }) {
       className="fixed inset-0 z-50 bg-[#03091f]"
       data-testid="login-transition"
       role="status"
-      aria-label="Opening Ontologiql Cloud"
+      aria-label="Opening ClawQL Cloud"
     >
       <video
         ref={videoRef}

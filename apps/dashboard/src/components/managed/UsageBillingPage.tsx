@@ -660,7 +660,7 @@ function PaymentLimitsPanel({
           </li>
         </ul>
         <p className="mt-4 text-xs text-slate-500">
-          Payments are handled by Stripe. Ontologiql never sees your full card number.
+          Payments are handled by Stripe. ClawQL never sees your full card number.
         </p>
       </section>
 

@@ -511,7 +511,7 @@ function renderCpcDashboardDoc(model: CpcDashboardModel): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Ontologiql · ${esc(org.displayName || org.orgId)}</title>
+  <title>ClawQL · ${esc(org.displayName || org.orgId)}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=Source+Sans+3:wght@400;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -520,7 +520,7 @@ function renderCpcDashboardDoc(model: CpcDashboardModel): string {
 <body>
   <div class="shell">
     <header class="topbar">
-      <h1 class="brand">Ontologi<span>ql</span></h1>
+      <h1 class="brand">Claw<span>QL</span></h1>
       <div class="meta">${esc(org.displayName || org.orgId)} · <code>${esc(org.orgId)}</code></div>
     </header>
     <p class="lede">Command center for your org — plan, keys, usage, topology, and traces. Same stores as CLI and CPC.</p>
@@ -634,7 +634,7 @@ export const renderCpcDashboardErrorHtml = (input: {
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,700&family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet" />
 <style>${DASH_STYLES}</style></head>
 <body><div class="shell">
-  <h1 class="brand">Ontologi<span>ql</span></h1>
+  <h1 class="brand">Claw<span>QL</span></h1>
   <h2 class="page-title" style="font-family:Fraunces,serif">${esc(input.title)}</h2>
   <p class="lede">${esc(input.message)}</p>
   <div class="cta-row"><a class="btn" href="/credits">Credits home</a></div>

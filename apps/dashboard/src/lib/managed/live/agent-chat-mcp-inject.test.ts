@@ -224,7 +224,7 @@ describe("agent-chat MCP inject (L4 PR1)", () => {
     const attached = {
       servers: [{ name: "clawql", url: "https://gw.example.test/mcp" }],
       attached: true,
-      note: "Ontologiql MCP attached",
+      note: "ClawQL MCP attached",
     };
     expect(mcpInjectionForCodingAgent("opencode", attached)).toEqual(attached);
     const skipped = mcpInjectionForCodingAgent("openclaw", attached);

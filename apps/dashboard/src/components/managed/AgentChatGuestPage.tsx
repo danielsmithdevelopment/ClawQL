@@ -79,7 +79,7 @@ export function AgentChatGuestPage() {
         <img
           src="/brand/clawql-wordmark-light.png"
           srcSet="/brand/clawql-wordmark-light.png 1x, /brand/clawql-wordmark-light@2x.png 2x"
-          alt="Ontologiql"
+          alt="ClawQL"
           width={117}
           height={40}
           className="h-7 w-auto"

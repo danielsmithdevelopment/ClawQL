@@ -97,7 +97,7 @@ export function creditsStepUpLiveLayer(
               subjectId: input.tenantId,
               label: input.label,
               secretBase32: input.secretBase32,
-              issuer: "Ontologiql Payments",
+              issuer: "ClawQL Payments",
             })
             .pipe(
               Effect.map((result) => ({

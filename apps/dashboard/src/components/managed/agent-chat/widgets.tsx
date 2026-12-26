@@ -176,7 +176,7 @@ export function GovernanceSummary({ session }: { session: ManagedAgentChatSessio
       </div>
       {summary.outsideGateway > 0 ? (
         <p className="mt-1.5 text-xs text-muted-foreground">
-          Outside gateway means the call did not pass through Ontologiql&apos;s gateway, so nothing
+          Outside gateway means the call did not pass through ClawQL&apos;s gateway, so nothing
           decided it.
         </p>
       ) : null}
@@ -257,7 +257,7 @@ export function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
         <span
           className="rounded border border-dashed border-slate-300 px-1.5 py-0.5 text-slate-500"
           data-testid="agent-chat-policy-outside-gateway"
-          title="This ACP tool call did not pass through Ontologiql's MCP gateway, so no policy rule decided it."
+          title="This ACP tool call did not pass through ClawQL's MCP gateway, so no policy rule decided it."
         >
           Outside gateway
         </span>

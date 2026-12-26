@@ -84,7 +84,7 @@ export function acpServerFromProjectMcp(server: AgentChatProjectMcpServer): AcpM
 
 export function customerMcpJournalNote(server: AgentChatProjectMcpServer): string {
   const target = server.url ?? server.command ?? "";
-  return `${server.name} (${target}) is Outside gateway. This server's traffic does not pass through the Ontologiql gateway, so NativeToolGate does not apply to it.`;
+  return `${server.name} (${target}) is Outside gateway. This server's traffic does not pass through the ClawQL gateway, so NativeToolGate does not apply to it.`;
 }
 
 export function splitRecordedCommand(command: string): string[] {

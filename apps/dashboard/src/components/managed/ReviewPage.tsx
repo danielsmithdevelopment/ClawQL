@@ -682,7 +682,7 @@ function ReviewDetail({
           </>
         ) : (
           <>
-            support-bot proposed adding Linear after a ticket needed fields Ontologiql can&apos;t reach
+            support-bot proposed adding Linear after a ticket needed fields ClawQL can&apos;t reach
             yet. Spec scanned by Panguard with no known attack patterns.
           </>
         )}

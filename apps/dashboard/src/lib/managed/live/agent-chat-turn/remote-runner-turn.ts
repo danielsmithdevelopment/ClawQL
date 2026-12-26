@@ -359,7 +359,7 @@ export const runRemoteRunnerTurnEffect = (input: {
     session = appendAgentChatActivity(
       session,
       "status",
-      mcpInjection.attached ? "Ontologiql MCP attached" : "Ontologiql MCP skipped",
+      mcpInjection.attached ? "ClawQL MCP attached" : "ClawQL MCP skipped",
       publicMcpInjectionNote(mcpInjection)
     );
     session = journalProjectTurnAttachments(session, projectTurn);

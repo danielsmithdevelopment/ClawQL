@@ -231,7 +231,7 @@ export function rampLiveLayer(
             return yield* Effect.fail(new RampError({ reason: "limitUsd must be > 0" }));
           }
           const tenantId = input.tenantId?.trim() || "default";
-          const displayName = input.displayName.trim() || "Ontologiql agent fund";
+          const displayName = input.displayName.trim() || "ClawQL agent fund";
           const interval = input.interval ?? "MONTHLY";
           const amountMinor = Math.round(input.limitUsd * 100);
 
@@ -515,7 +515,7 @@ export function rampLiveLayer(
                   : {}),
                 rationale:
                   input.rationale?.trim() ||
-                  `Ontologiql agent card for ${input.agentId ?? input.userId}`,
+                  `ClawQL agent card for ${input.agentId ?? input.userId}`,
                 user_id: input.userId,
               }
             : {
@@ -531,7 +531,7 @@ export function rampLiveLayer(
                 },
                 rationale:
                   input.rationale?.trim() ||
-                  `Ontologiql agent card for ${input.agentId ?? input.userId}`,
+                  `ClawQL agent card for ${input.agentId ?? input.userId}`,
               };
 
           const res = yield* Effect.tryPromise({
@@ -615,7 +615,7 @@ export function rampLiveLayer(
           }
           return yield* vaultIssue({
             userId: input.userId.trim(),
-            displayName: input.displayName?.trim() || "Ontologiql virtual card",
+            displayName: input.displayName?.trim() || "ClawQL virtual card",
             limitUsd: input.limitUsd,
             interval: input.interval ?? "MONTHLY",
             tenantId: input.tenantId?.trim() || "default",
@@ -653,7 +653,7 @@ export function rampLiveLayer(
           }
           const tenantId = input.tenantId?.trim() || "default";
           const agentId = input.agentId?.trim() || input.userId.trim();
-          const displayName = input.displayName?.trim() || `Ontologiql agent ${agentId}`;
+          const displayName = input.displayName?.trim() || `ClawQL agent ${agentId}`;
 
           if (isRampAgenticEnabled(env)) {
             return yield* agenticIssue({

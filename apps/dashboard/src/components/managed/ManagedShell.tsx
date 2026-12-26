@@ -73,7 +73,7 @@ export function ManagedShell({
                 <span className="block h-0.5 w-4 bg-current" />
               </span>
             </button>
-            <span className="text-sm font-medium text-slate-900">Ontologiql Cloud</span>
+            <span className="text-sm font-medium text-slate-900">ClawQL Cloud</span>
           </div>
           <SupportImpersonationBanner />
           {children}

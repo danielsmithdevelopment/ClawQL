@@ -375,7 +375,7 @@ const ensureMeter = (
     if (!meter) {
       meter = yield* stripeTryPromise(`create billing meter ${eventName}`, () =>
         stripe.billing.meters.create({
-          display_name: "Ontologiql inference overage",
+          display_name: "ClawQL inference overage",
           event_name: eventName,
           default_aggregation: { formula: "sum" },
           customer_mapping: { type: "by_id", event_payload_key: "stripe_customer_id" },
@@ -385,7 +385,7 @@ const ensureMeter = (
       status = "created";
     }
 
-    const productName = "Ontologiql Inference Overage";
+    const productName = "ClawQL Inference Overage";
     const products = yield* stripeTryPromise("list overage products", () =>
       stripe.products.list({ limit: 100, active: true })
     );

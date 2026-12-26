@@ -131,7 +131,7 @@ describe("CPC dashboard", () => {
     expect(html).toContain("trace-embed");
     expect(html).toContain("/mcp-ui/trace/compare");
     expect(html).toContain("getOrgUnifiedSpendSummary");
-    expect(html).toContain("Ontologi<span>ql</span>");
+    expect(html).toContain("Claw<span>QL</span>");
     expect(html).not.toContain("coming soon");
   });
 

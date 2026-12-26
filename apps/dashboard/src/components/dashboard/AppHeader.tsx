@@ -38,7 +38,7 @@ export function AppHeader({ className }: { className?: string }) {
           Github
         </a>
         <a
-          href="https://docs.ontologiql.com"
+          href="https://docs.clawql.com"
           target="_blank"
           rel="noreferrer"
           className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'hidden text-xs sm:inline-flex')}

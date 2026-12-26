@@ -27,21 +27,21 @@ const brandIcons: Metadata["icons"] = {
 
 export const metadata: Metadata = managed
   ? {
-      title: "Ontologiql Cloud",
+      title: "ClawQL Cloud",
       description:
-        "Managed Ontologiql console — gateway, keys, billing, review, and audit for your organization.",
+        "Managed ClawQL console — gateway, keys, billing, review, and audit for your organization.",
       icons: brandIcons,
       manifest: MANAGED_PWA_MANIFEST_HREF,
       appleWebApp: {
         capable: true,
-        title: "Ontologiql Cloud",
+        title: "ClawQL Cloud",
         statusBarStyle: "default",
       },
     }
   : {
-      title: "Ontologiql — Dashboard",
+      title: "ClawQL — Dashboard",
       description:
-        "Agent chat, fleet status, and Vault-backed cluster configuration for Ontologiql.",
+        "Agent chat, fleet status, and Vault-backed cluster configuration for ClawQL MCP.",
       icons: brandIcons,
     };
 

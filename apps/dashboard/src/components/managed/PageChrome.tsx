@@ -42,7 +42,7 @@ export function PageChrome({
         <div className="mb-4 flex items-center justify-between gap-4">
           <p className="text-xs text-slate-500">{trail.join(" / ")}</p>
           <Link
-            href="https://docs.ontologiql.com"
+            href="https://docs.clawql.com"
             className="text-sm text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline"
             target="_blank"
             rel="noreferrer"

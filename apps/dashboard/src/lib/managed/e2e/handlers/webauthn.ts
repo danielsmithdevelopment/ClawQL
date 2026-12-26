@@ -72,7 +72,7 @@ export function postRegisterOptions(req: Request): Effect.Effect<NextResponse, u
     const options = yield* Effect.tryPromise({
       try: () =>
         sw.generateRegistrationOptions({
-          rpName: "Ontologiql Cloud",
+          rpName: "ClawQL Cloud",
           rpID,
           userName: person.email,
           userDisplayName: person.name,

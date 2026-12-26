@@ -68,7 +68,7 @@ export function teamInviteEmailFrom(env: NodeJS.ProcessEnv = process.env): strin
   return (
     env.CLAWQL_TEAM_INVITE_EMAIL_FROM?.trim() ||
     creditsInviteEmailFrom(env) ||
-    "Ontologiql <noreply@ontologiql.com>"
+    "ClawQL <noreply@clawql.local>"
   );
 }
 
@@ -115,24 +115,24 @@ export function buildTeamInviteEmail(
   const role = input.orgRole?.trim() || "member";
   const subject =
     env.CLAWQL_TEAM_INVITE_EMAIL_SUBJECT?.trim() ||
-    `${fromLabel} invited you to ${orgName} on Ontologiql`;
+    `${fromLabel} invited you to ${orgName} on ClawQL`;
 
   const lines = [
-    `${fromLabel} invited you to join ${orgName} on Ontologiql as ${role}.`,
+    `${fromLabel} invited you to join ${orgName} on ClawQL as ${role}.`,
     input.expiresAt ? `This invite expires: ${input.expiresAt}` : undefined,
     "",
     "Sign in with this same email address, then open the invite link to accept:",
     input.acceptUrl,
     "",
     "If you did not expect this invite, you can ignore this message.",
-    "— Ontologiql",
+    "— ClawQL",
   ].filter((l): l is string => l !== undefined);
 
   const text = lines.join("\n");
   const html = `
 <!DOCTYPE html>
 <html><body style="font-family:Georgia,serif;color:#0b1f1c;background:#f4fbf8;padding:24px">
-  <h1 style="font-size:1.4rem;margin:0 0 8px">Ontologiql</h1>
+  <h1 style="font-size:1.4rem;margin:0 0 8px">ClawQL</h1>
   <p>${escapeHtml(fromLabel)} invited you to join <strong>${escapeHtml(orgName)}</strong> as ${escapeHtml(role)}.</p>
   ${input.expiresAt ? `<p style="color:#3d5a54">Expires: ${escapeHtml(input.expiresAt)}</p>` : ""}
   <p><a href="${escapeHtml(input.acceptUrl)}" style="display:inline-block;background:#0d6e62;color:#fff;padding:10px 16px;text-decoration:none;border-radius:4px">Accept invite</a></p>

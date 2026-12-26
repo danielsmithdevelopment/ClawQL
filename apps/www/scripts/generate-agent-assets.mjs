@@ -956,10 +956,10 @@ if (fs.existsSync(installSrc)) {
 writeText(
   path.join(publicDir, '_redirects'),
   [
-    '# Page-by-page permanent redirects from legacy hosts and www to canonical apex ontologiql.com.',
-    'https://www.ontologiql.com/* https://ontologiql.com/:splat 308',
-    'https://clawql.com/* https://ontologiql.com/:splat 308',
-    'https://www.clawql.com/* https://ontologiql.com/:splat 308',
+    '# Path-relative redirects only (Cloudflare Pages _redirects does not support whole-domain rules).',
+    '# Host-level clawql.com -> ontologiql.com redirects live in functions/_middleware.ts',
+    '# (gated by CLAWQL_ENABLE_ONTOLOGIQL_REDIRECTS=true) and Cloudflare Redirect Rules.',
+    '# See docs/deployment/ontologiql-rename-go-live.md.',
     '/install.sh /install 301',
     '/protocol-fabric /streams 301',
     '/protocol-fabric/ /streams 301',

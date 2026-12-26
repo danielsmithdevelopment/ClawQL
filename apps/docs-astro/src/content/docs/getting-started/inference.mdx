@@ -9,6 +9,8 @@ Spin up ClawQL’s **Agentic Gateway** inference control plane in minutes: OpenA
 
 **Website:** [docs.ontologiql.com/getting-started/inference](/getting-started/inference)
 
+> **CLI command note:** The `ontologiql` command ships in `clawql-mcp@8.0.0` and later. On earlier published npm versions, use `clawql` instead of `ontologiql` (or `npx clawql-mcp`).
+
 **Deep reference:** [clawql-inference](/inference/clawql-inference) · **Providers:** [Inference providers](/plugins/inference-providers) · **Fabric:** [Zero-Trust Agentic Fabric](/architecture/agentic-fabric) · **Local onboarding:** [Local inference](/getting-started/local-inference)
 
 ## Already on OpenRouter?
@@ -194,7 +196,7 @@ Inference answers **models**. MCP answers **tools + memory**.
 
 ```bash
 # Vault-first MCP (desktop / stdio)
-npx -p clawql-mcp ontologiql onboard --interactive
+npx -p clawql-mcp@8.0.0 ontologiql onboard --interactive
 
 # Or HTTP MCP for local agents
 PORT=8090 npx -p clawql-mcp clawql-mcp-http

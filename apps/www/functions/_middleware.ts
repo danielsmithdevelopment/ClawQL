@@ -3,13 +3,14 @@
  * @see https://developers.cloudflare.com/pages/functions/middleware/
  */
 
+import { legacyWwwHostRedirectResponse } from '../src/lib/legacy-www-host'
+
 interface Env {
   ASSETS: { fetch: (request: Request) => Promise<Response> }
+  CLAWQL_ENABLE_ONTOLOGIQL_REDIRECTS?: string
 }
 
 const DOCS = 'https://docs.ontologiql.com'
-const LEGACY_WWW_HOSTS = new Set(['clawql.com', 'www.clawql.com'])
-const CANONICAL_WWW_ORIGIN = 'https://ontologiql.com'
 
 const WELL_KNOWN_JSON_TYPES: Record<string, string> = {
   '/.well-known/api-catalog': 'application/linkset+json',
@@ -58,12 +59,14 @@ export function linkHeader(origin: string): string {
 
 export async function onRequest(context: { request: Request; next: () => Promise<Response>; env: Env }) {
   const url = new URL(context.request.url)
-  const rawHost =
-    context.request.headers.get('X-Forwarded-Host')?.split(',')[0]?.trim().toLowerCase() ||
-    url.hostname.toLowerCase()
-  if (LEGACY_WWW_HOSTS.has(rawHost.replace(/:\d+$/, ''))) {
-    return Response.redirect(`${CANONICAL_WWW_ORIGIN}${url.pathname}${url.search}`, 308)
-  }
+  const host = context.request.headers.get('X-Forwarded-Host') || url.host
+  const legacyRedirect = legacyWwwHostRedirectResponse({
+    host,
+    pathname: url.pathname,
+    search: url.search,
+    env: context.env as unknown as Readonly<Record<string, string | undefined>>,
+  })
+  if (legacyRedirect) return legacyRedirect
   const response = await context.next()
   const origin = url.origin
   const headers = new Headers(response.headers)
