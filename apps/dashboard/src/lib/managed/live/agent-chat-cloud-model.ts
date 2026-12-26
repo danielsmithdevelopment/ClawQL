@@ -758,14 +758,16 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
     let partial = "";
     let promptTokens = 0;
     let completionTokens = 0;
-    let streamFinishReason: "stop" | "length" | "error" | "unknown" = "unknown";
+    const streamFinish: {
+      reason: "stop" | "length" | "error" | "unknown";
+    } = { reason: "unknown" };
 
     const streamed = yield* Effect.tryPromise({
       try: async () => {
         const finishHook = (info: {
           readonly stopReason: "stop" | "length" | "error" | "unknown";
         }) => {
-          streamFinishReason = info.stopReason;
+          streamFinish.reason = info.stopReason;
         };
         const stopPoll = setInterval(() => {
           void cloudTurnShouldStop({
@@ -855,12 +857,12 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       })) ?? session;
     const userStopped = liveTurnStopped(session.id) || sessionStopRequested(current);
     const idleCutOff = idle.idleTimedOut() && reply.length > 0;
-    const lengthCutOff = streamFinishReason === "length";
+    const lengthCutOff = streamFinish.reason === "length";
     const cutOff = idleCutOff || lengthCutOff;
 
     if (streamed._tag === "Failure") {
       const error = streamed.failure;
-      if (!userStopped && streamFinishReason === "error") {
+      if (!userStopped && streamFinish.reason === "error") {
         yield* clearAgentChatPartialEffect({
           orgId: input.orgId,
           sessionId: session.id,
