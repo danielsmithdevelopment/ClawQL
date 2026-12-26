@@ -75,8 +75,16 @@ fi
 psql "${TARGET_PG_URL}" -v ON_ERROR_STOP=1 -f "${SQL_FILE}" >/dev/null
 
 log "Restoring CLAWQL_HOME into ${TARGET_HOME}..."
-mkdir -p "${TARGET_HOME}"
-tar --no-overwrite-dir --no-same-owner -xzf "${EXTRACT_DIR}/clawql-home.tar.gz" -C "${TARGET_HOME}"
+HOME_EXTRACT="${WORK_DIR}/home-extract"
+mkdir -p "${HOME_EXTRACT}" "${TARGET_HOME}"
+tar --no-same-owner -xzf "${EXTRACT_DIR}/clawql-home.tar.gz" -C "${HOME_EXTRACT}"
+# Copy child entries rather than extracting `.` onto TARGET_HOME so non-root
+# containers never fail calling utime/chmod on a mounted PVC or bind-mount root.
+shopt -s dotglob nullglob
+for item in "${HOME_EXTRACT}"/*; do
+  cp -a "${item}" "${TARGET_HOME}/"
+done
+shopt -u dotglob nullglob
 
 log "Replaying erasure tombstones from bucket ${CLAWQL_BACKUP_BUCKET} (timestamp-scoped to manifest.json)..."
 CLAWQL_HOME="${TARGET_HOME}" \

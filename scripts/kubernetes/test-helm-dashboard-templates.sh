@@ -29,10 +29,26 @@ KUBECONFORM_CACHE="${KUBECONFORM_CACHE:-/tmp/clawql-kubeconform-cache}"
 mkdir -p "${KUBECONFORM_CACHE}"
 trap 'rm -f "${TMP_ENABLED}" "${TMP_PROD}" "${TMP_PG}" "${TMP_ERR}"' EXIT
 
+run_kubeconform() {
+  local attempt out=""
+  for attempt in 1 2 3 4; do
+    if out="$(kubeconform -n 1 -strict -summary -cache "${KUBECONFORM_CACHE}" "$@" 2>&1)"; then
+      printf '%s\n' "${out}"
+      return 0
+    fi
+    if [[ "${attempt}" -lt 4 ]] && grep -qiE 'failed downloading schema|giving up after|TLS|timeout|connection reset' <<<"${out}"; then
+      sleep $((attempt * 2))
+      continue
+    fi
+    printf '%s\n' "${out}" >&2
+    return 1
+  done
+}
+
 _LINT_SECRET=(-f "${LINT}")
 
 # Prove kubeconform rejects the old Deployment shape (spec indented under metadata).
-if kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" "${OLD_FIXTURE}" >"${TMP_ERR}" 2>&1; then
+if run_kubeconform "${OLD_FIXTURE}" >"${TMP_ERR}" 2>&1; then
   echo "FAIL: kubeconform accepted the old dashboard Deployment (spec under metadata)" >&2
   cat "${TMP_ERR}" >&2
   exit 1
@@ -77,7 +93,7 @@ if not found:
 print("OK: dashboard Deployment spec starts at column 0")
 PY
 
-KUBE_ENABLED="$(kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" "${TMP_ENABLED}")" || {
+KUBE_ENABLED="$(run_kubeconform "${TMP_ENABLED}")" || {
   echo "FAIL: kubeconform rejected the dashboard-on render" >&2
   echo "${KUBE_ENABLED}" >&2
   exit 1
@@ -184,7 +200,7 @@ helm template test "${CHART}" --namespace clawql \
   --set kyverno.imageSignaturePolicy.enabled=false \
   >"${TMP_PROD}"
 
-KUBE_PROD="$(kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" -ignore-missing-schemas "${TMP_PROD}")" || {
+KUBE_PROD="$(run_kubeconform -ignore-missing-schemas "${TMP_PROD}")" || {
   echo "FAIL: kubeconform rejected the production managed render" >&2
   echo "${KUBE_PROD}" >&2
   exit 1
@@ -320,7 +336,7 @@ helm template test "${CHART}" --namespace clawql \
   --set-string "dashboard.image.digest=${TEST_DIGEST}" \
   --set-string "image.digest=${TEST_GATEWAY_DIGEST}" \
   >"${TMP_DIGEST}"
-kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" -ignore-missing-schemas "${TMP_DIGEST}" >/dev/null
+run_kubeconform -ignore-missing-schemas "${TMP_DIGEST}" >/dev/null
 if ! grep -q "image: \"ghcr.io/danielsmithdevelopment/clawql-dashboard@${TEST_DIGEST}\"" "${TMP_DIGEST}"; then
   echo "FAIL: dashboard.image.digest did not render immutable repository@sha256:... image reference" >&2
   rm -f "${TMP_DIGEST}"

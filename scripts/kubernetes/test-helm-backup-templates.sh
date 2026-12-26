@@ -28,6 +28,22 @@ KUBECONFORM_CACHE="${KUBECONFORM_CACHE:-/tmp/clawql-kubeconform-cache}"
 mkdir -p "${KUBECONFORM_CACHE}"
 trap 'rm -f "${TMP_OFF}" "${TMP_ON}"' EXIT
 
+run_kubeconform() {
+  local attempt out=""
+  for attempt in 1 2 3 4; do
+    if out="$(kubeconform -n 1 -strict -summary -cache "${KUBECONFORM_CACHE}" "$@" 2>&1)"; then
+      printf '%s\n' "${out}"
+      return 0
+    fi
+    if [[ "${attempt}" -lt 4 ]] && grep -qiE 'failed downloading schema|giving up after|TLS|timeout|connection reset' <<<"${out}"; then
+      sleep $((attempt * 2))
+      continue
+    fi
+    printf '%s\n' "${out}" >&2
+    return 1
+  done
+}
+
 # 1. Default (backups.enabled=false) must render ZERO backup CronJobs.
 helm template test "${CHART}" --namespace clawql \
   -f "${LINT}" \
@@ -97,7 +113,7 @@ helm template test "${CHART}" --namespace clawql \
   --set-string "backups.image.digest=${TEST_DIGEST}" \
   >"${TMP_ON}"
 
-kubeconform -strict -summary -cache "${KUBECONFORM_CACHE}" -skip Kyverno,ClusterPolicy "${TMP_ON}"
+run_kubeconform -skip Kyverno,ClusterPolicy "${TMP_ON}"
 
 if grep -q -- '-backup-wal' "${TMP_ON}"; then
   echo "FAIL: fake -backup-wal CronJob must not be rendered" >&2
