@@ -14,11 +14,15 @@ import {
   type SessionEnvelope,
 } from "clawql-agents";
 import {
+  deletePostgresJsonObject,
+  listPostgresJsonStatePaths,
   readJsonObjectFile,
   resolveStateHome,
+  resolveStateNamespace,
   shouldUsePostgresJsonState,
   stateSystemDatabaseUrl,
   updateJsonObject,
+  writeJsonObjectFileAtomic,
 } from "clawql-core";
 import { Data, Effect } from "effect";
 
@@ -231,14 +235,17 @@ export type WatchedRunnerDeadline = {
   readonly updatedAt: string;
 };
 
-type RunnerWatchFile = {
-  readonly runners: Record<string, WatchedRunnerDeadline>;
-};
+const RUNNER_WATCH_PREFIX = "Dashboard/runner-channel-watch/";
 
 const watchedRunners = new Map<
   string,
   { orgId: string; runnerId: string; env?: NodeJS.ProcessEnv }
 >();
+/**
+ * Tracks the last deadline written/observed in Postgres per runner so idle
+ * runners polling every 300 ms skip redundant database writes completely.
+ */
+const lastSyncedWatchDeadline = new Map<string, string | null>();
 let expireTimer: ReturnType<typeof setInterval> | null = null;
 let sweeperEnv: NodeJS.ProcessEnv | undefined;
 
@@ -252,38 +259,30 @@ const expireIntervalMs = (env: NodeJS.ProcessEnv): number => {
   return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
 };
 
-function watchStorePath(env: NodeJS.ProcessEnv): string {
-  return join(resolveStateHome(env), "Dashboard", "runner-channel-watch.json");
+function runnerWatchStorePath(runnerId: string, env: NodeJS.ProcessEnv): string {
+  return join(resolveStateHome(env), "Dashboard", "runner-channel-watch", `${runnerId}.json`);
 }
 
-function shouldUseSharedRunnerWatch(env: NodeJS.ProcessEnv): boolean {
+function shouldUseSharedRunnerWatch(env: NodeJS.ProcessEnv, runnerId = "rnr_0000000000000000"): boolean {
   if (!stateSystemDatabaseUrl(env)) return false;
-  return shouldUsePostgresJsonState(watchStorePath(env), env);
+  return shouldUsePostgresJsonState(runnerWatchStorePath(runnerId, env), env);
 }
 
-function asRunnerWatchFile(raw: Record<string, unknown> | null): RunnerWatchFile {
-  const map =
-    raw?.runners && typeof raw.runners === "object" && !Array.isArray(raw.runners)
-      ? (raw.runners as Record<string, unknown>)
-      : {};
-  const runners: Record<string, WatchedRunnerDeadline> = {};
-  for (const [key, value] of Object.entries(map)) {
-    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
-    const row = value as Record<string, unknown>;
-    if (
-      typeof row.orgId === "string" &&
-      typeof row.runnerId === "string" &&
-      typeof row.nextExpiresAt === "string"
-    ) {
-      runners[key] = {
-        orgId: row.orgId,
-        runnerId: row.runnerId,
-        nextExpiresAt: row.nextExpiresAt,
-        updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : row.nextExpiresAt,
-      };
-    }
+function asWatchedRunnerDeadline(raw: Record<string, unknown> | null): WatchedRunnerDeadline | null {
+  if (!raw) return null;
+  if (
+    typeof raw.orgId === "string" &&
+    typeof raw.runnerId === "string" &&
+    typeof raw.nextExpiresAt === "string"
+  ) {
+    return {
+      orgId: raw.orgId,
+      runnerId: raw.runnerId,
+      nextExpiresAt: raw.nextExpiresAt,
+      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : raw.nextExpiresAt,
+    };
   }
-  return { runners };
+  return null;
 }
 
 function earliestExpirableDeadline(commands: readonly QueuedCommand[]): string | null {
@@ -304,36 +303,48 @@ const syncSharedRunnerWatchEffect = (input: {
   readonly orgId: string;
   readonly runnerId: string;
   readonly nextExpiresAt: string | null;
+  /** True when this call mutated commands.json so Postgres must reflect the new deadline. */
+  readonly force?: boolean;
   readonly now?: Date;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    if (!shouldUseSharedRunnerWatch(env)) return;
-    const path = watchStorePath(env);
-    const key = `${input.orgId}:${input.runnerId}`;
+    if (!runnerIdOk(input.runnerId) || !shouldUseSharedRunnerWatch(env, input.runnerId)) return;
+    const cacheKey = `${resolveStateNamespace(env)}:${input.orgId}:${input.runnerId}`;
+    const hasCached = lastSyncedWatchDeadline.has(cacheKey);
+    const cached = lastSyncedWatchDeadline.get(cacheKey);
+    if (!input.force && hasCached && cached === input.nextExpiresAt) {
+      return;
+    }
+    const path = runnerWatchStorePath(input.runnerId, env);
     const updatedAt = (input.now ?? new Date()).toISOString();
     yield* Effect.tryPromise({
-      try: () =>
-        updateJsonObject(
-          path,
-          (current) => {
-            const file = asRunnerWatchFile(current);
-            const nextRunners = { ...file.runners };
-            if (input.nextExpiresAt) {
-              nextRunners[key] = {
-                orgId: input.orgId,
-                runnerId: input.runnerId,
-                nextExpiresAt: input.nextExpiresAt,
-                updatedAt,
-              };
-            } else {
-              delete nextRunners[key];
+      try: async () => {
+        if (input.nextExpiresAt === null) {
+          if (!input.force && !hasCached) {
+            const existing = await readJsonObjectFile(path, env);
+            if (!existing) {
+              lastSyncedWatchDeadline.set(cacheKey, null);
+              return;
             }
-            return { runners: nextRunners };
+          }
+          await deletePostgresJsonObject(path, env);
+          lastSyncedWatchDeadline.set(cacheKey, null);
+          return;
+        }
+        await writeJsonObjectFileAtomic(
+          path,
+          {
+            orgId: input.orgId,
+            runnerId: input.runnerId,
+            nextExpiresAt: input.nextExpiresAt,
+            updatedAt,
           },
-          env
-        ).then(() => undefined),
+          { env }
+        );
+        lastSyncedWatchDeadline.set(cacheKey, input.nextExpiresAt);
+      },
       catch: (err) => (err instanceof Error ? err : new Error(String(err))),
     }).pipe(
       Effect.catch((err) =>
@@ -355,12 +366,24 @@ export const listWatchedRunnersEffect = (input?: {
     const env = input?.env ?? process.env;
     const filterOrg = input?.orgId?.trim() || null;
     if (shouldUseSharedRunnerWatch(env)) {
-      const raw = yield* Effect.tryPromise({
-        try: () => readJsonObjectFile(watchStorePath(env), env),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
-      const all = Object.values(asRunnerWatchFile(raw).runners);
-      return filterOrg ? all.filter((row) => row.orgId === filterOrg) : all;
+      const home = resolveStateHome(env);
+      const paths = yield* Effect.tryPromise({
+        try: () => listPostgresJsonStatePaths(env),
+        catch: () => [] as string[],
+      }).pipe(Effect.orElseSucceed(() => [] as string[]));
+      const watchPaths = paths.filter((rel) => rel.startsWith(RUNNER_WATCH_PREFIX));
+      const rows: WatchedRunnerDeadline[] = [];
+      for (const rel of watchPaths) {
+        const raw = yield* Effect.tryPromise({
+          try: () => readJsonObjectFile(join(home, rel), env),
+          catch: () => null,
+        }).pipe(Effect.orElseSucceed(() => null));
+        const parsed = asWatchedRunnerDeadline(raw);
+        if (!parsed) continue;
+        if (filterOrg && parsed.orgId !== filterOrg) continue;
+        rows.push(parsed);
+      }
+      return rows;
     }
     const local: WatchedRunnerDeadline[] = [];
     for (const row of watchedRunners.values()) {
@@ -384,6 +407,7 @@ export const resetRunnerChannelTimersForTests = (): void => {
   expireTimer = null;
   sweeperEnv = undefined;
   watchedRunners.clear();
+  lastSyncedWatchDeadline.clear();
 };
 
 /**
@@ -504,6 +528,7 @@ export const expireRunnerCommandsEffect = (input: {
       orgId: input.orgId,
       runnerId: input.runnerId,
       nextExpiresAt: nextDeadline,
+      force: true,
       now,
       env,
     });
@@ -511,8 +536,8 @@ export const expireRunnerCommandsEffect = (input: {
 
 /**
  * Sweep overdue offline-runner commands across all watched runners (or one org).
- * In Postgres mode, reads the shared `Dashboard/runner-channel-watch.json` index
- * so Server B expires commands enqueued by Server A even after Server A died.
+ * In Postgres mode, reads per-runner `Dashboard/runner-channel-watch/<runnerId>.json`
+ * entries so Server B expires commands enqueued by Server A even after Server A died.
  */
 export const sweepExpiredRunnerCommandsEffect = (input?: {
   readonly orgId?: string;
@@ -757,6 +782,7 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
           orgId: input.orgId,
           runnerId: input.runnerId,
           nextExpiresAt: nextDeadline,
+          force: true,
           now: input.now,
           env,
         });
@@ -765,13 +791,6 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
     }
     if (file.commands.length === 0) {
       watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
-      yield* syncSharedRunnerWatchEffect({
-        orgId: input.orgId,
-        runnerId: input.runnerId,
-        nextExpiresAt: null,
-        now: input.now,
-        env,
-      });
     }
     return file.commands;
   });
