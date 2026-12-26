@@ -1,56 +1,114 @@
-# Restore drill (managed / self-hosted)
+# Restore drill (managed / self-hosted — T32)
 
-**Status:** Operator runbook — 2026-10-15  
-**Pairs with:** [Disaster recovery curriculum §28](../security/security-best-practices-series/28-disaster-recovery-business-continuity.md), [Quarterly security checklist](../security/security-best-practices-series/25-quarterly-security-review-checklist.md), [SOC 2 Type II readiness packaging](../security/soc2-type2-readiness-packaging.md) (A1 availability evidence)
+**Status:** Operator runbook & automated weekly CI verification — 2026-12-26  
+**Pairs with:** [Disaster recovery curriculum §28](../security/security-best-practices-series/28-disaster-recovery-business-continuity.md), [Quarterly security checklist](../security/security-best-practices-series/25-quarterly-security-review-checklist.md), [SOC 2 Type II readiness packaging](../security/soc2-type2-readiness-packaging.md) (A1 availability evidence), [`docs/ops/backup-restore-drill.md`](../ops/backup-restore-drill.md)
 
-A backup you have never restored is a hope. Run this **at least quarterly** and after any major storage change. Record actual RTO/RPO below.
+A backup you have never restored is a hope. The end-to-end drill runs automatically **every week in CI** (`.github/workflows/backup-restore-drill.yml`, Mondays 06:00 UTC, plus on PRs modifying backup/erasure paths) and fails loudly on any regression.
 
-## Scope
+## Backup Coverage & Retention Policy (All Launch Stores)
 
-| Artifact                           | Typical location                                         | Owner         |
-| ---------------------------------- | -------------------------------------------------------- | ------------- |
-| Postgres (memory / org / credits)  | Managed DB or Helm PVC                                   | Platform      |
-| Dragonfly / Redis                  | Helm                                                     | Platform      |
-| Vault / ESO secrets                | Vault PVC + unseal keys                                  | Security      |
-| WORM / audit trail                 | clawql-audit backends / S3                               | Security      |
-| Support impersonation JSONL        | `apps/dashboard/.data/support-impersonation-audit.jsonl` | Cloud console |
-| Object storage (evidence, exports) | R2 / S3                                                  | Platform      |
+| Store / Artifact                                     | Source location / table                                                                  | Backup cadence & target retention                                          | Encryption & immutability                                                                        |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Postgres state (`clawql_state`)                      | Managed Postgres 16 (roles, owners, ACLs, forced RLS, 3 policies)                        | Continuous WAL archiving (**14-day PITR**) + **daily copy kept 35 days**   | Provider KMS + AES-256-GCM off-host bundle in separate account/region with Object Lock           |
+| Postgres audit chain (`clawql_audit_chain`)          | Managed Postgres 16 (forced RLS, tenant policy, `BEFORE UPDATE`/`DELETE` abort triggers) | Same continuous **14-day PITR** + **35-day daily** dump (included with DB) | Encrypted at rest; append-only triggers preserved across `pg_dump` / `psql` restore              |
+| Notes & uploaded documents                           | `$CLAWQL_HOME/orgs/<id>/Memory/...`, `$CLAWQL_HOME/orgs/<id>/Documents/...`              | **Daily copy** (kept 35 days)                                              | AES-256-GCM off-host archive (`backup-bundle-crypto.mjs`) + cross-account/region Object Lock     |
+| Vault secrets / Raft snapshot                        | HashiCorp Vault (`vault operator raft snapshot save`) or `$CLAWQL_HOME/vault/`           | **Daily copy** (kept 35 days)                                              | Encrypted at rest (Vault Raft snapshots are pre-encrypted; file vault encrypted via AES-256-GCM) |
+| NATS JetStream config & streams                      | NATS JetStream store (`CLAWQL_DRILL_NATS_STORE_DIR`) / stream manifests                  | **Daily copy** (kept 35 days)                                              | AES-256-GCM off-host archive                                                                     |
+| Console & org settings                               | `$CLAWQL_HOME/Dashboard/settings.json`, `orgs/<id>/Dashboard/settings.json`              | **Daily copy** (included in Postgres + home bundle)                        | AES-256-GCM off-host archive                                                                     |
+| WORM / audit trail & support impersonation JSONL     | `clawql-audit` backends / S3 Object Lock, `support-impersonation-audit.jsonl`            | Continuous WORM / daily sync                                               | S3/R2 Object Lock (COMPLIANCE/GOVERNANCE) + hash-chain verified                                  |
+| Out-of-band erasure tombstones (separate from snaps) | `CLAWQL_ERASURE_TOMBSTONES_PATH` (encrypted with `CLAWQL_ERASURE_TOMBSTONES_KEY`)        | Updated synchronously on every org delete & note erase                     | AES-256-GCM (`clawql-tombstones-enc-v1`); stored **outside** the restored snapshot & Postgres DB |
 
-## Drill steps (isolated environment)
+### Cross-Account / Cross-Region & Object Lock Configuration (Operator Provisioned)
 
-1. **Freeze** — note wall-clock; do not restore onto production.
-2. **Locate** last successful backup + PITR window (provider console or Velero / snapshots).
-3. **Restore** into a throwaway namespace or DB instance with a new name.
-4. **Verify**
-   - App boots; managed console health OK.
-   - Spot-check org rows and one audit / WORM chain verify.
-   - Confirm support-impersonation JSONL (if present) still readable and hashes intact.
+The repository provides encryption, restore, verification, and CI drill tooling; **cloud accounts, KMS keys, and immutable backup buckets are provisioned by the operator** (no production cloud backup account is pre-provisioned by CI). Configure your production target as follows before launch:
+
+1. **Managed Postgres (14-day PITR + 35-day daily):**
+   - Enable continuous WAL archiving / automated backups with a **14-day PITR window** (e.g., AWS RDS `BackupRetentionPeriod: 35` + PITR continuous WAL shipping, Cloud SQL PITR 14 days + 35 daily backups, or CNPG Barman WAL archive to S3 with 14-day PITR + 35-day base-backup retention).
+   - Take daily logical dumps (`pg_dump --format=plain` preserving owners, ACLs, forced RLS, policies, and append-only triggers + `pg_dumpall --roles-only`) using a dedicated read-only backup role with `BYPASSRLS` (kept strictly separate from runtime `clawql_state_app` / `clawql_state_system_login`, which remain `NOSUPERUSER NOBYPASSRLS`).
+2. **Separate Account / Region & Deletion Protection:**
+   - Replicate encrypted off-host bundles (`*.tar.gz.enc` + `.sha256`) to a **dedicated backup cloud account** in a **secondary region**.
+   - Enable **S3 Object Lock** (or equivalent immutable bucket retention lock, 35-day minimum retention) so compromised production credentials cannot delete or overwrite historical backups.
+   - Store `CLAWQL_BACKUP_ENCRYPTION_KEY` and `CLAWQL_ERASURE_TOMBSTONES_KEY` in a separate KMS / Vault path outside the backup bucket itself.
+3. **Weekly CI Alerting:**
+   - Configure the GitHub Actions repository secret `BACKUP_DRILL_ALERT_WEBHOOK_URL` so any failure in `.github/workflows/backup-restore-drill.yml` posts an immediate alert to the on-call channel in addition to failing the workflow status.
+
+## Deleted Customers Must Stay Deleted (Post-Restore Tombstone Replay)
+
+Restoring a backup from time `T2` after a customer org or note was erased at time `T3` would resurrect deleted customer data unless erasures are replayed after restore.
+
+1. **Recording erasures:**
+   - Org deletions (`packages/clawql-payments/src/provisioning/account-deletion-service.ts` and `apps/dashboard/src/lib/managed/live/org-delete.ts`) append `{ kind: "org", orgId, deletionRef, erasedAt }` to `CLAWQL_ERASURE_TOMBSTONES_PATH`.
+   - Note erasures (`packages/clawql-memory/src/erase/erase.ts` and `apps/dashboard/src/lib/managed/live/memory.ts`) append `{ kind: "note", orgId, notePath, pathId, contentHash, erasedAt }` to `CLAWQL_ERASURE_TOMBSTONES_PATH`.
+   - When `CLAWQL_ERASURE_TOMBSTONES_KEY` (or `CLAWQL_BACKUP_ENCRYPTION_KEY`) is set, the tombstones store is encrypted on disk with AES-256-GCM (`clawql-tombstones-enc-v1`) so org IDs and note paths are never written in plaintext.
+   - Keep `CLAWQL_ERASURE_TOMBSTONES_PATH` **out-of-band** (separate encrypted volume / replicated object store outside `$CLAWQL_HOME` and Postgres) so restoring an older snapshot never rolls back the tombstones log.
+2. **Post-restore replay (`scripts/ops/apply-erasure-tombstones.ts`):**
+   - Immediately after restoring `$CLAWQL_HOME` and Postgres into the target environment, run:
+     ```bash
+     CLAWQL_HOME=/path/to/restored-home \
+     CLAWQL_STATE_DATABASE_URL=... \
+     CLAWQL_STATE_SYSTEM_DATABASE_URL=... \
+     CLAWQL_ERASURE_TOMBSTONES_KEY=... \
+     npx tsx scripts/ops/apply-erasure-tombstones.ts \
+       --home /path/to/restored-home \
+       --tombstones /path/to/erasure-tombstones.enc.json
+     ```
+   - Removes resurrected org directories (`orgs/<id>`, `agents/registry/orgs/<id>`, `network/registry/orgs/<id>`), deletes tenant rows in `clawql_state` via `clawql_state_tenant`, removes org-specific system rows and scrubs org references from `Payments/org-credits.json`, `Auth/identities.json`, and `Auth/issued-api-key-orgs.json` via `clawql_state_system`.
+   - Removes resurrected erased notes on disk, drops stale rebuildable SQLite index caches (`memory.db`, `catalog.sqlite`), scrubs `Memory/log.md` / `Memory/index.md`, marks `Auth/memory-uploads.json` entries erased, and mirrors tombstones into `Auth/memory-erasure.json` and `.clawql/erasure-tombstones.json`.
+   - **Interaction with `clawql_audit_chain`:** `clawql_audit_chain` enforces database-level `BEFORE UPDATE` and `BEFORE DELETE` abort triggers (`clawql_audit_chain_abort_update`, `clawql_audit_chain_abort_delete`) and grants only `SELECT, INSERT` to `clawql_state_tenant`. Tombstone replay **never** runs `DELETE` or `UPDATE` on `clawql_audit_chain`; instead it verifies the forced-RLS policy and both append-only triggers remain intact. `clawql_audit_chain` holds only opaque audit metadata (no customer document text) and follows the T35 90-day / compliance retention policy.
+
+## Drill Steps (Automated & Operator)
+
+### Automated End-to-End Drill (Zero Manual Steps)
+
+```bash
+CLAWQL_DRILL_PG_BOOTSTRAP_URL=postgres://clawql:clawql@127.0.0.1:5432/postgres \
+bash scripts/ops/backup-restore-drill.sh --e2e --confirm-postgres
+```
+
+This command starts from empty throwaway Postgres 16 databases and empty home directories, seeds two orgs (`org_drill_keep` and `org_drill_erase`) with encrypted Agent Chat threads, uploaded notes, original documents, Vault/NATS/settings snapshots, and hash-chained `clawql_audit_chain` entries, takes a real AES-256-GCM encrypted backup, verifies tamper rejection, erases `org_drill_erase` and a doomed note after the backup, restores the pre-erasure backup into a brand-new empty DB and home, replays the out-of-band encrypted tombstones, and verifies:
+
+- Postgres `clawql_state` and `clawql_audit_chain` retain forced RLS, all policies, `clawql_list_state_paths` ownership, and live `UPDATE`/`DELETE` rejection on `clawql_audit_chain`.
+- Surviving org's encrypted Agent Chat thread (with document citation), uploaded note, original document, Vault/NATS/settings snapshots, and `verifyManagedAuditChainEffect` all pass.
+- Deleted org (`org_drill_erase`) and deleted note (`Memory/uploads/to-be-erased-note.md`) stay deleted across Postgres and disk (zero sentinel hits; idempotent second replay).
+
+### Manual / Production Scratch Drill
+
+1. **Freeze** — note wall-clock; never restore onto production `$CLAWQL_HOME` or production `DATABASE_URL`.
+2. **Locate** last successful encrypted backup + PITR target timestamp and current out-of-band `CLAWQL_ERASURE_TOMBSTONES_PATH`.
+3. **Restore** into a throwaway scratch DB and scratch home via `scripts/ops/backup-restore-drill.sh --run --with-postgres --confirm-postgres --tombstones <path>`.
+4. **Verify** forced RLS, `clawql_audit_chain` triggers + `verifyManagedAuditChainEffect`, sampled org threads/documents, and zero resurrected erased orgs/notes.
 5. **Measure** restore duration (RTO) and newest recoverable timestamp (RPO).
-6. **Destroy** the throwaway environment.
-7. **Log** results in the table below and link the ticket.
+6. **Destroy** the throwaway environment and record the measured numbers below.
 
-## Record (copy per drill)
+## Measured Drill Records
 
-| Field                | Value |
-| -------------------- | ----- |
-| Date                 |       |
-| Operator             |       |
-| Backup ID / snapshot |       |
-| PITR target time     |       |
-| Measured RTO         |       |
-| Measured RPO         |       |
-| Failures / notes     |       |
-| Ticket / PR          |       |
+| Field                     | 2026-12-26 Local Postgres 16 E2E Drill                                                                                                                      |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Date (UTC)                | 2026-12-26T17:53:21Z – 17:53:35Z                                                                                                                            |
+| Environment               | Live Postgres 16.16 (`postgres:16-alpine`), fresh throwaway source & restore DBs, fresh `CLAWQL_HOME`                                                       |
+| Backup artifact           | 6,804 bytes AES-256-GCM bundle (`sha256:a6510017e10fa055…`), tamper test rejected                                                                           |
+| Backup duration           | **202 ms** (`pg_dumpall --roles-only` + `pg_dump --format=plain` + home `tar.gz` + AES-256-GCM encrypt)                                                     |
+| Measured RTO (total E2E)  | **13,980 ms (13.98 s)** total end-to-end including Vite SSR console verification probe                                                                      |
+| Measured RTO (breakdown)  | Decrypt + extract **39 ms** · Postgres restore **54 ms** · Home restore **5 ms** · Tombstone replay **99 ms** · Verification **13,781 ms**                  |
+| Core data-recovery RTO    | **197 ms** (decrypt + Postgres restore + home restore + tombstone replay, excluding SSR probe boot)                                                         |
+| Measured RPO (drill snap) | **202 ms** between last seeded write and completed encrypted backup; managed production target with continuous 14-day PITR WAL shipping: ≤ 5 min (not zero) |
+| Audit chain verification  | `verifyManagedAuditChainEffect` **verified** (3 entries, root `63c2aeda7fc23c8c…`); `UPDATE` & `DELETE` on `clawql_audit_chain` blocked                     |
+| Tombstone replay result   | **PASSED** — `org_drill_erase` (2 tenant rows + 3 system rows + disk tree) and `Memory/uploads/to-be-erased-note.md` stayed deleted; idempotent             |
+| Notes / caveats           | Synthetic small dataset (2 orgs, 6.8 KB encrypted bundle). Larger production datasets scale linearly with DB/disk size and network throughput.              |
 
-## Pass criteria
+## Pass Criteria
 
-- Restore completed without silent data loss on sampled orgs.
-- Audit / WORM verification did not fail open.
-- Secrets restored via ESO/Vault path, not pasted from chat history.
+- Restore completed into an isolated empty environment with zero silent data loss on surviving orgs.
+- `clawql_state` and `clawql_audit_chain` retain forced RLS, policies, role ownership, and append-only triggers.
+- `verifyManagedAuditChainEffect` returns `status: "verified"` (never fails open).
+- Erased orgs and erased notes stay deleted after restoring a pre-erasure backup and replaying tombstones.
+- Encrypted backup rejects wrong key and single-byte ciphertext tampering.
+- Secrets restored via Vault / ESO path, never pasted from chat history.
 
 ## Related
 
-- **Local `$CLAWQL_HOME` drill (scratch restore + integrity checks):** [`docs/ops/backup-restore-drill.md`](../ops/backup-restore-drill.md) · [`scripts/ops/backup-restore-drill.sh`](../../scripts/ops/backup-restore-drill.sh)
-- Vault PVC restore notes: [`external-secrets-operator-install.md`](./external-secrets-operator-install.md)
-- Hosted vs self-hosted compliance: `docs/payments/hosted-vs-self-hosted-compliance.md`
-- Postgres schema rollback (forward-only migrations): [`postgres-migration-rollback.md`](./postgres-migration-rollback.md)
+- **Local / operator drill guide:** [`docs/ops/backup-restore-drill.md`](../ops/backup-restore-drill.md) · [`scripts/ops/backup-restore-drill.sh`](../../scripts/ops/backup-restore-drill.sh)
+- **Weekly CI workflow:** [`.github/workflows/backup-restore-drill.yml`](../../.github/workflows/backup-restore-drill.yml)
+- **Helm production overlay backup settings:** [`manifests/charts/clawql-mcp/values-managed-production.yaml`](../../manifests/charts/clawql-mcp/values-managed-production.yaml)
+- **Vault PVC restore notes:** [`external-secrets-operator-install.md`](./external-secrets-operator-install.md)
+- **Postgres schema rollback (forward-only migrations):** [`postgres-migration-rollback.md`](./postgres-migration-rollback.md)

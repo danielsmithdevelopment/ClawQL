@@ -75,3 +75,16 @@ gatewayVault:
     enabled: true
     role: clawql-gateway
     mount: kubernetes
+# Operator backup & disaster recovery policy (T32 — provisioned outside Helm;
+# see docs/deployment/restore-drill.md for full runbook and verification):
+#   - Postgres (clawql_state + clawql_audit_chain): continuous 14-day PITR +
+#     35-day daily backups; logical dumps must preserve owners, ACLs, forced
+#     RLS policies, and clawql_audit_chain append-only triggers.
+#   - Notes/documents (orgs/<id>/Memory, Documents), Vault Raft snapshots,
+#     NATS JetStream config/store, and settings: daily encrypted copies
+#     (AES-256-GCM) replicated to a separate cloud account/region with S3/R2
+#     Object Lock (35-day minimum retention).
+#   - Out-of-band erasure tombstones: mount CLAWQL_ERASURE_TOMBSTONES_PATH on
+#     a dedicated replicated store outside the restored CLAWQL_HOME/DB, with
+#     CLAWQL_ERASURE_TOMBSTONES_KEY injected from Vault/ESO, and replay via
+#     scripts/ops/apply-erasure-tombstones.ts after any restore.
