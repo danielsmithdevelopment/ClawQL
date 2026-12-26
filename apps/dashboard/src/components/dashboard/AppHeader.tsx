@@ -1,5 +1,6 @@
 'use client'
 
+import { PRODUCT_LIVE_DOCS_ORIGIN } from 'clawql-core/product-identity'
 import { Github, BookOpen, Search, User } from 'lucide-react'
 
 import { Logo } from '@/components/Logo'
@@ -38,7 +39,7 @@ export function AppHeader({ className }: { className?: string }) {
           Github
         </a>
         <a
-          href="https://docs.clawql.com"
+          href={PRODUCT_LIVE_DOCS_ORIGIN}
           target="_blank"
           rel="noreferrer"
           className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'hidden text-xs sm:inline-flex')}

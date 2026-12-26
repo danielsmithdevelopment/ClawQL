@@ -131,7 +131,7 @@ export function stepUpStoreServiceFromPath(path: string) {
         }
         const file = yield* loadFileEffect(path);
         const existing = file.subjects[subjectId];
-        const issuer = input.issuer ?? "ClawQL";
+        const issuer = input.issuer ?? "Ontologiql";
         if (existing) {
           const otpauthUrl = yield* totpOtpauthUrlEffect({
             secretBase32: existing.secretBase32,

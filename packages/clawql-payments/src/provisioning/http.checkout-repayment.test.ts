@@ -252,9 +252,9 @@ describe("checkout/session repayment (signed-in org)", () => {
           plan: "clock-small",
           orgName: "Active HTTP",
           ownerEmail: "admin@repay.co",
-          successUrl: "https://cloud.clawql.com/login?next=%2F%3Fcheckout%3Dcomplete",
+          successUrl: "https://cloud.ontologiql.com/login?next=%2F%3Fcheckout%3Dcomplete",
           cancelUrl: "https://example.com/cancel",
-          billingReturnUrl: "https://cloud.clawql.com/login?next=%2Fsettings",
+          billingReturnUrl: "https://cloud.ontologiql.com/login?next=%2Fsettings",
           existingOrgId: "active-http",
         }),
       });
@@ -264,7 +264,7 @@ describe("checkout/session repayment (signed-in org)", () => {
       expect(body.url).toContain("billing.stripe.com");
       expect(mockPortalCreate).toHaveBeenCalledOnce();
       const portalParams = mockPortalCreate.mock.calls[0]?.[0] as { return_url?: string };
-      expect(portalParams.return_url).toBe("https://cloud.clawql.com/login?next=%2Fsettings");
+      expect(portalParams.return_url).toBe("https://cloud.ontologiql.com/login?next=%2Fsettings");
       expect(portalParams.return_url).not.toContain("checkout=complete");
       expect(mockCheckoutCreate).not.toHaveBeenCalled();
     });

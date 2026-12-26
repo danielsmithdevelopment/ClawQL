@@ -11,7 +11,7 @@ function toOcsf(e: E2eAuditEntry) {
     time: e.at,
     actor: { user: { name: e.actor } },
     metadata: {
-      product: { name: "ClawQL Cloud" },
+      product: { name: "Ontologiql Cloud" },
       uid: e.id,
       action: e.action,
       outcome: e.outcome,

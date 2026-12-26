@@ -139,7 +139,7 @@ describe("agent-chat project MCP (P12)", () => {
       command: null,
     });
     expect(note).toMatch(/Outside gateway/);
-    expect(note).toMatch(/does not pass through the ClawQL gateway/);
+    expect(note).toMatch(/does not pass through the Ontologiql gateway/);
     expect(note).not.toMatch(/NativeToolGate applies/);
   });
 

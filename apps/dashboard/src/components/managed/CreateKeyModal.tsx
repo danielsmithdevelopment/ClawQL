@@ -240,7 +240,7 @@ export function CreateKeyModal({
               </pre>
               <p className="mt-2 text-xs text-slate-500">
                 For an MCP client, use the same key with{" "}
-                <code className="font-mono">clawql mcp-config</code>.
+                <code className="font-mono">ontologiql mcp-config</code>.
               </p>
             </div>
 
