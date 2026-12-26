@@ -4,7 +4,7 @@
  * Deltas land here instead of rewriting the session journal. The file is
  * cleared when `message.append` delivers the full text.
  */
-import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, shouldUsePostgresJsonState, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -35,6 +35,10 @@ const partialPathEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((error) => new Error(error.detail ?? error.reason)));
 
+function rawSeqOf(raw: Record<string, unknown> | null): number {
+  return typeof raw?.seq === "number" && Number.isFinite(raw.seq) ? raw.seq : 0;
+}
+
 function asPartial(raw: Record<string, unknown> | null): AgentChatPartial | null {
   if (!raw || raw.cleared === true) return null;
   if (typeof raw.text !== "string" || typeof raw.messageId !== "string") return null;
@@ -44,12 +48,16 @@ function asPartial(raw: Record<string, unknown> | null): AgentChatPartial | null
     messageId: raw.messageId,
     text: raw.text,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date(0).toISOString(),
-    seq: typeof raw.seq === "number" && Number.isFinite(raw.seq) ? raw.seq : 0,
+    seq: rawSeqOf(raw),
   };
 }
 
 async function writePartialFile(path: string, partial: AgentChatPartial): Promise<void> {
-  await writeJsonObjectFileAtomic(path, { ...partial });
+  await updateJsonObject(path, (current) => {
+    const currentSeq = rawSeqOf(current);
+    if (current && partial.seq <= currentSeq) return current;
+    return { ...partial };
+  });
 }
 
 function schedulePartialFlush(key: string, path: string): void {
@@ -82,7 +90,16 @@ export const readAgentChatPartialEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const stored = asPartial(raw);
-    const memory = pending.get(`${input.orgId}:${input.sessionId}`) ?? null;
+    if (shouldUsePostgresJsonState(path, input.env)) {
+      return stored;
+    }
+    const key = `${input.orgId}:${input.sessionId}`;
+    const memory = pending.get(key) ?? null;
+    if (raw?.cleared === true && memory && rawSeqOf(raw) >= memory.seq) {
+      pending.delete(key);
+      lastWriteAt.delete(key);
+      return null;
+    }
     if (memory && (!stored || memory.seq >= stored.seq)) return memory;
     return stored;
   });
@@ -99,12 +116,44 @@ export const noteAgentChatDeltaEffect = (input: {
   Effect.gen(function* () {
     const key = `${input.orgId}:${input.sessionId}`;
     const path = yield* partialPathEffect(input);
+    if (shouldUsePostgresJsonState(path, input.env)) {
+      let outcome: "applied" | "duplicate" = "applied";
+      yield* Effect.tryPromise({
+        try: () =>
+          updateJsonObject(path, (current) => {
+            const storedSeq = rawSeqOf(current);
+            if (input.seq <= storedSeq) {
+              outcome = "duplicate";
+              return (
+                current ?? {
+                  sessionId: input.sessionId,
+                  cleared: true,
+                  text: "",
+                  messageId: "",
+                  seq: storedSeq,
+                }
+              );
+            }
+            const previous = asPartial(current);
+            const same = previous?.messageId === input.messageId;
+            outcome = "applied";
+            return {
+              sessionId: input.sessionId,
+              messageId: input.messageId,
+              text: `${same ? (previous?.text ?? "") : ""}${input.textDelta}`,
+              updatedAt: (input.now ?? new Date()).toISOString(),
+              seq: input.seq,
+            };
+          }).then(() => undefined),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      return outcome;
+    }
     const storedRaw = yield* Effect.tryPromise({
       try: () => readJsonObjectFile(path),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }).pipe(Effect.orElseSucceed(() => null));
-    const storedSeq =
-      typeof storedRaw?.seq === "number" && Number.isFinite(storedRaw.seq) ? storedRaw.seq : 0;
+    const storedSeq = rawSeqOf(storedRaw);
     const previous = pending.get(key) ?? asPartial(storedRaw);
     if (input.seq <= Math.max(previous?.seq ?? 0, storedSeq)) return "duplicate" as const;
     const same = previous?.messageId === input.messageId;
@@ -123,12 +172,7 @@ export const noteAgentChatDeltaEffect = (input: {
       return "applied" as const;
     }
     yield* Effect.tryPromise({
-      try: () =>
-        updateJsonObject(path, (current) => {
-          const stored = asPartial(current);
-          if (stored && next.seq <= stored.seq) return current ?? { ...next };
-          return { ...next };
-        }).then(() => undefined),
+      try: () => writePartialFile(path, next),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     lastWriteAt.set(key, nowMs);
@@ -150,15 +194,20 @@ export const clearAgentChatPartialEffect = (input: {
     flushTimers.delete(key);
     flushPaths.delete(key);
     const path = yield* partialPathEffect(input);
+    const targetSeq = input.seq ?? 0;
     yield* Effect.tryPromise({
       try: () =>
-        writeJsonObjectFileAtomic(path, {
-          sessionId: input.sessionId,
-          cleared: true,
-          text: "",
-          messageId: "",
-          seq: input.seq ?? 0,
-        }),
+        updateJsonObject(path, (current) => {
+          const currentSeq = rawSeqOf(current);
+          if (current && targetSeq > 0 && currentSeq > targetSeq) return current;
+          return {
+            sessionId: input.sessionId,
+            cleared: true,
+            text: "",
+            messageId: "",
+            seq: Math.max(currentSeq, targetSeq),
+          };
+        }).then(() => undefined),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });
