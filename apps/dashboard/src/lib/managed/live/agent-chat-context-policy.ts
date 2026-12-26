@@ -18,11 +18,30 @@ export function withheldTurnNotesNotice(
   destination: BuildTurnContextInput["destination"] = "cloud-model"
 ): string | null {
   if (withheld <= 0) return null;
-  const target = destination === "runner-agent" ? "coding agent" : "cloud model";
+  const target =
+    destination === "runner-agent"
+      ? "coding agent"
+      : destination === "local-model"
+        ? "local model"
+        : "cloud model";
   if (withheld === 1) {
     return `1 note was not sent to this ${target} because of its label.`;
   }
   return `${withheld} notes were not sent to this ${target} because of their labels.`;
+}
+
+/**
+ * Private notes are searched only when the person sending is the thread owner.
+ * Any other caller (or legacy thread without an owner) searches company notes only.
+ */
+export function memoryRecallRequesterUserId(input: {
+  readonly sessionOwnerUserId?: string | null;
+  readonly actorUserId?: string | null;
+}): string | null {
+  const owner = input.sessionOwnerUserId?.trim() || "";
+  const actor = input.actorUserId?.trim() || "";
+  if (owner && actor && owner === actor) return owner;
+  return null;
 }
 
 export function withheldCloudModelNotice(withheld: number): string | null {

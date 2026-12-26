@@ -41,7 +41,10 @@ import {
   getAgentChatSessionEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
-import { childRepositoryConflict } from "@/lib/managed/live/agent-chat-session-lifecycle";
+import {
+  assertCanAccessAgentChatSessionEffect,
+  childRepositoryConflict,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import { assertActorMayRunCodingAgentOnRunnerEffect } from "@/lib/managed/live/runners";
 
@@ -61,10 +64,12 @@ import {
   runRemoteRunnerTurnEffect,
 } from "./remote-runner-turn";
 import {
+  memoryRecallRequesterUserId,
   mergeTurnContextIntoUserText,
   resolveTurnMemoryContextEffect,
   sessionTaintLabelsFromSession,
   withheldTurnNotesNotice,
+  type BuildTurnContextInput,
 } from "@/lib/managed/live/agent-chat-context";
 import { audit, savedAuditId, saveSession } from "./save";
 
@@ -77,6 +82,8 @@ export const sendAgentChatTurnEffect = (input: {
   readonly actor: string;
   /** Console user id for ownership on new threads. */
   readonly actorUserId?: string | null;
+  /** Org admin status for thread access checks on existing threads. */
+  readonly isAdmin?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly detach?: boolean;
   readonly changeAgent?: boolean;
@@ -183,6 +190,19 @@ export const sendAgentChatTurnEffect = (input: {
     if (input.sessionId && !existing) {
       return yield* Effect.fail(new Error("Session not found"));
     }
+    if (
+      existing &&
+      (input.isAdmin !== undefined ||
+        (Boolean(input.actorUserId?.trim()) && Boolean(existing.createdByUserId?.trim())))
+    ) {
+      yield* assertCanAccessAgentChatSessionEffect({
+        session: existing,
+        orgId: input.orgId,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+        env,
+      });
+    }
     if (hosted && providerKind === "coding-agent") {
       if (
         existing?.providerId &&
@@ -238,6 +258,7 @@ export const sendAgentChatTurnEffect = (input: {
         modelId,
         orgId: input.orgId,
         actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
         env,
         resume: input.resume,
         runnerId: input.runnerId,
@@ -599,13 +620,15 @@ export const sendAgentChatTurnEffect = (input: {
     }
 
     const turnPrompt = codingAgentPromptText(session, prompt, carryContext);
-    const ownerUserId =
-      session.createdByUserId?.trim() || input.actorUserId?.trim() || input.actor.trim();
+    const requesterUserId = memoryRecallRequesterUserId({
+      sessionOwnerUserId: session.createdByUserId,
+      actorUserId: input.actorUserId,
+    });
     const effectiveMemoryEnabled =
       typeof input.memoryEnabled === "boolean" ? input.memoryEnabled : session.memoryEnabled;
     const turnMemory = yield* resolveTurnMemoryContextEffect({
       orgId: input.orgId,
-      userId: ownerUserId,
+      userId: requesterUserId,
       sessionId: session.id,
       query: prompt,
       providerKind,
@@ -616,12 +639,15 @@ export const sendAgentChatTurnEffect = (input: {
     if (turnMemory.error) {
       session = appendAgentChatMessage(session, "system", turnMemory.error);
     }
+    const turnDestination: BuildTurnContextInput["destination"] =
+      providerKind === "cloud-model"
+        ? "cloud-model"
+        : providerKind === "local"
+          ? "local-model"
+          : "runner-agent";
     const withheldNotice =
       turnMemory.withheld > 0
-        ? withheldTurnNotesNotice(
-            turnMemory.withheld,
-            providerKind === "coding-agent" ? "runner-agent" : "cloud-model"
-          )
+        ? withheldTurnNotesNotice(turnMemory.withheld, turnDestination)
         : null;
     if (withheldNotice) {
       session = appendAgentChatMessage(session, "system", withheldNotice);

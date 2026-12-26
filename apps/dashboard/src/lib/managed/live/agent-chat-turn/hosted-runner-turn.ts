@@ -22,7 +22,10 @@ import {
   listRunnerHostedQueuedDrainSessionsEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
-import { childRepositoryConflict } from "@/lib/managed/live/agent-chat-session-lifecycle";
+import {
+  assertCanAccessAgentChatSessionEffect,
+  childRepositoryConflict,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import {
   HostedExecutionBlockedError,
   isHostedExecutionBlocked,
@@ -39,6 +42,7 @@ import {
 } from "@/lib/managed/live/runners";
 
 import {
+  memoryRecallRequesterUserId,
   mergeTurnContextIntoUserText,
   resolveTurnMemoryContextEffect,
   sessionTaintLabelsFromSession,
@@ -164,6 +168,7 @@ export const sendHostedCodingAgentTurnEffect = (input: {
   readonly modelId: string;
   readonly orgId: string;
   readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
   readonly env: NodeJS.ProcessEnv;
   readonly resume?: boolean;
   readonly runnerId?: string | null;
@@ -185,6 +190,19 @@ export const sendHostedCodingAgentTurnEffect = (input: {
       : null;
     if (input.sessionId && !existing) {
       return yield* Effect.fail(new Error("Session not found"));
+    }
+    if (
+      existing &&
+      (input.isAdmin !== undefined ||
+        (Boolean(input.actorUserId?.trim()) && Boolean(existing.createdByUserId?.trim())))
+    ) {
+      yield* assertCanAccessAgentChatSessionEffect({
+        session: existing,
+        orgId: input.orgId,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+        env: input.env,
+      });
     }
     if (existing && !input.resume) {
       if (existing.status === "working" || existing.status === "waiting_approval") {
@@ -256,10 +274,13 @@ export const sendHostedCodingAgentTurnEffect = (input: {
     if (!input.resume) {
       session = appendAgentChatMessage(session, "operator", input.prompt);
     }
-    const ownerUserId = session.createdByUserId?.trim() || input.actorUserId?.trim() || "";
+    const requesterUserId = memoryRecallRequesterUserId({
+      sessionOwnerUserId: session.createdByUserId,
+      actorUserId: input.actorUserId,
+    });
     const turnMemory = yield* resolveTurnMemoryContextEffect({
       orgId: input.orgId,
-      userId: ownerUserId,
+      userId: requesterUserId,
       sessionId: session.id,
       query: input.prompt,
       providerKind: "coding-agent",

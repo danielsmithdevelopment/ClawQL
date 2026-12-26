@@ -31,6 +31,7 @@ import { Effect } from "effect";
 import {
   applyTurnContextToMessages,
   documentReleaseDestination,
+  memoryRecallRequesterUserId,
   mergeTurnContextIntoUserText,
   untrustedIfcLabels,
   withheldCloudModelNotice,
@@ -52,6 +53,7 @@ export type {
 export {
   applyTurnContextToMessages,
   documentReleaseDestination,
+  memoryRecallRequesterUserId,
   mergeTurnContextIntoUserText,
   untrustedIfcLabels,
   withheldCloudModelNotice,
@@ -107,7 +109,7 @@ export function sessionTaintLabelsFromSession(
 
 export const resolveTurnMemoryContextEffect = (input: {
   readonly orgId: string;
-  readonly userId: string;
+  readonly userId: string | null;
   readonly sessionId: string;
   readonly query: string;
   readonly providerKind: AgentChatProviderKind;
@@ -204,7 +206,7 @@ function snippetFromBody(body: string, max = 240): string {
 async function readNoteAtPath(
   vault: string,
   path: string,
-  requesterUserId: string
+  requesterUserId: string | null
 ): Promise<PreparedNote | null> {
   const rel = path.trim().replace(/^\/+/, "");
   if (!rel) return null;
@@ -244,8 +246,8 @@ export const buildTurnContextEffect = (
       return EMPTY_TURN_CONTEXT;
     }
     const query = input.query.trim();
-    const requesterUserId = input.userId.trim();
-    if (!query || !input.orgId.trim() || !requesterUserId) {
+    const requesterUserId = input.userId?.trim() || null;
+    if (!query || !input.orgId.trim()) {
       return EMPTY_TURN_CONTEXT;
     }
 

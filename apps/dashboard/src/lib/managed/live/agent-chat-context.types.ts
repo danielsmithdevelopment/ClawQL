@@ -1,6 +1,7 @@
 export type BuildTurnContextInput = {
   readonly orgId: string;
-  readonly userId: string;
+  /** Thread owner when the sender is the thread owner; null searches org notes only. */
+  readonly userId: string | null;
   readonly sessionId: string;
   readonly query: string;
   readonly attachedNotePaths: readonly string[];

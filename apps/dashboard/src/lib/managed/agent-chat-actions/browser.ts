@@ -7,6 +7,7 @@ import {
   postHostedBrowserAction,
 } from "@/lib/managed/live/agent-chat-hosted-browser";
 
+import { authorizeActionSession } from "./session-auth";
 import type { AgentChatActionContext } from "./types";
 
 export async function handleHostedBrowser(ctx: AgentChatActionContext): Promise<Response> {
@@ -14,6 +15,8 @@ export async function handleHostedBrowser(ctx: AgentChatActionContext): Promise<
   if (!body.sessionId?.trim()) {
     return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
   }
+  const allowed = await authorizeActionSession({ auth, sessionId: body.sessionId.trim() });
+  if (!allowed.ok) return allowed.response;
   const browserAction = body.browserAction?.trim() || "status";
   try {
     if (browserAction === "capture") {

@@ -39,14 +39,20 @@ vi.mock("clawql-memory/recall/recall", async (importOriginal) => {
 import {
   applyTurnContextToMessages,
   documentReleaseDestination,
+  memoryRecallRequesterUserId,
   mergeTurnContextIntoUserText,
   untrustedIfcLabels,
   withheldCloudModelNotice,
   withheldTurnNotesNotice,
 } from "@/lib/managed/live/agent-chat-context-policy";
 import { MEMORY_UNAVAILABLE_MESSAGE } from "@/lib/managed/live/agent-chat-context";
+import {
+  fireAgentChatAutomationEffect,
+  type AgentChatAutomation,
+} from "@/lib/managed/live/agent-chat-automations";
 import { peekBrowserLocalCompleteEffect } from "@/lib/managed/live/agent-chat-browser-local";
 import { createAgentChatGuestLinkEffect } from "@/lib/managed/live/agent-chat-guest-links";
+import { AgentChatSessionForbiddenError } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
 import { sendHostedCodingAgentTurnEffect } from "@/lib/managed/live/agent-chat-turn/hosted-runner-turn";
 import { getAgentChatSessionEffect } from "@/lib/managed/live/agent-session-journal";
@@ -361,6 +367,21 @@ describe("agent-chat-context policy", () => {
     expect(withheldTurnNotesNotice(3, "runner-agent")).toBe(
       "3 notes were not sent to this coding agent because of their labels."
     );
+    expect(withheldTurnNotesNotice(1, "local-model")).toBe(
+      "1 note was not sent to this local model because of its label."
+    );
+    expect(withheldTurnNotesNotice(2, "local-model")).toBe(
+      "2 notes were not sent to this local model because of their labels."
+    );
+    expect(
+      memoryRecallRequesterUserId({ sessionOwnerUserId: "user_a", actorUserId: "user_a" })
+    ).toBe("user_a");
+    expect(
+      memoryRecallRequesterUserId({ sessionOwnerUserId: "user_a", actorUserId: "user_admin" })
+    ).toBeNull();
+    expect(
+      memoryRecallRequesterUserId({ sessionOwnerUserId: null, actorUserId: "user_a" })
+    ).toBeNull();
     expect(mergeTurnContextIntoUserText("Hi", "notes block")).toBe("notes block\n\nHi");
     expect(mergeTurnContextIntoUserText("Hi", null)).toBe("Hi");
     expect(
@@ -1138,6 +1159,134 @@ describe("T15 turn memory context integration matrix", () => {
       );
       expect(recallHook.calls).toBe(0);
       expect(lastUserPromptSent(seen)).toBe("Tell me again about Mercury");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("never recalls the thread owner's private notes when a non-owner admin sends on a non-private thread", async () => {
+    const home = await makeHome();
+    const seen: CapturedRequest[] = [];
+    const server = await startFakeModelServer(seen);
+    try {
+      await writeOrgKeys(home, ORG_A);
+      await writeNote(
+        home,
+        ORG_A,
+        "Memory/alice-private-secret.md",
+        `---\ntitle: Alice Private Secret\nvisibility: "private"\nownerUserId: "${OWNER_USER}"\n---\nNeptune budget personal note: PRIVATE_ALICE_NO_LEAK_7741.\n`
+      );
+      await writeNote(
+        home,
+        ORG_A,
+        "Memory/org-neptune.md",
+        "---\ntitle: Org Neptune\n---\nNeptune budget company note: ORG_NEPTUNE_VISIBLE_7742.\n"
+      );
+      const env = buildEnv(home, server);
+
+      // Alice starts a non-private thread (prompt doesn't match her private note).
+      const created = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Hello team",
+          providerId: "openai",
+          modelId: "fake-cloud-model",
+          orgId: ORG_A,
+          actor: "alice@org-a.test",
+          actorUserId: OWNER_USER,
+          isAdmin: false,
+          env,
+        })
+      );
+      expect(created.usedPrivateNote).not.toBe(true);
+
+      // A second non-admin member is forbidden from sending on Alice's thread.
+      await expect(
+        Effect.runPromise(
+          sendAgentChatTurnEffect({
+            prompt: "Tell me about Neptune budget",
+            sessionId: created.id,
+            providerId: "openai",
+            modelId: "fake-cloud-model",
+            orgId: ORG_A,
+            actor: "bob@org-a.test",
+            actorUserId: COLLEAGUE_USER,
+            isAdmin: false,
+            env,
+          })
+        )
+      ).rejects.toThrow(AgentChatSessionForbiddenError);
+
+      // An org admin may send on Alice's non-private thread, but searches org notes ONLY.
+      await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Tell me about Neptune budget",
+          sessionId: created.id,
+          providerId: "openai",
+          modelId: "fake-cloud-model",
+          orgId: ORG_A,
+          actor: "admin@org-a.test",
+          actorUserId: "user_admin",
+          isAdmin: true,
+          env,
+        })
+      );
+      const sent = lastUserPromptSent(seen);
+      expect(sent).toContain("ORG_NEPTUNE_VISIBLE_7742");
+      expect(sent).not.toContain("PRIVATE_ALICE_NO_LEAK_7741");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("runs automations under their creator as owner so only the creator's private notes are searched", async () => {
+    const home = await makeHome();
+    const seen: CapturedRequest[] = [];
+    const server = await startFakeModelServer(seen);
+    try {
+      await writeOrgKeys(home, ORG_A);
+      await writeNote(
+        home,
+        ORG_A,
+        "Memory/alice-auto-private.md",
+        `---\ntitle: Alice Auto Note\nvisibility: "private"\nownerUserId: "${OWNER_USER}"\n---\nOrion digest creator private note: AUTO_ALICE_8831.\n`
+      );
+      await writeNote(
+        home,
+        ORG_A,
+        "Memory/bob-auto-private.md",
+        `---\ntitle: Bob Auto Note\nvisibility: "private"\nownerUserId: "${COLLEAGUE_USER}"\n---\nOrion digest colleague private note: AUTO_BOB_8832.\n`
+      );
+      const env = buildEnv(home, server);
+
+      const automation: AgentChatAutomation = {
+        id: "aca_orion_digest",
+        kind: "schedule",
+        name: "Orion digest",
+        repositoryId: "",
+        providerId: "openai",
+        modelId: "fake-cloud-model",
+        prompt: "Prepare the Orion digest",
+        intervalMs: 60 * 60 * 1000,
+        nextRunAt: null,
+        webhookTokenHash: null,
+        webhookToken: null,
+        createdBy: "alice@org-a.test",
+        createdByUserId: OWNER_USER,
+        createdAt: new Date().toISOString(),
+        lastFiredAt: null,
+      };
+      const trigger = await Effect.runPromise(
+        fireAgentChatAutomationEffect({
+          orgId: ORG_A,
+          automation,
+          source: "schedule",
+          env,
+        })
+      );
+      expect(trigger.status).toBe("started");
+      const sent = lastUserPromptSent(seen);
+      expect(sent).toContain("AUTO_ALICE_8831");
+      expect(sent).not.toContain("AUTO_BOB_8832");
     } finally {
       await server.close();
     }
