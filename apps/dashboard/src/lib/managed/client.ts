@@ -831,23 +831,45 @@ export async function fetchManagedAgentChatWorkspaceFile(
   sessionId: string,
   path: string
 ): Promise<string> {
-  const body = await getJson<{ file?: { content?: string } }>(
+  const entry = await fetchManagedAgentChatWorkspaceFileEntry(sessionId, path);
+  return entry.content;
+}
+
+export async function fetchManagedAgentChatWorkspaceFileEntry(
+  sessionId: string,
+  path: string
+): Promise<{ readonly path: string; readonly content: string; readonly contentHash: string }> {
+  const body = await getJson<{
+    file?: { path?: string; content?: string; contentHash?: string };
+  }>(
     `/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}&workspaceFile=${encodeURIComponent(path)}`
   );
-  return body.file?.content ?? "";
+  return {
+    path: body.file?.path ?? path,
+    content: body.file?.content ?? "",
+    contentHash: body.file?.contentHash ?? "",
+  };
 }
 
 export async function writeManagedAgentChatWorkspaceFile(input: {
   sessionId: string;
   path: string;
   content: string;
-}): Promise<void> {
-  await postAgentChatJson({
+  ifMatchContentHash?: string;
+}): Promise<{ readonly path: string; readonly contentHash: string }> {
+  const body = (await postAgentChatJson({
     action: "write_workspace_file",
     sessionId: input.sessionId,
     path: input.path,
     content: input.content,
-  });
+    ...(input.ifMatchContentHash !== undefined
+      ? { ifMatchContentHash: input.ifMatchContentHash }
+      : {}),
+  })) as { file?: { path?: string; contentHash?: string } };
+  return {
+    path: body.file?.path ?? input.path,
+    contentHash: body.file?.contentHash ?? "",
+  };
 }
 
 export type ManagedAgentChatTerminalStatus = {
@@ -1035,6 +1057,7 @@ export type ManagedPairedComputer = {
     localModel: { httpsUrl: string; modelId: string; ready: boolean } | null;
     runnerVersion: string;
     protocolVersion: number;
+    files?: boolean;
   } | null;
 };
 

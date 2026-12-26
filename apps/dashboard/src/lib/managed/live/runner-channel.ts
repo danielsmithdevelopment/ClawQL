@@ -33,6 +33,7 @@ import {
   RunnerStoreError,
   type RunnerRecord,
 } from "@/lib/managed/live/runners";
+import { rememberRunnerControlResultEffect } from "@/lib/managed/live/agent-chat-runner-control-store";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { RunnerRecord as RunnerCapabilities } from "@/lib/managed/live/runner-types";
 
@@ -296,7 +297,12 @@ export const expireRunnerCommandsEffect = (input: {
           body: { error: "The channel is temporarily unavailable" },
         }),
     });
-    for (const sessionId of new Set(expired.map((command) => command.sessionId))) {
+    const failedTurnSessions = new Set(
+      expired
+        .filter((command) => command.envelope.event.type !== "control.invoke")
+        .map((command) => command.sessionId)
+    );
+    for (const sessionId of failedTurnSessions) {
       yield* failTurnEffect({ orgId: input.orgId, sessionId, env: input.env });
     }
     const remaining = asCommands(yield* readJsonEffect(path));
@@ -618,6 +624,7 @@ export const applyRunnerEventsEffect = (input: {
       }
       yield* applyOneEventEffect({
         orgId: input.orgId,
+        runnerId: input.runner.id,
         session,
         envelope,
         env: input.env,
@@ -729,6 +736,7 @@ const writeCursorEffect = (input: {
 
 const applyOneEventEffect = (input: {
   readonly orgId: string;
+  readonly runnerId: string;
   readonly session: AgentChatSession;
   readonly envelope: SessionEnvelope;
   readonly env?: NodeJS.ProcessEnv;
@@ -736,6 +744,30 @@ const applyOneEventEffect = (input: {
   Effect.gen(function* () {
     if (input.envelope.direction !== "runner_to_console") return;
     const event = input.envelope.event;
+    if (event.type === "control.result") {
+      yield* rememberRunnerControlResultEffect({
+        orgId: input.orgId,
+        row: {
+          requestId: event.requestId,
+          runnerId: input.runnerId,
+          sessionId: input.session.id,
+          at: input.envelope.at,
+          ok: event.ok,
+          error: event.error,
+          payloadJson: event.payloadJson,
+        },
+        env: input.env,
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            })
+        )
+      );
+      return;
+    }
     if (event.type === "message.delta") {
       yield* noteAgentChatDeltaEffect({
         orgId: input.orgId,
@@ -856,6 +888,11 @@ export const parseRunnerCapabilities = (
       ready: model.ready,
     };
   }
+  let files: boolean | undefined;
+  if (row.files !== undefined) {
+    if (typeof row.files !== "boolean") return null;
+    files = row.files;
+  }
   return {
     agents,
     projects,
@@ -863,6 +900,7 @@ export const parseRunnerCapabilities = (
     localModel,
     runnerVersion: row.runnerVersion.slice(0, 40),
     protocolVersion: row.protocolVersion,
+    ...(files !== undefined ? { files } : {}),
   };
 };
 

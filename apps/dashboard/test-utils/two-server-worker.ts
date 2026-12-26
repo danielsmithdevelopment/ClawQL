@@ -33,6 +33,10 @@ import {
   readAgentChatGuestViewEffect,
   revokeAgentChatGuestLinkEffect,
 } from "@/lib/managed/live/agent-chat-guest-links";
+import {
+  rememberRunnerControlResultEffect,
+  takeRunnerControlResultEffect,
+} from "@/lib/managed/live/agent-chat-runner-control-store";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
   appendAgentChatMessage,
@@ -213,6 +217,22 @@ export type TwoServerWorkerCall =
       readonly actor: string;
     }
   | { readonly op: "listGuestLinks"; readonly orgId: string; readonly sessionId: string }
+  | {
+      readonly op: "rememberControlResult";
+      readonly orgId: string;
+      readonly requestId: string;
+      readonly runnerId: string;
+      readonly sessionId: string;
+      readonly ok: boolean;
+      readonly error: string | null;
+      readonly payloadJson: string | null;
+    }
+  | {
+      readonly op: "takeControlResult";
+      readonly orgId: string;
+      readonly runnerId: string;
+      readonly requestId: string;
+    }
   | { readonly op: "shutdown" };
 
 export type WorkerRpcRequest = {
@@ -590,6 +610,34 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
     case "listGuestLinks":
       return Effect.runPromise(
         listAgentChatGuestLinksEffect({ orgId: call.orgId, sessionId: call.sessionId, env })
+      );
+
+    case "rememberControlResult":
+      await Effect.runPromise(
+        rememberRunnerControlResultEffect({
+          orgId: call.orgId,
+          row: {
+            requestId: call.requestId,
+            runnerId: call.runnerId,
+            sessionId: call.sessionId,
+            at: new Date().toISOString(),
+            ok: call.ok,
+            error: call.error,
+            payloadJson: call.payloadJson,
+          },
+          env,
+        })
+      );
+      return { ok: true };
+
+    case "takeControlResult":
+      return Effect.runPromise(
+        takeRunnerControlResultEffect({
+          orgId: call.orgId,
+          runnerId: call.runnerId,
+          requestId: call.requestId,
+          env,
+        })
       );
 
     case "shutdown":

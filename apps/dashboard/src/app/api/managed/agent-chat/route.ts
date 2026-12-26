@@ -17,6 +17,7 @@ import {
   listAgentChatWorkspaceFiles,
   readAgentChatWorkspaceFile,
 } from "@/lib/managed/live/agent-chat-workspace-tools";
+import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
 import {
   fetchHostedBrowserFrame,
   readHostedBrowserStatus,
@@ -85,12 +86,7 @@ export async function GET(req: Request) {
   const hostedBlocked = isHostedExecutionBlocked(process.env);
   if (
     hostedBlocked &&
-    (workspaceFiles ||
-      Boolean(workspaceFile) ||
-      browser ||
-      browserFrame ||
-      diffScopeRaw === "branch" ||
-      diffScopeRaw === "unstaged")
+    (browser || browserFrame || diffScopeRaw === "branch" || diffScopeRaw === "unstaged")
   ) {
     return hostedExecutionBlockedResponse();
   }
@@ -148,15 +144,23 @@ export async function GET(req: Request) {
           orgId: auth.session.orgId,
           sessionId,
           path: workspaceFile,
+          actorUserId: auth.session.userId,
         });
         return NextResponse.json({ file, source: "live" });
       }
       const files = await listAgentChatWorkspaceFiles({
         orgId: auth.session.orgId,
         sessionId,
+        actorUserId: auth.session.userId,
       });
       return NextResponse.json({ files, source: "live" });
     } catch (error) {
+      if (error instanceof RunnerControlError) {
+        return NextResponse.json(
+          { error: error.message, ...(error.code ? { code: error.code } : {}) },
+          { status: error.status }
+        );
+      }
       return NextResponse.json(
         { error: error instanceof Error ? error.message : "Could not read the workspace" },
         { status: 400 }

@@ -8,7 +8,7 @@ import {
   decideManagedAgentChatTerminal,
   fetchManagedAgentChatBrowserStatus,
   fetchManagedAgentChatTerminal,
-  fetchManagedAgentChatWorkspaceFile,
+  fetchManagedAgentChatWorkspaceFileEntry,
   fetchManagedAgentChatWorkspaceFiles,
   postManagedAgentChatBrowser,
   runManagedAgentChatWorkspaceCommand,
@@ -42,6 +42,7 @@ export function AgentChatWorkspacePane({
 }) {
   const [files, setFiles] = useState<readonly string[]>([]);
   const [openPath, setOpenPath] = useState<string | null>(null);
+  const [openHash, setOpenHash] = useState("");
   const [editor, setEditor] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [terminal, setTerminal] = useState<ManagedAgentChatTerminalStatus | null>(null);
@@ -172,7 +173,15 @@ export function AgentChatWorkspacePane({
                   onClick={() => {
                     if (!session) return;
                     setOpenPath(path);
-                    void fetchManagedAgentChatWorkspaceFile(session.id, path).then(setEditor);
+                    setOpenHash("");
+                    void fetchManagedAgentChatWorkspaceFileEntry(session.id, path)
+                      .then((entry) => {
+                        setEditor(entry.content);
+                        setOpenHash(entry.contentHash);
+                      })
+                      .catch((error: unknown) => {
+                        setNote(error instanceof Error ? error.message : "Could not open file");
+                      });
                   }}
                 >
                   {path}
@@ -198,8 +207,12 @@ export function AgentChatWorkspacePane({
                     sessionId: session.id,
                     path: openPath,
                     content: editor,
+                    ifMatchContentHash: openHash,
                   })
-                    .then(() => setNote(`Saved ${openPath}`))
+                    .then((saved) => {
+                      setOpenHash(saved.contentHash);
+                      setNote(`Saved ${openPath}`);
+                    })
                     .catch((error: unknown) => {
                       setNote(error instanceof Error ? error.message : "Could not save");
                     });

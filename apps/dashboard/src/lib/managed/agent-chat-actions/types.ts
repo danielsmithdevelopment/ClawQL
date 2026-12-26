@@ -34,6 +34,8 @@ export type AgentChatPostBody = {
   kind?: "setup" | "check" | "shell";
   path?: string;
   content?: string;
+  /** Optimistic concurrency hash from when the file was opened (T42). */
+  ifMatchContentHash?: string;
   previewUrl?: string;
   browserAction?: string;
   url?: string;

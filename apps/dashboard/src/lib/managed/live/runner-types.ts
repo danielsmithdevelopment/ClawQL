@@ -18,6 +18,7 @@ export type RunnerRecord = {
     localModel: { httpsUrl: string; modelId: string; ready: boolean } | null;
     runnerVersion: string;
     protocolVersion: number;
+    files?: boolean;
   } | null;
 };
 

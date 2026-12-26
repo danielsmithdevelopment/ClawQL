@@ -41,7 +41,7 @@ const defaultAdminDbUrl =
   "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state";
 
 const ALLOWLISTED_STATE_FILE_RE =
-  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json)/;
+  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|agent-chat-control-results\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json)/;
 
 function runnerEnvelope(
   sessionId: string,
@@ -770,6 +770,100 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
       ).toEqual([]);
       expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+    });
+  }, 45_000);
+
+  it("encrypted runner control result written on Server A is ciphertext-only in Postgres, decrypted on Server B, and deleted once read", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+      const orgId = "org_two_srv_ctrl";
+      const runnerId = "rnr_0123456789abcdef";
+      const requestId = "ctrl_abcdef0123456789";
+      const sensitiveFileContent = "TWO_SERVER_ENCRYPTED_WORKSPACE_FILE_CONTENT_4242";
+      const payloadJson = JSON.stringify({
+        path: "src/secret-free-file.ts",
+        content: sensitiveFileContent,
+        contentHash: "a".repeat(64),
+      });
+
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+      });
+
+      // Postgres row must store ciphertext only — never plaintext file content.
+      const stored = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT home, path, body FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${requestId}.json`,
+        ],
+      });
+      expect(stored.rows).toHaveLength(1);
+      const rawRowText = JSON.stringify(stored.rows[0]);
+      expect(rawRowText).toContain("clawql-conn-v1:");
+      expect(rawRowText).not.toContain(sensitiveFileContent);
+
+      // Neither server writes the control result to disk.
+      expect(
+        (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+
+      // Server B reads, decrypts, and deletes the row.
+      const firstRead = await serverB.call<{
+        requestId: string;
+        runnerId: string;
+        ok: boolean;
+        payloadJson: string | null;
+      } | null>({
+        op: "takeControlResult",
+        orgId,
+        runnerId,
+        requestId,
+      });
+      expect(firstRead).not.toBeNull();
+      expect(firstRead?.ok).toBe(true);
+      expect(firstRead?.requestId).toBe(requestId);
+      expect(firstRead?.runnerId).toBe(runnerId);
+      expect(firstRead?.payloadJson).toBe(payloadJson);
+
+      // Second read on Server B and Server A both return null (deleted once read).
+      expect(
+        await serverB.call({
+          op: "takeControlResult",
+          orgId,
+          runnerId,
+          requestId,
+        })
+      ).toBeNull();
+      expect(
+        await serverA.call({
+          op: "takeControlResult",
+          orgId,
+          runnerId,
+          requestId,
+        })
+      ).toBeNull();
+
+      // Confirm Postgres row was removed.
+      const afterRead = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${requestId}.json`,
+        ],
+      });
+      expect(afterRead.rows).toHaveLength(0);
     });
   }, 45_000);
 });
