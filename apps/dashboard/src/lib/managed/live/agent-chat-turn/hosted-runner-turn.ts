@@ -43,7 +43,6 @@ import {
   mergeTurnContextIntoUserText,
   resolveTurnMemoryContextEffect,
   sessionIfcLabelsFromTurnSources,
-  withheldCloudModelNotice,
 } from "@/lib/managed/live/agent-chat-context";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import { titleFromPrompt } from "./providers";
@@ -263,10 +262,6 @@ export const sendHostedCodingAgentTurnEffect = (input: {
     });
     if (turnMemory.error) {
       session = appendAgentChatMessage(session, "system", turnMemory.error);
-    }
-    const withheldNotice = withheldCloudModelNotice(turnMemory.withheld);
-    if (withheldNotice) {
-      session = appendAgentChatMessage(session, "system", withheldNotice);
     }
     const vaultForTaint = yield* resolveDashboardManagedHomeEffect({
       orgId: input.orgId,
