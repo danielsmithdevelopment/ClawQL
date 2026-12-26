@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Deploy the Ontologiql console (dashboard) via Helm by immutable image digest,
-# wait for rollout, verify real console health endpoints, and automatically roll
-# back to the previous deployed Helm revision on any failure.
+# Deploy the Ontologiql console (dashboard) and gateway (clawql-mcp) together via
+# Helm by immutable image digests, wait for both rollouts, verify both live
+# Deployment digests and health endpoints, and automatically roll back to the
+# previous deployed Helm revision on any failure.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -9,16 +10,22 @@ CHART_DIR="${CHART_DIR:-${ROOT}/manifests/charts/clawql-mcp}"
 
 DEPLOY_ENV="${DEPLOY_ENV:-}"
 DASHBOARD_IMAGE_NAME="${DASHBOARD_IMAGE_NAME:-ghcr.io/danielsmithdevelopment/clawql-dashboard}"
-DEPLOY_DIGEST="${DEPLOY_DIGEST:-}"
+DEPLOY_DIGEST="${DEPLOY_DIGEST:-${CONSOLE_DIGEST:-}}"
+GATEWAY_IMAGE_NAME="${GATEWAY_IMAGE_NAME:-ghcr.io/danielsmithdevelopment/clawql-mcp}"
+GATEWAY_DIGEST="${GATEWAY_DIGEST:-}"
 HELM_RELEASE="${HELM_RELEASE:-clawql}"
 KUBE_NAMESPACE="${KUBE_NAMESPACE:-clawql}"
 DASHBOARD_DEPLOYMENT="${DASHBOARD_DEPLOYMENT:-}"
 DASHBOARD_SERVICE="${DASHBOARD_SERVICE:-}"
+GATEWAY_DEPLOYMENT="${GATEWAY_DEPLOYMENT:-}"
+GATEWAY_SERVICE="${GATEWAY_SERVICE:-}"
 CONSOLE_URL="${CONSOLE_URL:-}"
+GATEWAY_URL="${GATEWAY_URL:-}"
 ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-5m}"
 HEALTH_RETRY_ATTEMPTS="${HEALTH_RETRY_ATTEMPTS:-12}"
 HEALTH_RETRY_SLEEP_SEC="${HEALTH_RETRY_SLEEP_SEC:-5}"
 PORT_FORWARD_PORT="${PORT_FORWARD_PORT:-13040}"
+GATEWAY_PORT_FORWARD_PORT="${GATEWAY_PORT_FORWARD_PORT:-18080}"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -43,8 +50,18 @@ if [[ ! "${DEPLOY_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   exit 1
 fi
 
+if [[ ! "${GATEWAY_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo "::error::GATEWAY_DIGEST must match ^sha256:[0-9a-f]{64}$" >&2
+  exit 1
+fi
+
 if [[ ! "${DASHBOARD_IMAGE_NAME}" =~ ^[a-z0-9./_-]+$ ]]; then
   echo "::error::DASHBOARD_IMAGE_NAME contains invalid characters" >&2
+  exit 1
+fi
+
+if [[ ! "${GATEWAY_IMAGE_NAME}" =~ ^[a-z0-9./_-]+$ ]]; then
+  echo "::error::GATEWAY_IMAGE_NAME contains invalid characters" >&2
   exit 1
 fi
 
@@ -78,8 +95,18 @@ if [[ ! "${PORT_FORWARD_PORT}" =~ ^[1-9][0-9]*$ ]]; then
   exit 1
 fi
 
+if [[ ! "${GATEWAY_PORT_FORWARD_PORT}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "::error::GATEWAY_PORT_FORWARD_PORT must be a positive integer" >&2
+  exit 1
+fi
+
 if [[ -n "${CONSOLE_URL}" && ! "${CONSOLE_URL}" =~ ^https?://[^[:space:]]+$ ]]; then
   echo "::error::CONSOLE_URL must start with http:// or https:// without whitespace" >&2
+  exit 1
+fi
+
+if [[ -n "${GATEWAY_URL}" && ! "${GATEWAY_URL}" =~ ^https?://[^[:space:]]+$ ]]; then
+  echo "::error::GATEWAY_URL must start with http:// or https:// without whitespace" >&2
   exit 1
 fi
 
@@ -89,11 +116,16 @@ if [[ -z "${KUBECONFIG_B64:-}" ]]; then
 fi
 
 TMP_DIR="$(mktemp -d)"
-PF_PID=""
+CONSOLE_PF_PID=""
+GATEWAY_PF_PID=""
 cleanup() {
-  if [[ -n "${PF_PID}" ]]; then
-    kill "${PF_PID}" >/dev/null 2>&1 || true
-    wait "${PF_PID}" >/dev/null 2>&1 || true
+  if [[ -n "${CONSOLE_PF_PID}" ]]; then
+    kill "${CONSOLE_PF_PID}" >/dev/null 2>&1 || true
+    wait "${CONSOLE_PF_PID}" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "${GATEWAY_PF_PID}" ]]; then
+    kill "${GATEWAY_PF_PID}" >/dev/null 2>&1 || true
+    wait "${GATEWAY_PF_PID}" >/dev/null 2>&1 || true
   fi
   rm -rf "${TMP_DIR}"
 }
@@ -104,7 +136,8 @@ printf '%s' "${KUBECONFIG_B64}" | base64 -d >"${KUBECONFIG_FILE}"
 chmod 600 "${KUBECONFIG_FILE}"
 export KUBECONFIG="${KUBECONFIG_FILE}"
 
-EXPECTED_IMAGE="${DASHBOARD_IMAGE_NAME}@${DEPLOY_DIGEST}"
+EXPECTED_CONSOLE_IMAGE="${DASHBOARD_IMAGE_NAME}@${DEPLOY_DIGEST}"
+EXPECTED_GATEWAY_IMAGE="${GATEWAY_IMAGE_NAME}@${GATEWAY_DIGEST}"
 
 PREV_REVISION=""
 if helm status "${HELM_RELEASE}" -n "${KUBE_NAMESPACE}" >/dev/null 2>&1; then
@@ -120,7 +153,8 @@ fi
 
 echo "Target environment: ${DEPLOY_ENV}"
 echo "Helm release: ${HELM_RELEASE} (namespace: ${KUBE_NAMESPACE})"
-echo "Target image: ${EXPECTED_IMAGE}"
+echo "Target console image: ${EXPECTED_CONSOLE_IMAGE}"
+echo "Target gateway image: ${EXPECTED_GATEWAY_IMAGE}"
 echo "Previous deployed revision: ${PREV_REVISION:-none}"
 
 rollback_release() {
@@ -131,6 +165,9 @@ rollback_release() {
     if helm rollback "${HELM_RELEASE}" "${PREV_REVISION}" -n "${KUBE_NAMESPACE}" --wait --timeout "${ROLLOUT_TIMEOUT}"; then
       if [[ -n "${DASHBOARD_DEPLOYMENT}" ]]; then
         kubectl rollout status "deployment/${DASHBOARD_DEPLOYMENT}" -n "${KUBE_NAMESPACE}" --timeout="${ROLLOUT_TIMEOUT}" || true
+      fi
+      if [[ -n "${GATEWAY_DEPLOYMENT}" ]]; then
+        kubectl rollout status "deployment/${GATEWAY_DEPLOYMENT}" -n "${KUBE_NAMESPACE}" --timeout="${ROLLOUT_TIMEOUT}" || true
       fi
       echo "Rollback to revision ${PREV_REVISION} completed." >&2
     else
@@ -175,6 +212,8 @@ fi
 HELM_ARGS+=(
   --set-string "dashboard.image.repository=${DASHBOARD_IMAGE_NAME}"
   --set-string "dashboard.image.digest=${DEPLOY_DIGEST}"
+  --set-string "image.repository=${GATEWAY_IMAGE_NAME}"
+  --set-string "image.digest=${GATEWAY_DIGEST}"
   --set "dashboard.enabled=true"
   --set "dashboard.allowSync=false"
   --wait
@@ -199,20 +238,48 @@ if [[ -z "${DASHBOARD_DEPLOYMENT}" ]]; then
   exit 1
 fi
 
-if ! kubectl rollout status "deployment/${DASHBOARD_DEPLOYMENT}" -n "${KUBE_NAMESPACE}" --timeout="${ROLLOUT_TIMEOUT}"; then
-  rollback_release "kubectl rollout status failed for deployment/${DASHBOARD_DEPLOYMENT}"
+if [[ -z "${GATEWAY_DEPLOYMENT}" ]]; then
+  GATEWAY_DEPLOYMENT="$(
+    kubectl get deployment -n "${KUBE_NAMESPACE}" \
+      -l "app.kubernetes.io/name=clawql-mcp,app.kubernetes.io/instance=${HELM_RELEASE},!app.kubernetes.io/component" \
+      -o jsonpath='{.items[0].metadata.name}'
+  )"
+fi
+
+if [[ -z "${GATEWAY_DEPLOYMENT}" ]]; then
+  rollback_release "could not locate gateway Deployment for release ${HELM_RELEASE}"
   exit 1
 fi
 
-ACTUAL_IMAGE="$(
+if ! kubectl rollout status "deployment/${DASHBOARD_DEPLOYMENT}" -n "${KUBE_NAMESPACE}" --timeout="${ROLLOUT_TIMEOUT}"; then
+  rollback_release "kubectl rollout status failed for console deployment/${DASHBOARD_DEPLOYMENT}"
+  exit 1
+fi
+
+if ! kubectl rollout status "deployment/${GATEWAY_DEPLOYMENT}" -n "${KUBE_NAMESPACE}" --timeout="${ROLLOUT_TIMEOUT}"; then
+  rollback_release "kubectl rollout status failed for gateway deployment/${GATEWAY_DEPLOYMENT}"
+  exit 1
+fi
+
+ACTUAL_CONSOLE_IMAGE="$(
   kubectl get deployment "${DASHBOARD_DEPLOYMENT}" -n "${KUBE_NAMESPACE}" \
     -o jsonpath='{.spec.template.spec.containers[?(@.name=="dashboard")].image}'
 )"
-if [[ "${ACTUAL_IMAGE}" != "${EXPECTED_IMAGE}" ]]; then
-  rollback_release "deployed image mismatch: expected '${EXPECTED_IMAGE}', got '${ACTUAL_IMAGE}'"
+if [[ "${ACTUAL_CONSOLE_IMAGE}" != "${EXPECTED_CONSOLE_IMAGE}" ]]; then
+  rollback_release "deployed console image mismatch: expected '${EXPECTED_CONSOLE_IMAGE}', got '${ACTUAL_CONSOLE_IMAGE}'"
   exit 1
 fi
-echo "Verified Deployment ${DASHBOARD_DEPLOYMENT} image: ${ACTUAL_IMAGE}"
+echo "Verified console Deployment ${DASHBOARD_DEPLOYMENT} image: ${ACTUAL_CONSOLE_IMAGE}"
+
+ACTUAL_GATEWAY_IMAGE="$(
+  kubectl get deployment "${GATEWAY_DEPLOYMENT}" -n "${KUBE_NAMESPACE}" \
+    -o jsonpath='{.spec.template.spec.containers[0].image}'
+)"
+if [[ "${ACTUAL_GATEWAY_IMAGE}" != "${EXPECTED_GATEWAY_IMAGE}" ]]; then
+  rollback_release "deployed gateway image mismatch: expected '${EXPECTED_GATEWAY_IMAGE}', got '${ACTUAL_GATEWAY_IMAGE}'"
+  exit 1
+fi
+echo "Verified gateway Deployment ${GATEWAY_DEPLOYMENT} image: ${ACTUAL_GATEWAY_IMAGE}"
 
 PROBE_BASE_URL="${CONSOLE_URL%/}"
 if [[ -z "${PROBE_BASE_URL}" ]]; then
@@ -228,9 +295,29 @@ if [[ -z "${PROBE_BASE_URL}" ]]; then
     exit 1
   fi
   kubectl port-forward -n "${KUBE_NAMESPACE}" "svc/${DASHBOARD_SERVICE}" "${PORT_FORWARD_PORT}:3040" \
-    >"${TMP_DIR}/port-forward.log" 2>&1 &
-  PF_PID=$!
+    >"${TMP_DIR}/console-port-forward.log" 2>&1 &
+  CONSOLE_PF_PID=$!
   PROBE_BASE_URL="http://127.0.0.1:${PORT_FORWARD_PORT}"
+  sleep 2
+fi
+
+GATEWAY_PROBE_BASE_URL="${GATEWAY_URL%/}"
+if [[ -z "${GATEWAY_PROBE_BASE_URL}" ]]; then
+  if [[ -z "${GATEWAY_SERVICE}" ]]; then
+    GATEWAY_SERVICE="$(
+      kubectl get service -n "${KUBE_NAMESPACE}" \
+        -l "app.kubernetes.io/name=clawql-mcp,app.kubernetes.io/instance=${HELM_RELEASE},!app.kubernetes.io/component" \
+        -o jsonpath='{.items[0].metadata.name}'
+    )"
+  fi
+  if [[ -z "${GATEWAY_SERVICE}" ]]; then
+    rollback_release "GATEWAY_URL is unset and could not locate gateway Service"
+    exit 1
+  fi
+  kubectl port-forward -n "${KUBE_NAMESPACE}" "svc/${GATEWAY_SERVICE}" "${GATEWAY_PORT_FORWARD_PORT}:http" \
+    >"${TMP_DIR}/gateway-port-forward.log" 2>&1 &
+  GATEWAY_PF_PID=$!
+  GATEWAY_PROBE_BASE_URL="http://127.0.0.1:${GATEWAY_PORT_FORWARD_PORT}"
   sleep 2
 fi
 
@@ -238,7 +325,8 @@ check_health_once() {
   local health_body="${TMP_DIR}/health.json"
   local status_body="${TMP_DIR}/status.json"
   local e2e_body="${TMP_DIR}/e2e.txt"
-  local health_code status_code e2e_code
+  local gateway_body="${TMP_DIR}/gateway-healthz.json"
+  local health_code status_code e2e_code gateway_code
 
   health_code="$(curl -sS --max-time 10 -o "${health_body}" -w '%{http_code}' "${PROBE_BASE_URL}/api/k8s/health" || echo "000")"
   if [[ "${health_code}" != "200" ]]; then
@@ -278,12 +366,28 @@ PY
     return 1
   fi
 
+  gateway_code="$(curl -sS --max-time 10 -o "${gateway_body}" -w '%{http_code}' "${GATEWAY_PROBE_BASE_URL}/healthz" || echo "000")"
+  if [[ "${gateway_code}" != "200" ]]; then
+    echo "Health check: GET ${GATEWAY_PROBE_BASE_URL}/healthz returned HTTP ${gateway_code}" >&2
+    return 1
+  fi
+  if ! python3 - "${gateway_body}" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+if data.get("status") != "ok":
+    print(f"Expected gateway /healthz status='ok', got {data!r}", file=sys.stderr)
+    sys.exit(1)
+PY
+  then
+    return 1
+  fi
+
   return 0
 }
 
 health_ok=0
 for attempt in $(seq 1 "${HEALTH_RETRY_ATTEMPTS}"); do
-  echo "Health check attempt ${attempt}/${HEALTH_RETRY_ATTEMPTS} against ${PROBE_BASE_URL}..."
+  echo "Health check attempt ${attempt}/${HEALTH_RETRY_ATTEMPTS} against console ${PROBE_BASE_URL} and gateway ${GATEWAY_PROBE_BASE_URL}..."
   if check_health_once; then
     health_ok=1
     break
@@ -294,19 +398,20 @@ for attempt in $(seq 1 "${HEALTH_RETRY_ATTEMPTS}"); do
 done
 
 if [[ "${health_ok}" != "1" ]]; then
-  rollback_release "post-deploy health checks failed against ${PROBE_BASE_URL}"
+  rollback_release "post-deploy health checks failed against console ${PROBE_BASE_URL} / gateway ${GATEWAY_PROBE_BASE_URL}"
   exit 1
 fi
 
-echo "OK: ${DEPLOY_ENV} deploy verified (${EXPECTED_IMAGE})"
+echo "OK: ${DEPLOY_ENV} deploy verified (console=${EXPECTED_CONSOLE_IMAGE}, gateway=${EXPECTED_GATEWAY_IMAGE})"
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   {
-    echo "### Console deploy (${DEPLOY_ENV})"
+    echo "### Console + gateway deploy (${DEPLOY_ENV})"
     echo ""
-    echo "- **Image:** \`${EXPECTED_IMAGE}\`"
+    echo "- **Console image:** \`${EXPECTED_CONSOLE_IMAGE}\`"
+    echo "- **Gateway image:** \`${EXPECTED_GATEWAY_IMAGE}\`"
     echo "- **Release:** \`${HELM_RELEASE}\` in namespace \`${KUBE_NAMESPACE}\`"
-    echo "- **Deployment:** \`${DASHBOARD_DEPLOYMENT}\`"
-    echo "- **Health checks:** \`/api/k8s/health\` (200, \`syncAllowed: false\`), \`/api/status\` (200, \`console: true\`, \`ok: true\`), \`/api/e2e/reset\` (404)"
+    echo "- **Deployments:** \`${DASHBOARD_DEPLOYMENT}\`, \`${GATEWAY_DEPLOYMENT}\`"
+    echo "- **Health checks:** console \`/api/k8s/health\` (200, \`syncAllowed: false\`), \`/api/status\` (200, \`console: true\`, \`ok: true\`), \`/api/e2e/reset\` (404); gateway \`/healthz\` (200, \`status: ok\`)"
   } >>"${GITHUB_STEP_SUMMARY}"
 fi

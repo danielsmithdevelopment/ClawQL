@@ -9,24 +9,24 @@ Do not run production steps until Daniel approves the staging digest.
 1. Confirm staging matches production chart values (`manifests/charts/clawql-mcp/values-managed-production.yaml` plus staging overlay: managed multi-tenant, origins, state and pending database URL secrets, passkey RP ID, Vault address, NATS TLS with credentials, and no `CLAWQL_NATS_ALLOW_INSECURE`). See [`staging-environment.md`](./staging-environment.md).
 2. Run `ontologiql state migrate --from-files --dry-run` against staging with a throwaway database and fix any count or hash mismatches.
 3. Start `.github/workflows/deploy-console.yml` manually via `workflow_dispatch` (the workflow has no `push:` trigger):
-   - Use `deploy_target=staging` to build, Trivy-scan, push to `ghcr.io/danielsmithdevelopment/clawql-dashboard`, sign with Cosign keyless OIDC, and deploy to `staging` by immutable `sha256:...` digest (`dashboard.image.digest`).
-   - Use `deploy_target=staging-and-production` (on `main`) when ready to hold the verified digest at the protected `production` environment gate after staging passes.
-4. Confirm the workflow's automatic post-deploy health checks pass on staging (`kubectl rollout status`, running Deployment image matches `ghcr.io/danielsmithdevelopment/clawql-dashboard@sha256:...`, `GET /api/k8s/health` returns `200` with `syncAllowed: false`, `GET /api/status` returns `200` with `console: true` and `ok: true`, and `GET /api/e2e/reset` returns `404`). If any step fails, the workflow rolls back the Helm release automatically to the last deployed revision.
+   - Use `deploy_target=staging` to build **both** the console (`apps/dashboard/Dockerfile` -> `ghcr.io/danielsmithdevelopment/clawql-dashboard`) and gateway (`docker/Dockerfile` -> `ghcr.io/danielsmithdevelopment/clawql-mcp`) from the same commit, Trivy-scan and push both, sign both with Cosign keyless OIDC, and deploy both to `staging` in one Helm release by immutable `sha256:...` digests (`dashboard.image.digest` and `image.digest`).
+   - Use `deploy_target=staging-and-production` (on `main`) when ready to hold the verified console and gateway digest pair at the protected `production` environment gate after staging passes.
+4. Confirm the workflow's automatic post-deploy health checks pass on staging (`kubectl rollout status` on both console and gateway Deployments, live Deployment images match `ghcr.io/danielsmithdevelopment/clawql-dashboard@sha256:...` and `ghcr.io/danielsmithdevelopment/clawql-mcp@sha256:...`, console `GET /api/k8s/health` returns `200` with `syncAllowed: false`, console `GET /api/status` returns `200` with `console: true` and `ok: true`, console `GET /api/e2e/reset` returns `404`, and gateway `GET /healthz` returns `200` with `status: ok`). If any step fails on either workload, the workflow rolls back the Helm release automatically to the last deployed revision.
 5. On staging, run the T22 Part 1 journey checks: sign-up, add a model key, pair a computer, and complete one Agent Chat turn.
 
 ## Production deploy (Daniel approval required)
 
-1. Approve the protected `production` GitHub environment for the `deploy-console.yml` run whose staging digest passed T22 Part 1.
-2. Confirm the workflow verifies the Cosign signature and deploys the **same `sha256:...` image digest** tested on staging, then passes rollout status and health checks (`/api/k8s/health`, `/api/status`, and `/api/e2e/reset` returning `404`).
+1. Approve the protected `production` GitHub environment for the `deploy-console.yml` run whose staging digests passed T22 Part 1.
+2. Confirm the workflow verifies both Cosign signatures and deploys the **same console and gateway `sha256:...` image digests** tested on staging, then passes rollout status and health checks (console `/api/k8s/health`, `/api/status`, `/api/e2e/reset` returning `404`, and gateway `/healthz`).
 3. Run post-deploy smoke on production: sign-in, Agent Chat cloud-model turn, and runner connection count in monitoring.
 4. Point `ontologiql.com`, `cloud.ontologiql.com`, and `docs.ontologiql.com` per the T41 DNS runbook.
 
 ## Rollback
 
-1. If a rollout or post-deploy health check fails during `.github/workflows/deploy-console.yml`, `scripts/deploy/deploy-console-helm.sh` automatically runs `helm rollback` to the previous deployed Helm revision and fails the job.
-2. To roll back manually after a deploy has completed, start `.github/workflows/deploy-console.yml` via `workflow_dispatch` on `main` with `deploy_target=production-rollback` and `image_digest=sha256:<previous-digest>` from the last green `deploy-console` run, then approve the `production` environment.
+1. If a rollout or post-deploy health check fails for either console or gateway during `.github/workflows/deploy-console.yml`, `scripts/deploy/deploy-console-helm.sh` automatically runs `helm rollback` to the previous deployed Helm revision and fails the job.
+2. To roll back manually after a deploy has completed, start `.github/workflows/deploy-console.yml` via `workflow_dispatch` on `main` with `deploy_target=production-rollback`, `image_digest=sha256:<previous-console-digest>`, and `gateway_image_digest=sha256:<previous-gateway-digest>` from the last green `deploy-console` run, then approve the `production` environment.
 3. Confirm any database schema change was additive only; if not, restore Postgres from the last continuous backup before retrying.
-4. Re-run sign-in, `/api/k8s/health`, `/api/status`, and Agent Chat smoke on the rolled-back digest.
+4. Re-run sign-in, `/api/k8s/health`, `/api/status`, gateway `/healthz`, and Agent Chat smoke on the rolled-back digests.
 
 ## Undo DNS
 
