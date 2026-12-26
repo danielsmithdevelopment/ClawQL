@@ -6,7 +6,12 @@
  */
 import type { ConsoleToRunnerEnvelope } from "clawql-agents";
 import { createIssuedApiKeyStore } from "clawql-auth";
-import { resetStatePostgresPoolForTests, resolveStateNamespace } from "clawql-core";
+import {
+  listPostgresJsonStatePathsCallCountForTests,
+  resetListPostgresJsonStatePathsCallCountForTests,
+  resetStatePostgresPoolForTests,
+  resolveStateNamespace,
+} from "clawql-core";
 import {
   decideDocumentRelease,
   type DocumentDataPolicy,
@@ -36,6 +41,7 @@ import {
 import {
   deleteExpiredControlResultsEffect,
   rememberRunnerControlResultEffect,
+  sweepExpiredControlResultsEffect,
   takeRunnerControlResultEffect,
 } from "@/lib/managed/live/agent-chat-runner-control-store";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
@@ -261,6 +267,11 @@ export type TwoServerWorkerCall =
     }
   | {
       readonly op: "sweepExpiredRunnerCommands";
+      readonly orgId?: string;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "sweepExpiredControlResults";
       readonly orgId?: string;
       readonly nowIso?: string;
     }
@@ -720,6 +731,21 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
           env,
         })
       );
+
+    case "sweepExpiredControlResults": {
+      resetListPostgresJsonStatePathsCallCountForTests();
+      const deleted = await Effect.runPromise(
+        sweepExpiredControlResultsEffect({
+          orgId: call.orgId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
+      );
+      return {
+        deleted,
+        listPathsCalls: listPostgresJsonStatePathsCallCountForTests(),
+      };
+    }
 
     case "appendAuditChainEntry":
       return Effect.runPromise(

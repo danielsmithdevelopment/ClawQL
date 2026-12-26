@@ -16,10 +16,10 @@ import {
   CONNECTION_SECRETS_ENC_PREFIX,
   agentSessionOrgAad,
   decryptConnectionSecret,
+  deleteExpiredControlResultRows,
   deleteExpiredPostgresJsonObjectsByPrefix,
   deleteJsonObjectFile,
   encryptConnectionSecret,
-  listPostgresJsonStatePaths,
   orgIdFromStatePath,
   readJsonObjectFile,
   relativeStatePath,
@@ -182,13 +182,10 @@ export const deleteExpiredControlResultsEffect = (input: {
     });
   });
 
-const CONTROL_RESULT_STATE_PATH_RE =
-  /^(?:orgs\/([^/]+)\/)?Dashboard\/agent-chat-control-results\/[^/]+\.json$/;
-
 /**
  * Sweep expired (>5 min) unread control results across all orgs (or one org).
- * Designed for the regular background sweeper: performs zero Postgres writes
- * when no control-result rows exist.
+ * In Postgres mode, queries directly by path prefix and expiry via
+ * `deleteExpiredControlResultRows` (never listing every row in `clawql_state`).
  */
 export const sweepExpiredControlResultsEffect = (input?: {
   readonly orgId?: string;
@@ -203,36 +200,14 @@ export const sweepExpiredControlResultsEffect = (input?: {
       return yield* deleteExpiredControlResultsEffect({ orgId: filterOrg, env, now });
     }
     if (stateDatabaseUrl(env) && stateSystemDatabaseUrl(env)) {
-      const paths = yield* Effect.tryPromise({
-        try: () => listPostgresJsonStatePaths(env),
+      return yield* Effect.tryPromise({
+        try: () =>
+          deleteExpiredControlResultRows({
+            nowIso: now.toISOString(),
+            env,
+          }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
-      const orgs = new Set<string>();
-      for (const rel of paths) {
-        const match = CONTROL_RESULT_STATE_PATH_RE.exec(rel);
-        if (!match) continue;
-        orgs.add(match[1] ?? "");
-      }
-      let deleted = 0;
-      for (const org of orgs) {
-        if (org) {
-          deleted += yield* deleteExpiredControlResultsEffect({ orgId: org, env, now }).pipe(
-            Effect.orElseSucceed(() => 0)
-          );
-        } else {
-          deleted += yield* Effect.tryPromise({
-            try: () =>
-              deleteExpiredPostgresJsonObjectsByPrefix({
-                orgId: null,
-                pathPrefix: "Dashboard/agent-chat-control-results/",
-                nowIso: now.toISOString(),
-                env,
-              }),
-            catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-          }).pipe(Effect.orElseSucceed(() => 0));
-        }
-      }
-      return deleted;
     }
 
     // Local file mode: sweep host home and any org homes under `<CLAWQL_HOME>/orgs/`.
