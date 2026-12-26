@@ -2,7 +2,6 @@
  * File changes for a runner turn. Computed on the customer's computer.
  * The hosted server does not run git.
  */
-import { execFileSync } from "node:child_process";
 import {
   closeSync,
   constants,
@@ -15,7 +14,8 @@ import {
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 
-import { readSessionStartCommit } from "./customer-workspace.js";
+import { loadStoredWorktreeRecord, readSessionStartCommit } from "./customer-workspace.js";
+import { runGitBeforeAgent, runSafeGit } from "./safe-git.js";
 
 export const RUNNER_DIFF_MAX_FILES = 200;
 export const RUNNER_DIFF_MAX_FILE_BYTES = 200 * 1024;
@@ -28,21 +28,19 @@ export type RunnerWorktreeChange = {
   readonly diff: string;
 };
 
-const GIT_SAFE = [
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "core.hooksPath=/dev/null",
-  "-c",
-  "diff.external=",
-] as const;
+const DIFF_MAX_BUFFER = 8 * 1024 * 1024;
 
-function git(cwd: string, args: readonly string[]): string {
-  return execFileSync("git", [...GIT_SAFE, "-C", cwd, ...args], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    maxBuffer: 8 * 1024 * 1024,
-  });
+function git(
+  cwd: string,
+  args: readonly string[],
+  sessionId: string | undefined,
+  env: NodeJS.ProcessEnv | undefined
+): string {
+  if (sessionId) {
+    const record = loadStoredWorktreeRecord(sessionId, env ?? process.env);
+    return runSafeGit(record, args, { maxBuffer: DIFF_MAX_BUFFER });
+  }
+  return runGitBeforeAgent(cwd, args, { maxBuffer: DIFF_MAX_BUFFER });
 }
 
 function gitDiffArgs(startCommit: string, extra: readonly string[]): string[] {
@@ -233,9 +231,13 @@ function readUntrackedBody(workspaceRoot: string, rel: string): string | null {
   }
 }
 
-function headCommit(workspaceRoot: string): string | null {
+function headCommit(
+  workspaceRoot: string,
+  sessionId: string | undefined,
+  env: NodeJS.ProcessEnv | undefined
+): string | null {
   try {
-    const head = git(workspaceRoot, ["rev-parse", "HEAD"]).trim();
+    const head = git(workspaceRoot, ["rev-parse", "HEAD"], sessionId, env).trim();
     return head || null;
   } catch {
     return null;
@@ -245,14 +247,17 @@ function headCommit(workspaceRoot: string): string | null {
 export function diffSessionWorktree(
   workspaceRoot: string,
   startCommit?: string | null,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  sessionId?: string
 ): {
   readonly changes: readonly RunnerWorktreeChange[];
   readonly truncated: boolean;
 } {
   if (!existsSync(workspaceRoot)) return { changes: [], truncated: false };
   try {
-    if (git(workspaceRoot, ["rev-parse", "--is-inside-work-tree"]).trim() !== "true") {
+    if (
+      git(workspaceRoot, ["rev-parse", "--is-inside-work-tree"], sessionId, env).trim() !== "true"
+    ) {
       return { changes: [], truncated: false };
     }
   } catch {
@@ -262,12 +267,12 @@ export function diffSessionWorktree(
   const base =
     startCommit?.trim() ||
     readSessionStartCommit({ worktree: workspaceRoot, env }) ||
-    headCommit(workspaceRoot);
+    headCommit(workspaceRoot, sessionId, env);
   if (!base) return { changes: [], truncated: false };
 
   const rows: RunnerWorktreeChange[] = [];
   const seen = new Set<string>();
-  const nameStatus = git(workspaceRoot, gitDiffArgs(base, ["--name-status", "-z"]));
+  const nameStatus = git(workspaceRoot, gitDiffArgs(base, ["--name-status", "-z"]), sessionId, env);
   for (const row of parseNameStatusZ(nameStatus)) {
     if (!relativeOk(row.path)) continue;
     if (!row.code.startsWith("D") && !parentsInsideWorktree(workspaceRoot, row.path)) continue;
@@ -276,7 +281,7 @@ export function diffSessionWorktree(
     let diff = "";
     try {
       const paths = row.oldPath ? [row.oldPath, row.path] : [row.path];
-      diff = git(workspaceRoot, [...gitDiffArgs(base, ["-z"]), "--", ...paths]);
+      diff = git(workspaceRoot, [...gitDiffArgs(base, ["-z"]), "--", ...paths], sessionId, env);
     } catch {
       // Keep an empty diff when git cannot describe the path.
     }
@@ -284,7 +289,12 @@ export function diffSessionWorktree(
     if (rows.length >= RUNNER_DIFF_MAX_FILES) return { changes: rows, truncated: true };
   }
 
-  const untracked = git(workspaceRoot, ["ls-files", "--others", "--exclude-standard", "-z"]);
+  const untracked = git(
+    workspaceRoot,
+    ["ls-files", "--others", "--exclude-standard", "-z"],
+    sessionId,
+    env
+  );
   for (const path of splitNul(untracked)) {
     const rel = path;
     if (!rel || seen.has(rel) || !relativeOk(rel)) continue;

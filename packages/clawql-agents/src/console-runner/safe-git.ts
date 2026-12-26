@@ -29,6 +29,8 @@ const SAFE_ARGS = [
   "core.hooksPath=/dev/null",
   "-c",
   "commit.gpgsign=false",
+  "-c",
+  "diff.external=",
 ];
 
 export function readGitPointerFiles(record: SafeGitRecord): void {
@@ -49,7 +51,7 @@ export function readGitPointerFiles(record: SafeGitRecord): void {
 export function runSafeGit(
   record: SafeGitRecord,
   args: readonly string[],
-  options?: { readonly allowOutsideSandbox?: boolean }
+  options?: { readonly allowOutsideSandbox?: boolean; readonly maxBuffer?: number }
 ): string {
   if (!options?.allowOutsideSandbox) readGitPointerFiles(record);
   return execFileSync("git", [...SAFE_ARGS, ...args], {
@@ -65,14 +67,20 @@ export function runSafeGit(
       GIT_CONFIG_VALUE_0: "false",
     },
     stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: options?.maxBuffer,
   });
 }
 
 /** Create the worktree before any agent starts. This is the one git step outside the sandbox. */
-export function runGitBeforeAgent(cwd: string, args: readonly string[]): string {
+export function runGitBeforeAgent(
+  cwd: string,
+  args: readonly string[],
+  options?: { readonly maxBuffer?: number }
+): string {
   return execFileSync("git", ["-C", cwd, ...SAFE_ARGS, ...args], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: options?.maxBuffer,
   });
 }
 

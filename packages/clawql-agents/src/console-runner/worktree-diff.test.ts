@@ -69,10 +69,22 @@ describe("runner worktree diff", () => {
     await writeFile(join(worktree, "README.md"), "edited\n");
     execFileSync("git", ["add", "README.md"], { cwd: worktree });
     execFileSync("git", ["commit", "-m", "edit"], { cwd: worktree });
-    const againstStart = diffSessionWorktree(worktree, start, { CLAWQL_HOME: root });
+    const againstStart = diffSessionWorktree(worktree, start, { CLAWQL_HOME: root }, "acs_commit");
     expect(againstStart.changes.some((change) => change.path === "README.md")).toBe(true);
-    const stored = diffSessionWorktree(worktree, null, { CLAWQL_HOME: root });
+    const stored = diffSessionWorktree(worktree, null, { CLAWQL_HOME: root }, "acs_commit");
     expect(stored.changes.some((change) => change.path === "README.md")).toBe(true);
+  });
+
+  it("does not follow a replaced worktree .git file", async () => {
+    const { root, project } = await gitRepo();
+    const worktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_swapped",
+      env: { CLAWQL_HOME: root },
+    });
+    await writeFile(join(worktree, ".git"), "gitdir: /tmp/elsewhere\n", "utf8");
+    const diff = diffSessionWorktree(worktree, null, { CLAWQL_HOME: root }, "acs_swapped");
+    expect(diff.changes).toEqual([]);
   });
 
   it("parses a rename and a file name with a space using NUL output", async () => {

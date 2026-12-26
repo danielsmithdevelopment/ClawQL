@@ -592,7 +592,12 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           worktree: session.workspaceRoot,
           env,
         });
-        const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env);
+        const diff = diffSessionWorktree(
+          session.workspaceRoot,
+          startCommit,
+          env,
+          session.sessionId
+        );
         const nextPaths = new Set(diff.changes.map((change) => change.path));
         for (const previous of readThreadChangePaths(session.sessionId, env)) {
           if (!nextPaths.has(previous)) {
