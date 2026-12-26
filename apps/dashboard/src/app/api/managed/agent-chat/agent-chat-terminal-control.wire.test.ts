@@ -881,8 +881,26 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
         return (await res.json()) as Record<string, unknown>;
       };
 
+      const waitForCommandQueueDrained = async (): Promise<void> => {
+        const drainDeadline = Date.now() + 5_000;
+        while (Date.now() < drainDeadline) {
+          const pending = await Effect.runPromise(
+            acknowledgeAndListRunnerCommandsEffect({
+              orgId: ORG,
+              runnerId: runner.id,
+              ack: null,
+              env: process.env,
+            })
+          );
+          if (pending.length === 0) return;
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        throw new Error("timed out waiting for runner to acknowledge commands");
+      };
+
       await postConsole({ action: "pty_decide", sessionId, decision: "allow-once" });
       await postConsole({ action: "pty_attach", sessionId, cols: 80, rows: 24 });
+      await waitForCommandQueueDrained();
 
       // Verify poll cadence while terminal is open = 50 ms!
       const activeDelays: number[] = [];
@@ -890,7 +908,7 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
         waitForRunnerCommandsEffect({
           token: runnerToken,
           ack: null,
-          waitMs: 130,
+          waitMs: 200,
           env: process.env,
           onPollDelay: (ms) => activeDelays.push(ms),
         })
@@ -953,12 +971,13 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
 
       // Close terminal and confirm server command polling reverts back to 300 ms!
       await postConsole({ action: "pty_close", sessionId });
+      await waitForCommandQueueDrained();
       const revertedDelays: number[] = [];
       await Effect.runPromise(
         waitForRunnerCommandsEffect({
           token: runnerToken,
           ack: null,
-          waitMs: 350,
+          waitMs: 450,
           env: process.env,
           onPollDelay: (ms) => revertedDelays.push(ms),
         })
