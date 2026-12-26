@@ -26,6 +26,8 @@ import {
 } from "@/lib/managed/live/agent-session-journal";
 
 import { audit, auditOrKeep, savedAuditId, saveSession } from "./save";
+import { enqueueHostedRunnerControlEffect } from "./hosted-runner-turn";
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 
 export function withRunnerHost(
   session: AgentChatSession,
@@ -83,6 +85,12 @@ export function applyRunnerEnvelopeToSession(
           wormEntryId: event.wormEntryId,
           checkpointRef: event.checkpointRef,
         }),
+        updatedAt: envelope.at,
+      };
+    case "change.remove":
+      return {
+        ...session,
+        changes: (session.changes ?? []).filter((row) => row.path !== event.path),
         updatedAt: envelope.at,
       };
     case "change.upsert": {
@@ -421,7 +429,14 @@ export const stopAgentChatTurnEffect = (input: {
       orgId: input.orgId,
       env,
     });
-    if (existing?.runnerKind === "remote") {
+    if (existing?.runnerId && isHostedExecutionBlocked(env)) {
+      yield* enqueueHostedRunnerControlEffect({
+        orgId: input.orgId,
+        session: existing,
+        env,
+        event: { type: "session.cancel" },
+      });
+    } else if (existing?.runnerKind === "remote") {
       yield* postRemoteRunnerControlEffect({
         sessionId: input.sessionId,
         orgId: input.orgId,

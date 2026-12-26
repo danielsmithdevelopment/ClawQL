@@ -472,6 +472,25 @@ export const authenticateRunnerTokenEffect = (input: {
     return { orgId, runner: saved };
   });
 
+export const getRunnerRecordEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<RunnerRecord | null, RunnerStoreError> =>
+  Effect.gen(function* () {
+    const orgId = yield* sanitizeManagedOrgIdEffect(input.orgId).pipe(
+      Effect.mapError(
+        (err) =>
+          new RunnerStoreError({
+            reason: "org_invalid",
+            message: err.detail ?? err.reason,
+          })
+      )
+    );
+    const file = yield* readStoreEffect({ orgId, env: input.env });
+    return file.runners.find((row) => row.id === input.runnerId.trim()) ?? null;
+  });
+
 export const listRunnersEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;

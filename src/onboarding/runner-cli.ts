@@ -24,7 +24,7 @@ import {
 import { PRODUCT_CLOUD_ORIGIN } from "clawql-core";
 
 export const RUNNER_HELP = `ontologiql runner pair --code <code> [--url https://cloud.ontologiql.com] [--label <name>]
-ontologiql runner up [--background]
+ontologiql runner up [--background] [--no-sandbox]
 ontologiql runner status
 ontologiql runner projects add <folder> | list | remove <id>
 ontologiql runner unpair`;
@@ -74,6 +74,7 @@ export function writeLaunchAgent(env: NodeJS.ProcessEnv = process.env): string {
     <string>${xmlEscape(cliEntry())}</string>
     <string>runner</string>
     <string>up</string>
+    <string>--no-sandbox</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -271,6 +272,13 @@ export async function runRunnerCli(input: {
       console.error("This computer is not paired. Run `ontologiql runner pair` first.");
       return 1;
     }
+    // T11 is not merged. Until the Mac sandbox ships, agents run only with this flag.
+    if (input.flags.noSandbox !== true) {
+      console.error(
+        "This runner accepts agents only with --no-sandbox until the sandbox is ready."
+      );
+      return 1;
+    }
     if (input.flags.background === true) {
       if (platform() === "darwin" || env.CLAWQL_RUNNER_LAUNCH_AGENTS_DIR) {
         writeLaunchAgent(env);
@@ -278,7 +286,7 @@ export async function runRunnerCli(input: {
         console.log(`Runner started (${LAUNCH_LABEL}).`);
         return 0;
       }
-      const child = spawn(process.execPath, [cliEntry(), "runner", "up"], {
+      const child = spawn(process.execPath, [cliEntry(), "runner", "up", "--no-sandbox"], {
         detached: true,
         stdio: "ignore",
         env,

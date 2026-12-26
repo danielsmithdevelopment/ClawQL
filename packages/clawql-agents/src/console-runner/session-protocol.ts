@@ -176,6 +176,10 @@ export const RunnerToConsoleEventSchema = Schema.Union([
     diff: Schema.String,
   }),
   Schema.Struct({
+    type: Schema.Literal("change.remove"),
+    path: Schema.String,
+  }),
+  Schema.Struct({
     type: Schema.Literal("permission.request"),
     permissionId: Schema.String,
     prompt: Schema.String,

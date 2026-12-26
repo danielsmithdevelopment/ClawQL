@@ -40,6 +40,7 @@ export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Prom
       repository,
       repositoryId: body.repositoryId?.trim() || null,
       runnerId: body.runnerId?.trim() || null,
+      projectId: body.projectId?.trim() || null,
     })
   );
   if (exit._tag === "Failure") {

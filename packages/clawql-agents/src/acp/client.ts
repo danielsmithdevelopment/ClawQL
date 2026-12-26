@@ -47,6 +47,12 @@ export type AgentClientProtocolApi = {
     /** Initial config values when the agent advertised session config options. */
     readonly configOptions?: readonly { readonly id: string; readonly value: string }[];
   }) => Effect.Effect<AcpNewSessionResult, AcpError>;
+  readonly loadSession: (input: {
+    readonly sessionId: string;
+    readonly cwd: string;
+    readonly mcpServers?: readonly AcpMcpServerRef[] | null;
+    readonly additionalDirectories?: readonly string[];
+  }) => Effect.Effect<AcpNewSessionResult, AcpError>;
   readonly setConfigOption: (input: {
     readonly sessionId: string;
     readonly configId: string;
@@ -149,6 +155,21 @@ const makeApi = (
         ? { configOptions: input.configOptions }
         : {}),
     }).pipe(Effect.map((r) => r as AcpNewSessionResult)),
+
+  loadSession: (input) =>
+    requestOverTransport(transport, stateRef, "session/load", {
+      sessionId: input.sessionId,
+      cwd: input.cwd,
+      ...(input.mcpServers === null ? {} : { mcpServers: toAcpMcpServers(input.mcpServers) }),
+      ...(input.additionalDirectories
+        ? { additionalDirectories: input.additionalDirectories }
+        : {}),
+    }).pipe(
+      Effect.map((r) => {
+        const row = (r ?? {}) as AcpNewSessionResult;
+        return { ...row, sessionId: row.sessionId || input.sessionId };
+      })
+    ),
 
   setConfigOption: (input) =>
     requestOverTransport(transport, stateRef, "session/set_config_option", {

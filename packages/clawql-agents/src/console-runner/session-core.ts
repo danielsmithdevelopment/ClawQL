@@ -10,10 +10,26 @@ import { Effect } from "effect";
 
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
 import { applyAcpSessionModelEffect } from "../acp/session-model.js";
-import type { AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
+import type { AcpInitializeResult, AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import { randomBytes } from "node:crypto";
 
-import { ensureProjectWorktree, CustomerWorkspaceError } from "./customer-workspace.js";
+import {
+  ensureProjectWorktree,
+  CustomerWorkspaceError,
+  rememberSessionWorktree,
+  removeSessionWorktree,
+  readSessionStartCommit,
+} from "./customer-workspace.js";
+import {
+  appendThreadTranscript,
+  forgetThreadMemory,
+  readThreadAcpSessionId,
+  readThreadChangePaths,
+  readThreadTranscript,
+  rememberThreadAcpSessionId,
+  rememberThreadChangePaths,
+} from "./runner-files.js";
+import { clipDiffForEncodedEvent, diffSessionWorktree } from "./worktree-diff.js";
 import { resolveRunnerModelSecretEnv } from "./model-secrets.js";
 import { permissionRequestDetails, permissionTimeoutMs } from "./permission-digest.js";
 import {
@@ -73,7 +89,12 @@ export type LiveSession = {
   parked: ParkedPermission | null;
   promptChain: Promise<void>;
   sink: (envelope: SessionEnvelope) => void;
+  /** Set when session.cancel stops the in-flight prompt. */
+  cancelReason: string | null;
 };
+
+/** Cap transcript replay when the agent cannot load a saved session. */
+export const THREAD_TRANSCRIPT_PROMPT_MAX_CHARS = 24_000;
 
 export type ConsoleRunnerCore = {
   readonly sessions: Map<string, LiveSession>;
@@ -120,6 +141,39 @@ export function customerMcpServers(
   });
 }
 
+function agentCanLoadSession(init: AcpInitializeResult): boolean {
+  const caps = init.agentCapabilities;
+  if (!caps || typeof caps !== "object") return false;
+  if (caps.loadSession === true) return true;
+  const session = caps.session;
+  return Boolean(session && typeof session === "object" && (session as { load?: unknown }).load);
+}
+
+function promptWithEarlierConversation(
+  sessionId: string,
+  text: string,
+  env: NodeJS.ProcessEnv
+): { readonly prompt: string; readonly trimmedNotice: string | null } {
+  const prior = readThreadTranscript(sessionId, env);
+  if (prior.length === 0) return { prompt: text, trimmedNotice: null };
+  const rows = [...prior];
+  let trimmedNotice: string | null = null;
+  const render = (list: typeof rows) =>
+    [
+      "Prior conversation in this thread:",
+      ...list.map((row) => (row.role === "user" ? `User: ${row.text}` : `Assistant: ${row.text}`)),
+      "",
+      "Current message:",
+      text,
+    ].join("\n");
+  while (rows.length > 0 && render(rows).length > THREAD_TRANSCRIPT_PROMPT_MAX_CHARS) {
+    rows.shift();
+    trimmedNotice =
+      "Older messages in this thread were omitted from the prompt because the transcript is too long.";
+  }
+  return { prompt: render(rows), trimmedNotice };
+}
+
 export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): ConsoleRunnerCore {
   const sessions = new Map<string, LiveSession>();
   const hostLabel = options.hostLabel?.trim() || `runner@${hostname()}`;
@@ -164,7 +218,9 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         }
         return ensureProjectWorktree({ projectFolder: folder, sessionId, env });
       }
-      return ensureRunnerSessionWorkspace({ orgId, sessionId, env });
+      const empty = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
+      rememberSessionWorktree({ sessionId, projectFolder: null, worktree: empty, env });
+      return empty;
     }
     const workspaceRoot = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
     const claimed = event.workspaceRoot.trim();
@@ -200,6 +256,13 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     const chunks: string[] = [];
     let pendingDelta = "";
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
+    let acceptAcpUpdates = true;
+    let turnIdleEmitted = false;
+    const emitTurnIdle = (reason: string | null) => {
+      if (turnIdleEmitted) return;
+      turnIdleEmitted = true;
+      emitTo(session, { type: "session.status", status: "idle", reason });
+    };
     const messageId = `msg_${session.sessionId}_${randomBytes(6).toString("hex")}`;
     const flushDelta = () => {
       if (deltaTimer) {
@@ -224,6 +287,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       env: { ...launch.env, ...secretEnv },
       handlers: {
         onUpdate: (update) => {
+          if (!acceptAcpUpdates) return;
           const kindName = update.sessionUpdate ?? "";
           const chunk = typeof update.content?.text === "string" ? update.content.text : "";
           if (kindName === "agent_message_chunk") {
@@ -295,17 +359,38 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           session.closeAcp = async () => {
             await Effect.runPromise(acp.close()).catch(() => undefined);
           };
-          yield* acp.initialize();
-          const created = yield* acp.newSession({
-            cwd: session.workspaceRoot,
-            mcpServers:
-              session.codingAgent === "openclaw"
-                ? null
-                : ((mode === "customer"
-                    ? customerMcpServers(session.mcpServers)
-                    : session.mcpServers) as readonly AcpMcpServerRef[]),
-            additionalDirectories: mode === "customer" ? [] : session.additionalDirectories,
-          });
+          const initialized = yield* acp.initialize();
+          const mcpServers =
+            session.codingAgent === "openclaw"
+              ? null
+              : ((mode === "customer"
+                  ? customerMcpServers(session.mcpServers)
+                  : session.mcpServers) as readonly AcpMcpServerRef[]);
+          const additionalDirectories = mode === "customer" ? [] : session.additionalDirectories;
+          const savedAcpId =
+            session.acpSessionId?.trim() || readThreadAcpSessionId(session.sessionId, env);
+          let created: { sessionId: string } | null = null;
+          let loaded = false;
+          if (savedAcpId && agentCanLoadSession(initialized)) {
+            acceptAcpUpdates = false;
+            created = yield* acp
+              .loadSession({
+                sessionId: savedAcpId,
+                cwd: session.workspaceRoot,
+                mcpServers,
+                additionalDirectories,
+              })
+              .pipe(Effect.catch(() => Effect.succeed(null)));
+            acceptAcpUpdates = true;
+            loaded = created != null;
+          }
+          if (!created) {
+            created = yield* acp.newSession({
+              cwd: session.workspaceRoot,
+              mcpServers,
+              additionalDirectories,
+            });
+          }
           const applied = yield* applyAcpSessionModelEffect({
             sessionId: created.sessionId,
             session: created,
@@ -320,17 +405,32 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             });
           }
           session.acpSessionId = created.sessionId;
+          rememberThreadAcpSessionId(session.sessionId, created.sessionId, env);
           session.cancelAcp = async () => {
             await Effect.runPromise(acp.cancel(created.sessionId)).catch(() => undefined);
           };
+          let promptText = text;
+          if (!loaded) {
+            const history = promptWithEarlierConversation(session.sessionId, text, env);
+            promptText = history.prompt;
+            if (history.trimmedNotice) {
+              emitTo(session, {
+                type: "message.append",
+                id: `msg_${session.seq + 1}`,
+                role: "system",
+                text: history.trimmedNotice,
+              });
+            }
+          }
           yield* acp.prompt({
             sessionId: created.sessionId,
-            prompt: [{ type: "text", text }],
+            prompt: [{ type: "text", text: promptText }],
           });
         }).pipe(Effect.provide(layer))
       );
       flushDelta();
       const reply = chunks.join("").trim();
+      appendThreadTranscript(session.sessionId, "user", text, env);
       if (reply) {
         emitTo(session, {
           type: "message.append",
@@ -338,8 +438,41 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           role: "agent",
           text: reply,
         });
+        appendThreadTranscript(session.sessionId, "assistant", reply, env);
       }
-      emitTo(session, { type: "session.status", status: "idle", reason: null });
+      if (mode === "customer") {
+        const startCommit = readSessionStartCommit({
+          sessionId: session.sessionId,
+          worktree: session.workspaceRoot,
+          env,
+        });
+        const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env);
+        const nextPaths = new Set(diff.changes.map((change) => change.path));
+        for (const previous of readThreadChangePaths(session.sessionId, env)) {
+          if (!nextPaths.has(previous)) {
+            emitTo(session, { type: "change.remove", path: previous });
+          }
+        }
+        for (const change of diff.changes) {
+          const clipped = clipDiffForEncodedEvent({
+            sessionId: session.sessionId,
+            seq: session.seq + 1,
+            at: nowIso(),
+            path: change.path,
+            status: change.status,
+            diff: change.diff,
+          });
+          emitTo(session, {
+            type: "change.upsert",
+            path: change.path,
+            status: change.status,
+            diff: clipped,
+          });
+        }
+        rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
+      }
+      emitTurnIdle(session.cancelReason);
+      session.cancelReason = null;
     } catch (error) {
       flushDelta();
       emitTo(session, {
@@ -348,6 +481,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         message: runnerFailureText(error),
         retryable: false,
       });
+      emitTurnIdle(session.cancelReason);
+      session.cancelReason = null;
     }
   }
 
@@ -424,13 +559,14 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             ? customerMcpServers(event.mcpServers ?? [])
             : (event.mcpServers ?? []),
         additionalDirectories: mode === "customer" ? [] : (event.additionalDirectories ?? []),
-        modelSecretRefs: event.modelSecretRefs ?? [],
-        acpSessionId: null,
+        modelSecretRefs: mode === "customer" ? [] : (event.modelSecretRefs ?? []),
+        acpSessionId: readThreadAcpSessionId(envelope.sessionId, env),
         closeAcp: null,
         cancelAcp: null,
         parked: null,
         promptChain: Promise.resolve(),
         sink,
+        cancelReason: null,
       };
       sessions.set(envelope.sessionId, session);
       emitTo(session, {
@@ -440,7 +576,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         codingAgent: event.codingAgent,
         runnerKind: "remote",
       });
-      emitTo(session, { type: "session.status", status: "idle", reason: null });
+      emitTo(session, { type: "session.status", status: "working", reason: null });
       return;
     }
 
@@ -457,6 +593,29 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       return;
     }
     if (!session) {
+      if (event.type === "session.close" && mode === "customer") {
+        forgetThreadMemory(envelope.sessionId, env);
+        const cleaned = removeSessionWorktree({ sessionId: envelope.sessionId, env });
+        const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
+        sink(
+          cleaned.removed
+            ? {
+                protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+                direction: "runner_to_console",
+                sessionId: envelope.sessionId,
+                seq: Math.max(1, remembered + 1),
+                at: nowIso(),
+                event: { type: "session.status", status: "done", reason: null },
+              }
+            : errorEnvelope(
+                envelope.sessionId,
+                "worktree_cleanup_failed",
+                "The folder could not be removed.",
+                Math.max(1, remembered + 1)
+              )
+        );
+        return;
+      }
       const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
       sink(
         errorEnvelope(
@@ -483,8 +642,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         session.parked.resolve({ outcome: "selected", optionId: "reject-once" });
         session.parked = null;
       }
+      session.cancelReason = "cancelled";
       if (session.cancelAcp) await session.cancelAcp();
-      emitTo(session, { type: "session.status", status: "idle", reason: "cancelled" }, sink);
       return;
     }
 
@@ -496,6 +655,23 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       }
       if (session.closeAcp) await session.closeAcp();
       sessions.delete(session.sessionId);
+      forgetThreadMemory(session.sessionId, env);
+      if (mode === "customer") {
+        const cleaned = removeSessionWorktree({ sessionId: session.sessionId, env });
+        if (!cleaned.removed) {
+          emitTo(
+            session,
+            {
+              type: "session.error",
+              code: "worktree_cleanup_failed",
+              message: "The folder could not be removed.",
+              retryable: false,
+            },
+            sink
+          );
+          return;
+        }
+      }
       emitTo(session, { type: "session.status", status: "done", reason: null }, sink);
       return;
     }

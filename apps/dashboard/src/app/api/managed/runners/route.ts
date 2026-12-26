@@ -13,6 +13,7 @@ import {
   revokeRunnerEffect,
   RunnerStoreError,
 } from "@/lib/managed/live/runners";
+import { blockSessionsForRevokedRunnerEffect } from "@/lib/managed/live/agent-chat-turn/hosted-runner-turn";
 import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
@@ -124,6 +125,12 @@ export async function POST(req: Request) {
       })
     );
     if (revoked._tag === "Failure") return runnerErrorResponse(revoked.cause);
+    await Effect.runPromise(
+      blockSessionsForRevokedRunnerEffect({
+        orgId: auth.session.orgId,
+        runnerId: revoked.value.id,
+      })
+    ).catch(() => undefined);
     await Effect.runPromise(
       appendManagedAuditRuntimeEffect({
         orgId: auth.session.orgId,

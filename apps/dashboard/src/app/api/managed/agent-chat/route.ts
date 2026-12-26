@@ -96,7 +96,7 @@ export async function GET(req: Request) {
   }
   await ensureDefaultAgentChatRunner(process.env);
   const providers = await Effect.runPromise(
-    listAgentChatProvidersEffect(process.env, auth.session.orgId)
+    listAgentChatProvidersEffect(process.env, auth.session.orgId, auth.session.userId)
   );
 
   if (browser || browserFrame) {
