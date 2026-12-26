@@ -11,10 +11,7 @@ import {
   sessionIsAdmin,
 } from "@/lib/api-auth";
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
-import {
-  agentChatSessionUsesPrivateNotesEffect,
-  assertCanAccessAgentChatSessionEffect,
-} from "@/lib/managed/live/agent-chat-session-lifecycle";
+import { assertCanAccessAgentChatSessionEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import {
   issueApproveChallengeEffect,
@@ -69,24 +66,19 @@ export async function handleApproveChallenge(ctx: AgentChatActionContext): Promi
   if (!current || !pending) {
     return NextResponse.json({ error: "No parked permission with that id" }, { status: 404 });
   }
-  const usesPrivateNotes = await Effect.runPromise(
-    agentChatSessionUsesPrivateNotesEffect({ session: current, orgId: auth.session.orgId })
+  const access = await Effect.runPromiseExit(
+    assertCanAccessAgentChatSessionEffect({
+      session: current,
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
+    })
   );
-  if (usesPrivateNotes) {
-    const access = await Effect.runPromiseExit(
-      assertCanAccessAgentChatSessionEffect({
-        session: current,
-        orgId: auth.session.orgId,
-        actorUserId: auth.session.userId,
-        isAdmin: sessionIsAdmin(auth.session),
-      })
+  if (access._tag === "Failure") {
+    return NextResponse.json(
+      { error: effectExitFailureMessage(access, "Forbidden") },
+      { status: 403 }
     );
-    if (access._tag === "Failure") {
-      return NextResponse.json(
-        { error: effectExitFailureMessage(access, "Forbidden") },
-        { status: 403 }
-      );
-    }
   }
   if (
     !isHighTierAgentChatPermission({
@@ -154,24 +146,19 @@ export async function handleDecidePermission(ctx: AgentChatActionContext): Promi
   if (!current || !pending) {
     return NextResponse.json({ error: "No parked permission with that id" }, { status: 404 });
   }
-  const usesPrivateNotes = await Effect.runPromise(
-    agentChatSessionUsesPrivateNotesEffect({ session: current, orgId: auth.session.orgId })
+  const access = await Effect.runPromiseExit(
+    assertCanAccessAgentChatSessionEffect({
+      session: current,
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
+    })
   );
-  if (usesPrivateNotes) {
-    const access = await Effect.runPromiseExit(
-      assertCanAccessAgentChatSessionEffect({
-        session: current,
-        orgId: auth.session.orgId,
-        actorUserId: auth.session.userId,
-        isAdmin: sessionIsAdmin(auth.session),
-      })
+  if (access._tag === "Failure") {
+    return NextResponse.json(
+      { error: effectExitFailureMessage(access, "Forbidden") },
+      { status: 403 }
     );
-    if (access._tag === "Failure") {
-      return NextResponse.json(
-        { error: effectExitFailureMessage(access, "Forbidden") },
-        { status: 403 }
-      );
-    }
   }
 
   let approvalProofVerified = false;
@@ -231,6 +218,7 @@ export async function handleDecidePermission(ctx: AgentChatActionContext): Promi
       orgId: auth.session.orgId,
       actor: auth.session.email || auth.session.userId,
       actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
       argumentDigest: body.argumentDigest ?? pending.argumentDigest,
       approvalProof: isWebAuthnApprovalProof(body.approvalProof)
         ? { method: "webauthn", response: body.approvalProof.response }

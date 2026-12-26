@@ -17,7 +17,10 @@ import {
   parseOpenPullRequestArgs,
 } from "@/lib/managed/live/agent-chat-pr";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
-import { surfaceChildApprovalOnParentEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
+import {
+  assertCanAccessAgentChatSessionEffect,
+  surfaceChildApprovalOnParentEffect,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import {
   appendAgentChatActivity,
   appendAgentChatMessage,
@@ -61,6 +64,7 @@ export const decideAgentChatPermissionEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
   readonly actorUserId?: string | null;
+  readonly isAdmin?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly argumentDigest?: string | null;
   readonly approvalProof?: { readonly method: "webauthn"; readonly response: unknown } | null;
@@ -77,6 +81,15 @@ export const decideAgentChatPermissionEffect = (input: {
     const current = listed.find((row) => row.pendingPermission?.id === input.permissionId);
     if (!current || !current.pendingPermission) {
       return yield* Effect.fail(new Error("No parked permission with that id"));
+    }
+    if (input.actorUserId !== undefined || input.isAdmin !== undefined) {
+      yield* assertCanAccessAgentChatSessionEffect({
+        session: current,
+        orgId: input.orgId,
+        actorUserId: input.actorUserId,
+        isAdmin: input.isAdmin,
+        env,
+      });
     }
     const pending = current.pendingPermission;
 
