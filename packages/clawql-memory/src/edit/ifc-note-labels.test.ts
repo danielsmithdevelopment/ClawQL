@@ -10,8 +10,7 @@ import { noteAccessFromMarkdown } from "../visibility/can-read-note.js";
 
 describe("replaceIfcLabelsOnMarkdown", () => {
   it("does not stack a second header on CRLF private notes", () => {
-    const crlf =
-      `---\r\nvisibility: "private"\r\nownerUserId: "user-a"\r\nifc_labels: ["source:untrusted-upload"]\r\n---\r\nSecret body\r\n`;
+    const crlf = `---\r\nvisibility: "private"\r\nownerUserId: "user-a"\r\nifc_labels: ["source:untrusted-upload"]\r\n---\r\nSecret body\r\n`;
     const next = replaceIfcLabelsOnMarkdown(crlf, [
       "source:untrusted-upload",
       DATA_LOCAL_ONLY_LABEL,
@@ -38,10 +37,10 @@ Body
   });
 
   it("mergeTagsOnMarkdown preserves labels written on several lines", () => {
-    const base = replaceIfcLabelsOnMarkdown(
-      "---\ntitle: x\nifc_labels: [\"a\"]\n---\n",
-      ["source:untrusted-upload", "source:untrusted"]
-    );
+    const base = replaceIfcLabelsOnMarkdown('---\ntitle: x\nifc_labels: ["a"]\n---\n', [
+      "source:untrusted-upload",
+      "source:untrusted",
+    ]);
     const tagged = mergeTagsOnMarkdown(base, ["clawql-ingest", "clawql-tainted"]);
     expect(tagged).toContain("clawql-ingest");
     expect(readIfcLabelsFromMarkdown(tagged)).toEqual([

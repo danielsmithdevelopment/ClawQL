@@ -153,10 +153,7 @@ export function mergeTagsOnMarkdown(markdown: string, addTags: readonly string[]
     parts.kind === "ok"
       ? parseFrontmatterBlock(parts.frontmatter)
       : { title: "untitled", type: "context", clawql_okf: true };
-  const tags = new Set([
-    ...asTags(parsed.tags),
-    ...addTags.map((t) => t.trim()).filter(Boolean),
-  ]);
+  const tags = new Set([...asTags(parsed.tags), ...addTags.map((t) => t.trim()).filter(Boolean)]);
   parsed.tags = [...tags];
   const body = parts.kind === "ok" ? parts.body : parts.body;
   return `${serializeFrontmatterMap(parsed)}${body.replace(/^\n*/, "")}`;
