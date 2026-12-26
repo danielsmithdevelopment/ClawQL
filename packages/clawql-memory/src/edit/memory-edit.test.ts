@@ -81,6 +81,7 @@ describe("memory_edit", () => {
         oldText: { text?: string; hash: string; length: number };
         newText: { text?: string; hash: string; length: number };
         beforeHash: string;
+        afterHash: string;
       };
     };
     expect(ev.kind).toBe("MEMORY_EDITED");

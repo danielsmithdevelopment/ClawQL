@@ -44,10 +44,10 @@ describe("gdp-ts + Effect", () => {
     const effect = name(UserId("agent:mcp"), ProposalId("prop_3"), (user, proposal) =>
       Effect.gen(function* () {
         const proof = yield* mintDemoApproverEffect(user, proposal);
-        return proof;
+        return proof === null;
       })
     );
-    const proof = await Effect.runPromise(effect);
-    expect(proof).toBeNull();
+    const isNull = await Effect.runPromise(effect);
+    expect(isNull).toBe(true);
   });
 });

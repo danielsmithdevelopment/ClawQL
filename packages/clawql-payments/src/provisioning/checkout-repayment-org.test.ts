@@ -2,7 +2,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createOrg, resetOrgCreditsForTests } from "../credits/org.js";
+import { createOrg, patchOrgBilling, resetOrgCreditsForTests } from "../credits/org.js";
 import {
   listBillingAdminCheckoutOrgsWithStripeCustomer,
   orgHasActiveStripeSubscription,
@@ -92,10 +92,10 @@ describe("signed-in checkout org choice", () => {
         orgId: "alpha",
         billingAdminTenantId: "usr_admin",
         stripeCustomerId: "cus_alpha",
-        stripeSubscriptionStatus: "canceled",
       },
       env
     );
+    await patchOrgBilling({ orgId: "alpha", stripeSubscriptionStatus: "canceled" }, env);
     await createOrg(
       {
         orgId: "beta",
@@ -119,7 +119,6 @@ describe("signed-in checkout org choice", () => {
     expect(
       orgHasActiveStripeSubscription({
         orgId: "x",
-        billingAdminTenantId: "u",
         poolTenantId: "p",
         billingAdminTenantIds: ["u"],
         rolePolicies: [],
@@ -133,7 +132,6 @@ describe("signed-in checkout org choice", () => {
     expect(
       orgHasActiveStripeSubscription({
         orgId: "x",
-        billingAdminTenantId: "u",
         poolTenantId: "p",
         billingAdminTenantIds: ["u"],
         rolePolicies: [],

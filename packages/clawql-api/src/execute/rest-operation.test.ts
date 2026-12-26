@@ -15,6 +15,7 @@ function makeOpenApi(serverUrl: string): OpenAPIDoc {
     info: { title: "t", version: "1" },
     servers: [{ url: serverUrl }],
     paths: {},
+    components: { schemas: {} },
   };
 }
 
@@ -490,8 +491,10 @@ describe("executeRestOperation", () => {
       {},
       {
         openapi: "3.0.0",
-        info: { title: "STS", version: "2011-06-15", "x-serviceName": "sts" },
+        info: { title: "STS", version: "2011-06-15", "x-serviceName": "sts" } as OpenAPIDoc["info"],
         servers: [{ url: "https://sts.amazonaws.com" }],
+        paths: {},
+        components: { schemas: {} },
       }
     );
     expect(out.ok).toBe(false);

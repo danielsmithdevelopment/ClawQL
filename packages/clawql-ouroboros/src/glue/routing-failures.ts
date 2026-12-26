@@ -18,7 +18,10 @@ export function buildRoutingFailureSignals(input: {
       generation: input.generationNumber,
     });
   }
-  if (input.evaluation.score < input.convergenceConfig.evalMinScore) {
+  if (
+    input.evaluation.score !== undefined &&
+    input.evaluation.score < input.convergenceConfig.evalMinScore
+  ) {
     signals.push({
       kind: "eval_below_min",
       detail: {

@@ -184,10 +184,13 @@ async function oneTrial(input: {
 
     if (input.resumePolicy === "naive-retry") {
       await Effect.runPromise(
-        parent.host.execute({
-          operationId: WRITE_OP,
-          args: { page: 3, idempotencyKey: "kill-mid-write-key" },
-        })
+        parent.host.execute(
+          {
+            operationId: WRITE_OP,
+            args: { page: 3, idempotencyKey: "kill-mid-write-key" },
+          },
+          { programId }
+        )
       );
     }
 

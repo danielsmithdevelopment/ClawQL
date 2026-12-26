@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import type { AuthEvent } from "../audit/auth-events.js";
@@ -34,9 +34,10 @@ describe("OAuthTokenStore", () => {
     const store = createOAuthTokenStore({
       persistence,
       now: () => 1_000_000,
-      eventSink: (e) => {
-        events.push(e);
-      },
+      eventSink: (e) =>
+        Effect.sync(() => {
+          events.push(e);
+        }),
       refresh: (_key, current) =>
         Effect.succeed({
           accessToken: "fresh",
@@ -109,9 +110,10 @@ describe("OAuthTokenStore", () => {
     const store = createOAuthTokenStore({
       persistence,
       now: () => 1_000_000,
-      eventSink: (e) => {
-        events.push(e);
-      },
+      eventSink: (e) =>
+        Effect.sync(() => {
+          events.push(e);
+        }),
       refresh: () =>
         Effect.fail(
           Object.assign(new Error("revoked"), { error: "invalid_grant" }) as Error & {
@@ -130,9 +132,10 @@ describe("OAuthTokenStore", () => {
 
     const exit = await Effect.runPromiseExit(store.getValidToken("t:microsoft:u"));
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect(exit.cause.error).toBeInstanceOf(ReauthRequiredError);
-      expect((exit.cause.error as ReauthRequiredError).reason).toBe("invalid_grant");
+    if (exit._tag === "Failure") {
+      const err = Cause.squash(exit.cause);
+      expect(err).toBeInstanceOf(ReauthRequiredError);
+      expect((err as ReauthRequiredError).reason).toBe("invalid_grant");
     }
     expect(events.some((e) => e.type === "OAUTH_REFRESH_FAILED")).toBe(true);
     expect(events.some((e) => e.type === "OAUTH_REAUTH_REQUIRED")).toBe(true);
@@ -145,9 +148,10 @@ describe("OAuthTokenStore", () => {
     });
     const exit = await Effect.runPromiseExit(store.getValidToken("missing"));
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      expect(exit.cause.error).toBeInstanceOf(ReauthRequiredError);
-      expect((exit.cause.error as ReauthRequiredError).reason).toBe("no_token");
+    if (exit._tag === "Failure") {
+      const err = Cause.squash(exit.cause);
+      expect(err).toBeInstanceOf(ReauthRequiredError);
+      expect((err as ReauthRequiredError).reason).toBe("no_token");
     }
   });
 
@@ -165,8 +169,8 @@ describe("OAuthTokenStore", () => {
     });
     const exit = await Effect.runPromiseExit(store.getValidToken("acme:google:user"));
     expect(exit._tag).toBe("Failure");
-    if (exit._tag === "Failure" && exit.cause._tag === "Fail") {
-      const err = exit.cause.error as ReauthRequiredError;
+    if (exit._tag === "Failure") {
+      const err = Cause.squash(exit.cause) as ReauthRequiredError;
       expect(err.reauthUrl).toBe("https://auth.test/reauth?provider=google&key=acme:google:user");
       expect(err.providerId).toBe("google");
     }

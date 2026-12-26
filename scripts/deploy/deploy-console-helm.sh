@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# Deploy the Ontologiql console (dashboard) via Helm by immutable image digest,
+# wait for rollout, verify real console health endpoints, and automatically roll
+# back to the previous deployed Helm revision on any failure.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CHART_DIR="${CHART_DIR:-${ROOT}/manifests/charts/clawql-mcp}"
+
+DEPLOY_ENV="${DEPLOY_ENV:-}"
+DASHBOARD_IMAGE_NAME="${DASHBOARD_IMAGE_NAME:-ghcr.io/danielsmithdevelopment/clawql-dashboard}"
+DEPLOY_DIGEST="${DEPLOY_DIGEST:-}"
+HELM_RELEASE="${HELM_RELEASE:-clawql}"
+KUBE_NAMESPACE="${KUBE_NAMESPACE:-clawql}"
+DASHBOARD_DEPLOYMENT="${DASHBOARD_DEPLOYMENT:-}"
+DASHBOARD_SERVICE="${DASHBOARD_SERVICE:-}"
+CONSOLE_URL="${CONSOLE_URL:-}"
+ROLLOUT_TIMEOUT="${ROLLOUT_TIMEOUT:-5m}"
+HEALTH_RETRY_ATTEMPTS="${HEALTH_RETRY_ATTEMPTS:-12}"
+HEALTH_RETRY_SLEEP_SEC="${HEALTH_RETRY_SLEEP_SEC:-5}"
+PORT_FORWARD_PORT="${PORT_FORWARD_PORT:-13040}"
+
+require_cmd() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "::error::Required command not found: $1" >&2
+    exit 1
+  fi
+}
+
+require_cmd helm
+require_cmd kubectl
+require_cmd curl
+require_cmd python3
+require_cmd base64
+
+if [[ "${DEPLOY_ENV}" != "staging" && "${DEPLOY_ENV}" != "production" ]]; then
+  echo "::error::DEPLOY_ENV must be 'staging' or 'production' (got '${DEPLOY_ENV}')" >&2
+  exit 1
+fi
+
+if [[ ! "${DEPLOY_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo "::error::DEPLOY_DIGEST must match ^sha256:[0-9a-f]{64}$" >&2
+  exit 1
+fi
+
+if [[ ! "${DASHBOARD_IMAGE_NAME}" =~ ^[a-z0-9./_-]+$ ]]; then
+  echo "::error::DASHBOARD_IMAGE_NAME contains invalid characters" >&2
+  exit 1
+fi
+
+if [[ ! "${HELM_RELEASE}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+  echo "::error::HELM_RELEASE must be a valid DNS label" >&2
+  exit 1
+fi
+
+if [[ ! "${KUBE_NAMESPACE}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+  echo "::error::KUBE_NAMESPACE must be a valid DNS label" >&2
+  exit 1
+fi
+
+if [[ ! "${ROLLOUT_TIMEOUT}" =~ ^[0-9]+[smh]$ ]]; then
+  echo "::error::ROLLOUT_TIMEOUT must match ^[0-9]+[smh]$ (got '${ROLLOUT_TIMEOUT}')" >&2
+  exit 1
+fi
+
+if [[ ! "${HEALTH_RETRY_ATTEMPTS}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "::error::HEALTH_RETRY_ATTEMPTS must be a positive integer" >&2
+  exit 1
+fi
+
+if [[ ! "${HEALTH_RETRY_SLEEP_SEC}" =~ ^[0-9]+$ ]]; then
+  echo "::error::HEALTH_RETRY_SLEEP_SEC must be a non-negative integer" >&2
+  exit 1
+fi
+
+if [[ ! "${PORT_FORWARD_PORT}" =~ ^[1-9][0-9]*$ ]]; then
+  echo "::error::PORT_FORWARD_PORT must be a positive integer" >&2
+  exit 1
+fi
+
+if [[ -n "${CONSOLE_URL}" && ! "${CONSOLE_URL}" =~ ^https?://[^[:space:]]+$ ]]; then
+  echo "::error::CONSOLE_URL must start with http:// or https:// without whitespace" >&2
+  exit 1
+fi
+
+if [[ -z "${KUBECONFIG_B64:-}" ]]; then
+  echo "::error::KUBECONFIG_B64 secret is not configured in the '${DEPLOY_ENV}' GitHub environment" >&2
+  exit 1
+fi
+
+TMP_DIR="$(mktemp -d)"
+PF_PID=""
+cleanup() {
+  if [[ -n "${PF_PID}" ]]; then
+    kill "${PF_PID}" >/dev/null 2>&1 || true
+    wait "${PF_PID}" >/dev/null 2>&1 || true
+  fi
+  rm -rf "${TMP_DIR}"
+}
+trap cleanup EXIT
+
+KUBECONFIG_FILE="${TMP_DIR}/kubeconfig"
+printf '%s' "${KUBECONFIG_B64}" | base64 -d >"${KUBECONFIG_FILE}"
+chmod 600 "${KUBECONFIG_FILE}"
+export KUBECONFIG="${KUBECONFIG_FILE}"
+
+EXPECTED_IMAGE="${DASHBOARD_IMAGE_NAME}@${DEPLOY_DIGEST}"
+
+PREV_REVISION=""
+if helm status "${HELM_RELEASE}" -n "${KUBE_NAMESPACE}" >/dev/null 2>&1; then
+  PREV_REVISION="$(
+    helm history "${HELM_RELEASE}" -n "${KUBE_NAMESPACE}" --max 20 -o json | python3 -c '
+import json, sys
+rows = json.load(sys.stdin)
+deployed = [r["revision"] for r in rows if r.get("status") == "deployed"]
+print(deployed[-1] if deployed else "")
+'
+  )"
+fi
+
+echo "Target environment: ${DEPLOY_ENV}"
+echo "Helm release: ${HELM_RELEASE} (namespace: ${KUBE_NAMESPACE})"
+echo "Target image: ${EXPECTED_IMAGE}"
+echo "Previous deployed revision: ${PREV_REVISION:-none}"
+
+rollback_release() {
+  local reason="$1"
+  echo "::error::${DEPLOY_ENV} deploy failed (${reason})" >&2
+  if [[ "${PREV_REVISION}" =~ ^[0-9]+$ ]]; then
+    echo "Rolling back Helm release ${HELM_RELEASE} in ${KUBE_NAMESPACE} to revision ${PREV_REVISION}..." >&2
+    if helm rollback "${HELM_RELEASE}" "${PREV_REVISION}" -n "${KUBE_NAMESPACE}" --wait --timeout "${ROLLOUT_TIMEOUT}"; then
+      if [[ -n "${DASHBOARD_DEPLOYMENT}" ]]; then
+        kubectl rollout status "deployment/${DASHBOARD_DEPLOYMENT}" -n "${KUBE_NAMESPACE}" --timeout="${ROLLOUT_TIMEOUT}" || true
+      fi
+      echo "Rollback to revision ${PREV_REVISION} completed." >&2
+    else
+      echo "::error::Automatic rollback to revision ${PREV_REVISION} failed; inspect cluster immediately." >&2
+    fi
+  else
+    echo "::error::No previous deployed Helm revision exists for ${HELM_RELEASE} in ${KUBE_NAMESPACE}; cannot roll back automatically." >&2
+  fi
+}
+
+ENV_VALUES_FILE=""
+if [[ -n "${HELM_VALUES_B64:-}" ]]; then
+  ENV_VALUES_FILE="${TMP_DIR}/values-env.yaml"
+  printf '%s' "${HELM_VALUES_B64}" | base64 -d >"${ENV_VALUES_FILE}"
+  chmod 600 "${ENV_VALUES_FILE}"
+elif [[ -n "${HELM_VALUES_YAML:-}" ]]; then
+  ENV_VALUES_FILE="${TMP_DIR}/values-env.yaml"
+  printf '%s\n' "${HELM_VALUES_YAML}" >"${ENV_VALUES_FILE}"
+  chmod 600 "${ENV_VALUES_FILE}"
+fi
+
+HELM_ARGS=()
+if [[ -n "${ENV_VALUES_FILE}" ]]; then
+  HELM_ARGS=(
+    upgrade --install "${HELM_RELEASE}" "${CHART_DIR}"
+    --namespace "${KUBE_NAMESPACE}"
+    --create-namespace
+    -f "${CHART_DIR}/values-managed-production.yaml"
+    -f "${ENV_VALUES_FILE}"
+  )
+elif [[ -n "${PREV_REVISION}" ]]; then
+  HELM_ARGS=(
+    upgrade "${HELM_RELEASE}" "${CHART_DIR}"
+    --namespace "${KUBE_NAMESPACE}"
+    --reuse-values
+  )
+else
+  echo "::error::No existing Helm release '${HELM_RELEASE}' in '${KUBE_NAMESPACE}' and neither HELM_VALUES_YAML nor HELM_VALUES_B64 is set." >&2
+  exit 1
+fi
+
+HELM_ARGS+=(
+  --set-string "dashboard.image.repository=${DASHBOARD_IMAGE_NAME}"
+  --set-string "dashboard.image.digest=${DEPLOY_DIGEST}"
+  --set "dashboard.enabled=true"
+  --set "dashboard.allowSync=false"
+  --wait
+  --timeout "${ROLLOUT_TIMEOUT}"
+)
+
+if ! helm "${HELM_ARGS[@]}"; then
+  rollback_release "helm upgrade failed"
+  exit 1
+fi
+
+if [[ -z "${DASHBOARD_DEPLOYMENT}" ]]; then
+  DASHBOARD_DEPLOYMENT="$(
+    kubectl get deployment -n "${KUBE_NAMESPACE}" \
+      -l "app.kubernetes.io/instance=${HELM_RELEASE},app.kubernetes.io/component=dashboard" \
+      -o jsonpath='{.items[0].metadata.name}'
+  )"
+fi
+
+if [[ -z "${DASHBOARD_DEPLOYMENT}" ]]; then
+  rollback_release "could not locate dashboard Deployment for release ${HELM_RELEASE}"
+  exit 1
+fi
+
+if ! kubectl rollout status "deployment/${DASHBOARD_DEPLOYMENT}" -n "${KUBE_NAMESPACE}" --timeout="${ROLLOUT_TIMEOUT}"; then
+  rollback_release "kubectl rollout status failed for deployment/${DASHBOARD_DEPLOYMENT}"
+  exit 1
+fi
+
+ACTUAL_IMAGE="$(
+  kubectl get deployment "${DASHBOARD_DEPLOYMENT}" -n "${KUBE_NAMESPACE}" \
+    -o jsonpath='{.spec.template.spec.containers[?(@.name=="dashboard")].image}'
+)"
+if [[ "${ACTUAL_IMAGE}" != "${EXPECTED_IMAGE}" ]]; then
+  rollback_release "deployed image mismatch: expected '${EXPECTED_IMAGE}', got '${ACTUAL_IMAGE}'"
+  exit 1
+fi
+echo "Verified Deployment ${DASHBOARD_DEPLOYMENT} image: ${ACTUAL_IMAGE}"
+
+PROBE_BASE_URL="${CONSOLE_URL%/}"
+if [[ -z "${PROBE_BASE_URL}" ]]; then
+  if [[ -z "${DASHBOARD_SERVICE}" ]]; then
+    DASHBOARD_SERVICE="$(
+      kubectl get service -n "${KUBE_NAMESPACE}" \
+        -l "app.kubernetes.io/instance=${HELM_RELEASE},app.kubernetes.io/component=dashboard" \
+        -o jsonpath='{.items[0].metadata.name}'
+    )"
+  fi
+  if [[ -z "${DASHBOARD_SERVICE}" ]]; then
+    rollback_release "CONSOLE_URL is unset and could not locate dashboard Service"
+    exit 1
+  fi
+  kubectl port-forward -n "${KUBE_NAMESPACE}" "svc/${DASHBOARD_SERVICE}" "${PORT_FORWARD_PORT}:3040" \
+    >"${TMP_DIR}/port-forward.log" 2>&1 &
+  PF_PID=$!
+  PROBE_BASE_URL="http://127.0.0.1:${PORT_FORWARD_PORT}"
+  sleep 2
+fi
+
+check_health_once() {
+  local health_body="${TMP_DIR}/health.json"
+  local status_body="${TMP_DIR}/status.json"
+  local e2e_body="${TMP_DIR}/e2e.txt"
+  local health_code status_code e2e_code
+
+  health_code="$(curl -sS --max-time 10 -o "${health_body}" -w '%{http_code}' "${PROBE_BASE_URL}/api/k8s/health" || echo "000")"
+  if [[ "${health_code}" != "200" ]]; then
+    echo "Health check: GET /api/k8s/health returned HTTP ${health_code}" >&2
+    return 1
+  fi
+  if ! python3 - "${health_body}" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+if data.get("syncAllowed") is not False:
+    print(f"Expected syncAllowed=false on managed console, got {data!r}", file=sys.stderr)
+    sys.exit(1)
+PY
+  then
+    return 1
+  fi
+
+  status_code="$(curl -sS --max-time 10 -o "${status_body}" -w '%{http_code}' "${PROBE_BASE_URL}/api/status" || echo "000")"
+  if [[ "${status_code}" != "200" ]]; then
+    echo "Health check: GET /api/status returned HTTP ${status_code}" >&2
+    return 1
+  fi
+  if ! python3 - "${status_body}" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1], encoding="utf-8"))
+if data.get("console") is not True or data.get("ok") is not True:
+    print(f"Expected /api/status console=true and ok=true, got {data!r}", file=sys.stderr)
+    sys.exit(1)
+PY
+  then
+    return 1
+  fi
+
+  e2e_code="$(curl -sS --max-time 10 -o "${e2e_body}" -w '%{http_code}' "${PROBE_BASE_URL}/api/e2e/reset" || echo "000")"
+  if [[ "${e2e_code}" != "404" ]]; then
+    echo "Health check: expected GET /api/e2e/reset to return 404, got HTTP ${e2e_code}" >&2
+    return 1
+  fi
+
+  return 0
+}
+
+health_ok=0
+for attempt in $(seq 1 "${HEALTH_RETRY_ATTEMPTS}"); do
+  echo "Health check attempt ${attempt}/${HEALTH_RETRY_ATTEMPTS} against ${PROBE_BASE_URL}..."
+  if check_health_once; then
+    health_ok=1
+    break
+  fi
+  if (( attempt < HEALTH_RETRY_ATTEMPTS )) && (( HEALTH_RETRY_SLEEP_SEC > 0 )); then
+    sleep "${HEALTH_RETRY_SLEEP_SEC}"
+  fi
+done
+
+if [[ "${health_ok}" != "1" ]]; then
+  rollback_release "post-deploy health checks failed against ${PROBE_BASE_URL}"
+  exit 1
+fi
+
+echo "OK: ${DEPLOY_ENV} deploy verified (${EXPECTED_IMAGE})"
+
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  {
+    echo "### Console deploy (${DEPLOY_ENV})"
+    echo ""
+    echo "- **Image:** \`${EXPECTED_IMAGE}\`"
+    echo "- **Release:** \`${HELM_RELEASE}\` in namespace \`${KUBE_NAMESPACE}\`"
+    echo "- **Deployment:** \`${DASHBOARD_DEPLOYMENT}\`"
+    echo "- **Health checks:** \`/api/k8s/health\` (200, \`syncAllowed: false\`), \`/api/status\` (200, \`console: true\`, \`ok: true\`), \`/api/e2e/reset\` (404)"
+  } >>"${GITHUB_STEP_SUMMARY}"
+fi

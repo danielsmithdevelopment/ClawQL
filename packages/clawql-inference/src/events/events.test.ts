@@ -117,6 +117,8 @@ describe("createEventsRouter", () => {
         methods: string[];
         aliases: string[];
         envelope: string;
+        inbound?: unknown;
+        jetstream?: unknown;
       };
       expect(body.object).toBe("clawql.events");
       expect(body.methods).toContain("GET /events/catalog");

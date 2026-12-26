@@ -14,7 +14,7 @@ const emptySpec = async (): Promise<LoadedSpec> => ({
     openapi: "3.0.0",
     info: { title: "t", version: "1" },
     paths: {},
-    components: {},
+    components: { schemas: {} },
   },
   multi: false,
 });

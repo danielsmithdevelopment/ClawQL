@@ -61,10 +61,10 @@ function labelsFromHit(hit: {
   return labelsFromNoteText(hit.snippet ?? "");
 }
 
-function withheldCopy(input: {
-  readonly reason: string;
-  readonly aiProviderUnset: boolean;
-}): Pick<InferenceMemoryReleaseMeta, "withheldReason" | "withheldSetting"> {
+function withheldCopy(input: { readonly reason: string; readonly aiProviderUnset: boolean }): {
+  readonly withheldReason: string;
+  readonly withheldSetting?: string;
+} {
   if (input.aiProviderUnset) {
     return {
       withheldReason: DOCUMENT_AI_PROVIDER_UNSET_MESSAGE,

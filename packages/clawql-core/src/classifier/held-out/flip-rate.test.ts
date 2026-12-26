@@ -80,7 +80,7 @@ describe("evaluateHeldOutFlipRate", () => {
         timeoutMs: 2000,
       },
       calibration: { enabled: false, mode: "none", temperature: 1 },
-      fetchImpl: (async (_input, init) => {
+      fetchImpl: (async (_input: unknown, init?: RequestInit) => {
         const body = typeof init?.body === "string" ? init.body : "";
         const billed = /billed/i.test(body);
         return new Response(
@@ -158,7 +158,7 @@ describe("productionTrusted flip-rate coupling", () => {
         timeoutMs: 2000,
       },
       calibration: { enabled: false, mode: "none", temperature: 1 },
-      fetchImpl: (async (_input, init) => {
+      fetchImpl: (async (_input: unknown, init?: RequestInit) => {
         const body = typeof init?.body === "string" ? init.body : "";
         const billed = /billed/i.test(body);
         return new Response(

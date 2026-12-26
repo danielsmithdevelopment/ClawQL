@@ -31,7 +31,6 @@ describe("aws-auth helpers", () => {
   it("resolves regional HTTPS base URL from OpenAPI servers", () => {
     process.env.AWS_REGION = "eu-west-1";
     const base = resolveAwsApiBaseUrl({
-      openapi: "3.0.0",
       info: { title: "EC2", version: "2016-11-15", "x-serviceName": "ec2" },
       servers: [
         { url: "http://ec2.{region}.amazonaws.com" },
@@ -45,13 +44,11 @@ describe("aws-auth helpers", () => {
   it("derives service name from slug or x-serviceName", () => {
     expect(
       resolveAwsServiceName("ec2-2016-11-15", {
-        openapi: "3.0.0",
         info: { title: "EC2", version: "1" },
       })
     ).toBe("ec2");
     expect(
       resolveAwsServiceName(undefined, {
-        openapi: "3.0.0",
         info: { title: "STS", version: "1", "x-serviceName": "sts" },
       })
     ).toBe("sts");
@@ -72,7 +69,6 @@ describe("aws-auth helpers", () => {
   it("derives service name from server host when slug and x-serviceName are absent", () => {
     expect(
       resolveAwsServiceName(undefined, {
-        openapi: "3.0.0",
         info: { title: "EC2", version: "1" },
         servers: [{ url: "https://ec2.{region}.amazonaws.com" }],
       })

@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,7 +52,7 @@ async function collectPathsWithNeedle(
   const hits: string[] = [];
   const walk = async (dir: string, rel: string): Promise<void> => {
     if (skipRelPrefixes.some((p) => rel === p || rel.startsWith(`${p}/`))) return;
-    let entries: Awaited<ReturnType<typeof readdir>>;
+    let entries: Dirent[];
     try {
       entries = await readdir(dir, { withFileTypes: true });
     } catch {
@@ -104,6 +105,7 @@ const stripeDeleteLayer = (
       createInvoice: () => Effect.die("unused"),
       createPortalSession: () => Effect.die("unused"),
       createCheckoutSession: () => Effect.die("unused"),
+      createCheckoutSessionWithVerifiedUser: () => Effect.die("unused"),
       deleteCustomer,
     })
   );
@@ -137,8 +139,15 @@ function testDeletionLayer(
   return Layer.mergeAll(accountDeletionLiveLayer().pipe(Layer.provide(deps)), deps);
 }
 
-async function runDeletion<A, E, R>(
-  program: Effect.Effect<A, E, R>,
+async function runDeletion<A, E>(
+  program: Effect.Effect<
+    A,
+    E,
+    | AccountDeletionService
+    | AccountDeletionJobStoreService
+    | IdentityStoreService
+    | SupabaseAuthService
+  >,
   stripe?: Layer.Layer<StripeBillingService>
 ): Promise<A> {
   const exit = await Effect.runPromiseExit(program.pipe(Effect.provide(testDeletionLayer(stripe))));

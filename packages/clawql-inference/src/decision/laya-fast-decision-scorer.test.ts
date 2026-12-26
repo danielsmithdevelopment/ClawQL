@@ -46,7 +46,7 @@ describe("laya-fast-decision-scorer", () => {
         expect(scorer.backendId()).toBe(LAYA_BACKEND_ID);
         return yield* scorer.score({
           useSiteId: "search_provider_tool_routing",
-          ctx: { query: "search stripe" },
+          ctx: { query: "search stripe", sessionId: "test-session" },
           candidates: [
             { candidateId: "hit", features: { description: "search" } },
             { candidateId: "miss", features: { description: "execute" } },

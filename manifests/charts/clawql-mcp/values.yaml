@@ -1542,6 +1542,8 @@ dashboard:
   image:
     repository: ghcr.io/danielsmithdevelopment/clawql-dashboard
     tag: "8.0.0"
+    # Optional immutable digest (sha256:...) — when set, deploys repository@digest.
+    digest: ""
     pullPolicy: IfNotPresent
   service:
     # ClusterIP by default — do not expose the console on a public LoadBalancer without auth (audit 8.01/8.04).

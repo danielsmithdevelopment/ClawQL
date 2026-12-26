@@ -64,7 +64,7 @@ describe("memoryEnrichmentAllowed", () => {
   it("defaults off; key policy outranks header", async () => {
     const reqOff = {
       header: () => undefined,
-    } as Parameters<typeof memoryEnrichmentAllowed>[0]["req"];
+    } as unknown as Parameters<typeof memoryEnrichmentAllowed>[0]["req"];
     expect(await memoryEnrichmentAllowed({ req: reqOff, env: {} })).toBe(false);
 
     const reqOn = {
@@ -108,7 +108,7 @@ describe("maybeEnrichMessages", () => {
     const messages: ChatMessage[] = [{ role: "user", content: "hello" }];
     const req = {
       header: () => "1",
-    } as Parameters<typeof maybeEnrichMessages>[0]["req"];
+    } as unknown as Parameters<typeof maybeEnrichMessages>[0]["req"];
     const decision = await maybeEnrichMessages({
       messages,
       req,
@@ -121,7 +121,7 @@ describe("maybeEnrichMessages", () => {
     const messages: ChatMessage[] = [{ role: "user", content: "github" }];
     const req = {
       header: () => "1",
-    } as Parameters<typeof maybeEnrichMessages>[0]["req"];
+    } as unknown as Parameters<typeof maybeEnrichMessages>[0]["req"];
     const audited: unknown[] = [];
     const decision = await maybeEnrichMessages({
       messages,
@@ -177,7 +177,7 @@ describe("maybeEnrichMessages", () => {
     const messages: ChatMessage[] = [{ role: "user", content: "secret" }];
     const req = {
       header: () => "1",
-    } as Parameters<typeof maybeEnrichMessages>[0]["req"];
+    } as unknown as Parameters<typeof maybeEnrichMessages>[0]["req"];
     const decision = await maybeEnrichMessages({
       messages,
       req,
