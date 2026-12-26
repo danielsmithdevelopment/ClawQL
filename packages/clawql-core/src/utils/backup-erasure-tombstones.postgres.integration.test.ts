@@ -10,6 +10,7 @@
  *   - preserves surviving org state, notes, and verified `clawql_audit_chain`
  *   - preserves `clawql_audit_chain` append-only triggers (never DELETE/UPDATE)
  */
+import { randomBytes } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,7 +79,7 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
         process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ??
         "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state",
       CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
-      CLAWQL_ERASURE_TOMBSTONES_KEY: "t32-pg-integration-test-key",
+      CLAWQL_ERASURE_TOMBSTONES_KEY: randomBytes(32).toString("base64"),
     };
 
     try {
@@ -353,7 +354,7 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
       CLAWQL_STATE_DATABASE_ADMIN_URL:
         process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ??
         "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state",
-      CLAWQL_ERASURE_TOMBSTONES_KEY: "two-server-tombstone-key",
+      CLAWQL_ERASURE_TOMBSTONES_KEY: randomBytes(32).toString("base64"),
     };
 
     const envServerA: NodeJS.ProcessEnv = {

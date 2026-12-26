@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -321,7 +322,7 @@ describe("backup object store & bucket lock verification (T32 items 6 & 7)", () 
     const localTombPath = join(dir, "tombstones.enc.json");
     const env = s3Env({
       CLAWQL_ERASURE_TOMBSTONES_PATH: localTombPath,
-      CLAWQL_ERASURE_TOMBSTONES_KEY: "bucket-tombstone-key-32bytes!",
+      CLAWQL_ERASURE_TOMBSTONES_KEY: randomBytes(32).toString("base64"),
     });
 
     await recordErasedOrgTombstone({ orgId: "org_bucket_gone", deletionRef: "del_b1", env });

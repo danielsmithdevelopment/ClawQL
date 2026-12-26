@@ -32,6 +32,10 @@ chmod 0777 "${HOME_DIR}" "${TOMB_DIR}"
 
 cleanup() {
   docker rm -f "${PG_CTR}" "${S3_CTR}" >/dev/null 2>&1 || true
+  if [[ -d "${WORK_DIR}" ]] && docker image inspect "${BACKUP_IMG}" >/dev/null 2>&1; then
+    docker run --rm -v "${WORK_DIR}:/wipe" --entrypoint sh "${BACKUP_IMG}" \
+      -c 'rm -rf /wipe/home/* /wipe/tombstones/*' >/dev/null 2>&1 || true
+  fi
   rm -rf "${WORK_DIR}" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -81,9 +85,9 @@ ADMIN_URL="postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:${PG_PORT}
 APP_URL="postgres://clawql_state_app:clawql_state_app@127.0.0.1:${PG_PORT}/clawql_state"
 SYS_URL="postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:${PG_PORT}/clawql_state"
 S3_ENDPOINT="http://127.0.0.1:${S3_PORT}"
-ENC_KEY="t32-e2e-aes256gcm-backup-encryption-key-material"
-TOMB_KEY="t32-e2e-aes256gcm-tombstones-key-material"
-CONN_KEY="t32-e2e-session-secrets-key-material-32b"
+ENC_KEY="$(openssl rand -base64 32)"
+TOMB_KEY="$(openssl rand -base64 32)"
+CONN_KEY="$(openssl rand -base64 32)"
 STATE_NS="clawql-minio-e2e-${RAND}"
 
 docker exec -i "${PG_CTR}" psql -U clawql -d clawql_state -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
@@ -247,7 +251,12 @@ GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_admin WITH GRANT OPTION;
 GRANT USAGE ON SCHEMA public TO clawql_state_app, clawql_state_system_login;
 REVOKE CREATE ON SCHEMA public FROM clawql_state_app, clawql_state_system_login;
 SQL
-rm -rf "${HOME_DIR:?}"/* "${TOMB_DIR:?}"/*
+# Wipe as uid 1000 inside the container so GitHub runner uid 1001 never hits EACCES.
+docker run --rm \
+  -v "${HOME_DIR}:/data/clawql" \
+  -v "${TOMB_DIR}:/data/tombstones" \
+  --entrypoint sh "${BACKUP_IMG}" \
+  -c 'rm -rf /data/clawql/* /data/tombstones/*'
 
 log "7/8 Restoring ONLY from MinIO bucket inside backup container + replaying bucket tombstones..."
 docker run --rm --network host \

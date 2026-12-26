@@ -346,13 +346,18 @@ export function getBackupObjectEffect(input: {
   });
 }
 
+const XML_ENTITY_MAP: Readonly<Record<string, string>> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+};
+
 function unescapeXmlEntities(value: string): string {
-  return value
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'");
+  return value.replace(/&(amp|lt|gt|quot|apos);/g, (match, name: string) => {
+    return XML_ENTITY_MAP[name] ?? match;
+  });
 }
 
 function extractXmlTag(xml: string, tag: string): string | null {
@@ -661,6 +666,17 @@ export function verifyCloudflareR2BucketLockEffect(input?: {
   });
 }
 
+function isR2StorageEndpoint(endpoint: string | undefined): boolean {
+  const raw = endpoint?.trim();
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === "r2.cloudflarestorage.com" || host.endsWith(".r2.cloudflarestorage.com");
+  } catch {
+    return false;
+  }
+}
+
 export function verifyBackupBucketLockEffect(input?: {
   readonly provider?: BucketLockProvider;
   readonly minRetentionDays?: number;
@@ -674,8 +690,7 @@ export function verifyBackupBucketLockEffect(input?: {
     rawProvider === "r2" ||
     (rawProvider === "auto" &&
       (Boolean(env.CLAWQL_R2_ACCOUNT_ID?.trim() && env.CLAWQL_R2_API_TOKEN?.trim()) ||
-        (env.CLAWQL_BACKUP_ENDPOINT?.toLowerCase().includes(".r2.cloudflarestorage.com") ??
-          false)));
+        isR2StorageEndpoint(env.CLAWQL_BACKUP_ENDPOINT)));
 
   if (isR2) {
     return verifyCloudflareR2BucketLockEffect({
