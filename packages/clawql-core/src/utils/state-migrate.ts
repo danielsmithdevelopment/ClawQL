@@ -265,7 +265,11 @@ async function migrateAgentSessionsFile(
       throw new Error(`corrupt agent session journal (invalid session id): ${file}`);
     }
     sessionIds.push(id);
-    const plaintext = { ...session, id };
+    const plaintext = {
+      ...session,
+      id,
+      queuedCount: Array.isArray(session.queued) ? session.queued.length : 0,
+    };
     const stored = encryptAgentSessionThread(plaintext, orgId, env);
     await writeEncryptedRowIfNeeded(
       sessionThreadPath(file, id),
