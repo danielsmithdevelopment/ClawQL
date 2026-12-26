@@ -169,7 +169,7 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     ]),
   }),
 ]);
-export type ConsoleToRunnerEvent = typeof ConsoleToRunnerEventSchema.Type;
+type ConsoleToRunnerEventFromSchema = typeof ConsoleToRunnerEventSchema.Type;
 
 /** T42 control.invoke command payload (explicit for dashboard consumers). */
 export type RunnerControlCommand =
@@ -189,6 +189,16 @@ export type RunnerControlCommand =
       readonly content: string;
       readonly ifMatchContentHash: string;
     };
+
+/** Console → runner `control.invoke` (explicit for consumers when schema DTS omits variants). */
+export type ControlInvokeConsoleEvent = {
+  readonly type: "control.invoke";
+  readonly requestId: string;
+  readonly ownerUserId: string;
+  readonly command: RunnerControlCommand;
+};
+
+export type ConsoleToRunnerEvent = ConsoleToRunnerEventFromSchema | ControlInvokeConsoleEvent;
 
 /** Runner → console notifications. */
 export const RunnerToConsoleEventSchema = Schema.Union([
@@ -270,7 +280,28 @@ export const RunnerToConsoleEventSchema = Schema.Union([
     payloadJson: Schema.NullOr(Schema.String),
   }),
 ]);
-export type RunnerToConsoleEvent = typeof RunnerToConsoleEventSchema.Type;
+type RunnerToConsoleEventFromSchema = typeof RunnerToConsoleEventSchema.Type;
+
+export type CheckpointCreatedRunnerEvent = {
+  readonly type: "checkpoint.created";
+  readonly checkpointId: string;
+  readonly messageId: string | null;
+  readonly changeCount: number;
+  readonly changesTruncated: boolean;
+};
+
+export type ControlResultRunnerEvent = {
+  readonly type: "control.result";
+  readonly requestId: string;
+  readonly ok: boolean;
+  readonly error: string | null;
+  readonly payloadJson: string | null;
+};
+
+export type RunnerToConsoleEvent =
+  | RunnerToConsoleEventFromSchema
+  | CheckpointCreatedRunnerEvent
+  | ControlResultRunnerEvent;
 
 export const ConsoleToRunnerEnvelopeSchema = Schema.Struct({
   protocolVersion: Schema.Literal(CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION),
@@ -280,7 +311,10 @@ export const ConsoleToRunnerEnvelopeSchema = Schema.Struct({
   at: Schema.String,
   event: ConsoleToRunnerEventSchema,
 });
-export type ConsoleToRunnerEnvelope = typeof ConsoleToRunnerEnvelopeSchema.Type;
+type ConsoleToRunnerEnvelopeFromSchema = typeof ConsoleToRunnerEnvelopeSchema.Type;
+export type ConsoleToRunnerEnvelope = ConsoleToRunnerEnvelopeFromSchema & {
+  readonly event: ConsoleToRunnerEvent;
+};
 
 export const RunnerToConsoleEnvelopeSchema = Schema.Struct({
   protocolVersion: Schema.Literal(CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION),
@@ -290,13 +324,16 @@ export const RunnerToConsoleEnvelopeSchema = Schema.Struct({
   at: Schema.String,
   event: RunnerToConsoleEventSchema,
 });
-export type RunnerToConsoleEnvelope = typeof RunnerToConsoleEnvelopeSchema.Type;
+type RunnerToConsoleEnvelopeFromSchema = typeof RunnerToConsoleEnvelopeSchema.Type;
+export type RunnerToConsoleEnvelope = RunnerToConsoleEnvelopeFromSchema & {
+  readonly event: RunnerToConsoleEvent;
+};
 
 export const SessionEnvelopeSchema = Schema.Union([
   ConsoleToRunnerEnvelopeSchema,
   RunnerToConsoleEnvelopeSchema,
 ]);
-export type SessionEnvelope = typeof SessionEnvelopeSchema.Type;
+export type SessionEnvelope = ConsoleToRunnerEnvelope | RunnerToConsoleEnvelope;
 
 export type DecodeSessionEnvelopeError = Schema.SchemaError;
 
