@@ -20,6 +20,7 @@ export {
   isPathInsideHome,
   isPostgresAllowlistedStatePath,
   resolveStateHome,
+  resolveStateNamespace,
   listPostgresJsonStatePaths,
   listPostgresJsonStatePathsForOrg,
   CLAWQL_STATE_PATH_READER_ROLE,

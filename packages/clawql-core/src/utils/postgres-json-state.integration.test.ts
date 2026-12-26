@@ -1342,4 +1342,31 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       ]);
     });
   });
+
+  it("shares rows across two distinct CLAWQL_HOME disks when CLAWQL_STATE_HOME matches", async () => {
+    await withHome(async (homeA) => {
+      const homeB = await mkdtemp(join(tmpdir(), "clawql-state-home-shared-b-"));
+      const prevHome = process.env.CLAWQL_HOME;
+      const prevKey = process.env.CLAWQL_STATE_HOME;
+      process.env.CLAWQL_STATE_HOME = "shared-two-server-cluster";
+      try {
+        const pathA = join(homeA, "orgs", "org-shared", "Dashboard", "data-policy.json");
+        const pathB = join(homeB, "orgs", "org-shared", "Dashboard", "data-policy.json");
+        await writeJsonObjectFileAtomic(pathA, { documents: "local_only", version: 1 });
+        process.env.CLAWQL_HOME = homeB;
+        expect(await readJsonObjectFile(pathB)).toEqual({ documents: "local_only", version: 1 });
+        await writeJsonObjectFileAtomic(pathB, { documents: "selected_providers", version: 1 });
+        process.env.CLAWQL_HOME = homeA;
+        expect(await readJsonObjectFile(pathA)).toEqual({
+          documents: "selected_providers",
+          version: 1,
+        });
+      } finally {
+        if (prevHome === undefined) delete process.env.CLAWQL_HOME;
+        else process.env.CLAWQL_HOME = prevHome;
+        if (prevKey === undefined) delete process.env.CLAWQL_STATE_HOME;
+        else process.env.CLAWQL_STATE_HOME = prevKey;
+      }
+    });
+  });
 });
