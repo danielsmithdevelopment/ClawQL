@@ -1,17 +1,23 @@
 /**
  * Org-scoped hash-chained audit trail for the managed console.
  *
- * Entries live under `$CLAWQL_HOME/…/Dashboard/audit-chain.jsonl` and are sealed
- * with clawql-core `sealHashChainRecord` / verified with `verifyHashChain`.
- * Home and Audit UI may only show integrity verified after a real verify run.
+ * When `CLAWQL_STATE_DATABASE_URL` is set, entries are appended to the shared
+ * Postgres `clawql_audit_chain` table (tenant RLS, append-only grants/triggers,
+ * serialized per `(home, org_id)` via `pg_advisory_xact_lock`) so multiple
+ * console servers produce one strictly linear hash chain.
  *
- * Honesty: a hash chain in a local file catches edits to individual entries; it
- * does not make the trail tamper-proof against wholesale file rewrite.
+ * Without `CLAWQL_STATE_DATABASE_URL`, entries live under
+ * `$CLAWQL_HOME/…/Dashboard/audit-chain.jsonl`. Records are sealed with
+ * clawql-core `sealHashChainRecord` / verified with `verifyHashChain`.
+ * Home and Audit UI may only show integrity verified after a real verify run.
  */
 import {
   HASH_CHAIN_GENESIS,
+  appendPostgresAuditChainRecordEffect,
+  loadPostgresAuditChainRecordsEffect,
   readableErrorText,
   sealHashChainRecord,
+  stateDatabaseUrl,
   verifyHashChain,
 } from "clawql-core";
 import { Effect, Semaphore } from "effect";
@@ -226,7 +232,24 @@ export const loadManagedAuditChainRecordsEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<readonly ManagedAuditChainRecord[], Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* resolveManagedAuditChainPathEffect(input);
+    if (stateDatabaseUrl(env)) {
+      const orgId = input.orgId.trim();
+      const rows = yield* loadPostgresAuditChainRecordsEffect({ orgId, env }).pipe(
+        Effect.mapError((cause) => new Error(cause.reason, { cause: cause.cause }))
+      );
+      const out: ManagedAuditChainRecord[] = [];
+      for (const parsed of rows) {
+        if (!isSealedRecord(parsed)) {
+          return yield* Effect.fail(
+            new Error(`corrupt audit-chain record (missing seal fields): ${orgId}`)
+          );
+        }
+        out.push(parsed);
+      }
+      return out;
+    }
     const raw = yield* Effect.tryPromise({
       try: async (signal) => {
         throwIfAborted(signal);
@@ -313,6 +336,35 @@ export const appendManagedAuditChainEntryEffect = (input: {
   const orgId = input.entry.orgId.trim();
   if (!orgId) {
     return Effect.fail(new Error("orgId required to append audit chain"));
+  }
+  const env = input.env ?? process.env;
+  if (stateDatabaseUrl(env)) {
+    return Effect.gen(function* () {
+      yield* resolveManagedAuditChainPathEffect({ orgId, env });
+      return yield* appendPostgresAuditChainRecordEffect<ManagedAuditChainRecord>({
+        orgId,
+        recordId: input.entry.id,
+        retry: input.retry,
+        env,
+        seal: (prev) => {
+          const writtenAt = new Date().toISOString();
+          return sealHashChainRecord(
+            {
+              id: input.entry.id,
+              orgId,
+              time: input.entry.time,
+              actor: input.entry.actor,
+              action: input.entry.action,
+              outcome: input.entry.outcome,
+              tone: input.entry.tone,
+              writtenAt,
+            },
+            prev.seq + 1,
+            prev.hash
+          ) as ManagedAuditChainRecord;
+        },
+      }).pipe(Effect.mapError((cause) => new Error(cause.reason, { cause: cause.cause })));
+    });
   }
   return Effect.suspend(() => {
     if (pendingWritesByOrg.has(orgId)) {

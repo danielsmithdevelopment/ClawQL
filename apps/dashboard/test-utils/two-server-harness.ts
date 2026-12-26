@@ -175,6 +175,7 @@ export async function createTwoServerCluster(input: {
   readonly dbUrl: string;
   readonly systemDbUrl: string;
   readonly adminDbUrl?: string;
+  readonly extraEnv?: NodeJS.ProcessEnv;
 }): Promise<TwoServerCluster> {
   const homeA = await mkdtemp(join(tmpdir(), "clawql-two-server-a-"));
   const homeB = await mkdtemp(join(tmpdir(), "clawql-two-server-b-"));
@@ -183,6 +184,7 @@ export async function createTwoServerCluster(input: {
 
   const sharedEnv: NodeJS.ProcessEnv = {
     ...process.env,
+    ...(input.extraEnv ?? {}),
     CLAWQL_STATE_DATABASE_URL: input.dbUrl,
     CLAWQL_STATE_SYSTEM_DATABASE_URL: input.systemDbUrl,
     ...(input.adminDbUrl ? { CLAWQL_STATE_DATABASE_ADMIN_URL: input.adminDbUrl } : {}),
