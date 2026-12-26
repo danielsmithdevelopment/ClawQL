@@ -39,6 +39,12 @@ checks = [
     (r"name: DOCLING_BASE_URL", "MCP DOCLING_BASE_URL env"),
     (r"name: clawql-mcp-http-docling", "docling Service name (fullnameOverride)"),
     (r'host: "?docling\.localhost"?', "docling Ingress host"),
+    (r"automountServiceAccountToken: false", "docling disables SA token automount"),
+    (r"runAsNonRoot: true", "docling runs non-root"),
+    (r"readOnlyRootFilesystem: true", "docling read-only rootfs"),
+    (r"name: DOCLING_SERVE_ENABLE_REMOTE_SERVICES", "docling disables remote services"),
+    (r"kind: NetworkPolicy", "docling isolation NetworkPolicy"),
+    (r"egress: \[\]", "docling denies all egress"),
 ]
 
 for pattern, message in checks:
