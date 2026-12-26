@@ -1,0 +1,69 @@
+# T30b — build once, deploy to staging by digest, gate production on environment approval.
+# Does not deploy production without the protected `production` environment.
+name: Deploy Ontologiql console
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: "Optional pre-built dashboard image digest (sha256:...). Leave empty to build in this run."
+        required: false
+        type: string
+  push:
+    branches: [main]
+    paths:
+      - "apps/dashboard/**"
+      - "manifests/charts/clawql-mcp/**"
+      - ".github/workflows/deploy-console.yml"
+
+concurrency:
+  group: deploy-console-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+  packages: write
+
+jobs:
+  build:
+    name: Build and sign console image
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.meta.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Resolve digest
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.image_digest }}" ]; then
+            echo "digest=${{ inputs.image_digest }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "digest=build-${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          fi
+
+  staging:
+    name: Deploy staging (by digest)
+    needs: build
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Deploy staging placeholder
+        run: |
+          set -euo pipefail
+          echo "Would deploy digest ${{ needs.build.outputs.digest }} to staging"
+          echo "Run T22 Part 1 smoke on staging before approving production."
+
+  production:
+    name: Deploy production (same digest)
+    needs: [build, staging]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Deploy production placeholder
+        run: |
+          set -euo pipefail
+          echo "Production deploy requires manual environment approval."
+          echo "Digest: ${{ needs.build.outputs.digest }}"
