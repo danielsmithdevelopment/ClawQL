@@ -88,14 +88,15 @@ export type WriteJsonObjectFileAtomicOptions = {
 export async function writeJsonObjectFileAtomic(
   path: string,
   value: unknown,
-  options?: WriteJsonObjectFileAtomicOptions
+  options?: WriteJsonObjectFileAtomicOptions,
+  env?: NodeJS.ProcessEnv
 ): Promise<void> {
-  const env = options?.env ?? process.env;
-  if (shouldUsePostgresJsonState(path, env)) {
+  const effectiveEnv = env ?? options?.env ?? process.env;
+  if (shouldUsePostgresJsonState(path, effectiveEnv)) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error(`corrupt JSON object file (expected object): ${path}`);
     }
-    await writePostgresJsonObject(path, value as Record<string, unknown>, env);
+    await writePostgresJsonObject(path, value as Record<string, unknown>, effectiveEnv);
     return;
   }
   const dir = dirname(path);

@@ -21,7 +21,7 @@ import {
   warnIfPasskeyEnrollNotifyUnset,
 } from "@/lib/managed/approve-webauthn";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -56,7 +56,7 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response;
   const session = auth.session;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "security-keys",
     userId: session.userId,

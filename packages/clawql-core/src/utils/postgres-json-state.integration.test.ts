@@ -19,9 +19,11 @@ import {
   acquireStatePostgresTestLock,
   appendPostgresAuditChainRecord,
   bootstrapStateSchemaAsAdmin,
+  consumePostgresRateLimit,
   dropStateTableForTests,
   listPostgresJsonStatePaths,
   loadPostgresAuditChainRecords,
+  pruneExpiredPostgresRateLimits,
   queryStateAsRoleForTests,
   readPostgresAuditChainTip,
   releaseStatePostgresTestLock,
@@ -1615,6 +1617,66 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
       expect(Object.keys(body).sort()).toEqual(["generation", "updatedAt", "version"]);
       expect(body.version).toBe(1);
       expect(body.generation).toBe(2);
+    });
+  });
+
+  it("enforces atomic per-key increments, window resets, expiry pruning, and system-only RLS on clawql_rate_limits", async () => {
+    await withHome(async () => {
+      const env = { ...process.env, CLAWQL_STATE_HOME: "rate-limit-rls-cluster" };
+      const t0 = 1_760_000_000_000;
+
+      // 8 concurrent hits against limit=3 -> strictly counts 1..8, exactly 3 allowed and 5 denied.
+      const results = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          consumePostgresRateLimit({
+            scope: "console:org-export:user",
+            bucketKey: "user-race",
+            windowMs: 60_000,
+            limit: 3,
+            nowMs: t0,
+            env,
+          })
+        )
+      );
+      expect(results.map((r) => r.count).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(results.filter((r) => r.allowed)).toHaveLength(3);
+      expect(results.filter((r) => !r.allowed)).toHaveLength(5);
+
+      // Independent bucket keys do not collide.
+      const other = await consumePostgresRateLimit({
+        scope: "console:org-export:user",
+        bucketKey: "user-other",
+        windowMs: 60_000,
+        limit: 3,
+        nowMs: t0,
+        env,
+      });
+      expect(other).toMatchObject({ allowed: true, count: 1, windowStartMs: t0 });
+
+      // Window expiry resets count atomically to 1.
+      const reset = await consumePostgresRateLimit({
+        scope: "console:org-export:user",
+        bucketKey: "user-race",
+        windowMs: 60_000,
+        limit: 3,
+        nowMs: t0 + 60_000,
+        env,
+      });
+      expect(reset).toMatchObject({ allowed: true, count: 1, windowStartMs: t0 + 60_000 });
+
+      // Expired rows are pruned cleanly.
+      const pruned = await pruneExpiredPostgresRateLimits({ nowMs: t0 + 120_000, env });
+      expect(pruned).toBe(2);
+
+      // Least-privilege: tenant role cannot read or write clawql_rate_limits.
+      await expect(
+        queryStateAsRoleForTests({
+          role: "tenant",
+          orgId: "org-a",
+          sql: "SELECT * FROM clawql_rate_limits",
+          env,
+        })
+      ).rejects.toMatchObject({ reason: expect.stringMatching(/permission denied/i) });
     });
   });
 });

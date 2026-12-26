@@ -15,7 +15,7 @@ import { startConnectionOAuthEffect } from "@/lib/managed/live/connection-oauth"
 import { listManagedConnectionsEffect } from "@/lib/managed/live/connections";
 import { hostedGoogleConnectHidden } from "@/lib/managed/live/hosted-google-connect";
 import { resolveTrustedOrgIdEffect } from "@/lib/managed/org-scope";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -67,7 +67,7 @@ export async function POST(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "connections",
     userId: auth.session.userId,
@@ -181,7 +181,7 @@ export async function DELETE(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "connections",
     userId: auth.session.userId,

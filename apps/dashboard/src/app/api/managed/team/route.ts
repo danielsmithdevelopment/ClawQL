@@ -11,7 +11,7 @@ import {
   removeManagedTeamMemberEffect,
   revokeManagedTeamInviteEffect,
 } from "@/lib/managed/live/team";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 import { requireManagedAdminSession } from "@/lib/api-auth";
 export const runtime = "nodejs";
@@ -53,7 +53,7 @@ export async function POST(req: Request) {
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "team-invite",
     userId: auth.session.userId,
