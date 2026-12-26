@@ -6,3 +6,6 @@ node_modules/
 .data/
 # Staged from repo root for `docker build -f apps/dashboard/Dockerfile .` (CI copies before build).
 .env.example
+# Copied from node_modules/pdfjs-dist on predev/prebuild for same-origin PDF rendering.
+public/pdf.min.mjs
+public/pdf.worker.min.mjs

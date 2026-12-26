@@ -253,6 +253,9 @@ describe("T16 attach documents and link answers to the page", () => {
       expect(agentMsg?.sources?.[0]?.page).toBe(2);
       const href = memorySourceHref(agentMsg!.sources![0]!);
       expect(href).toContain("page=2");
+      expect(href).toContain("#passage=");
+      expect(href).not.toContain("?passage=");
+      expect(href).not.toContain("&passage=");
 
       // Exact-path Memory detail reports original PDF availability.
       const detail = await Effect.runPromise(
@@ -656,5 +659,125 @@ describe("T16 attach documents and link answers to the page", () => {
     expect(viewerSrc).not.toMatch(/\bverified\b/i);
     expect(viewerSrc).toContain("Source");
     expect(viewerSrc).toContain("Page ");
+    expect(viewerSrc).toContain('"/pdf.min.mjs"');
+    expect(viewerSrc).toContain('"/pdf.worker.min.mjs"');
+    expect(viewerSrc).toContain("GlobalWorkerOptions.workerSrc");
+  });
+
+  it("preserves all upload records under concurrent uploads via atomic CAS updateJsonObject", async () => {
+    const home = await makeTempHome();
+    const orgId = "org_t16_concurrent";
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_MEMORY_DB: "0",
+    };
+    await seedBillingOrg(orgId, env);
+    const session = makeSession(orgId, "user_alice");
+
+    const results = await Promise.all([
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session,
+          filename: "alpha-doc.txt",
+          bytes: new TextEncoder().encode("Alpha concurrent document body ALPHA_1."),
+          contentType: "text/plain",
+          env,
+        })
+      ),
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session,
+          filename: "beta-doc.txt",
+          bytes: new TextEncoder().encode("Beta concurrent document body BETA_2."),
+          contentType: "text/plain",
+          env,
+        })
+      ),
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session,
+          filename: "gamma-doc.txt",
+          bytes: new TextEncoder().encode("Gamma concurrent document body GAMMA_3."),
+          contentType: "text/plain",
+          env,
+        })
+      ),
+    ]);
+
+    const stored = await Effect.runPromise(readManagedMemoryUploadRecordsEffect({ orgId, env }));
+    expect(stored).toHaveLength(3);
+    for (const res of results) {
+      expect(stored.some((row) => row.notePath === res.notePath)).toBe(true);
+    }
+  });
+
+  it("deletes orphaned Documents/<sha256> on note-write failure, while preserving shared originals referenced by an earlier upload", async () => {
+    const home = await makeTempHome();
+    const orgId = "org_t16_orphan";
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_MEMORY_DB: "0",
+    };
+    await seedBillingOrg(orgId, env);
+    const session = makeSession(orgId, "user_alice");
+    const orgRoot = join(home, "orgs", orgId);
+
+    // 1. Fresh upload whose note write fails -> original file must be cleaned up (no orphan).
+    const orphanBytes = new TextEncoder().encode("Orphan upload body that fails ingest.");
+    const { createHash } = await import("node:crypto");
+    const orphanSha = createHash("sha256").update(orphanBytes).digest("hex");
+    const orphanAbs = join(orgRoot, "Documents", `${orphanSha}.txt`);
+
+    await expect(
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session,
+          filename: "orphan.txt",
+          bytes: orphanBytes,
+          contentType: "text/plain",
+          env,
+          ingestImpl: async () => {
+            throw new Error("simulated_ingest_failure");
+          },
+        })
+      )
+    ).rejects.toThrow(/simulated_ingest_failure/);
+
+    expect(await exists(orphanAbs)).toBe(false);
+
+    // 2. Shared original: first upload succeeds, second duplicate upload fails -> original stays!
+    const sharedBytes = new TextEncoder().encode("Shared original body preserved on dup fail.");
+    const first = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session,
+        filename: "shared.txt",
+        bytes: sharedBytes,
+        contentType: "text/plain",
+        env,
+      })
+    );
+    const sharedAbs = join(orgRoot, first.originalPath);
+    expect(await exists(sharedAbs)).toBe(true);
+
+    await expect(
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session,
+          filename: "shared.txt",
+          bytes: sharedBytes,
+          contentType: "text/plain",
+          env,
+          ingestImpl: async () => ({ ok: false, error: "simulated_dup_ingest_failure" }),
+        })
+      )
+    ).rejects.toThrow(/simulated_dup_ingest_failure/);
+
+    expect(await exists(sharedAbs)).toBe(true);
   });
 });

@@ -18,6 +18,7 @@ import {
 } from "@/lib/managed/client";
 import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
 import type { ManagedMemoryUploadRecord } from "@/lib/managed/live/memory-upload";
+import { parsePassageFromHash } from "@/lib/managed/agent-chat-sources-view";
 import { SUPPORTED_DOCUMENT_ACCEPT_ATTR } from "@/lib/managed/document-upload-types";
 import {
   MEMORY_NOTE_UNAVAILABLE_MESSAGE,
@@ -42,7 +43,14 @@ export function MemoryPage() {
   const initialPageRaw = Number.parseInt(searchParams.get("page")?.trim() ?? "", 10);
   const initialPage =
     Number.isFinite(initialPageRaw) && initialPageRaw >= 1 ? initialPageRaw : null;
-  const initialPassage = searchParams.get("passage")?.trim() ?? "";
+  const [hashPassage, setHashPassage] = useState<string>(() =>
+    typeof window !== "undefined" ? parsePassageFromHash(window.location.hash) : ""
+  );
+  useEffect(() => {
+    const onHashChange = () => setHashPassage(parsePassageFromHash(window.location.hash));
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<Tab>("explorer");
   const [query, setQuery] = useState(initialQ);
@@ -461,7 +469,7 @@ export function MemoryPage() {
                     <PdfSourceViewer
                       notePath={selected.id}
                       initialPage={initialPage}
-                      passage={initialPassage || null}
+                      passage={hashPassage || null}
                       filename={selected.originalFilename ?? null}
                     />
                   ) : selected.originalAvailable ? (

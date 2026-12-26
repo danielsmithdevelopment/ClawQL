@@ -194,15 +194,47 @@ const listLiveVaultResultsEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly requesterUserId?: string | null;
 }): Effect.Effect<LiveMemoryBundle> =>
-  listOrgVaultNotesEffect({
-    orgId: input.orgId,
-    env: input.env,
-    requesterUserId: input.requesterUserId,
-  }).pipe(
-    Effect.map((listed) => ({
-      results: filterVaultNotes(listed.notes, input).map(vaultToResult),
+  Effect.gen(function* () {
+    const listed = yield* listOrgVaultNotesEffect({
+      orgId: input.orgId,
+      env: input.env,
+      requesterUserId: input.requesterUserId,
+    });
+    const uploadsByNotePath = new Map<
+      string,
+      { readonly originalExt: string | null; readonly originalFilename: string }
+    >();
+    if (input.orgId?.trim()) {
+      const uploads = yield* readManagedMemoryUploadRecordsEffect({
+        orgId: input.orgId,
+        env: input.env,
+      }).pipe(Effect.catch(() => Effect.succeed([])));
+      for (const row of uploads) {
+        if (row.erased || !row.notePath || !row.originalPath) continue;
+        if (uploadsByNotePath.has(row.notePath)) continue;
+        const dot = row.originalPath.lastIndexOf(".");
+        uploadsByNotePath.set(row.notePath, {
+          originalExt: dot >= 0 ? row.originalPath.slice(dot).toLowerCase() : null,
+          originalFilename: row.file,
+        });
+      }
+    }
+    return {
+      results: filterVaultNotes(listed.notes, input).map((note) => {
+        const base = vaultToResult(note);
+        const orig = uploadsByNotePath.get(base.id);
+        return orig
+          ? {
+              ...base,
+              originalAvailable: true,
+              originalExt: orig.originalExt,
+              originalFilename: orig.originalFilename,
+            }
+          : base;
+      }),
       capped: listed.capped,
-    })),
+    } satisfies LiveMemoryBundle;
+  }).pipe(
     // Missing / unreadable Memory/ → honest empty live list (not fixture bleed).
     Effect.catch(() => Effect.succeed({ results: [] as ManagedMemoryResult[], capped: false }))
   );

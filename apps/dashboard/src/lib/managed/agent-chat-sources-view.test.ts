@@ -9,6 +9,7 @@ import {
   memorySourceHref,
   NOTES_GIVEN_TO_MODEL_LABEL,
   parseMessageCitations,
+  parsePassageFromHash,
   sourcesToggleLabel,
 } from "@/lib/managed/agent-chat-sources-view";
 
@@ -36,6 +37,19 @@ describe("agent-chat sources view (T15 step 5)", () => {
     expect(citations.map((c) => c.text)).toEqual(["[1]", "[2]", "[3]"]);
     expect(citations[0]?.href).toBe("/memory?note=Memory%2Facme-contract.md");
     expect(citations[1]?.href).toBe("/memory?note=Memory%2Fq2-plan.md&page=2");
+
+    // Passage lives strictly in the #passage= URL hash fragment (never ?passage= or &passage=).
+    const withPassage = memorySourceHref({
+      notePath: "Memory/q2-plan.md",
+      page: 2,
+      snippet: "Termination notice is 45 days…",
+    });
+    expect(withPassage).not.toContain("?passage=");
+    expect(withPassage).not.toContain("&passage=");
+    expect(withPassage).toContain("#passage=");
+    expect(parsePassageFromHash(withPassage.slice(withPassage.indexOf("#")))).toBe(
+      "Termination notice is 45 days"
+    );
 
     const plainText = segments
       .filter((s) => s.kind === "text")

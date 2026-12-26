@@ -73,12 +73,28 @@ export function findLastPageBeforeOffset(text: string, offset: number): number |
   return lastPage;
 }
 
+const wordSegmenter =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter(undefined, { granularity: "word" })
+    : null;
+
 function tokenizeForPageMatch(text: string): string[] {
-  return text
-    .toLowerCase()
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .split(/[^a-z0-9]+/)
-    .filter((token) => token.length > 1);
+  const normalized = text.normalize("NFKC").replace(/([\p{Ll}])([\p{Lu}])/gu, "$1 $2");
+  const out = new Set<string>();
+  if (wordSegmenter) {
+    for (const seg of wordSegmenter.segment(normalized)) {
+      if (!seg.isWordLike) continue;
+      const token = seg.segment.toLowerCase().trim();
+      if (!token || /^[a-z0-9]$/i.test(token)) continue;
+      out.add(token);
+    }
+  }
+  for (const match of normalized.toLowerCase().matchAll(/[\p{L}\p{N}]+/gu)) {
+    const token = match[0];
+    if (!token || /^[a-z0-9]$/i.test(token)) continue;
+    out.add(token);
+  }
+  return [...out];
 }
 
 function scorePageText(pageText: string, queryTerms: readonly string[]): number {

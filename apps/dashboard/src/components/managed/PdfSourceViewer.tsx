@@ -12,6 +12,17 @@ type HighlightBox = {
   readonly height: number;
 };
 
+type PdfJsModule = typeof import("pdfjs-dist");
+
+const PDFJS_MODULE_URL = "/pdf.min.mjs";
+const PDFJS_WORKER_URL = "/pdf.worker.min.mjs";
+
+async function loadSameOriginPdfJs(): Promise<PdfJsModule> {
+  const mod = (await import(/* webpackIgnore: true */ PDFJS_MODULE_URL)) as PdfJsModule;
+  mod.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+  return mod;
+}
+
 type PdfSourceViewerProps = {
   readonly notePath: string;
   readonly initialPage?: number | null;
@@ -47,7 +58,7 @@ export function PdfSourceViewer({
       setViewerError(null);
       setHighlights([]);
       try {
-        const pdfjs = await import("pdfjs-dist");
+        const pdfjs = await loadSameOriginPdfJs();
         const url = `/api/managed/documents/original?notePath=${encodeURIComponent(notePath)}`;
         const response = await fetch(url, { credentials: "same-origin" });
         if (!response.ok) {

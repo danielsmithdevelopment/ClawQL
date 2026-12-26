@@ -25,10 +25,17 @@ export function memorySourceHref(
     qs.set("page", String(source.page));
   }
   const passage = source.snippet?.replace(/[…]+$/g, "").trim();
-  if (passage && passage.length >= 4) {
-    qs.set("passage", passage.slice(0, 140));
-  }
-  return `/memory?${qs.toString()}`;
+  const hash =
+    passage && passage.length >= 4 ? `#passage=${encodeURIComponent(passage.slice(0, 140))}` : "";
+  return `/memory?${qs.toString()}${hash}`;
+}
+
+/** Read `#passage=...` from a browser URL hash (never sent to the server). */
+export function parsePassageFromHash(hash: string | null | undefined): string {
+  const raw = (hash ?? "").replace(/^#/, "").trim();
+  if (!raw) return "";
+  const params = new URLSearchParams(raw);
+  return params.get("passage")?.trim() ?? "";
 }
 
 export type MessageCitationSegment =

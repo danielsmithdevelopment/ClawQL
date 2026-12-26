@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { access, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join, resolve, sep } from "node:path";
 
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { DATA_LOCAL_ONLY_LABEL } from "clawql-core/data-policy";
 import { syncMemoryDbFromDocuments } from "clawql-memory/db/memory-db";
 import {
@@ -431,6 +431,20 @@ const resolveUploadsStorePathEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
+function parseUploadRecords(parsed: Record<string, unknown> | null): ManagedMemoryUploadRecord[] {
+  if (!parsed) return [];
+  const uploads = parsed.uploads;
+  if (!Array.isArray(uploads)) return [];
+  return uploads.filter(
+    (u): u is ManagedMemoryUploadRecord =>
+      !!u &&
+      typeof u === "object" &&
+      typeof (u as ManagedMemoryUploadRecord).id === "string" &&
+      typeof (u as ManagedMemoryUploadRecord).file === "string" &&
+      typeof (u as ManagedMemoryUploadRecord).notePath === "string"
+  );
+}
+
 export const readManagedMemoryUploadRecordsEffect = (input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -438,37 +452,43 @@ export const readManagedMemoryUploadRecordsEffect = (input: {
   Effect.gen(function* () {
     const path = yield* resolveUploadsStorePathEffect(input);
     const parsed = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    if (!parsed) return [] as ManagedMemoryUploadRecord[];
-    const uploads = parsed.uploads;
-    if (!Array.isArray(uploads)) return [];
-    return uploads.filter(
-      (u): u is ManagedMemoryUploadRecord =>
-        !!u &&
-        typeof u === "object" &&
-        typeof (u as ManagedMemoryUploadRecord).id === "string" &&
-        typeof (u as ManagedMemoryUploadRecord).file === "string" &&
-        typeof (u as ManagedMemoryUploadRecord).notePath === "string"
-    );
+    return parseUploadRecords(parsed);
   });
 
-const writeUploadRecordsEffect = (
-  records: readonly ManagedMemoryUploadRecord[],
-  input: { readonly orgId: string; readonly env?: NodeJS.ProcessEnv }
-): Effect.Effect<void, Error> =>
+/** Atomic CAS update on `Auth/memory-uploads.json` (file lock locally, CAS in Postgres). */
+const mutateUploadRecordsEffect = <A>(
+  input: { readonly orgId: string; readonly env?: NodeJS.ProcessEnv },
+  change: (current: readonly ManagedMemoryUploadRecord[]) => {
+    readonly uploads: readonly ManagedMemoryUploadRecord[];
+    readonly result: A;
+  }
+): Effect.Effect<A, Error> =>
   Effect.gen(function* () {
     const path = yield* resolveUploadsStorePathEffect(input);
-    const store: UploadStore = {
-      version: 1,
-      uploads: [...records],
-      updatedAt: new Date().toISOString(),
-    };
+    let captured!: A;
     yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, store, { mode: 0o600 }),
+      try: () =>
+        updateJsonObject(
+          path,
+          (raw) => {
+            const current = parseUploadRecords(raw);
+            const next = change(current);
+            captured = next.result;
+            const store: UploadStore = {
+              version: 1,
+              uploads: [...next.uploads],
+              updatedAt: new Date().toISOString(),
+            };
+            return store as unknown as Record<string, unknown>;
+          },
+          input.env
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    return captured;
   });
 
 const SAFE_ORIGINAL_REL_RE = /^Documents\/[a-f0-9]{64}\.[a-z0-9]{1,12}$/i;
@@ -509,11 +529,12 @@ export const markManagedMemoryUploadErasedEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
-    const existing = yield* readManagedMemoryUploadRecordsEffect(input);
     const wanted = input.notePath.trim().replace(/\\/g, "/");
-    const removed = existing.filter((u) => u.notePath === wanted || u.id === wanted);
-    const remaining = existing.filter((u) => u.notePath !== wanted && u.id !== wanted);
-    yield* writeUploadRecordsEffect(remaining, input);
+    const { removed, remaining } = yield* mutateUploadRecordsEffect(input, (existing) => {
+      const matched = existing.filter((u) => u.notePath === wanted || u.id === wanted);
+      const kept = existing.filter((u) => u.notePath !== wanted && u.id !== wanted);
+      return { uploads: kept, result: { removed: matched, remaining: kept } };
+    });
 
     const vault = yield* resolveDashboardManagedHomeEffect({
       orgId: input.orgId,
@@ -606,6 +627,8 @@ export type UploadManagedMemoryFileInput = {
   readonly visibility?: "org" | "private";
   /** Optional PDF extraction page cap override (tests). */
   readonly maxPdfPages?: number;
+  /** Optional ingest implementation override (tests). */
+  readonly ingestImpl?: typeof executeMemoryIngestCore;
 };
 
 export type UploadManagedMemoryFileResult = {
@@ -697,101 +720,126 @@ export const uploadManagedMemoryFileEffect = (
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
-    // Ensure org vault root exists before clawql-memory takes the write lock
-    // (open(lock, "wx") fails with ENOENT and would otherwise look like lock contention).
-    yield* Effect.tryPromise({
-      try: () => mkdir(join(vault, "Memory", MEMORY_CONSOLE_UPLOAD_FOLDER), { recursive: true }),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    const cleanupOrphanedOriginalEffect = Effect.gen(function* () {
+      const currentRecords = yield* readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
+        Effect.catch(() => Effect.succeed([] as ManagedMemoryUploadRecord[]))
+      );
+      const stillReferenced = currentRecords.some(
+        (row) => !row.erased && row.originalPath?.toLowerCase() === originalPath.toLowerCase()
+      );
+      if (stillReferenced) return;
+      const docsRoot = resolve(vault, MEMORY_CONSOLE_DOCUMENTS_FOLDER);
+      const absOriginal = resolve(vault, originalPath);
+      if (!absOriginal.startsWith(`${docsRoot}${sep}`)) return;
+      yield* Effect.tryPromise({
+        try: () => rm(absOriginal, { force: true }),
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
     });
 
-    const ingest = yield* Effect.tryPromise({
-      try: () =>
-        executeMemoryIngestCore(vault, {
-          title,
-          insights: details.text,
-          folder: MEMORY_CONSOLE_UPLOAD_FOLDER,
-          append: false,
-          createNew: true,
-          type: "context",
-          tags: [CLAWQL_TAINTED_TAG, "clawql-console-upload"],
-          ifcLabels: [...MEMORY_CONSOLE_UPLOAD_IFC_LABELS],
-          agentId: "console",
-          description: `Console upload: ${filename}`,
-          sources: [
-            {
-              kind: "console_upload",
-              filename,
-              bytes: String(input.bytes.byteLength),
-              original_path: originalPath,
-              sha256,
-            },
-          ],
-          rebuild: { embeddings: false },
-          ownerUserId: input.session.userId,
-          visibility: input.visibility === "private" ? "private" : "org",
-        }),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
+    const ingestFn = input.ingestImpl ?? executeMemoryIngestCore;
+    const saved = yield* Effect.gen(function* () {
+      // Ensure org vault root exists before clawql-memory takes the write lock
+      // (open(lock, "wx") fails with ENOENT and would otherwise look like lock contention).
+      yield* Effect.tryPromise({
+        try: () => mkdir(join(vault, "Memory", MEMORY_CONSOLE_UPLOAD_FOLDER), { recursive: true }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
 
-    if (!ingest.ok || !ingest.path) {
-      return yield* Effect.fail(new Error(ingest.error ?? "ingest_failed"));
-    }
+      const ingest = yield* Effect.tryPromise({
+        try: () =>
+          ingestFn(vault, {
+            title,
+            insights: details.text,
+            folder: MEMORY_CONSOLE_UPLOAD_FOLDER,
+            append: false,
+            createNew: true,
+            type: "context",
+            tags: [CLAWQL_TAINTED_TAG, "clawql-console-upload"],
+            ifcLabels: [...MEMORY_CONSOLE_UPLOAD_IFC_LABELS],
+            agentId: "console",
+            description: `Console upload: ${filename}`,
+            sources: [
+              {
+                kind: "console_upload",
+                filename,
+                bytes: String(input.bytes.byteLength),
+                original_path: originalPath,
+                sha256,
+              },
+            ],
+            rebuild: { embeddings: false },
+            ownerUserId: input.session.userId,
+            visibility: input.visibility === "private" ? "private" : "org",
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
 
-    const notePath = assertNotePathInOrgUploads(ingest.path);
+      if (!ingest.ok || !ingest.path) {
+        return yield* Effect.fail(new Error(ingest.error ?? "ingest_failed"));
+      }
 
-    yield* Effect.tryPromise({
-      try: async () => {
-        const raw = await readVaultTextFile(vault, notePath);
-        const stamped = stampConsoleUploadIfcLabels(raw);
-        await writeVaultTextFileAtomic(vault, notePath, stamped);
-      },
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
+      const notePath = assertNotePathInOrgUploads(ingest.path);
 
-    const actor = input.session.displayName || input.session.email || "Console";
-    const uploaderUserId = input.session.userId.trim();
-    if (!uploaderUserId) {
-      return yield* Effect.fail(new Error("uploader_required"));
-    }
-    const now = new Date();
-    const metaParts = [
-      classified.ext.replace(".", "").toUpperCase(),
-      formatBytes(input.bytes.byteLength),
-    ];
-    if (details.truncated && details.totalPages && details.pagesRead !== undefined) {
-      metaParts.push(`Pages 1–${details.pagesRead} of ${details.totalPages}`);
-    } else if (details.totalPages && details.totalPages > 0) {
-      metaParts.push(`${details.totalPages} ${details.totalPages === 1 ? "page" : "pages"}`);
-    }
-    const upload: ManagedMemoryUploadRecord = {
-      id: `up_${slugifyTitle(title)}_${now.getTime().toString(36)}_${randomBytes(3).toString("hex")}`,
-      file: filename,
-      meta: metaParts.join(", "),
-      addedBy: actor,
-      uploaderUserId,
-      pipeline: "Console upload",
-      added: now.toISOString(),
-      status: details.needsTextRecognition ? PDF_NEEDS_TEXT_RECOGNITION_STATUS : "Indexed",
-      tone: details.needsTextRecognition || details.truncated ? "warn" : "ok",
-      source: "people",
-      notePath,
-      labels: [...MEMORY_CONSOLE_UPLOAD_IFC_LABELS, CLAWQL_TAINTED_TAG],
-      sizeBytes: input.bytes.byteLength,
-      contentType: (input.contentType ?? "").split(";")[0]?.trim() || classified.ext,
-      originalPath,
-      sha256,
-      needsTextRecognition: details.needsTextRecognition,
-      ...(details.truncated ? { truncated: true } : {}),
-      ...(details.pagesRead !== undefined ? { pagesRead: details.pagesRead } : {}),
-      ...(details.totalPages !== undefined ? { totalPages: details.totalPages } : {}),
-      ...(details.notice ? { notice: details.notice } : {}),
-    };
+      yield* Effect.tryPromise({
+        try: async () => {
+          const raw = await readVaultTextFile(vault, notePath);
+          const stamped = stampConsoleUploadIfcLabels(raw);
+          await writeVaultTextFileAtomic(vault, notePath, stamped);
+        },
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
 
-    const existing = yield* readManagedMemoryUploadRecordsEffect({ orgId, env });
-    yield* writeUploadRecordsEffect([upload, ...existing.filter((u) => u.notePath !== notePath)], {
-      orgId,
-      env,
-    });
+      const actor = input.session.displayName || input.session.email || "Console";
+      const uploaderUserId = input.session.userId.trim();
+      if (!uploaderUserId) {
+        return yield* Effect.fail(new Error("uploader_required"));
+      }
+      const now = new Date();
+      const metaParts = [
+        classified.ext.replace(".", "").toUpperCase(),
+        formatBytes(input.bytes.byteLength),
+      ];
+      if (details.truncated && details.totalPages && details.pagesRead !== undefined) {
+        metaParts.push(`Pages 1–${details.pagesRead} of ${details.totalPages}`);
+      } else if (details.totalPages && details.totalPages > 0) {
+        metaParts.push(`${details.totalPages} ${details.totalPages === 1 ? "page" : "pages"}`);
+      }
+      const upload: ManagedMemoryUploadRecord = {
+        id: `up_${slugifyTitle(title)}_${now.getTime().toString(36)}_${randomBytes(3).toString("hex")}`,
+        file: filename,
+        meta: metaParts.join(", "),
+        addedBy: actor,
+        uploaderUserId,
+        pipeline: "Console upload",
+        added: now.toISOString(),
+        status: details.needsTextRecognition ? PDF_NEEDS_TEXT_RECOGNITION_STATUS : "Indexed",
+        tone: details.needsTextRecognition || details.truncated ? "warn" : "ok",
+        source: "people",
+        notePath,
+        labels: [...MEMORY_CONSOLE_UPLOAD_IFC_LABELS, CLAWQL_TAINTED_TAG],
+        sizeBytes: input.bytes.byteLength,
+        contentType: (input.contentType ?? "").split(";")[0]?.trim() || classified.ext,
+        originalPath,
+        sha256,
+        needsTextRecognition: details.needsTextRecognition,
+        ...(details.truncated ? { truncated: true } : {}),
+        ...(details.pagesRead !== undefined ? { pagesRead: details.pagesRead } : {}),
+        ...(details.totalPages !== undefined ? { totalPages: details.totalPages } : {}),
+        ...(details.notice ? { notice: details.notice } : {}),
+      };
+
+      yield* mutateUploadRecordsEffect({ orgId, env }, (existing) => ({
+        uploads: [upload, ...existing.filter((u) => u.notePath !== notePath)],
+        result: undefined,
+      }));
+
+      return { actor, notePath, upload };
+    }).pipe(
+      Effect.catch((err) => cleanupOrphanedOriginalEffect.pipe(Effect.andThen(Effect.fail(err))))
+    );
+
+    const { actor, notePath, upload } = saved;
 
     yield* Effect.tryPromise({
       try: async () => {
@@ -1032,11 +1080,12 @@ export const setManagedMemoryUploadLocalOnlyEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const labels = readIfcLabelsFromMarkdown(stamped);
-    const existing = yield* readManagedMemoryUploadRecordsEffect({ orgId, env });
-    const next = existing.map((row) =>
-      row.notePath === rel ? { ...row, labels: labels.length ? labels : row.labels } : row
-    );
-    yield* writeUploadRecordsEffect(next, { orgId, env });
+    yield* mutateUploadRecordsEffect({ orgId, env }, (existing) => ({
+      uploads: existing.map((row) =>
+        row.notePath === rel ? { ...row, labels: labels.length ? labels : row.labels } : row
+      ),
+      result: undefined,
+    }));
     const noteId = yield* Effect.tryPromise({
       try: () => opaqueNoteIdForVaultPath({ vault, path: rel }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
