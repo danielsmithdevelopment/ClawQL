@@ -1,3 +1,7 @@
+{{- $gatewayDigest := trim (.Values.image.digest | default "") -}}
+{{- if and $gatewayDigest (not (regexMatch "^sha256:[0-9a-f]{64}$" $gatewayDigest)) -}}
+{{- fail (printf "image.digest must match ^sha256:[0-9a-f]{64}$ (got %q)" $gatewayDigest) -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -100,7 +104,11 @@ spec:
             {{- else }}
             {{- toYaml .Values.securityContext | nindent 12 }}
             {{- end }}
+          {{- if $gatewayDigest }}
+          image: "{{ .Values.image.repository }}@{{ $gatewayDigest }}"
+          {{- else }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          {{- end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- $hostRuntime := .Values.hostRuntime | default "bun" }}
           {{- $mcpScript := "dist/server-http.js" }}
