@@ -879,7 +879,7 @@ describe("T10 coding-agent turns on the customer's computer", () => {
           row.envelope.event.text === "third"
       )
     ).toBe(false);
-    expect(cmds.filter((row) => row.envelope.event.type === "session.start")).toHaveLength(1);
+    expect(cmds.filter((row) => row.envelope.event.type === "session.start")).toHaveLength(2);
   });
 
   it("sends a stuck queued follow-up on the runner's next check-in after a crash", async () => {
@@ -936,6 +936,7 @@ describe("T10 coding-agent turns on the customer's computer", () => {
       waitForRunnerCommandsEffect({ token: paired.token, ack: null, waitMs: 1_500 })
     );
     const cmds = await commands(ORG_A, paired.runnerId);
+    expect(cmds.filter((row) => row.envelope.event.type === "session.start")).toHaveLength(2);
     expect(
       cmds.some(
         (row) =>
