@@ -99,5 +99,14 @@ describe("structured location markers for slides, sheets/rows, and headings (T44
     const stripped = stripLocationMarkers(combined);
     expect(stripped).not.toMatch(/<!--\s*(?:page|slide|sheet|heading):/i);
     expect(stripPageMarkers(combined)).toBe(stripped);
+
+    // Sanitization strips comment delimiters (-->, --!>, <, >) and handles nested markers cleanly.
+    const hostile = formatLocationMarkedText([
+      { kind: "heading", heading: "Bad --> --!> <script>", text: "Safe body" },
+    ]);
+    expect(hostile).not.toContain("--!>");
+    expect(hostile).not.toContain("<script>");
+    const nested = "<!-- page: <!-- page: 2 --> 1 -->\nKept text";
+    expect(stripLocationMarkers(nested)).toBe("Kept text");
   });
 });

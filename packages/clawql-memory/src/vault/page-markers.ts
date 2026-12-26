@@ -11,11 +11,11 @@
  * or heading. All markers are stripped before sending text to any model.
  */
 
-const PAGE_MARKER_GLOBAL_RE = /<!--\s*page:\s*(\d+)\s*-->/gi;
+const PAGE_MARKER_GLOBAL_RE = /<!--\s*page:\s*(\d+)\s*--!?>/gi;
 const ANY_LOCATION_MARKER_GLOBAL_RE =
-  /<!--\s*(?:(page):\s*(\d+)|(slide):\s*(\d+)|(sheet):\s*([^;<>]+?);\s*row:\s*(\d+)|(heading):\s*([^<>]+?))\s*-->/gi;
+  /<!--\s*(?:(page):\s*(\d+)|(slide):\s*(\d+)|(sheet):\s*([^;<>]+?);\s*row:\s*(\d+)|(heading):\s*([^<>]+?))\s*--!?>/gi;
 const ANY_LOCATION_MARKER_LINE_RE =
-  /^[ \t]*<!--\s*(?:page:\s*\d+|slide:\s*\d+|sheet:\s*[^;<>]+?;\s*row:\s*\d+|heading:\s*[^<>]+?)\s*-->[ \t]*$/gim;
+  /^[ \t]*<!--\s*(?:page:\s*\d+|slide:\s*\d+|sheet:\s*[^;<>]+?;\s*row:\s*\d+|heading:\s*[^<>]+?)\s*--!?>[ \t]*$/gim;
 
 export type PageSection = {
   readonly page: number;
@@ -37,9 +37,8 @@ export type LocationSection = {
 
 function sanitizeCommentValue(raw: string, maxLen = 120): string {
   return raw
-    .replace(/-->/g, " ")
-    .replace(/--+/g, "-")
     .replace(/[<>]/g, " ")
+    .replace(/-{2,}/g, "-")
     .replace(/;/g, ",")
     .replace(/\s+/g, " ")
     .trim()
@@ -91,11 +90,15 @@ export function formatLocationMarkedText(
 
 /** Remove all location markers (`page`, `slide`, `sheet/row`, `heading`) before sending text to any model. */
 export function stripLocationMarkers(text: string): string {
-  return text
-    .replace(ANY_LOCATION_MARKER_LINE_RE, "")
-    .replace(ANY_LOCATION_MARKER_GLOBAL_RE, "")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  let out = text;
+  let prev: string;
+  let passes = 0;
+  do {
+    prev = out;
+    out = out.replace(ANY_LOCATION_MARKER_LINE_RE, "").replace(ANY_LOCATION_MARKER_GLOBAL_RE, "");
+    passes += 1;
+  } while (out !== prev && passes < 16);
+  return out.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** Remove all page and structured document location markers before sending text to any model. */
