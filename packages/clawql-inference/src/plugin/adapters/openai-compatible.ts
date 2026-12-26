@@ -19,9 +19,12 @@ export type OpenAiCompatibleAdapterConfig = ProviderAdapterConfig & {
   apiKeyEnvName?: string;
   /** Extra request headers (OpenRouter attribution, Azure api-version helpers, …). */
   extraHeaders?: Record<string, string>;
+  /** OpenAI o-series / reasoning models expect `max_completion_tokens`. */
+  completionTokenParam?: "max_tokens" | "max_completion_tokens";
 };
 
-function buildRequestBody(
+export function buildOpenAiCompatibleRequestBody(
+  config: OpenAiCompatibleAdapterConfig,
   model: string,
   messages: ChatMessage[],
   options?: InferenceCompleteOptions & { stream?: boolean }
@@ -29,7 +32,10 @@ function buildRequestBody(
   const body: Record<string, unknown> = { model, messages };
   if (options?.stream) body.stream = true;
   if (options?.temperature !== undefined) body.temperature = options.temperature;
-  if (options?.maxTokens !== undefined) body.max_tokens = options.maxTokens;
+  if (options?.maxTokens !== undefined) {
+    const field = config.completionTokenParam ?? "max_tokens";
+    body[field] = options.maxTokens;
+  }
   if (options?.topP !== undefined) body.top_p = options.topP;
   if (options?.stop !== undefined) body.stop = options.stop;
   if (options?.stream) body.stream_options = { include_usage: true };
@@ -159,7 +165,7 @@ export function createOpenAiCompatibleAdapter(
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers: authHeaders(config),
-        body: JSON.stringify(buildRequestBody(model, messages, options)),
+        body: JSON.stringify(buildOpenAiCompatibleRequestBody(config, model, messages, options)),
         signal: options?.signal,
       });
       if (!res.ok) {
@@ -191,7 +197,9 @@ export function createOpenAiCompatibleAdapter(
       const res = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers: authHeaders(config),
-        body: JSON.stringify(buildRequestBody(model, messages, { ...options, stream: true })),
+        body: JSON.stringify(
+          buildOpenAiCompatibleRequestBody(config, model, messages, { ...options, stream: true })
+        ),
         signal: options?.signal,
       });
       if (!res.ok) {

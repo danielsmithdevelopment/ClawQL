@@ -13,7 +13,7 @@ export function Logo({
       <img
         src="/brand/clawql-wordmark-dark.png"
         srcSet="/brand/clawql-wordmark-dark.png 1x, /brand/clawql-wordmark-dark@2x.png 2x"
-        alt="ClawQL"
+        alt="Ontologiql"
         width={146}
         height={50}
         className="h-8 w-auto"

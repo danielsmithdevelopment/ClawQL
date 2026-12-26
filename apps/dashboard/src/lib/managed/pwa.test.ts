@@ -26,7 +26,7 @@ describe("managed dashboard PWA", () => {
       start_url?: string;
       icons?: Array<{ src?: string; sizes?: string }>;
     };
-    expect(manifest.name).toBe("ClawQL Cloud");
+    expect(manifest.name).toBe("Ontologiql Cloud");
     expect(manifest.display).toBe("standalone");
     expect(manifest.scope).toBe("/");
     expect(manifest.start_url).toBe("/");

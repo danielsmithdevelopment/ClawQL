@@ -9,12 +9,21 @@ export {
   type WriteJsonObjectFileAtomicOptions,
 } from "./atomic-json-file.js";
 export {
+  AuditChainStoreLive,
+  AuditChainStoreService,
+  CLAWQL_AUDIT_CHAIN_TABLE,
   JsonStateStoreLive,
   JsonStateStoreService,
   StateDatabaseError,
   acquireStatePostgresTestLock,
+  appendPostgresAuditChainRecord,
+  appendPostgresAuditChainRecordEffect,
   bootstrapStateSchemaAsAdmin,
   dropStateTableForTests,
+  loadPostgresAuditChainRecords,
+  loadPostgresAuditChainRecordsEffect,
+  readPostgresAuditChainTip,
+  readPostgresAuditChainTipEffect,
   releaseStatePostgresTestLock,
   isDiskOnlySecretStatePath,
   isPathInsideHome,
@@ -31,7 +40,18 @@ export {
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
   truncateStateTableForTests,
+  type PostgresAuditChainSealedRecord,
+  type PostgresAuditChainTip,
 } from "./postgres-json-state.js";
+export {
+  CONNECTION_SECRETS_GENERATION_STATE_REL,
+  bumpConnectionSecretsGenerationEffect,
+  bumpConnectionSecretsGenerationState,
+  connectionSecretsGenerationStatePath,
+  readConnectionSecretsGeneration,
+  readConnectionSecretsGenerationEffect,
+  type ConnectionSecretsGenerationState,
+} from "./connection-secrets-generation.js";
 export {
   hashJsonObject,
   migrateJsonStateFromFiles,

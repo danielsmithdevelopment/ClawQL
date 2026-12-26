@@ -190,6 +190,12 @@ describe("postgres json state path helpers", () => {
       )
     ).toBe(true);
     expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-cloud-turn/acs_1.json",
+        env
+      )
+    ).toBe(true);
+    expect(
       shouldUsePostgresJsonState("/home/clawql/Payments/credits-balances/org_a.json", env)
     ).toBe(true);
     expect(
@@ -239,6 +245,12 @@ describe("postgres json state path helpers", () => {
       shouldUsePostgresJsonState("/home/clawql/Dashboard/rate-limit/impersonation.json", env)
     ).toBe(true);
     expect(shouldUsePostgresJsonState("/home/clawql/Web/webhook-rate-limit.json", env)).toBe(true);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Connections/secrets-generation.json", env)
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Connections/secrets-generation.json", env)
+    ).toBe(true);
     expect(shouldUsePostgresJsonState("/home/clawql/notes.json", env)).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/store.json", env)).toBe(false);
     expect(

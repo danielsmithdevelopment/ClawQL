@@ -6,6 +6,7 @@ export function createOpenAiAdapter(config: ProviderAdapterConfig) {
     ...config,
     provider: "openai",
     apiKeyEnvName: "OPENAI_API_KEY",
+    completionTokenParam: "max_completion_tokens",
   });
 }
 

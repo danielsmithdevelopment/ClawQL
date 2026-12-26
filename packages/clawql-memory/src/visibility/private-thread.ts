@@ -54,19 +54,26 @@ export async function markCurrentTurnIfPrivateNote(input: {
 export async function markReturnedPrivateNotes(input: {
   readonly vault: string;
   readonly notes: readonly { readonly markdown: string }[];
-}): Promise<void> {
-  const ctx = getMcpRequestContext();
-  if (ctx?.tokenUse !== "agent-chat-turn") return;
-  const sessionId = ctx.sessionId?.trim();
-  if (!sessionId) return;
+  /** Explicit Agent Chat session id when called outside an MCP request context. */
+  readonly sessionId?: string | null;
+}): Promise<boolean> {
   const { noteAccessFromMarkdown } = await import("./can-read-note.js");
   const usedPrivate = input.notes.some(
     (note) => noteAccessFromMarkdown(note.markdown).visibility === "private"
   );
-  if (!usedPrivate) return;
+  if (!usedPrivate) return false;
+  const explicitSessionId = input.sessionId?.trim();
+  let sessionId = explicitSessionId;
+  if (!sessionId) {
+    const ctx = getMcpRequestContext();
+    if (ctx?.tokenUse !== "agent-chat-turn") return false;
+    sessionId = ctx.sessionId?.trim();
+  }
+  if (!sessionId) return false;
   await Effect.runPromise(
     markAgentChatThreadUsedPrivateNoteEffect({ vault: input.vault, sessionId })
   );
+  return true;
 }
 
 export const agentChatThreadUsedPrivateNoteEffect = (input: {
@@ -81,6 +88,27 @@ export const agentChatThreadUsedPrivateNoteEffect = (input: {
       if (!parsed || typeof parsed !== "object") return false;
       const sessions = (parsed as PrivateThreadStore).sessions;
       return Boolean(sessions?.[sessionId]?.usedPrivateNote);
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
+/** Read `Dashboard/agent-chat-private-threads.json` once and return all marked session ids. */
+export const listPrivateAgentChatThreadIdsEffect = (input: {
+  readonly vault: string;
+}): Effect.Effect<ReadonlySet<string>, Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const parsed = await readJsonObjectFile(storePathForVault(input.vault));
+      if (!parsed || typeof parsed !== "object") return new Set<string>();
+      const sessions = (parsed as PrivateThreadStore).sessions;
+      if (!sessions || typeof sessions !== "object") return new Set<string>();
+      const ids = new Set<string>();
+      for (const [id, entry] of Object.entries(sessions)) {
+        if (entry && typeof entry === "object" && entry.usedPrivateNote === true) {
+          ids.add(id);
+        }
+      }
+      return ids;
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });

@@ -77,6 +77,8 @@ function fsyncDirBestEffort(dir: string): void {
 export type WriteJsonObjectFileAtomicOptions = {
   /** File mode for the temp file (honored by rename on POSIX). Default `0o600`. */
   readonly mode?: number;
+  /** Optional environment override for Postgres state routing. */
+  readonly env?: NodeJS.ProcessEnv;
 };
 
 /**
@@ -87,13 +89,14 @@ export async function writeJsonObjectFileAtomic(
   path: string,
   value: unknown,
   options?: WriteJsonObjectFileAtomicOptions,
-  env: NodeJS.ProcessEnv = process.env
+  env?: NodeJS.ProcessEnv
 ): Promise<void> {
-  if (shouldUsePostgresJsonState(path, env)) {
+  const effectiveEnv = env ?? options?.env ?? process.env;
+  if (shouldUsePostgresJsonState(path, effectiveEnv)) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error(`corrupt JSON object file (expected object): ${path}`);
     }
-    await writePostgresJsonObject(path, value as Record<string, unknown>, env);
+    await writePostgresJsonObject(path, value as Record<string, unknown>, effectiveEnv);
     return;
   }
   const dir = dirname(path);
@@ -143,7 +146,7 @@ export async function updateJsonObject(
     if (!next || typeof next !== "object" || Array.isArray(next)) {
       throw new Error(`updateJsonObject change must return an object: ${path}`);
     }
-    await writeJsonObjectFileAtomic(path, next, undefined, env);
+    await writeJsonObjectFileAtomic(path, next, { env });
     return next;
   });
 }

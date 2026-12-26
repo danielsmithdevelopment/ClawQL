@@ -9,6 +9,7 @@
 import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
+import { applyTurnContextToMessages } from "@/lib/managed/live/agent-chat-context-policy";
 import { isLoopbackHostname } from "@/lib/managed/local-inference-url";
 import { resolveLocalChatBaseUrlEffect } from "@/lib/managed/live/agent-chat-local";
 import {
@@ -324,6 +325,7 @@ export const meshLocalHandoffIfVerifiedEffect = (input: {
   readonly orgId: string;
   readonly model: string;
   readonly messages: readonly { readonly role: "user" | "assistant"; readonly content: string }[];
+  readonly turnContextText?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<BrowserLocalCompleteHandoff | null, Error> =>
   Effect.gen(function* () {
@@ -339,6 +341,6 @@ export const meshLocalHandoffIfVerifiedEffect = (input: {
     return {
       url: resolved.base,
       model: input.model,
-      messages: input.messages,
+      messages: applyTurnContextToMessages(input.messages, input.turnContextText),
     };
   });

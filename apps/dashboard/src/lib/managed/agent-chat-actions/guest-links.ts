@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 
 import { Effect } from "effect";
 
+import { sessionIsAdmin } from "@/lib/api-auth";
 import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
 import {
   AgentChatGuestLinkError,
@@ -25,6 +26,7 @@ export async function handleCreateGuestLink(ctx: AgentChatActionContext): Promis
       sessionId: body.sessionId.trim(),
       actorUserId: auth.session.userId,
       actor: auth.session.email || auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
       expiresAt: body.expiresAt ?? null,
       ttlMs: ttlHours != null ? ttlHours * 60 * 60 * 1000 : null,
     })
@@ -62,6 +64,7 @@ export async function handleRevokeGuestLink(ctx: AgentChatActionContext): Promis
       linkId: body.linkId.trim(),
       actorUserId: auth.session.userId,
       actor: auth.session.email || auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
     })
   );
   if (exit._tag === "Failure") {
