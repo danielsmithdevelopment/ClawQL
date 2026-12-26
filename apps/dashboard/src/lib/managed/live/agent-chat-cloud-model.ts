@@ -289,7 +289,8 @@ function parseOpenAiModels(body: unknown): ParsedProviderModels {
     return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
   }
   const data = (body as { data?: unknown }).data;
-  if (!Array.isArray(data)) return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
+  if (!Array.isArray(data))
+    return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
   const models: string[] = [];
   const contextTokensByModel: Record<string, number> = {};
   const outputTokensByModel: Record<string, number> = {};
@@ -308,9 +309,11 @@ function parseOpenAiModels(body: unknown): ParsedProviderModels {
 }
 
 function parseAnthropicModels(body: unknown): ParsedProviderModels {
-  if (!body || typeof body !== "object") return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
+  if (!body || typeof body !== "object")
+    return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
   const data = (body as { data?: unknown }).data;
-  if (!Array.isArray(data)) return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
+  if (!Array.isArray(data))
+    return { models: [], contextTokensByModel: {}, outputTokensByModel: {} };
   const models: string[] = [];
   const contextTokensByModel: Record<string, number> = {};
   const outputTokensByModel: Record<string, number> = {};
@@ -407,6 +410,7 @@ const writeModelCacheEffect = (input: {
 type ProviderModelList = {
   readonly models: readonly string[];
   readonly contextTokensByModel: Record<string, number>;
+  readonly outputTokensByModel: Record<string, number>;
 };
 
 const fetchProviderModelsEffect = (input: {
@@ -511,8 +515,7 @@ export const listCloudModelProvidersEffect = (
         Effect.gen(function* () {
           const cached = cache?.providers[item.spec.id];
           const failedRecently =
-            cached?.failedAt &&
-            Date.now() - Date.parse(cached.failedAt) < MODEL_LIST_FAIL_TTL_MS;
+            cached?.failedAt && Date.now() - Date.parse(cached.failedAt) < MODEL_LIST_FAIL_TTL_MS;
           if (failedRecently) {
             return {
               spec: item.spec,
@@ -649,6 +652,16 @@ export function trimCloudSessionOldestHalf(session: AgentChatSession): AgentChat
 
 function conversationTooLongFromError(error: unknown): boolean {
   return /too long/i.test(cloudModelErrorMessage({ error }));
+}
+
+function readCloudStreamFinish(
+  reason: "stop" | "length" | "error" | "unknown",
+  errorMessage: string | undefined
+): {
+  readonly reason: "stop" | "length" | "error" | "unknown";
+  readonly errorMessage: string | undefined;
+} {
+  return { reason, errorMessage };
 }
 
 function outputMaxTokensForModel(input: {
@@ -827,23 +840,21 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
     let partial = "";
     let promptTokens = 0;
     let completionTokens = 0;
-    const streamFinish: {
-      reason: "stop" | "length" | "error" | "unknown";
-      errorMessage?: string;
-    } = { reason: "unknown" };
+    let streamFinishReason: "stop" | "length" | "error" | "unknown" = "unknown";
+    let streamFinishError: string | undefined;
     let tooLongRetried = false;
     let streamed:
-      | { readonly _tag: "Success"; readonly value: undefined }
-      | { readonly _tag: "Failure"; readonly failure: Error } = {
+      { readonly _tag: "Success" } | { readonly _tag: "Failure"; readonly failure: Error } = {
       _tag: "Success",
-      value: undefined,
     };
     let idle = streamIdleSignals(streamIdleTimeoutMs(input.env));
 
     streamAttempt: while (true) {
       const history = historyForCloudModel(session, limits);
       if (history.dropped) {
-        const already = session.messages.some((message) => message.text === OLDER_MESSAGES_LEFT_OUT);
+        const already = session.messages.some(
+          (message) => message.text === OLDER_MESSAGES_LEFT_OUT
+        );
         if (!already) {
           session = appendAgentChatMessage(session, "system", OLDER_MESSAGES_LEFT_OUT);
           yield* Effect.tryPromise({
@@ -860,8 +871,8 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       seq = 0;
       promptTokens = 0;
       completionTokens = 0;
-      streamFinish.reason = "unknown";
-      delete streamFinish.errorMessage;
+      streamFinishReason = "unknown";
+      streamFinishError = undefined;
       idle.dispose();
       idle = streamIdleSignals(streamIdleTimeoutMs(input.env));
       attachLiveCancel(session.id, async () => {
@@ -881,8 +892,8 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
             readonly stopReason: "stop" | "length" | "error" | "unknown";
             readonly errorMessage?: string;
           }) => {
-            streamFinish.reason = info.stopReason;
-            if (info.errorMessage) streamFinish.errorMessage = info.errorMessage;
+            streamFinishReason = info.stopReason;
+            if (info.errorMessage) streamFinishError = info.errorMessage;
           };
           let stopPollInFlight = false;
           const stopPoll = setInterval(() => {
@@ -907,7 +918,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
               for await (const delta of adapter.streamComplete(input.modelId, chatMessages, {
                 signal: idle.controller.signal,
                 maxTokens: outputMaxTokens,
-                onUsage: (usage) => {
+                onUsage: (usage: { inputTokens: number; outputTokens: number }) => {
                   promptTokens = usage.inputTokens;
                   completionTokens = usage.outputTokens;
                 },
@@ -1007,6 +1018,9 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       sessionStopRequested(current) ||
       Boolean(stopSignal?.turnStopRequestedAt?.trim());
     const idleCutOff = idle.idleTimedOut() && reply.length > 0;
+    // The finish hook assigns these inside the stream callback. Read them through
+    // a function so TypeScript does not keep the "unknown" value set before the stream.
+    const streamFinish = readCloudStreamFinish(streamFinishReason, streamFinishError);
     const lengthCutOff = streamFinish.reason === "length";
     const streamErrorCutOff = streamFinish.reason === "error" && reply.length > 0;
     const missingStopReason =
