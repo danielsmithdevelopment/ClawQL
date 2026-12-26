@@ -27,7 +27,10 @@ import type { TurnSource } from "@/lib/managed/live/agent-session-journal";
 import type { AgentChatProviderKind } from "@/lib/managed/live/agent-chat-local";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 
-export type { BuildTurnContextInput, BuildTurnContextResult } from "@/lib/managed/live/agent-chat-context.types";
+export type {
+  BuildTurnContextInput,
+  BuildTurnContextResult,
+} from "@/lib/managed/live/agent-chat-context.types";
 export {
   documentReleaseDestination,
   mergeTurnContextIntoUserText,
@@ -193,11 +196,16 @@ export const buildTurnContextEffect = (
             sources: ["vault"],
           })
         );
-        const timedOut = await new Promise<null>((resolve) => {
-          const timer = setTimeout(() => resolve(null), RECALL_TIMEOUT_MS);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), RECALL_TIMEOUT_MS);
           timer.unref?.();
         });
-        return Promise.race([recallPromise, timedOut]);
+        try {
+          return await Promise.race([recallPromise, timedOut]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
       },
       catch: () => null,
     }).pipe(Effect.catch(() => Effect.succeed(null)));
@@ -267,7 +275,8 @@ export const buildTurnContextEffect = (
     }
 
     yield* Effect.tryPromise({
-      try: () => markReturnedPrivateNotes({ vault, notes: allowed.map((n) => ({ markdown: n.markdown })) }),
+      try: () =>
+        markReturnedPrivateNotes({ vault, notes: allowed.map((n) => ({ markdown: n.markdown })) }),
       catch: () => undefined,
     }).pipe(Effect.ignore);
 
@@ -290,14 +299,16 @@ export const buildTurnContextEffect = (
       withheld,
       error: null,
     };
-  }).pipe(Effect.catch(() =>
-    Effect.succeed({
-      contextText: null,
-      sources: [],
-      withheld: 0,
-      error: MEMORY_UNAVAILABLE_MESSAGE,
-    })
-  ));
+  }).pipe(
+    Effect.catch(() =>
+      Effect.succeed({
+        contextText: null,
+        sources: [],
+        withheld: 0,
+        error: MEMORY_UNAVAILABLE_MESSAGE,
+      })
+    )
+  );
 
 /** IFC labels from notes actually included in the context (for session taint, step 3). */
 export async function sessionIfcLabelsFromTurnSources(input: {
