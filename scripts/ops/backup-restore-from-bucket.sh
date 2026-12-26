@@ -76,7 +76,7 @@ psql "${TARGET_PG_URL}" -v ON_ERROR_STOP=1 -f "${SQL_FILE}" >/dev/null
 
 log "Restoring CLAWQL_HOME into ${TARGET_HOME}..."
 mkdir -p "${TARGET_HOME}"
-tar -xzf "${EXTRACT_DIR}/clawql-home.tar.gz" -C "${TARGET_HOME}"
+tar --no-overwrite-dir --no-same-owner -xzf "${EXTRACT_DIR}/clawql-home.tar.gz" -C "${TARGET_HOME}"
 
 log "Replaying erasure tombstones from bucket ${CLAWQL_BACKUP_BUCKET} (timestamp-scoped to manifest.json)..."
 CLAWQL_HOME="${TARGET_HOME}" \
