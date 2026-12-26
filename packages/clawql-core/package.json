@@ -44,7 +44,7 @@
   },
   "dependencies": {
     "clawql-merkle": "0.1.0",
-    "effect": "4.0.0",
+    "effect": "4.2.1",
     "pg": "8.23.0",
     "undici": "6.29.1"
   },

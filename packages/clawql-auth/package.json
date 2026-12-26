@@ -55,7 +55,7 @@
     "@types/express": "^5.0.6",
     "clawql-core": "0.1.0",
     "clawql-gdp": "0.1.0",
-    "effect": "4.0.0",
+    "effect": "4.2.1",
     "express-rate-limit": "^8.7.0",
     "jose": "^6.2.12"
   },
