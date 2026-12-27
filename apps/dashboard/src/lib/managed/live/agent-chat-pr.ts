@@ -884,7 +884,11 @@ export const requestOpenAgentChatPullRequestEffect = (input: {
     const formatFileList = (list: readonly string[]): string =>
       `${list.slice(0, 10).join(", ")}${list.length > 10 ? `, +${list.length - 10} more` : ""}`;
     const followUpNote = isFollowUpPush
-      ? ` — New changes in this push: ${formatFileList(effectiveNewFiles)}; Total PR files: ${formatFileList(files)}`
+      ? ` — New changes in this push: ${
+          effectiveNewFiles.length > 0
+            ? formatFileList(effectiveNewFiles)
+            : "(merged latest base branch)"
+        }; Total PR files: ${formatFileList(files)}`
       : "";
     const skippedNote =
       skippedSymlinks.length > 0 ? ` (omitted symlinks: ${formatFileList(skippedSymlinks)})` : "";

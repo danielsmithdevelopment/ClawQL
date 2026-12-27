@@ -390,6 +390,21 @@ function resolveMergeBaseWithRemoteBase(
   return mb;
 }
 
+/**
+ * Check whether `ancestorCommit` is already an ancestor of `descendantCommit`.
+ * In a git DAG, `A` is an ancestor of `B` iff `git merge-base A B` equals `A`.
+ */
+function isCommitAncestorOf(
+  record: SafeGitRecord,
+  ancestorCommit: string,
+  descendantCommit: string,
+  env?: NodeJS.ProcessEnv
+): boolean {
+  if (ancestorCommit.toLowerCase() === descendantCommit.toLowerCase()) return true;
+  const mb = runPushSafeGit(record, ["merge-base", ancestorCommit, descendantCommit], env).trim();
+  return mb.toLowerCase() === ancestorCommit.toLowerCase();
+}
+
 /** Map of tracked symlink path -> blob SHA in `baseCommit` (mode 120000). */
 function readTrackedSymlinksInCommit(
   record: SafeGitRecord,
@@ -573,27 +588,34 @@ export type PrepareWorktreePullRequestResult = {
   readonly baseBranch: string;
   readonly remoteBaseCommit: string;
   readonly mergeBaseCommit: string;
+  /** First parent of the prepared commit (`mergeBaseCommit` on first push, `lastPushedCommit` on follow-up). */
   readonly parentCommit: string;
+  /** All parents of the prepared commit (`[lastPushedCommit, mergeBaseCommit]` when merge base advanced since last push). */
+  readonly parentCommits: readonly string[];
   readonly commitHash: string;
   readonly treeHash: string;
   /** Total PR files changed vs mergeBaseCommit. */
   readonly files: readonly string[];
-  /** Files changed in this push (vs lastPushedCommit on follow-up pushes, or equal to `files` on first push). */
+  /** Files changed in this push (vs lastPushedCommit on follow-up pushes, excluding untouched merged base files). */
   readonly newFiles: readonly string[];
   readonly isFollowUpPush: boolean;
   readonly skippedSymlinks: readonly string[];
 };
 
 /**
- * Prepare ONE single squashed commit (`commitHash` + `treeHash` + non-empty
- * sorted `files` + `newFiles` + `skippedSymlinks`):
+ * Prepare ONE single commit (`commitHash` + `treeHash` + non-empty sorted
+ * `files` + `newFiles` + `skippedSymlinks`):
  * - First push: sole parent is `mergeBaseCommit = merge-base(remoteBaseCommit, HEAD)`
  *   so teammate commits merged to `main` after the thread started are NEVER reverted,
  *   intermediate agent commits (hidden history) NEVER leave the computer, and moved
  *   local `origin/<base>` refs can NEVER hide files.
- * - Follow-up push to the same thread-owned branch: sole parent is this thread's
- *   `lastPushedCommit` so the second push is a clean fast-forward (never `--force`).
- * - Tracked symlinks from the base commit are preserved untouched instead of deleted.
+ * - Follow-up push to the same thread-owned branch: first parent is this thread's
+ *   `lastPushedCommit` so the push is a clean fast-forward (never `--force`). If
+ *   `mergeBaseCommit` has advanced since `lastPushedCommit` (the agent merged newer
+ *   commits from the base branch into its worktree), the commit has TWO parents
+ *   `[lastPushedCommit, mergeBaseCommit]` so GitHub's PR diff shows ONLY the agent's
+ *   approved files and never teammate commits from the base branch.
+ * - Tracked symlinks from `mergeBaseCommit` are preserved untouched instead of deleted.
  */
 export function prepareWorktreePullRequest(
   input: PrepareWorktreePullRequestInput
@@ -628,8 +650,13 @@ export function prepareWorktreePullRequest(
   // Resolve real remote base directly from <pushUrl>, then compute merge-base with HEAD.
   const remoteBaseCommit = resolveRemoteBaseCommitFromPushUrl(record, pushUrl, effectiveBase, env);
   const mergeBaseCommit = resolveMergeBaseWithRemoteBase(record, remoteBaseCommit, env);
-  const parentCommit = remoteBranchSha ?? mergeBaseCommit;
   const isFollowUpPush = Boolean(remoteBranchSha);
+  const needsMergeBaseSecondParent =
+    Boolean(remoteBranchSha) && !isCommitAncestorOf(record, mergeBaseCommit, remoteBranchSha!, env);
+  const parentCommit = remoteBranchSha ?? mergeBaseCommit;
+  const parentCommits: readonly string[] = needsMergeBaseSecondParent
+    ? [remoteBranchSha!, mergeBaseCommit]
+    : [parentCommit];
 
   const { treeHash, skippedSymlinks } = buildTempPrTree(record, mergeBaseCommit, env);
 
@@ -650,9 +677,19 @@ export function prepareWorktreePullRequest(
       ["diff-tree", "-r", "--name-only", "-z", remoteBranchSha, treeHash],
       env
     );
-    newFiles = [...new Set(splitNul(deltaDiffRaw).filter(Boolean))].sort();
-    if (newFiles.length === 0) {
-      throw new Error("There are no new changes since the last push to this pull request branch.");
+    const rawDelta = [...new Set(splitNul(deltaDiffRaw).filter(Boolean))].sort();
+    if (needsMergeBaseSecondParent) {
+      // Exclude files that only differ from remoteBranchSha because newer commits from
+      // the base branch (mergeBaseCommit) were merged in untouched by the agent.
+      const totalSet = new Set(files);
+      newFiles = rawDelta.filter((file) => totalSet.has(file));
+    } else {
+      newFiles = rawDelta;
+      if (newFiles.length === 0) {
+        throw new Error(
+          "There are no new changes since the last push to this pull request branch."
+        );
+      }
     }
   } else {
     newFiles = [...files];
@@ -662,7 +699,7 @@ export function prepareWorktreePullRequest(
   const message = input.commitMessage.trim() || "Agent Chat changes";
   const commitHash = runPushSafeGit(
     record,
-    ["commit-tree", treeHash, "-p", parentCommit, "-m", message],
+    ["commit-tree", treeHash, ...parentCommits.flatMap((parent) => ["-p", parent]), "-m", message],
     commitEnv
   ).trim();
   if (!isSafeGitObjectName(commitHash)) {
@@ -681,6 +718,7 @@ export function prepareWorktreePullRequest(
     remoteBaseCommit,
     mergeBaseCommit,
     parentCommit,
+    parentCommits,
     commitHash,
     treeHash,
     files,
@@ -769,26 +807,38 @@ export function pushWorktreeBranch(input: PushWorktreeBranchInput): PushWorktree
     throw new Error("Approved commit tree hash no longer matches.");
   }
 
-  // Verify the approved commit has ONE sole parent matching either:
-  // - mergeBaseCommit (first push or idempotent retry of the same commitHash), OR
-  // - remoteBranchSha (follow-up fast-forward push onto this thread's last pushed commit).
+  // Verify the approved commit parents match the expected lineage:
+  // - First push: [mergeBaseCommit]
+  // - Follow-up fast-forward push (merge base unchanged): [remoteBranchSha]
+  // - Follow-up fast-forward push after merging newer base commits: [remoteBranchSha, mergeBaseCommit]
+  // - Idempotent retry of an already-pushed commit (commitHash === remoteBranchSha): 1 or 2 parents.
   const parentLine = runPushSafeGit(
     record,
     ["rev-list", "--parents", "-n", "1", commitHash],
     env
   ).trim();
   const parentTokens = parentLine.split(/\s+/).filter(Boolean);
-  const soleParent = parentTokens.length === 2 ? (parentTokens[1] ?? "") : "";
+  const actualParents = parentTokens.slice(1);
   const isRetryOfAlreadyPushedCommit =
     Boolean(remoteBranchSha) && remoteBranchSha!.toLowerCase() === commitHash.toLowerCase();
-  const expectedParent = isRetryOfAlreadyPushedCommit
-    ? soleParent // Already verified as remoteBranchSha === commitHash; still require single parent.
-    : (remoteBranchSha ?? mergeBaseCommit);
+  const needsMergeBaseSecondParent =
+    !isRetryOfAlreadyPushedCommit &&
+    Boolean(remoteBranchSha) &&
+    !isCommitAncestorOf(record, mergeBaseCommit, remoteBranchSha!, env);
+  const expectedParents: readonly string[] = isRetryOfAlreadyPushedCommit
+    ? actualParents
+    : needsMergeBaseSecondParent
+      ? [remoteBranchSha!, mergeBaseCommit]
+      : [remoteBranchSha ?? mergeBaseCommit];
+  const validParentCount = isRetryOfAlreadyPushedCommit
+    ? actualParents.length === 1 || actualParents.length === 2
+    : actualParents.length === expectedParents.length;
   if (
-    parentTokens.length !== 2 ||
     parentTokens[0]?.toLowerCase() !== commitHash.toLowerCase() ||
-    !soleParent ||
-    soleParent.toLowerCase() !== expectedParent.toLowerCase()
+    !validParentCount ||
+    actualParents.some(
+      (parent, index) => parent.toLowerCase() !== expectedParents[index]?.toLowerCase()
+    )
   ) {
     throw new Error(
       "Approved pull request commit parent no longer matches the expected base or last pushed commit. Prepare and approve again."

@@ -815,4 +815,148 @@ describe("runner pull-request prepare & branch push on safe-git (T42 PR 3)", () 
     const linkTarget = runGit(bare, ["show", "refs/heads/feature-tracked-symlink:docs-link"]);
     expect(linkTarget).toBe("README.md");
   });
+
+  it("creates a two-parent merge commit [lastPushed, newMergeBase] when agent merges main before pushing again, so GitHub PR diff matches approval files 100%", async () => {
+    const { bare, project, env } = await setupLocalRemoteAndWorktree({
+      sessionId: "acs_tp_setup",
+    });
+
+    // Seed C0 on main with a.txt, teammate.txt, and tracked symlink team-link -> README.md.
+    await writeFile(join(project, "a.txt"), "a-v0\n", "utf8");
+    await writeFile(join(project, "teammate.txt"), "teammate-v0\n", "utf8");
+    runGit(project, ["add", "a.txt", "teammate.txt"]);
+    runGit(project, ["commit", "-m", "C0 base"]);
+    runGit(project, ["push", "origin", "main"]);
+    const baseC0 = runGit(bare, ["rev-parse", "refs/heads/main"]);
+
+    // Thread starts at C0.
+    const threadWorktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_tp_run",
+      env,
+    });
+    expect(runGit(threadWorktree, ["rev-parse", "HEAD"])).toBe(baseC0);
+
+    // Push #1: agent edits a.txt -> creates PR commit P1 with sole parent C0.
+    await writeFile(join(threadWorktree, "a.txt"), "a-v1-agent\n", "utf8");
+    runGit(threadWorktree, ["add", "a.txt"]);
+    runGit(threadWorktree, ["commit", "-m", "Agent edit a.txt"]);
+
+    const firstPrepared = prepareWorktreePullRequest({
+      sessionId: "acs_tp_run",
+      workspaceRoot: threadWorktree,
+      branch: "feature-merge-main",
+      commitMessage: "Push 1: update a.txt",
+      baseBranch: "main",
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(firstPrepared.parentCommits).toEqual([baseC0]);
+    expect(firstPrepared.files).toEqual(["a.txt"]);
+    expect(firstPrepared.newFiles).toEqual(["a.txt"]);
+
+    const firstPush = pushWorktreeBranch({
+      sessionId: "acs_tp_run",
+      workspaceRoot: threadWorktree,
+      branch: "feature-merge-main",
+      commitHash: firstPrepared.commitHash,
+      treeHash: firstPrepared.treeHash,
+      baseBranch: "main",
+      expectedFiles: firstPrepared.files,
+      expectedSkippedSymlinks: firstPrepared.skippedSymlinks,
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(firstPush.pushed).toBe(true);
+    const p1 = firstPrepared.commitHash;
+    expect(runGit(bare, ["rev-parse", "refs/heads/feature-merge-main"])).toBe(p1);
+
+    // Teammate merges C1 onto remote main editing teammate.txt, adding teammate-new.txt,
+    // and adding a new tracked symlink team-docs -> README.md.
+    const { symlink: makeSymlink } = await import("node:fs/promises");
+    const teammateClone = await mkdtemp(join(tmpdir(), "clawql-pr-twoparent-tm-"));
+    runGit(teammateClone, ["clone", bare, "."]);
+    runGit(teammateClone, ["config", "user.email", "teammate@example.com"]);
+    runGit(teammateClone, ["config", "user.name", "Teammate"]);
+    await writeFile(join(teammateClone, "teammate.txt"), "teammate-v1-from-main\n", "utf8");
+    await writeFile(join(teammateClone, "teammate-new.txt"), "teammate-added-file\n", "utf8");
+    await makeSymlink("README.md", join(teammateClone, "team-docs"));
+    runGit(teammateClone, ["add", "teammate.txt", "teammate-new.txt", "team-docs"]);
+    runGit(teammateClone, ["commit", "-m", "C1 teammate work on main"]);
+    runGit(teammateClone, ["push", "origin", "main"]);
+    const teammateC1 = runGit(bare, ["rev-parse", "refs/heads/main"]);
+
+    // Agent fetches & merges origin/main into its worktree, then edits b.txt.
+    runGit(threadWorktree, ["fetch", "origin", "main"]);
+    runGit(threadWorktree, ["merge", "--no-edit", "origin/main"]);
+    await writeFile(join(threadWorktree, "b.txt"), "b-v1-agent\n", "utf8");
+
+    // Push #2: prepare + approve + push to the same PR branch.
+    const secondPrepared = prepareWorktreePullRequest({
+      sessionId: "acs_tp_run",
+      workspaceRoot: threadWorktree,
+      branch: "feature-merge-main",
+      commitMessage: "Push 2: merge main and add b.txt",
+      baseBranch: "main",
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(secondPrepared.isFollowUpPush).toBe(true);
+    expect(secondPrepared.mergeBaseCommit).toBe(teammateC1);
+    expect(secondPrepared.parentCommit).toBe(p1);
+    expect(secondPrepared.parentCommits).toEqual([p1, teammateC1]);
+    // Approval lists ONLY the agent's files — NEVER teammate.txt, teammate-new.txt, or team-docs!
+    expect(secondPrepared.files).toEqual(["a.txt", "b.txt"]);
+    expect(secondPrepared.newFiles).toEqual(["b.txt"]);
+    expect(secondPrepared.skippedSymlinks).toEqual([]);
+
+    const secondPush = pushWorktreeBranch({
+      sessionId: "acs_tp_run",
+      workspaceRoot: threadWorktree,
+      branch: "feature-merge-main",
+      commitHash: secondPrepared.commitHash,
+      treeHash: secondPrepared.treeHash,
+      baseBranch: "main",
+      expectedFiles: secondPrepared.files,
+      expectedSkippedSymlinks: secondPrepared.skippedSymlinks,
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(secondPush.pushed).toBe(true);
+    const p2 = secondPrepared.commitHash;
+    expect(runGit(bare, ["rev-parse", "refs/heads/feature-merge-main"])).toBe(p2);
+
+    // Verify P2 has EXACTLY 2 parents [P1, C1] on the bare remote!
+    const p2Parents = runGit(bare, ["rev-list", "--parents", "-n", "1", p2]).split(/\s+/).slice(1);
+    expect(p2Parents).toEqual([p1, teammateC1]);
+
+    // Verify GitHub's PR "Files changed" (`git diff --name-only <merge-base(main, P2)> <P2>` and
+    // `git diff --name-only <remoteMain> <P2>`) lists ONLY a.txt and b.txt — matching approval 100%!
+    expect(runGit(bare, ["merge-base", "refs/heads/main", p2])).toBe(teammateC1);
+    const githubPrFiles = runGit(bare, ["diff", "--name-only", "refs/heads/main", p2])
+      .split("\n")
+      .filter(Boolean)
+      .sort();
+    expect(githubPrFiles).toEqual(["a.txt", "b.txt"]);
+    expect(githubPrFiles).toEqual(secondPrepared.files);
+
+    // Teammate's tracked symlink from C1 is preserved intact in P2!
+    const teamLinkEntry = runGit(bare, ["ls-tree", p2, "--", "team-docs"]);
+    expect(teamLinkEntry).toMatch(/^120000 blob [0-9a-f]{40}\tteam-docs$/);
+
+    // Idempotent retry of pushing P2 also succeeds!
+    const retryP2 = pushWorktreeBranch({
+      sessionId: "acs_tp_run",
+      workspaceRoot: threadWorktree,
+      branch: "feature-merge-main",
+      commitHash: p2,
+      treeHash: secondPrepared.treeHash,
+      baseBranch: "main",
+      expectedFiles: secondPrepared.files,
+      expectedSkippedSymlinks: secondPrepared.skippedSymlinks,
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(retryP2.pushed).toBe(true);
+  });
 });
