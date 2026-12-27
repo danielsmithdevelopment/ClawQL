@@ -2457,7 +2457,7 @@ export function getRegistryCoverageForNoteErasure(): CompanyDataNoteErasureCover
 }
 
 function escapeMdCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  return value.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 }
 
 function renderMdTable(headers: readonly string[], rows: readonly (readonly string[])[]): string[] {
