@@ -1,7 +1,8 @@
 # Build and push ClawQL container images (MCP, dashboard, Panguard bridge) to GitHub Container Registry (GHCR).
-# Weekly schedule (Sundays 06:00 UTC) keeps `latest` / `nightly` fresh; manual runs via workflow_dispatch;
-# path-filtered pushes to `main` (Docker/Helm/package files) also publish so Kyverno verifyImages can pull
-# immediately without waiting on cron. D3 signed kind enforces CLAWQL_SIGNED_MAX_IMAGE_AGE_HOURS (default 192h).
+# Daily schedule (06:00 UTC) keeps `latest` / `nightly` fresh while skipping any image whose contents did not
+# change since its last published `:nightly` revision on GHCR; manual runs via workflow_dispatch; path-filtered
+# pushes to `main` (Docker/Helm packaging) also publish so Kyverno verifyImages can pull without waiting on cron.
+# D3 signed kind enforces CLAWQL_SIGNED_MAX_IMAGE_AGE_HOURS (default 26h) behind the newest image-content commit.
 #
 # Golden-image pipeline (this workflow): same **repo** supply-chain gates as CI (**OSV-Scanner**, **Trivy** fs,
 # **Syft** SBOM artifact); **one BuildKit build** exports a **local OCI image layout** → **Trivy** scans it → **skopeo copy**
@@ -16,22 +17,16 @@ name: Docker publish
 
 on:
   schedule:
-    # Weekly (Sundays 06:00 UTC) + path-filtered pushes to main when Docker/packaging files change.
-    - cron: "0 6 * * 0"
+    # Daily 06:00 UTC — skips building/publishing any image with no content changes since its last published :nightly revision.
+    - cron: "0 6 * * *"
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - "docker/**"
-      - "Dockerfile*"
-      - ".dockerignore"
       - "apps/dashboard/Dockerfile"
       - "docker/panguard-mcp-bridge/Dockerfile"
       - "deploy/helm/clawql-mcp/**"
-      - "manifests/charts/**"
-      - "package.json"
-      - "package-lock.json"
-      - "packages/*/package.json"
       - ".github/workflows/docker-publish.yml"
       - "scripts/ci/docker-login-ghcr-retry.sh"
       - "scripts/ci/skopeo-copy-ghcr-retry.sh"
@@ -57,9 +52,133 @@ env:
   COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP: "^https://token\\.actions\\.githubusercontent\\.com.*"
 
 jobs:
+  # Incremental daily gate: on `schedule`, compare HEAD against each image's last published
+  # `:nightly` commit SHA on GHCR (OCI revision label → cosign githubWorkflowSha fallback)
+  # and skip rebuilding/publishing any image whose contents did not change.
+  changes:
+    name: Detect image-content changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      should_publish: ${{ steps.filter.outputs.should_publish }}
+      mcp: ${{ steps.filter.outputs.mcp }}
+      dashboard: ${{ steps.filter.outputs.dashboard }}
+      panguard: ${{ steps.filter.outputs.panguard }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - name: Install skopeo
+        if: github.event_name == 'schedule'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq skopeo
+
+      - name: Install Cosign
+        if: github.event_name == 'schedule'
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: v2.4.3
+
+      - id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+
+          if [ "${EVENT_NAME}" != "schedule" ]; then
+            echo "Event=${EVENT_NAME}: publishing all container images."
+            out should_publish true
+            out mcp true
+            out dashboard true
+            out panguard true
+            exit 0
+          fi
+
+          resolve_published_rev() {
+            local repo="$1"
+            local rev=""
+            rev="$(skopeo inspect "docker://${repo}:nightly" \
+              --format '{{ index .Labels "org.opencontainers.image.revision" }}' 2>/dev/null || true)"
+            if [ "${rev}" = "<no value>" ]; then
+              rev=""
+            fi
+            if [ -z "${rev}" ]; then
+              local digest
+              digest="$(skopeo inspect "docker://${repo}:nightly" --format '{{.Digest}}' 2>/dev/null || true)"
+              if [ -n "${digest}" ]; then
+                rev="$(
+                  cosign verify "${repo}@${digest}" \
+                    --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
+                    --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}" 2>/dev/null \
+                    | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          opt = (data[0].get("optional") or {}) if data else {}
+          print(opt.get("1.3.6.1.4.1.57264.1.3") or opt.get("githubWorkflowSha") or "")
+          ' 2>/dev/null || true
+                )"
+              fi
+            fi
+            printf '%s' "${rev}"
+          }
+
+          image_changed() {
+            local label="$1"
+            local repo="$2"
+            local re="$3"
+            local rev
+            rev="$(resolve_published_rev "${repo}")"
+            if [ -z "${rev}" ]; then
+              echo "${label}: could not resolve published :nightly revision → publishing (fail-safe)." >&2
+              echo true
+              return 0
+            fi
+            if ! git cat-file -e "${rev}^{commit}" 2>/dev/null || ! git merge-base --is-ancestor "${rev}" HEAD 2>/dev/null; then
+              echo "${label}: published :nightly revision ${rev} is not an ancestor of HEAD → publishing (fail-safe)." >&2
+              echo true
+              return 0
+            fi
+            local f
+            while IFS= read -r f; do
+              [ -z "${f}" ] && continue
+              if [[ "${f}" =~ ${re} ]]; then
+                echo "${label}: image content changed since ${rev} (matched ${f}) → publishing." >&2
+                echo true
+                return 0
+              fi
+            done < <(git diff --name-only "${rev}..HEAD")
+            echo "${label}: no image-affecting changes since published :nightly (${rev}) → skipping." >&2
+            echo false
+          }
+
+          MCP_RE='^(docker/|Dockerfile|\.dockerignore$|src/|packages/|providers/|bin/|scripts/|package\.json$|package-lock\.json$|tsconfig.*\.json$|vitest\.e2e\.config\.ts$|\.github/workflows/docker-publish\.yml$)'
+          DASH_RE='^(apps/dashboard/|packages/|\.dockerignore$|\.env\.example$|package\.json$|package-lock\.json$|tsconfig.*\.json$|scripts/kubernetes/provider-vault-key-catalog\.ts$|src/provider-vault/catalog\.ts$|\.github/workflows/docker-publish\.yml$)'
+          PANGUARD_RE='^(docker/panguard-mcp-bridge/|packages/panguard-mcp-bridge/|packages/mcp-grpc-transport/|package\.json$|package-lock\.json$|packages/[^/]+/package\.json$|\.github/workflows/docker-publish\.yml$)'
+
+          mcp="$(image_changed mcp "${IMAGE_NAME}" "${MCP_RE}")"
+          dashboard="$(image_changed dashboard "${DASHBOARD_IMAGE_NAME}" "${DASH_RE}")"
+          panguard="$(image_changed panguard "${PANGUARD_BRIDGE_IMAGE_NAME}" "${PANGUARD_RE}")"
+
+          should_publish=false
+          if [ "${mcp}" = "true" ] || [ "${dashboard}" = "true" ] || [ "${panguard}" = "true" ]; then
+            should_publish=true
+          fi
+
+          out should_publish "${should_publish}"
+          out mcp "${mcp}"
+          out dashboard "${dashboard}"
+          out panguard "${panguard}"
+
   # Mirrors `.github/workflows/ci.yml` **`supply-chain`**: repo lockfiles + manifests + SBOM before any push/sign.
   repo-supply-chain:
     name: Repo supply chain (OSV + Trivy fs + Syft SBOM)
+    needs: [changes]
+    if: needs.changes.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -93,7 +212,8 @@ jobs:
 
   build-push-mcp:
     name: Build and push
-    needs: [repo-supply-chain]
+    needs: [changes, repo-supply-chain]
+    if: needs.changes.outputs.mcp == 'true'
     runs-on: ubuntu-latest
     # OCI layout build regularly exceeds 60m on ubuntu-latest; a timeout cancel
     # leaves :nightly unpromoted and breaks D3 signed kind (stale pre-fail-fast image).
@@ -138,6 +258,8 @@ jobs:
             --file docker/Dockerfile \
             --target runtime \
             --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
             --output "type=oci,tar=false,dest=${DEST}" \
             --cache-from type=gha,scope=docker-publish-mcp \
             --cache-to type=gha,mode=max,scope=docker-publish-mcp \
@@ -218,7 +340,8 @@ jobs:
 
   build-push-dashboard:
     name: Build and push dashboard
-    needs: [repo-supply-chain]
+    needs: [changes, repo-supply-chain]
+    if: needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -270,6 +393,8 @@ jobs:
           docker buildx build \
             --file apps/dashboard/Dockerfile \
             --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
             --output "type=oci,tar=false,dest=${DEST}" \
             --cache-from type=gha,scope=docker-publish-dashboard \
             --cache-to type=gha,mode=max,scope=docker-publish-dashboard \
@@ -348,7 +473,8 @@ jobs:
 
   build-push-panguard-bridge:
     name: Build and push Panguard MCP bridge
-    needs: [repo-supply-chain]
+    needs: [changes, repo-supply-chain]
+    if: needs.changes.outputs.panguard == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -385,6 +511,8 @@ jobs:
           docker buildx build \
             --file docker/panguard-mcp-bridge/Dockerfile \
             --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
             --output "type=oci,tar=false,dest=${DEST}" \
             --cache-from type=gha,scope=docker-publish-panguard-bridge \
             --cache-to type=gha,mode=max,scope=docker-publish-panguard-bridge \

@@ -81,7 +81,7 @@ jobs.
   Before K2, signed mode prints `org.opencontainers.image.revision` / `Created`
   and fails early if the revision does not contain fail-fast
   `CLAWQL_SIGNED_MIN_IMAGE_SHA` (default `2cad86add…`) or the image is older
-  than `CLAWQL_SIGNED_MAX_IMAGE_AGE_HOURS` (default 192). K2 reads previous +
+  than `CLAWQL_SIGNED_MAX_IMAGE_AGE_HOURS` (default 26) behind the newest image-content commit. K2 reads previous +
   current logs (no `--tail`) and waits for at least one container restart
   before judging a missing credential line.
   **Fault-removal oracle:** `workflow_dispatch` with `run_fault_oracle=true`

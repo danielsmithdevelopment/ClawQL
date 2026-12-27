@@ -166,10 +166,12 @@ jobs:
           gateway=false
           d6b=false
           for f in "${files[@]+"${files[@]}"}"; do
-            if [[ "$f" =~ ^(src/|packages/|scripts/security/|scripts/formal/|docker/|Dockerfile|vitest\.e2e\.config\.ts$|package\.json$|package-lock\.json$|docs/security/|\.github/workflows/regulated-refusals\.yml$) ]]; then
+            # Gateway/core refusal scope: exact non-dashboard/non-desktop paths from this workflow's trigger list.
+            if [[ "$f" =~ ^(scripts/security/|src/composition/process-worm-host\.ts$|src/composition/regulated-profile\.ts$|src/http/mcp-http-auth-bind\.ts$|src/http/mcp-http-graphql-gate\.ts$|src/http/mcp-http-server\.ts$|src/http/webhooks/webhook-token-auth\.ts$|src/server-http\.ts$|packages/clawql-api/src/execute/resume-core\.ts$|packages/clawql-api/src/pending/|packages/clawql-inference/src/policy/local-only\.ts$|packages/clawql-audit/src/|packages/clawql-payments/src/x402/|packages/mcp-grpc-transport/|vitest\.e2e\.config\.ts$|docs/security/secure-defaults\.md$|docs/security/dynamic-pass-d6-wire-surfaces\.md$|\.github/workflows/regulated-refusals\.yml$|package\.json$|scripts/formal/ensure-tla2tools\.sh$) ]]; then
               gateway=true
             fi
-            if [[ "$f" =~ ^(apps/dashboard/|apps/desktop/|packages/|src/|scripts/security/|package\.json$|package-lock\.json$|\.github/workflows/regulated-refusals\.yml$) ]]; then
+            # D6b dashboard/desktop wire scope: dashboard/desktop paths + shared refusal packages/scripts/config.
+            if [[ "$f" =~ ^(apps/dashboard/|apps/desktop/|scripts/security/|packages/clawql-api/src/execute/resume-core\.ts$|packages/clawql-api/src/pending/|packages/clawql-audit/src/|packages/clawql-payments/src/x402/|package\.json$|\.github/workflows/regulated-refusals\.yml$) ]]; then
               d6b=true
             fi
           done

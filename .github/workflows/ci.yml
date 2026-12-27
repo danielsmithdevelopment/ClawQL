@@ -186,7 +186,7 @@ jobs:
           if match '^(apps/dashboard/|\.dockerignore$|scripts/kubernetes/provider-vault|src/provider-vault/)'; then dashboard=true; fi
           if match '^(docker/panguard-mcp-bridge/|packages/panguard-mcp-bridge/)'; then panguard=true; fi
           if match '^(docker/|Dockerfile|.*Dockerfile[^/]*$|\.dockerignore$|package\.json$|package-lock\.json$|packages/[^/]+/package\.json$|scripts/docker|scripts/dev/test-docker-mcp)'; then mcp_image=true; fi
-          if match '(^package\.json$|^package-lock\.json$|^packages/[^/]+/package\.json$|tsconfig.*\.json$|^turbo\.json$|^tsup\.config\.|^scripts/dev/test-npm-pack|^scripts/release/|^bin/)'; then npm_pack=true; fi
+          if match '(^package\.json$|^package-lock\.json$|^packages/[^/]+/package\.json$|^packages/[^/]+/tsup\.config\.|tsconfig.*\.json$|^turbo\.json$|^tsup\.config\.|^scripts/dev/test-npm-pack|^scripts/release/|^bin/)'; then npm_pack=true; fi
           if match '(^package\.json$|^package-lock\.json$|/package\.json$|/package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|requirements.*\.txt$|go\.sum$|Cargo\.lock$|Dockerfile|^\.trivyignore$|^osv-scanner\.toml$|^scripts/ci/write-security-scan-run-record\.mjs$)'; then supply_chain=true; fi
           if match '^(packages/clawql-ontology/|packages/clawql-memory/|docs/examples/ontology/|scripts/.*ontology)'; then ontology=true; fi
           if match '^(packages/clawql-audit/|packages/clawql-merkle/)'; then audit_wedge=true; fi
@@ -289,6 +289,9 @@ jobs:
 
       - name: Allowlisted state stores are not read straight from disk
         run: npm run check:state-direct-reads
+
+      - name: All Postgres integration tests are wired in workflows
+        run: npm run check:postgres-tests-in-workflows
 
       - name: Plan prices on the website and published docs match the price file (BILL-11)
         run: npm run check:pricing-catalog
@@ -629,15 +632,12 @@ jobs:
   # Streams celld evidence / smoke / full-stack live in streams-celld.yml
   # (path-filtered — not on every PR). See .github/workflows/streams-celld.yml.
 
-  # Merged lightweight static security & integrity checks (replaces 4 separate jobs:
-  # secret-scan, evidence-secret-scan, www-evidence-paths, providers-lock-verify).
-  # Gitleaks runs first on the clean checked-out tree before providers staging writes artifacts.
-  static-security-and-integrity:
-    name: Static security & integrity
-    needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.is_draft != 'true'
+  # Standalone secret scanning — ALWAYS runs unconditionally (even on Draft PRs
+  # and even when lint fails) so pushed secrets are caught immediately on every push.
+  secret-scan:
+    name: Secret scanning (Gitleaks + evidence)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       # actions/checkout@v7.0.0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -653,6 +653,17 @@ jobs:
         run: |
           node scripts/benchmarks/check-evidence-no-secrets.mjs --self-test
           node scripts/benchmarks/check-evidence-no-secrets.mjs
+
+  # Lightweight static integrity checks (merges www-evidence-paths + providers-lock-verify).
+  static-integrity:
+    name: Static integrity (WWW paths + providers lock)
+    needs: [changes, lint, workflow-scripts]
+    if: needs.changes.outputs.is_draft != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # actions/checkout@v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
       # Audit 11.03 — www lib must cite evidence paths that exist in-repo (thin; not 9.08 codegen).
       - name: WWW evidence paths (self-test + check cited artifact paths)
@@ -1320,6 +1331,7 @@ jobs:
             packages/clawql-auth/src/identity/store.postgres.integration.test.ts \
             src/composition/gateway-auth.postgres.integration.test.ts \
             packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts \
+            packages/clawql-payments/src/credits/ledger.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts
           (
             cd apps/dashboard &&
@@ -1327,6 +1339,7 @@ jobs:
               src/lib/managed/live/runners-postgres-race.test.ts \
               src/lib/managed/live/org-export.postgres.integration.test.ts \
               src/lib/managed/live/agent-session-journal.postgres.integration.test.ts \
+              src/lib/managed/live/t44-two-server.postgres.integration.test.ts \
               src/lib/managed/live/two-server.postgres.integration.test.ts \
               src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts
           )
@@ -1440,7 +1453,8 @@ jobs:
       - openbench-validate
       - ontology-lint
       - clawql-audit-standalone
-      - static-security-and-integrity
+      - secret-scan
+      - static-integrity
       - supply-chain
       - docs-astro-build
       - panguard-bridge-docker-smoke
