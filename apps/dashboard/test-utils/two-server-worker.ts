@@ -7,7 +7,11 @@
 import type { ConsoleToRunnerEnvelope } from "clawql-agents";
 import { createIssuedApiKeyStore } from "clawql-auth";
 import {
+  jsonObjectFileReadCountForTests,
+  listPostgresJsonObjectsByPrefixCallCountForTests,
   listPostgresJsonStatePathsCallCountForTests,
+  resetJsonObjectFileReadCountForTests,
+  resetListPostgresJsonObjectsByPrefixCallCountForTests,
   resetListPostgresJsonStatePathsCallCountForTests,
   resetStatePostgresPoolForTests,
   resolveStateNamespace,
@@ -45,6 +49,7 @@ import {
   takeRunnerControlResultEffect,
 } from "@/lib/managed/live/agent-chat-runner-control-store";
 import { readHostedTerminalChunksAfterEffect } from "@/lib/managed/live/agent-chat-terminal-store";
+import { deleteAgentChatSessionEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
   appendAgentChatMessage,
@@ -276,6 +281,14 @@ export type TwoServerWorkerCall =
       readonly orgId: string;
       readonly sessionId: string;
       readonly afterSeq?: number;
+    }
+  | {
+      readonly op: "deleteChatSession";
+      readonly orgId: string;
+      readonly sessionId: string;
+      readonly actorUserId: string;
+      readonly isAdmin?: boolean;
+      readonly hostedMode?: boolean;
     }
   | {
       readonly op: "sweepExpiredControlResults";
@@ -739,13 +752,35 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
         })
       );
 
-    case "readTerminalChunksAfter":
-      return Effect.runPromise(
+    case "readTerminalChunksAfter": {
+      resetListPostgresJsonObjectsByPrefixCallCountForTests();
+      resetJsonObjectFileReadCountForTests();
+      const result = await Effect.runPromise(
         readHostedTerminalChunksAfterEffect({
           orgId: call.orgId,
           sessionId: call.sessionId,
           afterSeq: call.afterSeq,
           env,
+        })
+      );
+      return result
+        ? {
+            ...result,
+            prefixQueryCalls: listPostgresJsonObjectsByPrefixCallCountForTests(),
+            fileReadCalls: jsonObjectFileReadCountForTests(),
+          }
+        : null;
+    }
+
+    case "deleteChatSession":
+      return Effect.runPromise(
+        deleteAgentChatSessionEffect({
+          orgId: call.orgId,
+          sessionId: call.sessionId,
+          actor: call.actorUserId,
+          actorUserId: call.actorUserId,
+          isAdmin: call.isAdmin === true,
+          env: call.hostedMode === true ? { ...env, CLAWQL_MANAGED_MULTI_TENANT: "1" } : env,
         })
       );
 

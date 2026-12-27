@@ -1508,6 +1508,7 @@ const applyOneEventEffect = (input: {
       // Do not return: let applyRunnerEnvelopeToSession update session.checkpointRef too if needed.
     }
     if (event.type === "terminal.output") {
+      if (input.session.deletedAt) return;
       yield* appendHostedTerminalOutputEffect({
         orgId: input.orgId,
         sessionId: input.session.id,
@@ -1535,22 +1536,24 @@ const applyOneEventEffect = (input: {
       return;
     }
     if (event.type === "terminal.closed") {
-      yield* recordHostedTerminalClosedEffect({
-        orgId: input.orgId,
-        sessionId: input.session.id,
-        ptyId: event.ptyId,
-        reason: event.reason,
-        exitCode: event.exitCode,
-        env: input.env,
-      }).pipe(
-        Effect.mapError(
-          () =>
-            new RunnerChannelError({
-              status: 503,
-              body: { error: "The channel is temporarily unavailable" },
-            })
-        )
-      );
+      if (!input.session.deletedAt) {
+        yield* recordHostedTerminalClosedEffect({
+          orgId: input.orgId,
+          sessionId: input.session.id,
+          ptyId: event.ptyId,
+          reason: event.reason,
+          exitCode: event.exitCode,
+          env: input.env,
+        }).pipe(
+          Effect.mapError(
+            () =>
+              new RunnerChannelError({
+                status: 503,
+                body: { error: "The channel is temporarily unavailable" },
+              })
+          )
+        );
+      }
       yield* setRunnerActiveTerminalEffect({
         orgId: input.orgId,
         runnerId: input.runnerId,

@@ -10,6 +10,9 @@
  *   and updates lightweight metadata (never rewriting the whole 256 KiB buffer).
  *   `pty_read(afterSeq)` reads and decrypts ONLY chunks with `seq > afterSeq`.
  */
+import { readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+
 import {
   RUNNER_TERMINAL_SCROLLBACK_MAX_CHARS,
   redactRunnerControlSecrets,
@@ -20,9 +23,15 @@ import {
   agentSessionOrgAad,
   decryptConnectionSecret,
   deleteJsonObjectFile,
+  deletePostgresJsonObjectsByPrefix,
   encryptConnectionSecret,
   isSafeAgentSessionId,
+  listPostgresJsonObjectsByPrefix,
+  orgIdFromStatePath,
   readJsonObjectFile,
+  relativeStatePath,
+  resolveStateHome,
+  shouldUsePostgresJsonState,
   updateJsonObject,
   writeJsonObjectFileAtomic,
 } from "clawql-core";
@@ -165,6 +174,24 @@ function terminalPathEffect(input: {
     return yield* resolveManagedStorePathEffect({
       orgId: input.orgId,
       segments: ["Dashboard", "agent-chat-terminals", `${sessionId}.json`],
+      env: input.env,
+    }).pipe(Effect.mapError((err) => new Error(err.detail ?? err.reason)));
+  });
+}
+
+function terminalChunksDirPathEffect(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string, Error> {
+  return Effect.gen(function* () {
+    const sessionId = yield* Effect.try({
+      try: () => assertSafeSessionId(input.sessionId),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return yield* resolveManagedStorePathEffect({
+      orgId: input.orgId,
+      segments: ["Dashboard", "agent-chat-terminal-chunks", sessionId],
       env: input.env,
     }).pipe(Effect.mapError((err) => new Error(err.detail ?? err.reason)));
   });
@@ -481,39 +508,88 @@ export const readHostedTerminalChunksAfterEffect = (input: {
     if (wanted.length === 0) {
       return { record, chunks: [], latestSeq: record.seq };
     }
+    const ptyId = record.ptyId;
+    const chunksDir: string = yield* terminalChunksDirPathEffect({
+      orgId: input.orgId,
+      sessionId,
+      env,
+    });
+    const probePath = join(chunksDir, `${ptyId}_1.json`);
     const chunks: HostedTerminalChunk[] = [];
-    for (const entry of wanted) {
-      const chunkPath: string = yield* terminalChunkPathEffect({
-        orgId: input.orgId,
-        sessionId,
-        ptyId: record.ptyId,
-        seq: entry.seq,
-        env,
-      });
-      const raw: Record<string, unknown> | null = yield* Effect.tryPromise({
-        try: () => readJsonObjectFile(chunkPath, env),
+    if (shouldUsePostgresJsonState(probePath, env)) {
+      // Single Postgres prefix query (uses idx_clawql_state_home_path_prefix) instead of N reads.
+      const home = resolveStateHome(env);
+      const stateOrgId = orgIdFromStatePath(probePath, home);
+      const prefix = `${relativeStatePath(chunksDir, home)}/${ptyId}_`;
+      const rows = yield* Effect.tryPromise({
+        try: () => listPostgresJsonObjectsByPrefix({ orgId: stateOrgId, pathPrefix: prefix, env }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
-      if (
-        !raw ||
-        raw.kind !== AGENT_CHAT_TERMINAL_CHUNK_KIND ||
-        raw.ptyId !== record.ptyId ||
-        typeof raw.encryptedData !== "string" ||
-        !raw.encryptedData.startsWith(CONNECTION_SECRETS_ENC_PREFIX)
-      ) {
-        continue;
+      const matching = rows
+        .map((row) => row.body)
+        .filter(
+          (
+            raw
+          ): raw is Record<string, unknown> & {
+            readonly seq: number;
+            readonly encryptedData: string;
+          } =>
+            raw.kind === AGENT_CHAT_TERMINAL_CHUNK_KIND &&
+            raw.ptyId === ptyId &&
+            typeof raw.seq === "number" &&
+            Number.isFinite(raw.seq) &&
+            raw.seq > afterSeq &&
+            typeof raw.encryptedData === "string" &&
+            raw.encryptedData.startsWith(CONNECTION_SECRETS_ENC_PREFIX)
+        )
+        .sort((a, b) => a.seq - b.seq);
+      for (const raw of matching) {
+        const seq = Math.floor(raw.seq);
+        const data: string = yield* Effect.try({
+          try: () =>
+            decryptConnectionSecret(
+              raw.encryptedData,
+              env,
+              terminalChunkAad(input.orgId, sessionId, ptyId, seq)
+            ),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        chunks.push({ seq, data });
       }
-      const encryptedData = raw.encryptedData;
-      const data: string = yield* Effect.try({
-        try: () =>
-          decryptConnectionSecret(
-            encryptedData,
-            env,
-            terminalChunkAad(input.orgId, sessionId, record.ptyId!, entry.seq)
-          ),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
-      chunks.push({ seq: entry.seq, data });
+    } else {
+      for (const entry of wanted) {
+        const chunkPath: string = yield* terminalChunkPathEffect({
+          orgId: input.orgId,
+          sessionId,
+          ptyId,
+          seq: entry.seq,
+          env,
+        });
+        const raw: Record<string, unknown> | null = yield* Effect.tryPromise({
+          try: () => readJsonObjectFile(chunkPath, env),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        if (
+          !raw ||
+          raw.kind !== AGENT_CHAT_TERMINAL_CHUNK_KIND ||
+          raw.ptyId !== ptyId ||
+          typeof raw.encryptedData !== "string" ||
+          !raw.encryptedData.startsWith(CONNECTION_SECRETS_ENC_PREFIX)
+        ) {
+          continue;
+        }
+        const encryptedData = raw.encryptedData;
+        const data: string = yield* Effect.try({
+          try: () =>
+            decryptConnectionSecret(
+              encryptedData,
+              env,
+              terminalChunkAad(input.orgId, sessionId, ptyId, entry.seq)
+            ),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        chunks.push({ seq: entry.seq, data });
+      }
     }
     const latestSeq = chunks.reduce((max, item) => Math.max(max, item.seq), record.seq);
     return { record, chunks, latestSeq };
@@ -934,6 +1010,67 @@ export const recordHostedTerminalClosedEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return result;
+  });
+
+/**
+ * Delete ALL hosted terminal data for a thread: every encrypted output chunk
+ * under `Dashboard/agent-chat-terminal-chunks/<sessionId>/` (single prefix
+ * delete in Postgres, directory cleanup on disk) AND the metadata row at
+ * `Dashboard/agent-chat-terminals/<sessionId>.json`.
+ */
+export const deleteHostedTerminalDataEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<{ readonly deletedMeta: boolean; readonly deletedChunks: number }, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const sessionId = input.sessionId.trim();
+    const metaPath: string = yield* terminalPathEffect({ orgId: input.orgId, sessionId, env });
+    const chunksDir: string = yield* terminalChunksDirPathEffect({
+      orgId: input.orgId,
+      sessionId,
+      env,
+    });
+    const probePath = join(chunksDir, "probe.json");
+
+    let deletedChunks = 0;
+    if (shouldUsePostgresJsonState(probePath, env)) {
+      const home = resolveStateHome(env);
+      const stateOrgId = orgIdFromStatePath(probePath, home);
+      const prefix = `${relativeStatePath(chunksDir, home)}/`;
+      deletedChunks = yield* Effect.tryPromise({
+        try: () =>
+          deletePostgresJsonObjectsByPrefix({
+            orgId: stateOrgId,
+            pathPrefix: prefix,
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    } else {
+      deletedChunks = yield* Effect.tryPromise({
+        try: async () => {
+          let count = 0;
+          try {
+            const entries = await readdir(chunksDir);
+            count = entries.filter((name) => name.endsWith(".json")).length;
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
+            throw err;
+          }
+          await rm(chunksDir, { recursive: true, force: true });
+          return count;
+        },
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+
+    const deletedMeta: boolean = yield* Effect.tryPromise({
+      try: () => deleteJsonObjectFile(metaPath, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return { deletedMeta, deletedChunks };
   });
 
 /**

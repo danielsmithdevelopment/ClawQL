@@ -1177,24 +1177,20 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         content: fileContent,
       });
 
-      // Runner pushes two terminal.output chunks to Server A.
+      // Runner pushes 12 terminal.output chunks to Server A.
+      const twelveEvents = Array.from({ length: 12 }, (_, idx) => {
+        const seq = idx + 1;
+        return runnerEnvelope(session.id, seq, {
+          type: "terminal.output",
+          ptyId: "pty_pg_two_srv",
+          data: `PG_CHUNK_LINE_${seq}\n`,
+          seq,
+        });
+      });
       await serverA.call({
         op: "applyRunnerEvents",
         token: paired.token,
-        envelopes: [
-          runnerEnvelope(session.id, 1, {
-            type: "terminal.output",
-            ptyId: "pty_pg_two_srv",
-            data: "FIRST_CHUNK_PG_LINE\n",
-            seq: 1,
-          }),
-          runnerEnvelope(session.id, 2, {
-            type: "terminal.output",
-            ptyId: "pty_pg_two_srv",
-            data: "SECOND_CHUNK_PG_LINE\n",
-            seq: 2,
-          }),
-        ],
+        envelopes: twelveEvents,
       });
 
       // Raw Postgres terminal chunk rows must hold ciphertext and ZERO plaintext!
@@ -1204,25 +1200,75 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         sql: `SELECT path, body FROM clawql_state WHERE home = $1 AND path LIKE $2 ORDER BY path`,
         params: [clusterKey, `orgs/${orgId}/Dashboard/agent-chat-terminal-chunks/${session.id}/%`],
       });
-      expect(chunkRows.rows).toHaveLength(2);
+      expect(chunkRows.rows).toHaveLength(12);
       const rawChunks = JSON.stringify(chunkRows.rows);
       expect(rawChunks).toContain("clawql-conn-v1:");
-      expect(rawChunks).not.toContain("FIRST_CHUNK_PG_LINE");
-      expect(rawChunks).not.toContain("SECOND_CHUNK_PG_LINE");
+      expect(rawChunks).not.toContain("PG_CHUNK_LINE_1");
+      expect(rawChunks).not.toContain("PG_CHUNK_LINE_12");
 
-      // Server B reads incrementally with afterSeq=1 and receives ONLY chunk 2!
-      const delta = await serverB.call<{
+      // Server B reads all 12 chunks in ONE single Postgres prefix query (0 per-chunk reads)!
+      const fullRead = await serverB.call<{
         chunks: Array<{ seq: number; data: string }>;
         latestSeq: number;
+        prefixQueryCalls: number;
+        fileReadCalls: number;
       } | null>({
         op: "readTerminalChunksAfter",
         orgId,
         sessionId: session.id,
-        afterSeq: 1,
+        afterSeq: 0,
+      });
+      expect(fullRead).not.toBeNull();
+      expect(fullRead?.latestSeq).toBe(12);
+      expect(fullRead?.chunks).toHaveLength(12);
+      expect(fullRead?.chunks.map((c) => c.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      expect(fullRead?.prefixQueryCalls).toBe(1);
+      // Only 1 readJsonObjectFile call for the metadata row — ZERO per-chunk reads!
+      expect(fullRead?.fileReadCalls).toBe(1);
+
+      // Server B reads incrementally with afterSeq=10 and receives ONLY chunks 11 and 12 in 1 query!
+      const delta = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+        latestSeq: number;
+        prefixQueryCalls: number;
+        fileReadCalls: number;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: session.id,
+        afterSeq: 10,
       });
       expect(delta).not.toBeNull();
-      expect(delta?.latestSeq).toBe(2);
-      expect(delta?.chunks).toEqual([{ seq: 2, data: "SECOND_CHUNK_PG_LINE\n" }]);
+      expect(delta?.latestSeq).toBe(12);
+      expect(delta?.chunks).toEqual([
+        { seq: 11, data: "PG_CHUNK_LINE_11\n" },
+        { seq: 12, data: "PG_CHUNK_LINE_12\n" },
+      ]);
+      expect(delta?.prefixQueryCalls).toBe(1);
+      expect(delta?.fileReadCalls).toBe(1);
+
+      // Deleting the thread on Server B removes ALL 12 terminal chunk rows AND the terminal metadata row from Postgres!
+      await serverB.call({
+        op: "deleteChatSession",
+        orgId,
+        sessionId: session.id,
+        actorUserId: ownerId,
+        hostedMode: true,
+      });
+      const chunksAfterDelete = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path LIKE $2`,
+        params: [clusterKey, `orgs/${orgId}/Dashboard/agent-chat-terminal-chunks/${session.id}/%`],
+      });
+      expect(chunksAfterDelete.rows).toHaveLength(0);
+      const metaAfterDelete = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [clusterKey, `orgs/${orgId}/Dashboard/agent-chat-terminals/${session.id}.json`],
+      });
+      expect(metaAfterDelete.rows).toHaveLength(0);
 
       // Neither server writes terminal metadata, chunks, or commands to disk.
       expect(

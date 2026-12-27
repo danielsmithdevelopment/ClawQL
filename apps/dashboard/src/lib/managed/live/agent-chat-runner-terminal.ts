@@ -39,6 +39,7 @@ import {
   requireRunnerSessionForControl,
 } from "@/lib/managed/live/agent-chat-runner-control";
 import {
+  deleteHostedTerminalDataEffect,
   readHostedTerminalChunksAfterEffect,
   readHostedTerminalStateEffect,
   recordHostedTerminalClosedEffect,
@@ -739,18 +740,28 @@ export const closeHostedAgentChatTerminalBestEffortEffect = (input: {
   readonly session: AgentChatSession;
   readonly reason: string;
   readonly enqueueCloseCommand?: boolean;
+  /** Delete all stored terminal chunks and metadata (used when a thread is deleted). */
+  readonly deleteData?: boolean;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, never> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const runnerId = input.session.runnerId?.trim() ?? "";
     const ownerUserId = input.session.createdByUserId?.trim() ?? "";
-    yield* recordHostedTerminalClosedEffect({
-      orgId: input.orgId,
-      sessionId: input.session.id,
-      reason: input.reason,
-      env,
-    }).pipe(Effect.orElseSucceed(() => null));
+    if (input.deleteData === true) {
+      yield* deleteHostedTerminalDataEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        env,
+      }).pipe(Effect.orElseSucceed(() => ({ deletedMeta: false, deletedChunks: 0 })));
+    } else {
+      yield* recordHostedTerminalClosedEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        reason: input.reason,
+        env,
+      }).pipe(Effect.orElseSucceed(() => null));
+    }
     if (!runnerId) return;
     yield* setRunnerActiveTerminalEffect({
       orgId: input.orgId,

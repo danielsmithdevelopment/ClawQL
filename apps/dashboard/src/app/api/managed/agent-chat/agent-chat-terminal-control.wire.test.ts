@@ -714,6 +714,48 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       expect(c2.hasActiveTerminal(archSession)).toBe(true);
       expect(c2.hasActiveTerminal(delSession)).toBe(true);
 
+      // Produce output chunks on delSession and confirm state + chunk files exist before deletion.
+      expect(
+        (
+          await POST(
+            makeReq("tok-owner", {
+              action: "pty_input",
+              sessionId: delSession,
+              data: "printf 'delete-cleanup-check\\n'\n",
+            })
+          )
+        ).status
+      ).toBe(200);
+      const delChunksDir = join(
+        home,
+        "orgs",
+        ORG,
+        "Dashboard",
+        "agent-chat-terminal-chunks",
+        delSession
+      );
+      const delMetaPath = join(
+        home,
+        "orgs",
+        ORG,
+        "Dashboard",
+        "agent-chat-terminals",
+        `${delSession}.json`
+      );
+      const chunkWaitDeadline = Date.now() + 5_000;
+      let chunksBeforeDelete: string[] = [];
+      while (Date.now() < chunkWaitDeadline) {
+        try {
+          chunksBeforeDelete = await readdir(delChunksDir);
+          if (chunksBeforeDelete.length > 0) break;
+        } catch {
+          // wait for chunk flush
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      expect(chunksBeforeDelete.length).toBeGreaterThanOrEqual(1);
+      expect(await readFile(delMetaPath, "utf8")).toContain(delSession);
+
       const archRes = await POST(
         makeReq("tok-owner", { action: "archive_session", sessionId: archSession })
       );
@@ -730,8 +772,18 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       ) {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
+      await f2();
       expect(c2.hasActiveTerminal(archSession)).toBe(false);
       expect(c2.hasActiveTerminal(delSession)).toBe(false);
+
+      // Deleting the thread must remove BOTH all terminal chunk files AND the terminal state file!
+      expect(
+        await Effect.runPromise(
+          readHostedTerminalStateEffect({ orgId: ORG, sessionId: delSession, env: process.env })
+        )
+      ).toBeNull();
+      await expect(readdir(delChunksDir)).rejects.toThrow();
+      await expect(readFile(delMetaPath, "utf8")).rejects.toThrow();
     } finally {
       await stop2();
     }

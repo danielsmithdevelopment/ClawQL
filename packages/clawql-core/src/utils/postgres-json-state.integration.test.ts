@@ -25,7 +25,10 @@ import {
   consumePostgresRateLimit,
   deleteExpiredControlResultRows,
   deleteExpiredPostgresJsonObjectsByPrefix,
+  deletePostgresJsonObjectsByPrefix,
   dropStateTableForTests,
+  listPostgresJsonObjectsByPrefix,
+  listPostgresJsonObjectsByPrefixCallCountForTests,
   listPostgresJsonStatePaths,
   listPostgresJsonStatePathsCallCountForTests,
   loadPostgresAuditChainRecords,
@@ -33,6 +36,7 @@ import {
   queryStateAsRoleForTests,
   readPostgresAuditChainTip,
   releaseStatePostgresTestLock,
+  resetListPostgresJsonObjectsByPrefixCallCountForTests,
   resetListPostgresJsonStatePathsCallCountForTests,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
@@ -1952,6 +1956,103 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
           env,
         })
       ).rejects.toMatchObject({ reason: expect.stringMatching(/permission denied/i) });
+    });
+  });
+
+  it("listPostgresJsonObjectsByPrefix and deletePostgresJsonObjectsByPrefix batch read and delete under tenant RLS", async () => {
+    await withHome(async (home) => {
+      const env = process.env;
+      const orgA = "org-prefix-a";
+      const orgB = "org-prefix-b";
+      for (let seq = 1; seq <= 6; seq += 1) {
+        await writeJsonObjectFileAtomic(
+          join(
+            home,
+            "orgs",
+            orgA,
+            "Dashboard",
+            "agent-chat-terminal-chunks",
+            "acs_batch",
+            `pty_1_${seq}.json`
+          ),
+          { seq, kind: "agent-chat-terminal-chunk", data: `chunk-${seq}` },
+          { env }
+        );
+      }
+      // Sibling session in same org and same session id in another org must not leak or be deleted.
+      await writeJsonObjectFileAtomic(
+        join(
+          home,
+          "orgs",
+          orgA,
+          "Dashboard",
+          "agent-chat-terminal-chunks",
+          "acs_other",
+          "pty_1_1.json"
+        ),
+        { seq: 1, kind: "agent-chat-terminal-chunk", data: "other-session" },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(
+          home,
+          "orgs",
+          orgB,
+          "Dashboard",
+          "agent-chat-terminal-chunks",
+          "acs_batch",
+          "pty_1_1.json"
+        ),
+        { seq: 1, kind: "agent-chat-terminal-chunk", data: "other-org" },
+        { env }
+      );
+
+      resetListPostgresJsonObjectsByPrefixCallCountForTests();
+      const rows = await listPostgresJsonObjectsByPrefix({
+        orgId: orgA,
+        pathPrefix: `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_batch/pty_1_`,
+        env,
+      });
+      expect(listPostgresJsonObjectsByPrefixCallCountForTests()).toBe(1);
+      expect(rows).toHaveLength(6);
+      expect(rows.map((row) => row.body.seq).sort((a, b) => Number(a) - Number(b))).toEqual([
+        1, 2, 3, 4, 5, 6,
+      ]);
+
+      // Tenant RLS prevents orgB from seeing orgA's prefix.
+      const crossOrgRows = await listPostgresJsonObjectsByPrefix({
+        orgId: orgB,
+        pathPrefix: `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_batch/`,
+        env,
+      });
+      expect(crossOrgRows).toEqual([]);
+
+      // Batch prefix delete removes all 6 chunks for orgA/acs_batch without touching sibling session or orgB.
+      const deleted = await deletePostgresJsonObjectsByPrefix({
+        orgId: orgA,
+        pathPrefix: `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_batch/`,
+        env,
+      });
+      expect(deleted).toBe(6);
+
+      const remainingA = await listPostgresJsonObjectsByPrefix({
+        orgId: orgA,
+        pathPrefix: `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_batch/`,
+        env,
+      });
+      expect(remainingA).toEqual([]);
+      const siblingA = await listPostgresJsonObjectsByPrefix({
+        orgId: orgA,
+        pathPrefix: `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_other/`,
+        env,
+      });
+      expect(siblingA).toHaveLength(1);
+      const untouchedB = await listPostgresJsonObjectsByPrefix({
+        orgId: orgB,
+        pathPrefix: `orgs/${orgB}/Dashboard/agent-chat-terminal-chunks/acs_batch/`,
+        env,
+      });
+      expect(untouchedB).toHaveLength(1);
     });
   });
 });

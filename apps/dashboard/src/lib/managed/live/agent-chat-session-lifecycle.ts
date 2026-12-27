@@ -578,7 +578,7 @@ export const deleteAgentChatSessionEffect = (input: {
       isAdmin: input.isAdmin,
       env: input.env,
     });
-    if (existing.runnerId && isHostedExecutionBlocked(input.env ?? process.env)) {
+    if (isHostedExecutionBlocked(input.env ?? process.env)) {
       const { closeHostedAgentChatTerminalBestEffortEffect } = yield* Effect.promise(
         () => import("@/lib/managed/live/agent-chat-runner-terminal")
       );
@@ -587,8 +587,11 @@ export const deleteAgentChatSessionEffect = (input: {
         session: existing,
         reason: "Thread deleted.",
         enqueueCloseCommand: false,
+        deleteData: true,
         env: input.env,
       });
+    }
+    if (existing.runnerId && isHostedExecutionBlocked(input.env ?? process.env)) {
       yield* enqueueHostedRunnerControlEffect({
         orgId: input.orgId,
         session: existing,

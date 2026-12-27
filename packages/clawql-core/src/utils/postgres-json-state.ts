@@ -1096,6 +1096,73 @@ export async function takePostgresJsonObject(
   });
 }
 
+export type PostgresJsonPrefixRow = {
+  readonly path: string;
+  readonly body: Record<string, unknown>;
+};
+
+/**
+ * Read all JSON object rows under `pathPrefix` for `(home, orgId)` in a single
+ * Postgres query leveraging `idx_clawql_state_home_path_prefix`. Runs under
+ * tenant/system RLS.
+ */
+export async function listPostgresJsonObjectsByPrefix(input: {
+  readonly orgId: string | null;
+  readonly pathPrefix: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PostgresJsonPrefixRow[]> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const prefix = input.pathPrefix.trim();
+    if (!prefix) return [];
+    const orgId = input.orgId?.trim() || null;
+    listPostgresJsonObjectsByPrefixCalls += 1;
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query<{ path: string; body: unknown }>(
+        `SELECT path, body
+         FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND starts_with(path, $2)
+         ORDER BY path`,
+        [homeKey, prefix]
+      );
+      return result.rows.map((row) => ({
+        path: row.path,
+        body: parseBody(row.path, row.body),
+      }));
+    });
+  });
+}
+
+/**
+ * Delete all JSON object rows under `pathPrefix` for `(home, orgId)` in a
+ * single Postgres query leveraging `idx_clawql_state_home_path_prefix`. Runs
+ * under tenant/system RLS.
+ */
+export async function deletePostgresJsonObjectsByPrefix(input: {
+  readonly orgId: string | null;
+  readonly pathPrefix: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const prefix = input.pathPrefix.trim();
+    if (!prefix) return 0;
+    const orgId = input.orgId?.trim() || null;
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND starts_with(path, $2)`,
+        [homeKey, prefix]
+      );
+      return result.rowCount ?? 0;
+    });
+  });
+}
+
 /**
  * Delete JSON object rows under `pathPrefix` whose top-level ISO-8601
  * `body->>'expiresAt'` timestamp is at or before `nowIso`.
@@ -1223,9 +1290,21 @@ export function listPostgresJsonStatePathsCallCountForTests(): number {
   return listPostgresJsonStatePathsCalls;
 }
 
+let listPostgresJsonObjectsByPrefixCalls = 0;
+
 /** Test-only: reset the `listPostgresJsonStatePaths` counter. */
 export function resetListPostgresJsonStatePathsCallCountForTests(): void {
   listPostgresJsonStatePathsCalls = 0;
+}
+
+/** Test-only: number of `listPostgresJsonObjectsByPrefix` calls since last reset. */
+export function listPostgresJsonObjectsByPrefixCallCountForTests(): number {
+  return listPostgresJsonObjectsByPrefixCalls;
+}
+
+/** Test-only: reset the `listPostgresJsonObjectsByPrefix` counter. */
+export function resetListPostgresJsonObjectsByPrefixCallCountForTests(): void {
+  listPostgresJsonObjectsByPrefixCalls = 0;
 }
 
 /**
