@@ -17,3 +17,7 @@ export * from "./visibility/change-visibility.js";
 export * from "./visibility/admin-private.js";
 export * from "./visibility/note-id.js";
 export * from "./visibility/catalog-redact.js";
+export {
+  assertHostedMemoryVectorBackendAllowed,
+  assertHostedMemoryVectorBackendAllowedEffect,
+} from "./embedding/embedding.js";
