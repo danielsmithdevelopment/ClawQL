@@ -18,7 +18,16 @@ import {
 } from "clawql-memory/edit/ifc-note-labels";
 import { executeMemoryIngestCore } from "clawql-memory/ingest/ingest";
 import { slugifyTitle } from "clawql-memory/ingest/slug";
-import { formatPageMarkedText } from "clawql-memory/recall/recall";
+import {
+  convertViaDoclingEffect,
+  extractOfficeDocumentSync,
+  formatLocationMarkedText,
+  formatPageMarkedText,
+  OfficeDocumentError,
+  resolveConfiguredDoclingBaseUrl,
+  SCAN_DERIVED_TEXT_NOTICE,
+  type OfficeExtractOptions,
+} from "clawql-memory/recall/recall";
 import { opaqueNoteIdForVaultPath } from "clawql-memory/visibility/admin-private";
 import {
   canReadNoteMarkdown,
@@ -36,12 +45,17 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
 import { enforceOrgPlanResource, recordOrgPlanUsage, releaseOrgMemory } from "clawql-payments";
 import {
+  CONVERTER_CONTAINER_EXTENSIONS,
+  DOCUMENT_UPLOAD_MAX_BYTES,
+  IMAGE_DOCUMENT_EXTENSIONS,
   isUnsafeInlineDocument,
+  OFFICE_DOCUMENT_EXTENSIONS,
   SUPPORTED_DOCUMENT_EXTENSIONS,
   SUPPORTED_DOCUMENT_MIME_TYPES,
 } from "@/lib/managed/document-upload-types";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { CLAWQL_TAINTED_TAG } from "@/lib/managed/live/memory-vault";
+import { inspectPdfPageCountIsolated } from "@/lib/managed/live/pdf-page-count-worker";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import {
   resolveDashboardManagedHomeEffect,
@@ -49,8 +63,8 @@ import {
 } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
-/** Default per-file cap (matches MCP `CLAWQL_MEMORY_INGEST_FILE_MAX_BYTES`). */
-export const MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT = 10_000_000;
+/** Default per-file cap: 50 MB (T44 step 6). */
+export const MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT = DOCUMENT_UPLOAD_MAX_BYTES;
 
 /**
  * Multipart MIME overhead allowance when checking Content-Length before parse.
@@ -66,9 +80,11 @@ export const MEMORY_CONSOLE_UPLOAD_IFC_LABELS = [
 
 export const MEMORY_CONSOLE_UPLOAD_FOLDER = "uploads";
 export const MEMORY_CONSOLE_DOCUMENTS_FOLDER = "Documents";
+export const MEMORY_CONSOLE_PAGE_IMAGES_FOLDER = "Documents/pages";
 export const PDF_MIN_READABLE_CHARS = 32;
 export const PDF_NEEDS_TEXT_RECOGNITION_STATUS = "Needs text recognition";
 export const PDF_SCAN_CHAT_NOTICE = "This PDF is a scan and has not been read yet.";
+export { SCAN_DERIVED_TEXT_NOTICE };
 
 export const MEMORY_CONSOLE_UPLOAD_EXTENSIONS = SUPPORTED_DOCUMENT_EXTENSIONS;
 export const MEMORY_CONSOLE_UPLOAD_MIME_TYPES = SUPPORTED_DOCUMENT_MIME_TYPES;
@@ -120,6 +136,20 @@ export type ManagedMemoryUploadRecord = {
   readonly pagesRead?: number;
   readonly totalPages?: number;
   readonly notice?: string;
+  /** T43 visibility captured at upload time ("org" | "private"). */
+  readonly visibility?: "org" | "private";
+  /** T44: true when any text came from a scan or unreadable scan pages were detected. */
+  readonly fromScan?: boolean;
+  /** T44: 1-based page numbers that could not be read (never fabricated). */
+  readonly unreadablePages?: readonly number[];
+  /** T44: count of stored scan page pictures under `Documents/pages/<sha256>/`. */
+  readonly pageImageCount?: number;
+  /** T44: unit label for pages/slides/sheets/sections. */
+  readonly unitLabel?: "pages" | "slides" | "sheets" | "sections";
+  /** T24: true when marked `data:local-only`. */
+  readonly localOnly?: boolean;
+  /** T44: background conversion job id when uploaded through the job queue. */
+  readonly jobId?: string;
 };
 
 type UploadStore = {
@@ -320,8 +350,107 @@ export type BytesToIngestResult = {
   readonly truncated: boolean;
   readonly pagesRead?: number;
   readonly totalPages?: number;
+  readonly unitLabel?: "pages" | "slides" | "sheets" | "sections";
+  readonly fromScan?: boolean;
+  readonly unreadablePages?: readonly number[];
+  readonly pageImages?: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>;
   readonly notice?: string;
 };
+
+export const ISOLATED_CONVERTER_REQUIRED_ERROR =
+  "isolated_converter_required: Document reading requires an isolated converter container (DOCLING_BASE_URL).";
+
+/**
+ * In hosted multi-tenant mode, untrusted PDF, Office, and image files must NEVER
+ * unpack inside the Next.js console process — they require `DOCLING_BASE_URL`.
+ */
+export function isIsolatedConverterRequired(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.CLAWQL_REQUIRE_ISOLATED_CONVERTER === "1") return true;
+  if (env.CLAWQL_ALLOW_INPROCESS_CONVERTER === "1") return false;
+  if (env.CLAWQL_E2E_HARNESS === "1") return false;
+  return (
+    env.CLAWQL_CONSOLE_SURFACE === "managed" &&
+    env.CLAWQL_MANAGED_MULTI_TENANT === "1" &&
+    (env.NODE_ENV === "production" || env.CLAWQL_HOSTED_BILLING === "1")
+  );
+}
+
+const OLE2_MAGIC_HEADER = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] as const;
+
+function hasOle2Header(bytes: Uint8Array): boolean {
+  if (bytes.byteLength < OLE2_MAGIC_HEADER.length) return false;
+  for (let i = 0; i < OLE2_MAGIC_HEADER.length; i++) {
+    if (bytes[i] !== OLE2_MAGIC_HEADER[i]) return false;
+  }
+  return true;
+}
+
+function mimeForExt(ext: string): string {
+  switch (ext) {
+    case ".pdf":
+      return "application/pdf";
+    case ".docx":
+      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    case ".xlsx":
+      return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    case ".pptx":
+      return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".tif":
+    case ".tiff":
+      return "image/tiff";
+    default:
+      return "application/octet-stream";
+  }
+}
+
+export const PDF_DOCLING_BATCH_SIZE_DEFAULT = 10;
+
+export type PdfBatchProgress = {
+  readonly pagesProcessed: number;
+  readonly totalPages: number;
+  readonly completedPages: ReadonlyArray<{
+    readonly page: number;
+    readonly text: string;
+    readonly fromScan: boolean;
+  }>;
+  readonly unreadablePages: readonly number[];
+  /** 1-based page numbers whose page pictures were durably persisted for this job. */
+  readonly savedPageImageNumbers?: readonly number[];
+};
+
+export function getPdfDoclingBatchSize(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.CLAWQL_DOCLING_PDF_BATCH_SIZE?.trim();
+  if (!raw) return PDF_DOCLING_BATCH_SIZE_DEFAULT;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 1 && n <= 100 ? n : PDF_DOCLING_BATCH_SIZE_DEFAULT;
+}
+
+function groupContiguousPageRanges(pages: readonly number[]): Array<readonly [number, number]> {
+  const sorted = [...new Set(pages.filter((p) => Number.isFinite(p) && p >= 1))].sort(
+    (a, b) => a - b
+  );
+  if (sorted.length === 0) return [];
+  const ranges: Array<readonly [number, number]> = [];
+  let start = sorted[0]!;
+  let prev = start;
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i]!;
+    if (cur === prev + 1) {
+      prev = cur;
+    } else {
+      ranges.push([start, prev]);
+      start = cur;
+      prev = cur;
+    }
+  }
+  ranges.push([start, prev]);
+  return ranges;
+}
 
 export async function bytesToIngestDetails(input: {
   readonly ext: string;
@@ -329,22 +458,583 @@ export async function bytesToIngestDetails(input: {
   readonly bytes: Uint8Array;
   readonly maxPages?: number;
   readonly timeoutMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly signal?: AbortSignal;
+  readonly officeOptions?: OfficeExtractOptions;
+  readonly doclingFetchImpl?: typeof fetch;
+  /** Optional batch size override (default 10 pages per Docling call). */
+  readonly doclingBatchSize?: number;
+  /** Optional saved batch progress when resuming an interrupted long-PDF job. */
+  readonly resumeProgress?: PdfBatchProgress;
+  /**
+   * Called BEFORE `onBatchProgress` to durably persist rendered page pictures for the batch
+   * so a crash between picture save and progress save never loses pictures (Item #2).
+   */
+  readonly onSaveBatchPageImages?: (
+    batchPageImages: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>
+  ) => Promise<void> | void;
+  /** Called AFTER `onSaveBatchPageImages` so durable jobs commit progress & renew lease. */
+  readonly onBatchProgress?: (
+    progress: PdfBatchProgress,
+    batchPageImages: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>
+  ) => Promise<void> | void;
+  /** Optional loader restoring page pictures saved by earlier batches before a restart. */
+  readonly loadRestoredPageImages?: () => Promise<
+    ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>
+  >;
+  /** Optional PDF page count inspector override (tests). */
+  readonly inspectPageCountImpl?: (bytes: Uint8Array) => Promise<number | null>;
 }): Promise<BytesToIngestResult> {
+  const env = input.env ?? process.env;
+  const doclingUrl = resolveConfiguredDoclingBaseUrl(env);
+
+  if (
+    CONVERTER_CONTAINER_EXTENSIONS.has(input.ext) &&
+    !doclingUrl &&
+    isIsolatedConverterRequired(env)
+  ) {
+    throw new Error(ISOLATED_CONVERTER_REQUIRED_ERROR);
+  }
+
+  // Image uploads (PNG, JPEG, TIFF): always OCR through our isolated Docling container.
+  if (IMAGE_DOCUMENT_EXTENSIONS.has(input.ext)) {
+    if (doclingUrl) {
+      const docling = await Effect.runPromise(
+        convertViaDoclingEffect({
+          filename: input.filename,
+          bytes: input.bytes,
+          contentType: mimeForExt(input.ext),
+          doOcr: true,
+          env,
+          timeoutMs: input.timeoutMs,
+          signal: input.signal,
+          fetchImpl: input.doclingFetchImpl,
+        })
+      );
+      if (!docling.ok && docling.error && docling.error !== "docling_no_text") {
+        throw new Error(`Document converter error (${docling.error}).`);
+      }
+      const readableChars = docling.pages
+        .map((p) => p.text)
+        .join("")
+        .replace(/\s+/g, "").length;
+      const pageImages: Array<{ readonly page: number; readonly pngBytes: Uint8Array }> = [];
+      for (const p of docling.pages) {
+        if (p.imagePngBase64) {
+          pageImages.push({
+            page: p.page,
+            pngBytes: new Uint8Array(Buffer.from(p.imagePngBase64, "base64")),
+          });
+        }
+      }
+      if (pageImages.length === 0 && input.ext === ".png") {
+        pageImages.push({ page: 1, pngBytes: input.bytes });
+      }
+      if (readableChars === 0) {
+        const unreadable = docling.unreadablePages.length > 0 ? docling.unreadablePages : [1];
+        const stub = [
+          `Image upload: ${input.filename}`,
+          `Size: ${input.bytes.byteLength} bytes`,
+          "This image is a scan and no readable text was found.",
+          SCAN_DERIVED_TEXT_NOTICE,
+          `Could not read page(s): ${unreadable.join(", ")}.`,
+        ].join("\n");
+        return {
+          text: stub,
+          needsTextRecognition: true,
+          truncated: false,
+          pagesRead: docling.totalPages || 1,
+          totalPages: docling.totalPages || 1,
+          unitLabel: "pages",
+          fromScan: true,
+          unreadablePages: unreadable,
+          ...(pageImages.length > 0 ? { pageImages } : {}),
+          notice: SCAN_DERIVED_TEXT_NOTICE,
+        };
+      }
+      const markedBase = formatPageMarkedText(
+        docling.pages.map((p) => ({
+          page: p.page,
+          text: `${SCAN_DERIVED_TEXT_NOTICE}\n${p.text}`,
+        }))
+      );
+      const unreadableNotice =
+        docling.unreadablePages.length > 0
+          ? `Could not read page(s): ${docling.unreadablePages.join(", ")}.`
+          : undefined;
+      const text = [SCAN_DERIVED_TEXT_NOTICE, unreadableNotice, markedBase]
+        .filter(Boolean)
+        .join("\n\n");
+      return {
+        text,
+        needsTextRecognition: false,
+        truncated: false,
+        pagesRead: docling.pages.length,
+        totalPages: docling.totalPages || docling.pages.length,
+        unitLabel: "pages",
+        fromScan: true,
+        ...(docling.unreadablePages.length > 0 ? { unreadablePages: docling.unreadablePages } : {}),
+        ...(pageImages.length > 0 ? { pageImages } : {}),
+        notice: [SCAN_DERIVED_TEXT_NOTICE, unreadableNotice].filter(Boolean).join(" "),
+      };
+    }
+
+    // Local unconfigured dev/test fallback for images: honest Needs text recognition, never fabricates text.
+    const stub = [
+      `Image upload: ${input.filename}`,
+      `Size: ${input.bytes.byteLength} bytes`,
+      "This image requires OCR (configure DOCLING_BASE_URL).",
+      SCAN_DERIVED_TEXT_NOTICE,
+    ].join("\n");
+    return {
+      text: stub,
+      needsTextRecognition: true,
+      truncated: false,
+      pagesRead: 1,
+      totalPages: 1,
+      unitLabel: "pages",
+      fromScan: true,
+      unreadablePages: [1],
+      ...(input.ext === ".png" ? { pageImages: [{ page: 1, pngBytes: input.bytes }] } : {}),
+      notice: SCAN_DERIVED_TEXT_NOTICE,
+    };
+  }
+
+  // Office documents (.docx, .xlsx, .pptx): route through isolated Docling container when configured!
+  if (OFFICE_DOCUMENT_EXTENSIONS.has(input.ext)) {
+    if (hasOle2Header(input.bytes)) {
+      throw new OfficeDocumentError(
+        "password_protected",
+        "This Office file is password-protected or uses an encrypted legacy container and could not be read."
+      );
+    }
+
+    if (doclingUrl) {
+      const docling = await Effect.runPromise(
+        convertViaDoclingEffect({
+          filename: input.filename,
+          bytes: input.bytes,
+          contentType: mimeForExt(input.ext),
+          doOcr: false,
+          env,
+          timeoutMs: input.timeoutMs,
+          signal: input.signal,
+          fetchImpl: input.doclingFetchImpl,
+        })
+      );
+      if (!docling.ok) {
+        throw new Error(`Document converter failed (${docling.error ?? "no_text"}).`);
+      }
+
+      if (input.ext === ".docx" && docling.sections && docling.sections.length > 0) {
+        return {
+          text: formatLocationMarkedText(
+            docling.sections.map((s) => ({
+              kind: "heading" as const,
+              heading: s.heading,
+              text: s.text,
+            }))
+          ),
+          needsTextRecognition: false,
+          truncated: false,
+          pagesRead: docling.sections.length,
+          totalPages: docling.sections.length,
+          unitLabel: "sections",
+        };
+      }
+
+      if (input.ext === ".pptx") {
+        return {
+          text: formatLocationMarkedText(
+            docling.pages.map((p) => ({
+              kind: "slide" as const,
+              slide: p.page,
+              text: p.text,
+            }))
+          ),
+          needsTextRecognition: false,
+          truncated: false,
+          pagesRead: docling.pages.length,
+          totalPages: docling.totalPages || docling.pages.length,
+          unitLabel: "slides",
+        };
+      }
+
+      if (input.ext === ".xlsx") {
+        if (docling.sheetRows && docling.sheetRows.length > 0) {
+          const uniqueSheets = new Set(docling.sheetRows.map((r) => r.sheet));
+          return {
+            text: formatLocationMarkedText(
+              docling.sheetRows.map((r) => ({
+                kind: "sheet_row" as const,
+                sheet: r.sheet,
+                row: r.row,
+                text: r.text,
+              }))
+            ),
+            needsTextRecognition: false,
+            truncated: false,
+            pagesRead: uniqueSheets.size,
+            totalPages: Math.max(uniqueSheets.size, docling.totalPages || uniqueSheets.size),
+            unitLabel: "sheets",
+          };
+        }
+        const rowMarkers: Array<{
+          readonly kind: "sheet_row";
+          readonly sheet: string;
+          readonly row: number;
+          readonly text: string;
+        }> = [];
+        for (const p of docling.pages) {
+          const lines = p.text
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+          lines.forEach((line, idx) => {
+            rowMarkers.push({
+              kind: "sheet_row",
+              sheet: `Sheet${p.page}`,
+              row: idx + 1,
+              text: line,
+            });
+          });
+        }
+        return {
+          text: formatLocationMarkedText(rowMarkers),
+          needsTextRecognition: false,
+          truncated: false,
+          pagesRead: docling.pages.length,
+          totalPages: docling.totalPages || docling.pages.length,
+          unitLabel: "sheets",
+        };
+      }
+
+      return {
+        text: formatPageMarkedText(docling.pages.map((p) => ({ page: p.page, text: p.text }))),
+        needsTextRecognition: false,
+        truncated: false,
+        pagesRead: docling.pages.length,
+        totalPages: docling.totalPages || docling.pages.length,
+        unitLabel: "sections",
+      };
+    }
+
+    // Unconfigured single-host local dev / unit-test fallback (never runs in hosted mode).
+    const office = extractOfficeDocumentSync({
+      ext: input.ext as ".docx" | ".xlsx" | ".pptx",
+      bytes: input.bytes,
+      options: {
+        ...input.officeOptions,
+        timeoutMs: input.timeoutMs ?? input.officeOptions?.timeoutMs,
+      },
+    });
+    return {
+      text: office.markedText,
+      needsTextRecognition: false,
+      truncated: office.truncated,
+      pagesRead: office.unitCount,
+      totalPages: office.totalUnits,
+      unitLabel: office.unitLabel,
+      ...(office.notice ? { notice: office.notice } : {}),
+    };
+  }
+
+  // PDF uploads: route through isolated Docling container whenever DOCLING_BASE_URL is configured.
+  // Uses batched `page_range` (default 10 pages/call) with incremental progress callbacks AND
+  // two-pass scan detection: Pass 1 `do_ocr=false` extracts native text cleanly (so normal text
+  // pages with company logos are NEVER flagged as scans); Pass 2 `do_ocr=true` runs ONLY on
+  // pages yielding < PDF_MIN_READABLE_CHARS and marks ONLY those OCR'd pages with the scan notice.
   if (input.ext === ".pdf") {
+    if (doclingUrl) {
+      const pageLimit = input.maxPages ?? MEMORY_CONSOLE_PDF_MAX_PAGES_DEFAULT;
+      const batchSize = Math.max(1, input.doclingBatchSize ?? getPdfDoclingBatchSize(env));
+      const inspectFn = input.inspectPageCountImpl ?? inspectPdfPageCountIsolated;
+      const detectedPages = await inspectFn(input.bytes);
+      const totalPagesKnown = detectedPages ?? input.resumeProgress?.totalPages ?? null;
+      const maxEndPage =
+        totalPagesKnown !== null ? Math.min(totalPagesKnown, pageLimit) : pageLimit;
+
+      const completedByPage = new Map<
+        number,
+        { readonly page: number; readonly text: string; readonly fromScan: boolean }
+      >();
+      const unreadableSet = new Set<number>();
+      const pageImagesByPage = new Map<number, Uint8Array>();
+      const savedPageImageNumbers = new Set<number>(
+        input.resumeProgress?.savedPageImageNumbers ?? []
+      );
+
+      if (input.resumeProgress) {
+        for (const p of input.resumeProgress.completedPages) {
+          completedByPage.set(p.page, p);
+        }
+        for (const u of input.resumeProgress.unreadablePages) {
+          unreadableSet.add(u);
+        }
+      }
+
+      const processOneBatch = async (
+        range: readonly [number, number]
+      ): Promise<{
+        readonly pastEof: boolean;
+        readonly reachedFinalPage: boolean;
+        readonly effectiveEnd: number;
+        readonly totalPagesFromDocling: number;
+        readonly batchImages: Array<{ readonly page: number; readonly pngBytes: Uint8Array }>;
+      }> => {
+        const batchImages: Array<{ readonly page: number; readonly pngBytes: Uint8Array }> = [];
+        // Pass 1: fast native PDF text extraction (`doOcr: false`).
+        const pass1 = await Effect.runPromise(
+          convertViaDoclingEffect({
+            filename: input.filename,
+            bytes: input.bytes,
+            contentType: "application/pdf",
+            doOcr: false,
+            pageRange: range,
+            env,
+            timeoutMs: input.timeoutMs,
+            signal: input.signal,
+            fetchImpl: input.doclingFetchImpl,
+          })
+        );
+        if (
+          pass1.pastEndOfDocument ||
+          pass1.error === "docling_past_eof" ||
+          (range[0] > 1 && pass1.declaredPageCount === 0 && pass1.pages.length === 0)
+        ) {
+          return {
+            pastEof: true,
+            reachedFinalPage: true,
+            effectiveEnd: range[0] - 1,
+            totalPagesFromDocling: range[0] - 1,
+            batchImages,
+          };
+        }
+        if (!pass1.ok && pass1.error && pass1.error !== "docling_no_text") {
+          throw new Error(`Document converter error (${pass1.error}).`);
+        }
+
+        const pass1ByPage = new Map(pass1.pages.map((p) => [p.page, p]));
+        const batchStart = range[0];
+        // When `pageCount === null` (fallback batching), Docling's `maxDeclaredPage` tells us
+        // the exact last page in a partial final batch (e.g. pages 1..2 of [1,10] or 11..12 of [11,20]).
+        const declaredEnd =
+          typeof pass1.maxDeclaredPage === "number" &&
+          pass1.maxDeclaredPage >= batchStart &&
+          pass1.maxDeclaredPage < range[1]
+            ? pass1.maxDeclaredPage
+            : range[1];
+        const batchEnd = totalPagesKnown !== null ? range[1] : declaredEnd;
+        const noTextPages: number[] = [];
+
+        for (let p = batchStart; p <= batchEnd; p++) {
+          const hit = pass1ByPage.get(p);
+          const readableLen = hit ? hit.text.replace(/\s+/g, "").length : 0;
+          if (hit && readableLen >= PDF_MIN_READABLE_CHARS) {
+            // Normal native text page (even if it contains a company logo!) -> NOT a scan!
+            completedByPage.set(p, { page: p, text: hit.text, fromScan: false });
+            unreadableSet.delete(p);
+          } else {
+            noTextPages.push(p);
+          }
+        }
+
+        // Pass 2: run OCR (`doOcr: true`) ONLY on pages that had no embedded text in Pass 1.
+        for (const subRange of groupContiguousPageRanges(noTextPages)) {
+          const pass2 = await Effect.runPromise(
+            convertViaDoclingEffect({
+              filename: input.filename,
+              bytes: input.bytes,
+              contentType: "application/pdf",
+              doOcr: true,
+              pageRange: subRange,
+              env,
+              timeoutMs: input.timeoutMs,
+              signal: input.signal,
+              fetchImpl: input.doclingFetchImpl,
+            })
+          );
+          if (pass2.pastEndOfDocument || pass2.error === "docling_past_eof") {
+            continue;
+          }
+          if (!pass2.ok && pass2.error && pass2.error !== "docling_no_text") {
+            throw new Error(`Document converter error (${pass2.error}).`);
+          }
+          const pass2ByPage = new Map(pass2.pages.map((p) => [p.page, p]));
+          for (let p = subRange[0]; p <= subRange[1]; p++) {
+            const ocr = pass2ByPage.get(p);
+            if (ocr && ocr.text.replace(/\s+/g, "").length > 0) {
+              completedByPage.set(p, { page: p, text: ocr.text, fromScan: true });
+              unreadableSet.delete(p);
+              if (ocr.imagePngBase64) {
+                const pngBytes = new Uint8Array(Buffer.from(ocr.imagePngBase64, "base64"));
+                pageImagesByPage.set(p, pngBytes);
+                savedPageImageNumbers.add(p);
+                batchImages.push({ page: p, pngBytes });
+              }
+            } else {
+              unreadableSet.add(p);
+            }
+          }
+        }
+
+        return {
+          pastEof: false,
+          reachedFinalPage: totalPagesKnown === null && batchEnd < range[1],
+          effectiveEnd: batchEnd,
+          totalPagesFromDocling: Math.max(pass1.totalPages, batchEnd),
+          batchImages,
+        };
+      };
+
+      let observedTotalPages = totalPagesKnown ?? 0;
+
+      // Always batch in `batchSize` (default 10) page windows — even when `pageCount === null`
+      // (Item #1a fallback batching stops cleanly at the first partial or past-EOF batch!).
+      const resumeFrom = Math.max(0, input.resumeProgress?.pagesProcessed ?? 0);
+      for (let start = resumeFrom + 1; start <= maxEndPage; start += batchSize) {
+        if (input.signal?.aborted) {
+          throw new Error("job_cancelled");
+        }
+        const end = Math.min(maxEndPage, start + batchSize - 1);
+        const batchMeta = await processOneBatch([start, end]);
+        if (batchMeta.pastEof) {
+          if (observedTotalPages === 0 || observedTotalPages > start - 1) {
+            observedTotalPages = Math.max(observedTotalPages, start - 1);
+          }
+          break;
+        }
+        if (batchMeta.totalPagesFromDocling > observedTotalPages) {
+          observedTotalPages = batchMeta.totalPagesFromDocling;
+        }
+        // Item #2: Persist rendered page pictures STRICTLY BEFORE committing progress!
+        if (batchMeta.batchImages.length > 0 && input.onSaveBatchPageImages) {
+          await input.onSaveBatchPageImages(batchMeta.batchImages);
+        }
+        if (input.onBatchProgress) {
+          await input.onBatchProgress(
+            {
+              pagesProcessed: batchMeta.effectiveEnd,
+              totalPages: observedTotalPages || batchMeta.effectiveEnd,
+              completedPages: [...completedByPage.values()].sort((a, b) => a.page - b.page),
+              unreadablePages: [...unreadableSet].sort((a, b) => a - b),
+              savedPageImageNumbers: [...savedPageImageNumbers].sort((a, b) => a - b),
+            },
+            batchMeta.batchImages
+          );
+        }
+        if (batchMeta.reachedFinalPage) {
+          observedTotalPages = batchMeta.effectiveEnd;
+          break;
+        }
+      }
+
+      // Merge any durably saved page pictures from earlier batches (e.g. before a server restart).
+      if (input.loadRestoredPageImages) {
+        const restored = await input.loadRestoredPageImages();
+        for (const img of restored) {
+          if (!pageImagesByPage.has(img.page)) {
+            pageImagesByPage.set(img.page, img.pngBytes);
+          }
+        }
+      }
+      const pageImages = [...pageImagesByPage.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([page, pngBytes]) => ({ page, pngBytes }));
+
+      const finalTotalPages =
+        observedTotalPages ||
+        Math.max(...[...completedByPage.keys(), ...unreadableSet.values(), 0]);
+      const truncated = finalTotalPages > pageLimit;
+      const keptPages = [...completedByPage.values()]
+        .filter((p) => p.page <= pageLimit)
+        .sort((a, b) => a.page - b.page);
+      const unreadablePages = [...unreadableSet]
+        .filter((p) => p <= pageLimit)
+        .sort((a, b) => a - b);
+
+      const readableChars = keptPages
+        .map((p) => p.text)
+        .join("")
+        .replace(/\s+/g, "").length;
+      const truncationNotice =
+        truncated && finalTotalPages > 0
+          ? `Read pages 1–${pageLimit} of ${finalTotalPages} (page limit reached).`
+          : undefined;
+
+      if (readableChars < PDF_MIN_READABLE_CHARS) {
+        const stub = [
+          `PDF upload: ${input.filename}`,
+          `Size: ${input.bytes.byteLength} bytes`,
+          PDF_SCAN_CHAT_NOTICE,
+          SCAN_DERIVED_TEXT_NOTICE,
+          ...(unreadablePages.length > 0
+            ? [`Could not read page(s): ${unreadablePages.join(", ")}.`]
+            : []),
+        ].join("\n");
+        return {
+          text: stub,
+          needsTextRecognition: true,
+          truncated,
+          pagesRead: Math.min(finalTotalPages, pageLimit),
+          totalPages: finalTotalPages,
+          unitLabel: "pages",
+          fromScan: true,
+          unreadablePages,
+          ...(pageImages.length > 0 ? { pageImages } : {}),
+          notice: [PDF_SCAN_CHAT_NOTICE, truncationNotice].filter(Boolean).join(" "),
+        };
+      }
+
+      // Mark ONLY pages that actually came from Pass 2 OCR with SCAN_DERIVED_TEXT_NOTICE!
+      const markedBase = formatPageMarkedText(
+        keptPages.map((p) => ({
+          page: p.page,
+          text: p.fromScan ? `${SCAN_DERIVED_TEXT_NOTICE}\n${p.text}` : p.text,
+        }))
+      );
+      const anyPageFromScan = keptPages.some((p) => p.fromScan) || unreadablePages.length > 0;
+      const unreadableNotice =
+        unreadablePages.length > 0
+          ? `Could not read page(s): ${unreadablePages.join(", ")}.`
+          : undefined;
+      const scanBanner = anyPageFromScan ? SCAN_DERIVED_TEXT_NOTICE : undefined;
+      const marked = [scanBanner, unreadableNotice, markedBase].filter(Boolean).join("\n\n");
+      const noticeParts = [scanBanner, unreadableNotice, truncationNotice].filter(Boolean);
+      return {
+        text: marked,
+        needsTextRecognition: false,
+        truncated,
+        pagesRead: Math.min(finalTotalPages || keptPages.length, pageLimit),
+        totalPages: finalTotalPages || keptPages.length,
+        unitLabel: "pages",
+        ...(anyPageFromScan ? { fromScan: true } : {}),
+        ...(unreadablePages.length > 0 ? { unreadablePages } : {}),
+        ...(pageImages.length > 0 ? { pageImages } : {}),
+        ...(noticeParts.length > 0 ? { notice: noticeParts.join(" ") } : {}),
+      };
+    }
+
+    // Unconfigured single-host local dev / unit-test fallback (never runs in hosted mode).
     const extracted = await extractPdfPlaintext(input.bytes, {
       maxPages: input.maxPages,
       timeoutMs: input.timeoutMs,
     });
-    const readableChars = extracted.pages
-      .map((p) => p.text)
-      .join("")
-      .replace(/\s+/g, "").length;
     const truncationNotice =
       extracted.truncated && extracted.totalPages > 0
         ? extracted.pagesRead > 0
           ? `Read pages 1–${extracted.pagesRead} of ${extracted.totalPages} (page limit reached).`
           : `Read 0 of ${extracted.totalPages} pages (limit reached).`
         : undefined;
+
+    const unreadablePages = extracted.pages
+      .filter((p) => p.text.replace(/\s+/g, "").length < PDF_MIN_READABLE_CHARS)
+      .map((p) => p.page);
+
+    const readableChars = extracted.pages
+      .map((p) => p.text)
+      .join("")
+      .replace(/\s+/g, "").length;
 
     if (readableChars < PDF_MIN_READABLE_CHARS) {
       const partial = extracted.pages
@@ -356,29 +1046,44 @@ export async function bytesToIngestDetails(input: {
         `PDF upload: ${input.filename}`,
         `Size: ${input.bytes.byteLength} bytes`,
         PDF_SCAN_CHAT_NOTICE,
+        SCAN_DERIVED_TEXT_NOTICE,
+        ...(unreadablePages.length > 0
+          ? [`Could not read page(s): ${unreadablePages.join(", ")}.`]
+          : []),
         ...(partial ? [`Partial text: ${partial}`] : []),
       ].join("\n");
+      const notices = [PDF_SCAN_CHAT_NOTICE, truncationNotice].filter(Boolean);
       return {
         text: stub,
         needsTextRecognition: true,
         truncated: extracted.truncated,
         pagesRead: extracted.pagesRead,
         totalPages: extracted.totalPages,
-        notice: truncationNotice
-          ? `${PDF_SCAN_CHAT_NOTICE} ${truncationNotice}`
-          : PDF_SCAN_CHAT_NOTICE,
+        unitLabel: "pages",
+        fromScan: true,
+        unreadablePages,
+        notice: notices.join(" "),
       };
     }
 
     const nonEmptyPages = extracted.pages.filter((p) => p.text.trim().length > 0);
-    const marked = formatPageMarkedText(nonEmptyPages);
+    const markedBase = formatPageMarkedText(nonEmptyPages);
+    const unreadableNotice =
+      unreadablePages.length > 0
+        ? `Could not read page(s): ${unreadablePages.join(", ")}.`
+        : undefined;
+    const scanBanner = unreadablePages.length > 0 ? SCAN_DERIVED_TEXT_NOTICE : undefined;
+    const marked = [scanBanner, unreadableNotice, markedBase].filter(Boolean).join("\n\n");
+    const noticeParts = [scanBanner, unreadableNotice, truncationNotice].filter(Boolean);
     return {
       text: marked,
       needsTextRecognition: false,
       truncated: extracted.truncated,
       pagesRead: extracted.pagesRead,
       totalPages: extracted.totalPages,
-      notice: truncationNotice,
+      unitLabel: "pages",
+      ...(unreadablePages.length > 0 ? { fromScan: true, unreadablePages } : {}),
+      ...(noticeParts.length > 0 ? { notice: noticeParts.join(" ") } : {}),
     };
   }
 
@@ -523,6 +1228,38 @@ async function storeOriginalDocumentFile(input: {
   }
 }
 
+async function storeScanPageImages(input: {
+  readonly vault: string;
+  readonly sha256: string;
+  readonly pageImages: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>;
+}): Promise<number> {
+  if (input.pageImages.length === 0 || !/^[a-f0-9]{64}$/i.test(input.sha256)) return 0;
+  const dir = join(input.vault, MEMORY_CONSOLE_PAGE_IMAGES_FOLDER, input.sha256.toLowerCase());
+  await mkdir(dir, { recursive: true });
+  let count = 0;
+  for (const img of input.pageImages) {
+    if (!Number.isFinite(img.page) || img.page < 1 || img.pngBytes.byteLength === 0) continue;
+    const abs = join(dir, `page-${Math.floor(img.page)}.png`);
+    const tmp = `${abs}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    await writeFile(tmp, img.pngBytes, { mode: 0o600 });
+    await rename(tmp, abs);
+    count += 1;
+  }
+  return count;
+}
+
+async function removeScanPageImagesForSha(
+  vault: string,
+  sha256: string | undefined
+): Promise<void> {
+  const clean = sha256?.trim().toLowerCase() ?? "";
+  if (!/^[a-f0-9]{64}$/.test(clean)) return;
+  const root = resolve(vault, MEMORY_CONSOLE_PAGE_IMAGES_FOLDER);
+  const absDir = resolve(root, clean);
+  if (!absDir.startsWith(`${root}${sep}`)) return;
+  await rm(absDir, { recursive: true, force: true });
+}
+
 export const markManagedMemoryUploadErasedEffect = (input: {
   readonly orgId: string;
   readonly notePath: string;
@@ -555,7 +1292,10 @@ export const markManagedMemoryUploadErasedEffect = (input: {
         const absOriginal = resolve(vault, orig);
         if (!absOriginal.startsWith(`${docsRoot}${sep}`)) continue;
         yield* Effect.tryPromise({
-          try: () => rm(absOriginal, { force: true }),
+          try: async () => {
+            await rm(absOriginal, { force: true });
+            await removeScanPageImagesForSha(vault, rec.sha256);
+          },
           catch: () => undefined,
         }).pipe(Effect.ignore);
       }
@@ -625,8 +1365,37 @@ export type UploadManagedMemoryFileInput = {
   readonly env?: NodeJS.ProcessEnv;
   /** T43: default `org` ("Everyone in the company"). */
   readonly visibility?: "org" | "private";
+  /** T24: when true, stamps `data:local-only` on the vault note and upload record. */
+  readonly localOnly?: boolean;
+  /** T44: background job id when created via the document conversion job queue. */
+  readonly jobId?: string;
   /** Optional PDF extraction page cap override (tests). */
   readonly maxPdfPages?: number;
+  /** Optional Office extraction limit overrides (tests). */
+  readonly officeOptions?: OfficeExtractOptions;
+  /** Optional abort signal for cancellable background jobs. */
+  readonly signal?: AbortSignal;
+  /** Optional Docling fetch override (tests). */
+  readonly doclingFetchImpl?: typeof fetch;
+  /** Optional PDF Docling batch size override (default 10 pages/call). */
+  readonly doclingBatchSize?: number;
+  /** Optional saved batch progress when resuming an interrupted long-PDF job. */
+  readonly resumeProgress?: PdfBatchProgress;
+  /** Optional per-batch page-picture saver (runs BEFORE `onBatchProgress`, Item #2). */
+  readonly onSaveBatchPageImages?: (
+    batchPageImages: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>
+  ) => Promise<void> | void;
+  /** Optional per-batch progress callback (saves progress & renews lease). */
+  readonly onBatchProgress?: (
+    progress: PdfBatchProgress,
+    batchPageImages: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>
+  ) => Promise<void> | void;
+  /** Optional loader restoring page pictures saved by earlier batches before a restart. */
+  readonly loadRestoredPageImages?: () => Promise<
+    ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>
+  >;
+  /** Optional PDF page count inspector override (tests). */
+  readonly inspectPageCountImpl?: (bytes: Uint8Array) => Promise<number | null>;
   /** Optional ingest implementation override (tests). */
   readonly ingestImpl?: typeof executeMemoryIngestCore;
 };
@@ -697,6 +1466,16 @@ export const uploadManagedMemoryFileEffect = (
           filename,
           bytes: input.bytes,
           maxPages: input.maxPdfPages,
+          env,
+          signal: input.signal,
+          officeOptions: input.officeOptions,
+          doclingFetchImpl: input.doclingFetchImpl,
+          doclingBatchSize: input.doclingBatchSize,
+          resumeProgress: input.resumeProgress,
+          onSaveBatchPageImages: input.onSaveBatchPageImages,
+          onBatchProgress: input.onBatchProgress,
+          loadRestoredPageImages: input.loadRestoredPageImages,
+          inspectPageCountImpl: input.inspectPageCountImpl,
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
@@ -719,6 +1498,15 @@ export const uploadManagedMemoryFileEffect = (
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    const pageImageCount = yield* Effect.tryPromise({
+      try: () =>
+        storeScanPageImages({
+          vault,
+          sha256,
+          pageImages: details.pageImages ?? [],
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
 
     const cleanupOrphanedOriginalEffect = Effect.gen(function* () {
       const currentRecords = yield* readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
@@ -732,7 +1520,10 @@ export const uploadManagedMemoryFileEffect = (
       const absOriginal = resolve(vault, originalPath);
       if (!absOriginal.startsWith(`${docsRoot}${sep}`)) return;
       yield* Effect.tryPromise({
-        try: () => rm(absOriginal, { force: true }),
+        try: async () => {
+          await rm(absOriginal, { force: true });
+          await removeScanPageImagesForSha(vault, sha256);
+        },
         catch: () => undefined,
       }).pipe(Effect.ignore);
     });
@@ -784,7 +1575,10 @@ export const uploadManagedMemoryFileEffect = (
       yield* Effect.tryPromise({
         try: async () => {
           const raw = await readVaultTextFile(vault, notePath);
-          const stamped = stampConsoleUploadIfcLabels(raw);
+          let stamped = stampConsoleUploadIfcLabels(raw);
+          if (input.localOnly) {
+            stamped = setUploadLocalOnlyLabel(stamped, true);
+          }
           await writeVaultTextFileAtomic(vault, notePath, stamped);
         },
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -796,15 +1590,24 @@ export const uploadManagedMemoryFileEffect = (
         return yield* Effect.fail(new Error("uploader_required"));
       }
       const now = new Date();
+      const unitWord = details.unitLabel ?? "pages";
+      const unitSingular = unitWord.replace(/s$/, "");
       const metaParts = [
         classified.ext.replace(".", "").toUpperCase(),
         formatBytes(input.bytes.byteLength),
       ];
       if (details.truncated && details.totalPages && details.pagesRead !== undefined) {
-        metaParts.push(`Pages 1–${details.pagesRead} of ${details.totalPages}`);
+        metaParts.push(`${unitWord} 1–${details.pagesRead} of ${details.totalPages}`);
       } else if (details.totalPages && details.totalPages > 0) {
-        metaParts.push(`${details.totalPages} ${details.totalPages === 1 ? "page" : "pages"}`);
+        metaParts.push(
+          `${details.totalPages} ${details.totalPages === 1 ? unitSingular : unitWord}`
+        );
       }
+      const effectiveLabels = [
+        ...MEMORY_CONSOLE_UPLOAD_IFC_LABELS,
+        CLAWQL_TAINTED_TAG,
+        ...(input.localOnly ? [DATA_LOCAL_ONLY_LABEL] : []),
+      ];
       const upload: ManagedMemoryUploadRecord = {
         id: `up_${slugifyTitle(title)}_${now.getTime().toString(36)}_${randomBytes(3).toString("hex")}`,
         file: filename,
@@ -817,12 +1620,21 @@ export const uploadManagedMemoryFileEffect = (
         tone: details.needsTextRecognition || details.truncated ? "warn" : "ok",
         source: "people",
         notePath,
-        labels: [...MEMORY_CONSOLE_UPLOAD_IFC_LABELS, CLAWQL_TAINTED_TAG],
+        labels: effectiveLabels,
         sizeBytes: input.bytes.byteLength,
         contentType: (input.contentType ?? "").split(";")[0]?.trim() || classified.ext,
         originalPath,
         sha256,
         needsTextRecognition: details.needsTextRecognition,
+        visibility: input.visibility === "private" ? "private" : "org",
+        ...(input.localOnly ? { localOnly: true } : {}),
+        ...(input.jobId ? { jobId: input.jobId } : {}),
+        ...(details.fromScan ? { fromScan: true } : {}),
+        ...(details.unreadablePages && details.unreadablePages.length > 0
+          ? { unreadablePages: details.unreadablePages }
+          : {}),
+        ...(pageImageCount > 0 ? { pageImageCount } : {}),
+        ...(details.unitLabel ? { unitLabel: details.unitLabel } : {}),
         ...(details.truncated ? { truncated: true } : {}),
         ...(details.pagesRead !== undefined ? { pagesRead: details.pagesRead } : {}),
         ...(details.totalPages !== undefined ? { totalPages: details.totalPages } : {}),
@@ -961,9 +1773,15 @@ export const resolveReadableOriginalDocumentEffect = (input: {
       ? "application/octet-stream"
       : ext === ".pdf"
         ? "application/pdf"
-        : ext === ".md" || ext === ".markdown" || ext === ".txt"
-          ? "text/plain; charset=utf-8"
-          : "application/octet-stream";
+        : ext === ".png"
+          ? "image/png"
+          : ext === ".jpg" || ext === ".jpeg"
+            ? "image/jpeg"
+            : ext === ".tif" || ext === ".tiff"
+              ? "image/tiff"
+              : ext === ".md" || ext === ".markdown" || ext === ".txt"
+                ? "text/plain; charset=utf-8"
+                : "application/octet-stream";
     const dispositionKind = unsafe || input.download === true ? "attachment" : "inline";
     const names = safeDispositionFilename(record.file);
     const contentDisposition = `${dispositionKind}; filename="${names.ascii}"; filename*=UTF-8''${names.encoded}`;
@@ -976,6 +1794,51 @@ export const resolveReadableOriginalDocumentEffect = (input: {
       originalPath: record.originalPath,
       notePath: record.notePath,
     };
+  });
+
+/**
+ * Resolve a stored scan page picture (`Documents/pages/<sha256>/page-<N>.png`)
+ * with the same auth, org isolation, and T43 `canReadNote` checks as originals.
+ */
+export const resolveReadableScanPageImageEffect = (input: {
+  readonly orgId: string;
+  readonly requesterUserId: string | null;
+  readonly notePath?: string | null;
+  readonly uploadId?: string | null;
+  readonly page: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  { readonly bytes: Uint8Array; readonly contentType: "image/png" } | null,
+  never
+> =>
+  Effect.gen(function* () {
+    const pageNum = Math.floor(input.page);
+    if (!Number.isFinite(pageNum) || pageNum < 1) return null;
+    if (!input.requesterUserId?.trim()) return null;
+    const orig = yield* resolveReadableOriginalDocumentEffect({
+      orgId: input.orgId,
+      requesterUserId: input.requesterUserId,
+      notePath: input.notePath,
+      uploadId: input.uploadId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!orig) return null;
+    const shaMatch = /^Documents\/([a-f0-9]{64})\./i.exec(orig.originalPath);
+    if (!shaMatch) return null;
+    const sha = shaMatch[1]!.toLowerCase();
+    const vault = yield* resolveDashboardManagedHomeEffect({
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!vault) return null;
+    const root = resolve(vault, MEMORY_CONSOLE_PAGE_IMAGES_FOLDER);
+    const abs = resolve(root, sha, `page-${pageNum}.png`);
+    if (!abs.startsWith(`${root}${sep}`)) return null;
+    const bytes = yield* Effect.tryPromise({
+      try: async () => new Uint8Array(await readFile(abs)),
+      catch: () => null,
+    }).pipe(Effect.catch(() => Effect.succeed(null as Uint8Array | null)));
+    return bytes ? { bytes, contentType: "image/png" as const } : null;
   });
 
 export function setUploadLocalOnlyLabel(markdown: string, enabled: boolean): string {
@@ -1082,7 +1945,9 @@ export const setManagedMemoryUploadLocalOnlyEffect = (input: {
     const labels = readIfcLabelsFromMarkdown(stamped);
     yield* mutateUploadRecordsEffect({ orgId, env }, (existing) => ({
       uploads: existing.map((row) =>
-        row.notePath === rel ? { ...row, labels: labels.length ? labels : row.labels } : row
+        row.notePath === rel
+          ? { ...row, labels: labels.length ? labels : row.labels, localOnly: input.localOnly }
+          : row
       ),
       result: undefined,
     }));

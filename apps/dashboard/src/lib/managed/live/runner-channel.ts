@@ -748,6 +748,7 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
       const cleanedUpTerminals = yield* sweepPendingTerminalCleanupsEffect({
         orgId: filterOrg ?? undefined,
         env,
+        now,
       }).pipe(Effect.orElseSucceed(() => 0));
       return {
         checked: watched.length,
@@ -781,6 +782,7 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
     const cleanedUpTerminals = yield* sweepPendingTerminalCleanupsEffect({
       orgId: filterOrg ?? undefined,
       env,
+      now,
     }).pipe(Effect.orElseSucceed(() => 0));
     return { checked, expiredRunners, expiredControlResults, cleanedUpTerminals };
   });

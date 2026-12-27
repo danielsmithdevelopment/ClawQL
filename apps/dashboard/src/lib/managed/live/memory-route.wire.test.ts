@@ -19,10 +19,13 @@ describe("memory route wire / prod-shaped caps", () => {
   it("documents multipart upload field and erase JSON action", () => {
     // Keep aligned with apps/dashboard/src/app/api/managed/memory/route.ts
     expect(MEMORY_CONSOLE_UPLOAD_EXTENSIONS.has(".pdf")).toBe(true);
+    expect(MEMORY_CONSOLE_UPLOAD_EXTENSIONS.has(".docx")).toBe(true);
+    expect(MEMORY_CONSOLE_UPLOAD_EXTENSIONS.has(".xlsx")).toBe(true);
+    expect(MEMORY_CONSOLE_UPLOAD_EXTENSIONS.has(".pptx")).toBe(true);
     expect(MEMORY_CONSOLE_UPLOAD_EXTENSIONS.has(".md")).toBe(true);
     expect(MEMORY_CONSOLE_UPLOAD_EXTENSIONS.has(".txt")).toBe(true);
-    expect(MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT).toBe(10_000_000);
-    expect(getMemoryConsoleUploadMaxBytes({})).toBe(10_000_000);
+    expect(MEMORY_CONSOLE_UPLOAD_MAX_BYTES_DEFAULT).toBe(50 * 1024 * 1024);
+    expect(getMemoryConsoleUploadMaxBytes({})).toBe(50 * 1024 * 1024);
   });
 
   it("uses the managed memory rate-limit route key", () => {
@@ -39,7 +42,8 @@ describe("memory route wire / prod-shaped caps", () => {
   });
 
   it("rejects disallowed types before ingest", () => {
-    expect(classifyUploadFile({ filename: "notes.docx" })).toEqual({
+    expect(classifyUploadFile({ filename: "notes.docx" }).ok).toBe(true);
+    expect(classifyUploadFile({ filename: "installer.exe" })).toEqual({
       ok: false,
       error: "type_not_allowed",
     });

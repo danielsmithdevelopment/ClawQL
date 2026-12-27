@@ -16,6 +16,7 @@ export function sourcesToggleLabel(count: number): string {
 
 export function memorySourceHref(
   source: Pick<ManagedAgentChatTurnSource, "notePath" | "page"> & {
+    readonly location?: string | null;
     readonly snippet?: string | null;
   }
 ): string {
@@ -23,6 +24,10 @@ export function memorySourceHref(
   qs.set("note", source.notePath);
   if (typeof source.page === "number" && Number.isFinite(source.page)) {
     qs.set("page", String(source.page));
+  }
+  const loc = source.location?.trim();
+  if (loc && !/^Page\s+\d+$/i.test(loc)) {
+    qs.set("loc", loc.slice(0, 120));
   }
   const passage = source.snippet?.replace(/[…]+$/g, "").trim();
   const hash =

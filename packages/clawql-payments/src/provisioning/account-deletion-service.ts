@@ -9,9 +9,11 @@ import { rm } from "node:fs/promises";
 import { IdentityStoreService, IssuedApiKeyStoreService } from "clawql-auth";
 import {
   OrgIdPathError,
+  deletePostgresOrgStateRows,
   resolveContainedOrgHomeEffect,
   resolveContainedOrgSubpathEffect,
   sanitizeOrgIdEffect,
+  stateDatabaseUrl,
 } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import { SupabaseAuthService } from "clawql-supabase";
@@ -599,6 +601,18 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 }).pipe(Effect.mapError(mapOrgIdPathError));
                 yield* wipePathEffect(networkRoot);
                 yield* destroyOrgVaultConnectionSecretsEffect(orgId, vaultEnv);
+                // Clear Postgres org state rows including `clawql_document_jobs` and
+                // `clawql_document_staging` (T44 item #7; #1940 erasure replay also invokes this).
+                if (stateDatabaseUrl(vaultEnv)) {
+                  yield* Effect.tryPromise({
+                    try: () => deletePostgresOrgStateRows({ orgId, env: vaultEnv }),
+                    catch: (cause) =>
+                      new AccountDeletionError({
+                        reason: `failed to delete Postgres state rows for org ${orgId}`,
+                        cause,
+                      }),
+                  });
+                }
               })
             );
             if (erased._tag === "Failure") {

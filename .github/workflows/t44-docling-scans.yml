@@ -1,0 +1,117 @@
+name: T44 Docling scans
+
+on:
+  pull_request:
+    paths:
+      - "packages/clawql-memory/src/vault/docling-client.ts"
+      - "packages/clawql-memory/src/vault/office-extract.ts"
+      - "packages/clawql-memory/src/vault/page-markers.ts"
+      - "packages/clawql-documents/src/docling/**"
+      - "apps/dashboard/src/lib/managed/document-upload-types.ts"
+      - "apps/dashboard/src/lib/managed/live/memory-upload.ts"
+      - "apps/dashboard/src/lib/managed/live/document-jobs.ts"
+      - "docker/compose/docling-classifier.compose.yml"
+      - "scripts/ci/test-t44-docling-scans.mjs"
+      - ".github/workflows/t44-docling-scans.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: t44-docling-scans-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  docling-scans:
+    name: Docling real scan & Office conversion (PDF, PNG, JPEG, TIFF, DOCX, XLSX, PPTX)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install workspace and dashboard dependencies
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          npm ci --ignore-scripts \
+            -w clawql-merkle \
+            -w clawql-providers \
+            -w clawql-gdp \
+            -w clawql-core \
+            -w clawql-audit \
+            -w clawql-auth \
+            -w clawql-api \
+            -w clawql-memory
+          npm run build -w clawql-merkle
+          npm run build -w clawql-providers
+          npm run build -w clawql-gdp
+          npm run build -w clawql-core
+          npm run build -w clawql-audit
+          npm run build -w clawql-auth
+          npm run build -w clawql-api
+          npm run build -w clawql-memory
+          npm ci --prefix apps/dashboard --ignore-scripts
+
+      - name: Start isolated Docling Serve v1.14.3 container (no internet egress)
+        run: |
+          docker network create --internal docling_ci_isolated
+          docker run -d \
+            --name t44-docling \
+            --network docling_ci_isolated \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --tmpfs /tmp:size=512m \
+            --tmpfs /home/docling/.cache:size=2g \
+            --memory 6g \
+            -e DOCLING_SERVE_MAX_FILE_SIZE=52428800 \
+            -e DOCLING_SERVE_MAX_NUM_PAGES=500 \
+            -e DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT=120 \
+            -e DOCLING_SERVE_ENABLE_REMOTE_SERVICES=false \
+            -e DOCLING_SERVE_OPTIONS_CACHE_SIZE=1 \
+            quay.io/docling-project/docling-serve-cpu:v1.14.3
+          docker run -d \
+            --name t44-docling-proxy \
+            --read-only \
+            --cap-drop ALL \
+            --cap-add NET_BIND_SERVICE \
+            --security-opt no-new-privileges:true \
+            --tmpfs /config:size=16m \
+            --tmpfs /data:size=16m \
+            --tmpfs /tmp:size=16m \
+            -e XDG_CONFIG_HOME=/config \
+            -e XDG_DATA_HOME=/data \
+            -p 127.0.0.1:5001:5001 \
+            caddy:2.8.4-alpine \
+            caddy reverse-proxy --from :5001 --to http://t44-docling:5001
+          docker network connect docling_ci_isolated t44-docling-proxy
+
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:5001/health >/dev/null; then
+              echo "Docling healthy on attempt $i"
+              exit 0
+            fi
+            sleep 5
+          done
+          docker logs t44-docling-proxy || true
+          docker logs t44-docling || true
+          exit 1
+
+      - name: Run real scan OCR assertions (2-page PDF, PNG, JPEG, TIFF)
+        env:
+          DOCLING_BASE_URL: http://127.0.0.1:5001
+        run: node scripts/ci/test-t44-docling-scans.mjs
+
+      - name: Cleanup Docling containers
+        if: always()
+        run: |
+          docker rm -f t44-docling-proxy t44-docling 2>/dev/null || true
+          docker network rm docling_ci_isolated 2>/dev/null || true

@@ -21,6 +21,8 @@ const { Pool } = pg;
 export const CLAWQL_STATE_TABLE = "clawql_state";
 export const CLAWQL_AUDIT_CHAIN_TABLE = "clawql_audit_chain";
 export const CLAWQL_RATE_LIMITS_TABLE = "clawql_rate_limits";
+export const CLAWQL_DOCUMENT_JOBS_TABLE = "clawql_document_jobs";
+export const CLAWQL_DOCUMENT_STAGING_TABLE = "clawql_document_staging";
 export const CLAWQL_STATE_TENANT_ROLE = "clawql_state_tenant";
 export const CLAWQL_STATE_SYSTEM_ROLE = "clawql_state_system";
 /** NOLOGIN owner of the path-list function. FORCE RLS still applies to this role. */
@@ -683,6 +685,162 @@ BEGIN
   END IF;
 END
 $$;
+
+CREATE TABLE IF NOT EXISTS ${CLAWQL_DOCUMENT_JOBS_TABLE} (
+  home text NOT NULL,
+  org_id text NOT NULL,
+  job_id text NOT NULL,
+  uploader_user_id text NOT NULL,
+  status text NOT NULL,
+  lease_owner text,
+  lease_expires_at timestamptz,
+  started_at timestamptz,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  payload jsonb NOT NULL,
+  PRIMARY KEY (home, org_id, job_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_clawql_document_jobs_queue
+  ON ${CLAWQL_DOCUMENT_JOBS_TABLE} (home, org_id, status, lease_expires_at, created_at);
+
+REVOKE ALL ON ${CLAWQL_DOCUMENT_JOBS_TABLE} FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_DOCUMENT_JOBS_TABLE} TO ${CLAWQL_STATE_TENANT_ROLE};
+GRANT SELECT ON ${CLAWQL_DOCUMENT_JOBS_TABLE} TO ${CLAWQL_STATE_PATH_READER_ROLE};
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = '${CLAWQL_DOCUMENT_JOBS_TABLE}'
+      AND c.relrowsecurity
+      AND c.relforcerowsecurity
+  ) THEN
+    ALTER TABLE ${CLAWQL_DOCUMENT_JOBS_TABLE} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE ${CLAWQL_DOCUMENT_JOBS_TABLE} FORCE ROW LEVEL SECURITY;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_DOCUMENT_JOBS_TABLE}'
+      AND policyname = 'clawql_document_jobs_tenant_iso'
+  ) THEN
+    CREATE POLICY clawql_document_jobs_tenant_iso ON ${CLAWQL_DOCUMENT_JOBS_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_TENANT_ROLE}
+      USING (
+        org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+      )
+      WITH CHECK (
+        org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+      );
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_DOCUMENT_JOBS_TABLE}'
+      AND policyname = 'clawql_document_jobs_path_reader_iso'
+  ) THEN
+    CREATE POLICY clawql_document_jobs_path_reader_iso ON ${CLAWQL_DOCUMENT_JOBS_TABLE}
+      FOR SELECT
+      TO ${CLAWQL_STATE_PATH_READER_ROLE}
+      USING (true);
+  END IF;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION clawql_list_pending_doc_job_orgs(p_home text)
+RETURNS TABLE(org_id text)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT DISTINCT j.org_id
+  FROM ${CLAWQL_DOCUMENT_JOBS_TABLE} j
+  WHERE j.home = p_home
+    AND (
+      j.status = 'waiting'
+      OR (j.status = 'reading' AND j.lease_expires_at IS NOT NULL AND j.lease_expires_at < now())
+    )
+  ORDER BY j.org_id;
+$$;
+
+REVOKE ALL ON FUNCTION clawql_list_pending_doc_job_orgs(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION clawql_list_pending_doc_job_orgs(text) TO ${CLAWQL_STATE_SYSTEM_ROLE};
+ALTER FUNCTION clawql_list_pending_doc_job_orgs(text) OWNER TO ${CLAWQL_STATE_PATH_READER_ROLE};
+
+CREATE OR REPLACE FUNCTION clawql_list_expired_failed_staging_orgs(p_home text, p_cutoff timestamptz)
+RETURNS TABLE(org_id text)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT DISTINCT j.org_id
+  FROM ${CLAWQL_DOCUMENT_JOBS_TABLE} j
+  WHERE j.home = p_home
+    AND j.status = 'failed'
+    AND (
+      ((j.payload->>'stagingRelPath') IS NOT NULL AND (j.payload->>'stagingRelPath') <> '')
+      OR (j.payload ? 'batchProgress')
+    )
+    AND j.updated_at < p_cutoff
+  ORDER BY j.org_id;
+$$;
+
+REVOKE ALL ON FUNCTION clawql_list_expired_failed_staging_orgs(text, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION clawql_list_expired_failed_staging_orgs(text, timestamptz) TO ${CLAWQL_STATE_SYSTEM_ROLE};
+ALTER FUNCTION clawql_list_expired_failed_staging_orgs(text, timestamptz) OWNER TO ${CLAWQL_STATE_PATH_READER_ROLE};
+
+CREATE TABLE IF NOT EXISTS ${CLAWQL_DOCUMENT_STAGING_TABLE} (
+  home text NOT NULL,
+  org_id text NOT NULL,
+  job_id text NOT NULL,
+  bytes bytea NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (home, org_id, job_id)
+);
+
+REVOKE ALL ON ${CLAWQL_DOCUMENT_STAGING_TABLE} FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_DOCUMENT_STAGING_TABLE} TO ${CLAWQL_STATE_TENANT_ROLE};
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = '${CLAWQL_DOCUMENT_STAGING_TABLE}'
+      AND c.relrowsecurity
+      AND c.relforcerowsecurity
+  ) THEN
+    ALTER TABLE ${CLAWQL_DOCUMENT_STAGING_TABLE} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE ${CLAWQL_DOCUMENT_STAGING_TABLE} FORCE ROW LEVEL SECURITY;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_DOCUMENT_STAGING_TABLE}'
+      AND policyname = 'clawql_document_staging_tenant_iso'
+  ) THEN
+    CREATE POLICY clawql_document_staging_tenant_iso ON ${CLAWQL_DOCUMENT_STAGING_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_TENANT_ROLE}
+      USING (
+        org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+      )
+      WITH CHECK (
+        org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+      );
+  END IF;
+END
+$$;
 `;
 
 async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
@@ -706,11 +864,13 @@ async function assertLoginCannotOwnOrAssumeSystem(
     `SELECT c.relname AS name, pg_get_userbyid(c.relowner) AS owner, current_user AS login
      FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}', '${CLAWQL_RATE_LIMITS_TABLE}')
+     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}', '${CLAWQL_RATE_LIMITS_TABLE}', '${CLAWQL_DOCUMENT_JOBS_TABLE}', '${CLAWQL_DOCUMENT_STAGING_TABLE}')
      ORDER BY CASE
        WHEN c.relname = '${CLAWQL_STATE_TABLE}' THEN 0
        WHEN c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}' THEN 1
-       ELSE 2
+       WHEN c.relname = '${CLAWQL_RATE_LIMITS_TABLE}' THEN 2
+       WHEN c.relname = '${CLAWQL_DOCUMENT_JOBS_TABLE}' THEN 3
+       ELSE 4
      END`
   );
   for (const row of owner.rows) {
@@ -760,6 +920,8 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
        to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_AUDIT_CHAIN_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_RATE_LIMITS_TABLE}') IS NOT NULL
+         AND to_regclass('public.${CLAWQL_DOCUMENT_JOBS_TABLE}') IS NOT NULL
+         AND to_regclass('public.${CLAWQL_DOCUMENT_STAGING_TABLE}') IS NOT NULL
          AND EXISTS (
            SELECT 1 FROM information_schema.columns
            WHERE table_schema = 'public'
@@ -788,6 +950,22 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = 'public'
            AND c.relname = '${CLAWQL_RATE_LIMITS_TABLE}'
+           AND c.relrowsecurity
+           AND c.relforcerowsecurity
+       ) AND EXISTS (
+         SELECT 1
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_DOCUMENT_JOBS_TABLE}'
+           AND c.relrowsecurity
+           AND c.relforcerowsecurity
+       ) AND EXISTS (
+         SELECT 1
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_DOCUMENT_STAGING_TABLE}'
            AND c.relrowsecurity
            AND c.relforcerowsecurity
        ) AS rls_forced,
@@ -821,6 +999,16 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          WHERE schemaname = 'public'
            AND tablename = '${CLAWQL_RATE_LIMITS_TABLE}'
            AND policyname = 'clawql_rate_limits_system_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_DOCUMENT_JOBS_TABLE}'
+           AND policyname = 'clawql_document_jobs_tenant_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_DOCUMENT_STAGING_TABLE}'
+           AND policyname = 'clawql_document_staging_tenant_iso'
        ) AND EXISTS (
          SELECT 1 FROM pg_trigger t
          JOIN pg_class c ON c.oid = t.tgrelid
@@ -1591,7 +1779,7 @@ export async function truncateStateTableForTests(
   await bootstrapStateSchemaAsAdmin(env);
   await withAdminLock(env, async (client) => {
     await client.query(
-      `TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}, ${CLAWQL_RATE_LIMITS_TABLE}`
+      `TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}, ${CLAWQL_RATE_LIMITS_TABLE}, ${CLAWQL_DOCUMENT_JOBS_TABLE}, ${CLAWQL_DOCUMENT_STAGING_TABLE}`
     );
   });
 }
@@ -1599,7 +1787,13 @@ export async function truncateStateTableForTests(
 /** Drop the state tables so the next helper call must see admin bootstrap again. */
 export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   await withAdminLock(env, async (client) => {
-    for (const table of [CLAWQL_STATE_TABLE, CLAWQL_AUDIT_CHAIN_TABLE, CLAWQL_RATE_LIMITS_TABLE]) {
+    for (const table of [
+      CLAWQL_STATE_TABLE,
+      CLAWQL_AUDIT_CHAIN_TABLE,
+      CLAWQL_RATE_LIMITS_TABLE,
+      CLAWQL_DOCUMENT_JOBS_TABLE,
+      CLAWQL_DOCUMENT_STAGING_TABLE,
+    ]) {
       const present = await client.query<{ present: boolean }>(
         `SELECT to_regclass('public.${table}') IS NOT NULL AS present`
       );
@@ -1612,6 +1806,8 @@ export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.en
         }
       }
     }
+    await client.query(`DROP TABLE IF EXISTS ${CLAWQL_DOCUMENT_STAGING_TABLE}`);
+    await client.query(`DROP TABLE IF EXISTS ${CLAWQL_DOCUMENT_JOBS_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_RATE_LIMITS_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_AUDIT_CHAIN_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_STATE_TABLE}`);
@@ -2024,3 +2220,678 @@ export const JsonStateStoreLive = Layer.succeed(JsonStateStoreService, {
       catch: (cause) => (cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "write")),
     }),
 });
+
+export type PostgresDocumentJobRow = {
+  readonly jobId: string;
+  readonly uploaderUserId: string;
+  readonly status: string;
+  readonly leaseOwner: string | null;
+  readonly leaseExpiresAt: string | null;
+  readonly startedAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly payload: Record<string, unknown>;
+};
+
+export async function upsertPostgresDocumentJob(input: {
+  readonly orgId: string;
+  readonly row: PostgresDocumentJobRow;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  await runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      await client.query(
+        `INSERT INTO ${CLAWQL_DOCUMENT_JOBS_TABLE}
+           (home, org_id, job_id, uploader_user_id, status, lease_owner, lease_expires_at, started_at, created_at, updated_at, payload)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)
+         ON CONFLICT (home, org_id, job_id) DO UPDATE SET
+           uploader_user_id = EXCLUDED.uploader_user_id,
+           status = EXCLUDED.status,
+           lease_owner = EXCLUDED.lease_owner,
+           lease_expires_at = EXCLUDED.lease_expires_at,
+           started_at = EXCLUDED.started_at,
+           updated_at = EXCLUDED.updated_at,
+           payload = EXCLUDED.payload`,
+        [
+          home,
+          input.orgId,
+          input.row.jobId,
+          input.row.uploaderUserId,
+          input.row.status,
+          input.row.leaseOwner,
+          input.row.leaseExpiresAt,
+          input.row.startedAt,
+          input.row.createdAt,
+          input.row.updatedAt,
+          JSON.stringify(input.row.payload),
+        ]
+      );
+    })
+  );
+}
+
+export async function listPostgresDocumentJobs(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<Record<string, unknown>[]> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query<{ payload: Record<string, unknown> }>(
+        `SELECT payload
+         FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1 AND org_id = $2
+         ORDER BY created_at DESC, job_id DESC`,
+        [home, input.orgId]
+      );
+      return res.rows.map((r) => r.payload);
+    })
+  );
+}
+
+export async function getPostgresDocumentJob(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<Record<string, unknown> | null> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query<{ payload: Record<string, unknown> }>(
+        `SELECT payload
+         FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1 AND org_id = $2 AND job_id = $3`,
+        [home, input.orgId, input.jobId]
+      );
+      return res.rows[0]?.payload ?? null;
+    })
+  );
+}
+
+export async function deletePostgresDocumentJob(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1 AND org_id = $2 AND job_id = $3`,
+        [home, input.orgId, input.jobId]
+      );
+      return (res.rowCount ?? 0) > 0;
+    })
+  );
+}
+
+export async function updatePostgresDocumentJobAtomic<T extends Record<string, unknown>>(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly change: (current: T | null) => {
+    readonly next: T | null;
+    readonly row?: PostgresDocumentJobRow;
+  };
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<T | null> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query<{ payload: T }>(
+        `SELECT payload
+         FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1 AND org_id = $2 AND job_id = $3
+         FOR UPDATE`,
+        [home, input.orgId, input.jobId]
+      );
+      const current = res.rows[0]?.payload ?? null;
+      const decision = input.change(current);
+      if (!decision.next || !decision.row) {
+        return current;
+      }
+      await client.query(
+        `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         SET uploader_user_id = $4,
+             status = $5,
+             lease_owner = $6,
+             lease_expires_at = $7,
+             started_at = $8,
+             updated_at = $9,
+             payload = $10::jsonb
+         WHERE home = $1 AND org_id = $2 AND job_id = $3`,
+        [
+          home,
+          input.orgId,
+          input.jobId,
+          decision.row.uploaderUserId,
+          decision.row.status,
+          decision.row.leaseOwner,
+          decision.row.leaseExpiresAt,
+          decision.row.startedAt,
+          decision.row.updatedAt,
+          JSON.stringify(decision.row.payload),
+        ]
+      );
+      return decision.next;
+    })
+  );
+}
+
+/**
+ * Recover ONLY jobs whose `status = 'reading'` AND `lease_expires_at < now`.
+ * Active leases held by another server replica are never disturbed.
+ */
+export async function recoverExpiredPostgresDocumentJobs(input: {
+  readonly orgId: string;
+  readonly maxRetries: number;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<{ readonly requeued: number; readonly failed: number }> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const nowIso = new Date(input.nowMs ?? Date.now()).toISOString();
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const expired = await client.query<{
+        job_id: string;
+        payload: Record<string, unknown>;
+      }>(
+        `SELECT job_id, payload
+         FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND status = 'reading'
+           AND (lease_expires_at IS NULL OR lease_expires_at < $3::timestamptz)
+         FOR UPDATE SKIP LOCKED`,
+        [home, input.orgId, nowIso]
+      );
+      let requeued = 0;
+      let failed = 0;
+      for (const row of expired.rows) {
+        const cur = row.payload;
+        const retries = typeof cur.retries === "number" ? cur.retries : 0;
+        if (retries < input.maxRetries) {
+          requeued += 1;
+          const next = {
+            ...cur,
+            status: "waiting",
+            retries: retries + 1,
+            leaseOwner: undefined,
+            leaseExpiresAt: undefined,
+            updatedAt: nowIso,
+          };
+          await client.query(
+            `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
+             SET status = 'waiting',
+                 lease_owner = NULL,
+                 lease_expires_at = NULL,
+                 updated_at = $4::timestamptz,
+                 payload = $5::jsonb
+             WHERE home = $1 AND org_id = $2 AND job_id = $3`,
+            [home, input.orgId, row.job_id, nowIso, JSON.stringify(next)]
+          );
+        } else {
+          failed += 1;
+          const next = {
+            ...cur,
+            status: "failed",
+            leaseOwner: undefined,
+            leaseExpiresAt: undefined,
+            updatedAt: nowIso,
+            finishedAt: nowIso,
+            error: "Interrupted after maximum retries (lease expired).",
+          };
+          await client.query(
+            `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
+             SET status = 'failed',
+                 lease_owner = NULL,
+                 lease_expires_at = NULL,
+                 updated_at = $4::timestamptz,
+                 payload = $5::jsonb
+             WHERE home = $1 AND org_id = $2 AND job_id = $3`,
+            [home, input.orgId, row.job_id, nowIso, JSON.stringify(next)]
+          );
+        }
+      }
+      return { requeued, failed };
+    })
+  );
+}
+
+/**
+ * Atomically claim the next fair `waiting` job for `orgId` with a lease (`FOR UPDATE SKIP LOCKED`).
+ * Fair per-user scheduling chooses the user with the oldest `MAX(started_at)` (`NULLS FIRST`),
+ * so one user's large batch never starves another user across replicas.
+ */
+export async function claimNextFairPostgresDocumentJob(input: {
+  readonly orgId: string;
+  readonly leaseOwner: string;
+  readonly leaseTtlMs: number;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<Record<string, unknown> | null> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const leaseExpiresIso = new Date(nowMs + Math.max(1_000, input.leaseTtlMs)).toISOString();
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const candidate = await client.query<{
+        job_id: string;
+        payload: Record<string, unknown>;
+      }>(
+        `WITH user_last_started AS (
+           SELECT uploader_user_id, MAX(started_at) AS last_started
+           FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+           WHERE home = $1 AND org_id = $2 AND started_at IS NOT NULL
+           GROUP BY uploader_user_id
+         )
+         SELECT j.job_id, j.payload
+         FROM ${CLAWQL_DOCUMENT_JOBS_TABLE} j
+         LEFT JOIN user_last_started u ON u.uploader_user_id = j.uploader_user_id
+         WHERE j.home = $1 AND j.org_id = $2 AND j.status = 'waiting'
+         ORDER BY u.last_started ASC NULLS FIRST, j.created_at ASC, j.job_id ASC
+         LIMIT 1
+         FOR UPDATE OF j SKIP LOCKED`,
+        [home, input.orgId]
+      );
+      const picked = candidate.rows[0];
+      if (!picked) return null;
+      const cur = picked.payload;
+      const attempts = typeof cur.attempts === "number" ? cur.attempts : 0;
+      const claimed = {
+        ...cur,
+        status: "reading",
+        attempts: attempts + 1,
+        leaseOwner: input.leaseOwner,
+        leaseExpiresAt: leaseExpiresIso,
+        startedAt: nowIso,
+        updatedAt: nowIso,
+        error: undefined,
+      };
+      await client.query(
+        `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         SET status = 'reading',
+             lease_owner = $4,
+             lease_expires_at = $5::timestamptz,
+             started_at = $6::timestamptz,
+             updated_at = $6::timestamptz,
+             payload = $7::jsonb
+         WHERE home = $1 AND org_id = $2 AND job_id = $3`,
+        [
+          home,
+          input.orgId,
+          picked.job_id,
+          input.leaseOwner,
+          leaseExpiresIso,
+          nowIso,
+          JSON.stringify(claimed),
+        ]
+      );
+      return claimed;
+    })
+  );
+}
+
+export async function renewPostgresDocumentJobLease(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly leaseOwner: string;
+  readonly leaseTtlMs: number;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const leaseExpiresIso = new Date(nowMs + Math.max(1_000, input.leaseTtlMs)).toISOString();
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query(
+        `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         SET lease_expires_at = $5::timestamptz,
+             updated_at = $6::timestamptz,
+             payload = jsonb_set(
+               jsonb_set(payload, '{leaseExpiresAt}', to_jsonb($5::text), true),
+               '{updatedAt}', to_jsonb($6::text), true
+             )
+         WHERE home = $1
+           AND org_id = $2
+           AND job_id = $3
+           AND status = 'reading'
+           AND lease_owner = $4`,
+        [home, input.orgId, input.jobId, input.leaseOwner, leaseExpiresIso, nowIso]
+      );
+      return (res.rowCount ?? 0) > 0;
+    })
+  );
+}
+
+export async function listPostgresOrgsWithPendingDocumentJobs(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<string[]> {
+  if (!stateDatabaseUrl(env) || !stateSystemDatabaseUrl(env)) return [];
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, null, async (client) => {
+      const res = await client.query<{ org_id: string }>(
+        `SELECT org_id FROM clawql_list_pending_doc_job_orgs($1)`,
+        [home]
+      );
+      return res.rows.map((r) => r.org_id).filter(Boolean);
+    })
+  );
+}
+
+export async function writePostgresDocumentStagingBytes(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly bytes: Uint8Array;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  await runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      await client.query(
+        `INSERT INTO ${CLAWQL_DOCUMENT_STAGING_TABLE} (home, org_id, job_id, bytes)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (home, org_id, job_id) DO UPDATE SET bytes = EXCLUDED.bytes`,
+        [home, input.orgId, input.jobId, Buffer.from(input.bytes)]
+      );
+    })
+  );
+}
+
+export async function readPostgresDocumentStagingBytes(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<Uint8Array | null> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query<{ bytes: Buffer }>(
+        `SELECT bytes
+         FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1 AND org_id = $2 AND job_id = $3`,
+        [home, input.orgId, input.jobId]
+      );
+      const buf = res.rows[0]?.bytes;
+      return buf ? new Uint8Array(buf) : null;
+    })
+  );
+}
+
+export async function deletePostgresDocumentStagingBytes(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  await runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1 AND org_id = $2 AND job_id = $3`,
+        [home, input.orgId, input.jobId]
+      );
+    })
+  );
+}
+
+/**
+ * Delete ALL document conversion jobs and staged bytes for an org in Postgres
+ * (used during company deletion and T32/#1940 post-restore erasure replay).
+ */
+export async function deletePostgresOrgDocumentJobsAndStaging(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<{ readonly jobsDeleted: number; readonly stagingDeleted: number }> {
+  const env = input.env ?? process.env;
+  if (!stateDatabaseUrl(env)) return { jobsDeleted: 0, stagingDeleted: 0 };
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const staging = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1 AND org_id = $2`,
+        [home, input.orgId]
+      );
+      const jobs = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1 AND org_id = $2`,
+        [home, input.orgId]
+      );
+      return {
+        jobsDeleted: jobs.rowCount ?? 0,
+        stagingDeleted: staging.rowCount ?? 0,
+      };
+    })
+  );
+}
+
+/**
+ * Delete all org-scoped rows from `clawql_state`, `clawql_document_jobs`, and
+ * `clawql_document_staging` for a deleted org (preserves append-only WORM audit chain).
+ * Also invoked by T32/#1940 post-restore erasure replay.
+ */
+export async function deletePostgresOrgStateRows(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<{
+  readonly stateDeleted: number;
+  readonly jobsDeleted: number;
+  readonly stagingDeleted: number;
+}> {
+  const env = input.env ?? process.env;
+  if (!stateDatabaseUrl(env)) {
+    return { stateDeleted: 0, jobsDeleted: 0, stagingDeleted: 0 };
+  }
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const staging = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1 AND org_id = $2`,
+        [home, input.orgId]
+      );
+      const jobs = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1 AND org_id = $2`,
+        [home, input.orgId]
+      );
+      const state = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id = $2`,
+        [home, input.orgId]
+      );
+      return {
+        stateDeleted: state.rowCount ?? 0,
+        jobsDeleted: jobs.rowCount ?? 0,
+        stagingDeleted: staging.rowCount ?? 0,
+      };
+    })
+  );
+}
+
+export async function listPostgresOrgsWithExpiredFailedDocumentStaging(input: {
+  readonly olderThanIso: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<string[]> {
+  const env = input.env ?? process.env;
+  if (!stateDatabaseUrl(env) || !stateSystemDatabaseUrl(env)) return [];
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, null, async (client) => {
+      const res = await client.query<{ org_id: string }>(
+        `SELECT org_id FROM clawql_list_expired_failed_staging_orgs($1, $2::timestamptz)`,
+        [home, input.olderThanIso]
+      );
+      return res.rows.map((r) => r.org_id).filter(Boolean);
+    })
+  );
+}
+
+/**
+ * Remove staged bytes (including partial batch page pictures) AND `batchProgress`
+ * for `failed` jobs older than `olderThanIso` (default 7 days), clearing
+ * `stagingRelPath` and `batchProgress` from the job payload.
+ */
+export async function pruneExpiredFailedPostgresDocumentStaging(input: {
+  readonly orgId: string;
+  readonly olderThanIso: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  const env = input.env ?? process.env;
+  if (!stateDatabaseUrl(env)) return 0;
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const stale = await client.query<{ job_id: string }>(
+        `SELECT job_id
+         FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND status = 'failed'
+           AND (
+             ((payload->>'stagingRelPath') IS NOT NULL AND (payload->>'stagingRelPath') <> '')
+             OR (payload ? 'batchProgress')
+           )
+           AND updated_at < $3::timestamptz
+         FOR UPDATE SKIP LOCKED`,
+        [home, input.orgId, input.olderThanIso]
+      );
+      if (stale.rows.length === 0) return 0;
+      const ids = stale.rows.map((r) => r.job_id);
+      await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND split_part(job_id, ':page:', 1) = ANY($3::text[])`,
+        [home, input.orgId, ids]
+      );
+      await client.query(
+        `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         SET payload = payload - 'stagingRelPath' - 'batchProgress'
+         WHERE home = $1 AND org_id = $2 AND job_id = ANY($3::text[])`,
+        [home, input.orgId, ids]
+      );
+      return ids.length;
+    })
+  );
+}
+
+/**
+ * CAS progress + lease update: strictly requires `status = 'reading' AND lease_owner = $leaseOwner`.
+ * Returns `false` if another replica took over the lease or the job was cancelled.
+ */
+export async function updatePostgresDocumentJobProgressCas(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly leaseOwner: string;
+  readonly leaseTtlMs: number;
+  readonly pagesProcessed: number;
+  readonly totalPages: number;
+  readonly batchProgress: Record<string, unknown>;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const leaseExpiresIso = new Date(nowMs + Math.max(1_000, input.leaseTtlMs)).toISOString();
+  const patch = {
+    pagesProcessed: input.pagesProcessed,
+    totalPages: input.totalPages,
+    batchProgress: input.batchProgress,
+    leaseExpiresAt: leaseExpiresIso,
+    updatedAt: nowIso,
+  };
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query(
+        `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         SET lease_expires_at = $5::timestamptz,
+             updated_at = $6::timestamptz,
+             payload = payload || $7::jsonb
+         WHERE home = $1
+           AND org_id = $2
+           AND job_id = $3
+           AND status = 'reading'
+           AND lease_owner = $4`,
+        [
+          home,
+          input.orgId,
+          input.jobId,
+          input.leaseOwner,
+          leaseExpiresIso,
+          nowIso,
+          JSON.stringify(patch),
+        ]
+      );
+      return (res.rowCount ?? 0) > 0;
+    })
+  );
+}
+
+/** Delete both the main staged file and all per-batch staged page pictures (`<jobId>:page:<N>`). */
+export async function deletePostgresDocumentStagingForJob(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  await runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND (job_id = $3 OR split_part(job_id, ':page:', 1) = $3)`,
+        [home, input.orgId, input.jobId]
+      );
+    })
+  );
+}
+
+/** List 1-based page numbers of staged page pictures saved for `jobId`. */
+export async function listPostgresDocumentStagingPageNumbers(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number[]> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const prefix = `${input.jobId}:page:`;
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query<{ job_id: string }>(
+        `SELECT job_id
+         FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND split_part(job_id, ':page:', 1) = $3
+           AND job_id <> $3`,
+        [home, input.orgId, input.jobId]
+      );
+      return res.rows
+        .map((r) => Number.parseInt(r.job_id.slice(prefix.length), 10))
+        .filter((n) => Number.isFinite(n) && n >= 1)
+        .sort((a, b) => a - b);
+    })
+  );
+}
