@@ -96,6 +96,8 @@ describe("vault write lock two-process stale takeover (T29 step 10)", () => {
           ...process.env,
           CLAWQL_OBSIDIAN_VAULT_PATH: vault,
           CLAWQL_VAULT_LOCK_TIMEOUT_MS: "5000",
+          CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY: "1",
+          CLAWQL_EMBEDDING_PROVIDER: "off",
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
