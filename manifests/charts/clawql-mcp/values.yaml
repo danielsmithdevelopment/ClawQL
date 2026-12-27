@@ -1537,6 +1537,13 @@ dashboard:
       publicKey: publicKey
       privateKey: privateKey
       subjectKey: subject
+    # T32 out-of-band erasure tombstones path. Must resolve outside dashboard.home.mountPath
+    # so restoring CLAWQL_HOME never wipes post-backup erasures. Console, gateway, and the
+    # daily backup CronJob all mount this PVC, so multi-node clusters MUST use ReadWriteMany (RWX).
+    erasureTombstonesPath: ""
+    erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
+    erasureTombstonesExistingClaim: ""
+    erasureTombstonesClaimAccessMode: "ReadWriteMany"
   # Optional in-cluster OpenClaw chat HTTP endpoint for Agent Chat.
   # Empty: auto-wires to OpenClaw chat-bridge when openclaw.enabled && openclaw.chatBridge.enabled.
   # Example override: http://<release>-openclaw.<ns>.svc.cluster.local:8787/v1/chat
@@ -1946,6 +1953,7 @@ kyverno:
       - "ghcr.io/danielsmithdevelopment/clawql-panguard-mcp-bridge*"
       - "ghcr.io/danielsmithdevelopment/clawql-website*"
       - "ghcr.io/danielsmithdevelopment/clawql-dashboard*"
+      - "ghcr.io/danielsmithdevelopment/clawql-backup*"
       # OpenClaw vendor mirror (same Cosign identity as clawql-* — see container-mirror workflow).
       - "ghcr.io/danielsmithdevelopment/openclaw-vendor*"
     # Optional: docker-registry Secrets in namespace **kyverno** for verifyImages when GHCR packages are private.
@@ -1982,3 +1990,59 @@ kyverno:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# T32 scheduled backups (OFF by default). Configure `backups.bucket` (or
+# `backups.destination`) and operator-provisioned secret refs before setting
+# `backups.enabled=true`.
+backups:
+  enabled: false
+  schedule: "0 3 * * *"
+  timeZone: ""
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 7
+  activeDeadlineSeconds: 3600
+  # Off-host S3/R2 backup target. Set `bucket` (plus optional `endpoint`, `region`,
+  # `prefix`) or legacy `destination` URI (e.g. s3://clawql-backups-prod/daily).
+  bucket: ""
+  endpoint: ""
+  region: "us-east-1"
+  prefix: "clawql-backups"
+  destination: ""
+  # Target retention policy (days). Match cloud lifecycle + Object Lock / R2 lock rules.
+  retentionDays: 35
+  pitrDays: 14
+  objectLockMode: "GOVERNANCE"
+  # Bucket deletion-protection verifier provider: s3 | r2 | auto
+  lockProvider: "auto"
+  # Fail backup job if Postgres PITR (wal_level + archive_mode) or bucket lock is off.
+  requirePitr: true
+  requireImmutable: true
+  # Out-of-band erasure tombstones path + permanent RWX PVC (falls back to dashboard.managed.*).
+  # Console, gateway, and daily backup CronJob all mount this claim across nodes, so it MUST be ReadWriteMany.
+  erasureTombstonesPath: ""
+  erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
+  erasureTombstonesExistingClaim: ""
+  erasureTombstonesClaimAccessMode: "ReadWriteMany"
+  encryptionKeyExistingSecret:
+    name: ""
+    key: backupEncryptionKey
+  # Non-superuser Postgres login with BYPASSRLS + pg_read_all_data (never postgres superuser).
+  postgresDumpUrlExistingSecret:
+    name: ""
+    key: backupDatabaseUrl
+  # Required Secret loaded via envFrom on console, gateway, and backup CronJob for S3/R2 credentials.
+  destinationCredentialsExistingSecret: ""
+  # Dedicated small backup image (docker/Dockerfile.backup); deploy by immutable digest.
+  image:
+    repository: ghcr.io/danielsmithdevelopment/clawql-backup
+    tag: "8.0.0"
+    digest: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi

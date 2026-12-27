@@ -4,7 +4,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -440,5 +440,38 @@ describe("export deny-list hash helper", () => {
     const set = await load(dir);
     expect(set.has(hash)).toBe(true);
     expect(set.has(sha256Hex("other"))).toBe(false);
+  });
+});
+
+describe("T32 fail-closed pre-erase backup tombstone", () => {
+  it("aborts erase and leaves the note intact when recording the backup tombstone fails", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-erase-tomb-fail-"));
+    const prevVault = process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+    const prevTomb = process.env.CLAWQL_ERASURE_TOMBSTONES_PATH;
+    const noteRel = "Memory/team/must-stay-intact.md";
+    const noteAbs = join(dir, noteRel);
+    const originalBody =
+      "# Must Stay Intact\n\nTombstone write failure must abort before delete.\n";
+    // Point CLAWQL_ERASURE_TOMBSTONES_PATH at an existing directory so reading/writing fails closed.
+    const unwritableTombstoneDir = join(dir, "bad-tombstone-dir");
+    await mkdir(join(dir, "Memory", "team"), { recursive: true });
+    await mkdir(unwritableTombstoneDir, { recursive: true });
+    await writeFile(noteAbs, originalBody, "utf8");
+
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = dir;
+    process.env.CLAWQL_ERASURE_TOMBSTONES_PATH = unwritableTombstoneDir;
+    try {
+      const res = await runMemoryErase({ path: noteRel, correlationId: "t32-fail-closed" });
+      expect(res.ok).toBe(false);
+      expect(res.error).toBeTruthy();
+      const stillOnDisk = await readFile(noteAbs, "utf8");
+      expect(stillOnDisk).toBe(originalBody);
+    } finally {
+      if (prevVault === undefined) delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+      else process.env.CLAWQL_OBSIDIAN_VAULT_PATH = prevVault;
+      if (prevTomb === undefined) delete process.env.CLAWQL_ERASURE_TOMBSTONES_PATH;
+      else process.env.CLAWQL_ERASURE_TOMBSTONES_PATH = prevTomb;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
