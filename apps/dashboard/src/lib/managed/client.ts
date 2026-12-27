@@ -562,6 +562,9 @@ export type ManagedAgentChatSession = {
     readonly selector: string;
     readonly html: string;
     readonly css: string;
+    readonly mimeType?: "image/png" | "image/jpeg";
+    readonly filename?: string;
+    readonly dataUrl?: string;
     readonly pngBase64: string;
   } | null;
   readonly handoffFromSessionId?: string | null;
@@ -1102,9 +1105,19 @@ export type ManagedAgentChatBrowserPort = {
 export type ManagedAgentChatBrowserStatus = {
   available: boolean;
   running: boolean;
+  approval?: "required" | "allowed" | "rejected";
+  browserApproval?: "required" | "allowed" | "rejected";
+  devServerApproval?: "required" | "allowed" | "rejected";
+  storedStartCommand?: string | null;
+  storedStartCommandHash?: string | null;
   url: string | null;
+  title?: string | null;
+  viewport?: { width: number; height: number };
   reason: string | null;
   ports: ManagedAgentChatBrowserPort[];
+  devServerRunning?: boolean;
+  devServerPid?: number | null;
+  frameSeq?: number;
 };
 
 export async function fetchManagedAgentChatBrowserStatus(
@@ -1116,8 +1129,14 @@ export async function fetchManagedAgentChatBrowserStatus(
 export async function postManagedAgentChatBrowser(input: {
   sessionId: string;
   action: string;
+  target?: "browser" | "dev_server" | "all";
+  decision?: "allow-once" | "reject-once";
+  expectedCommandHash?: string;
   url?: string;
   port?: number;
+  width?: number;
+  height?: number;
+  reason?: string;
   input?: Record<string, unknown>;
   x?: number;
   y?: number;
@@ -1127,7 +1146,8 @@ export async function postManagedAgentChatBrowser(input: {
   session?: ManagedAgentChatSession;
   capture?: ManagedAgentChatSession["lastBrowserCapture"];
   draft?: string;
-  status?: unknown;
+  status?: ManagedAgentChatBrowserStatus;
+  closed?: boolean;
   error?: string;
   message?: string;
 }> {
@@ -1135,8 +1155,14 @@ export async function postManagedAgentChatBrowser(input: {
     action: "hosted_browser",
     sessionId: input.sessionId,
     browserAction: input.action,
+    target: input.target,
+    decision: input.decision,
+    expectedCommandHash: input.expectedCommandHash,
     url: input.url,
     port: input.port,
+    width: input.width,
+    height: input.height,
+    reason: input.reason,
     input: input.input,
     x: input.x,
     y: input.y,
@@ -1164,6 +1190,7 @@ export type ManagedPairedComputer = {
     protocolVersion: number;
     files?: boolean;
     terminal?: boolean;
+    preview?: boolean;
     rewind?: boolean;
     diffs?: boolean;
     pullRequests?: boolean;
@@ -1946,6 +1973,7 @@ export async function saveManagedSettings(input: {
   timeZone?: string;
   securityContact?: string;
   agentChatRequireOrgVaultCredentials?: boolean;
+  auditLogRetentionDays?: number | null;
 }): Promise<{ ok?: boolean; source?: string }> {
   const res = await fetch("/api/managed/settings", {
     method: "POST",

@@ -27,7 +27,13 @@ import { S3Backend, type S3ObjectLockMode } from "./storage/s3.js";
 import { SQLiteBackend } from "./storage/sqlite.js";
 import type { LocalStorageBackend, StorageBackend } from "./storage/types.js";
 import { createWormTeeSignerFromEnvEffect } from "./tee/env.js";
+import type { WormOrgCryptoConfig } from "./org-crypto.js";
 import type { WORMAuditTrailConfig } from "./trail.js";
+
+export type CreateWormTrailConfigOptions = {
+  /** Per-organization Vault audit crypto config (including cross-store lost-key guard). */
+  readonly orgCrypto?: WormOrgCryptoConfig;
+};
 
 export type WormBackendKind = "memory" | "sqlite" | "postgres" | "s3";
 
@@ -226,7 +232,8 @@ function makeRemote(env: NodeJS.ProcessEnv): Effect.Effect<StorageBackend, Audit
  * Build trail config from env, or `null` when WORM is explicitly disabled.
  */
 export const createWormTrailConfigFromEnvEffect = (
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: CreateWormTrailConfigOptions
 ): Effect.Effect<WORMAuditTrailConfig | null, AuditError> =>
   Effect.gen(function* () {
     if (!(yield* wormEnabledFromEnv(env))) return null;
@@ -241,10 +248,15 @@ export const createWormTrailConfigFromEnvEffect = (
     }
     const tee = yield* createWormTeeSignerFromEnvEffect(env);
     const httpPort = parseIntEnv(env, "CLAWQL_WORM_HTTP_PORT");
+    const orgCrypto: WormOrgCryptoConfig = {
+      env,
+      ...(options?.orgCrypto ?? {}),
+    };
     return {
       local,
       remote,
       ...(tee ? { tee } : {}),
+      orgCrypto,
       retryMaxAttempts: parseIntEnv(env, "CLAWQL_WORM_RETRY_MAX"),
       retryBackoffMs: parseIntEnv(env, "CLAWQL_WORM_RETRY_BACKOFF_MS"),
       reconcileIntervalMs: parseIntEnv(env, "CLAWQL_WORM_RECONCILE_MS") ?? 2000,

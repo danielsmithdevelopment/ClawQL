@@ -7,7 +7,10 @@ import { randomBytes } from "node:crypto";
 
 import { Effect } from "effect";
 
-import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import {
+  appendManagedAuditChainEntryEffect,
+  type AuditActionName,
+} from "@/lib/managed/live/audit-chain";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   resolveDashboardManagedHomeEffect,
@@ -334,7 +337,7 @@ function newAuditId(): string {
 const sealLifecycleAuditEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly tone?: "ok" | "warn" | "danger" | "neutral";
   readonly env?: NodeJS.ProcessEnv;
@@ -515,6 +518,16 @@ export const archiveAgentChatSessionEffect = (input: {
         enqueueCloseCommand: true,
         env: input.env,
       });
+      const { closeHostedAgentChatPreviewBestEffortEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/agent-chat-runner-preview")
+      );
+      yield* closeHostedAgentChatPreviewBestEffortEffect({
+        orgId: input.orgId,
+        session: existing,
+        reason: "Thread archived.",
+        enqueueCloseCommand: true,
+        env: input.env,
+      });
     }
     yield* Effect.promise(async () => {
       const { stopAgentChatDevServers } = await import("@/lib/managed/live/agent-chat-dev-server");
@@ -671,6 +684,17 @@ export const deleteAgentChatSessionEffect = (input: {
         deleteData: true,
         env: input.env,
       });
+      const { closeHostedAgentChatPreviewBestEffortEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/agent-chat-runner-preview")
+      );
+      yield* closeHostedAgentChatPreviewBestEffortEffect({
+        orgId: input.orgId,
+        session: deleted,
+        reason: "Thread deleted.",
+        enqueueCloseCommand: false,
+        deleteData: true,
+        env: input.env,
+      });
     }
     if (existing.runnerId && hostedBlocked) {
       yield* enqueueHostedRunnerControlEffect({
@@ -688,22 +712,25 @@ export const deleteAgentChatSessionEffect = (input: {
         env: input.env,
       });
     }
-    yield* Effect.promise(async () => {
-      const { postHostedBrowserAction } =
-        await import("@/lib/managed/live/agent-chat-hosted-browser");
-      await postHostedBrowserAction({
-        orgId: input.orgId,
-        sessionId: input.sessionId,
-        body: { action: "close" },
-        env: input.env,
-      }).catch(() => undefined);
-      const { stopAgentChatDevServers } = await import("@/lib/managed/live/agent-chat-dev-server");
-      await stopAgentChatDevServers({
-        orgId: input.orgId,
-        sessionId: input.sessionId,
-        env: input.env,
+    if (!hostedBlocked) {
+      yield* Effect.promise(async () => {
+        const { postHostedBrowserAction } =
+          await import("@/lib/managed/live/agent-chat-hosted-browser");
+        await postHostedBrowserAction({
+          orgId: input.orgId,
+          sessionId: input.sessionId,
+          body: { action: "close" },
+          env: input.env,
+        }).catch(() => undefined);
+        const { stopAgentChatDevServers } =
+          await import("@/lib/managed/live/agent-chat-dev-server");
+        await stopAgentChatDevServers({
+          orgId: input.orgId,
+          sessionId: input.sessionId,
+          env: input.env,
+        });
       });
-    });
+    }
 
     // ADR 0023: soft-delete is journal-only, but a linked worktree leaf must not
     // linger for silent prune — delete anchors, mark checkpoints, then remove.

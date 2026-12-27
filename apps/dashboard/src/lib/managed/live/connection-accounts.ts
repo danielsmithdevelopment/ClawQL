@@ -42,6 +42,7 @@ import {
   isHostedGoogleConnectBlocked,
 } from "@/lib/managed/live/hosted-google-connect";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import type { AuditActionName } from "@/lib/managed/live/audit-chain";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
@@ -144,7 +145,7 @@ const resolveHomeEffect = (input: {
 const freshSignInOrFail = (
   session: ManagedSession,
   env: NodeJS.ProcessEnv,
-  action: string
+  action: AuditActionName
 ): Effect.Effect<void, ConnectionAccountsError> =>
   Effect.gen(function* () {
     const authTime =

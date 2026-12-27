@@ -1,11 +1,9 @@
 /** Agent Chat GET queries and POST actions that hosted servers refuse. */
 export const HOSTED_EXECUTION_BLOCKED_ROUTE_ACTIONS = {
-  getQueries: ["browser", "browserFrame"] as const,
+  getQueries: [] as const,
   getDiffScopes: [] as const,
   postActions: [
     "register_acp_agent",
-    "start_dev_server",
-    "hosted_browser",
     "run_workspace_command",
     "ensure_repository_base",
     "evict_repository_base",

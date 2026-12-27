@@ -11,6 +11,7 @@ export type RunnerCapabilities = {
   protocolVersion: number;
   files?: boolean;
   terminal?: boolean;
+  preview?: boolean;
   rewind?: boolean;
   diffs?: boolean;
   pullRequests?: boolean;

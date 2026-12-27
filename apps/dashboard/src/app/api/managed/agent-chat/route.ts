@@ -24,6 +24,10 @@ import {
 } from "@/lib/managed/live/agent-chat-workspace-tools";
 import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
 import {
+  readHostedAgentChatPreviewFrame,
+  readHostedAgentChatPreviewStatus,
+} from "@/lib/managed/live/agent-chat-runner-preview";
+import {
   fetchHostedBrowserFrame,
   readHostedBrowserStatus,
 } from "@/lib/managed/live/agent-chat-hosted-browser";
@@ -135,9 +139,6 @@ export async function GET(req: Request) {
   const includeArchived = url.searchParams.get("includeArchived") === "1";
   const guestLinks = url.searchParams.get("guestLinks") === "1";
   const hostedBlocked = isHostedExecutionBlocked(process.env);
-  if (hostedBlocked && (browser || browserFrame)) {
-    return hostedExecutionBlockedResponse();
-  }
   await ensureDefaultAgentChatRunner(process.env);
   const providers = await Effect.runPromise(
     listAgentChatProvidersEffect(process.env, auth.session.orgId, auth.session.userId)
@@ -159,6 +160,47 @@ export async function GET(req: Request) {
     const allowed = await checkSessionAccess(sessionId);
     if (!allowed.ok) return allowed.response;
     try {
+      if (hostedBlocked) {
+        if (browserFrame) {
+          const ifNoneMatch =
+            req.headers.get("if-none-match") ?? url.searchParams.get("ifNoneMatch");
+          const result = await readHostedAgentChatPreviewFrame({
+            orgId: auth.session.orgId,
+            sessionId,
+            actorUserId: auth.session.userId,
+            isAdmin,
+            ifNoneMatch,
+          });
+          if (result.kind === "not_modified") {
+            return new NextResponse(null, {
+              status: 304,
+              headers: {
+                "cache-control": "no-store",
+                etag: `"${result.sha256}"`,
+                "x-clawql-browser-url": result.url ?? "",
+                "x-clawql-preview-seq": String(result.frameSeq),
+              },
+            });
+          }
+          return new NextResponse(new Uint8Array(result.frame.bytes), {
+            status: 200,
+            headers: {
+              "content-type": result.frame.mimeType,
+              "cache-control": "no-store",
+              etag: `"${result.frame.sha256}"`,
+              "x-clawql-browser-url": result.frame.url ?? "",
+              "x-clawql-preview-seq": String(result.frame.frameSeq),
+            },
+          });
+        }
+        const status = await readHostedAgentChatPreviewStatus({
+          orgId: auth.session.orgId,
+          sessionId,
+          actorUserId: auth.session.userId,
+          isAdmin,
+        });
+        return NextResponse.json({ ...status, source: "live" });
+      }
       if (browserFrame) {
         const frame = await fetchHostedBrowserFrame({
           orgId: auth.session.orgId,
@@ -179,6 +221,12 @@ export async function GET(req: Request) {
       });
       return NextResponse.json({ ...status, source: "live" });
     } catch (error) {
+      if (error instanceof RunnerControlError) {
+        return NextResponse.json(
+          { error: error.message, ...(error.code ? { code: error.code } : {}) },
+          { status: error.status }
+        );
+      }
       return NextResponse.json(
         {
           available: false,
@@ -514,9 +562,14 @@ export async function POST(req: Request) {
     body.action === "pty_resize" ||
     body.action === "pty_read" ||
     body.action === "pty_close";
+  const previewAction = body.action === "hosted_browser" || body.action === "start_dev_server";
   const limited = await enforceManagedRateLimitAsync({
     req,
-    route: terminalAction ? "agent-chat-terminal" : "agent-chat",
+    route: terminalAction
+      ? "agent-chat-terminal"
+      : previewAction
+        ? "agent-chat-preview"
+        : "agent-chat",
     userId: auth.session.userId,
   });
   if (limited) return limited;

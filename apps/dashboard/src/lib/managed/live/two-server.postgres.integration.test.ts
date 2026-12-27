@@ -1508,7 +1508,7 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
           orgId,
           time: "10:00:02",
           actor: "bob@two-srv.test",
-          action: "policy.update",
+          action: "data_policy.update",
           outcome: "Updated on Server B",
           tone: "warn",
         },
@@ -1559,7 +1559,7 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
               orgId,
               time: `10:01:${String(i).padStart(2, "0")}`,
               actor: "server-a@two-srv.test",
-              action: "audit.concurrent",
+              action: "audit.append",
               outcome: `from-a-${i}`,
               tone: "ok",
             },
@@ -1573,7 +1573,7 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
               orgId,
               time: `10:02:${String(i).padStart(2, "0")}`,
               actor: "server-b@two-srv.test",
-              action: "audit.concurrent",
+              action: "audit.append",
               outcome: `from-b-${i}`,
               tone: "ok",
             },
@@ -1586,7 +1586,7 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
             orgId: otherOrgId,
             time: "10:03:00",
             actor: "other@two-srv.test",
-            action: "tenant.check",
+            action: "settings.update",
             outcome: "Isolated tenant",
             tone: "neutral",
           },
@@ -2033,5 +2033,195 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
     } finally {
       await vault.close();
     }
+  }, 45_000);
+
+  it("delivers encrypted live preview frames across two servers via UNLOGGED clawql_preview_frames, deletes on close, enforces owner/org RLS, and expires after 30s (T42d)", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+      const orgA = "org_two_srv_preview_a";
+      const orgB = "org_two_srv_preview_b";
+      const ownerUserId = "user_preview_owner";
+      const otherMemberId = "user_preview_other_member";
+      const runnerId = "rnr_0123456789abcdef";
+      const sessionId = "acs_two_srv_preview_1";
+
+      const frame1Bytes = Buffer.from("LIVE_TWO_SERVER_PREVIEW_JPEG_MARKER_1", "utf8");
+      const frame2Bytes = Buffer.from("LIVE_TWO_SERVER_PREVIEW_JPEG_MARKER_2", "utf8");
+      const baseNowMs = Date.now();
+
+      // 1. Server A receives live preview frame 1 from runner.
+      const stored1 = await serverA.call<boolean>({
+        op: "rememberPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        runnerId,
+        ownerUserId,
+        previewId: "prv_two_srv",
+        frameSeq: 1,
+        dataBase64: frame1Bytes.toString("base64"),
+        sha256: "1".repeat(64),
+        width: 1280,
+        height: 800,
+        url: "http://127.0.0.1:4173/",
+        title: "Live App",
+        nowMs: baseNowMs,
+        ttlMs: 30_000,
+      });
+      expect(stored1).toBe(true);
+
+      // 2. Verify table is UNLOGGED, holds 1 encrypted row (zero plaintext), and clawql_state + disks have 0 frame data!
+      const tableMeta = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT relpersistence FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'clawql_preview_frames'",
+      });
+      expect((tableMeta.rows[0] as { relpersistence?: string })?.relpersistence).toBe("u");
+
+      const rawRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT encrypted_payload, frame_seq FROM public.clawql_preview_frames WHERE home = $1 AND org_id = $2 AND session_id = $3",
+        params: [clusterKey, orgA, sessionId],
+      });
+      expect(rawRows.rows).toHaveLength(1);
+      const rawEncrypted = String(
+        (rawRows.rows[0] as { encrypted_payload?: string })?.encrypted_payload ?? ""
+      );
+      expect(rawEncrypted.startsWith("clawql-conn-v1:")).toBe(true);
+      expect(rawEncrypted).not.toContain("LIVE_TWO_SERVER_PREVIEW_JPEG_MARKER_1");
+
+      const stateRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT path FROM clawql_state WHERE home = $1 AND body::text LIKE '%LIVE_TWO_SERVER_PREVIEW_JPEG_MARKER%'",
+        params: [clusterKey],
+      });
+      expect(stateRows.rows).toHaveLength(0);
+      expect(await listDiskFilesRecursive(homeA)).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+
+      // 3. Server B serves frame 1 to the thread owner with exact bytes!
+      const readOnB = await serverB.call<{
+        readonly frameSeq: number;
+        readonly sha256: string;
+        readonly dataBase64: string;
+        readonly url: string | null;
+      } | null>({
+        op: "readPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        actorUserId: ownerUserId,
+        runnerId,
+        nowMs: baseNowMs + 5_000,
+      });
+      expect(readOnB).not.toBeNull();
+      expect(readOnB!.frameSeq).toBe(1);
+      expect(readOnB!.sha256).toBe("1".repeat(64));
+      expect(Buffer.from(readOnB!.dataBase64, "base64").toString("utf8")).toBe(
+        "LIVE_TWO_SERVER_PREVIEW_JPEG_MARKER_1"
+      );
+
+      // 4. Server B refuses another member AND refuses another org (tenant RLS)!
+      const deniedMember = await serverB.call<unknown>({
+        op: "readPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        actorUserId: otherMemberId,
+        runnerId,
+        nowMs: baseNowMs + 5_000,
+      });
+      expect(deniedMember).toBeNull();
+
+      const deniedOrgB = await serverB.call<unknown>({
+        op: "readPreviewFrame",
+        orgId: orgB,
+        sessionId,
+        actorUserId: ownerUserId,
+        runnerId,
+        nowMs: baseNowMs + 5_000,
+      });
+      expect(deniedOrgB).toBeNull();
+
+      // 5. Upsert overwrites the single row with frame 2 (still exactly 1 row!).
+      await serverA.call<boolean>({
+        op: "rememberPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        runnerId,
+        ownerUserId,
+        previewId: "prv_two_srv",
+        frameSeq: 2,
+        dataBase64: frame2Bytes.toString("base64"),
+        sha256: "2".repeat(64),
+        width: 1280,
+        height: 800,
+        url: "http://127.0.0.1:4173/updated",
+        title: "Live App 2",
+        nowMs: baseNowMs + 1_000,
+        ttlMs: 30_000,
+      });
+      const afterUpsertRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT frame_seq FROM public.clawql_preview_frames WHERE home = $1 AND org_id = $2",
+        params: [clusterKey, orgA],
+      });
+      expect(afterUpsertRows.rows).toHaveLength(1);
+      expect((afterUpsertRows.rows[0] as { frame_seq: number }).frame_seq).toBe(2);
+
+      // 6. Expired (> 30s) frame is unreadable on Server B and purged automatically by the periodic sweeper!
+      const expiredOnB = await serverB.call<unknown>({
+        op: "readPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        actorUserId: ownerUserId,
+        runnerId,
+        nowMs: baseNowMs + 35_000,
+      });
+      expect(expiredOnB).toBeNull();
+      // Cross-org periodic sweeper (no orgId passed) purges expired rows via clawql_delete_expired_preview_frames!
+      const swept = await serverB.call<{ readonly expiredPreviewFrames: number }>({
+        op: "sweepExpiredRunnerCommands",
+        nowIso: new Date(baseNowMs + 35_000).toISOString(),
+      });
+      expect(swept.expiredPreviewFrames).toBeGreaterThanOrEqual(1);
+      const afterSweepRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT 1 FROM public.clawql_preview_frames WHERE home = $1 AND org_id = $2",
+        params: [clusterKey, orgA],
+      });
+      expect(afterSweepRows.rows).toHaveLength(0);
+
+      // 7. Store again on Server A, then preview.close clears immediately -> 0 rows!
+      await serverA.call<boolean>({
+        op: "rememberPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        runnerId,
+        ownerUserId,
+        previewId: "prv_two_srv",
+        frameSeq: 3,
+        dataBase64: frame2Bytes.toString("base64"),
+        sha256: "3".repeat(64),
+        width: 1280,
+        height: 800,
+        url: "http://127.0.0.1:4173/",
+        title: "Live App 3",
+        nowMs: baseNowMs + 40_000,
+        ttlMs: 30_000,
+      });
+      await serverB.call({
+        op: "clearPreviewFrame",
+        orgId: orgA,
+        sessionId,
+      });
+      const afterCloseRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT 1 FROM public.clawql_preview_frames WHERE home = $1 AND org_id = $2",
+        params: [clusterKey, orgA],
+      });
+      expect(afterCloseRows.rows).toHaveLength(0);
+    });
   }, 45_000);
 });

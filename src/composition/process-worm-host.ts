@@ -15,7 +15,7 @@ function wormEnabledFromEnvSync(env: NodeJS.ProcessEnv): boolean {
 }
 
 import { createRequire } from "node:module";
-import { readableErrorText } from "clawql-core";
+import { createConsoleAuditEncryptedEntriesChecker, readableErrorText } from "clawql-core";
 import { Effect } from "effect";
 
 const requireFromHere = createRequire(import.meta.url);
@@ -79,11 +79,18 @@ export function ensureProcessWormHostBootedEffect(
       return;
     }
     const audit = yield* Effect.promise(() => loadAudit());
-    const svc = yield* audit.bootProcessWormFromEnvEffect(env).pipe(
-      Effect.mapError((err) => {
-        return new Error(readableErrorText(err));
+    const svc = yield* audit
+      .bootProcessWormFromEnvEffect(env, {
+        orgCrypto: {
+          env,
+          hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(env),
+        },
       })
-    );
+      .pipe(
+        Effect.mapError((err) => {
+          return new Error(readableErrorText(err));
+        })
+      );
     if (!svc) {
       if (tierIsRegulated(env)) {
         return yield* Effect.fail(

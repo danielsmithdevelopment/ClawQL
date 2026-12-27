@@ -5,10 +5,13 @@
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   decodeSessionEnvelopeSync,
+  type PreviewFramePayload,
   type SessionEnvelope,
 } from "./session-protocol.js";
 import { createConsoleRunnerCore } from "./session-core.js";
+import type { PreviewBrowserSandboxWrapper } from "./preview-sandbox.js";
 import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
+import type { PreviewBrowserSessionLike } from "./runner-preview.js";
 import { listConsoleRunnerAgentAvailability, resolveConsoleRunnerLaunch } from "./launch-table.js";
 import { projectDisplayName, readSessionWorktreeRecord, runnerHome } from "./customer-workspace.js";
 import {
@@ -54,6 +57,22 @@ export type CloudClientOptions = {
   readonly initialAck?: number;
   /** Optional hook invoked after local wipe and before sending `wipedCommandId` confirmation (for crash-recovery tests). */
   readonly onBeforeWipeConfirm?: (commandId: string) => void | Promise<void>;
+  /** Advertise `capabilities.preview` (defaults to true). */
+  readonly previewEnabled?: boolean;
+  /** T42d preview frame interval (clamped >= 200 ms, i.e. <= 5 fps). */
+  readonly previewFrameIntervalMs?: number;
+  /** T42d preview idle auto-close timeout (defaults to 30 min). */
+  readonly previewIdleTimeoutMs?: number;
+  /** T42d preview dev server idle auto-stop timeout (defaults to 30 min). */
+  readonly previewDevServerIdleTimeoutMs?: number;
+  /** T42d pause screenshot capture after no watcher polls for this duration (defaults to 10s). */
+  readonly previewWatcherPauseMs?: number;
+  /** Optional outer sandbox wrapper for the preview browser. */
+  readonly outerBrowserSandbox?: PreviewBrowserSandboxWrapper | null;
+  /** Optional sandbox wrapper for managed dev server commands. */
+  readonly wrapDevServerCommand?: ConsoleRunnerPtyCommandWrapper;
+  /** Optional test hook to inject a fake preview browser session. */
+  readonly createPreviewBrowserSession?: (sessionId: string) => PreviewBrowserSessionLike;
   readonly resolveLaunch?: (
     codingAgent: string | null,
     orgId?: string | null
@@ -290,7 +309,55 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
   };
 
   const terminalEnabled = options.terminalEnabled !== false;
+  const previewEnabled = options.previewEnabled !== false;
   const projects = readRunnerProjects(env);
+
+  // Dedicated single-slot in-memory preview frame pusher:
+  // keeps ONLY the newest frame in RAM, drops silently on failure,
+  // NEVER writes to `~/.ClawQL/runner/outbox`, and NEVER consumes thread `seq`.
+  const latestPreviewFrames = new Map<string, PreviewFramePayload>();
+  const previewFrameSending = new Set<string>();
+  const pushPreviewFrameNow = (frame: PreviewFramePayload): void => {
+    latestPreviewFrames.set(frame.sessionId, frame);
+    if (previewFrameSending.has(frame.sessionId)) return;
+    previewFrameSending.add(frame.sessionId);
+    void (async () => {
+      try {
+        while (!options.signal?.aborted) {
+          const next = latestPreviewFrames.get(frame.sessionId);
+          if (!next) break;
+          latestPreviewFrames.delete(frame.sessionId);
+          try {
+            const res = await request(
+              "/api/runner/v1/preview-frame",
+              {
+                method: "POST",
+                headers: headers(),
+                body: JSON.stringify(next),
+              },
+              5_000
+            );
+            if (res.ok) {
+              const body = (await res.json().catch(() => null)) as {
+                watcherActive?: boolean;
+              } | null;
+              if (body?.watcherActive === true) {
+                core.touchPreviewWatcher(frame.sessionId);
+              }
+            }
+          } catch (error) {
+            if (error instanceof RunnerDisconnectedError) throw error;
+            // Drop failed picture silently — never persist to disk or block chat outbox.
+          }
+        }
+      } catch {
+        // Disconnect errors are handled by the main command loop.
+      } finally {
+        previewFrameSending.delete(frame.sessionId);
+      }
+    })();
+  };
+
   const core = createConsoleRunnerCore({
     env: { ...env, CLAWQL_HOME: env.CLAWQL_HOME?.trim() || runnerHome(env) },
     hostLabel: options.credentials.label || undefined,
@@ -298,6 +365,14 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     terminalFlushMs: options.terminalFlushMs,
     terminalIdleTimeoutMs: options.terminalIdleTimeoutMs,
     wrapTerminalCommand: options.wrapTerminalCommand,
+    previewFrameIntervalMs: options.previewFrameIntervalMs,
+    previewIdleTimeoutMs: options.previewIdleTimeoutMs,
+    previewDevServerIdleTimeoutMs: options.previewDevServerIdleTimeoutMs,
+    previewWatcherPauseMs: options.previewWatcherPauseMs,
+    onPreviewFrame: pushPreviewFrameNow,
+    outerBrowserSandbox: options.outerBrowserSandbox,
+    wrapDevServerCommand: options.wrapDevServerCommand,
+    createPreviewBrowserSession: options.createPreviewBrowserSession,
     resolveLaunch: (agent, orgId) =>
       options.resolveLaunch
         ? options.resolveLaunch(agent, orgId)
@@ -364,6 +439,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
               protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
               files: true,
               terminal: terminalEnabled,
+              preview: previewEnabled,
               rewind: true,
               diffs: true,
               pullRequests: true,
@@ -393,7 +469,13 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
           if (!commands.ok) throw new Error(`commands ${commands.status}`);
           const body = (await commands.json()) as {
             commands?: { seq: number; commandId: string; envelope: unknown }[];
+            activePreviewWatchers?: string[];
           };
+          for (const watchedSessionId of body.activePreviewWatchers ?? []) {
+            if (typeof watchedSessionId === "string" && watchedSessionId.trim()) {
+              core.touchPreviewWatcher(watchedSessionId.trim());
+            }
+          }
           const receivedAtMs = Date.now();
           for (const command of body.commands ?? []) {
             const envelope = decodeSessionEnvelopeSync(command.envelope);
@@ -464,5 +546,6 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     }
   } finally {
     core.closeAllTerminals("Computer disconnected.");
+    await core.closeAllPreviews("Computer disconnected.").catch(() => undefined);
   }
 }

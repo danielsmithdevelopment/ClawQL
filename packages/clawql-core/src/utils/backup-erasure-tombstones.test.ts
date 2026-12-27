@@ -887,21 +887,29 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
       let failNextWith500 = false;
 
       const vaultServer = createServer((req: IncomingMessage, res: ServerResponse) => {
-        if (req.method === "DELETE" && req.headers["x-vault-token"] === "test-vault-tok") {
-          destroyedPaths.push(req.url ?? "");
-          if (failNextWith500) {
-            res.writeHead(500);
-            res.end("vault internal error");
+        if (req.headers["x-vault-token"] === "test-vault-tok") {
+          if (req.method === "DELETE") {
+            destroyedPaths.push(req.url ?? "");
+            if (failNextWith500) {
+              res.writeHead(500);
+              res.end("vault internal error");
+              return;
+            }
+            if ((req.url ?? "").includes("org_already_gone")) {
+              res.writeHead(404);
+              res.end();
+              return;
+            }
+            res.writeHead(204);
+            res.end();
             return;
           }
-          if ((req.url ?? "").includes("org_already_gone")) {
+          if (req.method === "GET") {
+            // Vault KV v2 returns 404 on metadata GET after DELETE confirms the key is gone.
             res.writeHead(404);
             res.end();
             return;
           }
-          res.writeHead(204);
-          res.end();
-          return;
         }
         res.writeHead(403);
         res.end();
@@ -940,10 +948,19 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
         });
         expect(report.vaultEnabled).toBe(true);
         expect(report.vaultSecretsDestroyed).toEqual(["org_post_backup", "org_already_gone"]);
-        expect(destroyedPaths).toEqual([
-          "/v1/secret/metadata/clawql/orgs/org_post_backup/connection-secrets",
-          "/v1/secret/metadata/clawql/orgs/org_already_gone/connection-secrets",
-        ]);
+        expect(report.vaultAuditKeysDestroyed).toEqual(["org_post_backup", "org_already_gone"]);
+        expect(destroyedPaths).toContain(
+          "/v1/secret/metadata/clawql/orgs/org_post_backup/connection-secrets"
+        );
+        expect(destroyedPaths).toContain(
+          "/v1/secret/metadata/clawql/orgs/org_already_gone/connection-secrets"
+        );
+        expect(destroyedPaths).toContain(
+          "/v1/secret/metadata/clawql/orgs/org_post_backup/audit-key"
+        );
+        expect(destroyedPaths).not.toContain(
+          "/v1/secret/metadata/clawql/orgs/org_pre_backup/connection-secrets"
+        );
 
         // Real Vault error (HTTP 500) must fail closed.
         failNextWith500 = true;

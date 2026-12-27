@@ -8,6 +8,16 @@ dashboard:
   enabled: true
   allowSync: false
   replicaCount: 1
+  serviceAccount:
+    create: true
+    automount: true
+    annotations: {}
+    name: ""
+  vault:
+    kubernetesAuth:
+      enabled: true
+      role: clawql-console
+      mount: kubernetes
   home:
     # Shared CLAWQL_HOME volume. It must be mountable by the console and
     # gateway pods at the same time.
@@ -77,6 +87,11 @@ securityContext:
 # Do not enable the in-cluster nats:// listener for this profile.
 # Gateway Vault login uses the pod ServiceAccount JWT. The gateway reads
 # dashboard.managed.vaultAddr, the same address as the console.
+# Dedicated gateway ServiceAccount (distinct from dashboard ServiceAccount) so
+# Vault Kubernetes auth binds `clawql-gateway` ONLY to gateway pods (T35-5).
+serviceAccount:
+  create: true
+  automount: true
 gatewayVault:
   kubernetesAuth:
     enabled: true

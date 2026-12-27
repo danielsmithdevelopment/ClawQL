@@ -33,6 +33,27 @@ export const RUNNER_TERMINAL_FLUSH_MS = 50;
 export const RUNNER_TERMINAL_POLL_INTERVAL_MS = 50;
 export const RUNNER_TERMINAL_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
+/** T42d Preview browser limits and cadence shared by console and runner. */
+export const RUNNER_PREVIEW_MAX_FPS = 5;
+export const RUNNER_PREVIEW_MIN_FRAME_INTERVAL_MS = Math.ceil(1000 / RUNNER_PREVIEW_MAX_FPS);
+export const RUNNER_PREVIEW_FRAME_MAX_BYTES = 256 * 1024;
+/** Raw JPEG byte cap so base64 + JSON envelope stays strictly <= 256 KiB (`RUNNER_EVENT_MAX_BYTES`). */
+export const RUNNER_PREVIEW_FRAME_ENVELOPE_RAW_MAX_BYTES = 180 * 1024;
+export const RUNNER_PREVIEW_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+/** Pause screenshot capture on the runner if no console viewer requested frames for 10 seconds. */
+export const RUNNER_PREVIEW_WATCHER_PAUSE_MS = 10_000;
+export const RUNNER_PREVIEW_VIEWPORT_WIDTH_MIN = 320;
+export const RUNNER_PREVIEW_VIEWPORT_WIDTH_MAX = 1920;
+export const RUNNER_PREVIEW_VIEWPORT_HEIGHT_MIN = 240;
+export const RUNNER_PREVIEW_VIEWPORT_HEIGHT_MAX = 1200;
+export const RUNNER_PREVIEW_TYPE_MAX_CHARS = 4096;
+export const RUNNER_PREVIEW_KEY_MAX_CHARS = 64;
+export const RUNNER_PREVIEW_URL_MAX_CHARS = 2048;
+export const RUNNER_PREVIEW_TITLE_MAX_CHARS = 200;
+export const RUNNER_PREVIEW_CAPTURE_HTML_MAX_CHARS = 20_000;
+export const RUNNER_PREVIEW_CAPTURE_CSS_MAX_CHARS = 8_000;
+export const RUNNER_PREVIEW_CAPTURE_PNG_MAX_BASE64_CHARS = 180_000;
+
 export const ConsoleRunnerSessionStatusSchema = Schema.Literals([
   "working",
   "waiting_approval",
@@ -298,6 +319,225 @@ export type TerminalCloseResult = {
   readonly ptyId: string | null;
 };
 
+export const PreviewBrowserClickInputSchema = Schema.Struct({
+  kind: Schema.Literal("click"),
+  x: Schema.Number,
+  y: Schema.Number,
+  frameWidth: Schema.Number,
+  frameHeight: Schema.Number,
+});
+
+export const PreviewBrowserTypeInputSchema = Schema.Struct({
+  kind: Schema.Literal("type"),
+  text: Schema.String,
+});
+
+export const PreviewBrowserKeyInputSchema = Schema.Struct({
+  kind: Schema.Literal("key"),
+  key: Schema.String,
+});
+
+export const PreviewBrowserScrollInputSchema = Schema.Struct({
+  kind: Schema.Literal("scroll"),
+  deltaY: Schema.Number,
+  x: Schema.optionalKey(Schema.Number),
+  y: Schema.optionalKey(Schema.Number),
+});
+
+export const PreviewBrowserInputSchema = Schema.Union([
+  PreviewBrowserClickInputSchema,
+  PreviewBrowserTypeInputSchema,
+  PreviewBrowserKeyInputSchema,
+  PreviewBrowserScrollInputSchema,
+]);
+export type PreviewBrowserInput = typeof PreviewBrowserInputSchema.Type;
+
+export const PreviewStatusControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("preview.status"),
+  requestFrame: Schema.optionalKey(Schema.Boolean),
+});
+export type PreviewStatusControlCommand = {
+  readonly kind: "preview.status";
+  readonly requestFrame?: boolean;
+};
+
+export const PreviewStartControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("preview.start"),
+  viewportWidth: Schema.optionalKey(Schema.Number),
+  viewportHeight: Schema.optionalKey(Schema.Number),
+});
+export type PreviewStartControlCommand = {
+  readonly kind: "preview.start";
+  readonly viewportWidth?: number;
+  readonly viewportHeight?: number;
+};
+
+export const PreviewDevServerStartControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("preview.dev_server.start"),
+  command: Schema.String,
+  expectedCommandHash: Schema.optionalKey(Schema.String),
+});
+export type PreviewDevServerStartControlCommand = {
+  readonly kind: "preview.dev_server.start";
+  readonly command: string;
+  readonly expectedCommandHash?: string;
+};
+
+export const PreviewNavigateControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("preview.navigate"),
+  url: Schema.optionalKey(Schema.String),
+  port: Schema.optionalKey(Schema.Number),
+});
+export type PreviewNavigateControlCommand = {
+  readonly kind: "preview.navigate";
+  readonly url?: string;
+  readonly port?: number;
+};
+
+export const PreviewInputControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("preview.input"),
+  input: PreviewBrowserInputSchema,
+});
+export type PreviewInputControlCommand = {
+  readonly kind: "preview.input";
+  readonly input: PreviewBrowserInput;
+};
+
+export const PreviewResizeControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("preview.resize"),
+  width: Schema.Number,
+  height: Schema.Number,
+});
+export type PreviewResizeControlCommand = {
+  readonly kind: "preview.resize";
+  readonly width: number;
+  readonly height: number;
+};
+
+export const PreviewCaptureControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("preview.capture"),
+  x: Schema.optionalKey(Schema.Number),
+  y: Schema.optionalKey(Schema.Number),
+  frameWidth: Schema.optionalKey(Schema.Number),
+  frameHeight: Schema.optionalKey(Schema.Number),
+});
+export type PreviewCaptureControlCommand = {
+  readonly kind: "preview.capture";
+  readonly x?: number;
+  readonly y?: number;
+  readonly frameWidth?: number;
+  readonly frameHeight?: number;
+};
+
+export const PreviewCloseControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("preview.close"),
+  target: Schema.optionalKey(Schema.Literals(["all", "browser", "dev_server"])),
+  reason: Schema.optionalKey(Schema.String),
+});
+export type PreviewCloseControlCommand = {
+  readonly kind: "preview.close";
+  readonly target?: "all" | "browser" | "dev_server";
+  readonly reason?: string;
+};
+
+export type PreviewDiscoveredPortResult = {
+  readonly port: number;
+  readonly address: string;
+  readonly pid: number | null;
+  readonly cwd: string | null;
+  readonly url: string;
+};
+
+export type PreviewBrowserStateResult = {
+  readonly open: boolean;
+  readonly previewId: string | null;
+  readonly url: string | null;
+  readonly title: string | null;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly paused: boolean;
+  readonly sandboxMode: string | null;
+  readonly startedAt: string | null;
+  readonly lastActivityAt: string | null;
+  readonly idleDeadlineAt: string | null;
+  readonly frameSeq: number;
+};
+
+export type PreviewDevServerStateResult = {
+  readonly running: boolean;
+  readonly pid: number | null;
+  readonly port: number | null;
+  readonly commandHash: string | null;
+  readonly startedAt: string | null;
+  readonly lastActivityAt: string | null;
+  readonly idleDeadlineAt: string | null;
+};
+
+export type PreviewStatusResult = {
+  readonly previewId: string | null;
+  readonly available: boolean;
+  readonly running: boolean;
+  readonly url: string | null;
+  readonly title: string | null;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly reason: string | null;
+  readonly sandboxMode: string | null;
+  readonly ports: readonly PreviewDiscoveredPortResult[];
+  readonly devServerRunning: boolean;
+  readonly devServerPid: number | null;
+  readonly frameSeq: number;
+  readonly browser: PreviewBrowserStateResult;
+  readonly devServer: PreviewDevServerStateResult;
+};
+
+export type PreviewDevServerStartResult = {
+  readonly running: boolean;
+  readonly pid: number | null;
+  readonly port: number | null;
+  readonly commandHash: string;
+  readonly startedAt: string;
+  readonly lastActivityAt: string;
+  readonly idleDeadlineAt: string;
+  readonly ports: readonly PreviewDiscoveredPortResult[];
+};
+
+export type PreviewCaptureMimeType = "image/png" | "image/jpeg";
+
+export type PreviewCaptureResult = {
+  readonly url: string;
+  readonly selector: string;
+  readonly html: string;
+  readonly css: string;
+  readonly mimeType: PreviewCaptureMimeType;
+  readonly filename: string;
+  readonly dataUrl: string;
+  readonly pngBase64: string;
+  readonly box: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  };
+};
+
+export type PreviewFramePayload = {
+  readonly sessionId: string;
+  readonly previewId: string;
+  readonly frameSeq: number;
+  readonly mimeType: "image/jpeg";
+  readonly dataBase64: string;
+  readonly sha256: string;
+  readonly width: number;
+  readonly height: number;
+  readonly url: string | null;
+  readonly title: string | null;
+};
+
+export type PreviewCloseResult = {
+  readonly closed: boolean;
+  readonly previewId: string | null;
+  readonly devServerStopped: boolean;
+};
+
 export const RunnerControlCommandSchema = Schema.Union([
   WorkspaceFilesListControlCommandSchema,
   WorkspaceFileReadControlCommandSchema,
@@ -312,6 +552,14 @@ export const RunnerControlCommandSchema = Schema.Union([
   TerminalInputControlCommandSchema,
   TerminalResizeControlCommandSchema,
   TerminalCloseControlCommandSchema,
+  PreviewStatusControlCommandSchema,
+  PreviewStartControlCommandSchema,
+  PreviewDevServerStartControlCommandSchema,
+  PreviewNavigateControlCommandSchema,
+  PreviewInputControlCommandSchema,
+  PreviewResizeControlCommandSchema,
+  PreviewCaptureControlCommandSchema,
+  PreviewCloseControlCommandSchema,
 ]);
 export type RunnerControlCommand =
   | WorkspaceFilesListControlCommand
@@ -326,7 +574,15 @@ export type RunnerControlCommand =
   | TerminalOpenControlCommand
   | TerminalInputControlCommand
   | TerminalResizeControlCommand
-  | TerminalCloseControlCommand;
+  | TerminalCloseControlCommand
+  | PreviewStatusControlCommand
+  | PreviewStartControlCommand
+  | PreviewDevServerStartControlCommand
+  | PreviewNavigateControlCommand
+  | PreviewInputControlCommand
+  | PreviewResizeControlCommand
+  | PreviewCaptureControlCommand
+  | PreviewCloseControlCommand;
 
 export const CheckpointCreatedEventSchema = Schema.Struct({
   type: Schema.Literal("checkpoint.created"),
@@ -404,6 +660,42 @@ export type TerminalClosedRunnerEvent = {
   readonly ptyId: string;
   readonly reason: string | null;
   readonly exitCode: number | null;
+};
+
+export const PreviewFrameEventSchema = Schema.Struct({
+  type: Schema.Literal("preview.frame"),
+  previewId: Schema.String,
+  frameSeq: Schema.Number,
+  mimeType: Schema.Literal("image/jpeg"),
+  dataBase64: Schema.String,
+  sha256: Schema.String,
+  width: Schema.Number,
+  height: Schema.Number,
+  url: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+});
+export type PreviewFrameRunnerEvent = {
+  readonly type: "preview.frame";
+  readonly previewId: string;
+  readonly frameSeq: number;
+  readonly mimeType: "image/jpeg";
+  readonly dataBase64: string;
+  readonly sha256: string;
+  readonly width: number;
+  readonly height: number;
+  readonly url: string | null;
+  readonly title: string | null;
+};
+
+export const PreviewClosedEventSchema = Schema.Struct({
+  type: Schema.Literal("preview.closed"),
+  previewId: Schema.String,
+  reason: Schema.NullOr(Schema.String),
+});
+export type PreviewClosedRunnerEvent = {
+  readonly type: "preview.closed";
+  readonly previewId: string;
+  readonly reason: string | null;
 };
 
 /** Console → runner commands. */
@@ -539,6 +831,8 @@ export const RunnerToConsoleEventSchema = Schema.Union([
   ControlResultEventSchema,
   TerminalOutputEventSchema,
   TerminalClosedEventSchema,
+  PreviewFrameEventSchema,
+  PreviewClosedEventSchema,
 ]);
 export type RunnerToConsoleEvent = typeof RunnerToConsoleEventSchema.Type;
 

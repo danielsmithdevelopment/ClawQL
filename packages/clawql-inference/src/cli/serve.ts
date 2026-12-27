@@ -1,4 +1,5 @@
 import { bootProcessWormFromEnvEffect } from "clawql-audit";
+import { createConsoleAuditEncryptedEntriesChecker } from "clawql-core";
 import { createInferenceGatewayAsync } from "../gateway.js";
 import { runInferenceHttpServer } from "../api/server.js";
 import { maybeInitInferenceOtelTracing } from "../observability/otel-tracing.js";
@@ -29,7 +30,14 @@ async function runInferenceServeImpl(options: InferenceServeOptions = {}): Promi
   // ObservedInferenceGateway appends WORM before local-only; boot the process
   // trail when regulated / WORM_REQUIRED so requests are not refused as "not ready".
   if (wormRequired(env) || parseTruthy(env.CLAWQL_WORM_ENABLED)) {
-    await Effect.runPromise(bootProcessWormFromEnvEffect(env));
+    await Effect.runPromise(
+      bootProcessWormFromEnvEffect(env, {
+        orgCrypto: {
+          env,
+          hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(env),
+        },
+      })
+    );
   }
   registerInferencePoolShutdownHooks();
   await maybeInitInferenceOtelTracing(env);

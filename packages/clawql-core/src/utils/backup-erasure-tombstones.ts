@@ -39,6 +39,7 @@ import {
   listBackupObjectsEffect,
   putBackupObjectEffect,
 } from "./backup-object-store.js";
+import { destroyOrgAuditKeyEffect } from "./audit-crypto.js";
 import {
   deletePendingExecutionsForOrgEffect,
   deletePostgresDocumentJobsAndStagingForNoteEffect,
@@ -139,6 +140,8 @@ export type BackupTombstoneReplayReport = {
   readonly vaultEnabled: boolean;
   readonly vaultSecretsDestroyed: readonly string[];
   readonly diskPathsRemoved: readonly string[];
+  readonly vaultAuditKeysDestroyed: readonly string[];
+  readonly vaultConnectionSecretsDestroyed: readonly string[];
   readonly auditChainPreserved: boolean;
   readonly auditChainRetentionNote: string;
 };
@@ -1453,6 +1456,8 @@ export function applyBackupErasureTombstonesEffect(input?: {
     const originalsRemoved: string[] = [];
     const pageDirsRemoved: string[] = [];
     const erasedOrgsApplied: string[] = [];
+    const vaultAuditKeysDestroyed: string[] = [];
+    const vaultConnectionSecretsDestroyed: string[] = [];
     const erasedNotesApplied: {
       readonly orgId: string | null;
       readonly notePath: string;
@@ -1522,6 +1527,7 @@ export function applyBackupErasureTombstonesEffect(input?: {
         const destroyed = yield* destroyVaultConnectionSecretsForErasedOrgEffect(orgId, baseEnv);
         if (destroyed) {
           vaultSecretsDestroyed.push(orgId);
+          vaultConnectionSecretsDestroyed.push(orgId);
         }
       }
 
@@ -1539,6 +1545,13 @@ export function applyBackupErasureTombstonesEffect(input?: {
         postgresSystemRowsDeleted += systemScrub.rowsDeleted;
         postgresSystemRowsScrubbed += systemScrub.rowsScrubbed;
       }
+
+      // T35-5: Re-destroy the erased org's Vault audit key on restore so restored
+      // audit logs stay permanently unreadable.
+      yield* destroyOrgAuditKeyEffect(orgId, baseEnv).pipe(
+        Effect.mapError((err) => wrapError(err.reason, err))
+      );
+      vaultAuditKeysDestroyed.push(orgId);
 
       erasedOrgsApplied.push(orgId);
     }
@@ -1825,6 +1838,8 @@ export function applyBackupErasureTombstonesEffect(input?: {
       vaultEnabled,
       vaultSecretsDestroyed,
       diskPathsRemoved,
+      vaultAuditKeysDestroyed,
+      vaultConnectionSecretsDestroyed,
       auditChainPreserved,
       auditChainRetentionNote: AUDIT_CHAIN_RETENTION_NOTE,
     };

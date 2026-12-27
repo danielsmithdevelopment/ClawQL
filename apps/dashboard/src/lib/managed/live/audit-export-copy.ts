@@ -1,20 +1,17 @@
 /**
- * Customer-visible copy for console audit chain export.
+ * Customer-visible copy and limits for console audit chain export (T35-5).
  * Kept free of Effect / server imports so client components can share it.
  */
 
-/** Match org-export / org-delete fresh sign-in window once export ships. */
+/** Match org-export / org-delete fresh sign-in window (5 minutes). */
 export const AUDIT_EXPORT_FRESH_SIGN_IN_SECONDS = 300;
 
-/** Planned caps once export ships (documented for customers / future route). */
+/** Hard caps on audit chain export size. */
 export const AUDIT_EXPORT_MAX_ENTRIES = 50_000;
 export const AUDIT_EXPORT_MAX_BYTES = 50 * 1024 * 1024; // 50 MiB
 
-export const AUDIT_EXPORT_COMING_SOON_CODE = "coming_soon" as const;
-
-export const AUDIT_EXPORT_COMING_SOON_DETAIL =
-  "Verifiable audit chain export (JSONL or CSV with each entry's hash and previous hash) is not available as a console download yet.";
-
-/** Customer-visible copy if a download control is shown later. */
-export const AUDIT_EXPORT_DISABLED_REASON =
-  "Verifiable chain export with each entry's hash and previous hash is not available as a console download yet";
+/**
+ * Exact pre-deletion confirmation wording (approved Dec 26; marked for legal review).
+ */
+export const ORG_DELETE_AUDIT_RETENTION_NOTICE =
+  "We keep a record that actions took place and when. The names, emails, file names and details in it become permanently unreadable. Copies in backups expire within 35 days.";
