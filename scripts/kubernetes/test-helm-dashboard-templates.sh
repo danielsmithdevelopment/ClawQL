@@ -9,7 +9,9 @@ cd "${ROOT}"
 CHART="manifests/charts/clawql-mcp"
 LINT="${CHART}/values-lint.yaml"
 PROD="${CHART}/values-managed-production.yaml"
+STAGING="${CHART}/values-managed-staging.yaml"
 CI_PROD="${CHART}/ci/values-dashboard-managed.yaml"
+CI_STAGING="${CHART}/ci/values-dashboard-managed-staging.yaml"
 OLD_FIXTURE="scripts/kubernetes/fixtures/dashboard-deployment-spec-under-metadata.yaml"
 
 if ! command -v helm >/dev/null 2>&1; then
@@ -23,11 +25,12 @@ fi
 
 TMP_ENABLED="$(mktemp --suffix=.yaml)"
 TMP_PROD="$(mktemp --suffix=.yaml)"
+TMP_STAGING="$(mktemp --suffix=.yaml)"
 TMP_PG="$(mktemp --suffix=.yaml)"
 TMP_ERR="$(mktemp)"
 KUBECONFORM_CACHE="${KUBECONFORM_CACHE:-/tmp/clawql-kubeconform-cache}"
 mkdir -p "${KUBECONFORM_CACHE}"
-trap 'rm -f "${TMP_ENABLED}" "${TMP_PROD}" "${TMP_PG}" "${TMP_ERR}"' EXIT
+trap 'rm -f "${TMP_ENABLED}" "${TMP_PROD}" "${TMP_STAGING}" "${TMP_PG}" "${TMP_ERR}"' EXIT
 
 run_kubeconform() {
   local attempt out=""
@@ -326,6 +329,167 @@ print("OK: production disruption budget stays off")
 print("OK: managed gateway uses the managed Vault address and login")
 PY
 
+# T30b: staging overlay matches production architecture with isolated staging resources.
+helm lint "${CHART}" \
+  "${_LINT_SECRET[@]}" \
+  -f "${STAGING}" \
+  -f "${CI_STAGING}" \
+  --set kyverno.imageSignaturePolicy.enabled=false >/dev/null
+
+helm template test "${CHART}" --namespace clawql-staging \
+  "${_LINT_SECRET[@]}" \
+  -f "${STAGING}" \
+  -f "${CI_STAGING}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  >"${TMP_STAGING}"
+
+KUBE_STAGING="$(run_kubeconform -ignore-missing-schemas "${TMP_STAGING}")" || {
+  echo "FAIL: kubeconform rejected the staging managed render" >&2
+  echo "${KUBE_STAGING}" >&2
+  exit 1
+}
+echo "${KUBE_STAGING}"
+if grep -q '0 resource found' <<<"${KUBE_STAGING}"; then
+  echo "FAIL: kubeconform validated 0 resources for staging managed render" >&2
+  exit 1
+fi
+
+python3 - "${TMP_STAGING}" <<'PY'
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+docs = [d for d in text.split("---") if "app.kubernetes.io/component: dashboard" in d]
+if not docs:
+    print("FAIL: staging render has no dashboard resources", file=sys.stderr)
+    sys.exit(1)
+joined = "\n".join(docs)
+
+if "cloud.ontologiql.com" in text:
+    print("FAIL: staging render must not reference production host cloud.ontologiql.com", file=sys.stderr)
+    sys.exit(1)
+if "CLAWQL_NATS_ALLOW_INSECURE" in text:
+    print("FAIL: staging render must never set CLAWQL_NATS_ALLOW_INSECURE", file=sys.stderr)
+    sys.exit(1)
+
+required_plain = [
+    'name: CLAWQL_CONSOLE_SURFACE\n              value: "managed"',
+    'name: CLAWQL_MANAGED_MULTI_TENANT\n              value: "1"',
+    "name: CLAWQL_HOME",
+    'name: CLAWQL_CONSOLE_ORIGIN\n              value: "https://staging.ontologiql.com"',
+    'name: CLAWQL_PASSKEY_RP_ID\n              value: "staging.ontologiql.com"',
+    'name: CLAWQL_PUBLIC_GATEWAY_URL\n              value: "https://staging.ontologiql.com"',
+    'name: CLAWQL_CLIENT_IP_SOURCE\n              value: "cloudflare"',
+    'name: CLAWQL_DASHBOARD_ALLOW_K8S_SYNC\n              value: "0"',
+    'name: CLAWQL_HOSTED_BILLING\n              value: "1"',
+    'name: CLAWQL_DASHBOARD_VAULT_ADDR\n              value: "http://vault.staging.test:8200"',
+    'value: "tls://nats.staging.example.test:4222"',
+    'name: CLAWQL_SUPABASE_URL\n              value: "https://staging-example.supabase.co"',
+    "runAsNonRoot: true",
+    "readOnlyRootFilesystem: true",
+    "kind: NetworkPolicy",
+    "terminationGracePeriodSeconds: 120",
+    "runAsUser: 1000",
+    "runAsGroup: 1000",
+    "fsGroup: 1000",
+]
+for needle in required_plain:
+    if needle not in joined:
+        print(f"FAIL: staging dashboard missing {needle!r}", file=sys.stderr)
+        sys.exit(1)
+
+for name in (
+    "CLAWQL_PENDING_DATABASE_URL",
+    "CLAWQL_STATE_DATABASE_URL",
+    "CLAWQL_STATE_SYSTEM_DATABASE_URL",
+    "CLAWQL_SUPABASE_ANON_KEY",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "CLAWQL_NATS_PASS",
+):
+    marker = f"name: {name}\n              valueFrom:\n                secretKeyRef:"
+    if marker not in joined:
+        print(f"FAIL: staging {name} must come from secretKeyRef", file=sys.stderr)
+        sys.exit(1)
+    if f"name: {name}\n              value:" in joined:
+        print(f"FAIL: staging {name} must not be a plaintext value", file=sys.stderr)
+        sys.exit(1)
+
+if 'claimName: "clawql-dashboard-home-staging"' not in text:
+    print("FAIL: staging must mount its dedicated clawql-dashboard-home-staging PVC", file=sys.stderr)
+    sys.exit(1)
+if 'claimName: "clawql-erasure-tombstones-staging"' not in text:
+    print("FAIL: staging must mount its dedicated clawql-erasure-tombstones-staging PVC", file=sys.stderr)
+    sys.exit(1)
+
+gateway = None
+for doc in text.split("---"):
+    if "kind: Deployment" in doc and "name: clawql-mcp-http\n" in doc and "app.kubernetes.io/component: dashboard" not in doc:
+        gateway = doc
+        break
+if gateway is None:
+    print("FAIL: staging render missing gateway Deployment", file=sys.stderr)
+    sys.exit(1)
+for needle in (
+    'name: CLAWQL_MANAGED_MULTI_TENANT\n              value: "1"',
+    'name: VAULT_ADDR\n              value: "http://vault.staging.test:8200"',
+    'name: VAULT_KUBERNETES_ROLE\n              value: "clawql-gateway-staging"',
+    'claimName: "clawql-dashboard-home-staging"',
+    'claimName: "clawql-erasure-tombstones-staging"',
+):
+    if needle not in gateway:
+        print(f"FAIL: staging gateway missing {needle!r}", file=sys.stderr)
+        sys.exit(1)
+
+print("OK: staging managed dashboard and gateway settings match production architecture with isolated resources")
+PY
+
+# Staging must refuse insecure NATS (plain nats:// or CLAWQL_NATS_ALLOW_INSECURE=1).
+if helm template test "${CHART}" --namespace clawql-staging \
+  "${_LINT_SECRET[@]}" \
+  -f "${STAGING}" \
+  -f "${CI_STAGING}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set dashboard.managed.natsUrl="nats://nats.staging.example.test:4222" >/dev/null 2>&1; then
+  echo "FAIL: staging render accepted plain nats:// URL" >&2
+  exit 1
+fi
+if helm template test "${CHART}" --namespace clawql-staging \
+  "${_LINT_SECRET[@]}" \
+  -f "${STAGING}" \
+  -f "${CI_STAGING}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set "dashboard.extraEnv[0].name=CLAWQL_NATS_ALLOW_INSECURE" \
+  --set "dashboard.extraEnv[0].value=1" >/dev/null 2>&1; then
+  echo "FAIL: staging render accepted CLAWQL_NATS_ALLOW_INSECURE=1" >&2
+  exit 1
+fi
+echo "OK: staging managed render refuses plain nats:// and CLAWQL_NATS_ALLOW_INSECURE=1"
+
+# Staging immutable digest render passes kubeconform.
+TMP_STAGING_DIGEST="$(mktemp --suffix=.yaml)"
+TEST_DIGEST="sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+TEST_GATEWAY_DIGEST="sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+helm template test "${CHART}" --namespace clawql-staging \
+  "${_LINT_SECRET[@]}" \
+  -f "${STAGING}" \
+  -f "${CI_STAGING}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set-string "dashboard.image.digest=${TEST_DIGEST}" \
+  --set-string "image.digest=${TEST_GATEWAY_DIGEST}" \
+  >"${TMP_STAGING_DIGEST}"
+run_kubeconform -ignore-missing-schemas "${TMP_STAGING_DIGEST}" >/dev/null
+if ! grep -q "image: \"ghcr.io/danielsmithdevelopment/clawql-dashboard@${TEST_DIGEST}\"" "${TMP_STAGING_DIGEST}"; then
+  echo "FAIL: staging dashboard.image.digest did not render immutable image reference" >&2
+  rm -f "${TMP_STAGING_DIGEST}"
+  exit 1
+fi
+if ! grep -q "image: \"ghcr.io/danielsmithdevelopment/clawql-mcp@${TEST_GATEWAY_DIGEST}\"" "${TMP_STAGING_DIGEST}"; then
+  echo "FAIL: staging image.digest did not render immutable gateway image reference" >&2
+  rm -f "${TMP_STAGING_DIGEST}"
+  exit 1
+fi
+rm -f "${TMP_STAGING_DIGEST}"
+echo "OK: staging immutable digest render validated with kubeconform"
+
 # State Postgres stays optional until T29b.
 TMP_DIGEST="$(mktemp --suffix=.yaml)"
 TEST_DIGEST="sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -527,6 +691,10 @@ if ! grep -q "mountable by both pods" manifests/charts/clawql-mcp/values.yaml; t
 fi
 if ! grep -q "mountable by the console and" manifests/charts/clawql-mcp/values-managed-production.yaml; then
   echo "FAIL: production values must state the shared volume must be mountable by the console and gateway pods" >&2
+  exit 1
+fi
+if ! grep -q "mountable by the console and" manifests/charts/clawql-mcp/values-managed-staging.yaml; then
+  echo "FAIL: staging values must state the shared volume must be mountable by the console and gateway pods" >&2
   exit 1
 fi
 echo "OK: managed values require a volume both pods can mount"

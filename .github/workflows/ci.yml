@@ -417,6 +417,12 @@ jobs:
       - name: Verify image revision check script
         run: bash scripts/deploy/test-verify-image-revisions.sh
 
+      - name: Verify deploy rollback, staging smoke gate, and DNS scripts
+        run: |
+          bash scripts/deploy/test-deploy-console-helm.sh
+          bash scripts/deploy/test-staging-smoke-gate.sh
+          bash scripts/deploy/test-configure-ontologiql-dns-cloudflare.sh
+
       - uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca
 
       # azure/setup-helm@v5.0.1

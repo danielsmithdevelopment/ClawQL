@@ -1,0 +1,93 @@
+# Staging overlay for the hosted Ontologiql console (T30b).
+# Matches values-managed-production.yaml architecture with isolated staging
+# dependencies: separate Postgres, separate Vault, separate Supabase staging
+# project, Stripe test mode keys (via Vault/Secret, never live keys), and
+# dedicated staging NATS over TLS with credentials.
+# NEVER copy production customer data into staging.
+# Secrets are Secret names only — never put database URLs, keys, or passwords here.
+# Fill dashboard.managed.supabaseUrl, natsUrl, vaultAddr, PVCs, and Secret names
+# in the staging GitHub Environment overlay (HELM_VALUES_YAML / HELM_VALUES_B64).
+dashboard:
+  enabled: true
+  allowSync: false
+  replicaCount: 1
+  home:
+    # Dedicated staging CLAWQL_HOME volume (never shared with production).
+    # Must be mountable by the console and gateway pods at the same time (RWX).
+    existingClaim: ""
+  terminationGracePeriodSeconds: 120
+  networkPolicy:
+    enabled: true
+    # Hosted managed mode allows TCP 5432 for external staging Postgres.
+    # Add CIDRs here only if you want a tighter allowlist than that default.
+    extraEgress: []
+  podDisruptionBudget:
+    enabled: false
+    minAvailable: 1
+  managed:
+    enabled: true
+    multiTenant: true
+    consoleOrigin: "https://staging.ontologiql.com"
+    passkeyRpId: "staging.ontologiql.com"
+    publicGatewayUrl: "https://staging.ontologiql.com"
+    clientIpSource: cloudflare
+    # Dedicated staging Supabase project URL (never production Supabase).
+    supabaseUrl: ""
+    pendingDatabaseUrlExistingSecret:
+      name: ""
+      key: pendingDatabaseUrl
+    # Dedicated staging NATS over TLS (tls:// or wss://) with credentials below.
+    # Never use plain nats:// or CLAWQL_NATS_ALLOW_INSECURE=1 on hosted staging.
+    natsUrl: ""
+    natsExistingSecret:
+      name: ""
+      userKey: natsUser
+      passKey: natsPass
+      tokenKey: ""
+    # Dedicated staging Vault address (never production Vault or loopback).
+    vaultAddr: ""
+    stateDatabaseUrlExistingSecret:
+      name: ""
+      key: stateDatabaseUrl
+    stateSystemDatabaseUrlExistingSecret:
+      name: ""
+      key: stateSystemDatabaseUrl
+    supabaseAnonKeyExistingSecret:
+      name: ""
+      key: supabaseAnonKey
+    supabaseJwtSecretExistingSecret:
+      name: ""
+      key: supabaseJwtSecret
+    webPushExistingSecret:
+      name: ""
+      publicKey: publicKey
+      privateKey: privateKey
+      subjectKey: subject
+    # T32: dedicated staging out-of-band erasure tombstones store (outside CLAWQL_HOME).
+    # Console, gateway, and the daily backup CronJob all mount this PVC (RWX).
+    erasureTombstonesPath: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json"
+    erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
+    erasureTombstonesExistingClaim: ""
+    erasureTombstonesClaimAccessMode: "ReadWriteMany"
+# Console image runs as 1000. Managed mode requires the gateway to use the
+# same runAsUser, runAsGroup, and fsGroup so 0600 CLAWQL_HOME files are shared.
+# Do not loosen those file modes.
+podSecurityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+# Hosted staging NATS must be tls:// or wss:// via dashboard.managed.natsUrl.
+# Do not enable the in-cluster nats:// listener for this profile.
+# Gateway Vault login uses the pod ServiceAccount JWT against staging Vault.
+gatewayVault:
+  kubernetesAuth:
+    enabled: true
+    role: clawql-gateway-staging
+    mount: kubernetes
+# Staging billing note:
+#   - CLAWQL_HOSTED_BILLING=1 is rendered by the managed profile.
+#   - Inject Stripe TEST mode keys (sk_test_... / staging whsec_...) via
+#     staging Vault/Secrets only. Never configure sk_live_... in staging.
