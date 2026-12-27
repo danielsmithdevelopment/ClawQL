@@ -8,7 +8,13 @@
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { Cause, Effect, Exit } from "effect";
-import { inferOrgIdFromVaultRoot, recordErasedNoteTombstoneEffect } from "clawql-core";
+import {
+  COMPANY_DATA_REGISTRY_VERSION,
+  assertRegisteredCompanyDataStoreIds,
+  getRegistryCoverageForNoteErasure,
+  inferOrgIdFromVaultRoot,
+  recordErasedNoteTombstoneEffect,
+} from "clawql-core";
 import type { Named, PrincipalId, VaultPath } from "clawql-gdp";
 import {
   eraseAuthorizedEffect,
@@ -49,6 +55,15 @@ export type MemoryEraseInput = {
   /** Optional vault-relative original document path, e.g. Documents/<sha256>.pdf */
   originalRelPath?: string;
   correlationId?: string;
+  /**
+   * Optional caller guard consulted before unlinking a shared `Documents/<sha256>.<ext>`
+   * original referenced by the erased note. Return `true` to keep the file (for example,
+   * while an active background document job or upload record still references that hash).
+   */
+  isDocumentOriginalStillInUse?: (
+    originalRel: string,
+    sha256: string
+  ) => Promise<boolean> | boolean;
 };
 
 export type MemoryEraseStores = {
@@ -83,6 +98,10 @@ export type MemoryEraseResult = {
   /** Deny-list path for export jobs. */
   denyListUpdated?: boolean;
   exportNote?: string;
+  /** Canonical company data store registry version applied during note erasure (T35-2). */
+  registryVersion?: string;
+  /** Canonical registry store IDs executed during this note erasure. */
+  executedRegistryStoreIds?: readonly string[];
   error?: string;
 };
 
@@ -157,6 +176,7 @@ function causeMessage(cause: Cause.Cause<unknown>): string {
 }
 
 const DOCUMENT_ORIGINAL_REF_RE = /\bDocuments\/[a-f0-9]{64}\.[a-z0-9]{1,12}\b/gi;
+const DOCUMENT_ORIGINAL_SHA_RE = /^Documents\/([a-f0-9]{64})\.[a-z0-9]{1,12}$/i;
 
 function extractDocumentOriginalRefs(text: string): string[] {
   const out = new Set<string>();
@@ -168,7 +188,8 @@ function extractDocumentOriginalRefs(text: string): string[] {
 
 async function deleteUnreferencedDocumentOriginals(
   vault: string,
-  candidates: readonly string[]
+  candidates: readonly string[],
+  isDocumentOriginalStillInUse?: MemoryEraseInput["isDocumentOriginalStillInUse"]
 ): Promise<void> {
   if (candidates.length === 0) return;
   const { listVaultMarkdownRelPaths } = await import("../vault/slug-index.js");
@@ -191,6 +212,17 @@ async function deleteUnreferencedDocumentOriginals(
   }
   for (const originalRel of candidates) {
     if (stillReferenced.has(originalRel.toLowerCase())) continue;
+    if (isDocumentOriginalStillInUse) {
+      const sha = DOCUMENT_ORIGINAL_SHA_RE.exec(originalRel)?.[1]?.toLowerCase() ?? "";
+      let stillInUse: boolean;
+      try {
+        stillInUse = Boolean(await isDocumentOriginalStillInUse(originalRel, sha));
+      } catch {
+        // Conservative fail-safe: if the guard fails, keep the shared original.
+        stillInUse = true;
+      }
+      if (stillInUse) continue;
+    }
     try {
       const absOriginal = resolveVaultPath(vault, originalRel);
       await unlink(absOriginal);
@@ -204,7 +236,8 @@ async function deleteUnreferencedDocumentOriginals(
 async function eraseUnderVaultLock(
   vault: string,
   rel: string,
-  state: EraseLockState
+  state: EraseLockState,
+  isDocumentOriginalStillInUse?: MemoryEraseInput["isDocumentOriginalStillInUse"]
 ): Promise<void> {
   let referencedOriginals: string[] = [];
   try {
@@ -260,7 +293,11 @@ async function eraseUnderVaultLock(
   }
 
   if (referencedOriginals.length > 0) {
-    await deleteUnreferencedDocumentOriginals(vault, referencedOriginals);
+    await deleteUnreferencedDocumentOriginals(
+      vault,
+      referencedOriginals,
+      isDocumentOriginalStillInUse
+    );
   }
 
   if (state.noteId) {
@@ -391,7 +428,10 @@ export function executeMemoryEraseCoreEffect(
 
     const lockExit = yield* Effect.exit(
       Effect.tryPromise({
-        try: () => withVaultWriteLock(vault, () => eraseUnderVaultLock(vault, rel, state)),
+        try: () =>
+          withVaultWriteLock(vault, () =>
+            eraseUnderVaultLock(vault, rel, state, input.isDocumentOriginalStillInUse)
+          ),
         catch: (e) => (e instanceof Error ? e : new Error(String(e))),
       })
     );
@@ -530,6 +570,20 @@ export function executeMemoryEraseCoreEffect(
       incompleteReasons.push("ontology: erase or VACUUM failed");
     }
 
+    const noteErasureCoverage = getRegistryCoverageForNoteErasure();
+    const noteErasureAllowed = new Set(noteErasureCoverage.applicableEntryIds);
+    const executedStoreIds = assertRegisteredCompanyDataStoreIds([
+      "pg.clawql_erasure_tombstones",
+      "obj.out_of_band_erasure_tombstones",
+      "state.org.vault_erasure_and_sync_plumbing",
+      "fs.memory_notes",
+      "fs.documents_originals",
+      "fs.crypto_shred_keys_and_path_map",
+      ...(state.memoryDbErased || state.ontologyErased ? ["fs.local_sqlite_and_duckdb"] : []),
+      ...(state.pgvectorErased ? ["pg.memory_pgvector"] : []),
+      "fs.audit_jsonl_and_host_worm",
+    ]).filter((id) => noteErasureAllowed.has(id));
+
     return {
       ok: true,
       incomplete: incompleteReasons.length > 0 ? true : undefined,
@@ -548,6 +602,8 @@ export function executeMemoryEraseCoreEffect(
         indexPage: state.indexPageRebuilt,
       },
       denyListUpdated: Boolean(state.contentHash && state.pathId),
+      registryVersion: COMPANY_DATA_REGISTRY_VERSION,
+      executedRegistryStoreIds: executedStoreIds,
       exportNote:
         "Historical training export files on operator disk are out of band; content hash was added to .clawql/erasure-deny.json so new export jobs skip matching hashes. An erasure tombstone was written locally and the next home-sync push publishes it to the shared manifest and deletes the bucket object. Lineage records show which past exports and fine-tuned models included this content — regenerate those if an erasure request requires it. Note: prior git/bucket revisions of log.md and index.md may still hold titles (crypto-shred covers note bodies only).",
     };

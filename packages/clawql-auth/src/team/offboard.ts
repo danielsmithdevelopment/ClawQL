@@ -4,6 +4,11 @@
  */
 
 import { Effect } from "effect";
+import {
+  COMPANY_DATA_REGISTRY_VERSION,
+  assertRegisteredCompanyDataStoreIds,
+  getRegistryCoverageForMemberRemoval,
+} from "clawql-core";
 
 import type { AuthEventSink } from "../audit/auth-events.js";
 import { emitAuthEventEffect } from "../audit/auth-events.js";
@@ -22,7 +27,15 @@ export type OffboardSubjectInput = {
 export type OffboardSubjectResult = {
   revokedKeyIds: string[];
   oauthMarked: string[];
+  /** Canonical company data store registry version applied during member offboarding (T35-2). */
+  registryVersion: string;
+  /** Canonical registry store IDs executed during this offboarding call. */
+  executedRegistryStoreIds: readonly string[];
 };
+
+const MEMBER_REMOVAL_APPLICABLE_IDS = new Set(
+  getRegistryCoverageForMemberRemoval().applicableEntryIds
+);
 
 /**
  * Revoke all active issued API keys for `subjectId` within `orgId` (optional team filter).
@@ -65,6 +78,27 @@ export function offboardSubjectEffect(
       }
     }
 
-    return { revokedKeyIds, oauthMarked };
+    const rawExecuted = [
+      "state.org.api_keys",
+      "state.sys.issued_api_key_orgs",
+      ...(oauthMarked.length > 0 ? ["fs.vault_connection_and_provider_secrets"] : []),
+    ];
+    const executedRegistryStoreIds = assertRegisteredCompanyDataStoreIds(rawExecuted);
+    for (const storeId of executedRegistryStoreIds) {
+      if (!MEMBER_REMOVAL_APPLICABLE_IDS.has(storeId)) {
+        return yield* Effect.fail(
+          new ApiKeyStoreError({
+            reason: `Store ${storeId} is not covered by member-removal registry policy`,
+          })
+        );
+      }
+    }
+
+    return {
+      revokedKeyIds,
+      oauthMarked,
+      registryVersion: COMPANY_DATA_REGISTRY_VERSION,
+      executedRegistryStoreIds,
+    };
   });
 }

@@ -46,6 +46,7 @@ export {
   deletePostgresOrgStateRowsEffect,
   dropStateTableForTests,
   getPostgresDocumentJob,
+  hasActivePostgresDocumentJobForHash,
   listPostgresDocumentJobs,
   listPostgresDocumentStagingPageNumbers,
   listPostgresOrgsWithExpiredFailedDocumentStaging,

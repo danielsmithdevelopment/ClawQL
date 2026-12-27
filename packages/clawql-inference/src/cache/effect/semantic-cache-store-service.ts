@@ -1,6 +1,7 @@
 import { Context, Effect, Layer } from "effect";
 import type {
   SemanticCacheEntry,
+  SemanticCacheLookupInput,
   SemanticCacheLookupResult,
   SemanticCacheStore,
 } from "../types.js";
@@ -9,14 +10,15 @@ import type {
 export class SemanticCacheStoreService extends Context.Service<
   SemanticCacheStoreService,
   {
-    readonly lookup: (input: {
-      modelId: string;
-      embedding: Float32Array;
-      threshold: number;
-      now?: number;
-    }) => Effect.Effect<SemanticCacheLookupResult | null>;
+    readonly lookup: (
+      input: SemanticCacheLookupInput
+    ) => Effect.Effect<SemanticCacheLookupResult | null>;
     readonly put: (entry: SemanticCacheEntry) => Effect.Effect<void>;
-    readonly invalidateByTags: (tags: string[], now?: number) => Effect.Effect<number>;
+    readonly invalidateByTags: (
+      tags: string[],
+      now?: number,
+      scope?: { orgId?: string; userId?: string }
+    ) => Effect.Effect<number>;
   }
 >()("clawql/SemanticCacheStoreService") {}
 
@@ -28,7 +30,8 @@ export function semanticCacheStoreLiveLayer(
     SemanticCacheStoreService.of({
       lookup: (input) => Effect.promise(() => store.lookup(input)),
       put: (entry) => Effect.promise(() => store.put(entry)),
-      invalidateByTags: (tags, now) => Effect.promise(() => store.invalidateByTags(tags, now)),
+      invalidateByTags: (tags, now, scope) =>
+        Effect.promise(() => store.invalidateByTags(tags, now, scope)),
     })
   );
 }

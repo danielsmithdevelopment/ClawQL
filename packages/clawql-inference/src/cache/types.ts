@@ -1,5 +1,6 @@
 import type { InferenceResponse } from "../gateway.js";
 import { parseSinceDuration } from "../observability/parse-since.js";
+import { isHostedInferenceMode, isMultiTenantSemanticCacheMode } from "../policy/hosted-mode.js";
 import { resolveInferenceEmbeddingConfig } from "./embedding.js";
 
 export type SemanticCacheConfig = {
@@ -7,6 +8,8 @@ export type SemanticCacheConfig = {
   threshold: number;
   ttlMs: number;
   maxEntries: number;
+  /** When true, cache lookup and write require both orgId and userId. */
+  requireTenantScope?: boolean;
 };
 
 const DEFAULT_THRESHOLD = 0.92;
@@ -38,33 +41,62 @@ export function loadSemanticCacheConfig(env: NodeJS.ProcessEnv = process.env): S
   const threshold = thresholdRaw ? Number.parseFloat(thresholdRaw) : DEFAULT_THRESHOLD;
   const maxRaw = env.CLAWQL_INFERENCE_CACHE_MAX_ENTRIES?.trim();
   const maxEntries = maxRaw ? Number.parseInt(maxRaw, 10) : DEFAULT_MAX_ENTRIES;
+  const safeThreshold = Number.isFinite(threshold) ? threshold : DEFAULT_THRESHOLD;
+  const safeMaxEntries =
+    Number.isFinite(maxEntries) && maxEntries > 0 ? maxEntries : DEFAULT_MAX_ENTRIES;
+
+  // Hosted mode: semantic caching is HARD-OFF unconditionally regardless of config/env flags.
+  if (isHostedInferenceMode(env)) {
+    return {
+      enabled: false,
+      threshold: safeThreshold,
+      ttlMs: parseTtlMs(env),
+      maxEntries: safeMaxEntries,
+      requireTenantScope: true,
+    };
+  }
+
   const explicit = env.CLAWQL_INFERENCE_SEMANTIC_CACHE?.trim();
   const enabled =
     explicit === undefined ? resolveInferenceEmbeddingConfig(env) !== null : parseTruthy(explicit);
   return {
     enabled,
-    threshold: Number.isFinite(threshold) ? threshold : DEFAULT_THRESHOLD,
+    threshold: safeThreshold,
     ttlMs: parseTtlMs(env),
-    maxEntries: Number.isFinite(maxEntries) && maxEntries > 0 ? maxEntries : DEFAULT_MAX_ENTRIES,
+    maxEntries: safeMaxEntries,
+    requireTenantScope: isMultiTenantSemanticCacheMode(env),
   };
 }
 
 export function semanticCacheActive(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (isHostedInferenceMode(env)) return false;
   const config = loadSemanticCacheConfig(env);
   return config.enabled && resolveInferenceEmbeddingConfig(env) !== null;
 }
 
 export type SemanticCacheEntry = {
   id: string;
+  orgId: string;
+  userId: string;
   modelId: string;
   signatureText: string;
-  systemPromptHash?: string;
+  systemPromptHash: string;
   embedding: Float32Array;
   response: InferenceResponse;
   createdAt: number;
   expiresAt: number;
   /** Layer 5 — coarse resource tags for write invalidation. */
   resourceTags?: string[];
+};
+
+export type SemanticCacheLookupInput = {
+  orgId?: string;
+  userId?: string;
+  systemPromptHash?: string;
+  modelId: string;
+  embedding: Float32Array;
+  threshold: number;
+  now?: number;
 };
 
 export type SemanticCacheLookupResult = {
@@ -82,14 +114,13 @@ export type SemanticCacheStats = {
 };
 
 export interface SemanticCacheStore {
-  lookup(input: {
-    modelId: string;
-    embedding: Float32Array;
-    threshold: number;
-    now?: number;
-  }): Promise<SemanticCacheLookupResult | null>;
+  lookup(input: SemanticCacheLookupInput): Promise<SemanticCacheLookupResult | null>;
   put(entry: SemanticCacheEntry): Promise<void>;
-  invalidateByTags(tags: string[], now?: number): Promise<number>;
+  invalidateByTags(
+    tags: string[],
+    now?: number,
+    scope?: { orgId?: string; userId?: string }
+  ): Promise<number>;
   stats(): SemanticCacheStats;
   prune(now?: number): Promise<number>;
 }

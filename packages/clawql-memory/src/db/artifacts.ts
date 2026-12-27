@@ -12,6 +12,7 @@ import {
   recordCuckooRebuild,
   type MerkleDocumentRow,
 } from "clawql-core";
+import { assertHostedMemoryVectorBackendAllowed } from "../embedding/embedding.js";
 import { ensurePgVectorSchema, getPostgresVectorPool } from "../vector/pgvector.js";
 
 export function cuckooMembershipArtifactsEnabled(): boolean {
@@ -104,6 +105,7 @@ export function syncMemoryArtifactsToPostgresEffect(
   merkle: { rootHex: string; leafCount: number; treeHeight: number } | null
 ): Effect.Effect<void, MemoryError> {
   return memoryFromPromise(async () => {
+    assertHostedMemoryVectorBackendAllowed();
     const pool = getPostgresVectorPool();
     if (!pool) return;
     if (!cuckooBlob && !merkle) return;

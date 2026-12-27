@@ -40,4 +40,36 @@ describe.skipIf(!dbUrl)("PostgresInferenceStore integration", () => {
     const traced = await store.getByCorrelationId(record.correlationId!);
     expect(traced).toHaveLength(1);
   });
+
+  it("isolates clawql_inference_calls by org_id in live Postgres", async () => {
+    const env = { CLAWQL_INFERENCE_DATABASE_URL: dbUrl! };
+    const pool = getInferencePgPool(env);
+    if (!pool) throw new Error("expected postgres pool");
+
+    const store = new PostgresInferenceStore(pool, env);
+    const corr = `corr_iso_${randomUUID()}`;
+    const recA: InferenceRecord = {
+      id: randomUUID(),
+      orgId: "org-alpha",
+      correlationId: corr,
+      timestamp: new Date().toISOString(),
+      modelId: "openai/gpt-4o",
+      provider: "openai",
+      messages: [{ role: "user", content: "secret alpha" }],
+      response: "alpha answer",
+      latencyMs: 10,
+      evaluatorVerdict: "none",
+    };
+
+    await store.append(recA);
+
+    const alphaList = await store.list({ orgId: "org-alpha", correlationId: corr });
+    expect(alphaList.some((r) => r.id === recA.id)).toBe(true);
+
+    const betaList = await store.list({ orgId: "org-beta", correlationId: corr });
+    expect(betaList).toHaveLength(0);
+
+    const betaTrace = await store.getByCorrelationId(corr, "org-beta");
+    expect(betaTrace).toHaveLength(0);
+  });
 });
