@@ -1,5 +1,5 @@
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   inspectPdfPageCountIsolated,
@@ -31,5 +31,20 @@ describe("isolated worker_threads PDF page count inspector (T44 Item #2)", () =>
       })
     ).rejects.toThrow(PdfPageCountTimeoutError);
     expect(Date.now() - t0).toBeLessThan(3_000);
+  });
+
+  it("logs a structured warning whenever a %PDF- file yields no page count (Item #1b)", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const corruptPdf = Buffer.from("%PDF-1.7\nthis is truncated garbage with no xref");
+      const count = await inspectPdfPageCountIsolated(corruptPdf);
+      expect(count).toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const logged = String(warnSpy.mock.calls[0]?.[0] ?? "");
+      expect(logged).toContain("pdf_page_count_unavailable");
+      expect(logged).toContain("10-page Docling page_range batching");
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });

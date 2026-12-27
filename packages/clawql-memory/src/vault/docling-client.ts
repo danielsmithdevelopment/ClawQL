@@ -47,6 +47,12 @@ export type DoclingConvertResult = {
   readonly sheetRows?: readonly DoclingSheetRowResult[];
   readonly unreadablePages: readonly number[];
   readonly totalPages: number;
+  /** Number of pages actually declared by Docling in `json_content.pages` for this call. */
+  readonly declaredPageCount?: number;
+  /** Highest 1-based page number present in Docling's response for this call. */
+  readonly maxDeclaredPage?: number;
+  /** True when Docling Serve returned its past-EOF response (`status: "failure"`, `errors: []`, `json_content: null`) for a `page_range` beyond the end of the PDF. */
+  readonly pastEndOfDocument?: boolean;
   readonly parsedFrom?: "json_content" | "pages" | "md_content";
   readonly error?: string;
 };
@@ -185,6 +191,8 @@ function parseDoclingJsonContent(
   readonly sheetRows: DoclingSheetRowResult[];
   readonly unreadablePages: number[];
   readonly totalPages: number;
+  readonly declaredPageCount: number;
+  readonly maxDeclaredPage: number;
 } {
   const pageLines = new Map<number, string[]>();
   const pageImages = new Map<number, string>();
@@ -405,11 +413,21 @@ function parseDoclingJsonContent(
   }
 
   const totalPages = Math.max(maxPageNo, declaredPages.size, pages.length + unreadablePages.length);
+  const declaredPageCount = declaredPages.size;
+  const maxDeclaredPage = declaredPages.size > 0 ? Math.max(...declaredPages) : maxPageNo;
   const nonEmptySections: DoclingSectionResult[] = sections
     .map((s) => ({ heading: s.heading, text: s.lines.join("\n").trim() }))
     .filter((s) => s.text.length > 0);
 
-  return { pages, sections: nonEmptySections, sheetRows, unreadablePages, totalPages };
+  return {
+    pages,
+    sections: nonEmptySections,
+    sheetRows,
+    unreadablePages,
+    totalPages,
+    declaredPageCount,
+    maxDeclaredPage,
+  };
 }
 
 /** Exported for direct unit testing of Docling Serve v1 responses. */
@@ -422,6 +440,9 @@ export function parseDoclingConvertPayload(
   readonly sheetRows?: readonly DoclingSheetRowResult[];
   readonly unreadablePages: number[];
   readonly totalPages: number;
+  readonly declaredPageCount?: number;
+  readonly maxDeclaredPage?: number;
+  readonly pastEndOfDocument?: boolean;
   readonly parsedFrom: "json_content" | "pages" | "md_content";
 } {
   const root = payload && typeof payload === "object" ? (payload as Record<string, unknown>) : {};
@@ -429,6 +450,29 @@ export function parseDoclingConvertPayload(
     root.document && typeof root.document === "object"
       ? (root.document as Record<string, unknown>)
       : root;
+
+  // Live Docling Serve v1.14.3 past-EOF response for `page_range` beyond the last page:
+  // HTTP 200 with `{ status: "failure", errors: [], document: { json_content: null, md_content: null } }`.
+  const rootStatus = typeof root.status === "string" ? root.status.toLowerCase() : "";
+  const rootErrors = Array.isArray(root.errors) ? root.errors : [];
+  if (
+    requestedPageRange &&
+    requestedPageRange[0] > 1 &&
+    rootStatus === "failure" &&
+    rootErrors.length === 0 &&
+    doc.json_content == null &&
+    !doc.md_content
+  ) {
+    return {
+      pages: [],
+      unreadablePages: [],
+      totalPages: 0,
+      declaredPageCount: 0,
+      maxDeclaredPage: 0,
+      pastEndOfDocument: true,
+      parsedFrom: "json_content",
+    };
+  }
 
   if (
     doc.json_content &&
@@ -439,6 +483,19 @@ export function parseDoclingConvertPayload(
       doc.json_content as Record<string, unknown>,
       requestedPageRange
     );
+    if (
+      requestedPageRange &&
+      requestedPageRange[0] > 1 &&
+      parsed.declaredPageCount === 0 &&
+      parsed.pages.length === 0
+    ) {
+      return {
+        ...parsed,
+        unreadablePages: [],
+        pastEndOfDocument: true,
+        parsedFrom: "json_content",
+      };
+    }
     if (parsed.pages.length > 0 || parsed.totalPages > 0 || parsed.unreadablePages.length > 0) {
       return { ...parsed, parsedFrom: "json_content" };
     }
@@ -600,8 +657,19 @@ export function convertViaDoclingEffect(input: {
             : {}),
           unreadablePages: parsed.unreadablePages,
           totalPages: parsed.totalPages,
+          ...(parsed.declaredPageCount !== undefined
+            ? { declaredPageCount: parsed.declaredPageCount }
+            : {}),
+          ...(parsed.maxDeclaredPage !== undefined
+            ? { maxDeclaredPage: parsed.maxDeclaredPage }
+            : {}),
+          ...(parsed.pastEndOfDocument ? { pastEndOfDocument: true } : {}),
           parsedFrom: parsed.parsedFrom,
-          ...(parsed.pages.length === 0 ? { error: "docling_no_text" } : {}),
+          ...(parsed.pastEndOfDocument
+            ? { error: "docling_past_eof" }
+            : parsed.pages.length === 0
+              ? { error: "docling_no_text" }
+              : {}),
         } satisfies DoclingConvertResult;
       } finally {
         clearTimeout(timer);
