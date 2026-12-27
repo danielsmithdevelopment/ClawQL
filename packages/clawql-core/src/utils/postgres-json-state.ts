@@ -9,7 +9,7 @@
  * system role. A query made for an org never returns those rows.
  */
 
-import { existsSync } from "node:fs";
+import { access } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -3061,7 +3061,10 @@ export async function deletePendingExecutionsForOrg(input: {
   }
 
   const sqlitePath = join(resolveStateHome(env), "pending-executions.sqlite");
-  if (existsSync(sqlitePath)) {
+  const sqliteExists = await access(sqlitePath)
+    .then(() => true)
+    .catch(() => false);
+  if (sqliteExists) {
     const db = openSqliteSyncIfAvailable(sqlitePath);
     if (db) {
       try {

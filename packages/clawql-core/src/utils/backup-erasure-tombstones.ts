@@ -21,7 +21,6 @@
  */
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
@@ -982,12 +981,12 @@ export function scrubDiskSystemStateForErasedOrgEffect(input: {
 
 const DEFAULT_K8S_SA_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 
-function readVaultKubernetesJwt(env: NodeJS.ProcessEnv): string | undefined {
+async function readVaultKubernetesJwt(env: NodeJS.ProcessEnv): Promise<string | undefined> {
   const inline = env.VAULT_KUBERNETES_JWT?.trim();
   if (inline) return inline;
   const tokenPath = env.VAULT_KUBERNETES_TOKEN_PATH?.trim() || DEFAULT_K8S_SA_TOKEN_PATH;
   try {
-    const raw = readFileSync(tokenPath, "utf8").trim();
+    const raw = (await readFile(tokenPath, "utf8")).trim();
     return raw || undefined;
   } catch {
     return undefined;
@@ -996,16 +995,19 @@ function readVaultKubernetesJwt(env: NodeJS.ProcessEnv): string | undefined {
 
 export function isVaultConfiguredForErasure(env: NodeJS.ProcessEnv = process.env): boolean {
   if (!env.VAULT_ADDR?.trim()) return false;
-  if (env.VAULT_KUBERNETES_ROLE?.trim() && readVaultKubernetesJwt(env)) return true;
+  if (env.VAULT_KUBERNETES_ROLE?.trim()) return true;
   return Boolean(env.VAULT_TOKEN?.trim());
 }
 
-async function resolveVaultAuthToken(env: NodeJS.ProcessEnv): Promise<string> {
+async function resolveVaultAuthToken(env: NodeJS.ProcessEnv): Promise<string | null> {
   const base = env.VAULT_ADDR!.trim().replace(/\/+$/, "");
   const role = env.VAULT_KUBERNETES_ROLE?.trim();
   if (role) {
-    const jwt = readVaultKubernetesJwt(env);
-    if (!jwt) throw wrapError("Vault Kubernetes auth token is missing");
+    const jwt = await readVaultKubernetesJwt(env);
+    if (!jwt) {
+      const fallbackToken = env.VAULT_TOKEN?.trim();
+      return fallbackToken || null;
+    }
     const mount = env.VAULT_KUBERNETES_AUTH_MOUNT?.trim() || "kubernetes";
     const res = await fetch(`${base}/v1/auth/${encodeURIComponent(mount)}/login`, {
       method: "POST",
@@ -1021,8 +1023,7 @@ async function resolveVaultAuthToken(env: NodeJS.ProcessEnv): Promise<string> {
     return clientToken;
   }
   const token = env.VAULT_TOKEN?.trim();
-  if (!token) throw wrapError("Vault token is not configured");
-  return token;
+  return token || null;
 }
 
 /**
@@ -1043,6 +1044,7 @@ export function destroyVaultConnectionSecretsForErasedOrgEffect(
       try: async () => {
         const base = env.VAULT_ADDR!.trim().replace(/\/+$/, "");
         const token = await resolveVaultAuthToken(env);
+        if (!token) return false;
         const path = `secret/metadata/clawql/orgs/${encodeURIComponent(safeOrgId)}/connection-secrets`;
         const res = await fetch(`${base}/v1/${path}`, {
           method: "DELETE",
