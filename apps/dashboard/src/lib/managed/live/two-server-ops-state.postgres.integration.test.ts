@@ -191,6 +191,7 @@ async function createOpsCluster(input: {
     CLAWQL_STATE_DATABASE_ADMIN_URL: input.adminDbUrl,
     CLAWQL_STATE_HOME: clusterKey,
     CLAWQL_CONNECTION_SECRETS_KEY: encryptionKey,
+    CLAWQL_DEV_AUDIT_KEY: encryptionKey,
     CLAWQL_MANAGED_MULTI_TENANT: "1",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
     CLAWQL_CREDITS_ENABLED: "1",
@@ -358,18 +359,26 @@ describe.skipIf(!dbUrl)(
           orgId,
         });
         expect(runtimeAuditOnA.map((e) => e.action)).toEqual([
-          "support.impersonation.stop → member@imp.test",
-          "support.impersonation.start → member@imp.test",
+          "support.impersonation.stop",
+          "support.impersonation.start",
         ]);
+        for (const entry of runtimeAuditOnA) {
+          expect(entry.action).not.toContain("member@imp.test");
+          expect(entry.outcome).toContain("member@imp.test");
+        }
 
         const durableAuditOnA = await serverA.call<DurableImpersonationAuditRecord[]>({
           op: "listDurableImpersonationAudit",
           orgId,
         });
         expect(durableAuditOnA.map((e) => e.action)).toEqual([
-          "support.impersonation.start → member@imp.test",
-          "support.impersonation.stop → member@imp.test",
+          "support.impersonation.start",
+          "support.impersonation.stop",
         ]);
+        for (const entry of durableAuditOnA) {
+          expect(String(entry.action ?? "")).not.toContain("member@imp.test");
+          expect(String(entry.outcome ?? "")).toContain("member@imp.test");
+        }
         expect(durableAuditOnA[0]?.seq).toBe(1);
         expect(durableAuditOnA[1]?.seq).toBe(2);
         expect(durableAuditOnA[1]?.prev_hash).toBe(durableAuditOnA[0]?.hash);

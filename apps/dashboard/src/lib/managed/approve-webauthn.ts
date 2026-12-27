@@ -836,13 +836,45 @@ export function recordPasskeyEnrollmentEffect(
   event: PasskeyEnrollmentAudit,
   env: NodeJS.ProcessEnv = process.env,
 ): Effect.Effect<void, Error> {
-  return Effect.tryPromise({
-    try: async () => {
-      const path = enrollmentAuditPath(env, event.orgId);
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      await appendFile(path, `${JSON.stringify(event)}\n`, { mode: 0o600 });
-    },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  return Effect.gen(function* () {
+    const {
+      AUDIT_CRYPTO_VERSION,
+      encryptAuditDetails,
+      getOrCreateOrgAuditKeyEffect,
+    } = yield* Effect.promise(() => import("clawql-core"));
+    const orgId = event.orgId?.trim() || "local";
+    const key = yield* getOrCreateOrgAuditKeyEffect(orgId, env).pipe(
+      Effect.mapError((cause) => new Error(cause.reason, { cause })),
+    );
+    const entryId = `pke_${randomBytes(8).toString("hex")}`;
+    const encryptedDetails = encryptAuditDetails(
+      {
+        userId: event.userId,
+        email: event.email,
+        credentialId: event.credentialId,
+        label: event.label,
+        firstKey: event.firstKey,
+      },
+      key,
+      { entryId, orgId, action: "passkey.enroll" },
+    );
+    const record = {
+      entryId,
+      orgId,
+      timestamp: event.at,
+      at: event.at,
+      action: "passkey.enroll" as const,
+      cryptoVersion: AUDIT_CRYPTO_VERSION,
+      encryptedDetails,
+    };
+    yield* Effect.tryPromise({
+      try: async () => {
+        const path = enrollmentAuditPath(env, event.orgId);
+        await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+        await appendFile(path, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
   });
 }
 

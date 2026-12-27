@@ -5,14 +5,20 @@
  */
 
 import { createHash } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { IdentityStoreService, IssuedApiKeyStoreService } from "clawql-auth";
 import {
   COMPANY_DATA_REGISTRY,
   COMPANY_DATA_REGISTRY_VERSION,
+  HASH_CHAIN_GENESIS,
   OrgIdPathError,
+  appendOrgDeleteCompleteAuditPostgresEffect,
   assertRegisteredCompanyDataStoreIds,
   deletePostgresOrgStateRows,
+  destroyOrgAuditKeyEffect,
+  destroyOrgConnectionSecretsMetadataEffect,
+  getOrCreateOrgAuditKeyEffect,
   getRegistryCoverageForOrgDelete,
   recordErasedOrgTombstoneEffect,
   removeDiskTerminalCleanupIndexForOrg,
@@ -20,6 +26,7 @@ import {
   resolveContainedOrgSubpathEffect,
   sanitizeOrgIdEffect,
   scrubPostgresSystemStateForErasedOrg,
+  sealEncryptedAuditChainRecord,
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
 } from "clawql-core";
@@ -107,25 +114,168 @@ const destroyOrgVaultConnectionSecretsEffect = (
   orgId: string,
   env: NodeJS.ProcessEnv
 ): Effect.Effect<void, AccountDeletionError> =>
-  Effect.tryPromise({
-    try: async () => {
-      const addr = env.VAULT_ADDR?.trim();
-      const token = env.VAULT_TOKEN?.trim();
-      if (!addr || !token) return;
-      const path = `secret/metadata/clawql/orgs/${encodeURIComponent(orgId)}/connection-secrets`;
-      const res = await fetch(`${addr.replace(/\/$/, "")}/v1/${path}`, {
-        method: "DELETE",
-        headers: { "X-Vault-Token": token },
-      });
-      if (res.status !== 200 && res.status !== 204 && res.status !== 404) {
-        throw new Error(`Vault destroy failed HTTP ${res.status}`);
+  destroyOrgConnectionSecretsMetadataEffect(orgId, env).pipe(
+    Effect.asVoid,
+    Effect.mapError(
+      (cause) =>
+        new AccountDeletionError({
+          reason: `failed to destroy Vault secrets for org ${orgId}: ${cause.reason}`,
+          cause,
+        })
+    )
+  );
+
+const appendOrgDeleteCompleteFileAuditEffect = (input: {
+  readonly orgId: string;
+  readonly recordId: string;
+  readonly auditChainPath: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Effect.Effect<void, AccountDeletionError> =>
+  Effect.gen(function* () {
+    const existingRaw = yield* Effect.tryPromise({
+      try: async () => {
+        try {
+          return await readFile(input.auditChainPath, "utf8");
+        } catch (err: unknown) {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+          throw err;
+        }
+      },
+      catch: (cause) =>
+        new AccountDeletionError({
+          reason: `failed to inspect local audit chain for org ${input.orgId}`,
+          cause,
+        }),
+    });
+    if (existingRaw === null) return;
+
+    const lines = existingRaw
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    let lastSeq = 0;
+    let lastHash = HASH_CHAIN_GENESIS;
+    for (const line of lines) {
+      try {
+        const parsed = JSON.parse(line) as {
+          id?: unknown;
+          entryId?: unknown;
+          action?: unknown;
+          seq?: unknown;
+          hash?: unknown;
+        };
+        if (
+          (parsed.id === input.recordId || parsed.entryId === input.recordId) &&
+          parsed.action === "org.delete_complete"
+        ) {
+          return;
+        }
+        if (typeof parsed.seq === "number" && typeof parsed.hash === "string") {
+          lastSeq = parsed.seq;
+          lastHash = parsed.hash;
+        }
+      } catch {
+        // Ignore unparseable lines here; verifier will flag corruption.
       }
-    },
-    catch: (cause) =>
-      new AccountDeletionError({
-        reason: `failed to destroy Vault secrets for org ${orgId}`,
-        cause,
-      }),
+    }
+
+    const key = yield* getOrCreateOrgAuditKeyEffect(input.orgId, input.env, {
+      allowCreateForDeleteComplete: true,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AccountDeletionError({
+            reason: `failed to resolve audit key for org.delete_complete (${input.orgId}): ${cause.reason}`,
+            cause,
+          })
+      )
+    );
+    const writtenAt = new Date().toISOString();
+    const sealed = sealEncryptedAuditChainRecord({
+      id: input.recordId,
+      orgId: input.orgId,
+      time: writtenAt.slice(11, 19),
+      action: "org.delete_complete",
+      tone: "danger",
+      // ZERO personal details on final deletion marker.
+      actor: "",
+      outcome: "",
+      writtenAt,
+      seq: lastSeq + 1,
+      prevHash: lastHash,
+      key,
+    });
+    yield* Effect.tryPromise({
+      try: async () => {
+        await mkdir(dirname(input.auditChainPath), { recursive: true });
+        await appendFile(input.auditChainPath, `${JSON.stringify(sealed)}\n`, {
+          encoding: "utf8",
+          flag: "a",
+        });
+      },
+      catch: (cause) =>
+        new AccountDeletionError({
+          reason: `failed to append org.delete_complete audit entry for org ${input.orgId}`,
+          cause,
+        }),
+    });
+  });
+
+const wipeOrgRootPreservingAuditChainIfPresentEffect = (
+  orgRoot: string,
+  env: NodeJS.ProcessEnv
+): Effect.Effect<void, AccountDeletionError> =>
+  Effect.gen(function* () {
+    const auditChainPath = join(orgRoot, "Dashboard", "audit-chain.jsonl");
+    const keepAuditFile = yield* Effect.tryPromise({
+      try: async () => {
+        if (stateDatabaseUrl(env)) return false;
+        try {
+          const info = await stat(auditChainPath);
+          return info.isFile();
+        } catch {
+          return false;
+        }
+      },
+      catch: (cause) =>
+        new AccountDeletionError({ reason: `failed to stat org data at ${orgRoot}`, cause }),
+    });
+
+    if (!keepAuditFile) {
+      yield* wipePathEffect(orgRoot);
+      return;
+    }
+
+    // Wipe every file and directory under orgRoot EXCEPT Dashboard/audit-chain.jsonl
+    // so the encrypted append-only local hash chain stays intact and verifiable.
+    yield* Effect.tryPromise({
+      try: async () => {
+        const entries = await readdir(orgRoot).catch((cause: unknown) => {
+          if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return [] as string[];
+          throw cause;
+        });
+        for (const name of entries) {
+          const child = join(orgRoot, name);
+          if (name !== "Dashboard") {
+            await rm(child, { recursive: true, force: false });
+            continue;
+          }
+          const dashEntries = await readdir(child).catch((cause: unknown) => {
+            if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return [] as string[];
+            throw cause;
+          });
+          for (const dashName of dashEntries) {
+            if (dashName === "audit-chain.jsonl") continue;
+            await rm(join(child, dashName), { recursive: true, force: false });
+          }
+        }
+      },
+      catch: (cause) =>
+        new AccountDeletionError({
+          reason: `failed to erase org data at ${orgRoot}`,
+          cause,
+        }),
+    });
   });
 
 const wipePathEffect = (absPath: string): Effect.Effect<void, AccountDeletionError> =>
@@ -277,7 +427,9 @@ function computeExecutedRegistryStoreIds(job: AccountDeletionJob): readonly stri
   if (job.steps.stripe.status === "completed") executed.push(...STEP_STRIPE_STORE_IDS);
   if (job.steps.vault.status === "completed") executed.push(...STEP_VAULT_STORE_IDS);
   if (job.steps.supabase.status === "completed") executed.push(...STEP_SUPABASE_STORE_IDS);
-  if (job.wormWritten) executed.push("pg.payments_audit_worm");
+  if (job.wormWritten) {
+    executed.push("pg.payments_audit_worm", "vault.hashicorp_audit_key", "pg.clawql_audit_chain");
+  }
   return assertRegisteredCompanyDataStoreIds(executed);
 }
 
@@ -676,8 +828,9 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 );
 
                 const orgRoot = yield* resolveOrgDataRootEffect({ orgId, env: vaultEnv });
-                // Fail closed: wipe the whole org home (notes, memory.db, managed stores).
-                yield* wipePathEffect(orgRoot);
+                // Fail closed: wipe the whole org home (notes, memory.db, managed stores),
+                // preserving an existing encrypted local audit-chain.jsonl in file mode.
+                yield* wipeOrgRootPreservingAuditChainIfPresentEffect(orgRoot, vaultEnv);
 
                 const agentsRoot = yield* resolveContainedOrgSubpathEffect({
                   home,
@@ -778,8 +931,9 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           );
         });
 
-      const finalize = (job: AccountDeletionJob) =>
+      const finalize = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv) =>
         Effect.gen(function* () {
+          const finalizeEnv = env ?? process.env;
           const systemsDone = yield* accountDeletionSystemsCompleteEffect(job);
           if (!systemsDone) {
             return yield* Effect.fail(
@@ -805,6 +959,65 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           } else if (jobScope(next) === "org" && !next.identityDeleted) {
             const updatedAt = yield* nowIsoEffect();
             next = yield* persist({ ...next, identityDeleted: true, updatedAt });
+          }
+
+          // T35-5 Deletion Order (crash-safe & idempotent):
+          // 1. All company data above has already been deleted.
+          // 2. Write the final zero-PII `org.delete_complete` audit entry (idempotent by recordId).
+          // 3. Write & confirm the durable company deletion record (clawql_erasure_tombstones +
+          //    out-of-band tombstones store) STRICTLY BEFORE destroying the Vault audit key so a
+          //    crash between key destruction and job completion NEVER allows a late server/gateway
+          //    write to recreate the key.
+          // 4. Destroy the company's Vault audit key and confirm metadata is gone (HTTP 404).
+          // Deletion reports success ONLY after Vault confirms every org key metadata is gone.
+          for (const orgId of next.orgIds) {
+            const recordId = `aud_org_delete_complete_${next.jobId}_${orgId}`;
+            if (stateDatabaseUrl(finalizeEnv)) {
+              yield* appendOrgDeleteCompleteAuditPostgresEffect({
+                orgId,
+                recordId,
+                env: finalizeEnv,
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new AccountDeletionError({
+                      reason: `failed to append org.delete_complete audit entry for org ${orgId}: ${cause.reason}`,
+                      cause,
+                    })
+                )
+              );
+            } else {
+              const orgRoot = yield* resolveOrgDataRootEffect({ orgId, env: finalizeEnv });
+              yield* appendOrgDeleteCompleteFileAuditEffect({
+                orgId,
+                recordId,
+                auditChainPath: join(orgRoot, "Dashboard", "audit-chain.jsonl"),
+                env: finalizeEnv,
+              });
+            }
+            yield* recordErasedOrgTombstoneEffect({
+              orgId,
+              deletionRef: next.jobId,
+              reason: "account_deletion",
+              env: finalizeEnv,
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({
+                    reason: `failed to confirm durable deletion record before key destruction for org ${orgId}: ${cause.reason}`,
+                    cause,
+                  })
+              )
+            );
+            yield* destroyOrgAuditKeyEffect(orgId, finalizeEnv).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({
+                    reason: `failed to destroy Vault audit key for org ${orgId}: ${cause.reason}`,
+                    cause,
+                  })
+              )
+            );
           }
 
           if (!next.wormWritten) {
@@ -864,7 +1077,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             else if (step === "vault") current = yield* runVault(current, env);
             else current = yield* runSupabase(current, env);
           }
-          return yield* finalize(current);
+          return yield* finalize(current, env);
         });
 
       const loadUser = (userId: string) =>

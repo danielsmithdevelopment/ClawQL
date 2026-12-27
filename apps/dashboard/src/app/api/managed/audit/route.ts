@@ -26,7 +26,10 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const result = await Effect.runPromise(
-    listManagedAuditEffect({ orgId: auth.session.orgId }),
+    listManagedAuditEffect({
+      orgId: auth.session.orgId,
+      requesterUserId: auth.session.userId,
+    }),
   );
   return json(result);
 }

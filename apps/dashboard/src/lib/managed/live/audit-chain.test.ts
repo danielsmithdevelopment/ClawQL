@@ -102,7 +102,10 @@ describe("managed audit hash chain", () => {
     const path = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId, env }));
     const raw = readFileSync(path, "utf8");
     const line = JSON.parse(raw.trim()) as Record<string, unknown>;
-    line.outcome = "tampered";
+    line.encryptedDetails = {
+      ...(line.encryptedDetails as Record<string, unknown>),
+      ciphertext: "dGFtcGVyZWQ=",
+    };
     mkdirSync(join(path, ".."), { recursive: true });
     writeFileSync(path, `${JSON.stringify(line)}\n`, "utf8");
 
@@ -204,7 +207,7 @@ describe("managed audit hash chain", () => {
           orgId,
           time: "09:00:00",
           actor: "a@example.com",
-          action: "a",
+          action: "audit.append",
           outcome: "one",
           tone: "ok",
         },
@@ -218,7 +221,7 @@ describe("managed audit hash chain", () => {
           orgId,
           time: "09:01:00",
           actor: "a@example.com",
-          action: "b",
+          action: "audit.append",
           outcome: "two",
           tone: "ok",
         },

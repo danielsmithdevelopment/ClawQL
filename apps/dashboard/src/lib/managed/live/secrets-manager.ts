@@ -19,7 +19,10 @@ import { checkServerIdentity } from "node:tls";
 import { Agent, fetch as undiciFetch } from "undici";
 
 import { AGENT_CHAT_MODEL_VAULT_BY_ENV } from "@/lib/managed/live/agent-chat-model-secrets";
-import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import {
+  appendManagedAuditChainEntryEffect,
+  type AuditActionName,
+} from "@/lib/managed/live/audit-chain";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
@@ -256,7 +259,7 @@ function hostHeader(url: URL): string {
 async function sealSecretsManagerAudit(input: {
   readonly orgId: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly env: NodeJS.ProcessEnv;
 }): Promise<void> {

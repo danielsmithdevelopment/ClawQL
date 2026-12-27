@@ -272,11 +272,24 @@ describe("COMPANY_DATA_REGISTRY integrity (T35-2)", () => {
       ).toBe(true);
     }
 
+    const cryptoShredAuditDisclosureEntries = COMPANY_DATA_REGISTRY.filter(
+      (e) => e.onOrgDelete === "crypto_shred_key" && Boolean(e.keptReason?.trim())
+    );
+    expect(cryptoShredAuditDisclosureEntries.length).toBeGreaterThanOrEqual(4);
+    for (const entry of cryptoShredAuditDisclosureEntries) {
+      expect(
+        entry.containsDocText,
+        `${entry.id} is crypto-shredded audit and MUST NOT hold document text`
+      ).toBe(false);
+    }
+
     const disclosureItems = getKeptOnOrgDeleteDisclosureItems();
-    expect(disclosureItems.length).toBe(keptEntries.length + immutableEntries.length);
+    expect(disclosureItems.length).toBe(
+      keptEntries.length + immutableEntries.length + cryptoShredAuditDisclosureEntries.length
+    );
     for (const item of disclosureItems) {
       expect(item.keptReason.trim().length).toBeGreaterThan(0);
-      if (item.onOrgDelete === "kept_with_disclosure") {
+      if (item.onOrgDelete === "kept_with_disclosure" || item.onOrgDelete === "crypto_shred_key") {
         expect(item.containsDocText).toBe(false);
       }
     }
@@ -323,6 +336,7 @@ describe("COMPANY_DATA_REGISTRY integrity (T35-2)", () => {
       "fs.pending_and_density_bags",
       "fs.agent_checkpoints_and_workspaces",
       "vault.hashicorp_connection_secrets",
+      "vault.hashicorp_audit_key",
     ];
     for (const id of forbiddenIds) {
       const entry = getCompanyDataStoreEntry(id);

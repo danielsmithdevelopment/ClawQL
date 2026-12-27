@@ -156,6 +156,24 @@
 {{- if not (trim ($vaultK8s.role | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: gateway Vault login role is missing (set gatewayVault.kubernetesAuth.role)" -}}
 {{- end -}}
+{{- $consoleVault := .Values.dashboard.vault | default dict -}}
+{{- $consoleVaultK8s := $consoleVault.kubernetesAuth | default dict -}}
+{{- if not ($consoleVaultK8s.enabled | default false) -}}
+{{- fail "dashboard managed profile refuses to start: console Vault login is missing (set dashboard.vault.kubernetesAuth.enabled=true)" -}}
+{{- end -}}
+{{- $consoleRole := trim ($consoleVaultK8s.role | default "") -}}
+{{- $gatewayRole := trim ($vaultK8s.role | default "") -}}
+{{- if not $consoleRole -}}
+{{- fail "dashboard managed profile refuses to start: console Vault login role is missing (set dashboard.vault.kubernetesAuth.role)" -}}
+{{- end -}}
+{{- if eq $consoleRole $gatewayRole -}}
+{{- fail (printf "dashboard managed profile refuses to start: console Vault role (%q) and gateway Vault role (%q) must be distinct" $consoleRole $gatewayRole) -}}
+{{- end -}}
+{{- $consoleSa := trim (include "clawql-mcp.dashboardServiceAccountName" .) -}}
+{{- $gatewaySa := trim (include "clawql-mcp.serviceAccountName" .) -}}
+{{- if or (not $consoleSa) (eq $consoleSa "default") (eq $consoleSa $gatewaySa) -}}
+{{- fail (printf "dashboard managed profile refuses to start: console ServiceAccount (%q) must be dedicated and distinct from gateway ServiceAccount (%q)" $consoleSa $gatewaySa) -}}
+{{- end -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -183,6 +201,7 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      serviceAccountName: {{ include "clawql-mcp.dashboardServiceAccountName" . }}
       terminationGracePeriodSeconds: {{ .Values.dashboard.terminationGracePeriodSeconds | default 120 | int }}
       securityContext:
         {{- toYaml (.Values.dashboard.podSecurityContext | default dict) | nindent 8 }}
@@ -251,15 +270,15 @@ spec:
               value: {{ .Values.dashboard.vault.path | quote }}
             - name: CLAWQL_HOME
               value: {{ (.Values.dashboard.home.mountPath | default "/app/.clawql") | quote }}
-            {{- $gatewayVault := .Values.gatewayVault | default dict }}
-            {{- $vaultK8s := $gatewayVault.kubernetesAuth | default dict }}
-            {{- if $vaultK8s.enabled }}
+            {{- $consoleVault := .Values.dashboard.vault | default dict }}
+            {{- $consoleVaultK8s := $consoleVault.kubernetesAuth | default dict }}
+            {{- if $consoleVaultK8s.enabled }}
             - name: VAULT_ADDR
-              value: {{ include "clawql-mcp.vaultServiceUrl" . | quote }}
+              value: {{ ternary (include "clawql-mcp.dashboardManagedVaultAddr" .) (include "clawql-mcp.vaultServiceUrl" .) $managedOn | quote }}
             - name: VAULT_KUBERNETES_ROLE
-              value: {{ $vaultK8s.role | default "clawql-gateway" | quote }}
+              value: {{ $consoleVaultK8s.role | default "clawql-console" | quote }}
             - name: VAULT_KUBERNETES_AUTH_MOUNT
-              value: {{ $vaultK8s.mount | default "kubernetes" | quote }}
+              value: {{ $consoleVaultK8s.mount | default "kubernetes" | quote }}
             {{- end }}
             {{- if and .Values.documentPipeline.enabled .Values.documentPipeline.docling.enabled }}
             - name: DOCLING_BASE_URL
