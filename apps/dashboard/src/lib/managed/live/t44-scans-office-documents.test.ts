@@ -1877,4 +1877,175 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
     await expect(access(originalAbs)).rejects.toThrow();
     await expect(access(page1Abs)).rejects.toThrow();
   }, 20_000);
+
+  it("Follow-up to #1952 (file mode): erasing a note during a waiting job keeps the shared original/pictures, and cancelling or failing that job deletes them when unreferenced", async () => {
+    const { home, env, alice } = await setupOrg("org_t44_erase_then_cancel");
+    const doclingEnv: NodeJS.ProcessEnv = {
+      ...env,
+      DOCLING_BASE_URL: "http://127.0.0.1:5999",
+    };
+
+    const pdfBytes = await makePdfBytes([""]);
+    const sha256 = createHash("sha256").update(pdfBytes).digest("hex");
+    const vault = join(home, "orgs", alice.orgId);
+    const originalAbs = join(vault, "Documents", `${sha256}.pdf`);
+    const page1Abs = join(vault, "Documents", "pages", sha256, "page-1.png");
+
+    const stubDoclingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const doOcr = String(form.get("do_ocr")) === "true";
+      if (!doOcr) {
+        return new Response(
+          JSON.stringify({
+            document: { json_content: { pages: { "1": { page_no: 1 } }, texts: [] } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              pages: {
+                "1": {
+                  page_no: 1,
+                  image: { uri: `data:image/png;base64,${TINY_PNG_B64}` },
+                },
+              },
+              texts: [{ text: "Erase-then-cancel scan ERASE_CANCEL_OK.", prov: [{ page_no: 1 }] }],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    // 1. Upload & finish note A for PDF with hash H (creates Documents/<H>.pdf + Documents/pages/<H>/page-1.png).
+    const noteA = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "erase-cancel-a.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+        doclingFetchImpl: stubDoclingFetch,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    // 2. Enqueue a waiting job B for the SAME PDF (hash H).
+    const jobB = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "erase-cancel-b.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+      })
+    );
+    expect(jobB.status).toBe("waiting");
+    expect(jobB.sha256).toBe(sha256);
+
+    // 3. Erase note A while job B is waiting -> original & page pictures MUST stay on disk!
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: noteA.notePath,
+        env: doclingEnv,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    // 4. Cancel job B -> now ZERO upload records and ZERO active jobs use H -> files MUST be gone!
+    const cancelledB = await Effect.runPromise(
+      cancelDocumentJobEffect({
+        orgId: alice.orgId,
+        jobId: jobB.id,
+        requesterUserId: alice.userId,
+        isAdmin: true,
+        env: doclingEnv,
+      })
+    );
+    expect(cancelledB?.status).toBe("cancelled");
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+
+    // 5. Same sequence when the waiting job FAILS terminally without producing a note.
+    const noteC = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "erase-fail-c.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+        doclingFetchImpl: stubDoclingFetch,
+      })
+    );
+    const jobD = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "erase-fail-d.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+      })
+    );
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: noteC.notePath,
+        env: doclingEnv,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    const failedD = await Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId: alice.orgId,
+        env: doclingEnv,
+        leaseOwner: "server-fail-test",
+        uploadImpl: () => Effect.fail(new Error("corrupt_pdf_permanent")),
+      })
+    );
+    expect(failedD?.id).toBe(jobD.id);
+    expect(failedD?.status).toBe("failed");
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+
+    // 6. Safety: if an upload record STILL exists when another job is cancelled, files MUST stay!
+    const noteE = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "still-referenced-e.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+        doclingFetchImpl: stubDoclingFetch,
+      })
+    );
+    expect(noteE.notePath).toBeTruthy();
+    const jobF = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "still-referenced-f.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+      })
+    );
+    await Effect.runPromise(
+      cancelDocumentJobEffect({
+        orgId: alice.orgId,
+        jobId: jobF.id,
+        requesterUserId: alice.userId,
+        isAdmin: true,
+        env: doclingEnv,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+  }, 20_000);
 });

@@ -34,6 +34,7 @@ import { PDFDocument } from "pdf-lib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  cancelDocumentJobEffect,
   enqueueDocumentConversionJobEffect,
   getDocumentJobEffect,
   hasActiveDocumentJobForHashEffect,
@@ -696,5 +697,92 @@ describe.skipIf(!dbUrl)("T44 two-server Postgres 16 document jobs & shared stagi
     ).toBe(false);
     await expect(access(originalAbs)).rejects.toThrow();
     await expect(access(page1Abs)).rejects.toThrow();
-  });
+
+    // 7. Follow-up to #1952 (live Postgres 16): erase note A while waiting job B uses hash H ->
+    //    files are kept; then cancel job B -> files MUST be deleted cleanly!
+    const noteA = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "pg-erase-cancel-a.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: baseEnv,
+        doclingFetchImpl: stubDoclingFetch,
+      })
+    );
+    const jobB = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "pg-erase-cancel-b.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: baseEnv,
+      })
+    );
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: noteA.notePath,
+        env: baseEnv,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    const cancelledB = await Effect.runPromise(
+      cancelDocumentJobEffect({
+        orgId,
+        jobId: jobB.id,
+        requesterUserId: alice.userId,
+        isAdmin: true,
+        env: baseEnv,
+      })
+    );
+    expect(cancelledB?.status).toBe("cancelled");
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+
+    // 8. Same sequence when the waiting job FAILS terminally without producing a note on Server 2.
+    const noteC = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "pg-erase-fail-c.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: baseEnv,
+        doclingFetchImpl: stubDoclingFetch,
+      })
+    );
+    const jobD = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "pg-erase-fail-d.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: baseEnv,
+      })
+    );
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: noteC.notePath,
+        env: baseEnv,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    const failedD = await Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId,
+        env: baseEnv,
+        leaseOwner: "server-2",
+        uploadImpl: () => Effect.fail(new Error("corrupt_pdf_permanent")),
+      })
+    );
+    expect(failedD?.id).toBe(jobD.id);
+    expect(failedD?.status).toBe("failed");
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+  }, 20_000);
 });

@@ -54,6 +54,7 @@ import {
 } from "@/lib/managed/live/document-job-hash-guard";
 import {
   classifyUploadFile,
+  cleanupUnreferencedOriginalForHashEffect,
   getMemoryConsoleUploadMaxBytes,
   markManagedMemoryUploadErasedEffect,
   normalizeUploadFilename,
@@ -744,7 +745,7 @@ export const recoverInterruptedDocumentJobsEffect = (input: {
     const env = input.env ?? process.env;
     const nowMs = input.nowMs ?? Date.now();
     if (isPostgresJobsEnabled(env)) {
-      return yield* Effect.tryPromise({
+      const result = yield* Effect.tryPromise({
         try: () =>
           recoverExpiredPostgresDocumentJobs({
             orgId: input.orgId,
@@ -754,16 +755,33 @@ export const recoverInterruptedDocumentJobsEffect = (input: {
           }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
+      if (result.failed > 0) {
+        const jobs = yield* readDocumentJobsEffect({ orgId: input.orgId, env }).pipe(
+          Effect.catch(() => Effect.succeed([] as DocumentConversionJob[]))
+        );
+        for (const job of jobs) {
+          if (job.status === "failed" && !job.notePath && job.sha256) {
+            yield* cleanupUnreferencedOriginalForHashEffect({
+              orgId: input.orgId,
+              sha256: job.sha256,
+              ext: job.ext,
+              env,
+            }).pipe(Effect.ignore);
+          }
+        }
+      }
+      return result;
     }
 
     const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
-    return yield* Effect.tryPromise({
+    const recovered = yield* Effect.tryPromise({
       try: () =>
         withFileJobsLock(dir, async () => {
           const jobs = await listJobFiles(dir);
           const nowIso = new Date(nowMs).toISOString();
           let requeued = 0;
           let failed = 0;
+          const newlyFailed: DocumentConversionJob[] = [];
           for (const job of jobs) {
             if (job.status !== "reading") continue;
             const expiresMs = job.leaseExpiresAt ? Date.parse(job.leaseExpiresAt) : Number.NaN;
@@ -781,7 +799,7 @@ export const recoverInterruptedDocumentJobsEffect = (input: {
               });
             } else {
               failed += 1;
-              await writeJobFileAtomic(dir, {
+              const failedJob: DocumentConversionJob = {
                 ...job,
                 status: "failed",
                 leaseOwner: undefined,
@@ -789,13 +807,26 @@ export const recoverInterruptedDocumentJobsEffect = (input: {
                 updatedAt: nowIso,
                 finishedAt: nowIso,
                 error: "Interrupted after maximum retries (lease expired).",
-              });
+              };
+              await writeJobFileAtomic(dir, failedJob);
+              newlyFailed.push(failedJob);
             }
           }
-          return { requeued, failed };
+          return { requeued, failed, newlyFailed };
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    for (const job of recovered.newlyFailed) {
+      if (!job.notePath && job.sha256) {
+        yield* cleanupUnreferencedOriginalForHashEffect({
+          orgId: input.orgId,
+          sha256: job.sha256,
+          ext: job.ext,
+          env,
+        }).pipe(Effect.ignore);
+      }
+    }
+    return { requeued: recovered.requeued, failed: recovered.failed };
   });
 
 async function cleanupCancelledJobArtifacts(input: {
@@ -988,6 +1019,14 @@ export const processNextDocumentJobEffect = (
             }),
           catch: () => undefined,
         }).pipe(Effect.ignore);
+        if ((!preCheck || preCheck.status === "cancelled") && claimed.sha256) {
+          yield* cleanupUnreferencedOriginalForHashEffect({
+            orgId: input.orgId,
+            sha256: claimed.sha256,
+            ext: claimed.ext,
+            env,
+          }).pipe(Effect.ignore);
+        }
         return preCheck ?? { ...claimed, status: "cancelled" };
       }
 
@@ -1123,6 +1162,14 @@ export const processNextDocumentJobEffect = (
               }),
             catch: () => undefined,
           }).pipe(Effect.ignore);
+          if (cancelledDuringRead && claimed.sha256) {
+            yield* cleanupUnreferencedOriginalForHashEffect({
+              orgId: input.orgId,
+              sha256: claimed.sha256,
+              ext: claimed.ext,
+              env,
+            }).pipe(Effect.ignore);
+          }
         }
 
         return finalJob ?? claimed;
@@ -1194,6 +1241,19 @@ export const processNextDocumentJobEffect = (
           };
         },
       });
+      if (
+        finalJob &&
+        (finalJob.status === "failed" || finalJob.status === "cancelled") &&
+        !finalJob.notePath &&
+        (finalJob.sha256 ?? claimed.sha256)
+      ) {
+        yield* cleanupUnreferencedOriginalForHashEffect({
+          orgId: input.orgId,
+          sha256: finalJob.sha256 ?? claimed.sha256,
+          ext: finalJob.ext,
+          env,
+        }).pipe(Effect.ignore);
+      }
       return finalJob ?? claimed;
     } catch (cause) {
       if (cause instanceof DocumentJobLeaseLostError) {
@@ -1222,6 +1282,19 @@ export const processNextDocumentJobEffect = (
           };
         },
       });
+      if (
+        finalJob &&
+        (finalJob.status === "failed" || finalJob.status === "cancelled") &&
+        !finalJob.notePath &&
+        (finalJob.sha256 ?? claimed.sha256)
+      ) {
+        yield* cleanupUnreferencedOriginalForHashEffect({
+          orgId: input.orgId,
+          sha256: finalJob.sha256 ?? claimed.sha256,
+          ext: finalJob.ext,
+          env,
+        }).pipe(Effect.ignore);
+      }
       return finalJob ?? claimed;
     } finally {
       clearInterval(renewTimer);
@@ -1314,6 +1387,15 @@ export const cancelDocumentJobEffect = (input: {
       }).pipe(Effect.ignore);
     }
 
+    if (updated.status === "cancelled" && updated.sha256) {
+      yield* cleanupUnreferencedOriginalForHashEffect({
+        orgId: input.orgId,
+        sha256: updated.sha256,
+        ext: existingExt || updated.ext,
+        env,
+      }).pipe(Effect.ignore);
+    }
+
     return updated;
   });
 
@@ -1389,6 +1471,14 @@ export const deleteDocumentJobRecordsEffect = (input: {
             }),
           catch: () => undefined,
         }).pipe(Effect.ignore);
+        if (!job.notePath && job.sha256) {
+          yield* cleanupUnreferencedOriginalForHashEffect({
+            orgId: input.orgId,
+            sha256: job.sha256,
+            ext: job.ext,
+            env,
+          }).pipe(Effect.ignore);
+        }
       }
       return matched.length;
     }
@@ -1412,6 +1502,14 @@ export const deleteDocumentJobRecordsEffect = (input: {
           }),
         catch: () => undefined,
       }).pipe(Effect.ignore);
+      if (!job.notePath && job.sha256) {
+        yield* cleanupUnreferencedOriginalForHashEffect({
+          orgId: input.orgId,
+          sha256: job.sha256,
+          ext: job.ext,
+          env,
+        }).pipe(Effect.ignore);
+      }
     }
     return matched.length;
   });
@@ -1519,7 +1617,7 @@ export const pruneExpiredFailedDocumentStagingEffect = (input: {
     const cutoffIso = new Date(cutoffMs).toISOString();
 
     if (isPostgresJobsEnabled(env)) {
-      return yield* Effect.tryPromise({
+      const pruned = yield* Effect.tryPromise({
         try: () =>
           pruneExpiredFailedPostgresDocumentStaging({
             orgId: input.orgId,
@@ -1528,14 +1626,31 @@ export const pruneExpiredFailedDocumentStagingEffect = (input: {
           }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
+      if (pruned > 0) {
+        const jobs = yield* readDocumentJobsEffect({ orgId: input.orgId, env }).pipe(
+          Effect.catch(() => Effect.succeed([] as DocumentConversionJob[]))
+        );
+        for (const job of jobs) {
+          if (job.status === "failed" && !job.notePath && job.sha256) {
+            yield* cleanupUnreferencedOriginalForHashEffect({
+              orgId: input.orgId,
+              sha256: job.sha256,
+              ext: job.ext,
+              env,
+            }).pipe(Effect.ignore);
+          }
+        }
+      }
+      return pruned;
     }
 
     const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
-    return yield* Effect.tryPromise({
+    const prunedResult = yield* Effect.tryPromise({
       try: () =>
         withFileJobsLock(dir, async () => {
           const jobs = await listJobFiles(dir);
           let pruned = 0;
+          const prunedJobs: DocumentConversionJob[] = [];
           for (const job of jobs) {
             if (job.status !== "failed" || (!job.stagingRelPath && !job.batchProgress)) continue;
             const ts = Date.parse(job.finishedAt ?? job.updatedAt);
@@ -1552,12 +1667,24 @@ export const pruneExpiredFailedDocumentStagingEffect = (input: {
               stagingRelPath: undefined,
               batchProgress: undefined,
             });
+            prunedJobs.push(job);
             pruned += 1;
           }
-          return pruned;
+          return { pruned, prunedJobs };
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    for (const job of prunedResult.prunedJobs) {
+      if (!job.notePath && job.sha256) {
+        yield* cleanupUnreferencedOriginalForHashEffect({
+          orgId: input.orgId,
+          sha256: job.sha256,
+          ext: job.ext,
+          env,
+        }).pipe(Effect.ignore);
+      }
+    }
+    return prunedResult.pruned;
   });
 
 /**
