@@ -136,6 +136,7 @@ services:
       CLAWQL_MANAGED_MULTI_TENANT: "1"
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
+      CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
       CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_journey
       CLAWQL_PENDING_DATABASE_URL: postgresql://clawql_pending_app:clawql_pending_app_pw@postgres:5432/clawql_journey
       NATS_URL: nats://nats:4222
@@ -171,6 +172,7 @@ services:
       CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
+      CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
       CLAWQL_MANAGED_GATEWAY_URL: http://gateway:8080
       CLAWQL_PUBLIC_GATEWAY_URL: ${CLAWQL_JOURNEY_GATEWAY_URL:-http://127.0.0.1:28080}
       CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_journey

@@ -1273,8 +1273,6 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 }
 
 export async function startMcpHttpServer(): Promise<void> {
-  const { assertGatewayHostedStartup } = await import("./gateway-hosted-startup.js");
-  assertGatewayHostedStartup(process.env);
   const { maybeInitOtelTracing } = await import("../observability/otel-tracing.js");
   await maybeInitOtelTracing();
   await maybeVerifyReleaseManifestAtStartup();
@@ -1302,6 +1300,8 @@ export async function startMcpHttpServer(): Promise<void> {
   await Effect.runPromise(
     assertMcpHttpAuthBindPolicyEffect({ listenHost, authMode, env: process.env })
   );
+  const { assertGatewayHostedStartupEffect } = await import("./gateway-hosted-startup.js");
+  await Effect.runPromise(assertGatewayHostedStartupEffect(process.env));
 
   const app = await createMcpHttpApp({ host: listenHost });
   const { logStartupSummary } = await import("../host/startup-summary.js");

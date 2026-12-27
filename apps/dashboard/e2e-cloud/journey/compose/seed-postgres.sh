@@ -4,7 +4,7 @@
 set -euo pipefail
 
 for _ in $(seq 1 60); do
-  if docker exec clawql-journey-postgres pg_isready -U clawql_owner -d clawql_journey >/dev/null 2>&1; then
+  if docker exec clawql-journey-postgres psql -U clawql_owner -d clawql_journey -Atc "SELECT 1" >/dev/null 2>&1; then
     break
   fi
   sleep 1

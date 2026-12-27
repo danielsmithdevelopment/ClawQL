@@ -1,5 +1,9 @@
 /**
  * Hosted console boot checks. Fail closed before serving traffic.
+ *
+ * Keep this module Edge-bundle-safe (no `pg` or Node-only module imports)
+ * because `src/instrumentation.ts` is statically traced for both Node and Edge
+ * runtimes during `next build`.
  */
 import { Data, Effect } from "effect";
 
@@ -13,6 +17,34 @@ export class HostedConsoleStartupError extends Data.TaggedError("HostedConsoleSt
 function isPostgresBackend(raw: string | undefined): boolean {
   const v = (raw ?? "").trim().toLowerCase();
   return v === "postgres" || v === "postgresql" || v === "pg" || v === "pgvector";
+}
+
+function normalizePosixPath(raw: string, baseDir: string): string {
+  const replaced = raw.trim().replace(/\\/g, "/");
+  const combined = replaced.startsWith("/") ? replaced : `${baseDir.replace(/\/+$/, "")}/${replaced}`;
+  const out: string[] = [];
+  for (const seg of combined.split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") {
+      out.pop();
+    } else {
+      out.push(seg);
+    }
+  }
+  return `/${out.join("/")}`;
+}
+
+function resolveHostedHomePath(env: NodeJS.ProcessEnv, baseDir: string): string {
+  const configured = env.CLAWQL_HOME?.trim();
+  if (configured) return normalizePosixPath(configured, baseDir);
+  const home = env.HOME?.trim() || env.USERPROFILE?.trim() || "/root";
+  return normalizePosixPath(`${home.replace(/\/+$/, "")}/.ClawQL`, "/");
+}
+
+function isSameOrInsidePath(candidate: string, parent: string): boolean {
+  if (candidate === parent) return true;
+  const prefix = parent.endsWith("/") ? parent : `${parent}/`;
+  return candidate.startsWith(prefix);
 }
 
 export const assertHostedConsoleStartupEffect = (
@@ -47,6 +79,64 @@ export const assertHostedConsoleStartupEffect = (
         })
       );
     }
+
+    const rawTombstones = env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
+    if (!rawTombstones) {
+      yield* Effect.fail(
+        new HostedConsoleStartupError({
+          setting: "CLAWQL_ERASURE_TOMBSTONES_PATH",
+          message:
+            "CLAWQL_ERASURE_TOMBSTONES_PATH is required in hosted mode and must live outside CLAWQL_HOME. Refusing to start.",
+        })
+      );
+    } else {
+      const cwd = typeof process.cwd === "function" ? process.cwd() : "/";
+      const resolvedTombstones = normalizePosixPath(rawTombstones, cwd);
+      const resolvedHome = resolveHostedHomePath(env, cwd);
+      if (isSameOrInsidePath(resolvedTombstones, resolvedHome)) {
+        yield* Effect.fail(
+          new HostedConsoleStartupError({
+            setting: "CLAWQL_ERASURE_TOMBSTONES_PATH",
+            message: `CLAWQL_ERASURE_TOMBSTONES_PATH (${resolvedTombstones}) must not be inside CLAWQL_HOME (${resolvedHome}); restoring CLAWQL_HOME would wipe it. Refusing to start.`,
+          })
+        );
+      }
+    }
+
+    if (envTruthy(env.CLAWQL_BACKUPS_ENABLED)) {
+      if (!env.CLAWQL_BACKUP_BUCKET?.trim()) {
+        yield* Effect.fail(
+          new HostedConsoleStartupError({
+            setting: "CLAWQL_BACKUP_BUCKET",
+            message:
+              "CLAWQL_BACKUP_BUCKET is required when CLAWQL_BACKUPS_ENABLED=1 so erasures upload to the backup bucket. Refusing to start.",
+          })
+        );
+      }
+      const accessKey =
+        env.CLAWQL_BACKUP_ACCESS_KEY_ID?.trim() || env.AWS_ACCESS_KEY_ID?.trim() || "";
+      const secretKey =
+        env.CLAWQL_BACKUP_SECRET_ACCESS_KEY?.trim() || env.AWS_SECRET_ACCESS_KEY?.trim() || "";
+      if (!accessKey || !secretKey) {
+        yield* Effect.fail(
+          new HostedConsoleStartupError({
+            setting: "CLAWQL_BACKUP_ACCESS_KEY_ID",
+            message:
+              "Backup bucket credentials (CLAWQL_BACKUP_ACCESS_KEY_ID/CLAWQL_BACKUP_SECRET_ACCESS_KEY or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY) are required when CLAWQL_BACKUPS_ENABLED=1. Refusing to start.",
+          })
+        );
+      }
+      if (!env.CLAWQL_ERASURE_TOMBSTONES_KEY?.trim() && !env.CLAWQL_BACKUP_ENCRYPTION_KEY?.trim()) {
+        yield* Effect.fail(
+          new HostedConsoleStartupError({
+            setting: "CLAWQL_BACKUP_ENCRYPTION_KEY",
+            message:
+              "CLAWQL_ERASURE_TOMBSTONES_KEY or CLAWQL_BACKUP_ENCRYPTION_KEY is required when CLAWQL_BACKUPS_ENABLED=1 to encrypt tombstones uploaded to the backup bucket. Refusing to start.",
+          })
+        );
+      }
+    }
+
     if (isPostgresBackend(env.CLAWQL_VECTOR_BACKEND)) {
       yield* Effect.fail(
         new HostedConsoleStartupError({

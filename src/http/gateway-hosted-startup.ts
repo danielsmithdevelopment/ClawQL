@@ -1,20 +1,37 @@
 /**
- * Hosted multi-tenant gateway boot checks. Fail closed before serving traffic.
+ * Hosted gateway startup guards (T32 items 5 & 7 + multi-tenant shared-tables isolation).
+ *
+ * Fail closed before accepting traffic when:
+ *   - `CLAWQL_MANAGED_MULTI_TENANT=1` and `CLAWQL_ERASURE_TOMBSTONES_PATH` is
+ *     missing or resolves inside `CLAWQL_HOME`.
+ *   - `CLAWQL_MANAGED_MULTI_TENANT=1` and non-tenant-isolated Postgres tables
+ *     (`CLAWQL_VECTOR_BACKEND=postgres`, `CLAWQL_MEMORY_PG_URL`,
+ *     `CLAWQL_VECTOR_DATABASE_URL`, Ouroboros, Postgres inference store, or
+ *     Postgres payments audit store) are configured.
+ *   - `CLAWQL_BACKUPS_ENABLED=1` and bucket, credentials, or encryption key are missing.
+ *   - `CLAWQL_BACKUP_REQUIRE_IMMUTABLE=1` and S3 Object Lock / Cloudflare R2
+ *     bucket lock verification fails.
  */
+
+import {
+  assertOutOfBandErasureTombstonesPathEffect,
+  verifyBackupBucketLockEffect,
+} from "clawql-core";
 import { Data, Effect } from "effect";
 
 export class GatewayHostedStartupError extends Data.TaggedError("GatewayHostedStartupError")<{
   readonly setting: string;
-  readonly message: string;
-}> {}
+  readonly reason: string;
+  readonly cause?: unknown;
+}> {
+  override get message(): string {
+    return this.reason;
+  }
+}
 
 function envTruthy(raw: string | undefined): boolean {
   const v = (raw ?? "").trim().toLowerCase();
   return v === "1" || v === "true" || v === "yes" || v === "on";
-}
-
-function isHostedMultiTenant(env: NodeJS.ProcessEnv): boolean {
-  return envTruthy(env.CLAWQL_MANAGED_MULTI_TENANT);
 }
 
 function isPostgresBackend(raw: string | undefined): boolean {
@@ -33,96 +50,153 @@ function instanceSpecEnablesOuroboros(env: NodeJS.ProcessEnv): boolean {
   }
 }
 
-export const assertGatewayHostedStartupEffect = (
+export function assertGatewayHostedStartupEffect(
   env: NodeJS.ProcessEnv = process.env
-): Effect.Effect<void, GatewayHostedStartupError> =>
-  Effect.gen(function* () {
-    if (!isHostedMultiTenant(env)) return;
-
-    if (isPostgresBackend(env.CLAWQL_VECTOR_BACKEND)) {
-      yield* Effect.fail(
-        new GatewayHostedStartupError({
-          setting: "CLAWQL_VECTOR_BACKEND",
-          message:
-            "CLAWQL_VECTOR_BACKEND=postgres is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 " +
-            "(clawql_memory_chunk_vector, clawql_cuckoo_chunk_membership, and clawql_vault_merkle lack org_id isolation). Refusing to start.",
-        })
+): Effect.Effect<void, GatewayHostedStartupError> {
+  return Effect.gen(function* () {
+    if (envTruthy(env.CLAWQL_MANAGED_MULTI_TENANT)) {
+      yield* assertOutOfBandErasureTombstonesPathEffect(env).pipe(
+        Effect.mapError(
+          (cause) =>
+            new GatewayHostedStartupError({
+              setting: "CLAWQL_ERASURE_TOMBSTONES_PATH",
+              reason: cause.reason,
+              cause,
+            })
+        )
       );
+
+      if (isPostgresBackend(env.CLAWQL_VECTOR_BACKEND)) {
+        return yield* Effect.fail(
+          new GatewayHostedStartupError({
+            setting: "CLAWQL_VECTOR_BACKEND",
+            reason:
+              "CLAWQL_VECTOR_BACKEND=postgres is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 " +
+              "(clawql_memory_chunk_vector, clawql_cuckoo_chunk_membership, and clawql_vault_merkle lack org_id isolation). Refusing to start.",
+          })
+        );
+      }
+
+      if (env.CLAWQL_MEMORY_PG_URL?.trim()) {
+        return yield* Effect.fail(
+          new GatewayHostedStartupError({
+            setting: "CLAWQL_MEMORY_PG_URL",
+            reason:
+              "CLAWQL_MEMORY_PG_URL is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 " +
+              "(clawql_memory_chunk_vector, clawql_cuckoo_chunk_membership, and clawql_vault_merkle lack org_id isolation). Refusing to start.",
+          })
+        );
+      }
+
+      if (env.CLAWQL_VECTOR_DATABASE_URL?.trim()) {
+        return yield* Effect.fail(
+          new GatewayHostedStartupError({
+            setting: "CLAWQL_VECTOR_DATABASE_URL",
+            reason:
+              "CLAWQL_VECTOR_DATABASE_URL is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 " +
+              "(clawql_memory_chunk_vector, clawql_cuckoo_chunk_membership, and clawql_vault_merkle lack org_id isolation). Refusing to start.",
+          })
+        );
+      }
+
+      if (
+        envTruthy(env.CLAWQL_ENABLE_OUROBOROS_TOOLS) ||
+        instanceSpecEnablesOuroboros(env) ||
+        env.CLAWQL_OUROBOROS_DATABASE_URL?.trim() ||
+        env.CLAWQL_OUROBOROS_DB_HOST?.trim()
+      ) {
+        return yield* Effect.fail(
+          new GatewayHostedStartupError({
+            setting: "CLAWQL_ENABLE_OUROBOROS_TOOLS",
+            reason:
+              "Ouroboros / clawql_ouroboros_events is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 " +
+              "(clawql_ouroboros_events lacks org_id isolation). Refusing to start.",
+          })
+        );
+      }
+
+      if (
+        isPostgresBackend(env.CLAWQL_INFERENCE_STORE) ||
+        env.CLAWQL_INFERENCE_DATABASE_URL?.trim() ||
+        env.CLAWQL_INFERENCE_DB_HOST?.trim()
+      ) {
+        return yield* Effect.fail(
+          new GatewayHostedStartupError({
+            setting: "CLAWQL_INFERENCE_STORE",
+            reason:
+              "Postgres inference store (clawql_inference_calls / clawql_inference_semantic_cache) " +
+              "is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1. Refusing to start.",
+          })
+        );
+      }
+
+      if (
+        isPostgresBackend(env.CLAWQL_PAYMENTS_AUDIT_STORE) ||
+        env.CLAWQL_PAYMENTS_DATABASE_URL?.trim() ||
+        env.CLAWQL_PAYMENTS_DB_HOST?.trim()
+      ) {
+        return yield* Effect.fail(
+          new GatewayHostedStartupError({
+            setting: "CLAWQL_PAYMENTS_AUDIT_STORE",
+            reason:
+              "Postgres payments audit store (clawql_payments_audit / clawql_payments_audit_meta) " +
+              "is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 (tables lack org_id isolation). Refusing to start.",
+          })
+        );
+      }
     }
 
-    if (env.CLAWQL_MEMORY_PG_URL?.trim()) {
-      yield* Effect.fail(
-        new GatewayHostedStartupError({
-          setting: "CLAWQL_MEMORY_PG_URL",
-          message:
-            "CLAWQL_MEMORY_PG_URL is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 " +
-            "(clawql_memory_chunk_vector, clawql_cuckoo_chunk_membership, and clawql_vault_merkle lack org_id isolation). Refusing to start.",
-        })
-      );
+    if (envTruthy(env.CLAWQL_BACKUPS_ENABLED)) {
+      if (!env.CLAWQL_BACKUP_BUCKET?.trim()) {
+        return yield* Effect.fail(
+          new GatewayHostedStartupError({
+            setting: "CLAWQL_BACKUP_BUCKET",
+            reason:
+              "CLAWQL_BACKUP_BUCKET is required when CLAWQL_BACKUPS_ENABLED=1 so erasures upload to the backup bucket. Refusing to start.",
+          })
+        );
+      }
+      const accessKey =
+        env.CLAWQL_BACKUP_ACCESS_KEY_ID?.trim() || env.AWS_ACCESS_KEY_ID?.trim() || "";
+      const secretKey =
+        env.CLAWQL_BACKUP_SECRET_ACCESS_KEY?.trim() || env.AWS_SECRET_ACCESS_KEY?.trim() || "";
+      if (!accessKey || !secretKey) {
+        return yield* Effect.fail(
+          new GatewayHostedStartupError({
+            setting: "CLAWQL_BACKUP_ACCESS_KEY_ID",
+            reason:
+              "Backup bucket credentials (CLAWQL_BACKUP_ACCESS_KEY_ID/CLAWQL_BACKUP_SECRET_ACCESS_KEY or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY) are required when CLAWQL_BACKUPS_ENABLED=1. Refusing to start.",
+          })
+        );
+      }
+      if (!env.CLAWQL_ERASURE_TOMBSTONES_KEY?.trim() && !env.CLAWQL_BACKUP_ENCRYPTION_KEY?.trim()) {
+        return yield* Effect.fail(
+          new GatewayHostedStartupError({
+            setting: "CLAWQL_BACKUP_ENCRYPTION_KEY",
+            reason:
+              "CLAWQL_ERASURE_TOMBSTONES_KEY or CLAWQL_BACKUP_ENCRYPTION_KEY is required when CLAWQL_BACKUPS_ENABLED=1 to encrypt tombstones uploaded to the backup bucket. Refusing to start.",
+          })
+        );
+      }
     }
 
-    if (env.CLAWQL_VECTOR_DATABASE_URL?.trim()) {
-      yield* Effect.fail(
-        new GatewayHostedStartupError({
-          setting: "CLAWQL_VECTOR_DATABASE_URL",
-          message:
-            "CLAWQL_VECTOR_DATABASE_URL is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 " +
-            "(clawql_memory_chunk_vector, clawql_cuckoo_chunk_membership, and clawql_vault_merkle lack org_id isolation). Refusing to start.",
-        })
-      );
-    }
-
-    if (
-      envTruthy(env.CLAWQL_ENABLE_OUROBOROS_TOOLS) ||
-      instanceSpecEnablesOuroboros(env) ||
-      env.CLAWQL_OUROBOROS_DATABASE_URL?.trim() ||
-      env.CLAWQL_OUROBOROS_DB_HOST?.trim()
-    ) {
-      yield* Effect.fail(
-        new GatewayHostedStartupError({
-          setting: "CLAWQL_ENABLE_OUROBOROS_TOOLS",
-          message:
-            "Ouroboros / clawql_ouroboros_events is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 " +
-            "(clawql_ouroboros_events lacks org_id isolation). Refusing to start.",
-        })
-      );
-    }
-
-    if (
-      isPostgresBackend(env.CLAWQL_INFERENCE_STORE) ||
-      env.CLAWQL_INFERENCE_DATABASE_URL?.trim() ||
-      env.CLAWQL_INFERENCE_DB_HOST?.trim()
-    ) {
-      yield* Effect.fail(
-        new GatewayHostedStartupError({
-          setting: "CLAWQL_INFERENCE_STORE",
-          message:
-            "Postgres inference store (clawql_inference_calls / clawql_inference_semantic_cache) " +
-            "is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1. Refusing to start.",
-        })
-      );
-    }
-
-    if (
-      isPostgresBackend(env.CLAWQL_PAYMENTS_AUDIT_STORE) ||
-      env.CLAWQL_PAYMENTS_DATABASE_URL?.trim() ||
-      env.CLAWQL_PAYMENTS_DB_HOST?.trim()
-    ) {
-      yield* Effect.fail(
-        new GatewayHostedStartupError({
-          setting: "CLAWQL_PAYMENTS_AUDIT_STORE",
-          message:
-            "Postgres payments audit store (clawql_payments_audit / clawql_payments_audit_meta) " +
-            "is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 (tables lack org_id isolation). Refusing to start.",
-        })
+    if (envTruthy(env.CLAWQL_BACKUP_REQUIRE_IMMUTABLE)) {
+      yield* verifyBackupBucketLockEffect({ env }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new GatewayHostedStartupError({
+              setting: "CLAWQL_BACKUP_REQUIRE_IMMUTABLE",
+              reason: cause.reason,
+              cause,
+            })
+        )
       );
     }
   });
+}
 
-export function assertGatewayHostedStartup(env: NodeJS.ProcessEnv = process.env): void {
-  Effect.runSync(
-    assertGatewayHostedStartupEffect(env).pipe(
-      Effect.catchTag("GatewayHostedStartupError", (e) => Effect.die(new Error(e.message)))
-    )
-  );
+export async function assertGatewayHostedStartup(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  await Effect.runPromise(assertGatewayHostedStartupEffect(env));
 }

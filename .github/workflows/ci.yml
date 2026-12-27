@@ -1024,6 +1024,10 @@ jobs:
           npx vitest run \
             packages/clawql-core/src/utils/postgres-json-state.integration.test.ts \
             packages/clawql-core/src/utils/postgres-json-state.test.ts \
+            packages/clawql-core/src/utils/backup-erasure-tombstones.test.ts \
+            packages/clawql-core/src/utils/backup-erasure-tombstones.postgres.integration.test.ts \
+            packages/clawql-core/src/utils/backup-object-store.test.ts \
+            src/http/gateway-hosted-startup.test.ts \
             src/onboarding/state-cli.test.ts \
             packages/clawql-auth/src/api-keys/store.postgres.integration.test.ts \
             packages/clawql-auth/src/identity/store.postgres.integration.test.ts \

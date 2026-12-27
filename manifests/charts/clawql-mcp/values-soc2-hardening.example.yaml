@@ -110,8 +110,15 @@ ui:
 # docs/mcp/enterprise-mcp-tools.md § Regulated deployments.
 # Do not put PHI or end-user ids in sourceLabel / metric labels.
 
-# Backup / PITR is deployment-specific. Schedule quarterly restore drills:
-# docs/deployment/restore-drill.md
+# Backup / PITR & immutability (T32 — operator-provisioned cloud target;
+# weekly automated restore drill runs in .github/workflows/backup-restore-drill.yml):
+#   - Postgres: continuous 14-day PITR + 35-day daily copy (preserve RLS +
+#     clawql_audit_chain append-only triggers).
+#   - Notes/documents, Vault, NATS, settings: daily AES-256-GCM encrypted copy
+#     in a separate account/region with Object Lock deletion protection.
+#   - Out-of-band erasure tombstones (CLAWQL_ERASURE_TOMBSTONES_PATH +
+#     CLAWQL_ERASURE_TOMBSTONES_KEY) replayed after every restore.
+# See docs/deployment/restore-drill.md.
 
 # HashiCorp Vault remains mandatory in this chart. Keep:
 # secretSourcing.requireVaultBackedSecrets: true
