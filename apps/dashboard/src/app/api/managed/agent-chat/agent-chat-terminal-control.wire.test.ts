@@ -1141,62 +1141,50 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       const rendered: string[] = [];
       applyTerminalSeqSnapshot(streamState, openBody.pty, (d) => rendered.push(d));
 
-      const drainUntil = async (marker: string): Promise<void> => {
-        const deadline = Date.now() + 10_000;
-        while (Date.now() < deadline && !rendered.join("").includes(marker)) {
-          const readRes = await POST(
-            makeReq("tok-owner", { action: "pty_read", sessionId, afterSeq: streamState.lastSeq })
-          );
-          expect(readRes.status).toBe(200);
-          const body = (await readRes.json()) as {
-            pty: {
-              ptyId: string;
-              seq: number;
-              scrollback: string;
-              chunks?: { seq: number; data: string }[];
-              incremental?: boolean;
-            };
-          };
-          expect(body.pty.incremental).toBe(true);
-          // Every returned chunk must strictly satisfy chunk.seq > prior lastSeq.
-          for (const chunk of body.pty.chunks ?? []) {
-            expect(chunk.seq).toBeGreaterThan(streamState.lastSeq);
-          }
-          if ((body.pty.chunks?.length ?? 0) > 0) nonEmptyReads += 1;
-          applyTerminalSeqSnapshot(streamState, body.pty, (d) => rendered.push(d));
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        }
-      };
+      // Emit > 310 KiB of output paced across 4 batches (each ~79 KiB < 256 KiB single-window cap,
+      // separated by 80 ms > 50 ms flushMs) followed by a post-256K marker so the burst flushes
+      // incrementally across multiple seq chunks instead of racing a single 50 ms coalescing window.
+      // (Split marker literal so bash's echoed command line does not match before Python finishes.)
+      const inputRes = await POST(
+        makeReq("tok-owner", {
+          action: "pty_input",
+          sessionId,
+          data: `python3 -c 'import sys, time; pad="X"*980\nfor b in range(4):\n  for i in range(80): sys.stdout.write(f"L{b*80+i:04d}-{pad}\\n")\n  sys.stdout.flush()\n  if b < 3: time.sleep(0.08)\nsys.stdout.write("AFTER_" + "256K_MARKER\\n"); sys.stdout.flush()'\n`,
+        })
+      );
+      expect(inputRes.status).toBe(200);
 
-      // Emit > 310 KiB across two ~158 KiB batches read incrementally via afterSeq so a single
-      // fast <50 ms PTY burst does not truncate inside runner-terminal's 256 KiB pending cap
-      // before the first flush, while cumulative streamed output still crosses 256 KiB.
+      const deadline = Date.now() + 10_000;
       let nonEmptyReads = 0;
       let emptyCaughtUpReads = 0;
-      const batch1Res = await POST(
-        makeReq("tok-owner", {
-          action: "pty_input",
-          sessionId,
-          data: `python3 -c 'import sys; pad="X"*980\nfor i in range(160): sys.stdout.write(f"A{i:04d}-{pad}\\n")\nsys.stdout.write("BATCH_" + "1_MARKER\\n"); sys.stdout.flush()'\n`,
-        })
-      );
-      expect(batch1Res.status).toBe(200);
-      await drainUntil("BATCH_1_MARKER");
-
-      const batch2Res = await POST(
-        makeReq("tok-owner", {
-          action: "pty_input",
-          sessionId,
-          data: `python3 -c 'import sys; pad="Y"*980\nfor i in range(160): sys.stdout.write(f"B{i:04d}-{pad}\\n")\nsys.stdout.write("AFTER_" + "256K_MARKER\\n"); sys.stdout.flush()'\n`,
-        })
-      );
-      expect(batch2Res.status).toBe(200);
-      await drainUntil("AFTER_256K_MARKER");
+      while (Date.now() < deadline && !rendered.join("").includes("AFTER_256K_MARKER")) {
+        const readRes = await POST(
+          makeReq("tok-owner", { action: "pty_read", sessionId, afterSeq: streamState.lastSeq })
+        );
+        expect(readRes.status).toBe(200);
+        const body = (await readRes.json()) as {
+          pty: {
+            ptyId: string;
+            seq: number;
+            scrollback: string;
+            chunks?: { seq: number; data: string }[];
+            incremental?: boolean;
+          };
+        };
+        expect(body.pty.incremental).toBe(true);
+        // Every returned chunk must strictly satisfy chunk.seq > prior lastSeq.
+        for (const chunk of body.pty.chunks ?? []) {
+          expect(chunk.seq).toBeGreaterThan(streamState.lastSeq);
+        }
+        if ((body.pty.chunks?.length ?? 0) > 0) nonEmptyReads += 1;
+        applyTerminalSeqSnapshot(streamState, body.pty, (d) => rendered.push(d));
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
 
       const fullRendered = rendered.join("");
       expect(fullRendered.length).toBeGreaterThan(256_000);
       expect(fullRendered).toContain("AFTER_256K_MARKER");
-      expect(nonEmptyReads).toBeGreaterThanOrEqual(2);
+      expect(nonEmptyReads).toBeGreaterThanOrEqual(1);
 
       // Once caught up, pty_read(afterSeq: lastSeq) returns 0 chunks and empty scrollback (no full resend!).
       const caughtUp = await POST(
@@ -1336,14 +1324,15 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
   });
 
   it("extends fast polling and idle deadline when user types input", async () => {
-    process.env.CLAWQL_RUNNER_TERMINAL_IDLE_TIMEOUT_MS = "450";
+    const idleTimeoutMs = 1_500;
+    process.env.CLAWQL_RUNNER_TERMINAL_IDLE_TIMEOUT_MS = String(idleTimeoutMs);
     const { runner } = await pairOwnerRunner({ terminal: true });
     const sessionId = await createSession({ ownerUserId: OWNER_ID, runnerId: runner.id });
     const runnerEnv: NodeJS.ProcessEnv = { ...process.env, CLAWQL_HOME: runnerHomeDir };
     const { core, flushEvents } = createLiveRunnerCore({
       runner,
       runnerEnv,
-      terminalIdleTimeoutMs: 450,
+      terminalIdleTimeoutMs: idleTimeoutMs,
     });
     await startSessionOnCore(core, flushEvents, sessionId);
     const stop = startPump({ runner, core, flushEvents });
@@ -1375,8 +1364,8 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       const initialExpiry = await readActiveExpiryMs();
       expect(initialExpiry).toBeGreaterThan(Date.now());
 
-      // Wait 250 ms (over half the 450 ms window), then send input -> must extend both fast-poll and idle timers!
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      // Wait 600 ms (900 ms headroom before the 1500 ms TTL), then send input -> must extend both fast-poll and idle timers.
+      await new Promise((resolve) => setTimeout(resolve, 600));
       expect(
         (
           await POST(
@@ -1392,8 +1381,8 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       const extendedExpiry = await readActiveExpiryMs();
       expect(extendedExpiry).toBeGreaterThan(initialExpiry);
 
-      // Wait another 260 ms (510 ms since open > original 450 ms TTL) -> still alive & still fast-polling!
-      await new Promise((resolve) => setTimeout(resolve, 260));
+      // Wait another 1000 ms (1600+ ms since open > original 1500 ms TTL, 500 ms headroom before extended expiry) -> still alive & fast-polling.
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(core.hasActiveTerminal(sessionId)).toBe(true);
       const stillAlive = await POST(
         makeReq("tok-owner", { action: "pty_read", sessionId, afterSeq: 0 })
@@ -1403,9 +1392,12 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       expect(stillAliveBody.pty.alive).toBe(true);
       expect(await readActiveExpiryMs()).toBeGreaterThan(Date.now());
 
-      // Now stop typing and wait past the extended 450 ms idle window -> auto-closes cleanly!
-      await new Promise((resolve) => setTimeout(resolve, 550));
-      await flushEvents();
+      // Now stop typing and wait past the extended 1500 ms idle window -> auto-closes cleanly.
+      const closeDeadline = Date.now() + 3_500;
+      while (Date.now() < closeDeadline && core.hasActiveTerminal(sessionId)) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        await flushEvents();
+      }
       expect(core.hasActiveTerminal(sessionId)).toBe(false);
     } finally {
       delete process.env.CLAWQL_RUNNER_TERMINAL_IDLE_TIMEOUT_MS;

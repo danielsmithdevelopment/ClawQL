@@ -1,11 +1,13 @@
 # Audit synthesis dynamic pass — regulated-profile refusals
 # (process-level + wire-level with Object Lock S3).
-# Path-filtered. See scripts/security/README.md.
+# Path-filtered + job-level split: dashboard-only edits run ONLY d6b-wire and skip
+# the gateway/gRPC jobs. See scripts/security/README.md.
 
 name: Regulated refusals
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "scripts/security/**"
       - "src/composition/process-worm-host.ts"
@@ -82,8 +84,106 @@ permissions:
   contents: read
 
 jobs:
+  # Split dashboard/desktop-only changes from gateway/packages/scripts/security/docker changes
+  # so dashboard-only PRs run ONLY d6b-wire and skip the two gateway/gRPC jobs.
+  changes:
+    name: Detect regulated refusal scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      is_draft: ${{ steps.filter.outputs.is_draft }}
+      gateway: ${{ steps.filter.outputs.gateway }}
+      d6b: ${{ steps.filter.outputs.d6b }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - id: filter
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+
+          is_draft=false
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ "${PR_DRAFT}" = "true" ]; then
+            is_draft=true
+          fi
+
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            out is_draft false
+            out gateway true
+            out d6b true
+            exit 0
+          fi
+
+          declare -a files=()
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            if git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null \
+              && git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null \
+              && MERGE_BASE="$(git merge-base "${PR_BASE_SHA}" "${PR_HEAD_SHA}" 2>/dev/null)" \
+              && [ -n "${MERGE_BASE}" ]; then
+              mapfile -t files < <(git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}")
+            else
+              out is_draft "$is_draft"
+              out gateway true
+              out d6b true
+              exit 0
+            fi
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            LAST_PASSED_SHA="$(
+              gh api \
+                "repos/${GITHUB_REPOSITORY}/actions/workflows/regulated-refusals.yml/runs?branch=main&status=success&per_page=25" \
+                --jq '[.workflow_runs[] | select(.conclusion == "success" and .head_sha != "'"${GITHUB_SHA}"'" and (.event == "push" or .event == "workflow_dispatch"))] | .[0].head_sha // ""' \
+                2>/dev/null || true
+            )"
+            if [ -n "${LAST_PASSED_SHA}" ] \
+              && git cat-file -e "${LAST_PASSED_SHA}^{commit}" 2>/dev/null \
+              && git merge-base --is-ancestor "${LAST_PASSED_SHA}" "${GITHUB_SHA}" 2>/dev/null; then
+              mapfile -t files < <(git diff --name-only "${LAST_PASSED_SHA}..${GITHUB_SHA}")
+            else
+              out is_draft false
+              out gateway true
+              out d6b true
+              exit 0
+            fi
+          else
+            out is_draft "$is_draft"
+            out gateway true
+            out d6b true
+            exit 0
+          fi
+
+          gateway=false
+          d6b=false
+          for f in "${files[@]+"${files[@]}"}"; do
+            # Gateway/core refusal scope: exact non-dashboard/non-desktop paths from this workflow's trigger list.
+            if [[ "$f" =~ ^(scripts/security/|src/composition/process-worm-host\.ts$|src/composition/regulated-profile\.ts$|src/http/mcp-http-auth-bind\.ts$|src/http/mcp-http-graphql-gate\.ts$|src/http/mcp-http-server\.ts$|src/http/webhooks/webhook-token-auth\.ts$|src/server-http\.ts$|packages/clawql-api/src/execute/resume-core\.ts$|packages/clawql-api/src/pending/|packages/clawql-inference/src/policy/local-only\.ts$|packages/clawql-audit/src/|packages/clawql-payments/src/x402/|packages/mcp-grpc-transport/|vitest\.e2e\.config\.ts$|docs/security/secure-defaults\.md$|docs/security/dynamic-pass-d6-wire-surfaces\.md$|\.github/workflows/regulated-refusals\.yml$|package\.json$|scripts/formal/ensure-tla2tools\.sh$) ]]; then
+              gateway=true
+            fi
+            # D6b dashboard/desktop wire scope: dashboard/desktop paths + shared refusal packages/scripts/config.
+            if [[ "$f" =~ ^(apps/dashboard/|apps/desktop/|scripts/security/|packages/clawql-api/src/execute/resume-core\.ts$|packages/clawql-api/src/pending/|packages/clawql-audit/src/|packages/clawql-payments/src/x402/|package\.json$|\.github/workflows/regulated-refusals\.yml$) ]]; then
+              d6b=true
+            fi
+          done
+
+          out is_draft "$is_draft"
+          out gateway "$gateway"
+          out d6b "$d6b"
+
   process-level:
     name: Process-level regulated refusals
+    needs: [changes]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.gateway == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -106,6 +206,8 @@ jobs:
 
   wire-level:
     name: Wire-level regulated refusals (HTTP + Object Lock)
+    needs: [changes]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.gateway == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -170,6 +272,8 @@ jobs:
 
   d6b-wire:
     name: D6b dashboard/desktop wire (DB1–DB9, DT1–DT6)
+    needs: [changes]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.d6b == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

@@ -1,22 +1,13 @@
 # Optional §7.2 frontier adjudication (Sonnet / OpenRouter) + optional live GLiNER2.
 #
-# Does NOT run on every PR. Triggers:
-#   - Marker PR/push (Harvey LAB style): path-filtered on
-#       packages/clawql-core/src/classifier/held-out/.run-frontier-adjudication
-#     First non-comment line = suite (v0.1 | v0.2-harvey | v0.3-routing-fresh |
-#     v0.4-routing-fresh | v0.5-routing-fresh | v0.6-routing-fresh). Absent/empty → skip.
-#   - schedule (daily) — produces live labels when repo secrets exist; otherwise
-#     credential-gate skip-notice (same Harvey LAB pattern). Removes need for
-#     agent `actions:write` to dispatch once secrets are installed.
-#   - workflow_dispatch (Actions UI / `gh workflow run` with actions:write)
-#   - repository_dispatch type `frontier-adjudication` (PAT / app token)
+# Manual-only (`workflow_dispatch`) because it pays for frontier model calls.
+# Does NOT run on a schedule or on PRs/pushes.
 #
 # Credential gate (same pattern as harvey-lab-firm-knowledge.yml). When secrets
 # are present, starts the HTTP frontier-judge sidecar and runs
 # scripts/run-held-out-adjudication.mts. When with_gliner=true (default on
-# schedule / dispatch / marker PR), also starts a live GLiNER2 sidecar so the
-# same artifact can report scorerBackend=gliner2 (productionTrusted still needs
-# criteria).
+# dispatch), also starts a live GLiNER2 sidecar so the same artifact can report
+# scorerBackend=gliner2 (productionTrusted still needs criteria).
 #
 # Secrets (either):
 #   ANTHROPIC_API_KEY  — preferred for claude-sonnet-4-6
@@ -24,19 +15,10 @@
 #                        CLAWQL_FRONTIER_JUDGE_VIA_OPENROUTER=1
 # Optional: HF_TOKEN (faster/gated HF downloads for live GLiNER)
 #
-# Operator (Harvey-style, no actions:write needed):
-#   1. Branch from main; set packages/clawql-core/src/classifier/held-out/.run-frontier-adjudication
-#      to `v0.5-routing-fresh` (or v0.4-routing-fresh / v0.2-harvey / v0.3 / v0.1).
-#   2. Open PR → this workflow runs on the PR (same-repo secrets).
-#   3. After labels land:
-#        SUITE=v0.5-routing-fresh RESCORE=1 bash scripts/fetch-frontier-adjudication-artifact.sh
-#   4. Remove/empty the marker in a follow-up commit (do not leave sticky on main).
-#
 # Operator (actions:write):
 #   gh workflow run fast-decision-frontier-adjudication.yml --ref main \
 #     -f judge_model=claude-sonnet-4-6 -f via_openrouter=false -f with_gliner=true \
 #     -f suite=v0.5-routing-fresh
-#   # repository_dispatch client_payload.suite also accepted (default v0.1).
 #
 # Honesty: uploaded labels are live-judge provenance. productionTrusted requires
 # adjudicationKind=live + backendId=gliner2 + calibration criteria.
@@ -44,9 +26,6 @@
 name: Fast Decision frontier adjudication
 
 on:
-  schedule:
-    # Daily — skip-notice when secrets absent; live labels (+ GLiNER) when present.
-    - cron: "17 6 * * *"
   workflow_dispatch:
     inputs:
       judge_model:
@@ -76,17 +55,6 @@ on:
           - v0.4-routing-fresh
           - v0.5-routing-fresh
           - v0.6-routing-fresh
-  repository_dispatch:
-    types: [frontier-adjudication]
-  pull_request:
-    paths:
-      - "packages/clawql-core/src/classifier/held-out/.run-frontier-adjudication"
-      - ".github/workflows/fast-decision-frontier-adjudication.yml"
-  push:
-    branches: [main]
-    paths:
-      - "packages/clawql-core/src/classifier/held-out/.run-frontier-adjudication"
-      - ".github/workflows/fast-decision-frontier-adjudication.yml"
 
 permissions:
   contents: read
@@ -250,8 +218,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Schedule covers both suites; dispatch/payload uses the gated suite only.
-        suite: ${{ github.event_name == 'schedule' && fromJSON('["v0.1","v0.2-harvey"]') || fromJSON(format('["{0}"]', needs.gate.outputs.suite)) }}
+        # Manual dispatch runs only the requested suite.
+        suite: ${{ fromJSON(format('["{0}"]', needs.gate.outputs.suite)) }}
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
