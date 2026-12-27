@@ -1247,18 +1247,21 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
     }
 
     // 5. 7-day failed-job staging cleanup removes staged bytes & clears stagingRelPath (canRetry=false).
+    // Use an isolated org so no in-flight sweeper tick from step 4 can race with the explicit prune assertion.
+    const { home: pruneHome, env: pruneEnv, alice: pruneAlice } = await setupOrg("org_t44_prune7d");
+    const pruneVault = join(pruneHome, "orgs", pruneAlice.orgId);
     const oldFailed = await Effect.runPromise(
       enqueueDocumentConversionJobEffect({
-        session: alice,
+        session: pruneAlice,
         filename: "old-failed.txt",
         bytes: Buffer.from("Old failed staged payload."),
-        env,
+        env: pruneEnv,
       })
     );
     const oldFailedPath = join(
-      home,
+      pruneHome,
       "orgs",
-      alice.orgId,
+      pruneAlice.orgId,
       "Auth",
       "document-jobs",
       `${oldFailed.id}.json`
@@ -1278,13 +1281,13 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
     );
 
     const prunedCount = await Effect.runPromise(
-      pruneExpiredFailedDocumentStagingEffect({ orgId: alice.orgId, env })
+      pruneExpiredFailedDocumentStagingEffect({ orgId: pruneAlice.orgId, env: pruneEnv })
     );
     expect(prunedCount).toBe(1);
     const afterPrune = await Effect.runPromise(
-      getDocumentJobEffect({ orgId: alice.orgId, jobId: oldFailed.id, env })
+      getDocumentJobEffect({ orgId: pruneAlice.orgId, jobId: oldFailed.id, env: pruneEnv })
     );
     expect(afterPrune?.stagingRelPath).toBeUndefined();
-    await expect(access(join(vault, oldFailed.stagingRelPath!))).rejects.toThrow();
+    await expect(access(join(pruneVault, oldFailed.stagingRelPath!))).rejects.toThrow();
   }, 30_000);
 });
