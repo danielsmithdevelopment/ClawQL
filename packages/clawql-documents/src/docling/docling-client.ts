@@ -6,4 +6,5 @@ export {
   type DoclingConvertResult,
   type DoclingPageResult,
   type DoclingSectionResult,
+  type DoclingSheetRowResult,
 } from "clawql-memory/recall/recall";

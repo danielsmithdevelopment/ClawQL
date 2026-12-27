@@ -113,4 +113,137 @@ describe("Docling Serve v1 json_content parser (T44)", () => {
       { page: 2, text: "Page two text" },
     ]);
   });
+
+  it("traverses Word body.children and nested text.children in exact document order so tables stay under their headings", () => {
+    const parsed = parseDoclingConvertPayload({
+      document: {
+        json_content: {
+          body: { self_ref: "#/body", children: [{ $ref: "#/groups/0" }] },
+          groups: [
+            {
+              self_ref: "#/groups/0",
+              name: "header-0",
+              children: [{ $ref: "#/texts/0" }, { $ref: "#/texts/1" }],
+            },
+          ],
+          texts: [
+            {
+              self_ref: "#/texts/0",
+              label: "section_header",
+              text: "Heading A",
+              children: [{ $ref: "#/tables/0" }],
+            },
+            {
+              self_ref: "#/texts/1",
+              label: "section_header",
+              text: "Heading B",
+              children: [{ $ref: "#/texts/2" }, { $ref: "#/tables/1" }],
+            },
+            {
+              self_ref: "#/texts/2",
+              label: "text",
+              text: "Paragraph under B.",
+              children: [],
+            },
+          ],
+          tables: [
+            {
+              self_ref: "#/tables/0",
+              data: { grid: [[{ text: "ColA" }, { text: "TABLE_ONE_VAL" }]] },
+            },
+            {
+              self_ref: "#/tables/1",
+              data: { grid: [[{ text: "ColB" }, { text: "TABLE_TWO_VAL" }]] },
+            },
+          ],
+        },
+      },
+    });
+
+    expect(parsed.sections).toHaveLength(2);
+    expect(parsed.sections?.[0]?.heading).toBe("Heading A");
+    expect(parsed.sections?.[0]?.text).toContain("ColA | TABLE_ONE_VAL");
+    expect(parsed.sections?.[0]?.text).not.toContain("TABLE_TWO_VAL");
+    expect(parsed.sections?.[1]?.heading).toBe("Heading B");
+    expect(parsed.sections?.[1]?.text).toContain("Paragraph under B.");
+    expect(parsed.sections?.[1]?.text).toContain("ColB | TABLE_TWO_VAL");
+  });
+
+  it("extracts real Excel sheet names and real 1-based row numbers from Docling groups and table bbox", () => {
+    const parsed = parseDoclingConvertPayload({
+      document: {
+        json_content: {
+          body: { children: [{ $ref: "#/groups/0" }, { $ref: "#/groups/1" }] },
+          groups: [
+            {
+              self_ref: "#/groups/0",
+              name: "sheet: Budget 2026",
+              children: [{ $ref: "#/tables/0" }],
+            },
+            {
+              self_ref: "#/groups/1",
+              name: "sheet: Payroll",
+              children: [{ $ref: "#/tables/1" }],
+            },
+          ],
+          tables: [
+            {
+              self_ref: "#/tables/0",
+              prov: [{ page_no: 1, bbox: { l: 0, t: 11, r: 2, b: 12 } }],
+              data: {
+                grid: [[{ start_row_offset_idx: 0, text: "Cloud" }, { text: "XLSX_ROW12" }]],
+              },
+            },
+            {
+              self_ref: "#/tables/1",
+              prov: [{ page_no: 2, bbox: { l: 0, t: 4, r: 2, b: 5 } }],
+              data: {
+                grid: [[{ start_row_offset_idx: 0, text: "Bonus" }, { text: "XLSX_ROW5" }]],
+              },
+            },
+          ],
+        },
+      },
+    });
+
+    expect(parsed.sheetRows).toEqual([
+      { sheet: "Budget 2026", row: 12, text: "Cloud | XLSX_ROW12" },
+      { sheet: "Payroll", row: 5, text: "Bonus | XLSX_ROW5" },
+    ]);
+  });
+
+  it("sends page_range form fields and scopes unreadablePages strictly to the requested batch", async () => {
+    let capturedRange: string[] = [];
+    const fakeFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      capturedRange = form.getAll("page_range").map(String);
+      return new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              pages: { "11": { page_no: 11 }, "12": { page_no: 12 } },
+              texts: [{ text: "Batch page eleven text", prov: [{ page_no: 11 }] }],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const res = await Effect.runPromise(
+      convertViaDoclingEffect({
+        filename: "long.pdf",
+        bytes: new Uint8Array([1, 2, 3]),
+        contentType: "application/pdf",
+        doOcr: false,
+        pageRange: [11, 12],
+        env: { DOCLING_BASE_URL: "http://127.0.0.1:5001" },
+        fetchImpl: fakeFetch,
+      })
+    );
+
+    expect(capturedRange).toEqual(["11", "12"]);
+    expect(res.pages).toEqual([{ page: 11, text: "Batch page eleven text" }]);
+    expect(res.unreadablePages).toEqual([12]);
+  });
 });

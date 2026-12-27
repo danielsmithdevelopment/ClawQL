@@ -5,9 +5,14 @@
  * customer's server in Ontologiql Local). Never calls an external reading service.
  *
  * Requests BOTH `md` and `json` (`to_formats=["md","json"]`) from Docling Serve
- * `/v1/convert/file` and parses DoclingDocument v2 `document.json_content`
- * (`texts[]`, `tables[]`, `pictures[]`, `pages{}` with `prov[].page_no`) so
- * every text block and table maps accurately to its exact page/slide/heading.
+ * `/v1/convert/file` and traverses DoclingDocument v2 `document.json_content`
+ * in exact document body order (`body.children` → `groups[]` / `texts[]` /
+ * `tables[]` / `pictures[]` `$ref` pointers) so:
+ * - Multi-page PDFs and slides map every text block & table to `prov[].page_no`.
+ * - Word `.docx` tables stay under their exact preceding heading (never dumped at the end).
+ * - Excel `.xlsx` preserves real workbook sheet names (`groups[].name = "sheet: <name>"`)
+ *   and real 1-based Excel row numbers (`floor(prov[0].bbox.t) + rowOffset + 1`).
+ * - Long PDFs can be processed in bounded `page_range: [startPage, endPage]` batches.
  * Falls back cleanly to `document.pages` or `document.md_content` only when
  * `json_content` is absent.
  */
@@ -27,11 +32,19 @@ export type DoclingSectionResult = {
   readonly text: string;
 };
 
+export type DoclingSheetRowResult = {
+  readonly sheet: string;
+  readonly row: number;
+  readonly text: string;
+};
+
 export type DoclingConvertResult = {
   readonly ok: boolean;
   readonly pages: readonly DoclingPageResult[];
-  /** Optional heading-grouped sections extracted from `json_content` (used for `.docx`). */
+  /** Heading-grouped sections in exact document body order (Word `.docx`). */
   readonly sections?: readonly DoclingSectionResult[];
+  /** Real sheet name + 1-based Excel row entries (Excel `.xlsx`). */
+  readonly sheetRows?: readonly DoclingSheetRowResult[];
   readonly unreadablePages: readonly number[];
   readonly totalPages: number;
   readonly parsedFrom?: "json_content" | "pages" | "md_content";
@@ -76,27 +89,55 @@ function readProvPageNo(item: Record<string, unknown>): number | null {
   return null;
 }
 
-function extractTableLines(table: Record<string, unknown>): string[] {
+function readProvTopRowBase(item: Record<string, unknown>): number {
+  const prov = item.prov;
+  if (!Array.isArray(prov) || prov.length === 0) return 0;
+  for (const p of prov) {
+    if (p && typeof p === "object") {
+      const bbox = (p as Record<string, unknown>).bbox;
+      if (bbox && typeof bbox === "object") {
+        const t = (bbox as Record<string, unknown>).t;
+        if (typeof t === "number" && Number.isFinite(t) && t >= 0) {
+          return Math.floor(t);
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+function extractTableRowsWithOffsets(
+  table: Record<string, unknown>
+): Array<{ readonly rowOffset: number; readonly text: string }> {
   const data =
     table.data && typeof table.data === "object" ? (table.data as Record<string, unknown>) : null;
   if (!data) return [];
 
   if (Array.isArray(data.grid) && data.grid.length > 0) {
-    const lines: string[] = [];
-    for (const row of data.grid) {
+    const out: Array<{ readonly rowOffset: number; readonly text: string }> = [];
+    for (let rIdx = 0; rIdx < data.grid.length; rIdx++) {
+      const row = data.grid[rIdx];
       if (!Array.isArray(row)) continue;
-      const cells = row
-        .map((cell) =>
-          cell &&
-          typeof cell === "object" &&
-          typeof (cell as Record<string, unknown>).text === "string"
-            ? ((cell as Record<string, unknown>).text as string).replace(/\s+/g, " ").trim()
-            : ""
-        )
-        .filter(Boolean);
-      if (cells.length > 0) lines.push(cells.join(" | "));
+      let explicitOffset: number | null = null;
+      const cells: string[] = [];
+      for (const cell of row) {
+        if (!cell || typeof cell !== "object") continue;
+        const c = cell as Record<string, unknown>;
+        if (
+          explicitOffset === null &&
+          typeof c.start_row_offset_idx === "number" &&
+          Number.isFinite(c.start_row_offset_idx)
+        ) {
+          explicitOffset = Math.floor(c.start_row_offset_idx);
+        }
+        const text = typeof c.text === "string" ? c.text.replace(/\s+/g, " ").trim() : "";
+        if (text) cells.push(text);
+      }
+      if (cells.length > 0) {
+        out.push({ rowOffset: explicitOffset ?? rIdx, text: cells.join(" | ") });
+      }
     }
-    if (lines.length > 0) return lines;
+    if (out.length > 0) return out;
   }
 
   if (Array.isArray(data.table_cells) && data.table_cells.length > 0) {
@@ -113,20 +154,41 @@ function extractTableLines(table: Record<string, unknown>): string[] {
     }
     return [...rowsByIdx.entries()]
       .sort((a, b) => a[0] - b[0])
-      .map(([, cells]) => cells.join(" | "));
+      .map(([rowOffset, cells]) => ({ rowOffset, text: cells.join(" | ") }));
   }
 
   return [];
 }
 
-function parseDoclingJsonContent(jsonContent: Record<string, unknown>): {
+function childRefsOf(node: Record<string, unknown>): string[] {
+  const raw = node.children;
+  if (!Array.isArray(raw)) return [];
+  const refs: string[] = [];
+  for (const child of raw) {
+    if (
+      child &&
+      typeof child === "object" &&
+      typeof (child as Record<string, unknown>).$ref === "string"
+    ) {
+      refs.push((child as Record<string, unknown>).$ref as string);
+    }
+  }
+  return refs;
+}
+
+function parseDoclingJsonContent(
+  jsonContent: Record<string, unknown>,
+  requestedPageRange?: readonly [number, number]
+): {
   readonly pages: DoclingPageResult[];
   readonly sections: DoclingSectionResult[];
+  readonly sheetRows: DoclingSheetRowResult[];
   readonly unreadablePages: number[];
   readonly totalPages: number;
 } {
   const pageLines = new Map<number, string[]>();
   const pageImages = new Map<number, string>();
+  const declaredPages = new Set<number>();
   let maxPageNo = 0;
 
   const pagesObj = jsonContent.pages;
@@ -138,6 +200,7 @@ function parseDoclingJsonContent(jsonContent: Record<string, unknown>): {
           ? Math.floor(pageObj.page_no)
           : Number.parseInt(key, 10);
       if (!Number.isFinite(pageNo) || pageNo < 1) continue;
+      declaredPages.add(pageNo);
       if (pageNo > maxPageNo) maxPageNo = pageNo;
       if (!pageLines.has(pageNo)) pageLines.set(pageNo, []);
       const png = extractPngBase64FromImage(pageObj?.image);
@@ -154,59 +217,127 @@ function parseDoclingJsonContent(jsonContent: Record<string, unknown>): {
     pageLines.set(pageNo, arr);
   };
 
+  // Index all nodes by `self_ref` (or canonical `#/<kind>/<idx>`) for exact body-order traversal.
+  const groupsByRef = new Map<string, Record<string, unknown>>();
+  const textsByRef = new Map<string, Record<string, unknown>>();
+  const tablesByRef = new Map<string, Record<string, unknown>>();
+  const picturesByRef = new Map<string, Record<string, unknown>>();
+
+  const groupsList = Array.isArray(jsonContent.groups) ? jsonContent.groups : [];
+  groupsList.forEach((raw, idx) => {
+    if (!raw || typeof raw !== "object") return;
+    const obj = raw as Record<string, unknown>;
+    const ref = typeof obj.self_ref === "string" ? obj.self_ref : `#/groups/${idx}`;
+    groupsByRef.set(ref, obj);
+  });
+
+  const textsList = Array.isArray(jsonContent.texts) ? jsonContent.texts : [];
+  textsList.forEach((raw, idx) => {
+    if (!raw || typeof raw !== "object") return;
+    const obj = raw as Record<string, unknown>;
+    const ref = typeof obj.self_ref === "string" ? obj.self_ref : `#/texts/${idx}`;
+    textsByRef.set(ref, obj);
+  });
+
+  const tablesList = Array.isArray(jsonContent.tables) ? jsonContent.tables : [];
+  tablesList.forEach((raw, idx) => {
+    if (!raw || typeof raw !== "object") return;
+    const obj = raw as Record<string, unknown>;
+    const ref = typeof obj.self_ref === "string" ? obj.self_ref : `#/tables/${idx}`;
+    tablesByRef.set(ref, obj);
+  });
+
+  const picturesList = Array.isArray(jsonContent.pictures) ? jsonContent.pictures : [];
+  picturesList.forEach((raw, idx) => {
+    if (!raw || typeof raw !== "object") return;
+    const obj = raw as Record<string, unknown>;
+    const ref = typeof obj.self_ref === "string" ? obj.self_ref : `#/pictures/${idx}`;
+    picturesByRef.set(ref, obj);
+  });
+
   const sections: Array<{ readonly heading: string; readonly lines: string[] }> = [];
   let currentSection: { readonly heading: string; readonly lines: string[] } | null = null;
+  const sheetRows: DoclingSheetRowResult[] = [];
+  const visited = new Set<string>();
 
-  if (Array.isArray(jsonContent.texts)) {
-    for (const rawItem of jsonContent.texts) {
-      if (!rawItem || typeof rawItem !== "object") continue;
-      const item = rawItem as Record<string, unknown>;
+  const appendLineToCurrentSection = (line: string) => {
+    if (!currentSection) {
+      currentSection = { heading: "Document", lines: [] };
+      sections.push(currentSection);
+    }
+    currentSection.lines.push(line);
+  };
+
+  const visitRef = (ref: string, activeSheet: string | null) => {
+    if (!ref || visited.has(ref)) return;
+    visited.add(ref);
+
+    const group = groupsByRef.get(ref);
+    if (group) {
+      let nextSheet = activeSheet;
+      const gName = typeof group.name === "string" ? group.name.trim() : "";
+      const sheetMatch = /^sheet:\s*(.+)$/i.exec(gName);
+      if (sheetMatch && sheetMatch[1]?.trim()) {
+        nextSheet = sheetMatch[1].trim();
+      }
+      for (const childRef of childRefsOf(group)) {
+        visitRef(childRef, nextSheet);
+      }
+      return;
+    }
+
+    const textItem = textsByRef.get(ref);
+    if (textItem) {
       const text =
-        typeof item.text === "string"
-          ? item.text.trim()
-          : typeof item.orig === "string"
-            ? item.orig.trim()
+        typeof textItem.text === "string"
+          ? textItem.text.trim()
+          : typeof textItem.orig === "string"
+            ? textItem.orig.trim()
             : "";
-      if (!text) continue;
-      const pageNo = readProvPageNo(item) ?? 1;
-      pushPageLine(pageNo, text);
-
-      const label = typeof item.label === "string" ? item.label.toLowerCase() : "";
-      if (label === "section_header" || label === "title") {
-        currentSection = { heading: text, lines: [text] };
-        sections.push(currentSection);
-      } else {
-        if (!currentSection) {
-          currentSection = { heading: "Document", lines: [] };
+      if (text) {
+        const pageNo = readProvPageNo(textItem) ?? requestedPageRange?.[0] ?? 1;
+        pushPageLine(pageNo, text);
+        const label = typeof textItem.label === "string" ? textItem.label.toLowerCase() : "";
+        if (label === "section_header" || label === "title") {
+          currentSection = { heading: text, lines: [text] };
           sections.push(currentSection);
+        } else {
+          appendLineToCurrentSection(text);
         }
-        currentSection.lines.push(text);
       }
+      // Docling nests child paragraphs & tables under `section_header` nodes via `children[]`.
+      for (const childRef of childRefsOf(textItem)) {
+        visitRef(childRef, activeSheet);
+      }
+      return;
     }
-  }
 
-  if (Array.isArray(jsonContent.tables)) {
-    for (const rawTable of jsonContent.tables) {
-      if (!rawTable || typeof rawTable !== "object") continue;
-      const table = rawTable as Record<string, unknown>;
-      const lines = extractTableLines(table);
-      if (lines.length === 0) continue;
-      const pageNo = readProvPageNo(table) ?? 1;
-      for (const line of lines) {
-        pushPageLine(pageNo, line);
-        if (!currentSection) {
-          currentSection = { heading: "Document", lines: [] };
-          sections.push(currentSection);
+    const table = tablesByRef.get(ref);
+    if (table) {
+      const rows = extractTableRowsWithOffsets(table);
+      if (rows.length > 0) {
+        const pageNo = readProvPageNo(table) ?? requestedPageRange?.[0] ?? 1;
+        const baseRow = readProvTopRowBase(table);
+        for (const row of rows) {
+          pushPageLine(pageNo, row.text);
+          appendLineToCurrentSection(row.text);
+          if (activeSheet) {
+            sheetRows.push({
+              sheet: activeSheet,
+              row: baseRow + row.rowOffset + 1,
+              text: row.text,
+            });
+          }
         }
-        currentSection.lines.push(line);
       }
+      for (const childRef of childRefsOf(table)) {
+        visitRef(childRef, activeSheet);
+      }
+      return;
     }
-  }
 
-  if (Array.isArray(jsonContent.pictures)) {
-    for (const rawPic of jsonContent.pictures) {
-      if (!rawPic || typeof rawPic !== "object") continue;
-      const pic = rawPic as Record<string, unknown>;
+    const pic = picturesByRef.get(ref);
+    if (pic) {
       const pageNo = readProvPageNo(pic);
       if (pageNo != null) {
         if (pageNo > maxPageNo) maxPageNo = pageNo;
@@ -216,34 +347,79 @@ function parseDoclingJsonContent(jsonContent: Record<string, unknown>): {
           if (png) pageImages.set(pageNo, png);
         }
       }
+      for (const childRef of childRefsOf(pic)) {
+        visitRef(childRef, activeSheet);
+      }
+    }
+  };
+
+  // Primary walk: traverse `body.children` in exact document body order!
+  const bodyObj =
+    jsonContent.body && typeof jsonContent.body === "object"
+      ? (jsonContent.body as Record<string, unknown>)
+      : null;
+  if (bodyObj) {
+    for (const ref of childRefsOf(bodyObj)) {
+      visitRef(ref, null);
     }
   }
 
-  const totalPages = Math.max(maxPageNo, pageLines.size);
+  // Fallback sweep for any items not reachable from `body.children` (e.g. minimal mocks without `body`).
+  for (const ref of textsByRef.keys()) {
+    if (!visited.has(ref)) visitRef(ref, null);
+  }
+  for (const ref of tablesByRef.keys()) {
+    if (!visited.has(ref)) visitRef(ref, null);
+  }
+  for (const ref of picturesByRef.keys()) {
+    if (!visited.has(ref)) visitRef(ref, null);
+  }
+
+  // Determine the exact page range to inspect so batched `page_range=[11,20]` calls never
+  // falsely mark pages 1..10 as unreadable.
+  const pageNumbersToEmit: number[] = [];
+  if (requestedPageRange) {
+    const [start, end] = requestedPageRange;
+    for (let p = Math.max(1, Math.floor(start)); p <= Math.max(start, Math.floor(end)); p++) {
+      pageNumbersToEmit.push(p);
+    }
+  } else {
+    const total = Math.max(maxPageNo, pageLines.size);
+    for (let p = 1; p <= total; p++) {
+      pageNumbersToEmit.push(p);
+    }
+  }
+
   const pages: DoclingPageResult[] = [];
   const unreadablePages: number[] = [];
-
-  for (let p = 1; p <= totalPages; p++) {
+  for (const p of pageNumbersToEmit) {
     const text = (pageLines.get(p) ?? []).join("\n").trim();
     const imagePngBase64 = pageImages.get(p);
     if (!text) {
-      unreadablePages.push(p);
+      if (!requestedPageRange || declaredPages.size === 0 || declaredPages.has(p)) {
+        unreadablePages.push(p);
+      }
     } else {
       pages.push({ page: p, text, ...(imagePngBase64 ? { imagePngBase64 } : {}) });
     }
   }
 
+  const totalPages = Math.max(maxPageNo, declaredPages.size, pages.length + unreadablePages.length);
   const nonEmptySections: DoclingSectionResult[] = sections
     .map((s) => ({ heading: s.heading, text: s.lines.join("\n").trim() }))
     .filter((s) => s.text.length > 0);
 
-  return { pages, sections: nonEmptySections, unreadablePages, totalPages };
+  return { pages, sections: nonEmptySections, sheetRows, unreadablePages, totalPages };
 }
 
 /** Exported for direct unit testing of Docling Serve v1 responses. */
-export function parseDoclingConvertPayload(payload: unknown): {
+export function parseDoclingConvertPayload(
+  payload: unknown,
+  requestedPageRange?: readonly [number, number]
+): {
   readonly pages: DoclingPageResult[];
   readonly sections?: readonly DoclingSectionResult[];
+  readonly sheetRows?: readonly DoclingSheetRowResult[];
   readonly unreadablePages: number[];
   readonly totalPages: number;
   readonly parsedFrom: "json_content" | "pages" | "md_content";
@@ -259,8 +435,11 @@ export function parseDoclingConvertPayload(payload: unknown): {
     typeof doc.json_content === "object" &&
     !Array.isArray(doc.json_content)
   ) {
-    const parsed = parseDoclingJsonContent(doc.json_content as Record<string, unknown>);
-    if (parsed.pages.length > 0 || parsed.totalPages > 0) {
+    const parsed = parseDoclingJsonContent(
+      doc.json_content as Record<string, unknown>,
+      requestedPageRange
+    );
+    if (parsed.pages.length > 0 || parsed.totalPages > 0 || parsed.unreadablePages.length > 0) {
       return { ...parsed, parsedFrom: "json_content" };
     }
   }
@@ -275,7 +454,7 @@ export function parseDoclingConvertPayload(payload: unknown): {
           ? Math.floor(entry.page_no)
           : typeof entry?.page === "number" && entry.page >= 1
             ? Math.floor(entry.page)
-            : i + 1;
+            : (requestedPageRange?.[0] ?? 1) + i;
       const text =
         typeof entry?.text === "string"
           ? entry.text.trim()
@@ -309,8 +488,19 @@ export function parseDoclingConvertPayload(payload: unknown): {
           ? doc.text_content
           : "";
 
+  const startPage = requestedPageRange?.[0] ?? 1;
   if (!mdContent.trim()) {
-    return { pages: [], unreadablePages: [1], totalPages: 1, parsedFrom: "md_content" };
+    return {
+      pages: [],
+      unreadablePages: requestedPageRange
+        ? Array.from(
+            { length: Math.max(1, requestedPageRange[1] - requestedPageRange[0] + 1) },
+            (_, i) => requestedPageRange[0] + i
+          )
+        : [startPage],
+      totalPages: requestedPageRange ? requestedPageRange[1] : 1,
+      parsedFrom: "md_content",
+    };
   }
 
   const rawChunks = mdContent.includes("\f") ? mdContent.split("\f") : [mdContent];
@@ -318,10 +508,15 @@ export function parseDoclingConvertPayload(payload: unknown): {
   const unreadablePages: number[] = [];
   for (let i = 0; i < rawChunks.length; i++) {
     const chunk = rawChunks[i]!.trim();
-    if (!chunk) unreadablePages.push(i + 1);
-    else pages.push({ page: i + 1, text: chunk });
+    if (!chunk) unreadablePages.push(startPage + i);
+    else pages.push({ page: startPage + i, text: chunk });
   }
-  return { pages, unreadablePages, totalPages: rawChunks.length, parsedFrom: "md_content" };
+  return {
+    pages,
+    unreadablePages,
+    totalPages: Math.max(rawChunks.length, startPage + rawChunks.length - 1),
+    parsedFrom: "md_content",
+  };
 }
 
 export function convertViaDoclingEffect(input: {
@@ -329,6 +524,8 @@ export function convertViaDoclingEffect(input: {
   readonly bytes: Uint8Array;
   readonly contentType?: string | null;
   readonly doOcr?: boolean;
+  /** Optional 1-based inclusive `[startPage, endPage]` batch range for long PDFs. */
+  readonly pageRange?: readonly [number, number];
   readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
@@ -365,6 +562,10 @@ export function convertViaDoclingEffect(input: {
         if (input.doOcr !== false) {
           form.append("ocr_engine", env.DOCLING_OCR_ENGINE?.trim() || "rapidocr");
         }
+        if (input.pageRange) {
+          form.append("page_range", String(Math.max(1, Math.floor(input.pageRange[0]))));
+          form.append("page_range", String(Math.max(1, Math.floor(input.pageRange[1]))));
+        }
         form.append("to_formats", "md");
         form.append("to_formats", "json");
         form.append("include_images", "true");
@@ -389,11 +590,14 @@ export function convertViaDoclingEffect(input: {
           } satisfies DoclingConvertResult;
         }
         const json = (await res.json()) as unknown;
-        const parsed = parseDoclingConvertPayload(json);
+        const parsed = parseDoclingConvertPayload(json, input.pageRange);
         return {
           ok: parsed.pages.length > 0,
           pages: parsed.pages,
           ...(parsed.sections && parsed.sections.length > 0 ? { sections: parsed.sections } : {}),
+          ...(parsed.sheetRows && parsed.sheetRows.length > 0
+            ? { sheetRows: parsed.sheetRows }
+            : {}),
           unreadablePages: parsed.unreadablePages,
           totalPages: parsed.totalPages,
           parsedFrom: parsed.parsedFrom,

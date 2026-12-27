@@ -4,10 +4,12 @@ on:
   pull_request:
     paths:
       - "packages/clawql-memory/src/vault/docling-client.ts"
+      - "packages/clawql-memory/src/vault/office-extract.ts"
       - "packages/clawql-memory/src/vault/page-markers.ts"
       - "packages/clawql-documents/src/docling/**"
       - "apps/dashboard/src/lib/managed/document-upload-types.ts"
       - "apps/dashboard/src/lib/managed/live/memory-upload.ts"
+      - "apps/dashboard/src/lib/managed/live/document-jobs.ts"
       - "docker/compose/docling-classifier.compose.yml"
       - "scripts/ci/test-t44-docling-scans.mjs"
       - ".github/workflows/t44-docling-scans.yml"
@@ -22,7 +24,7 @@ permissions:
 
 jobs:
   docling-scans:
-    name: Docling real scan OCR (PDF, PNG, JPEG, TIFF)
+    name: Docling real scan & Office conversion (PDF, PNG, JPEG, TIFF, DOCX, XLSX, PPTX)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:

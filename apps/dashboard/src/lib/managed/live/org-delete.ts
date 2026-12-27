@@ -3,6 +3,7 @@
  * to clawql-payments AccountDeletionService (keys → org → Stripe → vault → Supabase).
  * Server verifies WebAuthn; client pinVerified is ignored.
  */
+import { deletePostgresOrgStateRows, stateDatabaseUrl } from "clawql-core";
 import {
   AccountDeletionIncompleteError,
   AccountDeletionService,
@@ -310,12 +311,19 @@ export const runOrgAccountDeletionEffect = (input: {
         tone: "danger",
       });
       // Completion audit recreates the org home. Remove it again so the org tree stays gone.
+      // Also clear any recreated Postgres org rows (`clawql_state`, `clawql_document_jobs`,
+      // `clawql_document_staging`); #1940 post-restore erasure replay invokes the same helper.
       const orgRoot = yield* resolveOrgDataRootEffect({
         orgId: input.session.orgId,
         env,
       }).pipe(Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed")));
       yield* Effect.tryPromise({
-        try: () => rm(orgRoot, { recursive: true, force: true }),
+        try: async () => {
+          await rm(orgRoot, { recursive: true, force: true });
+          if (stateDatabaseUrl(env)) {
+            await deletePostgresOrgStateRows({ orgId: input.session.orgId, env });
+          }
+        },
         catch: (cause) =>
           new OrgDeleteError(
             cause instanceof Error ? cause.message : "failed to erase org data",

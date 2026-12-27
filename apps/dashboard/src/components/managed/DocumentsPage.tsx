@@ -336,9 +336,14 @@ export function DocumentsPage() {
             data-testid="documents-failures-panel"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="font-semibold">
-                Some files could not be read ({failedRows.length + rejectedFiles.length})
-              </p>
+              <div>
+                <p className="font-semibold">
+                  Some files could not be read ({failedRows.length + rejectedFiles.length})
+                </p>
+                <p className="mt-0.5 text-[11px] text-rose-800" data-testid="documents-failed-retention-notice">
+                  Failed files are kept for 7 days for retry, then removed.
+                </p>
+              </div>
               {failedRows.some((r) => r.canRetry) ? (
                 <Button
                   type="button"

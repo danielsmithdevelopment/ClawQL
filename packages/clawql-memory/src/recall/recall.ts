@@ -51,6 +51,7 @@ export {
   type DoclingConvertResult,
   type DoclingPageResult,
   type DoclingSectionResult,
+  type DoclingSheetRowResult,
 } from "../vault/docling-client.js";
 import { Effect } from "effect";
 

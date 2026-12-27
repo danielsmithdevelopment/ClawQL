@@ -29,7 +29,9 @@ import {
   deletePostgresDocumentStagingBytes,
   getPostgresDocumentJob,
   listPostgresDocumentJobs,
+  listPostgresOrgsWithExpiredFailedDocumentStaging,
   listPostgresOrgsWithPendingDocumentJobs,
+  pruneExpiredFailedPostgresDocumentStaging,
   readPostgresDocumentStagingBytes,
   recoverExpiredPostgresDocumentJobs,
   renewPostgresDocumentJobLease,
@@ -51,6 +53,7 @@ import {
   normalizeUploadFilename,
   uploadManagedMemoryFileEffect,
   type ManagedMemoryUploadRecord,
+  type PdfBatchProgress,
   type UploadManagedMemoryFileInput,
 } from "@/lib/managed/live/memory-upload";
 import {
@@ -67,6 +70,14 @@ export const DOCUMENT_JOB_MAX_RETRIES = 2;
 /** Multi-server lease TTL (60s) and renewal cadence (15s) while a job is `reading`. */
 export const DOCUMENT_JOB_LEASE_TTL_MS = 60_000;
 export const DOCUMENT_JOB_LEASE_RENEW_INTERVAL_MS = 15_000;
+
+/** Periodic sweeper interval (60s) to recover expired leases and prune stale failed staging. */
+export const DOCUMENT_JOB_SWEEP_INTERVAL_MS = 60_000;
+
+/** Staged bytes for failed jobs are kept for 7 days for retry, then automatically removed. */
+export const FAILED_JOB_STAGING_RETENTION_DAYS = 7;
+export const FAILED_JOB_STAGING_RETENTION_MS =
+  FAILED_JOB_STAGING_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
 const DOCUMENT_JOBS_DIR_SEGMENTS = ["Auth", "document-jobs"] as const;
 const DOCUMENT_JOBS_STAGING_FOLDER = "Documents/.staging";
@@ -97,6 +108,10 @@ export type DocumentConversionJob = {
   readonly leaseExpiresAt?: string;
   /** Present while staged bytes exist (`"pg:<jobId>"` in Postgres mode, relative path in file mode). */
   readonly stagingRelPath?: string;
+  /** Incremental batch progress for long multi-page PDFs (cleared on ready/cancelled). */
+  readonly pagesProcessed?: number;
+  readonly totalPages?: number;
+  readonly batchProgress?: PdfBatchProgress;
   readonly notePath?: string;
   readonly uploadId?: string;
   readonly notice?: string;
@@ -615,6 +630,7 @@ export type ProcessNextJobOptions = {
   readonly leaseTtlMs?: number;
   readonly leaseRenewIntervalMs?: number;
   readonly maxPdfPages?: number;
+  readonly doclingBatchSize?: number;
   readonly officeOptions?: OfficeExtractOptions;
   readonly doclingFetchImpl?: typeof fetch;
   readonly uploadImpl?: (
@@ -774,6 +790,31 @@ export const processNextDocumentJobEffect = (
         localOnly: claimed.localOnly,
         jobId: claimed.id,
         maxPdfPages: input.maxPdfPages,
+        doclingBatchSize: input.doclingBatchSize,
+        resumeProgress: preCheck.batchProgress,
+        onBatchProgress: async (progress) => {
+          const nowMs = Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const nextLeaseIso = new Date(nowMs + Math.max(1_000, leaseTtlMs)).toISOString();
+          await Effect.runPromise(
+            mutateOneJobEffect({
+              orgId: input.orgId,
+              jobId: claimed!.id,
+              env,
+              change: (cur) => {
+                if (!cur || cur.status !== "reading") return null;
+                return {
+                  ...cur,
+                  pagesProcessed: progress.pagesProcessed,
+                  totalPages: progress.totalPages,
+                  batchProgress: progress,
+                  leaseExpiresAt: nextLeaseIso,
+                  updatedAt: nowIso,
+                };
+              },
+            })
+          ).catch(() => undefined);
+        },
         officeOptions: input.officeOptions,
         signal: controller.signal,
         doclingFetchImpl: input.doclingFetchImpl,
@@ -796,6 +837,7 @@ export const processNextDocumentJobEffect = (
                 status: "cancelled",
                 leaseOwner: undefined,
                 leaseExpiresAt: undefined,
+                batchProgress: undefined,
                 notePath: undefined,
                 uploadId: undefined,
                 stagingRelPath: undefined,
@@ -809,6 +851,9 @@ export const processNextDocumentJobEffect = (
               status: "ready",
               leaseOwner: undefined,
               leaseExpiresAt: undefined,
+              batchProgress: undefined,
+              pagesProcessed: res.upload.pagesRead ?? cur.pagesProcessed,
+              totalPages: res.upload.totalPages ?? cur.totalPages,
               notePath: res.notePath,
               uploadId: res.upload.id,
               notice: res.upload.notice,
@@ -1205,4 +1250,140 @@ export async function startDocumentJobStartupRecovery(
     scheduleDocumentJobDrain({ orgId, env });
   }
   return { orgsResumed: resumed };
+}
+
+/**
+ * Item #7 — Remove staged bytes (`clawql_document_staging` / `Documents/.staging`) for
+ * `failed` jobs older than 7 days (configurable via `retentionMs` for tests) and clear
+ * `stagingRelPath` so the UI stops offering retry on pruned uploads.
+ */
+export const pruneExpiredFailedDocumentStagingEffect = (input: {
+  readonly orgId: string;
+  readonly nowMs?: number;
+  readonly retentionMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<number, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const nowMs = input.nowMs ?? Date.now();
+    const retentionMs = input.retentionMs ?? FAILED_JOB_STAGING_RETENTION_MS;
+    const cutoffMs = nowMs - retentionMs;
+    const cutoffIso = new Date(cutoffMs).toISOString();
+
+    if (isPostgresJobsEnabled(env)) {
+      return yield* Effect.tryPromise({
+        try: () =>
+          pruneExpiredFailedPostgresDocumentStaging({
+            orgId: input.orgId,
+            olderThanIso: cutoffIso,
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+
+    const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
+    return yield* Effect.tryPromise({
+      try: () =>
+        withFileJobsLock(dir, async () => {
+          const jobs = await listJobFiles(dir);
+          let pruned = 0;
+          for (const job of jobs) {
+            if (job.status !== "failed" || !job.stagingRelPath) continue;
+            const ts = Date.parse(job.finishedAt ?? job.updatedAt);
+            if (!Number.isFinite(ts) || ts >= cutoffMs) continue;
+            await removeStagingBytes({
+              orgId: input.orgId,
+              jobId: job.id,
+              ext: job.ext,
+              stagingRelPath: job.stagingRelPath,
+              env,
+            });
+            await writeJobFileAtomic(dir, {
+              ...job,
+              stagingRelPath: undefined,
+            });
+            pruned += 1;
+          }
+          return pruned;
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+/**
+ * Run one full sweep across all orgs:
+ * 1. Recover expired `reading` leases and resume waiting jobs (Item #6).
+ * 2. Prune staged bytes for `failed` jobs older than 7 days (Item #7).
+ */
+export async function runDocumentJobSweepOnce(input?: {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly nowMs?: number;
+  readonly retentionMs?: number;
+}): Promise<{
+  readonly orgsResumed: readonly string[];
+  readonly failedStagingPruned: number;
+}> {
+  const env = input?.env ?? process.env;
+  const nowMs = input?.nowMs ?? Date.now();
+  const retentionMs = input?.retentionMs ?? FAILED_JOB_STAGING_RETENTION_MS;
+  const cutoffIso = new Date(nowMs - retentionMs).toISOString();
+
+  const { orgsResumed } = await startDocumentJobStartupRecovery(env);
+
+  let failedStagingPruned = 0;
+  const pruneOrgs = new Set<string>();
+  if (isPostgresJobsEnabled(env)) {
+    const pgOrgs = await listPostgresOrgsWithExpiredFailedDocumentStaging({
+      olderThanIso: cutoffIso,
+      env,
+    }).catch(() => [] as string[]);
+    for (const id of pgOrgs) pruneOrgs.add(id);
+  } else {
+    const home = resolveStateHome(env);
+    const entries = await readdir(join(home, "orgs"), { withFileTypes: true }).catch(() => []);
+    for (const ent of entries) {
+      if (ent.isDirectory()) pruneOrgs.add(ent.name);
+    }
+  }
+
+  for (const orgId of pruneOrgs) {
+    const count = await Effect.runPromise(
+      pruneExpiredFailedDocumentStagingEffect({ orgId, nowMs, retentionMs, env })
+    ).catch(() => 0);
+    failedStagingPruned += count;
+  }
+
+  return { orgsResumed, failedStagingPruned };
+}
+
+let activeSweeperTimer: ReturnType<typeof setInterval> | null = null;
+let sweepInFlight = false;
+
+/**
+ * Item #6 — Start the lightweight periodic expired-lease & 7-day failed-staging sweeper
+ * (runs every 60s by default on every server, `.unref()`'d so tests/shutdown exit cleanly).
+ */
+export function ensureDocumentJobLeaseSweeperStarted(
+  env: NodeJS.ProcessEnv = process.env,
+  intervalMs: number = DOCUMENT_JOB_SWEEP_INTERVAL_MS
+): () => void {
+  if (!activeSweeperTimer) {
+    activeSweeperTimer = setInterval(() => {
+      if (sweepInFlight) return;
+      sweepInFlight = true;
+      void runDocumentJobSweepOnce({ env })
+        .catch(() => undefined)
+        .finally(() => {
+          sweepInFlight = false;
+        });
+    }, Math.max(50, intervalMs));
+    activeSweeperTimer.unref?.();
+  }
+  return () => {
+    if (activeSweeperTimer) {
+      clearInterval(activeSweeperTimer);
+      activeSweeperTimer = null;
+    }
+  };
 }

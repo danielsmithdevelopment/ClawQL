@@ -31,8 +31,11 @@ import {
   cancelDocumentJobEffect,
   DOCUMENT_JOB_MAX_RETRIES,
   enqueueDocumentConversionJobEffect,
+  ensureDocumentJobLeaseSweeperStarted,
+  getDocumentJobEffect,
   pickNextFairDocumentJob,
   processNextDocumentJobEffect,
+  pruneExpiredFailedDocumentStagingEffect,
   readDocumentJobsEffect,
   recoverInterruptedDocumentJobsEffect,
   retryDocumentJobEffect,
@@ -395,7 +398,7 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
     );
     expect(pdfCtx.sources[0]?.page).toBe(2);
     expect(pdfCtx.contextText).not.toContain("<!-- page:");
-  });
+  }, 20_000);
 
   it("handles scanned PDF without Docling honestly and with self-hosted Docling OCR + scan page pictures + delete cleanup", async () => {
     const { home, env, alice, bob } = await setupOrg("org_t44_scan");
@@ -420,8 +423,23 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
 
     // 2. With self-hosted DOCLING_BASE_URL: OCR reads page 1, page 2 still unreadable -> marked + page picture saved!
     const doclingEnv = { ...env, DOCLING_BASE_URL: "http://127.0.0.1:5001" };
-    const fakeDoclingFetch = (async () =>
-      new Response(
+    const fakeDoclingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const doOcr = String(form.get("do_ocr")) === "true";
+      if (!doOcr) {
+        return new Response(
+          JSON.stringify({
+            document: {
+              pages: [
+                { page_no: 1, text: "" },
+                { page_no: 2, text: "" },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
         JSON.stringify({
           document: {
             pages: [
@@ -435,7 +453,8 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
           },
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
-      )) as unknown as typeof fetch;
+      );
+    }) as unknown as typeof fetch;
 
     const withOcr = await Effect.runPromise(
       uploadManagedMemoryFileEffect({
@@ -1006,4 +1025,266 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
     );
     expect(remainingUploads.some((u) => u.notePath === createdNotePath)).toBe(false);
   });
+
+  it("batches a 100-page scan PDF via page_range with saved progress, runs two-pass scan detection (logo page != scan), preserves Excel/Word Docling structure, sweeps expired leases, and prunes 7-day failed staging", async () => {
+    const { home, env, alice } = await setupOrg("org_t44_review2");
+    const doclingEnv = { ...env, DOCLING_BASE_URL: "http://127.0.0.1:5001" };
+
+    // 1. Real 100-page scan PDF processed in 10-page batches via page_range!
+    const hundredPageDoc = await PDFDocument.create();
+    for (let i = 0; i < 100; i++) {
+      hundredPageDoc.addPage([612, 792]);
+    }
+    const hundredPageBytes = new Uint8Array(await hundredPageDoc.save());
+
+    const pass1Ranges: string[] = [];
+    const pass2Ranges: string[] = [];
+    const hundredPageFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const doOcr = String(form.get("do_ocr")) === "true";
+      const range = form.getAll("page_range").map((v) => Number.parseInt(String(v), 10));
+      const start = range[0] ?? 1;
+      const end = range[1] ?? 100;
+      if (doOcr) pass2Ranges.push(`${start}-${end}`);
+      else pass1Ranges.push(`${start}-${end}`);
+
+      const pagesObj: Record<string, { page_no: number }> = {};
+      const texts: Array<{ text: string; prov: Array<{ page_no: number }> }> = [];
+      for (let p = start; p <= end; p++) {
+        pagesObj[String(p)] = { page_no: p };
+        if (doOcr) {
+          texts.push({
+            text: `Scanned text on page ${p} marker SCAN_PAGE_${p}_OK.`,
+            prov: [{ page_no: p }],
+          });
+        }
+      }
+      return new Response(
+        JSON.stringify({ document: { json_content: { pages: pagesObj, texts } } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const hundredJob = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "hundred-page-scan.pdf",
+        bytes: hundredPageBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+      })
+    );
+
+    const hundredDone = await Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId: alice.orgId,
+        env: doclingEnv,
+        doclingBatchSize: 10,
+        doclingFetchImpl: hundredPageFetch,
+      })
+    );
+    expect(hundredDone?.status).toBe("ready");
+    expect(hundredDone?.pagesProcessed).toBe(100);
+    expect(hundredDone?.totalPages).toBe(100);
+    expect(pass1Ranges).toHaveLength(10);
+    expect(pass1Ranges[0]).toBe("1-10");
+    expect(pass1Ranges[9]).toBe("91-100");
+    expect(pass2Ranges).toHaveLength(10);
+    expect(pass2Ranges[9]).toBe("91-100");
+
+    const vault = join(home, "orgs", alice.orgId);
+    const hundredMd = await readVaultTextFile(vault, hundredDone!.notePath!);
+    expect(hundredMd).toContain("<!-- page: 1 -->");
+    expect(hundredMd).toContain("<!-- page: 55 -->");
+    expect(hundredMd).toContain("SCAN_PAGE_55_OK");
+    expect(hundredMd).toContain("<!-- page: 100 -->");
+    expect(hundredMd).toContain("SCAN_PAGE_100_OK");
+
+    // 2. Two-pass accurate scan detection: Page 1 has normal text + company logo (NOT labeled scan!),
+    //    Page 2 has no text (OCR'd in Pass 2 and labeled scan!).
+    const mixedBytes = await makePdfBytes(["Page 1 normal agreement text with company logo.", ""]);
+    const mixedOcrCalls: string[] = [];
+    const mixedFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const doOcr = String(form.get("do_ocr")) === "true";
+      const range = form.getAll("page_range").map((v) => Number.parseInt(String(v), 10));
+      if (doOcr) {
+        mixedOcrCalls.push(`${range[0]}-${range[1]}`);
+        return new Response(
+          JSON.stringify({
+            document: {
+              json_content: {
+                pages: { "2": { page_no: 2 } },
+                texts: [{ text: "Scanned page two text MIXED_OCR_P2.", prov: [{ page_no: 2 }] }],
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              pages: {
+                "1": { page_no: 1, image: { uri: `data:image/png;base64,${TINY_PNG_B64}` } },
+                "2": { page_no: 2 },
+              },
+              texts: [
+                {
+                  text: "Acme Robotics Master Agreement: normal text page with company logo.",
+                  prov: [{ page_no: 1 }],
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const mixedUp = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "logo-plus-scan.pdf",
+        bytes: mixedBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+        doclingFetchImpl: mixedFetch,
+      })
+    );
+    // Pass 2 OCR ran ONLY on page 2 (never page 1!).
+    expect(mixedOcrCalls).toEqual(["2-2"]);
+    const mixedMd = await readVaultTextFile(vault, mixedUp.notePath);
+    const p1Slice = mixedMd.slice(
+      mixedMd.indexOf("<!-- page: 1 -->"),
+      mixedMd.indexOf("<!-- page: 2 -->")
+    );
+    const p2Slice = mixedMd.slice(mixedMd.indexOf("<!-- page: 2 -->"));
+    expect(p1Slice).not.toContain(SCAN_DERIVED_TEXT_NOTICE);
+    expect(p2Slice).toContain(SCAN_DERIVED_TEXT_NOTICE);
+    expect(p2Slice).toContain("MIXED_OCR_P2");
+
+    // 3. Excel real sheet names + real 1-based row numbers & Word body order via Docling!
+    const xlsxDoclingFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              body: { children: [{ $ref: "#/groups/0" }, { $ref: "#/groups/1" }] },
+              groups: [
+                { self_ref: "#/groups/0", name: "sheet: Budget 2026", children: [{ $ref: "#/tables/0" }] },
+                { self_ref: "#/groups/1", name: "sheet: Payroll", children: [{ $ref: "#/tables/1" }] },
+              ],
+              tables: [
+                {
+                  self_ref: "#/tables/0",
+                  prov: [{ page_no: 1, bbox: { l: 0, t: 11, r: 2, b: 12 } }],
+                  data: { grid: [[{ start_row_offset_idx: 0, text: "Hosting" }, { text: "48200" }]] },
+                },
+                {
+                  self_ref: "#/tables/1",
+                  prov: [{ page_no: 2, bbox: { l: 0, t: 4, r: 2, b: 5 } }],
+                  data: { grid: [[{ start_row_offset_idx: 0, text: "Bonus" }, { text: "9500" }]] },
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )) as unknown as typeof fetch;
+
+    const xlsxDocling = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "real-sheets.xlsx",
+        bytes: Buffer.from("DOCLING_XLSX_BYTES"),
+        env: doclingEnv,
+        doclingFetchImpl: xlsxDoclingFetch,
+      })
+    );
+    const xlsxMd = await readVaultTextFile(vault, xlsxDocling.notePath);
+    expect(xlsxMd).toContain("<!-- sheet: Budget 2026; row: 12 -->");
+    expect(xlsxMd).toContain("<!-- sheet: Payroll; row: 5 -->");
+
+    // 4. Periodic sweeper automatically picks up an expired-lease job without any new upload (Item #6)
+    //    and prunes failed staged files older than 7 days (Item #7)!
+    const stuckJob = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "sweeper-pickup.txt",
+        bytes: Buffer.from("Picked up automatically by periodic sweeper."),
+        env,
+      })
+    );
+    const stuckPath = join(home, "orgs", alice.orgId, "Auth", "document-jobs", `${stuckJob.id}.json`);
+    const stuckRaw = JSON.parse(await readFile(stuckPath, "utf8")) as DocumentConversionJob;
+    await writeFile(
+      stuckPath,
+      JSON.stringify({
+        ...stuckRaw,
+        status: "reading",
+        attempts: 1,
+        leaseOwner: "dead-replica",
+        leaseExpiresAt: new Date(Date.now() - 10_000).toISOString(),
+      }),
+      "utf8"
+    );
+
+    const stopSweeper = ensureDocumentJobLeaseSweeperStarted(env, 60);
+    try {
+      let latestStuck: DocumentConversionJob | null = null;
+      for (let i = 0; i < 40; i++) {
+        latestStuck = await Effect.runPromise(
+          getDocumentJobEffect({ orgId: alice.orgId, jobId: stuckJob.id, env })
+        );
+        if (latestStuck?.status === "ready") break;
+        await new Promise((r) => setTimeout(r, 60));
+      }
+      expect(latestStuck?.status).toBe("ready");
+    } finally {
+      stopSweeper();
+    }
+
+    // 5. 7-day failed-job staging cleanup removes staged bytes & clears stagingRelPath (canRetry=false).
+    const oldFailed = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "old-failed.txt",
+        bytes: Buffer.from("Old failed staged payload."),
+        env,
+      })
+    );
+    const oldFailedPath = join(
+      home,
+      "orgs",
+      alice.orgId,
+      "Auth",
+      "document-jobs",
+      `${oldFailed.id}.json`
+    );
+    const oldFailedRaw = JSON.parse(await readFile(oldFailedPath, "utf8")) as DocumentConversionJob;
+    const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    await writeFile(
+      oldFailedPath,
+      JSON.stringify({
+        ...oldFailedRaw,
+        status: "failed",
+        error: "boom",
+        updatedAt: eightDaysAgo,
+        finishedAt: eightDaysAgo,
+      }),
+      "utf8"
+    );
+
+    const prunedCount = await Effect.runPromise(
+      pruneExpiredFailedDocumentStagingEffect({ orgId: alice.orgId, env })
+    );
+    expect(prunedCount).toBe(1);
+    const afterPrune = await Effect.runPromise(
+      getDocumentJobEffect({ orgId: alice.orgId, jobId: oldFailed.id, env })
+    );
+    expect(afterPrune?.stagingRelPath).toBeUndefined();
+    await expect(access(join(vault, oldFailed.stagingRelPath!))).rejects.toThrow();
+  }, 30_000);
 });

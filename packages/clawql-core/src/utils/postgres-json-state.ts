@@ -768,6 +768,26 @@ REVOKE ALL ON FUNCTION clawql_list_pending_doc_job_orgs(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION clawql_list_pending_doc_job_orgs(text) TO ${CLAWQL_STATE_SYSTEM_ROLE};
 ALTER FUNCTION clawql_list_pending_doc_job_orgs(text) OWNER TO ${CLAWQL_STATE_PATH_READER_ROLE};
 
+CREATE OR REPLACE FUNCTION clawql_list_expired_failed_staging_orgs(p_home text, p_cutoff timestamptz)
+RETURNS TABLE(org_id text)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT DISTINCT j.org_id
+  FROM ${CLAWQL_DOCUMENT_JOBS_TABLE} j
+  WHERE j.home = p_home
+    AND j.status = 'failed'
+    AND (j.payload->>'stagingRelPath') IS NOT NULL
+    AND (j.payload->>'stagingRelPath') <> ''
+    AND j.updated_at < p_cutoff
+  ORDER BY j.org_id;
+$$;
+
+REVOKE ALL ON FUNCTION clawql_list_expired_failed_staging_orgs(text, timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION clawql_list_expired_failed_staging_orgs(text, timestamptz) TO ${CLAWQL_STATE_SYSTEM_ROLE};
+ALTER FUNCTION clawql_list_expired_failed_staging_orgs(text, timestamptz) OWNER TO ${CLAWQL_STATE_PATH_READER_ROLE};
+
 CREATE TABLE IF NOT EXISTS ${CLAWQL_DOCUMENT_STAGING_TABLE} (
   home text NOT NULL,
   org_id text NOT NULL,
@@ -2487,6 +2507,143 @@ export async function deletePostgresDocumentStagingBytes(input: {
          WHERE home = $1 AND org_id = $2 AND job_id = $3`,
         [home, input.orgId, input.jobId]
       );
+    })
+  );
+}
+
+/**
+ * Delete ALL document conversion jobs and staged bytes for an org in Postgres
+ * (used during company deletion and T32/#1940 post-restore erasure replay).
+ */
+export async function deletePostgresOrgDocumentJobsAndStaging(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<{ readonly jobsDeleted: number; readonly stagingDeleted: number }> {
+  const env = input.env ?? process.env;
+  if (!stateDatabaseUrl(env)) return { jobsDeleted: 0, stagingDeleted: 0 };
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const staging = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1 AND org_id = $2`,
+        [home, input.orgId]
+      );
+      const jobs = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1 AND org_id = $2`,
+        [home, input.orgId]
+      );
+      return {
+        jobsDeleted: jobs.rowCount ?? 0,
+        stagingDeleted: staging.rowCount ?? 0,
+      };
+    })
+  );
+}
+
+/**
+ * Delete all org-scoped rows from `clawql_state`, `clawql_document_jobs`, and
+ * `clawql_document_staging` for a deleted org (preserves append-only WORM audit chain).
+ * Also invoked by T32/#1940 post-restore erasure replay.
+ */
+export async function deletePostgresOrgStateRows(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<{
+  readonly stateDeleted: number;
+  readonly jobsDeleted: number;
+  readonly stagingDeleted: number;
+}> {
+  const env = input.env ?? process.env;
+  if (!stateDatabaseUrl(env)) {
+    return { stateDeleted: 0, jobsDeleted: 0, stagingDeleted: 0 };
+  }
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const staging = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1 AND org_id = $2`,
+        [home, input.orgId]
+      );
+      const jobs = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1 AND org_id = $2`,
+        [home, input.orgId]
+      );
+      const state = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id = $2`,
+        [home, input.orgId]
+      );
+      return {
+        stateDeleted: state.rowCount ?? 0,
+        jobsDeleted: jobs.rowCount ?? 0,
+        stagingDeleted: staging.rowCount ?? 0,
+      };
+    })
+  );
+}
+
+export async function listPostgresOrgsWithExpiredFailedDocumentStaging(input: {
+  readonly olderThanIso: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<string[]> {
+  const env = input.env ?? process.env;
+  if (!stateDatabaseUrl(env) || !stateSystemDatabaseUrl(env)) return [];
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, null, async (client) => {
+      const res = await client.query<{ org_id: string }>(
+        `SELECT org_id FROM clawql_list_expired_failed_staging_orgs($1, $2::timestamptz)`,
+        [home, input.olderThanIso]
+      );
+      return res.rows.map((r) => r.org_id).filter(Boolean);
+    })
+  );
+}
+
+/**
+ * Remove staged bytes for `failed` jobs older than `olderThanIso` (default 7 days)
+ * and clear `stagingRelPath` from the job payload so the UI no longer offers retry.
+ */
+export async function pruneExpiredFailedPostgresDocumentStaging(input: {
+  readonly orgId: string;
+  readonly olderThanIso: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  const env = input.env ?? process.env;
+  if (!stateDatabaseUrl(env)) return 0;
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const stale = await client.query<{ job_id: string }>(
+        `SELECT job_id
+         FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND status = 'failed'
+           AND (payload->>'stagingRelPath') IS NOT NULL
+           AND (payload->>'stagingRelPath') <> ''
+           AND updated_at < $3::timestamptz
+         FOR UPDATE SKIP LOCKED`,
+        [home, input.orgId, input.olderThanIso]
+      );
+      if (stale.rows.length === 0) return 0;
+      const ids = stale.rows.map((r) => r.job_id);
+      await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1 AND org_id = $2 AND job_id = ANY($3::text[])`,
+        [home, input.orgId, ids]
+      );
+      await client.query(
+        `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         SET payload = payload - 'stagingRelPath'
+         WHERE home = $1 AND org_id = $2 AND job_id = ANY($3::text[])`,
+        [home, input.orgId, ids]
+      );
+      return ids.length;
     })
   );
 }

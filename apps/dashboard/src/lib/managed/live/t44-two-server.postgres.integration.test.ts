@@ -18,11 +18,13 @@ import { join } from "node:path";
 
 import {
   acquireStatePostgresTestLock,
+  deletePostgresOrgStateRows,
   readPostgresDocumentStagingBytes,
   releaseStatePostgresTestLock,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
   truncateStateTableForTests,
+  upsertPostgresDocumentJob,
 } from "clawql-core";
 import { createOrg } from "clawql-payments";
 import { Effect } from "effect";
@@ -32,8 +34,10 @@ import {
   enqueueDocumentConversionJobEffect,
   getDocumentJobEffect,
   processNextDocumentJobEffect,
+  pruneExpiredFailedDocumentStagingEffect,
   readDocumentJobsEffect,
   recoverInterruptedDocumentJobsEffect,
+  runDocumentJobSweepOnce,
 } from "@/lib/managed/live/document-jobs";
 import type { ManagedSession } from "@/lib/managed/session";
 
@@ -280,5 +284,64 @@ describe.skipIf(!dbUrl)("T44 two-server Postgres 16 document jobs & shared stagi
     expect(nextFair?.id).toBe(b1.id);
     expect(nextFair?.uploaderUserId).toBe(bobA.userId);
     expect(nextFair?.status).toBe("ready");
+
+    // 5. Periodic sweep picks up an expired lease automatically without any new upload (Item #6)
+    //    AND prunes failed staging older than 7 days (Item #7)!
+    const oldFailedPg = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: aliceA,
+        filename: "pg-old-failed.txt",
+        bytes: Buffer.from("Stale failed Postgres bytea payload"),
+        env: envA,
+      })
+    );
+    const eightDaysAgoIso = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    await upsertPostgresDocumentJob({
+      orgId: orgA,
+      env: envA,
+      row: {
+        jobId: oldFailedPg.id,
+        uploaderUserId: aliceA.userId,
+        status: "failed",
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        startedAt: eightDaysAgoIso,
+        createdAt: eightDaysAgoIso,
+        updatedAt: eightDaysAgoIso,
+        payload: {
+          ...oldFailedPg,
+          status: "failed",
+          updatedAt: eightDaysAgoIso,
+          finishedAt: eightDaysAgoIso,
+        },
+      },
+    });
+    const prunedPg = await Effect.runPromise(
+      pruneExpiredFailedDocumentStagingEffect({ orgId: orgA, env: envB })
+    );
+    expect(prunedPg).toBe(1);
+    expect(
+      await readPostgresDocumentStagingBytes({ orgId: orgA, jobId: oldFailedPg.id, env: envB })
+    ).toBeNull();
+
+    const sweepRes = await runDocumentJobSweepOnce({ env: envB });
+    expect(sweepRes.orgsResumed).toContain(orgA);
+
+    // 6. Company deletion wipes ALL rows in `clawql_document_jobs` and `clawql_document_staging` (Item #7)!
+    const doomed = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: aliceA,
+        filename: "doomed-org-file.txt",
+        bytes: Buffer.from("Must be wiped on company deletion"),
+        env: envA,
+      })
+    );
+    const wiped = await deletePostgresOrgStateRows({ orgId: orgA, env: envA });
+    expect(wiped.jobsDeleted).toBeGreaterThan(0);
+    expect(wiped.stagingDeleted).toBeGreaterThan(0);
+    expect(await Effect.runPromise(readDocumentJobsEffect({ orgId: orgA, env: envB }))).toEqual([]);
+    expect(
+      await readPostgresDocumentStagingBytes({ orgId: orgA, jobId: doomed.id, env: envB })
+    ).toBeNull();
   });
 });

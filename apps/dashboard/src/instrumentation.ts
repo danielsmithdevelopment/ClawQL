@@ -31,10 +31,10 @@ export async function register(): Promise<void> {
     (process.env.VITEST !== "true" || process.env.CLAWQL_TEST_BOOT_DOCUMENT_JOBS === "1")
   ) {
     try {
-      const { startDocumentJobStartupRecovery } = await import(
-        "@/lib/managed/live/document-jobs"
-      );
+      const { ensureDocumentJobLeaseSweeperStarted, startDocumentJobStartupRecovery } =
+        await import("@/lib/managed/live/document-jobs");
       await startDocumentJobStartupRecovery();
+      ensureDocumentJobLeaseSweeperStarted();
     } catch (err) {
       console.error("[dashboard] document job startup recovery failed:", err);
     }

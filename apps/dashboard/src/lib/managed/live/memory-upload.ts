@@ -407,6 +407,70 @@ function mimeForExt(ext: string): string {
   }
 }
 
+export const PDF_DOCLING_BATCH_SIZE_DEFAULT = 10;
+
+export type PdfBatchProgress = {
+  readonly pagesProcessed: number;
+  readonly totalPages: number;
+  readonly completedPages: ReadonlyArray<{
+    readonly page: number;
+    readonly text: string;
+    readonly fromScan: boolean;
+  }>;
+  readonly unreadablePages: readonly number[];
+};
+
+export function getPdfDoclingBatchSize(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.CLAWQL_DOCLING_PDF_BATCH_SIZE?.trim();
+  if (!raw) return PDF_DOCLING_BATCH_SIZE_DEFAULT;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= 1 && n <= 100 ? n : PDF_DOCLING_BATCH_SIZE_DEFAULT;
+}
+
+/** Lightweight PDF page-count inspection (header/xref only, never renders pages). */
+async function inspectPdfPageCount(bytes: Uint8Array): Promise<number | null> {
+  if (bytes.byteLength < 8) return null;
+  // Quick `%PDF-` signature check so non-PDF mock bytes don't throw.
+  const head = new TextDecoder("ascii").decode(bytes.subarray(0, 16));
+  if (!head.includes("%PDF-")) return null;
+  let pdf: Awaited<ReturnType<typeof getDocument>["promise"]> | null = null;
+  try {
+    pdf = await getDocument({
+      data: new Uint8Array(bytes),
+      useSystemFonts: true,
+      isEvalSupported: false,
+      disableFontFace: true,
+    }).promise;
+    return pdf.numPages > 0 ? pdf.numPages : null;
+  } catch {
+    return null;
+  } finally {
+    if (pdf) await pdf.destroy().catch(() => undefined);
+  }
+}
+
+function groupContiguousPageRanges(pages: readonly number[]): Array<readonly [number, number]> {
+  const sorted = [...new Set(pages.filter((p) => Number.isFinite(p) && p >= 1))].sort(
+    (a, b) => a - b
+  );
+  if (sorted.length === 0) return [];
+  const ranges: Array<readonly [number, number]> = [];
+  let start = sorted[0]!;
+  let prev = start;
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i]!;
+    if (cur === prev + 1) {
+      prev = cur;
+    } else {
+      ranges.push([start, prev]);
+      start = cur;
+      prev = cur;
+    }
+  }
+  ranges.push([start, prev]);
+  return ranges;
+}
+
 export async function bytesToIngestDetails(input: {
   readonly ext: string;
   readonly filename: string;
@@ -417,6 +481,12 @@ export async function bytesToIngestDetails(input: {
   readonly signal?: AbortSignal;
   readonly officeOptions?: OfficeExtractOptions;
   readonly doclingFetchImpl?: typeof fetch;
+  /** Optional batch size override (default 10 pages per Docling call). */
+  readonly doclingBatchSize?: number;
+  /** Optional saved batch progress when resuming an interrupted long-PDF job. */
+  readonly resumeProgress?: PdfBatchProgress;
+  /** Called after every PDF batch so durable jobs persist progress & renew their lease. */
+  readonly onBatchProgress?: (progress: PdfBatchProgress) => Promise<void> | void;
 }): Promise<BytesToIngestResult> {
   const env = input.env ?? process.env;
   const doclingUrl = resolveConfiguredDoclingBaseUrl(env);
@@ -590,6 +660,24 @@ export async function bytesToIngestDetails(input: {
       }
 
       if (input.ext === ".xlsx") {
+        if (docling.sheetRows && docling.sheetRows.length > 0) {
+          const uniqueSheets = new Set(docling.sheetRows.map((r) => r.sheet));
+          return {
+            text: formatLocationMarkedText(
+              docling.sheetRows.map((r) => ({
+                kind: "sheet_row" as const,
+                sheet: r.sheet,
+                row: r.row,
+                text: r.text,
+              }))
+            ),
+            needsTextRecognition: false,
+            truncated: false,
+            pagesRead: uniqueSheets.size,
+            totalPages: Math.max(uniqueSheets.size, docling.totalPages || uniqueSheets.size),
+            unitLabel: "sheets",
+          };
+        }
         const rowMarkers: Array<{
           readonly kind: "sheet_row";
           readonly sheet: string;
@@ -650,47 +738,162 @@ export async function bytesToIngestDetails(input: {
     };
   }
 
-  // PDF uploads: route through isolated Docling container whenever DOCLING_BASE_URL is configured
-  // (so untrusted PDFs never unpack inside the Next.js console process!).
+  // PDF uploads: route through isolated Docling container whenever DOCLING_BASE_URL is configured.
+  // Uses batched `page_range` (default 10 pages/call) with incremental progress callbacks AND
+  // two-pass scan detection: Pass 1 `do_ocr=false` extracts native text cleanly (so normal text
+  // pages with company logos are NEVER flagged as scans); Pass 2 `do_ocr=true` runs ONLY on
+  // pages yielding < PDF_MIN_READABLE_CHARS and marks ONLY those OCR'd pages with the scan notice.
   if (input.ext === ".pdf") {
     if (doclingUrl) {
-      const docling = await Effect.runPromise(
-        convertViaDoclingEffect({
-          filename: input.filename,
-          bytes: input.bytes,
-          contentType: "application/pdf",
-          doOcr: true,
-          env,
-          timeoutMs: input.timeoutMs,
-          signal: input.signal,
-          fetchImpl: input.doclingFetchImpl,
-        })
-      );
-      if (!docling.ok && docling.error && docling.error !== "docling_no_text") {
-        throw new Error(`Document converter error (${docling.error}).`);
-      }
-
       const pageLimit = input.maxPages ?? MEMORY_CONSOLE_PDF_MAX_PAGES_DEFAULT;
-      const truncated = docling.totalPages > pageLimit;
-      const keptPages = docling.pages.filter((p) => p.page <= pageLimit);
-      const unreadablePages = docling.unreadablePages.filter((p) => p <= pageLimit);
+      const batchSize = Math.max(1, input.doclingBatchSize ?? getPdfDoclingBatchSize(env));
+      const detectedPages = await inspectPdfPageCount(input.bytes);
+      const totalPagesKnown = detectedPages ?? input.resumeProgress?.totalPages ?? null;
+      const pagesToProcess = totalPagesKnown !== null ? Math.min(totalPagesKnown, pageLimit) : null;
+
+      const completedByPage = new Map<
+        number,
+        { readonly page: number; readonly text: string; readonly fromScan: boolean }
+      >();
+      const unreadableSet = new Set<number>();
       const pageImages: Array<{ readonly page: number; readonly pngBytes: Uint8Array }> = [];
-      for (const p of keptPages) {
-        if (p.imagePngBase64) {
-          pageImages.push({
-            page: p.page,
-            pngBytes: new Uint8Array(Buffer.from(p.imagePngBase64, "base64")),
-          });
+
+      if (input.resumeProgress) {
+        for (const p of input.resumeProgress.completedPages) {
+          completedByPage.set(p.page, p);
+        }
+        for (const u of input.resumeProgress.unreadablePages) {
+          unreadableSet.add(u);
         }
       }
+
+      const processOneBatch = async (
+        range?: readonly [number, number]
+      ): Promise<{ readonly totalPagesFromDocling: number }> => {
+        // Pass 1: fast native PDF text extraction (`doOcr: false`).
+        const pass1 = await Effect.runPromise(
+          convertViaDoclingEffect({
+            filename: input.filename,
+            bytes: input.bytes,
+            contentType: "application/pdf",
+            doOcr: false,
+            ...(range ? { pageRange: range } : {}),
+            env,
+            timeoutMs: input.timeoutMs,
+            signal: input.signal,
+            fetchImpl: input.doclingFetchImpl,
+          })
+        );
+        if (!pass1.ok && pass1.error && pass1.error !== "docling_no_text") {
+          throw new Error(`Document converter error (${pass1.error}).`);
+        }
+
+        const pass1ByPage = new Map(pass1.pages.map((p) => [p.page, p]));
+        const batchStart = range ? range[0] : 1;
+        const batchEnd = range
+          ? range[1]
+          : Math.min(pageLimit, Math.max(pass1.totalPages, pass1.pages.length));
+        const noTextPages: number[] = [];
+
+        for (let p = batchStart; p <= batchEnd; p++) {
+          const hit = pass1ByPage.get(p);
+          const readableLen = hit ? hit.text.replace(/\s+/g, "").length : 0;
+          if (hit && readableLen >= PDF_MIN_READABLE_CHARS) {
+            // Normal native text page (even if it contains a company logo!) -> NOT a scan!
+            completedByPage.set(p, { page: p, text: hit.text, fromScan: false });
+            unreadableSet.delete(p);
+          } else {
+            noTextPages.push(p);
+          }
+        }
+
+        // Pass 2: run OCR (`doOcr: true`) ONLY on pages that had no embedded text in Pass 1.
+        for (const subRange of groupContiguousPageRanges(noTextPages)) {
+          const pass2 = await Effect.runPromise(
+            convertViaDoclingEffect({
+              filename: input.filename,
+              bytes: input.bytes,
+              contentType: "application/pdf",
+              doOcr: true,
+              pageRange: subRange,
+              env,
+              timeoutMs: input.timeoutMs,
+              signal: input.signal,
+              fetchImpl: input.doclingFetchImpl,
+            })
+          );
+          if (!pass2.ok && pass2.error && pass2.error !== "docling_no_text") {
+            throw new Error(`Document converter error (${pass2.error}).`);
+          }
+          const pass2ByPage = new Map(pass2.pages.map((p) => [p.page, p]));
+          for (let p = subRange[0]; p <= subRange[1]; p++) {
+            const ocr = pass2ByPage.get(p);
+            if (ocr && ocr.text.replace(/\s+/g, "").length > 0) {
+              completedByPage.set(p, { page: p, text: ocr.text, fromScan: true });
+              unreadableSet.delete(p);
+              if (ocr.imagePngBase64) {
+                pageImages.push({
+                  page: p,
+                  pngBytes: new Uint8Array(Buffer.from(ocr.imagePngBase64, "base64")),
+                });
+              }
+            } else {
+              // Keep any tiny partial text from pass1 only as unreadable marker; never fabricate!
+              unreadableSet.add(p);
+            }
+          }
+        }
+
+        return { totalPagesFromDocling: pass1.totalPages };
+      };
+
+      let observedTotalPages = totalPagesKnown ?? 0;
+
+      if (pagesToProcess !== null && pagesToProcess > 0) {
+        const resumeFrom = Math.max(0, input.resumeProgress?.pagesProcessed ?? 0);
+        for (let start = resumeFrom + 1; start <= pagesToProcess; start += batchSize) {
+          if (input.signal?.aborted) {
+            throw new Error("job_cancelled");
+          }
+          const end = Math.min(pagesToProcess, start + batchSize - 1);
+          const batchMeta = await processOneBatch([start, end]);
+          if (batchMeta.totalPagesFromDocling > observedTotalPages) {
+            observedTotalPages = batchMeta.totalPagesFromDocling;
+          }
+          if (input.onBatchProgress) {
+            await input.onBatchProgress({
+              pagesProcessed: end,
+              totalPages: observedTotalPages || pagesToProcess,
+              completedPages: [...completedByPage.values()].sort((a, b) => a.page - b.page),
+              unreadablePages: [...unreadableSet].sort((a, b) => a - b),
+            });
+          }
+        }
+      } else {
+        const batchMeta = await processOneBatch(undefined);
+        observedTotalPages = Math.max(observedTotalPages, batchMeta.totalPagesFromDocling);
+      }
+
+      const finalTotalPages =
+        observedTotalPages ||
+        Math.max(
+          ...[...completedByPage.keys(), ...unreadableSet.values(), 0]
+        );
+      const truncated = finalTotalPages > pageLimit;
+      const keptPages = [...completedByPage.values()]
+        .filter((p) => p.page <= pageLimit)
+        .sort((a, b) => a.page - b.page);
+      const unreadablePages = [...unreadableSet]
+        .filter((p) => p <= pageLimit)
+        .sort((a, b) => a - b);
 
       const readableChars = keptPages
         .map((p) => p.text)
         .join("")
         .replace(/\s+/g, "").length;
       const truncationNotice =
-        truncated && docling.totalPages > 0
-          ? `Read pages 1–${pageLimit} of ${docling.totalPages} (page limit reached).`
+        truncated && finalTotalPages > 0
+          ? `Read pages 1–${pageLimit} of ${finalTotalPages} (page limit reached).`
           : undefined;
 
       if (readableChars < PDF_MIN_READABLE_CHARS) {
@@ -707,8 +910,8 @@ export async function bytesToIngestDetails(input: {
           text: stub,
           needsTextRecognition: true,
           truncated,
-          pagesRead: Math.min(docling.totalPages, pageLimit),
-          totalPages: docling.totalPages,
+          pagesRead: Math.min(finalTotalPages, pageLimit),
+          totalPages: finalTotalPages,
           unitLabel: "pages",
           fromScan: true,
           unreadablePages,
@@ -717,28 +920,29 @@ export async function bytesToIngestDetails(input: {
         };
       }
 
+      // Mark ONLY pages that actually came from Pass 2 OCR with SCAN_DERIVED_TEXT_NOTICE!
       const markedBase = formatPageMarkedText(
         keptPages.map((p) => ({
           page: p.page,
-          text: p.imagePngBase64 ? `${SCAN_DERIVED_TEXT_NOTICE}\n${p.text}` : p.text,
+          text: p.fromScan ? `${SCAN_DERIVED_TEXT_NOTICE}\n${p.text}` : p.text,
         }))
       );
-      const hasScanIndicators = pageImages.length > 0 || unreadablePages.length > 0;
+      const anyPageFromScan = keptPages.some((p) => p.fromScan) || unreadablePages.length > 0;
       const unreadableNotice =
         unreadablePages.length > 0
           ? `Could not read page(s): ${unreadablePages.join(", ")}.`
           : undefined;
-      const scanBanner = hasScanIndicators ? SCAN_DERIVED_TEXT_NOTICE : undefined;
+      const scanBanner = anyPageFromScan ? SCAN_DERIVED_TEXT_NOTICE : undefined;
       const marked = [scanBanner, unreadableNotice, markedBase].filter(Boolean).join("\n\n");
       const noticeParts = [scanBanner, unreadableNotice, truncationNotice].filter(Boolean);
       return {
         text: marked,
         needsTextRecognition: false,
         truncated,
-        pagesRead: Math.min(docling.totalPages || keptPages.length, pageLimit),
-        totalPages: docling.totalPages || keptPages.length,
+        pagesRead: Math.min(finalTotalPages || keptPages.length, pageLimit),
+        totalPages: finalTotalPages || keptPages.length,
         unitLabel: "pages",
-        ...(hasScanIndicators ? { fromScan: true } : {}),
+        ...(anyPageFromScan ? { fromScan: true } : {}),
         ...(unreadablePages.length > 0 ? { unreadablePages } : {}),
         ...(pageImages.length > 0 ? { pageImages } : {}),
         ...(noticeParts.length > 0 ? { notice: noticeParts.join(" ") } : {}),
@@ -1104,6 +1308,12 @@ export type UploadManagedMemoryFileInput = {
   readonly signal?: AbortSignal;
   /** Optional Docling fetch override (tests). */
   readonly doclingFetchImpl?: typeof fetch;
+  /** Optional PDF Docling batch size override (default 10 pages/call). */
+  readonly doclingBatchSize?: number;
+  /** Optional saved batch progress when resuming an interrupted long-PDF job. */
+  readonly resumeProgress?: PdfBatchProgress;
+  /** Optional per-batch progress callback (saves progress & renews lease). */
+  readonly onBatchProgress?: (progress: PdfBatchProgress) => Promise<void> | void;
   /** Optional ingest implementation override (tests). */
   readonly ingestImpl?: typeof executeMemoryIngestCore;
 };
@@ -1178,6 +1388,9 @@ export const uploadManagedMemoryFileEffect = (
           signal: input.signal,
           officeOptions: input.officeOptions,
           doclingFetchImpl: input.doclingFetchImpl,
+          doclingBatchSize: input.doclingBatchSize,
+          resumeProgress: input.resumeProgress,
+          onBatchProgress: input.onBatchProgress,
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
