@@ -38,8 +38,8 @@ SIGNED_IMAGE_TAG="${CLAWQL_SIGNED_IMAGE_TAG:-nightly}"
 # Partial WORM S3 credentials fail-fast (`2cad86add`, #1573). Signed :nightly must
 # include this revision or K2 hangs Running with no credential log line.
 SIGNED_MIN_IMAGE_SHA="${CLAWQL_SIGNED_MIN_IMAGE_SHA:-2cad86addb2e9497f5ff2de6df5e05ed548ebd78}"
-# Refuse a :nightly older than this many hours (docker-publish schedule is daily).
-SIGNED_MAX_IMAGE_AGE_HOURS="${CLAWQL_SIGNED_MAX_IMAGE_AGE_HOURS:-26}"
+# Refuse a :nightly older than this many hours (docker-publish schedule is weekly + packaging pushes).
+SIGNED_MAX_IMAGE_AGE_HOURS="${CLAWQL_SIGNED_MAX_IMAGE_AGE_HOURS:-192}"
 # Must match values-regulated.yaml kyverno.imageSignaturePolicy.cosign.subjectRegExp.
 REAL_SUBJECT='^https://github\.com/danielsmithdevelopment/ClawQL/\.github/workflows/docker-publish\.yml@refs/(heads/main|tags/v.*)$'
 # D3 fault-removal oracle (workflow_dispatch only): undo one deliberate fault so
@@ -479,11 +479,21 @@ spec:
           ports:
             - containerPort: 80
           command: ["nginx", "-g", "daemon off;"]
+          readinessProbe:
+            httpGet:
+              path: /.well-known/jwks.json
+              port: 80
+            initialDelaySeconds: 1
+            periodSeconds: 2
+            failureThreshold: 30
       volumes:
         - name: jwks
           configMap:
             name: clawql-jwks
 EOF
+
+echo "==> Wait for JWKS fixture deployment"
+kubectl -n "${NS}" rollout status deployment/clawql-jwks --timeout=120s
 
 echo "==> Wait for LocalStack + create Object Lock bucket clawql-worm"
 kubectl -n "${NS}" rollout status deployment/clawql-localstack --timeout=180s
