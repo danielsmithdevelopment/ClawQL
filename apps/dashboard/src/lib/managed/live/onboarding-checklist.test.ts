@@ -92,7 +92,7 @@ describe("T34 first-run onboarding checklist (admin & member)", () => {
       CLAWQL_CREDITS_ENABLED: "1",
       CLAWQL_PRICE_FILE: testPriceFile,
       CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
-      NODE_ENV: "production",
+      NODE_ENV: "test",
     };
     await resetOrgCreditsForTests(env);
     await resetOrgTeamInvitesForTests(env);
