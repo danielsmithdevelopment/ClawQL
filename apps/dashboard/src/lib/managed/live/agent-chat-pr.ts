@@ -1066,7 +1066,12 @@ export const executeOpenAgentChatPullRequestEffect = (input: {
         Effect.mapError((cause) => {
           const scrubbed = scrubPullRequestErrorSecrets(cause.message);
           if (cause instanceof RunnerControlError) {
-            return new RunnerControlError(cause.status, scrubbed, cause.code);
+            return new RunnerControlError(
+              cause.status,
+              scrubbed,
+              cause.code,
+              cause.gitConfigRefused
+            );
           }
           return new Error(scrubbed);
         })
