@@ -361,6 +361,177 @@ export const clearHostedPreviewDevServerApprovalEffect = (input: {
   });
 
 /**
+ * Atomically consume single-use `browserApproval` BEFORE dispatching `preview.start`
+ * to the runner so a timed-out or failed start can NEVER replay the approval grant.
+ * Also marks `browser.open = true` with `previewId: null` so the runner's initial
+ * frame push is accepted while `preview.start` is in flight; caller rolls back on failure.
+ */
+export const consumeHostedPreviewBrowserApprovalForStartEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly runnerId: string;
+  readonly ownerUserId: string;
+  readonly actorUserId: string;
+  readonly idleTimeoutMs: number;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<{ readonly ok: true; readonly alreadyOpen: boolean } | { readonly ok: false }, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const now = input.now ?? new Date();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    const idleDeadlineAt = new Date(nowMs + input.idleTimeoutMs).toISOString();
+    const path = yield* previewStatePathEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env,
+    });
+    let outcome: { readonly ok: true; readonly alreadyOpen: boolean } | { readonly ok: false } = {
+      ok: false,
+    };
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (current) => {
+            const existing = parseHostedPreviewRecord(current);
+            if (!existing) {
+              outcome = { ok: false };
+              return current ?? {};
+            }
+            if (existing.browser.open && existing.browser.openedByUserId === input.actorUserId) {
+              outcome = { ok: true, alreadyOpen: true };
+              return serializeHostedPreviewRecord({
+                ...existing,
+                browser: {
+                  ...existing.browser,
+                  lastActivityAt: nowIso,
+                  idleDeadlineAt,
+                },
+                lastFrameRequestedAt: nowIso,
+                updatedAt: nowIso,
+              });
+            }
+            const approval = existing.browserApproval;
+            const expMs = approval ? Date.parse(approval.expiresAt) : NaN;
+            if (
+              !approval ||
+              approval.actorUserId !== input.actorUserId ||
+              approval.state !== "allow-once" ||
+              !Number.isFinite(expMs) ||
+              expMs <= nowMs
+            ) {
+              outcome = { ok: false };
+              return serializeHostedPreviewRecord(existing);
+            }
+            outcome = { ok: true, alreadyOpen: false };
+            return serializeHostedPreviewRecord({
+              ...existing,
+              runnerId: input.runnerId,
+              ownerUserId: input.ownerUserId,
+              // Consume single-use grant BEFORE dispatching preview.start!
+              browserApproval: null,
+              browser: {
+                open: true,
+                openedByUserId: input.actorUserId,
+                previewId: null,
+                startedAt: nowIso,
+                lastActivityAt: nowIso,
+                idleDeadlineAt,
+                closedReason: null,
+              },
+              lastFrameRequestedAt: nowIso,
+              updatedAt: nowIso,
+            });
+          },
+          env
+        ),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return outcome;
+  });
+
+/**
+ * Atomically consume single-use `devServerApproval` (verifying pinned `commandHash`)
+ * BEFORE dispatching `preview.dev_server.start` to the runner so a timed-out or failed
+ * start can NEVER replay the approval grant.
+ */
+export const consumeHostedPreviewDevServerApprovalForStartEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly actorUserId: string;
+  readonly expectedCommandHash: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<
+  | { readonly ok: true; readonly commandHash: string }
+  | { readonly ok: false; readonly reason: "approval_required" | "command_changed" },
+  Error
+> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const now = input.now ?? new Date();
+    const nowMs = now.getTime();
+    const nowIso = now.toISOString();
+    const expectedHash = input.expectedCommandHash.trim().toLowerCase();
+    const path = yield* previewStatePathEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env,
+    });
+    let outcome:
+      | { readonly ok: true; readonly commandHash: string }
+      | { readonly ok: false; readonly reason: "approval_required" | "command_changed" } = {
+      ok: false,
+      reason: "approval_required",
+    };
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (current) => {
+            const existing = parseHostedPreviewRecord(current);
+            if (!existing) {
+              outcome = { ok: false, reason: "approval_required" };
+              return current ?? {};
+            }
+            const approval = existing.devServerApproval;
+            const expMs = approval ? Date.parse(approval.expiresAt) : NaN;
+            if (
+              !approval ||
+              approval.actorUserId !== input.actorUserId ||
+              approval.state !== "allow-once" ||
+              !Number.isFinite(expMs) ||
+              expMs <= nowMs
+            ) {
+              outcome = { ok: false, reason: "approval_required" };
+              return serializeHostedPreviewRecord(existing);
+            }
+            if (!expectedHash || approval.commandHash !== expectedHash) {
+              outcome = { ok: false, reason: "command_changed" };
+              return serializeHostedPreviewRecord({
+                ...existing,
+                devServerApproval: null,
+                updatedAt: nowIso,
+              });
+            }
+            outcome = { ok: true, commandHash: approval.commandHash };
+            return serializeHostedPreviewRecord({
+              ...existing,
+              // Consume single-use grant BEFORE dispatching preview.dev_server.start!
+              devServerApproval: null,
+              updatedAt: nowIso,
+            });
+          },
+          env
+        ),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return outcome;
+  });
+
+/**
  * Mark preview browser open and atomically CONSUME single-use `browserApproval`
  * without touching `devServer` or `devServerApproval`.
  */

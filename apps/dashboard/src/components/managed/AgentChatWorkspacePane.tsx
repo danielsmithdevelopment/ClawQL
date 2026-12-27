@@ -716,13 +716,15 @@ export function AgentChatWorkspacePane({
                       type="button"
                       size="sm"
                       data-testid="agent-chat-dev-server-allow"
+                      disabled={!storedStartCommandHash}
                       onClick={() => {
+                        if (!storedStartCommandHash) return;
                         void postManagedAgentChatBrowser({
                           sessionId: session.id,
                           action: "decide",
                           target: "dev_server",
                           decision: "allow-once",
-                          expectedCommandHash: storedStartCommandHash ?? undefined,
+                          expectedCommandHash: storedStartCommandHash,
                         })
                           .then((res) => {
                             if (res.status) {

@@ -57,6 +57,7 @@ export {
   loadPostgresAuditChainRecordsEffect,
   pruneExpiredFailedPostgresDocumentStaging,
   pruneExpiredPostgresRateLimits,
+  purgeAllExpiredPostgresPreviewFrames,
   purgeExpiredPostgresPreviewFrames,
   readPostgresAuditChainTip,
   readPostgresAuditChainTipEffect,

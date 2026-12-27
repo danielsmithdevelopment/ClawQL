@@ -65,8 +65,12 @@ import {
 import {
   clearPreviewFrameEffect,
   rememberPreviewFrameEffect,
+  sweepExpiredPreviewFramesEffect,
 } from "@/lib/managed/live/agent-chat-preview-ephemeral";
-import { recordHostedPreviewClosedEffect } from "@/lib/managed/live/agent-chat-preview-store";
+import {
+  readHostedPreviewStateEffect,
+  recordHostedPreviewClosedEffect,
+} from "@/lib/managed/live/agent-chat-preview-store";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { RunnerRecord as RunnerCapabilities } from "@/lib/managed/live/runner-types";
 
@@ -715,6 +719,7 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
   readonly expiredRunners: number;
   readonly expiredControlResults: number;
   readonly cleanedUpTerminals: number;
+  readonly expiredPreviewFrames: number;
 }> =>
   Effect.gen(function* () {
     const env = input?.env ?? process.env;
@@ -750,11 +755,17 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
         env,
         now,
       }).pipe(Effect.orElseSucceed(() => 0));
+      const expiredPreviewFrames = yield* sweepExpiredPreviewFramesEffect({
+        orgId: filterOrg ?? undefined,
+        nowMs: now.getTime(),
+        env,
+      }).pipe(Effect.orElseSucceed(() => 0));
       return {
         checked: watched.length,
         expiredRunners,
         expiredControlResults,
         cleanedUpTerminals,
+        expiredPreviewFrames,
       };
     }
 
@@ -784,7 +795,18 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
       env,
       now,
     }).pipe(Effect.orElseSucceed(() => 0));
-    return { checked, expiredRunners, expiredControlResults, cleanedUpTerminals };
+    const expiredPreviewFrames = yield* sweepExpiredPreviewFramesEffect({
+      orgId: filterOrg ?? undefined,
+      nowMs: now.getTime(),
+      env,
+    }).pipe(Effect.orElseSucceed(() => 0));
+    return {
+      checked,
+      expiredRunners,
+      expiredControlResults,
+      cleanedUpTerminals,
+      expiredPreviewFrames,
+    };
   });
 
 export const expireRunnerCommandsForSessionEffect = (input: {
@@ -1590,6 +1612,18 @@ const applyOneEventEffect = (input: {
     }
     if (event.type === "preview.frame") {
       if (input.session.deletedAt) return;
+      const previewState = yield* readHostedPreviewStateEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (
+        !previewState ||
+        !previewState.browser.open ||
+        (previewState.browser.previewId && previewState.browser.previewId !== event.previewId)
+      ) {
+        return;
+      }
       // Ephemeral live delivery ONLY (UNLOGGED clawql_preview_frames or RAM LRU — never clawql_state/disk/journal).
       yield* rememberPreviewFrameEffect({
         orgId: input.orgId,

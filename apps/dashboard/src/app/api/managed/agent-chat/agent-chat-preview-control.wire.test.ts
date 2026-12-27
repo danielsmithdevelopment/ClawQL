@@ -54,7 +54,12 @@ import {
   acknowledgeAndListRunnerCommandsEffect,
   applyRunnerEventsEffect,
   bindAgentChatSessionToRunnerEffect,
+  sweepExpiredRunnerCommandsEffect,
 } from "@/lib/managed/live/runner-channel";
+import {
+  startHostedAgentChatDevServer,
+  startHostedAgentChatPreview,
+} from "@/lib/managed/live/agent-chat-runner-preview";
 import {
   consumePairingCodeEffect,
   getRunnerRecordEffect,
@@ -1104,6 +1109,23 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
       expect(devWithOnlyBrowserApproval.status).toBe(400);
       expect(seenCommands).toEqual([]);
 
+      // 2. Review item 2: approving dev_server WITHOUT expectedCommandHash MUST return 400!
+      const missingHashDecide = await POST(
+        makeReq("tok-owner", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "hosted_browser",
+            sessionId,
+            browserAction: "decide",
+            target: "dev_server",
+            decision: "allow-once",
+          }),
+        })
+      );
+      expect(missingHashDecide.status).toBe(400);
+      const missingHashBody = (await missingHashDecide.json()) as { code?: string };
+      expect(missingHashBody.code).toBe("command_hash_required");
+
       // 1d. Owner approves dev_server -> Org Admin mutates startCommand -> start_dev_server REFUSED (409 command_changed)!
       const allowDev1 = await POST(
         makeReq("tok-owner", {
@@ -1164,6 +1186,7 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
             browserAction: "decide",
             target: "dev_server",
             decision: "allow-once",
+            expectedCommandHash: status1Body.storedStartCommandHash!,
           }),
         })
       );
@@ -1275,5 +1298,167 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
       })
     );
     expect(queued).toEqual([]);
+  });
+
+  it("consumes Allow once BEFORE dispatch so a runner timeout cannot replay approval, refuses frames while closed, and sweeps expired frames (Items 3 & 4)", async () => {
+    registerUsers();
+    const { runner, token: runnerToken } = await pairRunner({ preview: true });
+    const sessionId = await setupBoundSession({
+      runner,
+      withRepoCommand: "node -e 'setInterval(() => {}, 1000)'",
+    });
+    const { GET, POST } = await import("./route");
+    const { POST: postPreviewFrame } = await import("@/app/api/runner/v1/preview-frame/route");
+
+    // Item 4: Incoming frame while preview browser is closed MUST be refused (409 preview_closed) with 0 stored!
+    const framePayload = {
+      sessionId,
+      previewId: "prv_closed_check",
+      frameSeq: 1,
+      mimeType: "image/jpeg",
+      dataBase64: Buffer.from("SHOULD_NOT_STORE_WHEN_CLOSED").toString("base64"),
+      sha256: "e".repeat(64),
+      width: 1280,
+      height: 800,
+      url: "http://127.0.0.1:4173/",
+      title: "Closed",
+    };
+    const closedFrameRes = await postPreviewFrame(
+      new Request("http://127.0.0.1:3040/api/runner/v1/preview-frame", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${runnerToken}`,
+          "content-type": "application/json",
+          host: "127.0.0.1:3040",
+        },
+        body: JSON.stringify(framePayload),
+      })
+    );
+    expect(closedFrameRes.status).toBe(409);
+    const closedFrameBody = (await closedFrameRes.json()) as { code?: string };
+    expect(closedFrameBody.code).toBe("preview_closed");
+    expect(ephemeralPreviewFrameCountForTests()).toBe(0);
+
+    // Item 3 (browser): Approve browser once, let start time out (no runner pump running!) ->
+    // second start MUST be refused (400) because the approval was consumed BEFORE dispatch!
+    const allowBrowser = await POST(
+      makeReq("tok-owner", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "hosted_browser",
+          sessionId,
+          browserAction: "decide",
+          target: "browser",
+          decision: "allow-once",
+        }),
+      })
+    );
+    expect(allowBrowser.status).toBe(200);
+
+    await expect(
+      startHostedAgentChatPreview({
+        orgId: ORG_A,
+        sessionId,
+        actorUserId: OWNER_ID,
+        isAdmin: false,
+        timeoutMs: 120,
+        env: process.env,
+      })
+    ).rejects.toThrow(/did not respond/i);
+
+    await expect(
+      startHostedAgentChatPreview({
+        orgId: ORG_A,
+        sessionId,
+        actorUserId: OWNER_ID,
+        isAdmin: false,
+        timeoutMs: 120,
+        env: process.env,
+      })
+    ).rejects.toThrow(/Approval is required/i);
+
+    // Item 3 (dev_server): Approve dev_server once with commandHash, let start time out ->
+    // second start MUST be refused because the single-use grant was already spent!
+    const statusRes = await GET(
+      makeReq("tok-owner", {
+        method: "GET",
+        path: `/api/managed/agent-chat?sessionId=${sessionId}&browser=1`,
+      })
+    );
+    const statusBody = (await statusRes.json()) as { storedStartCommandHash?: string };
+    expect(statusBody.storedStartCommandHash).toBeTruthy();
+
+    const allowDev = await POST(
+      makeReq("tok-owner", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "hosted_browser",
+          sessionId,
+          browserAction: "decide",
+          target: "dev_server",
+          decision: "allow-once",
+          expectedCommandHash: statusBody.storedStartCommandHash!,
+        }),
+      })
+    );
+    expect(allowDev.status).toBe(200);
+
+    await expect(
+      startHostedAgentChatDevServer({
+        orgId: ORG_A,
+        sessionId,
+        actor: "owner@example.com",
+        actorUserId: OWNER_ID,
+        isAdmin: false,
+        timeoutMs: 120,
+        env: process.env,
+      })
+    ).rejects.toThrow(/did not respond/i);
+
+    await expect(
+      startHostedAgentChatDevServer({
+        orgId: ORG_A,
+        sessionId,
+        actor: "owner@example.com",
+        actorUserId: OWNER_ID,
+        isAdmin: false,
+        timeoutMs: 120,
+        env: process.env,
+      })
+    ).rejects.toThrow(/Explicit approval/i);
+
+    // Item 4 (periodic sweeper): Sweep expired in-memory preview frames automatically via sweepExpiredRunnerCommandsEffect!
+    const { rememberEphemeralPreviewFrame } = await import(
+      "@/lib/managed/live/agent-chat-preview-ephemeral"
+    );
+    const now = Date.now();
+    expect(
+      rememberEphemeralPreviewFrame({
+        orgId: ORG_A,
+        sessionId,
+        runnerId: runner.id,
+        ownerUserId: OWNER_ID,
+        previewId: "prv_expiring",
+        frameSeq: 1,
+        mimeType: "image/jpeg",
+        dataBase64: Buffer.from("EXPIRING_FRAME").toString("base64"),
+        sha256: "f".repeat(64),
+        width: 1280,
+        height: 800,
+        url: "http://127.0.0.1:4173/",
+        title: "Expiring",
+        nowMs: now,
+      })
+    ).toBe(true);
+    expect(ephemeralPreviewFrameCountForTests()).toBe(1);
+
+    const swept = await Effect.runPromise(
+      sweepExpiredRunnerCommandsEffect({
+        now: new Date(now + 45_000),
+        env: process.env,
+      })
+    );
+    expect(swept.expiredPreviewFrames).toBe(1);
+    expect(ephemeralPreviewFrameCountForTests()).toBe(0);
   });
 });

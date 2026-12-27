@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import {
@@ -50,16 +54,32 @@ describe("T42d preview browser sandbox policy and invariant", () => {
     expect(allowWriteProfileIdx).toBeGreaterThan(denyWriteRunnerIdx);
   });
 
-  it("restricts Seatbelt outbound TCP strictly to localhost:<port> with zero 127.0.0.1 rules", () => {
+  it("restricts Seatbelt outbound TCP strictly to localhost:<port> with zero 127.0.0.1 rules and blocks unlisted local ports", () => {
     const profile = buildPreviewBrowserSeatbeltProfile({
-      profileDir: "/tmp/preview-profile",
+      profileDir: "/Users/alice/.ClawQL/runner/preview-profiles/p1",
       homeDir: "/Users/alice",
       allowedLoopbackPorts: [3000, 4173, 3000, -1, 99999],
     });
+    expect(profile).toContain("(deny network*)");
     expect(profile).toContain('(allow network-outbound (remote tcp "localhost:3000"))');
     expect(profile).toContain('(allow network-outbound (remote tcp "localhost:4173"))');
+    // Unlisted local port (e.g. 4174) and wildcard outbound MUST NOT be allowed!
+    expect(profile).not.toContain("localhost:4174");
     expect(profile).not.toContain("127.0.0.1");
     expect(profile).not.toContain('(allow network-outbound (remote ip "localhost:*"))');
+    expect(profile).not.toContain('(allow network-outbound (remote ip "*"))');
+  });
+
+  it("Mac check script invokes the real shipped buildPreviewBrowserSeatbeltProfile() instead of duplicating rules", () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../../../..");
+    const script = readFileSync(
+      join(repoRoot, "scripts/ops/ontologiql-preview-mac-check.sh"),
+      "utf8"
+    );
+    expect(script).toContain("buildPreviewBrowserSeatbeltProfile");
+    expect(script).toContain("UNLISTED_PORT");
+    expect(script).toContain("1.1.1.1");
+    expect(script).not.toContain("(deny file-write*)");
   });
 
   it("uses non-nested outer Seatbelt with loopback-only network on macOS when sandbox-exec is available", () => {

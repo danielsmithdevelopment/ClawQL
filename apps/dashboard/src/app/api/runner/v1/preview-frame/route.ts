@@ -21,6 +21,7 @@ import { readHostedPreviewStateEffect } from "@/lib/managed/live/agent-chat-prev
 import { getAgentChatSessionEffect } from "@/lib/managed/live/agent-session-journal";
 import {
   bearerRunnerToken,
+  ensureRunnerExpirySweeperStarted,
   readRunnerRequestBody,
   runnerAuthFailure,
 } from "@/lib/managed/live/runner-channel";
@@ -124,13 +125,29 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Frame exceeds 256 KiB limit" }, { status: 413 });
   }
 
+  // Review item 4: Refuse incoming frames whenever the preview browser is closed!
+  const state = await Effect.runPromise(
+    readHostedPreviewStateEffect({ orgId, sessionId }).pipe(Effect.orElseSucceed(() => null))
+  );
+  const incomingPreviewId = body.previewId.trim();
+  if (
+    !state ||
+    !state.browser.open ||
+    (state.browser.previewId && state.browser.previewId !== incomingPreviewId)
+  ) {
+    return NextResponse.json(
+      { error: "Preview browser is closed", code: "preview_closed", watcherActive: false },
+      { status: 409 }
+    );
+  }
+
   const stored = await Effect.runPromiseExit(
     rememberPreviewFrameEffect({
       orgId,
       sessionId,
       runnerId: runner.id,
       ownerUserId: session.createdByUserId,
-      previewId: body.previewId.trim(),
+      previewId: incomingPreviewId,
       frameSeq: Math.floor(body.frameSeq),
       mimeType: "image/jpeg",
       dataBase64: body.dataBase64,
@@ -145,12 +162,8 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Could not store live frame" }, { status: 503 });
   }
 
-  const state = await Effect.runPromise(
-    readHostedPreviewStateEffect({ orgId, sessionId }).pipe(Effect.orElseSucceed(() => null))
-  );
-  const lastRequestedMs = state?.lastFrameRequestedAt
-    ? Date.parse(state.lastFrameRequestedAt)
-    : NaN;
+  ensureRunnerExpirySweeperStarted(process.env);
+  const lastRequestedMs = state.lastFrameRequestedAt ? Date.parse(state.lastFrameRequestedAt) : NaN;
   const watcherActive =
     Number.isFinite(lastRequestedMs) &&
     Date.now() - lastRequestedMs < RUNNER_PREVIEW_WATCHER_PAUSE_MS;

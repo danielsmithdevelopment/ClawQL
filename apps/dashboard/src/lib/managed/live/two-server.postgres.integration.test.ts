@@ -2168,7 +2168,7 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
       expect(afterUpsertRows.rows).toHaveLength(1);
       expect((afterUpsertRows.rows[0] as { frame_seq: number }).frame_seq).toBe(2);
 
-      // 6. Expired (> 30s) frame is unreadable on Server B and purged to 0 rows!
+      // 6. Expired (> 30s) frame is unreadable on Server B and purged automatically by the periodic sweeper!
       const expiredOnB = await serverB.call<unknown>({
         op: "readPreviewFrame",
         orgId: orgA,
@@ -2178,12 +2178,19 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         nowMs: baseNowMs + 35_000,
       });
       expect(expiredOnB).toBeNull();
-      const purgedCount = await serverB.call<number>({
-        op: "purgeExpiredPreviewFrames",
-        orgId: orgA,
-        nowMs: baseNowMs + 35_000,
+      // Cross-org periodic sweeper (no orgId passed) purges expired rows via clawql_delete_expired_preview_frames!
+      const swept = await serverB.call<{ readonly expiredPreviewFrames: number }>({
+        op: "sweepExpiredRunnerCommands",
+        nowIso: new Date(baseNowMs + 35_000).toISOString(),
       });
-      expect(purgedCount).toBe(1);
+      expect(swept.expiredPreviewFrames).toBeGreaterThanOrEqual(1);
+      const afterSweepRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT 1 FROM public.clawql_preview_frames WHERE home = $1 AND org_id = $2",
+        params: [clusterKey, orgA],
+      });
+      expect(afterSweepRows.rows).toHaveLength(0);
 
       // 7. Store again on Server A, then preview.close clears immediately -> 0 rows!
       await serverA.call<boolean>({

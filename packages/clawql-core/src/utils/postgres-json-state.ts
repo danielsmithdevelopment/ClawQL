@@ -896,7 +896,7 @@ BEGIN
 END
 $$;
 
-CREATE UNLOGGED TABLE IF NOT EXISTS public.${CLAWQL_PREVIEW_FRAMES_TABLE} (
+CREATE UNLOGGED TABLE IF NOT EXISTS ${CLAWQL_PREVIEW_FRAMES_TABLE} (
   home text NOT NULL,
   org_id text NOT NULL,
   session_id text NOT NULL,
@@ -917,6 +917,7 @@ CREATE INDEX IF NOT EXISTS idx_clawql_preview_frames_expires
   ON public.${CLAWQL_PREVIEW_FRAMES_TABLE} (expires_at);
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.${CLAWQL_PREVIEW_FRAMES_TABLE} TO ${CLAWQL_STATE_TENANT_ROLE};
+GRANT SELECT, DELETE ON public.${CLAWQL_PREVIEW_FRAMES_TABLE} TO ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE};
 
 DO $$
 BEGIN
@@ -949,8 +950,40 @@ BEGIN
         org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
       );
   END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_PREVIEW_FRAMES_TABLE}'
+      AND policyname = 'clawql_preview_frames_sweeper_iso'
+  ) THEN
+    CREATE POLICY clawql_preview_frames_sweeper_iso ON public.${CLAWQL_PREVIEW_FRAMES_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE}
+      USING (true);
+  END IF;
 END
 $$;
+
+CREATE OR REPLACE FUNCTION clawql_delete_expired_preview_frames(p_home text, p_now_iso text)
+RETURNS integer
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  WITH deleted AS (
+    DELETE FROM public.${CLAWQL_PREVIEW_FRAMES_TABLE}
+    WHERE home = p_home
+      AND expires_at <= p_now_iso::timestamptz
+    RETURNING 1
+  )
+  SELECT count(*)::integer FROM deleted;
+$$;
+
+REVOKE ALL ON FUNCTION clawql_delete_expired_preview_frames(text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION clawql_delete_expired_preview_frames(text, text) TO ${CLAWQL_STATE_SYSTEM_ROLE};
+GRANT ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE} TO CURRENT_USER;
+ALTER FUNCTION clawql_delete_expired_preview_frames(text, text) OWNER TO ${CLAWQL_STATE_CONTROL_SWEEPER_ROLE};
 `;
 
 async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
@@ -1149,6 +1182,16 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          WHERE schemaname = 'public'
            AND tablename = '${CLAWQL_PREVIEW_FRAMES_TABLE}'
            AND policyname = 'clawql_preview_frames_tenant_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_PREVIEW_FRAMES_TABLE}'
+           AND policyname = 'clawql_preview_frames_sweeper_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_proc p
+         JOIN pg_namespace n ON n.oid = p.pronamespace
+         WHERE n.nspname = 'public'
+           AND p.proname = 'clawql_delete_expired_preview_frames'
        ) AND EXISTS (
          SELECT 1 FROM pg_trigger t
          JOIN pg_class c ON c.oid = t.tgrelid
@@ -3779,6 +3822,26 @@ export async function purgeExpiredPostgresPreviewFrames(input: {
         [home, input.orgId, nowIso]
       );
       return res.rowCount ?? 0;
+    })
+  );
+}
+
+/** Purge expired preview frame rows across ALL orgs for this home (periodic sweeper). */
+export async function purgeAllExpiredPostgresPreviewFrames(input?: {
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  const env = input?.env ?? process.env;
+  if (!stateDatabaseUrl(env) || !stateSystemDatabaseUrl(env)) return 0;
+  const home = resolveStateNamespace(env);
+  const nowIso = new Date(input?.nowMs ?? Date.now()).toISOString();
+  return runStatePromise(() =>
+    withRoleTransaction(env, null, async (client) => {
+      const res = await client.query<{ deleted: number }>(
+        `SELECT clawql_delete_expired_preview_frames($1, $2) AS deleted`,
+        [home, nowIso]
+      );
+      return Number(res.rows[0]?.deleted ?? 0);
     })
   );
 }

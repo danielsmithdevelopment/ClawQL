@@ -18,9 +18,11 @@ import {
   decryptConnectionSecret,
   deletePostgresPreviewFrame,
   encryptConnectionSecret,
+  purgeAllExpiredPostgresPreviewFrames,
   purgeExpiredPostgresPreviewFrames,
   readPostgresPreviewFrame,
   stateDatabaseUrl,
+  stateSystemDatabaseUrl,
   upsertPostgresPreviewFrame,
 } from "clawql-core";
 import { Effect } from "effect";
@@ -416,6 +418,47 @@ export const purgeExpiredPreviewFramesEffect = (input: {
       });
     }
     return 0;
+  });
+
+/**
+ * Periodic sweeper entry point (wired into `sweepExpiredRunnerCommandsEffect`).
+ * Purges expired (>30s) rows in `public.clawql_preview_frames` for one org or
+ * across ALL orgs when `orgId` is omitted, plus expired in-memory frames.
+ */
+export const sweepExpiredPreviewFramesEffect = (input?: {
+  readonly orgId?: string;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<number, Error> =>
+  Effect.gen(function* () {
+    const env = input?.env ?? process.env;
+    const now = input?.nowMs ?? Date.now();
+    let prunedMem = 0;
+    for (const [key, entry] of frames) {
+      if (isExpired(entry, now)) {
+        frames.delete(key);
+        prunedMem += 1;
+      }
+    }
+    if (!shouldUsePostgresPreviewFrames(env)) {
+      return prunedMem;
+    }
+    const orgId = input?.orgId?.trim();
+    if (orgId) {
+      const deleted = yield* Effect.tryPromise({
+        try: () => purgeExpiredPostgresPreviewFrames({ orgId, nowMs: now, env }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      return deleted + prunedMem;
+    }
+    if (stateSystemDatabaseUrl(env)) {
+      const deleted = yield* Effect.tryPromise({
+        try: () => purgeAllExpiredPostgresPreviewFrames({ nowMs: now, env }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      return deleted + prunedMem;
+    }
+    return prunedMem;
   });
 
 export function waitForEphemeralPreviewFrame(input: {

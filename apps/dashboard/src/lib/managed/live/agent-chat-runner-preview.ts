@@ -54,6 +54,8 @@ import {
 } from "@/lib/managed/live/agent-chat-preview-ephemeral";
 import {
   clearHostedPreviewDevServerApprovalEffect,
+  consumeHostedPreviewBrowserApprovalForStartEffect,
+  consumeHostedPreviewDevServerApprovalForStartEffect,
   deleteHostedPreviewDataEffect,
   readHostedPreviewStateEffect,
   recordHostedPreviewBrowserOpenEffect,
@@ -81,6 +83,7 @@ import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-cha
 import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   enqueueRunnerCommandEffect,
+  ensureRunnerExpirySweeperStarted,
   setRunnerActiveTerminalEffect,
 } from "@/lib/managed/live/runner-channel";
 import {
@@ -668,10 +671,15 @@ export async function decideHostedAgentChatPreview(
     if (!stored) {
       throw new RunnerControlError(400, "No start command is stored for this repository.");
     }
-    if (
-      input.expectedCommandHash?.trim() &&
-      input.expectedCommandHash.trim().toLowerCase() !== stored.commandHash
-    ) {
+    const providedHash = input.expectedCommandHash?.trim().toLowerCase() ?? "";
+    if (input.decision === "allow-once" && !providedHash) {
+      throw new RunnerControlError(
+        400,
+        "expectedCommandHash is required to approve starting the stored dev server.",
+        "command_hash_required"
+      );
+    }
+    if (providedHash && providedHash !== stored.commandHash) {
       throw new RunnerControlError(
         409,
         "The stored start command changed before approval. Review the updated command and try again.",
@@ -854,13 +862,15 @@ export async function startHostedAgentChatPreview(
   input: HostedPreviewActorInput & {
     readonly viewportWidth?: number;
     readonly viewportHeight?: number;
+    readonly timeoutMs?: number;
   }
 ): Promise<HostedAgentChatPreviewStatus> {
   const { env, session, runnerId, actorUserId, runner, state } =
     await requireApprovedHostedBrowser(input);
   const alreadyOpen = Boolean(state?.browser.open && state.browser.openedByUserId === actorUserId);
+  const idleMs = resolvedPreviewIdleTimeoutMs(env);
   if (!alreadyOpen) {
-    // T45: Seal WORM audit BEFORE dispatching preview.start to the runner.
+    // T45: Seal WORM audit BEFORE consuming approval or dispatching preview.start to the runner.
     const worm = await Effect.runPromise(
       appendManagedAuditChainEntryEffect({
         env,
@@ -885,8 +895,26 @@ export async function startHostedAgentChatPreview(
       env,
       wormEntryId: worm.id,
     });
+
+    // Review item 3: Atomically consume single-use browserApproval BEFORE dispatching preview.start
+    // so a runner timeout or failure can NEVER replay the old grant!
+    const consumed = await Effect.runPromise(
+      consumeHostedPreviewBrowserApprovalForStartEffect({
+        orgId: input.orgId,
+        sessionId: session.id,
+        runnerId,
+        ownerUserId: actorUserId,
+        actorUserId,
+        idleTimeoutMs: idleMs,
+        env,
+      })
+    );
+    if (!consumed.ok) {
+      throw new RunnerControlError(400, "Approval is required before starting the preview browser.");
+    }
   }
-  const idleMs = resolvedPreviewIdleTimeoutMs(env);
+
+  ensureRunnerExpirySweeperStarted(env);
   await Effect.runPromise(
     setRunnerActiveTerminalEffect({
       orgId: input.orgId,
@@ -897,21 +925,53 @@ export async function startHostedAgentChatPreview(
       env,
     }).pipe(Effect.orElseSucceed(() => undefined))
   );
-  const raw = (await Effect.runPromise(
-    invokeRunnerControlEffect({
-      orgId: input.orgId,
-      session,
-      actorUserId,
-      command: {
-        kind: "preview.start",
-        ...(input.viewportWidth !== undefined ? { viewportWidth: input.viewportWidth } : {}),
-        ...(input.viewportHeight !== undefined ? { viewportHeight: input.viewportHeight } : {}),
-      },
-      env,
-      pollIntervalMs: HOSTED_PREVIEW_FAST_CONTROL_POLL_MS,
-    })
-  )) as Partial<PreviewStatusResult> | null;
+
+  let raw: Partial<PreviewStatusResult> | null = null;
+  try {
+    raw = (await Effect.runPromise(
+      invokeRunnerControlEffect({
+        orgId: input.orgId,
+        session,
+        actorUserId,
+        command: {
+          kind: "preview.start",
+          ...(input.viewportWidth !== undefined ? { viewportWidth: input.viewportWidth } : {}),
+          ...(input.viewportHeight !== undefined ? { viewportHeight: input.viewportHeight } : {}),
+        },
+        env,
+        ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+        pollIntervalMs: HOSTED_PREVIEW_FAST_CONTROL_POLL_MS,
+      })
+    )) as Partial<PreviewStatusResult> | null;
+  } catch (error) {
+    // Roll back browser.open (approval stays consumed so a retry requires fresh approval).
+    if (!alreadyOpen) {
+      await closeServerPreviewStateForOfflineOrIdle({
+        orgId: input.orgId,
+        runnerId,
+        sessionId: session.id,
+        target: "browser",
+        reason: error instanceof Error ? error.message : "Preview failed to start.",
+        env,
+      });
+    }
+    throw error;
+  }
+
   if (!raw || raw.running !== true) {
+    if (!alreadyOpen) {
+      await closeServerPreviewStateForOfflineOrIdle({
+        orgId: input.orgId,
+        runnerId,
+        sessionId: session.id,
+        target: "browser",
+        reason:
+          typeof raw?.reason === "string" && raw.reason.trim()
+            ? raw.reason.trim()
+            : "The preview browser is unavailable on your computer.",
+        env,
+      });
+    }
     throw new RunnerControlError(
       503,
       typeof raw?.reason === "string" && raw.reason.trim()
@@ -919,7 +979,7 @@ export async function startHostedAgentChatPreview(
         : "The preview browser is unavailable on your computer."
     );
   }
-  // Consume single-use browser allow-once approval upon successful start (without touching devServer).
+
   const updatedState = await Effect.runPromise(
     recordHostedPreviewBrowserOpenEffect({
       orgId: input.orgId,
@@ -954,6 +1014,7 @@ export async function startHostedAgentChatDevServer(
     readonly actor: string;
     readonly url?: string | null;
     readonly command?: string | null;
+    readonly timeoutMs?: number;
   }
 ): Promise<{
   readonly session: AgentChatSession;
@@ -1005,8 +1066,7 @@ export async function startHostedAgentChatDevServer(
     );
   }
 
-  // Item 1b & 1c: Require SEPARATE devServerApproval (NEVER browserApproval or browser.open)
-  // AND verify the stored command hash matches what the owner approved!
+  // Item 1b & 1c: Verify SEPARATE devServerApproval & commandHash BEFORE sealing WORM audit.
   const state = await Effect.runPromise(
     readHostedPreviewStateEffect({ orgId: input.orgId, sessionId: session.id, env })
   );
@@ -1038,7 +1098,7 @@ export async function startHostedAgentChatDevServer(
     );
   }
 
-  // T45: Seal WORM audit BEFORE dispatching dev server start to the runner.
+  // T45: Seal WORM audit BEFORE consuming approval or dispatching dev server start.
   const worm = await Effect.runPromise(
     appendManagedAuditChainEntryEffect({
       env,
@@ -1067,6 +1127,32 @@ export async function startHostedAgentChatDevServer(
     wormEntryId: worm.id,
   });
 
+  // Review item 3: Atomically consume single-use devServerApproval BEFORE dispatching
+  // preview.dev_server.start so a timed-out or failed start can NEVER replay the grant!
+  const consumed = await Effect.runPromise(
+    consumeHostedPreviewDevServerApprovalForStartEffect({
+      orgId: input.orgId,
+      sessionId: session.id,
+      actorUserId,
+      expectedCommandHash: stored.commandHash,
+      env,
+      now,
+    })
+  );
+  if (!consumed.ok) {
+    if (consumed.reason === "command_changed") {
+      throw new RunnerControlError(
+        409,
+        "The stored start command changed after you approved it. Review the updated command and approve again.",
+        "command_changed"
+      );
+    }
+    throw new RunnerControlError(
+      400,
+      "Explicit approval showing the stored start command is required before starting the dev server."
+    );
+  }
+
   const idleMs = resolvedPreviewIdleTimeoutMs(env);
   const raw = (await Effect.runPromise(
     invokeRunnerControlEffect({
@@ -1076,9 +1162,10 @@ export async function startHostedAgentChatDevServer(
       command: {
         kind: "preview.dev_server.start",
         command: stored.command,
-        expectedCommandHash: approval.commandHash,
+        expectedCommandHash: consumed.commandHash,
       },
       env,
+      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
       pollIntervalMs: HOSTED_PREVIEW_FAST_CONTROL_POLL_MS,
     })
   )) as Partial<PreviewDevServerStartResult> | null;
