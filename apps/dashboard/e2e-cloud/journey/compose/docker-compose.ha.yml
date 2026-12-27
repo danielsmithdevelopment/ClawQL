@@ -1,0 +1,168 @@
+# T22 Steps 20 & 21 HA + rolling-deploy overlay (two consoles + two gateways behind Caddy,
+# plus a v2 console replica for zero-downtime rolling deploy). CLAWQL_E2E_HARNESS is never set.
+services:
+  gateway-2:
+    image: ${CLAWQL_JOURNEY_GATEWAY_IMAGE:-clawql-mcp:journey}
+    container_name: clawql-journey-gateway-2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+    volumes:
+      - journey-home:/data/clawql
+    environment:
+      NODE_ENV: production
+      PORT: "8080"
+      MCP_HOST: "0.0.0.0"
+      MCP_PATH: /mcp
+      CLAWQL_AUTH_MODE: apiKey
+      CLAWQL_API_KEY: journey-gateway-root-key
+      CLAWQL_CONSOLE_SURFACE: managed
+      CLAWQL_MANAGED_MULTI_TENANT: "1"
+      CLAWQL_CLIENT_IP_SOURCE: none
+      CLAWQL_HOME: /data/clawql
+      CLAWQL_STATE_HOME: journey-shared-home
+      CLAWQL_REPLICA_ID: gateway-2
+      CLAWQL_CONNECTION_SECRETS_KEY: ${CLAWQL_CONNECTION_SECRETS_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
+      CLAWQL_STATE_DATABASE_URL: postgresql://clawql_state_app:clawql_state_app_pw@postgres:5432/clawql_journey
+      CLAWQL_STATE_SYSTEM_DATABASE_URL: postgresql://clawql_state_system_login:clawql_state_system_pw@postgres:5432/clawql_journey
+      CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_journey
+      CLAWQL_PENDING_DATABASE_URL: postgresql://clawql_pending_app:clawql_pending_app_pw@postgres:5432/clawql_journey
+      NATS_URL: nats://nats:4222
+      CLAWQL_NATS_ALLOW_INSECURE: "1"
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: journey-root
+      CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
+      CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
+      CLAWQL_GITHUB_API_URL: http://github:8083
+
+  console-2:
+    image: ${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dashboard:journey}
+    container_name: clawql-journey-console-2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+      gateway:
+        condition: service_started
+      gateway-2:
+        condition: service_started
+    volumes:
+      - journey-home:/data/clawql
+    networks:
+      - default
+      - docling_isolated
+    environment:
+      HOSTNAME: "0.0.0.0"
+      PORT: "3040"
+      NODE_ENV: production
+      CLAWQL_CONSOLE_SURFACE: managed
+      CLAWQL_MANAGED_MULTI_TENANT: "1"
+      CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_JOURNEY_HA_CONSOLE_URL:-http://127.0.0.1:23042}
+      CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
+      CLAWQL_CLIENT_IP_SOURCE: none
+      CLAWQL_HOME: /data/clawql
+      CLAWQL_STATE_HOME: journey-shared-home
+      CLAWQL_REPLICA_ID: console-2
+      CLAWQL_CONNECTION_SECRETS_KEY: ${CLAWQL_CONNECTION_SECRETS_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
+      CLAWQL_MANAGED_GATEWAY_URL: http://caddy-lb:28082
+      CLAWQL_PUBLIC_GATEWAY_URL: ${CLAWQL_JOURNEY_HA_GATEWAY_URL:-http://127.0.0.1:28082}
+      CLAWQL_STATE_DATABASE_URL: postgresql://clawql_state_app:clawql_state_app_pw@postgres:5432/clawql_journey
+      CLAWQL_STATE_SYSTEM_DATABASE_URL: postgresql://clawql_state_system_login:clawql_state_system_pw@postgres:5432/clawql_journey
+      CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_journey
+      CLAWQL_PENDING_DATABASE_URL: postgresql://clawql_pending_app:clawql_pending_app_pw@postgres:5432/clawql_journey
+      NATS_URL: nats://nats:4222
+      CLAWQL_NATS_ALLOW_INSECURE: "1"
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: journey-root
+      CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
+      CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
+      CLAWQL_GITHUB_API_URL: http://github:8083
+      DOCLING_BASE_URL: ${DOCLING_BASE_URL:-}
+      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+
+  console-v2:
+    image: ${CLAWQL_JOURNEY_CONSOLE_V2_IMAGE:-${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dashboard:journey}}
+    container_name: clawql-journey-console-v2
+    profiles: ["deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_healthy
+      vault:
+        condition: service_healthy
+      gateway:
+        condition: service_started
+    volumes:
+      - journey-home:/data/clawql
+    networks:
+      - default
+      - docling_isolated
+    environment:
+      HOSTNAME: "0.0.0.0"
+      PORT: "3040"
+      NODE_ENV: production
+      CLAWQL_CONSOLE_SURFACE: managed
+      CLAWQL_MANAGED_MULTI_TENANT: "1"
+      CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_JOURNEY_HA_CONSOLE_URL:-http://127.0.0.1:23042}
+      CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
+      CLAWQL_CLIENT_IP_SOURCE: none
+      CLAWQL_HOME: /data/clawql
+      CLAWQL_STATE_HOME: journey-shared-home
+      CLAWQL_REPLICA_ID: console-v2
+      CLAWQL_JOURNEY_DEPLOY_VERSION: v2
+      CLAWQL_CONNECTION_SECRETS_KEY: ${CLAWQL_CONNECTION_SECRETS_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
+      CLAWQL_MANAGED_GATEWAY_URL: http://caddy-lb:28082
+      CLAWQL_PUBLIC_GATEWAY_URL: ${CLAWQL_JOURNEY_HA_GATEWAY_URL:-http://127.0.0.1:28082}
+      CLAWQL_STATE_DATABASE_URL: postgresql://clawql_state_app:clawql_state_app_pw@postgres:5432/clawql_journey
+      CLAWQL_STATE_SYSTEM_DATABASE_URL: postgresql://clawql_state_system_login:clawql_state_system_pw@postgres:5432/clawql_journey
+      CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_journey
+      CLAWQL_PENDING_DATABASE_URL: postgresql://clawql_pending_app:clawql_pending_app_pw@postgres:5432/clawql_journey
+      NATS_URL: nats://nats:4222
+      CLAWQL_NATS_ALLOW_INSECURE: "1"
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: journey-root
+      CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
+      CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
+      CLAWQL_GITHUB_API_URL: http://github:8083
+      DOCLING_BASE_URL: ${DOCLING_BASE_URL:-}
+      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+
+  caddy-lb:
+    image: caddy:2.10-alpine
+    container_name: clawql-journey-lb
+    depends_on:
+      console:
+        condition: service_started
+      console-2:
+        condition: service_started
+      gateway:
+        condition: service_started
+      gateway-2:
+        condition: service_started
+    ports:
+      - "23042:23042"
+      - "28082:28082"
+    volumes:
+      - ./Caddyfile.ha:/etc/caddy/Caddyfile:ro
+      - ./Caddyfile.ha:/etc/caddy/Caddyfile.ha:ro
+      - ./Caddyfile.deploy-v1:/etc/caddy/Caddyfile.deploy-v1:ro
+      - ./Caddyfile.deploy-both:/etc/caddy/Caddyfile.deploy-both:ro
+      - ./Caddyfile.deploy-v2:/etc/caddy/Caddyfile.deploy-v2:ro
+      - ./tls:/certs:ro
+    networks:
+      default:
+        aliases:
+          - console-tls-ha
