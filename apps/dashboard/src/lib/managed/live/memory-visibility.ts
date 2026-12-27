@@ -65,13 +65,25 @@ export const changeManagedNoteVisibilityEffect = (input: {
       try: () => opaqueNoteIdForVaultPath({ vault: home, path: input.path }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "memory.visibility.change",
-      outcome: `id=${noteId}; visibility=${input.visibility}`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "memory.visibility.change",
+        outcome: `id=${noteId}; visibility=${input.visibility}`,
+        tone: "ok",
+        noteId,
+        privateOwnerUserId:
+          input.visibility === "private" ? input.session.userId : undefined,
+        privateItem: input.visibility === "private" ? true : undefined,
+        details: {
+          noteId,
+          visibility: input.visibility,
+          ...(input.visibility === "private" ? { ownerUserId: input.session.userId } : {}),
+        },
+      },
+      env
+    );
     return result;
   });
 
@@ -219,12 +231,18 @@ export const eraseAdminPrivateNoteEffect = (input: {
       try: () => runWithVaultRoot(home, () => executeMemoryEraseCore({ path })),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "memory.private.delete",
-      outcome: `id=${input.id}`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "memory.private.delete",
+        outcome: `id=${input.id}`,
+        tone: "warn",
+        noteId: input.id,
+        privateItem: true,
+        details: { noteId: input.id },
+      },
+      env
+    );
     return { ok: true as const };
   });

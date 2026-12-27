@@ -2,19 +2,38 @@
  * Support "view as / log in as" for managed console.
  * Owner/Admin only. Every start/stop is prepended to the managed audit feed
  * and append-only JSONL under the org-scoped home (durable across reloads).
+ *
+ * Per-company crypto-shredding (T35-5):
+ * - Both `Dashboard/managed-audit-runtime.json` and `support-impersonation-audit.jsonl`
+ *   encrypt actor/target/reason/outcome fields with the org's Vault AES-256-GCM
+ *   audit key so destroying the org key renders archived copies unreadable.
+ * - Fixed action names (`support.impersonation.start`, `support.impersonation.stop`)
+ *   never embed target emails or free text.
  */
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  AUDIT_CRYPTO_VERSION,
+  assertAuditActionName,
+  decryptAuditDetails,
+  emitAuditCryptoCriticalAlert,
+  encryptAuditDetails,
+  getOrCreateOrgAuditKeyEffect,
+  isEncryptedAuditDetailsEnvelope,
   orgIdFromStatePath,
   readJsonObjectFile,
+  readOrgAuditKeyEffect,
+  readOrgAuditKeyStatusEffect,
   resolveStateHome,
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
   updateJsonObject,
+  type AuditActionName,
+  type EncryptedAuditDetailsEnvelope,
+  type OrgAuditKeyReadResult,
 } from "clawql-core";
 import { Effect, Ref } from "effect";
 
@@ -41,9 +60,25 @@ export type ManagedAuditRuntimeEntry = {
   readonly orgId: string;
   readonly time: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly tone: "ok" | "warn" | "danger";
+  readonly noteId?: string;
+  readonly target?: string;
+  readonly privateOwnerUserId?: string;
+  readonly privateItem?: boolean;
+  readonly details?: Record<string, unknown>;
+};
+
+type StoredEncryptedRuntimeEntry = {
+  readonly id: string;
+  readonly entryId: string;
+  readonly orgId: string;
+  readonly time: string;
+  readonly action: AuditActionName;
+  readonly tone: "ok" | "warn" | "danger";
+  readonly cryptoVersion: typeof AUDIT_CRYPTO_VERSION;
+  readonly encryptedDetails: EncryptedAuditDetailsEnvelope;
 };
 
 const activeByActorRef = Ref.makeUnsafe<Map<string, SupportImpersonation>>(new Map());
@@ -65,6 +100,8 @@ export type DurableImpersonationAuditRecord = Record<string, unknown> & {
   readonly hash?: string;
   readonly prev_hash?: string;
   readonly seq?: number;
+  readonly cryptoVersion?: typeof AUDIT_CRYPTO_VERSION;
+  readonly encryptedDetails?: EncryptedAuditDetailsEnvelope;
 };
 
 function canUsePostgresStore(storePath: string, env: NodeJS.ProcessEnv): boolean {
@@ -82,10 +119,95 @@ function asImpersonationStateFile(raw: Record<string, unknown> | null): Imperson
   return { activeByActor: { ...activeRaw }, history };
 }
 
-function asManagedAuditRuntimeEntries(
-  raw: Record<string, unknown> | null
+function isStoredEncryptedRuntimeEntry(value: unknown): value is StoredEncryptedRuntimeEntry {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  return (
+    rec.cryptoVersion === AUDIT_CRYPTO_VERSION &&
+    typeof rec.id === "string" &&
+    typeof rec.orgId === "string" &&
+    typeof rec.action === "string" &&
+    isEncryptedAuditDetailsEnvelope(rec.encryptedDetails)
+  );
+}
+
+function hydrateStoredRuntimeEntries(
+  raw: Record<string, unknown> | null,
+  keyStatus: OrgAuditKeyReadResult
 ): ManagedAuditRuntimeEntry[] {
-  return Array.isArray(raw?.entries) ? (raw.entries as ManagedAuditRuntimeEntry[]) : [];
+  if (!Array.isArray(raw?.entries)) return [];
+  const out: ManagedAuditRuntimeEntry[] = [];
+  for (const item of raw.entries) {
+    if (isStoredEncryptedRuntimeEntry(item)) {
+      if (keyStatus.status === "available") {
+        try {
+          const dec = decryptAuditDetails<Record<string, unknown>>(
+            item.encryptedDetails,
+            keyStatus.key,
+            {
+              entryId: item.entryId || item.id,
+              orgId: item.orgId,
+              action: item.action,
+            }
+          );
+          out.push({
+            id: item.id,
+            orgId: item.orgId,
+            time: item.time,
+            actor: typeof dec.actor === "string" ? dec.actor : "",
+            action: item.action,
+            outcome: typeof dec.outcome === "string" ? dec.outcome : "",
+            tone: item.tone,
+            noteId: typeof dec.noteId === "string" ? dec.noteId : undefined,
+            target: typeof dec.target === "string" ? dec.target : undefined,
+            privateOwnerUserId:
+              typeof dec.privateOwnerUserId === "string" ? dec.privateOwnerUserId : undefined,
+            privateItem: dec.privateItem === true ? true : undefined,
+            details:
+              dec.details && typeof dec.details === "object"
+                ? (dec.details as Record<string, unknown>)
+                : undefined,
+          });
+          continue;
+        } catch {
+          // Key EXISTS for a live company yet decryption failed — never mislabel as "Key destroyed".
+          emitAuditCryptoCriticalAlert({
+            event: "audit_entry_decryption_failed",
+            orgId: item.orgId,
+            secretKind: "audit-key",
+            detail: `Failed to decrypt runtime audit entry ${item.id} for org ${item.orgId} even though org audit key exists`,
+          });
+          out.push({
+            id: item.id,
+            orgId: item.orgId,
+            time: item.time,
+            actor: "Could not be decrypted",
+            action: item.action,
+            outcome: "Could not be decrypted",
+            tone: item.tone,
+          });
+          continue;
+        }
+      }
+      const isTempUnavailable =
+        keyStatus.status === "vault_unavailable" ||
+        keyStatus.status === "key_missing_unexpected";
+      out.push({
+        id: item.id,
+        orgId: item.orgId,
+        time: item.time,
+        actor: isTempUnavailable ? "Temporarily unavailable" : "[Unavailable — key destroyed]",
+        action: item.action,
+        outcome: isTempUnavailable
+          ? "Temporarily unavailable"
+          : "Key destroyed (permanently unreadable)",
+        tone: item.tone,
+      });
+    } else if (item && typeof item === "object") {
+      out.push(item as ManagedAuditRuntimeEntry);
+    }
+  }
+  return out;
 }
 
 const resolveImpersonationStorePathOrNullEffect = (input: {
@@ -140,7 +262,8 @@ export const listSupportAuditRuntimeEffect = (
         try: () => readJsonObjectFile(storePath, env),
         catch: (err) => (err instanceof Error ? err : new Error(String(err))),
       }).pipe(Effect.orElseSucceed(() => null));
-      return asManagedAuditRuntimeEntries(raw).filter((entry) => entry.orgId === key);
+      const keyStatus = yield* readOrgAuditKeyStatusEffect(key, env);
+      return hydrateStoredRuntimeEntries(raw, keyStatus).filter((entry) => entry.orgId === key);
     }
     const map = yield* Ref.get(auditRuntimeByOrgRef);
     return map.get(key) ?? [];
@@ -159,13 +282,39 @@ const pushAuditEffect = (
       env,
     });
     if (storePath && canUsePostgresStore(storePath, env)) {
+      const auditKey = yield* getOrCreateOrgAuditKeyEffect(orgKey, env).pipe(
+        Effect.catch(() => Effect.succeed(null as Buffer | null))
+      );
+      if (!auditKey) return;
+      const encryptedRecord: StoredEncryptedRuntimeEntry = {
+        id: entry.id,
+        entryId: entry.id,
+        orgId: orgKey,
+        time: entry.time,
+        action: entry.action,
+        tone: entry.tone,
+        cryptoVersion: AUDIT_CRYPTO_VERSION,
+        encryptedDetails: encryptAuditDetails(
+          {
+            actor: entry.actor,
+            outcome: entry.outcome,
+            ...(entry.noteId ? { noteId: entry.noteId } : {}),
+            ...(entry.target ? { target: entry.target } : {}),
+            ...(entry.privateOwnerUserId ? { privateOwnerUserId: entry.privateOwnerUserId } : {}),
+            ...(entry.privateItem ? { privateItem: true } : {}),
+            ...(entry.details ? { details: entry.details } : {}),
+          },
+          auditKey,
+          { entryId: entry.id, orgId: orgKey, action: entry.action }
+        ),
+      };
       yield* Effect.tryPromise({
         try: () =>
           updateJsonObject(
             storePath,
             (current) => {
-              const cur = asManagedAuditRuntimeEntries(current);
-              return { entries: [entry, ...cur].slice(0, 200) };
+              const cur = Array.isArray(current?.entries) ? current.entries : [];
+              return { entries: [encryptedRecord, ...cur].slice(0, 200) };
             },
             env
           ).then(() => undefined),
@@ -198,16 +347,22 @@ const appendManagedAuditRuntime = (
 ): Effect.Effect<string, Error> => {
   const orgId = entry.orgId.trim();
   if (!orgId) return Effect.succeed("");
+  const action = assertAuditActionName(entry.action);
   const id = entry.id ?? newId("aud");
   const time = entry.time ?? clockTime();
-  const sealed = {
+  const sealed: ManagedAuditRuntimeEntry = {
     id,
     orgId,
     time,
     actor: entry.actor,
-    action: entry.action,
+    action,
     outcome: entry.outcome,
     tone: entry.tone,
+    ...(entry.noteId ? { noteId: entry.noteId } : {}),
+    ...(entry.target ? { target: entry.target } : {}),
+    ...(entry.privateOwnerUserId ? { privateOwnerUserId: entry.privateOwnerUserId } : {}),
+    ...(entry.privateItem ? { privateItem: true } : {}),
+    ...(entry.details ? { details: entry.details } : {}),
   };
   return Effect.gen(function* () {
     yield* pushAuditEffect(sealed, env);
@@ -279,7 +434,7 @@ export const resolveImpersonationAuditJsonlPathEffect = (input: {
  * Append-only durable impersonation audit record.
  * When `CLAWQL_STATE_DATABASE_URL` is set, writes directly to the append-only,
  * hash-chained Postgres `clawql_audit_chain` table (tenant RLS + immutable triggers).
- * Without Postgres, appends a content-hashed JSONL line under the org home.
+ * Without Postgres, appends a per-org AES-256-GCM encrypted JSONL line under the org home.
  */
 const appendDurableAuditEffect = (input: {
   readonly orgId: string;
@@ -303,16 +458,36 @@ const appendDurableAuditEffect = (input: {
       orgId: input.orgId,
       env,
     });
+    const key = yield* getOrCreateOrgAuditKeyEffect(input.orgId, env).pipe(
+      Effect.mapError((cause) => new Error(cause.reason, { cause }))
+    );
     // Fail closed: write errors propagate so start/stop cannot succeed without
-    // a durable record (do not swallow disk / permission failures).
+    // a durable encrypted record (do not swallow disk / permission failures).
     yield* Effect.tryPromise({
       try: async () => {
         await mkdir(path.dirname(jsonlPath), { recursive: true });
-        const prev = createHash("sha256").update(JSON.stringify(input.body)).digest("hex");
+        const writtenAt = new Date().toISOString();
+        const entryId = input.chainEntry.id;
+        const encryptedDetails = encryptAuditDetails(input.body, key, {
+          entryId,
+          orgId: input.orgId,
+          action: input.chainEntry.action,
+        });
+        const recordWithoutHash = {
+          entryId,
+          orgId: input.orgId,
+          type: String(input.body.type ?? ""),
+          action: input.chainEntry.action,
+          writtenAt,
+          cryptoVersion: AUDIT_CRYPTO_VERSION,
+          encryptedDetails,
+        };
+        const contentHash = createHash("sha256")
+          .update(JSON.stringify(recordWithoutHash))
+          .digest("hex");
         const line = JSON.stringify({
-          ...input.body,
-          writtenAt: new Date().toISOString(),
-          contentHash: prev,
+          ...recordWithoutHash,
+          contentHash,
         });
         await appendFile(jsonlPath, `${line}\n`, { encoding: "utf8", flag: "a" });
       },
@@ -344,7 +519,7 @@ export const listDurableImpersonationAuditEffect = (input: {
       ) as readonly DurableImpersonationAuditRecord[];
     }
     const jsonlPath = yield* resolveImpersonationAuditJsonlPathEffect({ orgId, env });
-    return yield* Effect.tryPromise({
+    const rawRows = yield* Effect.tryPromise({
       try: async () => {
         const text = await readFile(jsonlPath, "utf8");
         return text
@@ -352,8 +527,39 @@ export const listDurableImpersonationAuditEffect = (input: {
           .filter((line) => line.trim().length > 0)
           .map((line) => JSON.parse(line) as DurableImpersonationAuditRecord);
       },
-      catch: () => [],
-    }).pipe(Effect.orElseSucceed(() => []));
+      catch: () => [] as DurableImpersonationAuditRecord[],
+    }).pipe(Effect.orElseSucceed(() => [] as DurableImpersonationAuditRecord[]));
+
+    const hasEncrypted = rawRows.some(
+      (r) => r.cryptoVersion === AUDIT_CRYPTO_VERSION && isEncryptedAuditDetailsEnvelope(r.encryptedDetails)
+    );
+    const key = hasEncrypted
+      ? yield* readOrgAuditKeyEffect(orgId, env).pipe(
+          Effect.catch(() => Effect.succeed(null as Buffer | null))
+        )
+      : null;
+
+    return rawRows.map((row) => {
+      if (
+        row.cryptoVersion === AUDIT_CRYPTO_VERSION &&
+        isEncryptedAuditDetailsEnvelope(row.encryptedDetails)
+      ) {
+        if (key) {
+          try {
+            const dec = decryptAuditDetails<Record<string, unknown>>(row.encryptedDetails, key, {
+              entryId: String(row.entryId ?? ""),
+              orgId: String(row.orgId ?? orgId),
+              action: typeof row.action === "string" ? row.action : undefined,
+            });
+            return { ...dec, ...row };
+          } catch {
+            // Fall through to redacted record.
+          }
+        }
+        return { ...row, cryptoShredded: true };
+      }
+      return row;
+    });
   });
 
 export const getActiveImpersonationEffect = (
@@ -475,9 +681,16 @@ export const startImpersonationEffect = (input: {
       orgId: record.orgId,
       time: clockTime(),
       actor: input.actor.email,
-      action: `support.impersonation.start → ${record.targetEmail}`,
-      outcome: reason,
+      action: "support.impersonation.start",
+      outcome: `target=${record.targetEmail}; reason=${reason}`,
       tone: "warn",
+      target: record.targetEmail,
+      details: {
+        impersonationId: record.id,
+        targetUserId: record.targetUserId,
+        targetEmail: record.targetEmail,
+        reason,
+      },
     };
 
     // Durable audit before activating — refuse start if the write fails.
@@ -614,9 +827,17 @@ export const stopImpersonationEffect = (input: {
       orgId: active.orgId,
       time: clockTime(),
       actor: input.actorEmail,
-      action: `support.impersonation.stop → ${active.targetEmail}`,
-      outcome: `Ended after start ${active.startedAt}`,
+      action: "support.impersonation.stop",
+      outcome: `target=${active.targetEmail}; ended after start ${active.startedAt}`,
       tone: "ok",
+      target: active.targetEmail,
+      details: {
+        impersonationId: active.id,
+        targetUserId: active.targetUserId,
+        targetEmail: active.targetEmail,
+        startedAt: active.startedAt,
+        endedAt: ended.endedAt,
+      },
     };
 
     yield* pushAuditEffect(stopAuditEntry, env);

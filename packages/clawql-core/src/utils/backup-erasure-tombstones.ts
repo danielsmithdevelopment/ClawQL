@@ -32,6 +32,11 @@ import {
 } from "../org/sanitize-org-id.js";
 import { readJsonObjectFile, updateJsonObject } from "./atomic-json-file.js";
 import {
+  destroyOrgAuditKeyEffect,
+  destroyOrgConnectionSecretsMetadataEffect,
+  isVaultAddressConfigured,
+} from "./audit-crypto.js";
+import {
   getBackupObjectEffect,
   isBackupBucketConfigured,
   listBackupObjectsEffect,
@@ -131,6 +136,8 @@ export type BackupTombstoneReplayReport = {
   readonly postgresSystemRowsDeleted: number;
   readonly postgresSystemRowsScrubbed: number;
   readonly diskPathsRemoved: readonly string[];
+  readonly vaultAuditKeysDestroyed: readonly string[];
+  readonly vaultConnectionSecretsDestroyed: readonly string[];
   readonly auditChainPreserved: boolean;
   readonly auditChainRetentionNote: string;
 };
@@ -1078,6 +1085,8 @@ export function applyBackupErasureTombstonesEffect(input?: {
     const originalsRemoved: string[] = [];
     const pageDirsRemoved: string[] = [];
     const erasedOrgsApplied: string[] = [];
+    const vaultAuditKeysDestroyed: string[] = [];
+    const vaultConnectionSecretsDestroyed: string[] = [];
     const erasedNotesApplied: {
       readonly orgId: string | null;
       readonly notePath: string;
@@ -1158,6 +1167,19 @@ export function applyBackupErasureTombstonesEffect(input?: {
         );
         postgresSystemRowsDeleted += systemScrub.rowsDeleted;
         postgresSystemRowsScrubbed += systemScrub.rowsScrubbed;
+      }
+
+      // T35-5: Re-destroy the erased org's Vault audit key (and connection-secrets
+      // metadata) on restore so restored audit logs stay permanently unreadable.
+      yield* destroyOrgAuditKeyEffect(orgId, baseEnv).pipe(
+        Effect.mapError((err) => wrapError(err.reason, err))
+      );
+      vaultAuditKeysDestroyed.push(orgId);
+      if (isVaultAddressConfigured(baseEnv)) {
+        yield* destroyOrgConnectionSecretsMetadataEffect(orgId, baseEnv).pipe(
+          Effect.mapError((err) => wrapError(err.reason, err))
+        );
+        vaultConnectionSecretsDestroyed.push(orgId);
       }
 
       erasedOrgsApplied.push(orgId);
@@ -1433,6 +1455,8 @@ export function applyBackupErasureTombstonesEffect(input?: {
       postgresSystemRowsDeleted,
       postgresSystemRowsScrubbed,
       diskPathsRemoved,
+      vaultAuditKeysDestroyed,
+      vaultConnectionSecretsDestroyed,
       auditChainPreserved,
       auditChainRetentionNote: AUDIT_CHAIN_RETENTION_NOTE,
     };

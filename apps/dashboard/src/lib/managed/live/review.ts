@@ -30,6 +30,7 @@ import {
   sessionUsesPrivateNotes,
 } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
+import type { AuditActionName } from "@/lib/managed/live/audit-chain";
 import { auditOrKeep, auditRequired } from "@/lib/managed/live/agent-chat-turn/save";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 
@@ -291,7 +292,20 @@ export const decideManagedReviewEffect = (input: {
     }).pipe(Effect.mapError(asReviewError));
 
     const allowDecision = input.decision === "approve" || input.decision === "retry_with_key";
-    const auditAction = `review.${input.kind}_${input.decision}`;
+    const auditAction: AuditActionName =
+      input.kind === "source"
+        ? input.decision === "approve"
+          ? "review.source_approve"
+          : "review.source_decline"
+        : input.decision === "approve"
+          ? "review.change_approve"
+          : input.decision === "decline"
+            ? "review.change_decline"
+            : input.decision === "mark_applied"
+              ? "review.change_mark_applied"
+              : input.decision === "mark_not_applied"
+                ? "review.change_mark_not_applied"
+                : "review.change_retry_with_key";
     const auditOutcome = `${input.id}:${input.decision}:by=${input.operatorId}`;
     if (allowDecision) {
       yield* Effect.tryPromise({

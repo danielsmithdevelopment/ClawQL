@@ -213,7 +213,6 @@ export function buildStripePaymentFailedEntry(input: {
       attempt_count: input.attemptCount,
       is_proration: input.isProration,
       subscription_id: input.subscriptionId ?? undefined,
-      reason: input.hostedInvoiceUrl ?? undefined,
     },
   });
 }
@@ -561,6 +560,7 @@ export function buildConnectAccountCreatedEntry(input: {
   dryRun?: boolean;
   correlationId?: string;
 }): PaymentWormEntry {
+  void input.email;
   return buildPaymentWormEntry({
     eventKind: "CONNECT_ACCOUNT_CREATED",
     summary: `Stripe Connect account ${input.accountId} created${input.dryRun ? " [dry-run]" : ""}`,
@@ -569,7 +569,6 @@ export function buildConnectAccountCreatedEntry(input: {
       provider: "payouts",
       tenant_id: input.tenantId,
       resource: input.accountId,
-      agent_id: input.email,
     },
   });
 }
@@ -647,9 +646,10 @@ export function buildRampFundCreatedEntry(input: {
   dryRun?: boolean;
   correlationId?: string;
 }): PaymentWormEntry {
+  void input.displayName;
   return buildPaymentWormEntry({
     eventKind: "RAMP_FUND_CREATED",
-    summary: `Ramp fund ${input.fundId} (${input.displayName}) limit $${input.limitUsd.toFixed(2)}${input.dryRun ? " [dry-run]" : ""}`,
+    summary: `Ramp fund ${input.fundId} limit $${input.limitUsd.toFixed(2)}${input.dryRun ? " [dry-run]" : ""}`,
     correlationId: input.correlationId,
     payload: {
       provider: "ramp",

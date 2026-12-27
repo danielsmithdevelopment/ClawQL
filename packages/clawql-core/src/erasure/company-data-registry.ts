@@ -220,20 +220,20 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     privateVisibility: "org_shared",
     retention: "pending_legal_audit_retention",
     retentionDescription:
-      "Append-only (UPDATE/DELETE blocked by database triggers); retained under legal and compliance audit retention policy (90-day baseline, pending legal confirmation).",
-    onOrgDelete: "kept_with_disclosure",
+      "Append-only (UPDATE/DELETE blocked by database triggers); names, emails, filenames, and free-text details are AES-256-GCM encrypted with the per-company HashiCorp Vault audit key and become permanently unreadable when that key is destroyed on organization deletion.",
+    onOrgDelete: "crypto_shred_key",
     keptReason:
-      "Append-only security and compliance audit trail (UPDATE/DELETE blocked by database triggers). Contains no document text; note erasures record opaque path IDs only.",
+      "Append-only security and compliance audit trail (UPDATE/DELETE blocked by database triggers). Readable metadata keeps timestamps, fixed action names, and hash links; names, emails, filenames, and details are encrypted with the per-company Vault key and become permanently unreadable when the key is destroyed.",
     onMemberRemoval: PRESERVE_AUDIT_DEFAULT,
     onNoteErasure: {
       action: "append_opaque_audit",
       detail:
-        "Append-only; records erasure event with opaque pathId and content hash only, never readable note paths or document text.",
+        'Append-only; references documents by opaque noteId/pathId inside encrypted details so erased documents display as "Deleted document" without mutating prior rows.',
     },
     containsDocText: false,
     containsPersonalOrDocText: true,
     personalDataNote:
-      "Actor display names/emails in audit records are slated for per-organization crypto-shredding in T35-5; no document text is ever stored.",
+      "Names, emails, filenames, and free-text details are encrypted per organization with the Vault audit key (cryptoVersion v1) and permanently crypto-shredded on org deletion; no document text is ever stored.",
   },
   {
     id: "pg.clawql_rate_limits",
@@ -366,10 +366,10 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     privateVisibility: "org_shared",
     retention: "pending_legal_audit_retention",
     retentionDescription:
-      "Append-only WORM entries (UPDATE/DELETE blocked by triggers); worm_outbox clears after remote Object-Lock replication.",
-    onOrgDelete: "kept_with_disclosure",
+      "Append-only WORM entries (UPDATE/DELETE blocked by triggers); sensitive metadata is AES-256-GCM encrypted with the per-company Vault audit key and becomes permanently unreadable when that key is destroyed; worm_outbox clears after remote Object-Lock replication.",
+    onOrgDelete: "crypto_shred_key",
     keptReason:
-      "Append-only gateway WORM audit log retained for security and compliance verification. Records opaque path IDs and digests only, with no document text.",
+      "Append-only gateway WORM audit log retained for cryptographic chain verification. Names, emails, filenames, and free-text details are encrypted with the per-company Vault key and become permanently unreadable when the key is destroyed.",
     onMemberRemoval: PRESERVE_AUDIT_DEFAULT,
     onNoteErasure: {
       action: "append_opaque_audit",
@@ -379,7 +379,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     containsDocText: false,
     containsPersonalOrDocText: true,
     personalDataNote:
-      "Actor identifiers in WORM entries are slated for per-organization crypto-shredding in T35-5; no document text is stored.",
+      "Sensitive metadata in WORM entries is encrypted per organization with the Vault audit key (cryptoVersion v1) and permanently crypto-shredded on org deletion; no document text is stored.",
   },
   {
     id: "pg.payments_audit_worm",
@@ -1828,10 +1828,10 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     privateVisibility: "org_shared",
     retention: "pending_legal_audit_retention",
     retentionDescription:
-      "Local WORM is enabled by default for append-only audit logs; retained under compliance audit retention policy with no document text.",
-    onOrgDelete: "kept_with_disclosure",
+      "Local WORM is enabled by default for append-only audit logs; names, emails, filenames, and details are encrypted with the per-company Vault key and become permanently unreadable when that key is destroyed on org deletion.",
+    onOrgDelete: "crypto_shred_key",
     keptReason:
-      "Local append-only WORM audit logs are retained for security and compliance integrity. They record opaque identifiers and contain no document text.",
+      "Local append-only WORM audit logs preserve hash-chain integrity while names, emails, filenames, and details are encrypted with the per-company Vault key and become permanently unreadable when the key is destroyed.",
     onMemberRemoval: PRESERVE_AUDIT_DEFAULT,
     onNoteErasure: {
       action: "append_opaque_audit",
@@ -1840,7 +1840,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     containsDocText: false,
     containsPersonalOrDocText: true,
     personalDataNote:
-      "Audit actor identifiers are slated for per-organization crypto-shredding in T35-5; no document text is recorded.",
+      "Names, emails, filenames, and free-text details in local JSONL/WORM audit logs are encrypted per organization with the Vault audit key (cryptoVersion v1) and permanently crypto-shredded on org deletion; no document text is recorded.",
   },
   {
     id: "fs.host_secrets_sqlite",
@@ -1877,6 +1877,24 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     retentionDescription:
       "All KV v2 versions and metadata are permanently destroyed via DELETE /v1/secret/metadata/... on org deletion.",
     onOrgDelete: "delete",
+    onMemberRemoval: PRESERVE_COMPANY_DEFAULT,
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: false,
+    containsPersonalOrDocText: false,
+  },
+  {
+    id: "vault.hashicorp_audit_key",
+    name: "HashiCorp Vault / OpenBao per-company audit encryption key",
+    category: "connections_and_secrets",
+    storageKind: "vault",
+    location:
+      "secret/data/clawql/orgs/<orgId>/audit-key & secret/metadata/clawql/orgs/<orgId>/audit-key",
+    exportPolicy: "never_export",
+    privateVisibility: "not_applicable",
+    retention: "until_org_delete",
+    retentionDescription:
+      "One random 256-bit AES-GCM key per organization created lazily via cas: 0; all KV v2 versions and metadata are permanently destroyed via DELETE /v1/secret/metadata/... on organization deletion (and re-destroyed on post-restore tombstone replay), crypto-shredding all encrypted audit details.",
+    onOrgDelete: "crypto_shred_key",
     onMemberRemoval: PRESERVE_COMPANY_DEFAULT,
     onNoteErasure: NOT_APPLICABLE_NOTE,
     containsDocText: false,
@@ -1965,10 +1983,10 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     privateVisibility: "org_shared",
     retention: "pending_legal_audit_retention",
     retentionDescription:
-      "Remote Object Lock defaults on Cloud paid and regulated deployments; immutable until configured Object Lock retention expires.",
-    onOrgDelete: "kept_with_disclosure",
+      "Remote Object Lock defaults on Cloud paid and regulated deployments; sensitive metadata is encrypted with the per-company Vault audit key and becomes permanently unreadable when that key is destroyed, while locked objects remain immutable until Object Lock retention expires.",
+    onOrgDelete: "crypto_shred_key",
     keptReason:
-      "Immutable remote Object-Lock audit records remain locked until their compliance retention period ends. They store opaque path IDs and digests only, with no document text.",
+      "Immutable remote Object-Lock audit objects remain locked until retention expires, while names, emails, filenames, and details inside them are encrypted with the per-company Vault key and become permanently unreadable when the key is destroyed.",
     onMemberRemoval: PRESERVE_AUDIT_DEFAULT,
     onNoteErasure: {
       action: "append_opaque_audit",
@@ -1977,7 +1995,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     containsDocText: false,
     containsPersonalOrDocText: true,
     personalDataNote:
-      "Actor identifiers are slated for per-organization crypto-shredding in T35-5; no document text is ever replicated.",
+      "Sensitive metadata replicated to remote Object-Lock WORM is encrypted per organization with the Vault audit key (cryptoVersion v1) and permanently crypto-shredded on org deletion; no document text is ever replicated.",
   },
   {
     id: "obj.team_vault_sync_bucket",
@@ -2350,7 +2368,7 @@ export type KeptOnOrgDeleteDisclosureItem = {
   readonly location: string;
   readonly retention: CompanyDataRetentionCode;
   readonly retentionDescription: string;
-  readonly onOrgDelete: "kept_with_disclosure" | "immutable_tombstone_replay";
+  readonly onOrgDelete: "kept_with_disclosure" | "immutable_tombstone_replay" | "crypto_shred_key";
   readonly keptReason: string;
   readonly containsDocText: boolean;
   readonly containsPersonalOrDocText: boolean;
@@ -2364,9 +2382,13 @@ export type KeptOnOrgDeleteDisclosureItem = {
 export function getKeptOnOrgDeleteDisclosureItems(): readonly KeptOnOrgDeleteDisclosureItem[] {
   const items: KeptOnOrgDeleteDisclosureItem[] = [];
   for (const entry of COMPANY_DATA_REGISTRY) {
+    const includeCryptoShredAudit =
+      entry.onOrgDelete === "crypto_shred_key" &&
+      Boolean(entry.keptReason && entry.keptReason.trim().length > 0);
     if (
       entry.onOrgDelete !== "kept_with_disclosure" &&
-      entry.onOrgDelete !== "immutable_tombstone_replay"
+      entry.onOrgDelete !== "immutable_tombstone_replay" &&
+      !includeCryptoShredAudit
     ) {
       continue;
     }
