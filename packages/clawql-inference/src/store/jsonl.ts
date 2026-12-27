@@ -49,18 +49,19 @@ export class JsonlInferenceStore implements InferenceStore {
     return memory.list(query);
   }
 
-  async getByCorrelationId(correlationId: string): Promise<InferenceRecord[]> {
+  async getByCorrelationId(correlationId: string, orgId?: string): Promise<InferenceRecord[]> {
     const memory = new InMemoryInferenceStore();
     for (const record of await this.load()) {
       await memory.append(record);
     }
-    return memory.getByCorrelationId(correlationId);
+    return memory.getByCorrelationId(correlationId, orgId);
   }
 
   async spendRollup(
     options: {
       since?: Date;
       groupBy?: import("./types.js").SpendGroupBy;
+      orgId?: string;
     } = {}
   ): Promise<SpendRow[]> {
     const memory = new InMemoryInferenceStore();
