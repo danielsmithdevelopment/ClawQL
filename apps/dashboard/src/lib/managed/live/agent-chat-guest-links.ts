@@ -10,7 +10,10 @@ import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import type { DocumentDataPolicy } from "clawql-core/data-policy";
 import { Effect } from "effect";
 
-import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import {
+  appendManagedAuditChainEntryEffect,
+  type AuditActionName,
+} from "@/lib/managed/live/audit-chain";
 import { assertCanAccessAgentChatSessionEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
 import { redactTextForExternalShare } from "@/lib/managed/live/document-external-share";
@@ -438,7 +441,7 @@ function findLinkByTokenHash(
 const sealGuestLinkAuditEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<string | null, never> =>

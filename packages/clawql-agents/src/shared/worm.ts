@@ -6,14 +6,19 @@ import {
   type WORMAppendInput,
   type WORMEntryType,
 } from "clawql-audit";
+import { createConsoleAuditEncryptedEntriesChecker } from "clawql-core";
 import { Effect } from "effect";
 import type { AgentName, AgentSession } from "./types.js";
 
 /** Shared local SQLite WORM layer (MemoryBackend remote stub). */
-export const makeAgentWormLayer = (wormDbPath: string) =>
+export const makeAgentWormLayer = (wormDbPath: string, env: NodeJS.ProcessEnv = process.env) =>
   makeWORMAuditTrailLayer({
     local: new SQLiteBackend({ path: wormDbPath }),
     remote: new MemoryBackend(),
+    orgCrypto: {
+      env,
+      hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(env),
+    },
     retryMaxAttempts: 3,
     retryBackoffMs: 50,
     retryBackoffMultiplier: 2,

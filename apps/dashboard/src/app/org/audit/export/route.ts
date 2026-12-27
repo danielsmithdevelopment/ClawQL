@@ -1,11 +1,12 @@
-import { Effect } from "effect";
+import { Effect, Exit } from "effect";
 
 import { requireManagedAdminSession } from "@/lib/api-auth";
+import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { e2eEnabled } from "@/lib/managed/e2e/world";
 import {
   AuditExportError,
-  refuseAuditExportEffect,
+  buildOrgAuditExportEffect,
 } from "@/lib/managed/live/audit-export";
 import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
@@ -27,16 +28,19 @@ function withNoStore(res: Response): Response {
 }
 
 /**
- * Billing-admin audit chain export (Audit → Export).
- * Not shipped: always 501 with honest copy — never a fake download.
+ * Billing-admin verifiable audit chain export (`GET /org/audit/export`, T35-5).
+ * Enforces billing-admin + fresh sign-in (5 min) + rate limit + audit event.
+ * Default returns `application/zip` containing `manifest.json`,
+ * `entries-decrypted.json`, `audit-chain.raw.jsonl`, and `verify-audit-chain.mjs`.
+ * Pass `?format=json` to receive the bundle as JSON.
  */
 export async function GET(req: Request) {
   if (e2eEnabled()) {
     return json(
       {
-        error: "coming_soon",
+        error: "e2e_unsupported",
         detail:
-          "Audit chain export is not available in the e2e harness — use a managed console session when it ships",
+          "Audit chain export is not available in the e2e harness — use a managed console session.",
         code: "e2e_unsupported",
       },
       { status: 501, headers: NO_STORE },
@@ -53,29 +57,25 @@ export async function GET(req: Request) {
   });
   if (limited) return withNoStore(limited);
 
-  try {
-    const failure = await Effect.runPromise(refuseAuditExportEffect().pipe(Effect.flip));
-    if (!(failure instanceof AuditExportError)) {
-      captureManagedServerError(failure, {
-        route: "/org/audit/export",
-        method: "GET",
-        orgId: auth.session.orgId,
-      });
+  const url = new URL(req.url);
+  const wantJson = url.searchParams.get("format")?.trim().toLowerCase() === "json";
+
+  const exit = await Effect.runPromiseExit(
+    buildOrgAuditExportEffect({ session: auth.session }),
+  );
+  if (Exit.isFailure(exit)) {
+    const failure = firstEffectFailureError(exit.cause);
+    if (failure instanceof AuditExportError) {
       return json(
-        { error: "export_failed", detail: "Audit export failed", code: "export_failed" },
-        { status: 500, headers: NO_STORE },
+        {
+          error: failure.code,
+          detail: failure.message,
+          code: failure.code,
+        },
+        { status: failure.status, headers: NO_STORE },
       );
     }
-    return json(
-      {
-        error: failure.code,
-        detail: failure.message,
-        code: failure.code,
-      },
-      { status: failure.status, headers: NO_STORE },
-    );
-  } catch (cause) {
-    captureManagedServerError(cause, {
+    captureManagedServerError(failure, {
       route: "/org/audit/export",
       method: "GET",
       orgId: auth.session.orgId,
@@ -85,4 +85,18 @@ export async function GET(req: Request) {
       { status: 500, headers: NO_STORE },
     );
   }
+
+  const result = exit.value;
+  if (wantJson) {
+    return json(result.payload, { status: 200, headers: NO_STORE });
+  }
+
+  return new Response(Buffer.from(result.bytes), {
+    status: 200,
+    headers: {
+      "content-type": result.contentType,
+      "content-disposition": `attachment; filename="${result.filename}"`,
+      "cache-control": "no-store",
+    },
+  });
 }

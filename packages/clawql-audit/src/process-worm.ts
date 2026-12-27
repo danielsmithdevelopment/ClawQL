@@ -11,6 +11,7 @@ import {
   defaultWormAgentName,
   defaultWormSessionId,
   wormBackendStatusFromConfig,
+  type CreateWormTrailConfigOptions,
   type WormBackendStatus,
 } from "./env-config.js";
 import { PostgresBackend } from "./storage/postgres.js";
@@ -101,7 +102,8 @@ export const withProcessWormDefaults = (input: WORMAppendInput): Effect.Effect<W
  * Boot the process trail from env (idempotent). Returns null when disabled / failed.
  */
 export const bootProcessWormFromEnvEffect = (
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: CreateWormTrailConfigOptions
 ): Effect.Effect<TrailSvc | null, AuditError> =>
   Effect.gen(function* () {
     if (bootState === "ready") return trailSvc;
@@ -119,7 +121,7 @@ export const bootProcessWormFromEnvEffect = (
     defaultSession = yield* defaultWormSessionId(env);
     defaultAgent = yield* defaultWormAgentName(env);
 
-    const config = yield* createWormTrailConfigFromEnvEffect(env);
+    const config = yield* createWormTrailConfigFromEnvEffect(env, options);
     if (!config) {
       bootState = "disabled";
       trailConfig = null;
@@ -318,10 +320,11 @@ export const recordProcessWormDisabledEffect = (
 
 /** Thin host façade — MCP / Express boot. */
 export async function bootProcessWormFromEnv(
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: CreateWormTrailConfigOptions
 ): Promise<TrailSvc | null> {
   return Effect.runPromise(
-    bootProcessWormFromEnvEffect(env).pipe(Effect.catch(() => Effect.succeed(null)))
+    bootProcessWormFromEnvEffect(env, options).pipe(Effect.catch(() => Effect.succeed(null)))
   );
 }
 

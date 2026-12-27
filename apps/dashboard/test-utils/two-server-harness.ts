@@ -79,6 +79,7 @@ function spawnReplicaNode(input: {
     const child: ChildProcess = spawn(process.execPath, [workerBootScript], {
       cwd: dashboardRoot,
       env: {
+        CLAWQL_DEV_AUDIT_KEY: "two-server-test-shared-dev-audit-key",
         ...input.env,
         CLAWQL_HOME: input.home,
       },

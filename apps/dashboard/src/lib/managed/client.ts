@@ -1999,6 +1999,7 @@ export async function saveManagedSettings(input: {
   timeZone?: string;
   securityContact?: string;
   agentChatRequireOrgVaultCredentials?: boolean;
+  auditLogRetentionDays?: number | null;
 }): Promise<{ ok?: boolean; source?: string }> {
   const res = await fetch("/api/managed/settings", {
     method: "POST",

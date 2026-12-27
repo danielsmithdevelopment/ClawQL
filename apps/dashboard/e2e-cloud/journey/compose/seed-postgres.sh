@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Create WORM + pending tables for the launch journey Postgres.
+# Create WORM, pending, and Postgres JSON state roles/tables for the launch journey Postgres.
 # Owner creates indexes/triggers so the DML-only app roles can boot.
 set -euo pipefail
 
@@ -26,6 +26,24 @@ fi
 
 docker exec -i -e PGPASSWORD=clawql_owner_pw clawql-journey-postgres \
   psql -h 127.0.0.1 -p 5432 -U clawql_owner -d clawql_journey -v ON_ERROR_STOP=1 <<'SQL'
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'clawql_state_admin') THEN
+    CREATE ROLE clawql_state_admin LOGIN PASSWORD 'clawql_state_admin_pw' NOSUPERUSER NOBYPASSRLS CREATEROLE;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'clawql_state_app') THEN
+    CREATE ROLE clawql_state_app LOGIN PASSWORD 'clawql_state_app_pw' NOSUPERUSER NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'clawql_state_system_login') THEN
+    CREATE ROLE clawql_state_system_login LOGIN PASSWORD 'clawql_state_system_pw' NOSUPERUSER NOBYPASSRLS;
+  END IF;
+END
+$$;
+GRANT CONNECT ON DATABASE clawql_journey TO clawql_state_admin, clawql_state_app, clawql_state_system_login;
+GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_admin WITH GRANT OPTION;
+GRANT USAGE ON SCHEMA public TO clawql_state_app, clawql_state_system_login;
+REVOKE CREATE ON SCHEMA public FROM clawql_state_app, clawql_state_system_login;
+
 CREATE TABLE IF NOT EXISTS worm_entries (
   id text PRIMARY KEY,
   chain_index bigint UNIQUE NOT NULL,

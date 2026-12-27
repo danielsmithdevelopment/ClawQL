@@ -19,6 +19,15 @@ import {
   type ExportResult,
 } from "./query/export.js";
 import { DualAckReplicator } from "./replication/dual-ack.js";
+import {
+  encryptWormMetadataForOrgEffect,
+  hasSensitiveWormMetadata,
+  isHostedMultiTenantWormMode,
+  isHostedProductionWormVaultRequired,
+  isWormEntryEncrypted,
+  isWormVaultConfigured,
+  type WormOrgCryptoConfig,
+} from "./org-crypto.js";
 import { startOutboxReconciler, type ReconcilerHandle } from "./replication/reconciler.js";
 import { defaultRetryConfig, type RetryConfig } from "./replication/retry.js";
 import { generateUUIDv7, sealHashChainRecord } from "./seal.js";
@@ -58,6 +67,12 @@ export type WORMAuditTrailConfig = {
    * Set false only in unit tests that assert exact chain indices without the marker.
    */
   writeDialectFixedOnBoot?: boolean;
+  /**
+   * Per-organization AES-256-GCM encryption for sensitive metadata fields in
+   * `worm_entries` and remote S3/R2 WORM objects (T35-5). Auto-enabled when
+   * `VAULT_ADDR` is configured and an entry carries `metadata.orgId`.
+   */
+  orgCrypto?: WormOrgCryptoConfig;
 };
 
 export type WORMAppendOptions = {
@@ -133,6 +148,18 @@ export const makeWORMAuditTrailLayer = (
 ): Layer.Layer<WORMAuditTrailService, AuditError> =>
   Layer.unwrap(
     Effect.gen(function* () {
+      const cryptoEnv = config.orgCrypto?.env ?? process.env;
+      if (
+        isHostedMultiTenantWormMode(cryptoEnv) &&
+        typeof config.orgCrypto?.hasExistingEncryptedEntries !== "function"
+      ) {
+        return yield* Effect.fail(
+          new AuditError({
+            reason:
+              "Hosted multi-tenant mode (CLAWQL_MANAGED_MULTI_TENANT=1) refuses to start WORM trail without orgCrypto.hasExistingEncryptedEntries cross-store lost-key guard wired",
+          })
+        );
+      }
       const tip = yield* config.local.latestEntry();
       const meta = resolveChainMetadata(config.chainMetadata, tip);
       return makeWORMAuditTrailLayerWithMeta(config, meta).pipe(
@@ -252,12 +279,60 @@ const makeWORMAuditTrailLayerWithMeta = (
                 unknown
               >;
               void _dropVia;
+              const entryId = yield* generateUUIDv7();
+              const baseMetadata: Record<string, unknown> = {
+                ...restMeta,
+                appendedVia: options?.appendedVia ?? "process",
+              };
+              const cryptoEnv = config.orgCrypto?.env ?? process.env;
+              const orgIdRaw =
+                typeof baseMetadata.orgId === "string" && baseMetadata.orgId.trim()
+                  ? baseMetadata.orgId.trim()
+                  : config.orgCrypto?.defaultOrgId?.trim() || "";
+              const isSystemDialectMarker =
+                input.type === WORM_DIALECT_FIXED || input.type === WORM_HASH_DIALECT_REPAIRED;
+              const vaultConfigured = isWormVaultConfigured(cryptoEnv);
+              if (
+                !isSystemDialectMarker &&
+                hasSensitiveWormMetadata(baseMetadata) &&
+                isHostedProductionWormVaultRequired(cryptoEnv) &&
+                (config.orgCrypto?.enabled === false || !vaultConfigured || !orgIdRaw)
+              ) {
+                return yield* Effect.fail(
+                  new AuditError({
+                    reason:
+                      "Hosted production WORM refuses plaintext sensitive metadata without Vault org encryption (VAULT_ADDR and orgId required)",
+                  })
+                );
+              }
+              const shouldEncryptOrg =
+                Boolean(orgIdRaw) &&
+                config.orgCrypto?.enabled !== false &&
+                (config.orgCrypto?.enabled === true || vaultConfigured);
+              const finalMetadata = shouldEncryptOrg
+                ? yield* encryptWormMetadataForOrgEffect({
+                    entryId,
+                    orgId: orgIdRaw,
+                    type: input.type,
+                    metadata: baseMetadata,
+                    env: cryptoEnv,
+                    isOrgDeleted: config.orgCrypto?.isOrgDeleted,
+                    hasExistingEncryptedEntries: async (targetOrgId) => {
+                      if (config.orgCrypto?.hasExistingEncryptedEntries) {
+                        if (await config.orgCrypto.hasExistingEncryptedEntries(targetOrgId)) {
+                          return true;
+                        }
+                      }
+                      const localEntries = await Effect.runPromise(config.local.all());
+                      return localEntries.some(
+                        (row) => isWormEntryEncrypted(row) && row.metadata?.orgId === targetOrgId
+                      );
+                    },
+                  })
+                : baseMetadata;
               const stampedInput: WORMAppendInput = {
                 ...input,
-                metadata: {
-                  ...restMeta,
-                  appendedVia: options?.appendedVia ?? "process",
-                },
+                metadata: finalMetadata,
               };
               // C3/C4: reject non-plain objects and ill-formed Unicode before seal.
               try {
@@ -282,7 +357,6 @@ const makeWORMAuditTrailLayerWithMeta = (
               const { entry: final, inserted } = yield* replicator.writeFromTip((prev) => {
                 const nextIndex = prev ? prev.chainIndex + 1 : 0;
                 const serializationVersion = formatAtIndex(meta, nextIndex);
-                const id = Effect.runSync(generateUUIDv7());
                 const writtenAt = new Date().toISOString();
                 // id + writtenAt MUST win over input — callers must not overwrite them.
                 let sealed = Effect.runSync(
@@ -290,7 +364,7 @@ const makeWORMAuditTrailLayerWithMeta = (
                     prev: prev ? { hash: prev.hash, seq: prev.chainIndex } : null,
                     body: {
                       ...stampedInput,
-                      id,
+                      id: entryId,
                       writtenAt,
                     },
                     serializationVersion,
