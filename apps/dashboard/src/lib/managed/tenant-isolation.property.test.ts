@@ -542,9 +542,10 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
               break;
             }
             case "register_device": {
+              const scopedToken = `${op.actor}_${op.token}`;
               const reg = await Effect.runPromise(
                 registerManagedPushDeviceEffect({
-                  token: op.token,
+                  token: scopedToken,
                   platform: "ios",
                   label: op.actor,
                   orgId: op.actor,
@@ -560,6 +561,7 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
               );
               for (const d of listed.devices) {
                 expect(owned[other(op.actor)].devices.has(d.id)).toBe(false);
+                expect(d.label).toBe(op.actor);
               }
               break;
             }
@@ -569,16 +571,17 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
               break;
             }
             case "erase_memory": {
+              const scopedSubject = `${op.actor}:${op.subject}`;
               await Effect.runPromise(
                 eraseManagedMemorySubjectEffect({
-                  subject: op.subject,
+                  subject: scopedSubject,
                   acceptIrreversible: true,
                   acceptAuditKept: true,
                   orgId: op.actor,
                   env,
                 })
               );
-              owned[op.actor].subjects.add(op.subject);
+              owned[op.actor].subjects.add(scopedSubject);
               break;
             }
             case "list_memory": {
@@ -647,13 +650,14 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
             }
             case "write_connection": {
               const home = await homeOf(op.actor);
+              const scopedSourceId = `${op.actor.replace(/_/g, "-")}-${op.sourceId}`;
               await writeCustomSourcesFile(
                 {
                   version: 1,
                   sources: [
                     {
-                      id: op.sourceId,
-                      name: op.sourceId,
+                      id: scopedSourceId,
+                      name: scopedSourceId,
                       kind: "openapi",
                       addedAt: new Date().toISOString(),
                       url: "https://example.com/openapi.json",
@@ -662,7 +666,7 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
                 },
                 home
               );
-              owned[op.actor].connections.add(op.sourceId);
+              owned[op.actor].connections.add(scopedSourceId);
               break;
             }
             case "list_connections": {
@@ -747,7 +751,10 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
           }
         }
       }),
-      { numRuns: 25 }
+      {
+        numRuns: 100,
+        ...(process.env.FC_SEED ? { seed: Number(process.env.FC_SEED) } : {}),
+      }
     );
   }, 120_000);
 
