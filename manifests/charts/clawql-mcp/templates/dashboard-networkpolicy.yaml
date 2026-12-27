@@ -56,6 +56,16 @@ spec:
         - protocol: TCP
           port: {{ .Values.nats.service.clientPort | int }}
     {{- end }}
+    {{- if and .Values.documentPipeline.enabled .Values.documentPipeline.docling.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "clawql-mcp.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: docling
+      ports:
+        - protocol: TCP
+          port: {{ .Values.documentPipeline.docling.service.port | int }}
+    {{- end }}
     {{- if .Values.stores.postgres.enabled }}
     - to:
         - podSelector:

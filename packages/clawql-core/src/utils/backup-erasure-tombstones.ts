@@ -38,6 +38,7 @@ import {
   putBackupObjectEffect,
 } from "./backup-object-store.js";
 import {
+  deletePostgresDocumentJobsAndStagingForNoteEffect,
   deletePostgresOrgStateRowsEffect,
   isPathInsideHome,
   listPostgresErasureTombstonesEffect,
@@ -125,6 +126,8 @@ export type BackupTombstoneReplayReport = {
   readonly pageDirsRemoved: readonly string[];
   readonly postgresEnabled: boolean;
   readonly postgresOrgRowsDeleted: number;
+  readonly postgresDocumentJobsDeleted: number;
+  readonly postgresDocumentStagingDeleted: number;
   readonly postgresSystemRowsDeleted: number;
   readonly postgresSystemRowsScrubbed: number;
   readonly diskPathsRemoved: readonly string[];
@@ -1002,6 +1005,8 @@ export function applyBackupErasureTombstonesEffect(input?: {
 
     const postgresEnabled = Boolean(stateDatabaseUrl(env));
     let postgresOrgRowsDeleted = 0;
+    let postgresDocumentJobsDeleted = 0;
+    let postgresDocumentStagingDeleted = 0;
     let postgresSystemRowsDeleted = 0;
     let postgresSystemRowsScrubbed = 0;
     const diskPathsRemoved: string[] = [];
@@ -1075,10 +1080,12 @@ export function applyBackupErasureTombstonesEffect(input?: {
       });
 
       if (postgresEnabled) {
-        const deletedOrgRows = yield* deletePostgresOrgStateRowsEffect(orgId, env).pipe(
+        const deletedOrg = yield* deletePostgresOrgStateRowsEffect({ orgId, env }).pipe(
           Effect.mapError((err) => wrapError(err.reason, err))
         );
-        postgresOrgRowsDeleted += deletedOrgRows;
+        postgresOrgRowsDeleted += deletedOrg.stateDeleted;
+        postgresDocumentJobsDeleted += deletedOrg.jobsDeleted;
+        postgresDocumentStagingDeleted += deletedOrg.stagingDeleted;
 
         const systemScrub = yield* scrubPostgresSystemStateForErasedOrgEffect(orgId, env).pipe(
           Effect.mapError((err) => wrapError(err.reason, err))
@@ -1305,6 +1312,17 @@ export function applyBackupErasureTombstonesEffect(input?: {
         catch: (cause) => wrapError(`failed to replay erased note tombstone (${notePath})`, cause),
       });
 
+      if (postgresEnabled && orgId) {
+        const docDeleted = yield* deletePostgresDocumentJobsAndStagingForNoteEffect({
+          orgId,
+          notePath,
+          originalRelPath,
+          env,
+        }).pipe(Effect.mapError((err) => wrapError(err.reason, err)));
+        postgresDocumentJobsDeleted += docDeleted.jobsDeleted;
+        postgresDocumentStagingDeleted += docDeleted.stagingDeleted;
+      }
+
       erasedNotesApplied.push({ orgId, notePath, originalRelPath });
     }
 
@@ -1344,6 +1362,8 @@ export function applyBackupErasureTombstonesEffect(input?: {
       pageDirsRemoved,
       postgresEnabled,
       postgresOrgRowsDeleted,
+      postgresDocumentJobsDeleted,
+      postgresDocumentStagingDeleted,
       postgresSystemRowsDeleted,
       postgresSystemRowsScrubbed,
       diskPathsRemoved,

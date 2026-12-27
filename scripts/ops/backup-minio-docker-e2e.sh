@@ -155,7 +155,9 @@ docker run --rm --network host \
       bootstrapStateSchemaAsAdmin,
       encryptAgentSessionThread,
       sealHashChainRecord,
+      upsertPostgresDocumentJob,
       writeJsonObjectFileAtomic,
+      writePostgresDocumentStagingBytes,
     } from "clawql-core";
 
     const home = "/data/clawql";
@@ -211,6 +213,66 @@ docker run --rm --network host \
         seal: (prev) => sealHashChainRecord({ id: `aud_minio_${i}`, orgId: "org_minio_keep", action: "e2e.step", outcome: `ok-${i}`, writtenAt: new Date().toISOString() }, prev.seq + 1, prev.hash),
       });
     }
+
+    // Seed clawql_document_jobs & clawql_document_staging for surviving org, doomed note, and erased org (#1945)
+    const nowIso = new Date().toISOString();
+    await upsertPostgresDocumentJob({
+      orgId: "org_minio_keep",
+      row: {
+        jobId: "job_keep_1",
+        uploaderUserId: "usr_e2e",
+        status: "done",
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        startedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        payload: { id: "job_keep_1", notePath: "Memory/uploads/keep-plan.md", originalPath: `Documents/${keepSha}.pdf` },
+      },
+    });
+    await writePostgresDocumentStagingBytes({
+      orgId: "org_minio_keep",
+      jobId: "job_keep_1",
+      bytes: Buffer.from("KEEP_DOC_STAGING_PAYLOAD"),
+    });
+    await upsertPostgresDocumentJob({
+      orgId: "org_minio_keep",
+      row: {
+        jobId: "job_doomed_note_1",
+        uploaderUserId: "usr_e2e",
+        status: "failed",
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        startedAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        payload: { notePath: "Memory/uploads/doomed-scan.md", originalPath: `Documents/${doomedSha}.pdf` },
+      },
+    });
+    await writePostgresDocumentStagingBytes({
+      orgId: "org_minio_keep",
+      jobId: "job_doomed_note_1",
+      bytes: Buffer.from("DOOMED_NOTE_STAGING_PAYLOAD"),
+    });
+    await upsertPostgresDocumentJob({
+      orgId: "org_minio_erase",
+      row: {
+        jobId: "job_erase_org_1",
+        uploaderUserId: "usr_e2e",
+        status: "waiting",
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        startedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        payload: { notePath: "Memory/uploads/secret.md" },
+      },
+    });
+    await writePostgresDocumentStagingBytes({
+      orgId: "org_minio_erase",
+      jobId: "job_erase_org_1",
+      bytes: Buffer.from("ERASE_ORG_STAGING_PAYLOAD"),
+    });
     console.log("seed-ok");
   '
 
@@ -330,9 +392,11 @@ docker run --rm --network host \
     import {
       agentSessionOrgAad,
       decryptAgentSessionThread,
+      listPostgresDocumentJobs,
       listPostgresJsonStatePathsForOrg,
       loadPostgresAuditChainRecords,
       readJsonObjectFile,
+      readPostgresDocumentStagingBytes,
       verifyHashChain,
       verifyPostgresAuditChainAppendOnlyInvariants,
     } from "clawql-core";
@@ -367,6 +431,28 @@ docker run --rm --network host \
 
     const credits = await readJsonObjectFile(join(home, "Payments/org-credits.json"));
     if (!credits?.orgs?.org_minio_keep || credits?.orgs?.org_minio_erase) throw new Error("org-credits scrub failed");
+
+    // #1945 clawql_document_jobs & clawql_document_staging assertions on 2nd restored Postgres server
+    const keepJobs = await listPostgresDocumentJobs({ orgId: "org_minio_keep" });
+    if (keepJobs.length !== 1 || keepJobs[0]?.id !== "job_keep_1") {
+      throw new Error(`Expected only surviving job_keep_1 for org_minio_keep, got: ${JSON.stringify(keepJobs)}`);
+    }
+    const keepStaging = await readPostgresDocumentStagingBytes({ orgId: "org_minio_keep", jobId: "job_keep_1" });
+    if (!keepStaging || Buffer.from(keepStaging).toString("utf8") !== "KEEP_DOC_STAGING_PAYLOAD") {
+      throw new Error("Surviving org clawql_document_staging bytes missing or corrupted after restore");
+    }
+    const doomedNoteStaging = await readPostgresDocumentStagingBytes({ orgId: "org_minio_keep", jobId: "job_doomed_note_1" });
+    if (doomedNoteStaging !== null) {
+      throw new Error("Erased note clawql_document_staging row resurrected after replay");
+    }
+    const eraseOrgJobs = await listPostgresDocumentJobs({ orgId: "org_minio_erase" });
+    if (eraseOrgJobs.length !== 0) {
+      throw new Error(`Erased org still has clawql_document_jobs rows: ${JSON.stringify(eraseOrgJobs)}`);
+    }
+    const eraseOrgStaging = await readPostgresDocumentStagingBytes({ orgId: "org_minio_erase", jobId: "job_erase_org_1" });
+    if (eraseOrgStaging !== null) {
+      throw new Error("Erased org still has clawql_document_staging bytes after replay");
+    }
 
     console.log("ALL 2ND-POSTGRES S3 DOCKER RESTORE ASSERTIONS PASSED");
   '

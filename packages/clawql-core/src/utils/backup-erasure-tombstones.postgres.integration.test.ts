@@ -29,14 +29,18 @@ import {
   CLAWQL_AUDIT_CHAIN_TABLE,
   acquireStatePostgresTestLock,
   appendPostgresAuditChainRecord,
+  listPostgresDocumentJobs,
   listPostgresJsonStatePaths,
   listPostgresJsonStatePathsForOrg,
   loadPostgresAuditChainRecords,
   queryStateAsRoleForTests,
+  readPostgresDocumentStagingBytes,
   releaseStatePostgresTestLock,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
   truncateStateTableForTests,
+  upsertPostgresDocumentJob,
+  writePostgresDocumentStagingBytes,
 } from "./postgres-json-state.js";
 
 const dbUrl = stateDatabaseUrl();
@@ -192,6 +196,76 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
         { env }
       );
 
+      // Seed clawql_document_jobs & clawql_document_staging for both orgs (including a doomed-note job in org_keep)
+      const nowIso = new Date().toISOString();
+      await upsertPostgresDocumentJob({
+        orgId: "org_keep",
+        row: {
+          jobId: "job_keep_survive",
+          uploaderUserId: "usr_1",
+          status: "done",
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          startedAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          payload: {
+            id: "job_keep_survive",
+            notePath: "Memory/uploads/surviving.md",
+            filename: "surviving.pdf",
+          },
+        },
+        env,
+      });
+      await writePostgresDocumentStagingBytes({
+        orgId: "org_keep",
+        jobId: "job_keep_survive",
+        bytes: Buffer.from("KEEP_STAGING_BYTES"),
+        env,
+      });
+      await upsertPostgresDocumentJob({
+        orgId: "org_keep",
+        row: {
+          jobId: "job_keep_doomed_note",
+          uploaderUserId: "usr_1",
+          status: "failed",
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          startedAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          payload: { notePath: "Memory/uploads/doomed-note.md", filename: "doomed.pdf" },
+        },
+        env,
+      });
+      await writePostgresDocumentStagingBytes({
+        orgId: "org_keep",
+        jobId: "job_keep_doomed_note",
+        bytes: Buffer.from("DOOMED_NOTE_STAGING_BYTES"),
+        env,
+      });
+      await upsertPostgresDocumentJob({
+        orgId: "org_gone",
+        row: {
+          jobId: "job_gone_org",
+          uploaderUserId: "usr_1",
+          status: "waiting",
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          startedAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          payload: { notePath: "Memory/uploads/gone-org-note.md", filename: "gone.pdf" },
+        },
+        env,
+      });
+      await writePostgresDocumentStagingBytes({
+        orgId: "org_gone",
+        jobId: "job_gone_org",
+        bytes: Buffer.from("GONE_ORG_STAGING_BYTES"),
+        env,
+      });
+
       // Hash-chained clawql_audit_chain entries for both orgs
       await appendPostgresAuditChainRecord({
         orgId: "org_keep",
@@ -249,11 +323,34 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
       expect(report.auditChainPreserved).toBe(true);
       expect(report.erasedOrgsApplied).toEqual(["org_gone"]);
       expect(report.postgresOrgRowsDeleted).toBe(2);
+      expect(report.postgresDocumentJobsDeleted).toBe(2);
+      expect(report.postgresDocumentStagingDeleted).toBe(2);
       expect(report.postgresSystemRowsDeleted).toBe(1);
       expect(report.postgresSystemRowsScrubbed).toBe(3);
 
-      // org_gone must be completely gone from clawql_state & disk
+      // org_gone must be completely gone from clawql_state, clawql_document_jobs, clawql_document_staging, & disk
       expect(await listPostgresJsonStatePathsForOrg("org_gone", env)).toEqual([]);
+      expect(await listPostgresDocumentJobs({ orgId: "org_gone", env })).toEqual([]);
+      expect(
+        await readPostgresDocumentStagingBytes({ orgId: "org_gone", jobId: "job_gone_org", env })
+      ).toBeNull();
+      // org_keep keeps its surviving doc job & staging while its erased-note doc job & staging are purged
+      const keepJobs = await listPostgresDocumentJobs({ orgId: "org_keep", env });
+      expect(keepJobs.map((j) => j.id)).toEqual(["job_keep_survive"]);
+      const keepStagingBytes = await readPostgresDocumentStagingBytes({
+        orgId: "org_keep",
+        jobId: "job_keep_survive",
+        env,
+      });
+      expect(keepStagingBytes).not.toBeNull();
+      expect(Buffer.from(keepStagingBytes!).toString("utf8")).toBe("KEEP_STAGING_BYTES");
+      expect(
+        await readPostgresDocumentStagingBytes({
+          orgId: "org_keep",
+          jobId: "job_keep_doomed_note",
+          env,
+        })
+      ).toBeNull();
       const allPaths = await listPostgresJsonStatePaths(env);
       expect(allPaths.some((p) => p.includes("org_gone"))).toBe(false);
       expect(await exists(join(restoredHome, "orgs", "org_gone"))).toBe(false);

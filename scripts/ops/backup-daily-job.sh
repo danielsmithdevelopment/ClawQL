@@ -64,6 +64,8 @@ cat >"${STAGE}/manifest.json" <<EOF
     "postgres:clawql_state",
     "postgres:clawql_audit_chain",
     "postgres:clawql_erasure_tombstones",
+    "postgres:clawql_document_jobs",
+    "postgres:clawql_document_staging",
     "postgres:roles-rls-triggers",
     "home:orgs/*/Memory",
     "home:orgs/*/Documents",

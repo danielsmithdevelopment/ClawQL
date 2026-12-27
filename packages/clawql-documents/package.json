@@ -33,6 +33,16 @@
       "import": "./dist/archive/archive-store.js",
       "require": "./dist/archive/archive-store.cjs"
     },
+    "./office": {
+      "types": "./dist/office/ooxml-extract.d.ts",
+      "import": "./dist/office/ooxml-extract.js",
+      "require": "./dist/office/ooxml-extract.cjs"
+    },
+    "./docling": {
+      "types": "./dist/docling/docling-client.d.ts",
+      "import": "./dist/docling/docling-client.js",
+      "require": "./dist/docling/docling-client.cjs"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

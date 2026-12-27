@@ -904,7 +904,7 @@ async function main(): Promise<void> {
       env: srcEnv,
     });
     await rm(join(sourceHome, "orgs", ERASE_ORG), { recursive: true, force: true });
-    await deletePostgresOrgStateRows(ERASE_ORG, srcEnv);
+    await deletePostgresOrgStateRows({ orgId: ERASE_ORG, env: srcEnv });
     await scrubPostgresSystemStateForErasedOrg(ERASE_ORG, srcEnv);
 
     // Prove encrypted tombstones file on disk hides orgId & notePath

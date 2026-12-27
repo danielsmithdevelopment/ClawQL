@@ -261,6 +261,18 @@ spec:
             - name: VAULT_KUBERNETES_AUTH_MOUNT
               value: {{ $vaultK8s.mount | default "kubernetes" | quote }}
             {{- end }}
+            {{- if and .Values.documentPipeline.enabled .Values.documentPipeline.docling.enabled }}
+            - name: DOCLING_BASE_URL
+              value: "http://{{ include "clawql-mcp.doclingName" . }}:{{ .Values.documentPipeline.docling.service.port }}"
+            {{- if or .Values.documentPipeline.docling.auth.existingSecret (ne (.Values.documentPipeline.docling.auth.apiKey | default "") "") }}
+            - name: DOCLING_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (include "clawql-mcp.documentPipelineSecretName" .) .Values.documentPipeline.docling.auth.existingSecret | quote }}
+                  key: DOCLING_API_KEY
+                  optional: true
+            {{- end }}
+            {{- end }}
             {{- if $managedOn }}
             - name: CLAWQL_CONSOLE_SURFACE
               value: "managed"

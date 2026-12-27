@@ -1,0 +1,162 @@
+/**
+ * Wire tests for `/api/managed/documents` and `/api/managed/documents/jobs` (T44).
+ */
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { createOrg } from "clawql-payments";
+import { Effect } from "effect";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { processNextDocumentJobEffect } from "@/lib/managed/live/document-jobs";
+import type { ManagedSession } from "@/lib/managed/session";
+
+const cleanupDirs: string[] = [];
+
+const testSession: ManagedSession = {
+  mode: "mock",
+  userId: "user_wire_alice",
+  orgId: "org_wire_docs",
+  orgName: "org_wire_docs",
+  planLabel: "Team plan",
+  initials: "AW",
+  email: "alice@wire.example",
+  displayName: "Alice Wire",
+  role: "Org admin",
+};
+
+vi.mock("@/lib/console-surface", () => ({
+  isManagedConsole: () => true,
+}));
+
+vi.mock("@/lib/api-auth", () => ({
+  requireManagedOrgSession: async () => ({ ok: true as const, session: testSession }),
+}));
+
+vi.mock("@/lib/managed/rate-limit", () => ({
+  enforceManagedRateLimitAsync: async () => null,
+}));
+
+afterEach(async () => {
+  while (cleanupDirs.length > 0) {
+    const dir = cleanupDirs.pop()!;
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+describe("/api/managed/documents + /jobs wire routes (T44)", () => {
+  it("supports multi-file upload, job status/cancel, paginated GET, and full DELETE", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-t44-wire-"));
+    cleanupDirs.push(home);
+
+    const prevHome = process.env.CLAWQL_HOME;
+    const prevMt = process.env.CLAWQL_MANAGED_MULTI_TENANT;
+    const prevDs = process.env.CLAWQL_MANAGED_DATA_SOURCE;
+    const prevDb = process.env.CLAWQL_MEMORY_DB;
+    const prevStateDb = process.env.CLAWQL_STATE_DATABASE_URL;
+    const prevBilling = process.env.CLAWQL_HOSTED_BILLING;
+
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
+    process.env.CLAWQL_MEMORY_DB = "0";
+    process.env.CLAWQL_HOSTED_BILLING = "0";
+    delete process.env.CLAWQL_STATE_DATABASE_URL;
+
+    try {
+      await createOrg(
+        {
+          orgId: testSession.orgId,
+          billingAdminTenantId: testSession.userId,
+          planId: "internal",
+        },
+        { ...process.env, CLAWQL_CREDITS_ENABLED: "1" }
+      );
+      const { GET, POST, DELETE } = await import("./route");
+      const jobsRoute = await import("./jobs/route");
+
+      // Multi-file upload (2 valid files + 1 disallowed type)
+      const form = new FormData();
+      form.set("visibility", "org");
+      form.set("localOnly", "1");
+      form.append("files", new File(["Hello document one."], "one.txt", { type: "text/plain" }));
+      form.append("files", new File(["# Heading\nMarkdown two."], "two.md", { type: "text/markdown" }));
+      form.append("files", new File(["nope"], "bad.exe", { type: "application/octet-stream" }));
+
+      const postRes = await POST(
+        new Request("http://127.0.0.1/api/managed/documents", { method: "POST", body: form })
+      );
+      expect(postRes.status).toBe(202);
+      const posted = (await postRes.json()) as {
+        ok: boolean;
+        jobs: Array<{ id: string; filename: string }>;
+        rejected: Array<{ filename: string; error: string }>;
+      };
+      expect(posted.ok).toBe(true);
+      expect(posted.jobs.length).toBe(2);
+      expect(posted.rejected.length).toBe(1);
+
+      // Drain and wait for background workers started by POST to finish settling.
+      for (let i = 0; i < 40; i++) {
+        await Effect.runPromise(
+          processNextDocumentJobEffect({ orgId: testSession.orgId, env: process.env })
+        );
+        const jRes = await jobsRoute.GET(
+          new Request("http://127.0.0.1/api/managed/documents/jobs")
+        );
+        const jBody = (await jRes.json()) as { jobs: Array<{ status: string }> };
+        if (jBody.jobs.length === 2 && jBody.jobs.every((j) => j.status === "ready")) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 50));
+      }
+
+      const listRes = await GET(
+        new Request("http://127.0.0.1/api/managed/documents?offset=0&limit=50")
+      );
+      expect(listRes.status).toBe(200);
+      const listed = (await listRes.json()) as {
+        total: number;
+        documents: Array<{ id: string; name: string; notePath: string | null; cloudModelsLabel: string }>;
+      };
+      expect(listed.total).toBe(2);
+      expect(listed.documents.every((d) => d.cloudModelsLabel === "Local only")).toBe(true);
+
+      const jobsGet = await jobsRoute.GET(
+        new Request("http://127.0.0.1/api/managed/documents/jobs")
+      );
+      expect(jobsGet.status).toBe(200);
+
+      // Delete first document completely
+      const target = listed.documents[0]!;
+      const delRes = await DELETE(
+        new Request("http://127.0.0.1/api/managed/documents", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: target.id, notePath: target.notePath }),
+        })
+      );
+      expect(delRes.status).toBe(200);
+
+      const listAfter = await GET(
+        new Request("http://127.0.0.1/api/managed/documents?offset=0&limit=50")
+      );
+      const afterBody = (await listAfter.json()) as { total: number };
+      expect(afterBody.total).toBe(1);
+    } finally {
+      if (prevHome === undefined) delete process.env.CLAWQL_HOME;
+      else process.env.CLAWQL_HOME = prevHome;
+      if (prevMt === undefined) delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+      else process.env.CLAWQL_MANAGED_MULTI_TENANT = prevMt;
+      if (prevDs === undefined) delete process.env.CLAWQL_MANAGED_DATA_SOURCE;
+      else process.env.CLAWQL_MANAGED_DATA_SOURCE = prevDs;
+      if (prevDb === undefined) delete process.env.CLAWQL_MEMORY_DB;
+      else process.env.CLAWQL_MEMORY_DB = prevDb;
+      if (prevBilling === undefined) delete process.env.CLAWQL_HOSTED_BILLING;
+      else process.env.CLAWQL_HOSTED_BILLING = prevBilling;
+      if (prevStateDb === undefined) delete process.env.CLAWQL_STATE_DATABASE_URL;
+      else process.env.CLAWQL_STATE_DATABASE_URL = prevStateDb;
+    }
+  });
+});

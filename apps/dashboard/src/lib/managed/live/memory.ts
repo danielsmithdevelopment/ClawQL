@@ -49,10 +49,12 @@ export type ManagedMemoryResult = {
   readonly badgeTone: "neutral" | "ok" | "warn";
   /** Visible IFC / taint labels (org members keep read access; labels must not be stripped). */
   readonly labels: readonly string[];
-  /** T16: present when the note has a stored original document under Documents/. */
+  /** T16 / T44: present when the note has a stored original document under Documents/. */
   readonly originalAvailable?: boolean;
   readonly originalExt?: string | null;
   readonly originalFilename?: string | null;
+  readonly fromScan?: boolean;
+  readonly pageImageCount?: number;
 };
 export type ManagedMemoryField = (typeof MEMORY_FIELDS)[number];
 export type ManagedMemoryUpload = ManagedMemoryUploadRecord | (typeof MEMORY_UPLOADS)[number];
@@ -203,7 +205,12 @@ const listLiveVaultResultsEffect = (input: {
     });
     const uploadsByNotePath = new Map<
       string,
-      { readonly originalExt: string | null; readonly originalFilename: string }
+      {
+        readonly originalExt: string | null;
+        readonly originalFilename: string;
+        readonly fromScan: boolean;
+        readonly pageImageCount: number;
+      }
     >();
     if (input.orgId?.trim()) {
       const uploads = yield* readManagedMemoryUploadRecordsEffect({
@@ -217,6 +224,8 @@ const listLiveVaultResultsEffect = (input: {
         uploadsByNotePath.set(row.notePath, {
           originalExt: dot >= 0 ? row.originalPath.slice(dot).toLowerCase() : null,
           originalFilename: row.file,
+          fromScan: Boolean(row.fromScan || row.needsTextRecognition),
+          pageImageCount: row.pageImageCount ?? 0,
         });
       }
     }
@@ -230,6 +239,8 @@ const listLiveVaultResultsEffect = (input: {
               originalAvailable: true,
               originalExt: orig.originalExt,
               originalFilename: orig.originalFilename,
+              ...(orig.fromScan ? { fromScan: true } : {}),
+              ...(orig.pageImageCount > 0 ? { pageImageCount: orig.pageImageCount } : {}),
             }
           : base;
       }),
@@ -306,6 +317,8 @@ export const getManagedMemoryEffect = (
     let originalAvailable = false;
     let originalExt: string | null = null;
     let originalFilename: string | null = null;
+    let fromScan = false;
+    let pageImageCount = 0;
     if (input.orgId?.trim()) {
       const uploads = yield* readManagedMemoryUploadRecordsEffect({
         orgId: input.orgId,
@@ -319,12 +332,22 @@ export const getManagedMemoryEffect = (
         const dot = matched.originalPath.lastIndexOf(".");
         originalExt = dot >= 0 ? matched.originalPath.slice(dot).toLowerCase() : null;
         originalFilename = matched.file;
+        fromScan = Boolean(matched.fromScan || matched.needsTextRecognition);
+        pageImageCount = matched.pageImageCount ?? 0;
       }
     }
     return {
       result: {
         ...vaultToResult(note),
-        ...(originalAvailable ? { originalAvailable: true, originalExt, originalFilename } : {}),
+        ...(originalAvailable
+          ? {
+              originalAvailable: true,
+              originalExt,
+              originalFilename,
+              ...(fromScan ? { fromScan: true } : {}),
+              ...(pageImageCount > 0 ? { pageImageCount } : {}),
+            }
+          : {}),
       },
       fields: [],
     } satisfies Detail;

@@ -40,6 +40,7 @@ export function MemoryPage() {
   const searchParams = useSearchParams();
   const initialQ = searchParams.get("q")?.trim() ?? "";
   const initialNote = searchParams.get("note")?.trim() ?? "";
+  const initialLocation = searchParams.get("loc")?.trim() ?? "";
   const initialPageRaw = Number.parseInt(searchParams.get("page")?.trim() ?? "", 10);
   const initialPage =
     Number.isFinite(initialPageRaw) && initialPageRaw >= 1 ? initialPageRaw : null;
@@ -464,7 +465,37 @@ export function MemoryPage() {
                       ))}
                     </ul>
                   ) : null}
+                  {initialLocation && selected.id === initialNote ? (
+                    <p
+                      className="mt-2 inline-block rounded border border-sky-200 bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-900"
+                      data-testid="memory-source-location"
+                    >
+                      Source location: {initialLocation}
+                    </p>
+                  ) : null}
+                  {selected.fromScan ? (
+                    <p
+                      className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-900"
+                      data-testid="memory-scan-notice"
+                    >
+                      Read from a scan. Check the original.
+                    </p>
+                  ) : null}
                   <p className="mt-3 text-sm text-slate-700">{selected.summary}</p>
+                  {selected.fromScan && (selected.pageImageCount ?? 0) > 0 ? (
+                    <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                      <p className="mb-1 text-xs font-medium text-slate-600">
+                        Scan page picture (Page {initialPage ?? 1})
+                      </p>
+                      {/* eslint-disable-next-line @next/next/no-img-element -- authenticated org-scoped binary route */}
+                      <img
+                        src={`/api/managed/documents/original?notePath=${encodeURIComponent(selected.id)}&pageImage=${initialPage ?? 1}`}
+                        alt={`Scanned source page ${initialPage ?? 1}`}
+                        className="max-h-96 rounded border border-slate-200 bg-white"
+                        data-testid="memory-scan-page-image"
+                      />
+                    </div>
+                  ) : null}
                   {selected.originalAvailable && selected.originalExt === ".pdf" ? (
                     <PdfSourceViewer
                       notePath={selected.id}

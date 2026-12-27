@@ -780,6 +780,13 @@ documentPipeline:
       limits:
         cpu: "2"
         memory: 6Gi
+    # T44 untrusted-file isolation: non-root, read-only rootfs, deny all egress (no internet/DB/keys).
+    networkPolicy:
+      enabled: true
+    limits:
+      maxFileSizeBytes: 52428800
+      maxPages: 500
+      maxDocumentTimeoutSeconds: 120
     auth:
       apiKey: ""
       existingSecret: ""
