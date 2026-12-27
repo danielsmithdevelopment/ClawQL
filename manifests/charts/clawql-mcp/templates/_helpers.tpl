@@ -605,6 +605,23 @@ app.kubernetes.io/component: uptime-kuma
 app.kubernetes.io/component: uptime-kuma
 {{- end }}
 
+{{/*
+Shared CLAWQL_WORM_POSTGRES_URL env fragment (T35-5 follow-up).
+Injected identically into BOTH gateway (deployment.yaml) and console (dashboard-deployment.yaml)
+from the single top-level Values.wormPostgresUrlExistingSecret so the console lost-key check
+always sees the exact same Postgres worm_entries store as the gateway.
+*/}}
+{{- define "clawql-mcp.wormPostgresUrlEnv" -}}
+{{- $wormPgSecret := .Values.wormPostgresUrlExistingSecret | default dict -}}
+{{- if trim ($wormPgSecret.name | default "") -}}
+- name: CLAWQL_WORM_POSTGRES_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ $wormPgSecret.name | quote }}
+      key: {{ $wormPgSecret.key | default "wormPostgresUrl" | quote }}
+{{- end -}}
+{{- end }}
+
 {{/* Hosted console Vault address. Empty managed.vaultAddr uses the in-cluster Vault service. */}}
 {{- define "clawql-mcp.dashboardManagedVaultAddr" -}}
 {{- $managed := .Values.dashboard.managed | default dict -}}
