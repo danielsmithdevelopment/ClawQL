@@ -60,12 +60,69 @@ function warnKeywordOnlyIgnored(setting: string): void {
   );
 }
 
+const truthyEnv = (raw: string | undefined): boolean => {
+  const v = (raw ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+};
+
+function isHostedMultiTenantMemoryEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return truthyEnv(env.CLAWQL_MANAGED_MULTI_TENANT);
+}
+
+function isPostgresVectorBackendValue(raw: string | undefined): boolean {
+  const v = raw?.trim().toLowerCase();
+  return v === "postgres" || v === "postgresql" || v === "pg" || v === "pgvector";
+}
+
+/**
+ * Fail closed in hosted multi-tenant mode when Postgres vector/cuckoo/merkle storage
+ * is configured (`clawql_memory_chunk_vector`, `clawql_cuckoo_chunk_membership`,
+ * `clawql_vault_merkle` are not tenant-isolated).
+ */
+export function assertHostedMemoryVectorBackendAllowed(env: NodeJS.ProcessEnv = process.env): void {
+  if (!isHostedMultiTenantMemoryEnv(env)) return;
+  if (isPostgresVectorBackendValue(env.CLAWQL_VECTOR_BACKEND)) {
+    throw new Error(
+      "CLAWQL_VECTOR_BACKEND=postgres is refused when CLAWQL_MANAGED_MULTI_TENANT=1: " +
+        "clawql_memory_chunk_vector, clawql_cuckoo_chunk_membership, and clawql_vault_merkle " +
+        "are shared single-tenant tables without org_id isolation. Refusing to start."
+    );
+  }
+  if (env.CLAWQL_MEMORY_PG_URL?.trim()) {
+    throw new Error(
+      "CLAWQL_MEMORY_PG_URL is refused when CLAWQL_MANAGED_MULTI_TENANT=1: " +
+        "clawql_memory_chunk_vector, clawql_cuckoo_chunk_membership, and clawql_vault_merkle " +
+        "are shared single-tenant tables without org_id isolation. Refusing to start."
+    );
+  }
+  if (env.CLAWQL_VECTOR_DATABASE_URL?.trim()) {
+    throw new Error(
+      "CLAWQL_VECTOR_DATABASE_URL is refused when CLAWQL_MANAGED_MULTI_TENANT=1: " +
+        "clawql_memory_chunk_vector, clawql_cuckoo_chunk_membership, and clawql_vault_merkle " +
+        "are shared single-tenant tables without org_id isolation. Refusing to start."
+    );
+  }
+}
+
+export function assertHostedMemoryVectorBackendAllowedEffect(
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<void, MemoryError> {
+  return Effect.try({
+    try: () => assertHostedMemoryVectorBackendAllowed(env),
+    catch: (cause) =>
+      new MemoryError({
+        reason: cause instanceof Error ? cause.message : String(cause),
+        cause,
+      }),
+  });
+}
+
 /**
  * Vector store selection. Default **`sqlite`**.
  * `off` is ignored unless {@link allowKeywordOnlyMemory} is set.
  */
-export function vectorBackend(): VectorBackend {
-  const v = process.env.CLAWQL_VECTOR_BACKEND?.trim().toLowerCase();
+export function vectorBackend(env: NodeJS.ProcessEnv = process.env): VectorBackend {
+  const v = env.CLAWQL_VECTOR_BACKEND?.trim().toLowerCase();
   if (!v) return "sqlite";
   if (v === "off" || v === "0" || v === "false" || v === "none") {
     if (allowKeywordOnlyMemory()) return "off";
@@ -73,7 +130,7 @@ export function vectorBackend(): VectorBackend {
     return "sqlite";
   }
   if (v === "sqlite" || v === "sql") return "sqlite";
-  if (v === "postgres" || v === "postgresql" || v === "pg" || v === "pgvector") return "postgres";
+  if (isPostgresVectorBackendValue(v)) return "postgres";
   return "sqlite";
 }
 
@@ -83,15 +140,21 @@ let warnedEmbeddingProvider = false;
 /**
  * **Runtime** vector store: same as {@link vectorBackend} except when env requests **postgres**
  * but **`CLAWQL_VECTOR_DATABASE_URL`** is unset — then we use **sqlite** vectors in **`memory.db`**.
+ * Refuses to run when hosted multi-tenant mode configures Postgres vectors.
  */
-export function effectiveVectorBackend(): VectorBackend {
-  const b = vectorBackend();
+export function effectiveVectorBackend(env: NodeJS.ProcessEnv = process.env): VectorBackend {
+  assertHostedMemoryVectorBackendAllowed(env);
+  const b = vectorBackend(env);
   if (b === "off") return "off";
   // pgvector queries key only by vault-relative document_path, with no org column.
-  if (b === "postgres" && isMemoryMultiTenantMode()) {
+  if (b === "postgres" && isMemoryMultiTenantMode(env)) {
     return "sqlite";
   }
-  if (b === "postgres" && !process.env.CLAWQL_VECTOR_DATABASE_URL?.trim()) {
+  if (
+    b === "postgres" &&
+    !env.CLAWQL_VECTOR_DATABASE_URL?.trim() &&
+    !env.CLAWQL_MEMORY_PG_URL?.trim()
+  ) {
     if (!warnedPostgresFallbackToSqlite) {
       warnedPostgresFallbackToSqlite = true;
       console.warn(

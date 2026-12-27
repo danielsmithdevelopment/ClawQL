@@ -541,6 +541,10 @@ async function removeDiskPathIfExists(absPath: string, removed: string[]): Promi
  * Delete file-mode system-level terminal cleanup index markers under
  * `$CLAWQL_HOME/Dashboard/agent-chat-terminal-cleanup-index/*.json` whose JSON
  * `orgId` matches the erased organization.
+ *
+ * `ENOENT` (missing directory or concurrently removed marker) is treated as
+ * already gone; any other filesystem or parse error is reported so a failed
+ * delete never counts as done.
  */
 export async function removeDiskTerminalCleanupIndexForOrg(
   targetHome: string,
@@ -555,9 +559,14 @@ export async function removeDiskTerminalCleanupIndexForOrg(
     entries = await readdir(idxDir);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
-    throw err;
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new BackupErasureTombstoneError({
+      reason: `failed to read terminal cleanup index directory ${idxDir}: ${detail}`,
+      cause: err,
+    });
   }
   let count = 0;
+  const failures: Array<{ readonly path: string; readonly error: unknown }> = [];
   for (const name of entries) {
     if (!name.endsWith(".json")) continue;
     const abs = join(idxDir, name);
@@ -572,7 +581,23 @@ export async function removeDiskTerminalCleanupIndexForOrg(
       }
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+      failures.push({ path: abs, error: err });
     }
+  }
+  if (failures.length > 0) {
+    const summary = failures
+      .map((f) => `${f.path}: ${f.error instanceof Error ? f.error.message : String(f.error)}`)
+      .join("; ");
+    throw new BackupErasureTombstoneError({
+      reason: `failed to clean ${failures.length} terminal cleanup index entr${failures.length === 1 ? "y" : "ies"} for org ${orgId}: ${summary}`,
+      cause:
+        failures.length === 1
+          ? failures[0]!.error
+          : new AggregateError(
+              failures.map((f) => f.error),
+              summary
+            ),
+    });
   }
   return count;
 }

@@ -48,6 +48,7 @@ export {
   deletePostgresPreviewFrame,
   dropStateTableForTests,
   getPostgresDocumentJob,
+  hasActivePostgresDocumentJobForHash,
   listPostgresDocumentJobs,
   listPostgresDocumentStagingPageNumbers,
   listPostgresOrgsWithExpiredFailedDocumentStaging,
