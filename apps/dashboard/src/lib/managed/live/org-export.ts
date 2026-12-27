@@ -48,6 +48,7 @@ import {
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
+  updateJsonObject,
   writeJsonObjectFileAtomic,
   type CompanyDataStoreEntry,
 } from "clawql-core";
@@ -155,6 +156,7 @@ export type OrgExportOmittedCategory =
   | "exports"
   | "private_index"
   | "admin_only_in_self_scope"
+  | "ownerless_legacy_chat"
   | "unreferenced_original"
   | "unallowlisted";
 
@@ -213,6 +215,7 @@ export type OrgExportReport = {
   readonly omittedPaths: readonly string[];
   readonly omittedCategories: Readonly<Record<string, number>>;
   readonly omittedOtherMembersPrivateItems: OrgExportOmittedPrivateCounts;
+  readonly omittedOwnerlessLegacyChats: number;
   readonly skippedUnreadable: readonly OrgExportSkippedFile[];
   readonly notes: readonly string[];
 };
@@ -277,10 +280,12 @@ export type OrgExportDownloadHandle = {
 export type OrgExportDeps = {
   readonly readJsonObjectFile?: typeof readJsonObjectFile;
   readonly writeJsonObjectFileAtomic?: typeof writeJsonObjectFileAtomic;
+  readonly updateJsonObject?: typeof updateJsonObject;
   readonly listPostgresJsonStatePathsForOrg?: typeof listPostgresJsonStatePathsForOrg;
   readonly readDocumentJobsEffect?: typeof readDocumentJobsEffect;
   readonly getOrg?: typeof getOrg;
   readonly listManagedAuditEffect?: typeof listManagedAuditEffect;
+  readonly heartbeatIntervalMs?: number;
 };
 
 export class OrgExportError extends Error {
@@ -1896,10 +1901,25 @@ async function streamOrgExportToEncryptedDisk(input: {
     includedCounts.uncompressedBytes += byteLength;
   };
 
+  let heartbeatStopped = false;
+  let inFlightHeartbeat: Promise<void> | null = null;
+  const heartbeatIntervalMs =
+    deps?.heartbeatIntervalMs !== undefined && deps.heartbeatIntervalMs > 0
+      ? deps.heartbeatIntervalMs
+      : ORG_EXPORT_HEARTBEAT_INTERVAL_MS;
   const heartbeatTimer = onHeartbeat
     ? setInterval(() => {
-        void onHeartbeat().catch(() => undefined);
-      }, ORG_EXPORT_HEARTBEAT_INTERVAL_MS)
+        if (heartbeatStopped || inFlightHeartbeat) return;
+        inFlightHeartbeat = (async () => {
+          try {
+            await onHeartbeat();
+          } catch {
+            // heartbeat writes are best-effort; never interrupt export completion
+          } finally {
+            inFlightHeartbeat = null;
+          }
+        })();
+      }, heartbeatIntervalMs)
     : null;
   heartbeatTimer?.unref?.();
 
@@ -2436,6 +2456,8 @@ async function streamOrgExportToEncryptedDisk(input: {
     }
 
     // 8b. Export Legacy Local Chats (`state.org.legacy_chats`: `Dashboard/chats/index.json` & `Dashboard/chats/threads/<id>/meta.json`)
+    // In member self-export (`scope: "self"`), ownerless legacy chats are EXCLUDED and counted in `omittedOwnerlessLegacyChats`.
+    const omittedOwnerlessLegacyChatIds = new Set<string>();
     const legacyThreadMetaRels = new Set<string>(diskLegacyChatThreadRels);
     for (const rel of pgOrgRelPaths) {
       if (LEGACY_CHAT_THREAD_META_REL_RE.test(rel)) legacyThreadMetaRels.add(rel);
@@ -2443,26 +2465,59 @@ async function streamOrgExportToEncryptedDisk(input: {
     const legacyIndexRaw = await readJson(join(orgRoot, "Dashboard", "chats", "index.json"), env);
     if (legacyIndexRaw) {
       const threads = Array.isArray(legacyIndexRaw.threads) ? legacyIndexRaw.threads : null;
-      const filteredIndex = threads
-        ? {
-            ...legacyIndexRaw,
-            threads: threads.filter((t) => {
-              if (!t || typeof t !== "object") return false;
-              const owner = String(
-                (t as { ownerUserId?: unknown; createdByUserId?: unknown }).ownerUserId ??
-                  (t as { createdByUserId?: unknown }).createdByUserId ??
-                  ""
-              ).trim();
-              return !owner || owner === requesterUserId;
-            }),
-          }
-        : legacyIndexRaw;
-      const written = await archive.addJson(
-        "legacy-chats/index.json",
-        redactSecretFields(filteredIndex, stats)
-      );
-      trackAdded("legacy-chats/index.json", written);
-      includedCounts.legacyChats += 1;
+      const filteredThreads = threads
+        ? threads.filter((t) => {
+            if (!t || typeof t !== "object") return false;
+            const row = t as { id?: unknown; ownerUserId?: unknown; createdByUserId?: unknown };
+            const owner = String(row.ownerUserId ?? row.createdByUserId ?? "").trim();
+            if (!owner) {
+              if (scope === "self") {
+                const id =
+                  typeof row.id === "string" && row.id.trim()
+                    ? row.id.trim()
+                    : `index_${omittedOwnerlessLegacyChatIds.size}`;
+                omittedOwnerlessLegacyChatIds.add(id);
+                return false;
+              }
+              return true;
+            }
+            return owner === requesterUserId;
+          })
+        : null;
+      const rootOwner = String(
+        legacyIndexRaw.ownerUserId ?? legacyIndexRaw.createdByUserId ?? ""
+      ).trim();
+
+      if (!threads && !rootOwner && scope === "self") {
+        omittedOwnerlessLegacyChatIds.add("__index__");
+        recordOmitted("Dashboard/chats/index.json", {
+          category: "ownerless_legacy_chat",
+          redactedPattern: "Dashboard/chats/index.json",
+        });
+      } else {
+        if (threads && omittedOwnerlessLegacyChatIds.size > 0 && scope === "self") {
+          recordOmitted("Dashboard/chats/index.json", {
+            category: "ownerless_legacy_chat",
+            redactedPattern: "Dashboard/chats/index.json",
+          });
+        }
+        const shouldEmitIndex =
+          scope === "org" ||
+          (filteredThreads
+            ? filteredThreads.length > 0
+            : Boolean(rootOwner && rootOwner === requesterUserId));
+        if (shouldEmitIndex) {
+          const filteredIndex = filteredThreads
+            ? { ...legacyIndexRaw, threads: filteredThreads }
+            : legacyIndexRaw;
+          const written = await archive.addJson(
+            "legacy-chats/index.json",
+            redactSecretFields(filteredIndex, stats)
+          );
+          trackAdded("legacy-chats/index.json", written);
+          includedCounts.legacyChats += 1;
+        }
+      }
     }
     for (const rel of [...legacyThreadMetaRels].sort()) {
       const m = LEGACY_CHAT_THREAD_META_REL_RE.exec(rel);
@@ -2470,6 +2525,14 @@ async function streamOrgExportToEncryptedDisk(input: {
       const metaRaw = await readJson(join(orgRoot, rel), env);
       if (!metaRaw) continue;
       const owner = String(metaRaw.ownerUserId ?? metaRaw.createdByUserId ?? "").trim();
+      if (!owner && scope === "self") {
+        omittedOwnerlessLegacyChatIds.add(m[1]);
+        recordOmitted(rel, {
+          category: "ownerless_legacy_chat",
+          redactedPattern: "Dashboard/chats/threads/*",
+        });
+        continue;
+      }
       if (owner && owner !== requesterUserId) {
         privateCounts.threads += 1;
         continue;
@@ -2717,6 +2780,7 @@ async function streamOrgExportToEncryptedDisk(input: {
       omittedPaths: [...omittedPathSet].sort(),
       omittedCategories,
       omittedOtherMembersPrivateItems,
+      omittedOwnerlessLegacyChats: omittedOwnerlessLegacyChatIds.size,
       skippedUnreadable,
       notes: [
         "Export allow-list is derived strictly from COMPANY_DATA_REGISTRY (`allow` and `allow_cleaned`); anything else is omitted and listed under omittedPaths/omittedCategories.",
@@ -2767,7 +2831,11 @@ async function streamOrgExportToEncryptedDisk(input: {
     await rm(tempEncPath, { force: true }).catch(() => undefined);
     throw cause;
   } finally {
+    heartbeatStopped = true;
     if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (inFlightHeartbeat) {
+      await inFlightHeartbeat;
+    }
   }
 }
 
@@ -2807,6 +2875,11 @@ export const runOrgExportJobEffect = (input: {
       updatedAt: startedAt,
     };
     const writeJson = input.deps?.writeJsonObjectFileAtomic ?? writeJsonObjectFileAtomic;
+    const updateJob = input.deps?.updateJsonObject ?? updateJsonObject;
+    const readJson = input.deps?.readJsonObjectFile ?? readJsonObjectFile;
+    const jobStatePath = exportJobStatePath(orgRoot, input.job.exportId);
+    let jobFinalized = false;
+
     yield* Effect.tryPromise({
       try: () => writeJobRecord(orgRoot, currentRunningJob, env, writeJson),
       catch: (cause) =>
@@ -2832,7 +2905,33 @@ export const runOrgExportJobEffect = (input: {
           env,
           deps: input.deps,
           onHeartbeat: async () => {
+            if (jobFinalized) return;
             const hb = new Date().toISOString();
+            if (input.deps?.updateJsonObject || !input.deps?.writeJsonObjectFileAtomic) {
+              let persisted: OrgExportJob | null = null;
+              await updateJob(
+                jobStatePath,
+                (current) => {
+                  if (jobFinalized || !isValidOrgExportJob(current) || current.status !== "running") {
+                    return (current ?? currentRunningJob) as Record<string, unknown>;
+                  }
+                  const next: OrgExportJob = {
+                    ...current,
+                    lastHeartbeatAt: hb,
+                    updatedAt: hb,
+                  };
+                  persisted = next;
+                  return next as unknown as Record<string, unknown>;
+                },
+                env
+              );
+              if (persisted) currentRunningJob = persisted;
+              return;
+            }
+            const current = await readJson(jobStatePath, env).catch(() => null);
+            if (jobFinalized || (isValidOrgExportJob(current) && current.status !== "running")) {
+              return;
+            }
             currentRunningJob = {
               ...currentRunningJob,
               lastHeartbeatAt: hb,
@@ -2850,6 +2949,8 @@ export const runOrgExportJobEffect = (input: {
               "export_zip_failed"
             ),
     }).pipe(Effect.result);
+
+    jobFinalized = true;
 
     if (streamed._tag === "Failure") {
       const err = streamed.failure;

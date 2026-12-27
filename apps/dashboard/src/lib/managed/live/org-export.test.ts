@@ -8,6 +8,8 @@ import {
   COMPANY_DATA_REGISTRY,
   encryptAgentSessionThread,
   isCompanyDataExportablePolicy,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
 } from "clawql-core";
 import { Effect } from "effect";
 import { strFromU8, unzipSync } from "fflate";
@@ -1292,5 +1294,155 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
     expect(expiredErr.status).toBe(410);
     expect(expiredErr.code).toBe("export_expired");
     await expect(access(download.artifactPath)).rejects.toThrow();
+  });
+
+  it("awaits slow in-flight heartbeat before writing ready and never lets a heartbeat overwrite ready back to running", async () => {
+    const home = await makeHome("clawql-export-hb-race-");
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
+
+    const orgId = "org_export_hb_race";
+    const orgRoot = join(home, "orgs", orgId);
+    await mkdir(join(orgRoot, "Memory"), { recursive: true });
+    await writeFile(join(orgRoot, "Memory", "hello.md"), "# Hello heartbeat\n", "utf8");
+
+    const events: string[] = [];
+    let heartbeatCount = 0;
+
+    const session = makeSession({ userId: "user-admin", orgId, role: "Org admin" });
+    const readyJob = await Effect.runPromise(
+      startOrgExportJobEffect({
+        session,
+        scope: "org",
+        env: process.env,
+        runInBackground: false,
+        deps: {
+          heartbeatIntervalMs: 5,
+          // Keep export running ~35ms so at least one heartbeat starts mid-flight
+          readDocumentJobsEffect: () =>
+            Effect.promise(async () => {
+              await new Promise((r) => setTimeout(r, 35));
+              return [];
+            }),
+          // Make the heartbeat write slow (120ms) so it is still in flight when export finishes
+          updateJsonObject: async (path, change, envArg) => {
+            heartbeatCount += 1;
+            events.push("heartbeat_start");
+            await new Promise((r) => setTimeout(r, 120));
+            const out = await updateJsonObject(path, change, envArg);
+            events.push(`heartbeat_done:${String(out.status ?? "")}`);
+            return out;
+          },
+          writeJsonObjectFileAtomic: async (path, value, options, envArg) => {
+            const status =
+              value && typeof value === "object"
+                ? String((value as { status?: unknown }).status ?? "")
+                : "";
+            events.push(`write:${status}`);
+            await writeJsonObjectFileAtomic(path, value, options, envArg);
+          },
+        },
+      })
+    );
+
+    expect(readyJob.status).toBe("ready");
+    expect(heartbeatCount).toBeGreaterThanOrEqual(1);
+
+    // Every in-flight heartbeat finished BEFORE final `write:ready` ran!
+    const readyIdx = events.indexOf("write:ready");
+    const lastHbDoneIdx = events.lastIndexOf("heartbeat_done:running");
+    expect(readyIdx).toBeGreaterThan(-1);
+    expect(lastHbDoneIdx).toBeGreaterThan(-1);
+    expect(lastHbDoneIdx).toBeLessThan(readyIdx);
+
+    // Wait an extra 150ms to confirm no stray timer tick fires after completion
+    await new Promise((r) => setTimeout(r, 150));
+    const persisted = await Effect.runPromise(
+      getOrgExportJobEffect({ session, exportId: readyJob.exportId, env: process.env })
+    );
+    expect(persisted.status).toBe("ready");
+    expect(events[events.length - 1]).toBe("write:ready");
+  });
+
+  it("excludes ownerless legacy Dashboard/chats from member self-export and reports exact omittedOwnerlessLegacyChats count", async () => {
+    const home = await makeHome("clawql-export-legacy-chats-");
+    process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
+
+    const orgId = "org_export_legacy_chats";
+    const orgRoot = join(home, "orgs", orgId);
+    await mkdir(join(orgRoot, "Dashboard", "chats", "threads", "legacy_ownerless"), {
+      recursive: true,
+    });
+    await mkdir(join(orgRoot, "Dashboard", "chats", "threads", "alice_owned"), {
+      recursive: true,
+    });
+    await mkdir(join(orgRoot, "Dashboard", "chats", "threads", "bob_owned"), {
+      recursive: true,
+    });
+
+    await writeFile(
+      join(orgRoot, "Dashboard", "chats", "index.json"),
+      JSON.stringify({
+        threads: [
+          { id: "legacy_ownerless", title: "OWNERLESS_LEGACY_CHAT_SECRET" },
+          { id: "alice_owned", title: "Alice Legacy Chat", ownerUserId: "user-alice" },
+          { id: "bob_owned", title: "Bob Legacy Chat", ownerUserId: "user-bob" },
+        ],
+      }),
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Dashboard", "chats", "threads", "legacy_ownerless", "meta.json"),
+      JSON.stringify({ id: "legacy_ownerless", title: "OWNERLESS_LEGACY_CHAT_SECRET" }),
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Dashboard", "chats", "threads", "alice_owned", "meta.json"),
+      JSON.stringify({ id: "alice_owned", title: "Alice Legacy Chat", ownerUserId: "user-alice" }),
+      "utf8"
+    );
+    await writeFile(
+      join(orgRoot, "Dashboard", "chats", "threads", "bob_owned", "meta.json"),
+      JSON.stringify({ id: "bob_owned", title: "Bob Legacy Chat", ownerUserId: "user-bob" }),
+      "utf8"
+    );
+
+    // 1. Alice member self-export: excludes ownerless legacy chat + Bob's chat, includes only Alice's, and counts omittedOwnerlessLegacyChats!
+    const aliceSession = makeSession({ userId: "user-alice", orgId, role: "Member" });
+    const aliceRes = await Effect.runPromise(
+      buildOrgDataExportZipEffect({ session: aliceSession, scope: "self", env: process.env })
+    );
+    const aliceZip = unzipSync(aliceRes.bytes);
+    expect(aliceZip["legacy-chats/threads/legacy_ownerless/meta.json"]).toBeUndefined();
+    expect(aliceZip["legacy-chats/threads/bob_owned/meta.json"]).toBeUndefined();
+    expect(aliceZip["legacy-chats/threads/alice_owned/meta.json"]).toBeDefined();
+    expect(strFromU8(aliceZip["legacy-chats/index.json"]!)).toContain("alice_owned");
+    expect(strFromU8(aliceZip["legacy-chats/index.json"]!)).not.toContain(
+      "OWNERLESS_LEGACY_CHAT_SECRET"
+    );
+    expect(strFromU8(aliceZip["legacy-chats/index.json"]!)).not.toContain("bob_owned");
+    expect(aliceRes.report.omittedOwnerlessLegacyChats).toBe(1);
+    expect(aliceRes.report.omittedCategories.ownerless_legacy_chat).toBeGreaterThanOrEqual(1);
+    expect(aliceRes.report.omittedOtherMembersPrivateItems.threads).toBe(1);
+
+    // 2. Member Charlie (owns NO legacy chats): omits legacy-chats/index.json entirely and reports omittedOwnerlessLegacyChats = 1
+    const charlieSession = makeSession({ userId: "user-charlie", orgId, role: "Member" });
+    const charlieRes = await Effect.runPromise(
+      buildOrgDataExportZipEffect({ session: charlieSession, scope: "self", env: process.env })
+    );
+    const charlieZip = unzipSync(charlieRes.bytes);
+    expect(charlieZip["legacy-chats/index.json"]).toBeUndefined();
+    expect(charlieZip["legacy-chats/threads/legacy_ownerless/meta.json"]).toBeUndefined();
+    expect(charlieRes.report.omittedOwnerlessLegacyChats).toBe(1);
+
+    // 3. Admin org export (`scope: "org"`): still includes ownerless legacy chat with omittedOwnerlessLegacyChats = 0
+    const adminSession = makeSession({ userId: "user-admin", orgId, role: "Org admin" });
+    const adminRes = await Effect.runPromise(
+      buildOrgDataExportZipEffect({ session: adminSession, scope: "org", env: process.env })
+    );
+    const adminZip = unzipSync(adminRes.bytes);
+    expect(adminZip["legacy-chats/threads/legacy_ownerless/meta.json"]).toBeDefined();
+    expect(adminRes.report.omittedOwnerlessLegacyChats).toBe(0);
   });
 });
