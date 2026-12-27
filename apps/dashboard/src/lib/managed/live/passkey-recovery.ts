@@ -14,7 +14,7 @@ import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonatio
 
 export const PASSKEY_RECOVERY_HOLD_MS_DEFAULT = 24 * 60 * 60 * 1000;
 
-export type PasskeyRecoveryStatus = "pending" | "cancelled" | "completed";
+export type PasskeyRecoveryStatus = "pending" | "completing" | "cancelled" | "completed";
 
 export type PasskeyRecoveryNotice = {
   readonly to: string;
@@ -33,6 +33,7 @@ export type PasskeyRecoveryRequest = {
   readonly status: PasskeyRecoveryStatus;
   readonly createdAt: string;
   readonly holdUntil: string;
+  readonly completingAt?: string;
   readonly cancelledAt?: string;
   readonly cancelledBy?: string;
   readonly completedAt?: string;
@@ -283,6 +284,8 @@ export const completePasskeyRecoveryEffect = (input: {
   readonly supportToken: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly nowMs?: number;
+  /** Test-only hook invoked after persisting `"completing"` and before removing old passkeys. */
+  readonly beforeClearCredentialsForTests?: () => void | Promise<void>;
 }): Effect.Effect<{ request: PasskeyRecoveryRequest; removed: number }, PasskeyRecoveryError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -292,8 +295,9 @@ export const completePasskeyRecoveryEffect = (input: {
       );
     }
     const now = input.nowMs ?? Date.now();
-    // Atomically mark completed first under row lock / file lock so concurrent completions cannot double-run.
-    const next = yield* Effect.tryPromise({
+    // Phase 1: transition pending -> completing (or resume an interrupted completing attempt).
+    // Never mark completed until old passkeys are removed so a crash in between is safely retryable.
+    const completing = yield* Effect.tryPromise({
       try: () =>
         mutateStore(input.orgId, env, (requests) => {
           const idx = requests.findIndex((row) => row.id === input.requestId);
@@ -308,24 +312,30 @@ export const completePasskeyRecoveryEffect = (input: {
               "cancelled"
             );
           }
-          if (current.status !== "pending") {
+          if (current.status === "completed") {
             throw new PasskeyRecoveryError(
               "Recovery request is no longer pending",
               409,
               "not_pending"
             );
           }
-          if (now < Date.parse(current.holdUntil)) {
+          if (current.status === "pending" && now < Date.parse(current.holdUntil)) {
             throw new PasskeyRecoveryError("Waiting period has not ended", 409, "hold_active");
           }
-          const completed: PasskeyRecoveryRequest = {
-            ...current,
-            status: "completed",
-            completedAt: new Date(now).toISOString(),
-          };
+          const inFlight: PasskeyRecoveryRequest =
+            current.status === "completing"
+              ? {
+                  ...current,
+                  completingAt: current.completingAt ?? new Date(now).toISOString(),
+                }
+              : {
+                  ...current,
+                  status: "completing",
+                  completingAt: new Date(now).toISOString(),
+                };
           const out = [...requests];
-          out[idx] = completed;
-          return { requests: out, result: completed };
+          out[idx] = inFlight;
+          return { requests: out, result: inFlight };
         }),
       catch: (cause) =>
         cause instanceof PasskeyRecoveryError
@@ -336,6 +346,22 @@ export const completePasskeyRecoveryEffect = (input: {
               "recovery_write_failed"
             ),
     });
+
+    if (input.beforeClearCredentialsForTests) {
+      yield* Effect.tryPromise({
+        try: () => Promise.resolve(input.beforeClearCredentialsForTests!()),
+        catch: (cause) =>
+          cause instanceof PasskeyRecoveryError
+            ? cause
+            : new PasskeyRecoveryError(
+                cause instanceof Error ? cause.message : "credential_clear_failed",
+                500,
+                "credential_clear_failed"
+              ),
+      });
+    }
+
+    // Phase 2: remove old passkeys (idempotent if a prior crashed attempt already removed them).
     const removed = yield* Effect.tryPromise({
       try: async () => {
         const path = credentialsPath(input.orgId, env);
@@ -343,9 +369,10 @@ export const completePasskeyRecoveryEffect = (input: {
         await updateJsonObject(
           path,
           (parsed) => {
+            dropped = 0;
             const raw = parsed as { credentials?: Array<{ subjectId?: string }> } | null;
             const credentials = Array.isArray(raw?.credentials) ? raw.credentials : [];
-            const kept = credentials.filter((row) => row.subjectId !== next.subjectId);
+            const kept = credentials.filter((row) => row.subjectId !== completing.subjectId);
             dropped = credentials.length - kept.length;
             return { credentials: kept };
           },
@@ -360,6 +387,35 @@ export const completePasskeyRecoveryEffect = (input: {
           "credential_clear_failed"
         ),
     });
+
+    // Phase 3: mark completed ONLY after old passkeys have been durably removed.
+    const next = yield* Effect.tryPromise({
+      try: () =>
+        mutateStore(input.orgId, env, (requests) => {
+          const idx = requests.findIndex((row) => row.id === input.requestId);
+          if (idx < 0) {
+            throw new PasskeyRecoveryError("Recovery request not found", 404, "not_found");
+          }
+          const current = requests[idx]!;
+          const completed: PasskeyRecoveryRequest = {
+            ...current,
+            status: "completed",
+            completedAt: current.completedAt ?? new Date(now).toISOString(),
+          };
+          const out = [...requests];
+          out[idx] = completed;
+          return { requests: out, result: completed };
+        }),
+      catch: (cause) =>
+        cause instanceof PasskeyRecoveryError
+          ? cause
+          : new PasskeyRecoveryError(
+              cause instanceof Error ? cause.message : "recovery_write_failed",
+              500,
+              "recovery_write_failed"
+            ),
+    });
+
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.orgId,
       actor: "support",
