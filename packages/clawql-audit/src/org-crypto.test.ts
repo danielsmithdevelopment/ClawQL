@@ -8,7 +8,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   decryptWormEntryDetailsEffect,
   isWormEntryEncrypted,
+  registerWormCryptoAlertHook,
   resetWormOrgCryptoCacheForTests,
+  type WormCryptoCriticalAlert,
 } from "./org-crypto.js";
 import { MemoryBackend } from "./storage/memory.js";
 import { S3Backend } from "./storage/s3.js";
@@ -262,5 +264,110 @@ describe("clawql-audit per-org crypto-shredding (T35-5)", () => {
         })
       )
     ).rejects.toThrow(/Hosted production WORM refuses plaintext/i);
+  });
+
+  it("refuses to create a replacement key when encrypted WORM entries already exist and Vault returns 404, emitting critical alerts", async () => {
+    const vault = await startVaultStub();
+    const orgId = "org_worm_existing_missing_key";
+    const env = { VAULT_ADDR: vault.addr, VAULT_TOKEN: vault.token };
+    const local = new MemoryBackend();
+    const remote = new MemoryBackend();
+    const alerts: WormCryptoCriticalAlert[] = [];
+    const unregister = registerWormCryptoAlertHook((a) => alerts.push(a));
+    try {
+      const trail = await Effect.runPromise(
+        createWORMAuditTrailEffect({
+          local,
+          remote,
+          reconcileIntervalMs: 0,
+          writeDialectFixedOnBoot: false,
+          orgCrypto: { enabled: true, env },
+        })
+      );
+      await Effect.runPromise(
+        trail.append({
+          type: "AGENT_ACTION",
+          timestamp: new Date().toISOString(),
+          sessionId: "sess_1",
+          metadata: { orgId, actor: "alice@worm.test", detail: "First encrypted entry" },
+        })
+      );
+
+      // Unexpectedly remove Vault key without a deletion record!
+      vault.destroyKey(orgId);
+      resetWormOrgCryptoCacheForTests();
+
+      await expect(
+        Effect.runPromise(
+          trail.append({
+            type: "AGENT_ACTION",
+            timestamp: new Date().toISOString(),
+            sessionId: "sess_2",
+            metadata: { orgId, actor: "alice@worm.test", detail: "Must refuse new key" },
+          })
+        )
+      ).rejects.toThrow(/already has encrypted WORM entries/i);
+
+      // Vault MUST STILL have NO key (404)!
+      const checkRes = await fetch(
+        `${vault.addr}/v1/secret/data/clawql/orgs/${encodeURIComponent(orgId)}/audit-key`,
+        { headers: { "X-Vault-Token": vault.token } }
+      );
+      expect(checkRes.status).toBe(404);
+      expect(
+        alerts.some(
+          (a) =>
+            a.level === "critical" &&
+            a.event === "audit_key_missing_with_existing_encrypted_entries" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+    } finally {
+      unregister();
+      await vault.close();
+    }
+  });
+
+  it("fails closed (refuses key creation) when tombstone file is corrupt or encrypted without decryption key", async () => {
+    const vault = await startVaultStub();
+    const dir = mkdtempSync(join(tmpdir(), "clawql-worm-corrupt-tomb-"));
+    const corruptPath = join(dir, "corrupt.json");
+    writeFileSync(corruptPath, "{broken-json", "utf8");
+    const env = {
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+      CLAWQL_ERASURE_TOMBSTONES_PATH: corruptPath,
+    };
+    const local = new MemoryBackend();
+    const remote = new MemoryBackend();
+    try {
+      const trail = await Effect.runPromise(
+        createWORMAuditTrailEffect({
+          local,
+          remote,
+          reconcileIntervalMs: 0,
+          writeDialectFixedOnBoot: false,
+          orgCrypto: { enabled: true, env },
+        })
+      );
+      await expect(
+        Effect.runPromise(
+          trail.append({
+            type: "AGENT_ACTION",
+            timestamp: new Date().toISOString(),
+            sessionId: "sess_corrupt",
+            metadata: { orgId: "org_worm_corrupt", actor: "a@b.test", detail: "fail closed" },
+          })
+        )
+      ).rejects.toThrow(/corrupt JSON/i);
+
+      const checkRes = await fetch(
+        `${vault.addr}/v1/secret/data/clawql/orgs/org_worm_corrupt/audit-key`,
+        { headers: { "X-Vault-Token": vault.token } }
+      );
+      expect(checkRes.status).toBe(404);
+    } finally {
+      await vault.close();
+    }
   });
 });

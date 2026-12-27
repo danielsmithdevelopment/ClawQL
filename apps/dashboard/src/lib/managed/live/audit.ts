@@ -33,6 +33,7 @@ export type ManagedAuditEntry = {
   readonly tone: "ok" | "warn" | "danger" | "neutral";
   readonly documentTitle?: string;
   readonly privateRedacted?: boolean;
+  readonly decryptionFailed?: boolean;
 };
 
 export type { ManagedAuditChainStatus };

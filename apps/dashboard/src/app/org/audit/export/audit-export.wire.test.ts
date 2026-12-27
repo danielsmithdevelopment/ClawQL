@@ -298,4 +298,59 @@ describe("GET /org/audit/export wire", () => {
       await new Promise<void>((r, j) => vaultServer.close((e) => (e ? j(e) : r())));
     }
   });
+
+  it("reports 'Could not be decrypted' and decryptionFailureCount when Vault key exists but an entry is corrupt", async () => {
+    const { readFileSync, writeFileSync } = await import("node:fs");
+    const { resolveManagedAuditChainPathEffect } = await import("@/lib/managed/live/audit-chain");
+    const token = mintAccessTokenJwt({
+      sub: "user-audit-corrupt",
+      auth_time: Math.floor(Date.now() / 1000),
+    });
+    await registerUser(token, { userId: "user-audit-corrupt", role: "Billing admin" });
+    await Effect.runPromise(
+      appendManagedAuditChainEntryEffect({
+        entry: {
+          id: "aud_wire_corrupt_1",
+          orgId: ORG,
+          time: "12:10:00",
+          actor: "admin@example.com",
+          action: "settings.update",
+          outcome: "Corruptible entry",
+          tone: "ok",
+        },
+      })
+    );
+
+    const chainPath = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId: ORG }));
+    const lines = readFileSync(chainPath, "utf8").trim().split("\n");
+    const rec = JSON.parse(lines.at(-1)!) as Record<string, unknown>;
+    rec.encryptedDetails = {
+      ...(rec.encryptedDetails as Record<string, unknown>),
+      ciphertext: "YmFkX2NpcGhlcnRleHQ=",
+    };
+    lines[lines.length - 1] = JSON.stringify(rec);
+    writeFileSync(chainPath, `${lines.join("\n")}\n`, "utf8");
+
+    const { GET } = await import("./route");
+    const res = await GET(
+      managedRequest(token, {
+        method: "GET",
+        url: "http://127.0.0.1:3040/org/audit/export",
+        headers: { "x-forwarded-for": "198.51.100.50" },
+      }),
+    );
+    expect(res.status).toBe(200);
+    const files = unzipSync(new Uint8Array(await res.arrayBuffer()));
+    const manifest = JSON.parse(Buffer.from(files["manifest.json"]!).toString("utf8")) as {
+      decryptionFailureCount: number;
+    };
+    expect(manifest.decryptionFailureCount).toBe(1);
+    const decrypted = JSON.parse(
+      Buffer.from(files["entries-decrypted.json"]!).toString("utf8")
+    ) as { entries: Array<{ id: string; outcome: string; decryptionFailed?: boolean; cryptoShredded?: boolean }> };
+    const bad = decrypted.entries.find((e) => e.id === "aud_wire_corrupt_1");
+    expect(bad?.decryptionFailed).toBe(true);
+    expect(bad?.cryptoShredded).toBeUndefined();
+    expect(bad?.outcome).toBe("Could not be decrypted");
+  });
 });

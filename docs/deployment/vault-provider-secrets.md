@@ -124,7 +124,9 @@ Each organization has its own random 256-bit AES-GCM audit key stored in Vault K
 Narrow operator-applied HCL policies live under `manifests/vault/policies/`:
 
 - [`manifests/vault/policies/clawql-console.hcl`](../../manifests/vault/policies/clawql-console.hcl): grants `create` + `read` on `secret/data/clawql/orgs/+/audit-key`, `read` + `delete` on `secret/metadata/clawql/orgs/+/audit-key`, `create` + `read` + `update` on `secret/data/clawql/orgs/+/connection-secrets`, and `delete` on `secret/metadata/clawql/orgs/+/connection-secrets` (no wildcard over any other secret name).
-- [`manifests/vault/policies/clawql-gateway.hcl`](../../manifests/vault/policies/clawql-gateway.hcl): grants `create` + `read` on `secret/data/clawql/orgs/+/audit-key` only, with no metadata or delete rights on any secret.
+- [`manifests/vault/policies/clawql-gateway.hcl`](../../manifests/vault/policies/clawql-gateway.hcl): grants `create` + `read` on `secret/data/clawql/orgs/+/audit-key` and `create` + `read` + `update` on `secret/data/clawql/orgs/+/connection-secrets`, with no metadata or delete rights on any secret.
+
+In Kubernetes deployments, bind the console Vault Kubernetes auth role (`clawql-console`, configured via `dashboard.vault.kubernetesAuth.role`) strictly to the dedicated console ServiceAccount (`<fullname>-dashboard`) and the gateway role (`clawql-gateway`, configured via `gatewayVault.kubernetesAuth.role`) strictly to the dedicated gateway ServiceAccount (`<fullname>`).
 
 Apply these policies manually as a Vault administrator and verify them against an ephemeral or dev Vault 1.17 instance with:
 

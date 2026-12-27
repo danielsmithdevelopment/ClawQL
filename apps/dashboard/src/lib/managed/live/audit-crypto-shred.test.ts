@@ -29,14 +29,19 @@ import {
   setAuditKeyClockForTests,
   type AuditActionName,
 } from "clawql-core";
-import { IdentityStoreService } from "clawql-auth";
+import { IdentityStoreService, identityStoreLiveLayer } from "clawql-auth";
 import {
   AccountDeletionService,
   ProvisionOrgService,
+  accountDeletionJobStoreLiveLayer,
+  accountDeletionLiveLayer,
   createOrg,
+  issuedApiKeyStoreLiveLayer,
+  orgCreditsLiveLayer,
 } from "clawql-payments";
-import { runPaymentsEffect } from "clawql-payments/plugin";
-import { Effect } from "effect";
+import { PaymentAuditService, StripeBillingService, runPaymentsEffect } from "clawql-payments/plugin";
+import { SupabaseAuthService } from "clawql-supabase";
+import { Effect, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
@@ -60,6 +65,8 @@ import { listManagedAuditEffect } from "@/lib/managed/live/audit";
 import {
   CRYPTO_SHREDDED_ACTOR_PLACEHOLDER,
   CRYPTO_SHREDDED_OUTCOME_PLACEHOLDER,
+  DECRYPTION_FAILED_ACTOR_PLACEHOLDER,
+  DECRYPTION_FAILED_OUTCOME_PLACEHOLDER,
   VAULT_UNAVAILABLE_ACTOR_PLACEHOLDER,
   VAULT_UNAVAILABLE_OUTCOME_PLACEHOLDER,
   appendManagedAuditChainEntryEffect,
@@ -1285,6 +1292,275 @@ describe("T35-5 Per-Company Crypto-Shredded Append-Only Audit Log", () => {
       expect(exportErr).toBeInstanceOf(AuditExportError);
       expect(exportErr.status).toBe(503);
       expect(exportErr.code).toBe("vault_unavailable");
+    } finally {
+      await new Promise((r) => setTimeout(r, 100));
+      await vault.close();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("REVIEW ITEM 4b: Key EXISTS for live org + corrupt ciphertext displays 'Could not be decrypted' (NOT 'Key destroyed'), alerts, and reports in export", async () => {
+    const vault = await startVaultKv2Stub();
+    const home = await mkdtemp(join(tmpdir(), "clawql-t35-5-item4b-"));
+    const orgId = "org_live_corrupt_entry";
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    const alerts: AuditCryptoCriticalAlert[] = [];
+    const unregister = registerAuditCryptoAlertHook((a) => alerts.push(a));
+    try {
+      await createOrg(
+        {
+          orgId,
+          billingAdminTenantId: "usr_item4b_admin",
+          billingAdminEmail: "admin@corrupt.test",
+          planId: "internal",
+        },
+        { ...env, CLAWQL_CREDITS_ENABLED: "1" }
+      );
+      await Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          env,
+          entry: {
+            id: "aud_good_1",
+            orgId,
+            time: "12:00:00",
+            actor: "admin@corrupt.test",
+            action: "settings.update",
+            outcome: "Healthy entry",
+            tone: "ok",
+          },
+        })
+      );
+      await Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          env,
+          entry: {
+            id: "aud_bad_2",
+            orgId,
+            time: "12:01:00",
+            actor: "admin@corrupt.test",
+            action: "settings.update",
+            outcome: "Entry whose ciphertext will be corrupted",
+            tone: "ok",
+          },
+        })
+      );
+
+      // Corrupt the second entry's ciphertext while the org's Vault key STILL EXISTS!
+      const chainPath = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId, env }));
+      const lines = (await readFile(chainPath, "utf8")).trim().split("\n");
+      const secondObj = JSON.parse(lines[1]!) as Record<string, unknown>;
+      secondObj.encryptedDetails = {
+        ...(secondObj.encryptedDetails as Record<string, unknown>),
+        ciphertext: "Y29ycnVwdGVkX2NpcGhlcnRleHQ=",
+      };
+      await writeFile(chainPath, `${lines[0]}\n${JSON.stringify(secondObj)}\n`, "utf8");
+
+      const listed = await Effect.runPromise(listManagedAuditEffect({ orgId, env }));
+      const badRow = listed.entries.find((e) => e.id === "aud_bad_2");
+      expect(badRow?.actor).toBe(DECRYPTION_FAILED_ACTOR_PLACEHOLDER);
+      expect(badRow?.outcome).toBe(DECRYPTION_FAILED_OUTCOME_PLACEHOLDER);
+      expect(badRow?.decryptionFailed).toBe(true);
+      expect(badRow?.outcome).not.toMatch(/key destroyed|permanently unreadable/i);
+
+      expect(
+        alerts.some(
+          (a) =>
+            a.level === "critical" &&
+            a.event === "audit_entry_decryption_failed" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+
+      const session = makeSession(orgId, "usr_item4b_admin", "admin@corrupt.test", "Admin");
+      const exported = await Effect.runPromise(buildOrgAuditExportEffect({ session, env }));
+      expect(exported.payload.manifest.decryptionFailureCount).toBe(1);
+      const expBad = exported.payload.entries.find((e) => e.id === "aud_bad_2");
+      expect(expBad?.decryptionFailed).toBe(true);
+      expect(expBad?.cryptoShredded).toBeUndefined();
+      expect(expBad?.outcome).toBe(DECRYPTION_FAILED_OUTCOME_PLACEHOLDER);
+    } finally {
+      unregister();
+      await new Promise((r) => setTimeout(r, 100));
+      await vault.close();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("REVIEW ITEM 5: Crash immediately AFTER writing deletion record & destroying key (before completing job) refuses late writes, keeps Vault 404, and resumes cleanly", async () => {
+    const vault = await startVaultKv2Stub();
+    const home = await mkdtemp(join(tmpdir(), "clawql-t35-5-item5-crash-"));
+    const tombstonesPath = join(
+      await mkdtemp(join(tmpdir(), "clawql-t35-5-item5-oob-")),
+      "tombstones.json"
+    );
+    const orgId = "org_crash_after_key_destroy";
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_CREDITS_ENABLED: "1",
+      CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+
+    try {
+      const user = await runPaymentsEffect(
+        Effect.gen(function* () {
+          const ids = yield* IdentityStoreService;
+          const created = yield* ids.getOrCreateFromLinkedIdentity({
+            provider: "google",
+            subject: "sub_crash_test",
+            email: "crash@deleted.test",
+            displayName: "Crash Tester",
+          });
+          const prov = yield* ProvisionOrgService;
+          yield* prov.provisionOrg({
+            orgName: "Crash Co",
+            orgId,
+            ownerEmail: "crash@deleted.test",
+            planId: "internal",
+            createdVia: "self_serve",
+            billingMode: "credits_only",
+            ownerMemberTenantId: created.userId,
+            clawqlUserId: created.userId,
+          });
+          return created;
+        }),
+        env
+      );
+
+      await Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          env,
+          entry: {
+            id: "aud_pre_crash",
+            orgId,
+            time: "13:00:00",
+            actor: "crash@deleted.test",
+            action: "settings.update",
+            outcome: "Before crash-test deletion",
+            tone: "ok",
+          },
+        })
+      );
+
+      // Inject a crash RIGHT AFTER destroyOrgAuditKeyEffect (when PaymentAuditService.appendEntry runs)!
+      let failOnce = true;
+      let capturedJobId = "";
+      const crashingAuditLayer = Layer.succeed(
+        PaymentAuditService,
+        PaymentAuditService.of({
+          appendEntry: () => {
+            if (failOnce) {
+              failOnce = false;
+              return Effect.fail(new Error("simulated crash right after key destroy") as never);
+            }
+            return Effect.succeed({
+              ts: new Date().toISOString(),
+              category: "payment",
+              action: "ACCOUNT_DELETED",
+              summary: "ok",
+              payload: { provider: "billing", tenant_id: "t" },
+              seq: 1,
+              prev_hash: "0".repeat(64),
+              hash: "1".repeat(64),
+            });
+          },
+          list: () => Effect.succeed([]),
+          listRecords: () => Effect.succeed([]),
+          verify: () =>
+            Effect.succeed({ ok: true, records: 0, head_hash: "0".repeat(64), issues: [] }),
+        })
+      );
+      const supabaseStub = Layer.succeed(
+        SupabaseAuthService,
+        SupabaseAuthService.of({
+          verifyAccessToken: () => Effect.die("unused"),
+          deleteAuthUser: () => Effect.void,
+        })
+      );
+      const stripeLayer = Layer.succeed(
+        StripeBillingService,
+        StripeBillingService.of({
+          setup: () => Effect.die("unused"),
+          createCustomer: () => Effect.die("unused"),
+          createSubscription: () => Effect.die("unused"),
+          createInvoice: () => Effect.die("unused"),
+          createPortalSession: () => Effect.die("unused"),
+          createCheckoutSession: () => Effect.die("unused"),
+          createCheckoutSessionWithVerifiedUser: () => Effect.die("unused"),
+          deleteCustomer: () => Effect.void,
+        })
+      );
+      const deps = Layer.mergeAll(
+        identityStoreLiveLayer(env),
+        orgCreditsLiveLayer(env),
+        issuedApiKeyStoreLiveLayer(env),
+        crashingAuditLayer,
+        stripeLayer,
+        supabaseStub,
+        accountDeletionJobStoreLiveLayer(env)
+      );
+      const deletionLayer = Layer.mergeAll(
+        accountDeletionLiveLayer().pipe(Layer.provide(deps)),
+        deps
+      );
+
+      // Attempt 1 crashes right after writing deletion record + destroying Vault key!
+      await expect(
+        Effect.runPromise(
+          Effect.gen(function* () {
+            const svc = yield* AccountDeletionService;
+            return yield* svc.deleteOrg({ clawqlUserId: user.userId, orgId, env });
+          }).pipe(Effect.provide(deletionLayer))
+        )
+      ).rejects.toThrow(/simulated crash right after key destroy/);
+
+      // Even though job is NOT marked completed yet, Vault key is gone AND deletion record IS already written!
+      expect(vault.hasKey(`clawql/orgs/${orgId}/audit-key`)).toBe(false);
+
+      // Simulate a late audit write from a second server/gateway right during the crash window!
+      resetOrgAuditKeyCacheForTests();
+      await expect(
+        Effect.runPromise(
+          appendManagedAuditChainEntryEffect({
+            env,
+            entry: {
+              id: "aud_late_during_crash_window",
+              orgId,
+              time: "13:01:00",
+              actor: "late@deleted.test",
+              action: "settings.update",
+              outcome: "Must be refused during crash window",
+              tone: "ok",
+            },
+          })
+        )
+      ).rejects.toThrow(/deleted organization/i);
+      expect(vault.hasKey(`clawql/orgs/${orgId}/audit-key`)).toBe(false);
+
+      // Re-running deletion resumes idempotently and finishes cleanly!
+      const resumed = await Effect.runPromise(
+        Effect.gen(function* () {
+          const svc = yield* AccountDeletionService;
+          const res = yield* svc.deleteOrg({ clawqlUserId: user.userId, orgId, env });
+          capturedJobId = res.jobId;
+          return res;
+        }).pipe(Effect.provide(deletionLayer))
+      );
+      expect(capturedJobId).toBeTruthy();
+      expect(resumed.status).toBe("completed");
+      expect(resumed.wormWritten).toBe(true);
+      expect(vault.hasKey(`clawql/orgs/${orgId}/audit-key`)).toBe(false);
     } finally {
       await new Promise((r) => setTimeout(r, 100));
       await vault.close();

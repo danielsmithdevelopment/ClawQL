@@ -2,10 +2,12 @@
  * Per-company AES-256-GCM encryption for `worm_entries` and remote S3/R2 WORM
  * objects (T35-5). Uses the exact same HashiCorp Vault KV v2 key path
  * (`secret/data/clawql/orgs/<orgId>/audit-key`), `cas: 0` lazy creation,
- * deletion-record guard (destroyed keys never come back), hosted-production
- * fail-closed guard, and 10-minute RAM outage cache so destroying an
- * organization's Vault audit key crypto-shreds sensitive WORM metadata while
- * preserving CBOR/SHA-256 chain verification.
+ * fail-closed deletion-record guard (destroyed keys never come back),
+ * fail-closed existing-encrypted-entries guard + critical alert (lost keys are
+ * never silently replaced), hosted-production fail-closed guard, and 10-minute
+ * RAM outage cache so destroying an organization's Vault audit key
+ * crypto-shreds sensitive WORM metadata while preserving CBOR/SHA-256 chain
+ * verification.
  *
  * Kept self-contained (node:crypto + node:fs + node:module + effect only) so
  * `clawql-audit` preserves its standalone package dependency boundary (`check:standalone`).
@@ -60,6 +62,54 @@ export type WormEncryptedDetailsEnvelope = {
   readonly ciphertext: string;
 };
 
+export type WormCryptoCriticalAlertEvent =
+  | "audit_key_missing_with_existing_encrypted_entries"
+  | "vault_key_destroyed_without_deletion_record";
+
+export type WormCryptoCriticalAlert = {
+  readonly level: "critical";
+  readonly event: WormCryptoCriticalAlertEvent;
+  readonly orgId: string;
+  readonly secretKind: "audit-key";
+  readonly detail: string;
+  readonly timestamp: string;
+};
+
+export type WormCryptoAlertHook = (alert: WormCryptoCriticalAlert) => void;
+
+const wormAlertHooks = new Set<WormCryptoAlertHook>();
+
+export function registerWormCryptoAlertHook(hook: WormCryptoAlertHook): () => void {
+  wormAlertHooks.add(hook);
+  return () => {
+    wormAlertHooks.delete(hook);
+  };
+}
+
+export function emitWormCryptoCriticalAlert(input: {
+  readonly event: WormCryptoCriticalAlertEvent;
+  readonly orgId: string;
+  readonly detail: string;
+}): WormCryptoCriticalAlert {
+  const alert: WormCryptoCriticalAlert = {
+    level: "critical",
+    event: input.event,
+    orgId: input.orgId,
+    secretKind: "audit-key",
+    detail: input.detail,
+    timestamp: new Date(clockNowMs()).toISOString(),
+  };
+  console.error(JSON.stringify(alert));
+  for (const hook of wormAlertHooks) {
+    try {
+      hook(alert);
+    } catch {
+      // Never let an alert listener weaken fail-closed security logic.
+    }
+  }
+  return alert;
+}
+
 export type WormOrgCryptoConfig = {
   /** Force enable/disable; defaults to enabled automatically when VAULT_ADDR is set and orgId is present. */
   readonly enabled?: boolean;
@@ -69,6 +119,8 @@ export type WormOrgCryptoConfig = {
   readonly env?: NodeJS.ProcessEnv;
   /** Optional custom org-deletion check (in addition to tombstone/job checks). */
   readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean;
+  /** Optional custom check for pre-existing encrypted WORM entries for an org. */
+  readonly hasExistingEncryptedEntries?: (orgId: string) => Promise<boolean> | boolean;
 };
 
 type CachedKey = {
@@ -106,6 +158,14 @@ export function resetWormOrgCryptoCacheForTests(): void {
 function envTruthy(raw: string | undefined): boolean {
   const v = (raw ?? "").trim().toLowerCase();
   return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+function isEnoentError(cause: unknown): boolean {
+  return (cause as NodeJS.ErrnoException | null | undefined)?.code === "ENOENT";
+}
+
+function isPgUndefinedTableError(cause: unknown): boolean {
+  return (cause as { code?: unknown } | null | undefined)?.code === "42P01";
 }
 
 function kubernetesJwt(env: NodeJS.ProcessEnv): string | undefined {
@@ -175,30 +235,68 @@ function resolveStateHomeLocal(env: NodeJS.ProcessEnv): string {
 }
 
 function decodeTombstoneStoreFile(rawText: string, env: NodeJS.ProcessEnv): unknown {
-  const parsed = JSON.parse(rawText) as Record<string, unknown>;
-  if (
-    parsed &&
-    typeof parsed === "object" &&
-    parsed.format === TOMBSTONE_ENVELOPE_FORMAT &&
-    parsed.alg === "aes-256-gcm" &&
-    typeof parsed.salt === "string" &&
-    typeof parsed.iv === "string" &&
-    typeof parsed.tag === "string" &&
-    typeof parsed.ciphertext === "string"
-  ) {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawText) as Record<string, unknown>;
+  } catch (cause) {
+    throw new AuditError({
+      reason: "Erasure tombstones file contains corrupt JSON; refusing to create WORM audit key",
+      cause,
+    });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new AuditError({
+      reason: "Erasure tombstones file has invalid schema; refusing to create WORM audit key",
+    });
+  }
+  if (parsed.format === TOMBSTONE_ENVELOPE_FORMAT) {
+    if (
+      parsed.alg !== "aes-256-gcm" ||
+      typeof parsed.salt !== "string" ||
+      typeof parsed.iv !== "string" ||
+      typeof parsed.tag !== "string" ||
+      typeof parsed.ciphertext !== "string"
+    ) {
+      throw new AuditError({
+        reason:
+          "Encrypted erasure tombstones envelope is malformed; refusing to create WORM audit key",
+      });
+    }
     const keyMaterial =
       env.CLAWQL_ERASURE_TOMBSTONES_KEY?.trim() || env.CLAWQL_BACKUP_ENCRYPTION_KEY?.trim();
-    if (!keyMaterial) return null;
-    const salt = Buffer.from(parsed.salt, "base64");
-    const iv = Buffer.from(parsed.iv, "base64");
-    const tag = Buffer.from(parsed.tag, "base64");
-    const ct = Buffer.from(parsed.ciphertext, "base64");
-    const key = scryptSync(keyMaterial, salt, 32, TOMBSTONE_SCRYPT_PARAMS);
-    const decipher = createDecipheriv("aes-256-gcm", key, iv);
-    decipher.setAAD(TOMBSTONE_ENVELOPE_AAD);
-    decipher.setAuthTag(tag);
-    const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
-    return JSON.parse(plain) as unknown;
+    if (!keyMaterial) {
+      throw new AuditError({
+        reason:
+          "Erasure tombstones file is encrypted but CLAWQL_ERASURE_TOMBSTONES_KEY / CLAWQL_BACKUP_ENCRYPTION_KEY is missing; refusing to create WORM audit key",
+      });
+    }
+    try {
+      const salt = Buffer.from(parsed.salt, "base64");
+      const iv = Buffer.from(parsed.iv, "base64");
+      const tag = Buffer.from(parsed.tag, "base64");
+      const ct = Buffer.from(parsed.ciphertext, "base64");
+      const key = scryptSync(keyMaterial, salt, 32, TOMBSTONE_SCRYPT_PARAMS);
+      const decipher = createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAAD(TOMBSTONE_ENVELOPE_AAD);
+      decipher.setAuthTag(tag);
+      const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
+      const decoded = JSON.parse(plain) as unknown;
+      if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+        throw new Error("Decrypted tombstones payload is not an object");
+      }
+      return decoded;
+    } catch (cause) {
+      throw new AuditError({
+        reason:
+          "Failed to decrypt erasure tombstones file (wrong key or tampered ciphertext); refusing to create WORM audit key",
+        cause,
+      });
+    }
+  }
+  if (!Array.isArray(parsed.entries)) {
+    throw new AuditError({
+      reason: "Erasure tombstones file missing entries array; refusing to create WORM audit key",
+    });
   }
   return parsed;
 }
@@ -206,6 +304,10 @@ function decodeTombstoneStoreFile(rawText: string, env: NodeJS.ProcessEnv): unkn
 /**
  * Check whether an organization has a company deletion record so a late write
  * after org deletion NEVER creates a brand-new Vault audit key.
+ *
+ * FAIL-CLOSED: ONLY `ENOENT` (missing file) or Postgres SQLSTATE `42P01`
+ * (table not yet initialized) means "no". Any other DB, FS, parse, or
+ * decryption error throws `AuditError` so key creation is REFUSED.
  */
 async function hasOrgDeletionRecordRaw(
   orgId: string,
@@ -214,19 +316,38 @@ async function hasOrgDeletionRecordRaw(
 ): Promise<boolean> {
   const targetLower = orgId.trim().toLowerCase();
   if (!targetLower) return false;
-  if (customCheck && (await customCheck(orgId))) {
-    return true;
+  if (customCheck) {
+    try {
+      if (await customCheck(orgId)) return true;
+    } catch (cause) {
+      throw new AuditError({
+        reason: `Org deletion check failed for ${orgId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        cause,
+      });
+    }
   }
 
-  // 1. Out-of-band erasure tombstones file
+  // 1. Out-of-band erasure tombstones file (ONLY ENOENT means no)
   const configuredPath = env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
   const tombstonesPath = configuredPath
     ? resolve(configuredPath)
     : join(resolveStateHomeLocal(env), ".clawql", "backup-erasure-tombstones.json");
+  let tombstoneRaw: string | null = null;
   try {
-    const raw = await readFile(tombstonesPath, "utf8");
-    const store = decodeTombstoneStoreFile(raw, env) as { entries?: unknown } | null;
-    if (store && Array.isArray(store.entries)) {
+    tombstoneRaw = await readFile(tombstonesPath, "utf8");
+  } catch (cause) {
+    if (!isEnoentError(cause)) {
+      throw new AuditError({
+        reason: `Failed to read erasure tombstones file (${tombstonesPath}): ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+  }
+  if (tombstoneRaw !== null) {
+    const store = decodeTombstoneStoreFile(tombstoneRaw, env) as { entries?: unknown };
+    if (Array.isArray(store.entries)) {
       for (const item of store.entries) {
         if (!item || typeof item !== "object") continue;
         const rec = item as { kind?: unknown; orgId?: unknown };
@@ -239,16 +360,39 @@ async function hasOrgDeletionRecordRaw(
         }
       }
     }
-  } catch {
-    // Missing or unreadable tombstones file -> continue.
   }
 
-  // 2. Local Auth/account-deletion-jobs.json
+  // 2. Local Auth/account-deletion-jobs.json (ONLY ENOENT means no)
+  const jobsPath = join(resolveStateHomeLocal(env), "Auth", "account-deletion-jobs.json");
+  let jobsRaw: string | null = null;
   try {
-    const jobsPath = join(resolveStateHomeLocal(env), "Auth", "account-deletion-jobs.json");
-    const raw = await readFile(jobsPath, "utf8");
-    const doc = JSON.parse(raw) as { jobs?: unknown };
-    const jobs = Array.isArray(doc?.jobs) ? doc.jobs : [];
+    jobsRaw = await readFile(jobsPath, "utf8");
+  } catch (cause) {
+    if (!isEnoentError(cause)) {
+      throw new AuditError({
+        reason: `Failed to read account-deletion-jobs file (${jobsPath}): ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+  }
+  if (jobsRaw !== null) {
+    let doc: { jobs?: unknown };
+    try {
+      doc = JSON.parse(jobsRaw) as { jobs?: unknown };
+    } catch (cause) {
+      throw new AuditError({
+        reason: `Corrupt JSON in account-deletion-jobs file (${jobsPath}); refusing to create WORM audit key`,
+        cause,
+      });
+    }
+    if (!doc || typeof doc !== "object" || (doc.jobs !== undefined && !Array.isArray(doc.jobs))) {
+      throw new AuditError({
+        reason: `Invalid schema in account-deletion-jobs file (${jobsPath}); refusing to create WORM audit key`,
+      });
+    }
+    const jobs = Array.isArray(doc.jobs) ? doc.jobs : [];
     for (const item of jobs) {
       if (!item || typeof item !== "object") continue;
       const job = item as {
@@ -269,24 +413,22 @@ async function hasOrgDeletionRecordRaw(
         return true;
       }
     }
-  } catch {
-    // Missing deletion jobs file -> continue.
   }
 
-  // 3. Postgres clawql_erasure_tombstones (when optional pg + system/admin URL configured)
+  // 3. Postgres clawql_erasure_tombstones (fail closed on any DB error other than 42P01)
   const pgUrl =
     env.CLAWQL_STATE_SYSTEM_DATABASE_URL?.trim() || env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
   if (pgUrl) {
-    try {
-      const req = createRequire(import.meta.url);
-      const pg = req("pg") as {
-        Client: new (cfg: { connectionString: string; connectionTimeoutMillis?: number }) => {
-          connect: () => Promise<void>;
-          query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
-          end: () => Promise<void>;
-        };
+    const req = createRequire(import.meta.url);
+    const pg = req("pg") as {
+      Client: new (cfg: { connectionString: string; connectionTimeoutMillis?: number }) => {
+        connect: () => Promise<void>;
+        query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
+        end: () => Promise<void>;
       };
-      const client = new pg.Client({ connectionString: pgUrl, connectionTimeoutMillis: 2_000 });
+    };
+    const client = new pg.Client({ connectionString: pgUrl, connectionTimeoutMillis: 2_000 });
+    try {
       await client.connect();
       try {
         const res = await client.query(
@@ -297,8 +439,77 @@ async function hasOrgDeletionRecordRaw(
       } finally {
         await client.end().catch(() => undefined);
       }
-    } catch {
-      // Table or optional pg unavailable -> continue.
+    } catch (cause) {
+      if (!isPgUndefinedTableError(cause)) {
+        throw new AuditError({
+          reason: `Failed to query clawql_erasure_tombstones for org ${orgId}: ${
+            cause instanceof Error ? cause.message : String(cause)
+          }`,
+          cause,
+        });
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Check whether the organization already has encrypted (`v1`) WORM entries.
+ * FAIL-CLOSED: any storage/DB error throws `AuditError` so key creation is REFUSED.
+ */
+async function hasExistingEncryptedWormEntriesRaw(
+  orgId: string,
+  env: NodeJS.ProcessEnv,
+  customCheck?: (orgId: string) => Promise<boolean> | boolean
+): Promise<boolean> {
+  if (customCheck) {
+    try {
+      if (await customCheck(orgId)) return true;
+    } catch (cause) {
+      throw new AuditError({
+        reason: `Failed to check existing encrypted WORM entries for org ${orgId}: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+  }
+
+  const wormPgUrl = env.CLAWQL_WORM_POSTGRES_URL?.trim();
+  if (wormPgUrl) {
+    const req = createRequire(import.meta.url);
+    const pg = req("pg") as {
+      Client: new (cfg: { connectionString: string; connectionTimeoutMillis?: number }) => {
+        connect: () => Promise<void>;
+        query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
+        end: () => Promise<void>;
+      };
+    };
+    const client = new pg.Client({ connectionString: wormPgUrl, connectionTimeoutMillis: 2_000 });
+    try {
+      await client.connect();
+      try {
+        const res = await client.query(
+          `SELECT 1 FROM worm_entries
+           WHERE entry_json->'metadata'->>'orgId' = $1
+             AND entry_json->'metadata'->>'cryptoVersion' = $2
+           LIMIT 1`,
+          [orgId, WORM_CRYPTO_VERSION]
+        );
+        if (res.rows.length > 0) return true;
+      } finally {
+        await client.end().catch(() => undefined);
+      }
+    } catch (cause) {
+      if (!isPgUndefinedTableError(cause)) {
+        throw new AuditError({
+          reason: `Failed to query worm_entries for existing encrypted rows (org ${orgId}): ${
+            cause instanceof Error ? cause.message : String(cause)
+          }`,
+          cause,
+        });
+      }
     }
   }
 
@@ -404,7 +615,10 @@ async function readVaultKey(orgId: string, env: NodeJS.ProcessEnv): Promise<Buff
 export function getOrCreateWormOrgAuditKeyEffect(
   orgId: string,
   env: NodeJS.ProcessEnv = process.env,
-  options?: { readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean }
+  options?: {
+    readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean;
+    readonly hasExistingEncryptedEntries?: (orgId: string) => Promise<boolean> | boolean;
+  }
 ): Effect.Effect<Buffer, AuditError> {
   return Effect.tryPromise({
     try: async () => {
@@ -415,10 +629,33 @@ export function getOrCreateWormOrgAuditKeyEffect(
         const existing = await readVaultKey(orgId, env);
         if (existing) return existing;
 
-        // Destroyed keys MUST NEVER come back: refuse key creation if org has a deletion record.
+        // Guard #1: Destroyed keys MUST NEVER come back (fail closed on any non-ENOENT check error).
         if (await hasOrgDeletionRecordRaw(orgId, env, options?.isOrgDeleted)) {
           throw new AuditError({
             reason: `Refusing to create Vault audit key for deleted organization ${orgId}`,
+          });
+        }
+
+        // Guard #2: Missing key when org ALREADY has encrypted WORM entries MUST NOT create a new key!
+        if (
+          await hasExistingEncryptedWormEntriesRaw(orgId, env, options?.hasExistingEncryptedEntries)
+        ) {
+          // Re-check Vault once in case a concurrent first writer created the key right after our GET.
+          const recheck = await readVaultKey(orgId, env);
+          if (recheck) return recheck;
+
+          emitWormCryptoCriticalAlert({
+            event: "audit_key_missing_with_existing_encrypted_entries",
+            orgId,
+            detail: `Vault returned 404 for org ${orgId} audit-key even though encrypted WORM entries already exist; refusing to create a replacement key`,
+          });
+          emitWormCryptoCriticalAlert({
+            event: "vault_key_destroyed_without_deletion_record",
+            orgId,
+            detail: `Org ${orgId} audit-key is missing from Vault while encrypted WORM entries exist without a company deletion record`,
+          });
+          throw new AuditError({
+            reason: `Vault audit key is missing for org ${orgId} which already has encrypted WORM entries; refusing to create a new key`,
           });
         }
 
@@ -479,6 +716,7 @@ export function encryptWormMetadataForOrgEffect(input: {
   readonly metadata: Record<string, unknown>;
   readonly env?: NodeJS.ProcessEnv;
   readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean;
+  readonly hasExistingEncryptedEntries?: (orgId: string) => Promise<boolean> | boolean;
 }): Effect.Effect<Record<string, unknown>, AuditError> {
   return Effect.gen(function* () {
     const safeMeta: Record<string, unknown> = {};
@@ -500,6 +738,7 @@ export function encryptWormMetadataForOrgEffect(input: {
     }
     const key = yield* getOrCreateWormOrgAuditKeyEffect(input.orgId, input.env ?? process.env, {
       isOrgDeleted: input.isOrgDeleted,
+      hasExistingEncryptedEntries: input.hasExistingEncryptedEntries,
     });
     const envelope = yield* Effect.try({
       try: (): WormEncryptedDetailsEnvelope => {

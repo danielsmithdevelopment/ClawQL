@@ -23,6 +23,7 @@ import {
   encryptWormMetadataForOrgEffect,
   hasSensitiveWormMetadata,
   isHostedProductionWormVaultRequired,
+  isWormEntryEncrypted,
   isWormVaultConfigured,
   type WormOrgCryptoConfig,
 } from "./org-crypto.js";
@@ -303,6 +304,17 @@ const makeWORMAuditTrailLayerWithMeta = (
                     metadata: baseMetadata,
                     env: cryptoEnv,
                     isOrgDeleted: config.orgCrypto?.isOrgDeleted,
+                    hasExistingEncryptedEntries: async (targetOrgId) => {
+                      if (config.orgCrypto?.hasExistingEncryptedEntries) {
+                        if (await config.orgCrypto.hasExistingEncryptedEntries(targetOrgId)) {
+                          return true;
+                        }
+                      }
+                      const localEntries = await Effect.runPromise(config.local.all());
+                      return localEntries.some(
+                        (row) => isWormEntryEncrypted(row) && row.metadata?.orgId === targetOrgId
+                      );
+                    },
                   })
                 : baseMetadata;
               const stampedInput: WORMAppendInput = {

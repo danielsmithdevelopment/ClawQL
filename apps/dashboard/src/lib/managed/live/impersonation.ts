@@ -18,6 +18,7 @@ import {
   AUDIT_CRYPTO_VERSION,
   assertAuditActionName,
   decryptAuditDetails,
+  emitAuditCryptoCriticalAlert,
   encryptAuditDetails,
   getOrCreateOrgAuditKeyEffect,
   isEncryptedAuditDetailsEnvelope,
@@ -169,7 +170,23 @@ function hydrateStoredRuntimeEntries(
           });
           continue;
         } catch {
-          // Key mismatch or tampered row — fall through to redacted view.
+          // Key EXISTS for a live company yet decryption failed — never mislabel as "Key destroyed".
+          emitAuditCryptoCriticalAlert({
+            event: "audit_entry_decryption_failed",
+            orgId: item.orgId,
+            secretKind: "audit-key",
+            detail: `Failed to decrypt runtime audit entry ${item.id} for org ${item.orgId} even though org audit key exists`,
+          });
+          out.push({
+            id: item.id,
+            orgId: item.orgId,
+            time: item.time,
+            actor: "Could not be decrypted",
+            action: item.action,
+            outcome: "Could not be decrypted",
+            tone: item.tone,
+          });
+          continue;
         }
       }
       const isTempUnavailable =

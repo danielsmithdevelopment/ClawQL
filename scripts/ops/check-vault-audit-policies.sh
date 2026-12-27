@@ -131,12 +131,22 @@ assert_status "gateway CAN create audit-key (cas:0)" \
   "$(http_status "${GATEWAY_TOKEN}" POST "secret/data/clawql/orgs/${TEST_ORG}/audit-key" "${KEY_PAYLOAD}")" "200"
 assert_status "gateway CAN read audit-key" \
   "$(http_status "${GATEWAY_TOKEN}" GET "secret/data/clawql/orgs/${TEST_ORG}/audit-key")" "200"
+assert_status "gateway CAN read connection-secrets data" \
+  "$(http_status "${GATEWAY_TOKEN}" GET "secret/data/clawql/orgs/${TEST_ORG}/connection-secrets")" "200"
+assert_status "gateway CAN update connection-secrets data" \
+  "$(http_status "${GATEWAY_TOKEN}" POST "secret/data/clawql/orgs/${TEST_ORG}/connection-secrets" '{"data":{"sentinel":"updated"}}')" "200"
+assert_status "gateway CAN create new org connection-secrets data" \
+  "$(http_status "${GATEWAY_TOKEN}" POST "secret/data/clawql/orgs/${TEST_ORG}_gw/connection-secrets" '{"options":{"cas":0},"data":{"sentinel":"created"}}')" "200"
 assert_status "gateway CANNOT read audit-key metadata" \
   "$(http_status "${GATEWAY_TOKEN}" GET "secret/metadata/clawql/orgs/${TEST_ORG}/audit-key")" "403"
 assert_status "gateway CANNOT delete audit-key metadata" \
   "$(http_status "${GATEWAY_TOKEN}" DELETE "secret/metadata/clawql/orgs/${TEST_ORG}/audit-key")" "403"
+assert_status "gateway CANNOT read connection-secrets metadata" \
+  "$(http_status "${GATEWAY_TOKEN}" GET "secret/metadata/clawql/orgs/${TEST_ORG}/connection-secrets")" "403"
 assert_status "gateway CANNOT delete connection-secrets metadata" \
   "$(http_status "${GATEWAY_TOKEN}" DELETE "secret/metadata/clawql/orgs/${TEST_ORG}/connection-secrets")" "403"
+assert_status "gateway CANNOT read other-secret data" \
+  "$(http_status "${GATEWAY_TOKEN}" GET "secret/data/clawql/orgs/${TEST_ORG}/other-secret")" "403"
 assert_status "gateway CANNOT read other-secret metadata" \
   "$(http_status "${GATEWAY_TOKEN}" GET "secret/metadata/clawql/orgs/${TEST_ORG}/other-secret")" "403"
 assert_status "gateway CANNOT delete other-secret metadata" \
@@ -163,6 +173,7 @@ assert_status "console CANNOT read other-secret data" \
 # Clean up test policies & seeded secret when running against a shared dev Vault.
 http_status "${VAULT_TOKEN}" DELETE "secret/metadata/clawql/orgs/${TEST_ORG}/audit-key" >/dev/null || true
 http_status "${VAULT_TOKEN}" DELETE "secret/metadata/clawql/orgs/${TEST_ORG}/other-secret" >/dev/null || true
+http_status "${VAULT_TOKEN}" DELETE "secret/metadata/clawql/orgs/${TEST_ORG}_gw/connection-secrets" >/dev/null || true
 http_status "${VAULT_TOKEN}" DELETE "sys/policies/acl/${CONSOLE_POLICY_NAME}" >/dev/null || true
 http_status "${VAULT_TOKEN}" DELETE "sys/policies/acl/${GATEWAY_POLICY_NAME}" >/dev/null || true
 

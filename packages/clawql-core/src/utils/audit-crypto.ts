@@ -181,6 +181,8 @@ export class AuditCryptoError extends Data.TaggedError("AuditCryptoError")<{
     | "invalid_action"
     | "invalid_org_id"
     | "org_deleted"
+    | "deletion_check_failed"
+    | "existing_entries_check_failed"
     | "key_missing_for_existing_entries"
     | "vault_not_configured"
     | "vault_key_unavailable"
@@ -198,7 +200,8 @@ export class AuditCryptoError extends Data.TaggedError("AuditCryptoError")<{
 
 export type AuditCryptoCriticalAlertEvent =
   | "audit_key_missing_with_existing_encrypted_entries"
-  | "vault_key_destroyed_without_deletion_record";
+  | "vault_key_destroyed_without_deletion_record"
+  | "audit_entry_decryption_failed";
 
 export type AuditCryptoCriticalAlert = {
   readonly level: "critical";
@@ -480,31 +483,78 @@ function vaultTimeoutMs(env: NodeJS.ProcessEnv): number {
   return DEFAULT_VAULT_REQUEST_TIMEOUT_MS;
 }
 
+function isEnoentError(cause: unknown): boolean {
+  return (cause as NodeJS.ErrnoException | null | undefined)?.code === "ENOENT";
+}
+
 function decodeTombstoneStoreFile(rawText: string, env: NodeJS.ProcessEnv): unknown {
-  const parsed = JSON.parse(rawText) as Record<string, unknown>;
-  if (
-    parsed &&
-    typeof parsed === "object" &&
-    parsed.format === TOMBSTONE_ENVELOPE_FORMAT &&
-    parsed.alg === "aes-256-gcm" &&
-    typeof parsed.salt === "string" &&
-    typeof parsed.iv === "string" &&
-    typeof parsed.tag === "string" &&
-    typeof parsed.ciphertext === "string"
-  ) {
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(rawText) as Record<string, unknown>;
+  } catch (cause) {
+    throw new AuditCryptoError({
+      code: "deletion_check_failed",
+      reason: "Erasure tombstones file contains corrupt JSON; refusing to treat org as non-deleted",
+      cause,
+    });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new AuditCryptoError({
+      code: "deletion_check_failed",
+      reason: "Erasure tombstones file has invalid schema; refusing to treat org as non-deleted",
+    });
+  }
+  if (parsed.format === TOMBSTONE_ENVELOPE_FORMAT) {
+    if (
+      parsed.alg !== "aes-256-gcm" ||
+      typeof parsed.salt !== "string" ||
+      typeof parsed.iv !== "string" ||
+      typeof parsed.tag !== "string" ||
+      typeof parsed.ciphertext !== "string"
+    ) {
+      throw new AuditCryptoError({
+        code: "deletion_check_failed",
+        reason: "Encrypted erasure tombstones envelope is malformed",
+      });
+    }
     const keyMaterial =
       env.CLAWQL_ERASURE_TOMBSTONES_KEY?.trim() || env.CLAWQL_BACKUP_ENCRYPTION_KEY?.trim();
-    if (!keyMaterial) return null;
-    const salt = Buffer.from(parsed.salt, "base64");
-    const iv = Buffer.from(parsed.iv, "base64");
-    const tag = Buffer.from(parsed.tag, "base64");
-    const ct = Buffer.from(parsed.ciphertext, "base64");
-    const key = scryptSync(keyMaterial, salt, 32, TOMBSTONE_SCRYPT_PARAMS);
-    const decipher = createDecipheriv("aes-256-gcm", key, iv);
-    decipher.setAAD(TOMBSTONE_ENVELOPE_AAD);
-    decipher.setAuthTag(tag);
-    const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
-    return JSON.parse(plain) as unknown;
+    if (!keyMaterial) {
+      throw new AuditCryptoError({
+        code: "deletion_check_failed",
+        reason:
+          "Erasure tombstones file is encrypted but CLAWQL_ERASURE_TOMBSTONES_KEY / CLAWQL_BACKUP_ENCRYPTION_KEY is missing; refusing to create audit key",
+      });
+    }
+    try {
+      const salt = Buffer.from(parsed.salt, "base64");
+      const iv = Buffer.from(parsed.iv, "base64");
+      const tag = Buffer.from(parsed.tag, "base64");
+      const ct = Buffer.from(parsed.ciphertext, "base64");
+      const key = scryptSync(keyMaterial, salt, 32, TOMBSTONE_SCRYPT_PARAMS);
+      const decipher = createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAAD(TOMBSTONE_ENVELOPE_AAD);
+      decipher.setAuthTag(tag);
+      const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
+      const decoded = JSON.parse(plain) as unknown;
+      if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+        throw new Error("Decrypted tombstones payload is not an object");
+      }
+      return decoded;
+    } catch (cause) {
+      throw new AuditCryptoError({
+        code: "deletion_check_failed",
+        reason:
+          "Failed to decrypt erasure tombstones file (wrong key or tampered ciphertext); refusing to create audit key",
+        cause,
+      });
+    }
+  }
+  if (!Array.isArray(parsed.entries)) {
+    throw new AuditCryptoError({
+      code: "deletion_check_failed",
+      reason: "Erasure tombstones file missing entries array; refusing to treat org as non-deleted",
+    });
   }
   return parsed;
 }
@@ -515,6 +565,10 @@ function decodeTombstoneStoreFile(rawText: string, env: NodeJS.ProcessEnv): unkn
  *   2. Out-of-band erasure tombstones file (`CLAWQL_ERASURE_TOMBSTONES_PATH` or default)
  *   3. `Auth/account-deletion-jobs.json` (completed / vault-wiped deletion job)
  *   4. In-process dev destroyed marker (non-Vault local dev)
+ *
+ * FAIL-CLOSED: ONLY `ENOENT` (missing file) means "no". Any DB error, unreadable
+ * file, corrupt JSON, or missing/wrong tombstone decryption key throws
+ * `AuditCryptoError("deletion_check_failed")` so key creation is REFUSED.
  */
 async function hasCompanyDeletionRecordRaw(
   orgId: string,
@@ -526,31 +580,51 @@ async function hasCompanyDeletionRecordRaw(
     return true;
   }
 
-  // 1. Postgres clawql_erasure_tombstones
+  // 1. Postgres clawql_erasure_tombstones (fail closed on any DB error)
   if (stateDatabaseUrl(env) && stateSystemDatabaseUrl(env)) {
+    let rows;
     try {
-      const rows = await Effect.runPromise(listPostgresErasureTombstonesEffect(env));
-      if (
-        rows.some(
-          (row) => row.kind === "org" && (row.orgId ?? "").trim().toLowerCase() === targetLower
-        )
-      ) {
-        return true;
-      }
-    } catch {
-      // Fall through to file-based checks if Postgres tombstone lookup is unavailable.
+      rows = await Effect.runPromise(listPostgresErasureTombstonesEffect(env));
+    } catch (cause) {
+      throw new AuditCryptoError({
+        code: "deletion_check_failed",
+        reason: `Failed to query clawql_erasure_tombstones for org ${orgId}: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+    if (
+      rows.some(
+        (row) => row.kind === "org" && (row.orgId ?? "").trim().toLowerCase() === targetLower
+      )
+    ) {
+      return true;
     }
   }
 
-  // 2. Out-of-band erasure tombstones file
+  // 2. Out-of-band erasure tombstones file (ONLY ENOENT means no)
   const configuredPath = env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
   const tombstonesPath = configuredPath
     ? resolve(configuredPath)
     : join(resolveStateHome(env), ".clawql", "backup-erasure-tombstones.json");
+  let tombstoneRaw: string | null = null;
   try {
-    const raw = await readFile(tombstonesPath, "utf8");
-    const store = decodeTombstoneStoreFile(raw, env) as { entries?: unknown } | null;
-    if (store && Array.isArray(store.entries)) {
+    tombstoneRaw = await readFile(tombstonesPath, "utf8");
+  } catch (cause) {
+    if (!isEnoentError(cause)) {
+      throw new AuditCryptoError({
+        code: "deletion_check_failed",
+        reason: `Failed to read erasure tombstones file (${tombstonesPath}): ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+  }
+  if (tombstoneRaw !== null) {
+    const store = decodeTombstoneStoreFile(tombstoneRaw, env) as { entries?: unknown };
+    if (Array.isArray(store.entries)) {
       for (const item of store.entries) {
         if (!item || typeof item !== "object") continue;
         const rec = item as { kind?: unknown; orgId?: unknown };
@@ -563,15 +637,32 @@ async function hasCompanyDeletionRecordRaw(
         }
       }
     }
-  } catch {
-    // Missing or unreadable tombstones file -> continue checking deletion jobs.
   }
 
-  // 3. Auth/account-deletion-jobs.json (Postgres or disk)
+  // 3. Auth/account-deletion-jobs.json (Postgres or disk; ONLY ENOENT/null means no)
+  const jobsPath = join(resolveStateHome(env), "Auth", "account-deletion-jobs.json");
+  let jobsDoc: Record<string, unknown> | null = null;
   try {
-    const jobsPath = join(resolveStateHome(env), "Auth", "account-deletion-jobs.json");
-    const jobsDoc = await readJsonObjectFile(jobsPath, env);
-    const jobsList = Array.isArray(jobsDoc?.jobs) ? jobsDoc.jobs : [];
+    jobsDoc = await readJsonObjectFile(jobsPath, env);
+  } catch (cause) {
+    if (!isEnoentError(cause)) {
+      throw new AuditCryptoError({
+        code: "deletion_check_failed",
+        reason: `Failed to read account-deletion-jobs store (${jobsPath}): ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+  }
+  if (jobsDoc !== null) {
+    if (jobsDoc.jobs !== undefined && !Array.isArray(jobsDoc.jobs)) {
+      throw new AuditCryptoError({
+        code: "deletion_check_failed",
+        reason: `Corrupt account-deletion-jobs store (${jobsPath}): expected jobs array`,
+      });
+    }
+    const jobsList = Array.isArray(jobsDoc.jobs) ? jobsDoc.jobs : [];
     for (const item of jobsList) {
       if (!item || typeof item !== "object") continue;
       const job = item as {
@@ -593,8 +684,6 @@ async function hasCompanyDeletionRecordRaw(
         return true;
       }
     }
-  } catch {
-    // Missing deletion jobs store -> not deleted.
   }
 
   return false;
@@ -603,28 +692,45 @@ async function hasCompanyDeletionRecordRaw(
 export function hasCompanyDeletionRecordEffect(
   orgIdRaw: string,
   env: NodeJS.ProcessEnv = process.env
-): Effect.Effect<boolean> {
+): Effect.Effect<boolean, AuditCryptoError> {
   return Effect.tryPromise({
     try: () => hasCompanyDeletionRecordRaw(orgIdRaw.trim(), env),
-    catch: () => false,
-  }).pipe(Effect.catch(() => Effect.succeed(false)));
+    catch: (cause) =>
+      cause instanceof AuditCryptoError
+        ? cause
+        : new AuditCryptoError({
+            code: "deletion_check_failed",
+            reason: cause instanceof Error ? cause.message : String(cause),
+            cause,
+          }),
+  });
 }
 
 /**
  * Check whether the organization already has at least one `cryptoVersion: "v1"`
  * encrypted audit record in Postgres `clawql_audit_chain` or local JSONL.
+ *
+ * FAIL-CLOSED: ONLY `ENOENT` (missing file) means "no". Any DB error, FS read
+ * error, or corrupt JSON line throws `AuditCryptoError("existing_entries_check_failed")`.
  */
 async function hasExistingEncryptedAuditEntriesRaw(
   orgId: string,
   env: NodeJS.ProcessEnv
 ): Promise<boolean> {
   if (stateDatabaseUrl(env)) {
+    let rows;
     try {
-      const rows = await Effect.runPromise(loadPostgresAuditChainRecordsEffect({ orgId, env }));
-      return rows.some((row) => isEncryptedAuditChainRecord(row));
-    } catch {
-      return false;
+      rows = await Effect.runPromise(loadPostgresAuditChainRecordsEffect({ orgId, env }));
+    } catch (cause) {
+      throw new AuditCryptoError({
+        code: "existing_entries_check_failed",
+        reason: `Failed to check existing encrypted audit entries in Postgres for org ${orgId}: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
     }
+    return rows.some((row) => isEncryptedAuditChainRecord(row));
   }
   const home = resolveStateHome(env);
   const candidates = [
@@ -632,22 +738,35 @@ async function hasExistingEncryptedAuditEntriesRaw(
     join(home, "Dashboard", "audit-chain.jsonl"),
   ];
   for (const filePath of candidates) {
+    let raw: string;
     try {
-      const raw = await readFile(filePath, "utf8");
-      for (const line of raw.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        try {
-          const parsed = JSON.parse(trimmed) as unknown;
-          if (isEncryptedAuditChainRecord(parsed) && parsed.orgId === orgId) {
-            return true;
-          }
-        } catch {
-          // Skip unparseable lines.
-        }
+      raw = await readFile(filePath, "utf8");
+    } catch (cause) {
+      if (isEnoentError(cause)) continue;
+      throw new AuditCryptoError({
+        code: "existing_entries_check_failed",
+        reason: `Failed to read local audit chain (${filePath}) to check existing encrypted entries: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch (cause) {
+        throw new AuditCryptoError({
+          code: "existing_entries_check_failed",
+          reason: `Corrupt JSON in local audit chain (${filePath}); refusing to create replacement audit key`,
+          cause,
+        });
       }
-    } catch {
-      // File missing -> check next candidate.
+      if (isEncryptedAuditChainRecord(parsed) && parsed.orgId === orgId) {
+        return true;
+      }
     }
   }
   return false;
@@ -908,9 +1027,21 @@ export function getOrCreateOrgAuditKeyEffect(
         }
 
         // Guard #2: Never create a new key when encrypted v1 entries already exist!
-        const hasPriorEncrypted = options?.hasExistingEncryptedEntries
-          ? await options.hasExistingEncryptedEntries()
-          : await hasExistingEncryptedAuditEntriesRaw(orgId, env);
+        let hasPriorEncrypted: boolean;
+        try {
+          hasPriorEncrypted = options?.hasExistingEncryptedEntries
+            ? await options.hasExistingEncryptedEntries()
+            : await hasExistingEncryptedAuditEntriesRaw(orgId, env);
+        } catch (cause) {
+          if (cause instanceof AuditCryptoError) throw cause;
+          throw new AuditCryptoError({
+            code: "existing_entries_check_failed",
+            reason: `Failed to check existing encrypted audit entries for org ${orgId}: ${
+              cause instanceof Error ? cause.message : String(cause)
+            }`,
+            cause,
+          });
+        }
         if (hasPriorEncrypted) {
           // Re-check Vault once in case a concurrent first writer created the key
           // and wrote the first encrypted row right after our initial GET returned 404.
@@ -990,6 +1121,8 @@ export function getOrCreateOrgAuditKeyEffect(
           cause instanceof AuditCryptoError &&
           (cause.code === "invalid_key" ||
             cause.code === "org_deleted" ||
+            cause.code === "deletion_check_failed" ||
+            cause.code === "existing_entries_check_failed" ||
             cause.code === "key_missing_for_existing_entries")
         ) {
           throw cause;
@@ -1113,7 +1246,12 @@ export function destroyOrgAuditKeyEffect(
   return Effect.tryPromise({
     try: async () => {
       const orgId = normalizeOrgId(orgIdRaw);
-      const hasDeletionRecord = await hasCompanyDeletionRecordRaw(orgId, env);
+      let hasDeletionRecord: boolean;
+      try {
+        hasDeletionRecord = await hasCompanyDeletionRecordRaw(orgId, env);
+      } catch {
+        hasDeletionRecord = false;
+      }
       if (!hasDeletionRecord) {
         emitAuditCryptoCriticalAlert({
           event: "vault_key_destroyed_without_deletion_record",
@@ -1186,7 +1324,12 @@ export function destroyOrgConnectionSecretsMetadataEffect(
   return Effect.tryPromise({
     try: async () => {
       const orgId = normalizeOrgId(orgIdRaw);
-      const hasDeletionRecord = await hasCompanyDeletionRecordRaw(orgId, env);
+      let hasDeletionRecord: boolean;
+      try {
+        hasDeletionRecord = await hasCompanyDeletionRecordRaw(orgId, env);
+      } catch {
+        hasDeletionRecord = false;
+      }
       if (!hasDeletionRecord) {
         emitAuditCryptoCriticalAlert({
           event: "vault_key_destroyed_without_deletion_record",

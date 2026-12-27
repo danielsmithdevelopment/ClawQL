@@ -85,6 +85,7 @@ export type AuditExportDecryptedEntry = {
   readonly documentTitle?: string;
   readonly privateRedacted?: boolean;
   readonly cryptoShredded?: boolean;
+  readonly decryptionFailed?: boolean;
 };
 
 export type AuditExportBundlePayload = {
@@ -101,6 +102,7 @@ export type AuditExportBundlePayload = {
     };
     readonly entryCount: number;
     readonly privateEntriesRedacted: number;
+    readonly decryptionFailureCount: number;
     readonly chainVerification: {
       readonly ok: boolean;
       readonly records: number;
@@ -331,9 +333,13 @@ export const buildOrgAuditExportEffect = (input: {
 
     const resolutionCtx = yield* loadAuditDisplayResolutionContextEffect({ orgId, env });
     let privateEntriesRedacted = 0;
+    let decryptionFailureCount = 0;
 
     const entries: AuditExportDecryptedEntry[] = rawRecords.map((raw) => {
       const hydrated = hydrateRawAuditRecord(raw, keyStatus);
+      if (hydrated.decryptionFailed) {
+        decryptionFailureCount += 1;
+      }
       const resolved = resolveAuditEntryForDisplay(
         hydrated,
         resolutionCtx,
@@ -360,6 +366,7 @@ export const buildOrgAuditExportEffect = (input: {
         ...(resolved.documentTitle ? { documentTitle: resolved.documentTitle } : {}),
         ...(resolved.privateRedacted ? { privateRedacted: true } : {}),
         ...(hydrated.cryptoShredded ? { cryptoShredded: true } : {}),
+        ...(hydrated.decryptionFailed ? { decryptionFailed: true } : {}),
       };
     });
 
@@ -382,6 +389,7 @@ export const buildOrgAuditExportEffect = (input: {
       },
       entryCount: rawRecords.length,
       privateEntriesRedacted,
+      decryptionFailureCount,
       chainVerification: {
         ok: verified.ok,
         records: verified.records,

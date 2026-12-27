@@ -964,7 +964,11 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           // T35-5 Deletion Order (crash-safe & idempotent):
           // 1. All company data above has already been deleted.
           // 2. Write the final zero-PII `org.delete_complete` audit entry (idempotent by recordId).
-          // 3. Destroy the company's Vault audit key and confirm metadata is gone (HTTP 404).
+          // 3. Write & confirm the durable company deletion record (clawql_erasure_tombstones +
+          //    out-of-band tombstones store) STRICTLY BEFORE destroying the Vault audit key so a
+          //    crash between key destruction and job completion NEVER allows a late server/gateway
+          //    write to recreate the key.
+          // 4. Destroy the company's Vault audit key and confirm metadata is gone (HTTP 404).
           // Deletion reports success ONLY after Vault confirms every org key metadata is gone.
           for (const orgId of next.orgIds) {
             const recordId = `aud_org_delete_complete_${next.jobId}_${orgId}`;
@@ -991,6 +995,20 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 env: finalizeEnv,
               });
             }
+            yield* recordErasedOrgTombstoneEffect({
+              orgId,
+              deletionRef: next.jobId,
+              reason: "account_deletion",
+              env: finalizeEnv,
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({
+                    reason: `failed to confirm durable deletion record before key destruction for org ${orgId}: ${cause.reason}`,
+                    cause,
+                  })
+              )
+            );
             yield* destroyOrgAuditKeyEffect(orgId, finalizeEnv).pipe(
               Effect.mapError(
                 (cause) =>

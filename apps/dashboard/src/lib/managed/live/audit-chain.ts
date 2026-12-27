@@ -28,6 +28,7 @@ import {
   assertAuditActionNameEffect,
   decryptAuditDetails,
   destroyOrgAuditKeyEffect,
+  emitAuditCryptoCriticalAlert,
   getOrCreateOrgAuditKeyEffect,
   hasCompanyDeletionRecordEffect,
   isAuditActionName,
@@ -152,6 +153,8 @@ export type ManagedAuditChainRecord = {
   readonly cryptoShredded?: boolean;
   /** True when Vault is temporarily unreachable (distinct from permanent key destruction). */
   readonly temporarilyUnavailable?: boolean;
+  /** True when the org key exists (company not deleted) yet decrypting this entry failed. */
+  readonly decryptionFailed?: boolean;
 };
 
 export type ManagedAuditChainStatus = {
@@ -168,6 +171,8 @@ export const CRYPTO_SHREDDED_ACTOR_PLACEHOLDER = "[Unavailable — key destroyed
 export const CRYPTO_SHREDDED_OUTCOME_PLACEHOLDER = "Key destroyed (permanently unreadable)";
 export const VAULT_UNAVAILABLE_ACTOR_PLACEHOLDER = "Temporarily unavailable";
 export const VAULT_UNAVAILABLE_OUTCOME_PLACEHOLDER = "Temporarily unavailable";
+export const DECRYPTION_FAILED_ACTOR_PLACEHOLDER = "Could not be decrypted";
+export const DECRYPTION_FAILED_OUTCOME_PLACEHOLDER = "Could not be decrypted";
 
 const CHAIN_SEGMENTS = ["Dashboard", "audit-chain.jsonl"] as const;
 
@@ -316,7 +321,35 @@ export function hydrateRawAuditRecord(
               : undefined,
         };
       } catch {
-        // Key mismatch / tampered ciphertext falls through to destroyed/unreadable representation.
+        // Key EXISTS for a live (non-deleted) company, yet decryption failed (corrupt ciphertext,
+        // wrong key, or tampered AAD). Never mislabel this as "Key destroyed"!
+        emitAuditCryptoCriticalAlert({
+          event: "audit_entry_decryption_failed",
+          orgId: raw.orgId,
+          secretKind: "audit-key",
+          detail: `Failed to decrypt audit entry ${entryId} (seq=${raw.seq}) even though org ${raw.orgId} audit key exists`,
+        });
+        return {
+          id: raw.id,
+          entryId,
+          orgId: raw.orgId,
+          time: raw.time,
+          timestamp,
+          writtenAt: raw.writtenAt,
+          actor: DECRYPTION_FAILED_ACTOR_PLACEHOLDER,
+          action: raw.action,
+          outcome: DECRYPTION_FAILED_OUTCOME_PLACEHOLDER,
+          tone: severity,
+          result: severity,
+          severity,
+          seq: raw.seq,
+          prev_hash: raw.prev_hash,
+          prevHash: raw.prevHash || raw.prev_hash,
+          hash: raw.hash,
+          cryptoVersion: raw.cryptoVersion,
+          encryptedDetails: raw.encryptedDetails,
+          decryptionFailed: true,
+        };
       }
     }
     if (status.status === "vault_unavailable" || status.status === "key_missing_unexpected") {
@@ -585,24 +618,50 @@ const findManagedAuditChainRecordByIdEffect = (input: {
   });
 
 async function fileHasExistingEncryptedEntries(path: string, orgId: string): Promise<boolean> {
+  let info: Awaited<ReturnType<typeof stat>>;
   try {
-    const info = await stat(path);
-    if (!info.isFile()) return false;
-    const raw = await readFile(path, "utf8");
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const parsed = JSON.parse(trimmed) as unknown;
-        if (isEncryptedAuditChainRecord(parsed) && parsed.orgId === orgId) {
-          return true;
-        }
-      } catch {
-        // Ignore unparseable lines.
-      }
+    info = await stat(path);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+    throw new Error(
+      `Failed to stat local audit chain (${path}) to check existing encrypted entries: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+      { cause }
+    );
+  }
+  // FIFO hang fixtures never reach EOF while a writer stays open.
+  if (info.isFIFO()) return false;
+  if (!info.isFile()) {
+    throw new Error(`Local audit chain path is not a regular file: ${path}`);
+  }
+  let raw: string;
+  try {
+    raw = await readFile(path, "utf8");
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+    throw new Error(
+      `Failed to read local audit chain (${path}) to check existing encrypted entries: ${
+        cause instanceof Error ? cause.message : String(cause)
+      }`,
+      { cause }
+    );
+  }
+  for (const line of raw.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (cause) {
+      throw new Error(
+        `Corrupt JSON in local audit chain (${path}); refusing to create replacement audit key`,
+        { cause }
+      );
     }
-  } catch {
-    return false;
+    if (isEncryptedAuditChainRecord(parsed) && parsed.orgId === orgId) {
+      return true;
+    }
   }
   return false;
 }

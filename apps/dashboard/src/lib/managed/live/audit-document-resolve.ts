@@ -225,6 +225,7 @@ export type ResolvedAuditDisplayEntry = {
   readonly tone: "ok" | "warn" | "danger" | "neutral";
   readonly documentTitle?: string;
   readonly privateRedacted?: boolean;
+  readonly decryptionFailed?: boolean;
 };
 
 /**
@@ -246,11 +247,12 @@ export function resolveAuditEntryForDisplay(
     | "details"
     | "cryptoShredded"
     | "temporarilyUnavailable"
+    | "decryptionFailed"
   >,
   ctx: AuditDisplayResolutionContext,
   requesterUserId?: string | null
 ): ResolvedAuditDisplayEntry {
-  if (entry.cryptoShredded || entry.temporarilyUnavailable) {
+  if (entry.cryptoShredded || entry.temporarilyUnavailable || entry.decryptionFailed) {
     return {
       id: entry.id,
       time: entry.time,
@@ -258,6 +260,7 @@ export function resolveAuditEntryForDisplay(
       action: entry.action,
       outcome: entry.outcome,
       tone: entry.tone,
+      ...(entry.decryptionFailed ? { decryptionFailed: true } : {}),
     };
   }
 

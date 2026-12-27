@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -510,6 +510,66 @@ describe("audit-crypto (T35-5)", () => {
       ).toBe(true);
     } finally {
       unregister();
+      await vault.close();
+    }
+  });
+
+  it("fails closed (refuses key creation) on corrupt tombstone file, missing tombstone decryption key, or DB query error", async () => {
+    const vault = await startInMemoryVaultKv2();
+    const home = mkdtempSync(join(tmpdir(), "clawql-failclosed-check-"));
+    const oobDir = mkdtempSync(join(tmpdir(), "clawql-failclosed-oob-"));
+    try {
+      // 1. Corrupt tombstone JSON file -> MUST refuse key creation!
+      const corruptPath = join(oobDir, "corrupt-tombstones.json");
+      writeFileSync(corruptPath, "{not valid json", "utf8");
+      const envCorrupt = {
+        CLAWQL_HOME: home,
+        CLAWQL_ERASURE_TOMBSTONES_PATH: corruptPath,
+        VAULT_ADDR: vault.addr,
+        VAULT_TOKEN: vault.token,
+      };
+      await expect(
+        Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_corrupt_tomb", envCorrupt))
+      ).rejects.toThrow(/corrupt JSON/i);
+      expect(vault.getSecrets().has("clawql/orgs/org_corrupt_tomb/audit-key")).toBe(false);
+
+      // 2. Encrypted tombstone file with MISSING decryption key -> MUST refuse key creation!
+      const encPath = join(oobDir, "enc-tombstones.json");
+      await Effect.runPromise(
+        recordErasedOrgTombstoneEffect({
+          orgId: "org_other_deleted",
+          tombstonesPath: encPath,
+          env: {
+            CLAWQL_HOME: home,
+            CLAWQL_ERASURE_TOMBSTONES_PATH: encPath,
+            CLAWQL_ERASURE_TOMBSTONES_KEY: "super-secret-tombstone-key",
+          },
+        })
+      );
+      const envMissingKey = {
+        CLAWQL_HOME: home,
+        CLAWQL_ERASURE_TOMBSTONES_PATH: encPath,
+        VAULT_ADDR: vault.addr,
+        VAULT_TOKEN: vault.token,
+      };
+      await expect(
+        Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_enc_missing_key", envMissingKey))
+      ).rejects.toThrow(/CLAWQL_ERASURE_TOMBSTONES_KEY/i);
+      expect(vault.getSecrets().has("clawql/orgs/org_enc_missing_key/audit-key")).toBe(false);
+
+      // 3. Unreachable Postgres DB during deletion check -> MUST refuse key creation!
+      const envBadDb = {
+        CLAWQL_HOME: home,
+        CLAWQL_STATE_DATABASE_URL: "postgres://user:pass@127.0.0.1:1/clawql_state",
+        CLAWQL_STATE_SYSTEM_DATABASE_URL: "postgres://user:pass@127.0.0.1:1/clawql_state",
+        VAULT_ADDR: vault.addr,
+        VAULT_TOKEN: vault.token,
+      };
+      await expect(
+        Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_db_error", envBadDb))
+      ).rejects.toThrow(/clawql_erasure_tombstones/i);
+      expect(vault.getSecrets().has("clawql/orgs/org_db_error/audit-key")).toBe(false);
+    } finally {
       await vault.close();
     }
   });
