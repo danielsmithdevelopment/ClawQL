@@ -241,6 +241,24 @@ describe("postgres json state path helpers", () => {
       )
     ).toBe(false);
     expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-terminal-cleanup/acs_1.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/Dashboard/agent-chat-terminal-cleanup-index/acs_1.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-terminal-cleanup/sub/acs_1.json",
+        env
+      )
+    ).toBe(false);
+    expect(
       shouldUsePostgresJsonState("/home/clawql/Payments/credits-balances/org_a.json", env)
     ).toBe(true);
     expect(

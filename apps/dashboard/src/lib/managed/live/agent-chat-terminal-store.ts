@@ -26,12 +26,14 @@ import {
   deletePostgresJsonObjectsByPrefix,
   encryptConnectionSecret,
   isSafeAgentSessionId,
+  listPostgresJsonObjectsByPaths,
   listPostgresJsonObjectsByPrefix,
   orgIdFromStatePath,
   readJsonObjectFile,
   relativeStatePath,
   resolveStateHome,
   shouldUsePostgresJsonState,
+  stateSystemDatabaseUrl,
   updateJsonObject,
   writeJsonObjectFileAtomic,
 } from "clawql-core";
@@ -41,7 +43,27 @@ import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 
 export const AGENT_CHAT_TERMINAL_STATE_KIND = "agent-chat-terminal";
 export const AGENT_CHAT_TERMINAL_CHUNK_KIND = "agent-chat-terminal-chunk";
+export const AGENT_CHAT_TERMINAL_CLEANUP_KIND = "agent-chat-terminal-cleanup";
 export const MAX_HOSTED_TERMINAL_CHUNKS = 512;
+
+const TERMINAL_CLEANUP_INDEX_PREFIX = "Dashboard/agent-chat-terminal-cleanup-index/";
+
+let failNextDeleteAttemptsForTests = 0;
+let beforeTerminalOutputWriteHookForTests: (() => Promise<void>) | null = null;
+
+/** Test helper: force the next `count` calls to `deleteHostedTerminalDataEffect` to fail. */
+export function failNextHostedTerminalDeleteForTests(count = 1): void {
+  failNextDeleteAttemptsForTests = Math.max(0, Math.floor(count));
+}
+
+/**
+ * Test helper: inject an async hook AFTER the pre-write tombstone check and
+ * BEFORE writing the chunk/metadata, to deterministically simulate a concurrent
+ * `delete_session` completing while an output write is already in flight.
+ */
+export function setBeforeTerminalOutputWriteHookForTests(hook: (() => Promise<void>) | null): void {
+  beforeTerminalOutputWriteHookForTests = hook;
+}
 
 export type HostedTerminalApprovalRecord = {
   readonly state: "allow-once" | "reject-once";
@@ -196,6 +218,175 @@ function terminalChunksDirPathEffect(input: {
     }).pipe(Effect.mapError((err) => new Error(err.detail ?? err.reason)));
   });
 }
+
+function terminalCleanupDirPathEffect(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string, Error> {
+  return resolveManagedStorePathEffect({
+    orgId: input.orgId,
+    segments: ["Dashboard", "agent-chat-terminal-cleanup"],
+    env: input.env,
+  }).pipe(Effect.mapError((err) => new Error(err.detail ?? err.reason)));
+}
+
+function terminalCleanupPathEffect(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<string, Error> {
+  return Effect.gen(function* () {
+    const sessionId = yield* Effect.try({
+      try: () => assertSafeSessionId(input.sessionId),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return yield* resolveManagedStorePathEffect({
+      orgId: input.orgId,
+      segments: ["Dashboard", "agent-chat-terminal-cleanup", `${sessionId}.json`],
+      env: input.env,
+    }).pipe(Effect.mapError((err) => new Error(err.detail ?? err.reason)));
+  });
+}
+
+function terminalCleanupIndexPath(sessionId: string, env: NodeJS.ProcessEnv): string {
+  return join(
+    resolveStateHome(env),
+    "Dashboard",
+    "agent-chat-terminal-cleanup-index",
+    `${assertSafeSessionId(sessionId)}.json`
+  );
+}
+
+function shouldUseSharedCleanupIndex(sessionId: string, env: NodeJS.ProcessEnv): boolean {
+  if (!stateSystemDatabaseUrl(env)) return false;
+  return shouldUsePostgresJsonState(terminalCleanupIndexPath(sessionId, env), env);
+}
+
+export type PendingTerminalCleanupMarker = {
+  readonly version: 1;
+  readonly kind: typeof AGENT_CHAT_TERMINAL_CLEANUP_KIND;
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly runnerId: string | null;
+  readonly deletedAt: string;
+};
+
+function parseCleanupMarker(
+  raw: Record<string, unknown> | null
+): PendingTerminalCleanupMarker | null {
+  if (!raw || raw.kind !== AGENT_CHAT_TERMINAL_CLEANUP_KIND) return null;
+  if (typeof raw.orgId !== "string" || !raw.orgId.trim()) return null;
+  if (typeof raw.sessionId !== "string" || !raw.sessionId.trim()) return null;
+  return {
+    version: 1,
+    kind: AGENT_CHAT_TERMINAL_CLEANUP_KIND,
+    orgId: raw.orgId.trim(),
+    sessionId: raw.sessionId.trim(),
+    runnerId: typeof raw.runnerId === "string" && raw.runnerId.trim() ? raw.runnerId.trim() : null,
+    deletedAt: typeof raw.deletedAt === "string" ? raw.deletedAt : new Date(0).toISOString(),
+  };
+}
+
+/**
+ * Persist a durable deletion tombstone + pending-cleanup marker BEFORE deleting
+ * terminal chunks/state. Removed ONLY AFTER `deleteHostedTerminalDataEffect` succeeds.
+ */
+export const markHostedTerminalCleanupPendingEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly runnerId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<PendingTerminalCleanupMarker, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const sessionId = input.sessionId.trim();
+    const orgId = input.orgId.trim();
+    const path: string = yield* terminalCleanupPathEffect({ orgId, sessionId, env });
+    const marker: PendingTerminalCleanupMarker = {
+      version: 1,
+      kind: AGENT_CHAT_TERMINAL_CLEANUP_KIND,
+      orgId,
+      sessionId,
+      runnerId: input.runnerId?.trim() || null,
+      deletedAt: (input.now ?? new Date()).toISOString(),
+    };
+    yield* Effect.tryPromise({
+      try: () => writeJsonObjectFileAtomic(path, marker, { env }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    if (shouldUseSharedCleanupIndex(sessionId, env)) {
+      const idxPath = terminalCleanupIndexPath(sessionId, env);
+      yield* Effect.tryPromise({
+        try: () => writeJsonObjectFileAtomic(idxPath, marker, { env }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      }).pipe(Effect.orElseSucceed(() => undefined));
+    }
+    return marker;
+  });
+
+/** Remove the pending-cleanup marker once chunk + state deletion succeeded. */
+export const clearHostedTerminalCleanupPendingEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<boolean, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const sessionId = input.sessionId.trim();
+    const path: string = yield* terminalCleanupPathEffect({ orgId: input.orgId, sessionId, env });
+    const removed: boolean = yield* Effect.tryPromise({
+      try: () => deleteJsonObjectFile(path, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    if (shouldUseSharedCleanupIndex(sessionId, env)) {
+      const idxPath = terminalCleanupIndexPath(sessionId, env);
+      yield* Effect.tryPromise({
+        try: () => deleteJsonObjectFile(idxPath, env),
+        catch: () => false,
+      }).pipe(Effect.orElseSucceed(() => false));
+    }
+    return removed;
+  });
+
+/**
+ * True when the thread has a pending deletion/cleanup marker OR is already
+ * marked `deletedAt` in the session journal. Checked both BEFORE and AFTER
+ * writing terminal chunks/state to close concurrent thread-delete races.
+ */
+export const isHostedTerminalDeletedEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<boolean, never> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const sessionId = input.sessionId.trim();
+    const markerPath = yield* terminalCleanupPathEffect({
+      orgId: input.orgId,
+      sessionId,
+      env,
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (markerPath) {
+      const marker = yield* Effect.tryPromise({
+        try: () => readJsonObjectFile(markerPath, env),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (marker && marker.kind === AGENT_CHAT_TERMINAL_CLEANUP_KIND) {
+        return true;
+      }
+    }
+    const { getAgentChatSessionEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/agent-session-journal")
+    );
+    const session = yield* getAgentChatSessionEffect({
+      id: sessionId,
+      orgId: input.orgId,
+      env,
+      includeDeleted: true,
+    }).pipe(Effect.orElseSucceed(() => null));
+    return Boolean(session?.deletedAt);
+  });
 
 function terminalChunkPathEffect(input: {
   readonly orgId: string;
@@ -517,12 +708,13 @@ export const readHostedTerminalChunksAfterEffect = (input: {
     const probePath = join(chunksDir, `${ptyId}_1.json`);
     const chunks: HostedTerminalChunk[] = [];
     if (shouldUsePostgresJsonState(probePath, env)) {
-      // Single Postgres prefix query (uses idx_clawql_state_home_path_prefix) instead of N reads.
+      // Fetch ONLY the exact chunk paths with seq > afterSeq in ONE Postgres primary-key query.
       const home = resolveStateHome(env);
       const stateOrgId = orgIdFromStatePath(probePath, home);
-      const prefix = `${relativeStatePath(chunksDir, home)}/${ptyId}_`;
+      const relChunksDir = relativeStatePath(chunksDir, home);
+      const neededPaths = wanted.map((entry) => `${relChunksDir}/${ptyId}_${entry.seq}.json`);
       const rows = yield* Effect.tryPromise({
-        try: () => listPostgresJsonObjectsByPrefix({ orgId: stateOrgId, pathPrefix: prefix, env }),
+        try: () => listPostgresJsonObjectsByPaths({ orgId: stateOrgId, paths: neededPaths, env }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
       const matching = rows
@@ -665,10 +857,13 @@ export const recordHostedTerminalOpenEffect = (input: {
   readonly consumeApproval?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
-}): Effect.Effect<HostedTerminalRecord, Error> =>
+}): Effect.Effect<HostedTerminalRecord | null, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const sessionId = input.sessionId.trim();
+    if (yield* isHostedTerminalDeletedEffect({ orgId: input.orgId, sessionId, env })) {
+      return null;
+    }
     const path = yield* terminalPathEffect({ orgId: input.orgId, sessionId, env });
     const nowIso = (input.now ?? new Date()).toISOString();
     const existingBefore = yield* readHostedTerminalStateEffect({
@@ -776,6 +971,12 @@ export const recordHostedTerminalOpenEffect = (input: {
         env,
       });
     }
+    if (yield* isHostedTerminalDeletedEffect({ orgId: input.orgId, sessionId, env })) {
+      yield* deleteHostedTerminalDataEffect({ orgId: input.orgId, sessionId, env }).pipe(
+        Effect.orElseSucceed(() => ({ deletedMeta: false, deletedChunks: 0 }))
+      );
+      return null;
+    }
     return result!;
   });
 
@@ -853,6 +1054,10 @@ export const touchHostedTerminalActivityEffect = (input: {
 /**
  * Persist one incoming `terminal.output` chunk without rewriting prior chunks,
  * update the lightweight metadata index, and prune chunks past the 256 KiB cap.
+ *
+ * Checks the thread-deleted tombstone BOTH before and after writing so an
+ * in-flight write racing with `delete_session` immediately removes anything it
+ * wrote and never leaves orphaned chunks or state.
  */
 export const appendHostedTerminalOutputEffect = (input: {
   readonly orgId: string;
@@ -864,10 +1069,21 @@ export const appendHostedTerminalOutputEffect = (input: {
   readonly seq: number;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
-}): Effect.Effect<HostedTerminalRecord, Error> =>
+}): Effect.Effect<HostedTerminalRecord | null, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const sessionId = input.sessionId.trim();
+    if (yield* isHostedTerminalDeletedEffect({ orgId: input.orgId, sessionId, env })) {
+      return null;
+    }
+    if (beforeTerminalOutputWriteHookForTests) {
+      const hook = beforeTerminalOutputWriteHookForTests;
+      beforeTerminalOutputWriteHookForTests = null;
+      yield* Effect.tryPromise({
+        try: () => hook(),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
     const seq = yield* Effect.try({
       try: () => assertSafeChunkSeq(input.seq),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -958,6 +1174,13 @@ export const appendHostedTerminalOutputEffect = (input: {
         env,
       });
     }
+    // Post-write check: if thread was deleted while this append was in flight, clean up immediately!
+    if (yield* isHostedTerminalDeletedEffect({ orgId: input.orgId, sessionId, env })) {
+      yield* deleteHostedTerminalDataEffect({ orgId: input.orgId, sessionId, env }).pipe(
+        Effect.orElseSucceed(() => ({ deletedMeta: false, deletedChunks: 0 }))
+      );
+      return null;
+    }
     return result!;
   });
 
@@ -1024,6 +1247,10 @@ export const deleteHostedTerminalDataEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<{ readonly deletedMeta: boolean; readonly deletedChunks: number }, Error> =>
   Effect.gen(function* () {
+    if (failNextDeleteAttemptsForTests > 0) {
+      failNextDeleteAttemptsForTests -= 1;
+      return yield* Effect.fail(new Error("Simulated terminal cleanup failure"));
+    }
     const env = input.env ?? process.env;
     const sessionId = input.sessionId.trim();
     const metaPath: string = yield* terminalPathEffect({ orgId: input.orgId, sessionId, env });
@@ -1071,6 +1298,133 @@ export const deleteHostedTerminalDataEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return { deletedMeta, deletedChunks };
+  });
+
+async function listLocalCleanupMarkersInDir(
+  dirPath: string,
+  env: NodeJS.ProcessEnv
+): Promise<PendingTerminalCleanupMarker[]> {
+  let names: string[];
+  try {
+    names = await readdir(dirPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw err;
+  }
+  const rows: PendingTerminalCleanupMarker[] = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) continue;
+    try {
+      const raw = await readJsonObjectFile(join(dirPath, name), env);
+      const parsed = parseCleanupMarker(raw);
+      if (parsed) rows.push(parsed);
+    } catch {
+      continue;
+    }
+  }
+  return rows;
+}
+
+/**
+ * Retry any pending terminal deletions whose cleanup marker is still present.
+ * Removes a marker ONLY AFTER `deleteHostedTerminalDataEffect` succeeds; if
+ * deletion fails again, leaves the marker intact for the next regular sweep.
+ */
+export const sweepPendingTerminalCleanupsEffect = (input?: {
+  readonly orgId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<number, Error> =>
+  Effect.gen(function* () {
+    const env = input?.env ?? process.env;
+    const filterOrg = input?.orgId?.trim() || null;
+    const pending: PendingTerminalCleanupMarker[] = [];
+
+    if (filterOrg) {
+      const dirPath: string = yield* terminalCleanupDirPathEffect({ orgId: filterOrg, env });
+      const probePath = join(dirPath, "probe.json");
+      if (shouldUsePostgresJsonState(probePath, env)) {
+        const home = resolveStateHome(env);
+        const stateOrgId = orgIdFromStatePath(probePath, home);
+        const prefix = `${relativeStatePath(dirPath, home)}/`;
+        const rows = yield* Effect.tryPromise({
+          try: () =>
+            listPostgresJsonObjectsByPrefix({ orgId: stateOrgId, pathPrefix: prefix, env }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        for (const row of rows) {
+          const parsed = parseCleanupMarker(row.body);
+          if (parsed) pending.push(parsed);
+        }
+      } else {
+        const localRows = yield* Effect.tryPromise({
+          try: () => listLocalCleanupMarkersInDir(dirPath, env),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        pending.push(...localRows);
+      }
+    } else if (stateSystemDatabaseUrl(env) && shouldUseSharedCleanupIndex("acs_probe", env)) {
+      const rows = yield* Effect.tryPromise({
+        try: () =>
+          listPostgresJsonObjectsByPrefix({
+            orgId: null,
+            pathPrefix: TERMINAL_CLEANUP_INDEX_PREFIX,
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      for (const row of rows) {
+        const parsed = parseCleanupMarker(row.body);
+        if (parsed) pending.push(parsed);
+      }
+    } else {
+      const home = resolveStateHome(env);
+      const localDirs: string[] = [join(home, "Dashboard", "agent-chat-terminal-cleanup")];
+      const orgDirs = yield* Effect.tryPromise({
+        try: async () => {
+          try {
+            const entries = await readdir(join(home, "orgs"));
+            return entries.map((org) =>
+              join(home, "orgs", org, "Dashboard", "agent-chat-terminal-cleanup")
+            );
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return [] as string[];
+            throw err;
+          }
+        },
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+      localDirs.push(...orgDirs);
+      for (const dir of localDirs) {
+        const localRows = yield* Effect.tryPromise({
+          try: () => listLocalCleanupMarkersInDir(dir, env),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        pending.push(...localRows);
+      }
+    }
+
+    let cleaned = 0;
+    for (const marker of pending) {
+      const deleted = yield* deleteHostedTerminalDataEffect({
+        orgId: marker.orgId,
+        sessionId: marker.sessionId,
+        env,
+      }).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false))
+      );
+      if (!deleted) {
+        // Keep marker in place so the next sweep retries cleanup.
+        continue;
+      }
+      yield* clearHostedTerminalCleanupPendingEffect({
+        orgId: marker.orgId,
+        sessionId: marker.sessionId,
+        env,
+      }).pipe(Effect.orElseSucceed(() => false));
+      cleaned += 1;
+    }
+    return cleaned;
   });
 
 /**

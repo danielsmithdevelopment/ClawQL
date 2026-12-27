@@ -39,7 +39,9 @@ import {
   requireRunnerSessionForControl,
 } from "@/lib/managed/live/agent-chat-runner-control";
 import {
+  clearHostedTerminalCleanupPendingEffect,
   deleteHostedTerminalDataEffect,
+  markHostedTerminalCleanupPendingEffect,
   readHostedTerminalChunksAfterEffect,
   readHostedTerminalStateEffect,
   recordHostedTerminalClosedEffect,
@@ -59,6 +61,7 @@ import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-cha
 import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   enqueueRunnerCommandEffect,
+  ensureRunnerExpirySweeperStarted,
   setRunnerActiveTerminalEffect,
 } from "@/lib/managed/live/runner-channel";
 import {
@@ -506,6 +509,9 @@ export async function openHostedAgentChatTerminal(
       env,
     })
   );
+  if (!saved) {
+    throw new RunnerControlError(404, "Session not found");
+  }
   const hydrated = await Effect.runPromise(
     readHostedTerminalChunksAfterEffect({
       orgId: input.orgId,
@@ -749,11 +755,32 @@ export const closeHostedAgentChatTerminalBestEffortEffect = (input: {
     const runnerId = input.session.runnerId?.trim() ?? "";
     const ownerUserId = input.session.createdByUserId?.trim() ?? "";
     if (input.deleteData === true) {
-      yield* deleteHostedTerminalDataEffect({
+      // Ensure durable cleanup marker exists BEFORE deleting chunks so any failure
+      // or concurrent in-flight write is cleanly retried/cleaned by the periodic sweep.
+      yield* markHostedTerminalCleanupPendingEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        runnerId: runnerId || null,
+        env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
+      const deleted = yield* deleteHostedTerminalDataEffect({
         orgId: input.orgId,
         sessionId: input.session.id,
         env,
-      }).pipe(Effect.orElseSucceed(() => ({ deletedMeta: false, deletedChunks: 0 })));
+      }).pipe(
+        Effect.as(true),
+        Effect.catch(() => Effect.succeed(false))
+      );
+      if (deleted) {
+        yield* clearHostedTerminalCleanupPendingEffect({
+          orgId: input.orgId,
+          sessionId: input.session.id,
+          env,
+        }).pipe(Effect.orElseSucceed(() => false));
+      } else {
+        // Leave cleanup marker in place and ensure the periodic sweeper retries it.
+        ensureRunnerExpirySweeperStarted(env);
+      }
     } else {
       yield* recordHostedTerminalClosedEffect({
         orgId: input.orgId,

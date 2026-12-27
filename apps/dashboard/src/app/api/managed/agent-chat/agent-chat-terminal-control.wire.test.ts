@@ -38,7 +38,12 @@ import {
   HOSTED_EXECUTION_BLOCKED_MESSAGE,
 } from "@/lib/managed/live/hosted-execution-guard";
 import { resetAgentChatTerminalApprovals } from "@/lib/managed/live/agent-chat-pty";
-import { readHostedTerminalStateEffect } from "@/lib/managed/live/agent-chat-terminal-store";
+import {
+  appendHostedTerminalOutputEffect,
+  failNextHostedTerminalDeleteForTests,
+  readHostedTerminalStateEffect,
+  setBeforeTerminalOutputWriteHookForTests,
+} from "@/lib/managed/live/agent-chat-terminal-store";
 import {
   applyTerminalSeqSnapshot,
   createTerminalSeqStreamState,
@@ -51,6 +56,7 @@ import {
   applyRunnerEventsEffect,
   bindAgentChatSessionToRunnerEffect,
   parseRunnerCapabilities,
+  sweepExpiredRunnerCommandsEffect,
   waitForRunnerCommandsEffect,
 } from "@/lib/managed/live/runner-channel";
 import {
@@ -1387,5 +1393,104 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       delete process.env.CLAWQL_RUNNER_TERMINAL_IDLE_TIMEOUT_MS;
       await stop();
     }
+  });
+
+  it("cleans up concurrent in-flight terminal.output writes racing with delete_session and retries failed cleanup in the regular sweep", async () => {
+    const { POST } = await import("./route");
+    const { runner } = await pairOwnerRunner({ terminal: true });
+
+    // 1. Concurrent in-flight terminal.output racing with delete_session -> 0 chunks & 0 state survive!
+    const raceSession = await createSession({ ownerUserId: OWNER_ID, runnerId: runner.id });
+    setBeforeTerminalOutputWriteHookForTests(async () => {
+      // Simulate delete_session running and completing AFTER pre-check and BEFORE chunk/meta write!
+      const res = await POST(
+        makeReq("tok-owner", { action: "delete_session", sessionId: raceSession })
+      );
+      expect(res.status).toBe(200);
+    });
+    try {
+      const appended = await Effect.runPromise(
+        appendHostedTerminalOutputEffect({
+          orgId: ORG,
+          sessionId: raceSession,
+          runnerId: runner.id,
+          ownerUserId: OWNER_ID,
+          ptyId: "pty_race_delete",
+          data: "in-flight-chunk-during-delete\n",
+          seq: 1,
+          env: process.env,
+        })
+      );
+      expect(appended).toBeNull();
+    } finally {
+      setBeforeTerminalOutputWriteHookForTests(null);
+    }
+    expect(
+      await Effect.runPromise(
+        readHostedTerminalStateEffect({ orgId: ORG, sessionId: raceSession, env: process.env })
+      )
+    ).toBeNull();
+    await expect(
+      readdir(join(home, "orgs", ORG, "Dashboard", "agent-chat-terminal-chunks", raceSession))
+    ).rejects.toThrow();
+    await expect(
+      readFile(join(home, "orgs", ORG, "Dashboard", "agent-chat-terminals", `${raceSession}.json`))
+    ).rejects.toThrow();
+
+    // 2. Failed cleanup during delete_session keeps durable marker -> regular sweep retries and finishes cleanup!
+    const retrySession = await createSession({ ownerUserId: OWNER_ID, runnerId: runner.id });
+    await Effect.runPromise(
+      appendHostedTerminalOutputEffect({
+        orgId: ORG,
+        sessionId: retrySession,
+        runnerId: runner.id,
+        ownerUserId: OWNER_ID,
+        ptyId: "pty_retry_sweep",
+        data: "chunk-to-retry-on-sweep\n",
+        seq: 1,
+        env: process.env,
+      })
+    );
+    const cleanupMarkerPath = join(
+      home,
+      "orgs",
+      ORG,
+      "Dashboard",
+      "agent-chat-terminal-cleanup",
+      `${retrySession}.json`
+    );
+    const retryChunksDir = join(
+      home,
+      "orgs",
+      ORG,
+      "Dashboard",
+      "agent-chat-terminal-chunks",
+      retrySession
+    );
+    const retryMetaPath = join(
+      home,
+      "orgs",
+      ORG,
+      "Dashboard",
+      "agent-chat-terminals",
+      `${retrySession}.json`
+    );
+
+    // Fail the first delete attempt inside delete_session.
+    failNextHostedTerminalDeleteForTests(1);
+    const delRetryRes = await POST(
+      makeReq("tok-owner", { action: "delete_session", sessionId: retrySession })
+    );
+    expect(delRetryRes.status).toBe(200);
+    // Marker stays in place and orphaned chunk still exists until sweep retries!
+    expect(await readFile(cleanupMarkerPath, "utf8")).toContain(retrySession);
+    expect((await readdir(retryChunksDir)).length).toBeGreaterThanOrEqual(1);
+
+    // Regular sweep retries cleanup, deletes all chunks + state, and removes the marker!
+    const swept = await Effect.runPromise(sweepExpiredRunnerCommandsEffect({ env: process.env }));
+    expect(swept.cleanedUpTerminals).toBeGreaterThanOrEqual(1);
+    await expect(readdir(retryChunksDir)).rejects.toThrow();
+    await expect(readFile(retryMetaPath, "utf8")).rejects.toThrow();
+    await expect(readFile(cleanupMarkerPath, "utf8")).rejects.toThrow();
   });
 });

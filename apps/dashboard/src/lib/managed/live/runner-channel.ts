@@ -60,6 +60,7 @@ import {
 import {
   appendHostedTerminalOutputEffect,
   recordHostedTerminalClosedEffect,
+  sweepPendingTerminalCleanupsEffect,
 } from "@/lib/managed/live/agent-chat-terminal-store";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { RunnerRecord as RunnerCapabilities } from "@/lib/managed/live/runner-types";
@@ -581,6 +582,9 @@ export const ensureRunnerExpirySweeperStarted = (env: NodeJS.ProcessEnv = proces
     void Effect.runPromise(sweepExpiredControlResultsEffect({ env: activeEnv })).catch(
       () => undefined
     );
+    void Effect.runPromise(sweepPendingTerminalCleanupsEffect({ env: activeEnv })).catch(
+      () => undefined
+    );
   }, expireIntervalMs(env));
   expireTimer.unref?.();
 };
@@ -705,6 +709,7 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
   readonly checked: number;
   readonly expiredRunners: number;
   readonly expiredControlResults: number;
+  readonly cleanedUpTerminals: number;
 }> =>
   Effect.gen(function* () {
     const env = input?.env ?? process.env;
@@ -735,7 +740,16 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
         env,
         now,
       }).pipe(Effect.orElseSucceed(() => 0));
-      return { checked: watched.length, expiredRunners, expiredControlResults };
+      const cleanedUpTerminals = yield* sweepPendingTerminalCleanupsEffect({
+        orgId: filterOrg ?? undefined,
+        env,
+      }).pipe(Effect.orElseSucceed(() => 0));
+      return {
+        checked: watched.length,
+        expiredRunners,
+        expiredControlResults,
+        cleanedUpTerminals,
+      };
     }
 
     let checked = 0;
@@ -759,7 +773,11 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
       env,
       now,
     }).pipe(Effect.orElseSucceed(() => 0));
-    return { checked, expiredRunners, expiredControlResults };
+    const cleanedUpTerminals = yield* sweepPendingTerminalCleanupsEffect({
+      orgId: filterOrg ?? undefined,
+      env,
+    }).pipe(Effect.orElseSucceed(() => 0));
+    return { checked, expiredRunners, expiredControlResults, cleanedUpTerminals };
   });
 
 export const expireRunnerCommandsForSessionEffect = (input: {

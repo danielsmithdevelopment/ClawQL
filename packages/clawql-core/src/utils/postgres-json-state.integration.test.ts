@@ -27,6 +27,9 @@ import {
   deleteExpiredPostgresJsonObjectsByPrefix,
   deletePostgresJsonObjectsByPrefix,
   dropStateTableForTests,
+  listPostgresJsonObjectsByPaths,
+  listPostgresJsonObjectsByPathsCallCountForTests,
+  listPostgresJsonObjectsByPathsRowCountForTests,
   listPostgresJsonObjectsByPrefix,
   listPostgresJsonObjectsByPrefixCallCountForTests,
   listPostgresJsonStatePaths,
@@ -36,6 +39,7 @@ import {
   queryStateAsRoleForTests,
   readPostgresAuditChainTip,
   releaseStatePostgresTestLock,
+  resetListPostgresJsonObjectsByPathsStatsForTests,
   resetListPostgresJsonObjectsByPrefixCallCountForTests,
   resetListPostgresJsonStatePathsCallCountForTests,
   resetStatePostgresPoolForTests,
@@ -2053,6 +2057,67 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
         env,
       });
       expect(untouchedB).toHaveLength(1);
+    });
+  });
+
+  it("listPostgresJsonObjectsByPaths fetches ONLY the requested exact paths in one tenant-RLS query", async () => {
+    await withHome(async (home) => {
+      const env = process.env;
+      const orgA = "org-paths-a";
+      const orgB = "org-paths-b";
+      for (let seq = 1; seq <= 12; seq += 1) {
+        await writeJsonObjectFileAtomic(
+          join(
+            home,
+            "orgs",
+            orgA,
+            "Dashboard",
+            "agent-chat-terminal-chunks",
+            "acs_exact",
+            `pty_1_${seq}.json`
+          ),
+          { seq, kind: "agent-chat-terminal-chunk", data: `chunk-${seq}` },
+          { env }
+        );
+      }
+      await writeJsonObjectFileAtomic(
+        join(
+          home,
+          "orgs",
+          orgB,
+          "Dashboard",
+          "agent-chat-terminal-chunks",
+          "acs_exact",
+          "pty_1_12.json"
+        ),
+        { seq: 12, kind: "agent-chat-terminal-chunk", data: "org-b-chunk" },
+        { env }
+      );
+
+      resetListPostgresJsonObjectsByPathsStatsForTests();
+      const targetPath = `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_exact/pty_1_12.json`;
+      const rows = await listPostgresJsonObjectsByPaths({
+        orgId: orgA,
+        paths: [targetPath],
+        env,
+      });
+      expect(listPostgresJsonObjectsByPathsCallCountForTests()).toBe(1);
+      expect(listPostgresJsonObjectsByPathsRowCountForTests()).toBe(1);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.body).toMatchObject({ seq: 12, data: "chunk-12" });
+
+      // Empty path list executes 0 queries.
+      resetListPostgresJsonObjectsByPathsStatsForTests();
+      expect(await listPostgresJsonObjectsByPaths({ orgId: orgA, paths: [], env })).toEqual([]);
+      expect(listPostgresJsonObjectsByPathsCallCountForTests()).toBe(0);
+
+      // Tenant RLS prevents orgB from fetching orgA's exact path.
+      const crossOrg = await listPostgresJsonObjectsByPaths({
+        orgId: orgB,
+        paths: [targetPath],
+        env,
+      });
+      expect(crossOrg).toEqual([]);
     });
   });
 });

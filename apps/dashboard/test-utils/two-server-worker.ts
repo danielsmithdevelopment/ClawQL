@@ -8,9 +8,12 @@ import type { ConsoleToRunnerEnvelope } from "clawql-agents";
 import { createIssuedApiKeyStore } from "clawql-auth";
 import {
   jsonObjectFileReadCountForTests,
+  listPostgresJsonObjectsByPathsCallCountForTests,
+  listPostgresJsonObjectsByPathsRowCountForTests,
   listPostgresJsonObjectsByPrefixCallCountForTests,
   listPostgresJsonStatePathsCallCountForTests,
   resetJsonObjectFileReadCountForTests,
+  resetListPostgresJsonObjectsByPathsStatsForTests,
   resetListPostgresJsonObjectsByPrefixCallCountForTests,
   resetListPostgresJsonStatePathsCallCountForTests,
   resetStatePostgresPoolForTests,
@@ -48,7 +51,10 @@ import {
   sweepExpiredControlResultsEffect,
   takeRunnerControlResultEffect,
 } from "@/lib/managed/live/agent-chat-runner-control-store";
-import { readHostedTerminalChunksAfterEffect } from "@/lib/managed/live/agent-chat-terminal-store";
+import {
+  failNextHostedTerminalDeleteForTests,
+  readHostedTerminalChunksAfterEffect,
+} from "@/lib/managed/live/agent-chat-terminal-store";
 import { deleteAgentChatSessionEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
@@ -289,6 +295,10 @@ export type TwoServerWorkerCall =
       readonly actorUserId: string;
       readonly isAdmin?: boolean;
       readonly hostedMode?: boolean;
+    }
+  | {
+      readonly op: "failNextTerminalDelete";
+      readonly count?: number;
     }
   | {
       readonly op: "sweepExpiredControlResults";
@@ -753,6 +763,7 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
       );
 
     case "readTerminalChunksAfter": {
+      resetListPostgresJsonObjectsByPathsStatsForTests();
       resetListPostgresJsonObjectsByPrefixCallCountForTests();
       resetJsonObjectFileReadCountForTests();
       const result = await Effect.runPromise(
@@ -766,11 +777,17 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
       return result
         ? {
             ...result,
+            exactPathsQueryCalls: listPostgresJsonObjectsByPathsCallCountForTests(),
+            exactPathsRowsReturned: listPostgresJsonObjectsByPathsRowCountForTests(),
             prefixQueryCalls: listPostgresJsonObjectsByPrefixCallCountForTests(),
             fileReadCalls: jsonObjectFileReadCountForTests(),
           }
         : null;
     }
+
+    case "failNextTerminalDelete":
+      failNextHostedTerminalDeleteForTests(call.count ?? 1);
+      return { ok: true };
 
     case "deleteChatSession":
       return Effect.runPromise(

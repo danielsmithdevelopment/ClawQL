@@ -55,7 +55,7 @@ const defaultAdminDbUrl =
   "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state";
 
 const ALLOWLISTED_STATE_FILE_RE =
-  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|agent-chat-control-results\/|agent-chat-terminals\/|agent-chat-terminal-chunks\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json|audit-chain\.jsonl|secrets-generation\.json|connection-secrets\.generation)/;
+  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|agent-chat-control-results\/|agent-chat-terminals\/|agent-chat-terminal-chunks\/|agent-chat-terminal-cleanup(?:-index)?\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json|audit-chain\.jsonl|secrets-generation\.json|connection-secrets\.generation)/;
 
 function runnerEnvelope(
   sessionId: string,
@@ -1206,10 +1206,12 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
       expect(rawChunks).not.toContain("PG_CHUNK_LINE_1");
       expect(rawChunks).not.toContain("PG_CHUNK_LINE_12");
 
-      // Server B reads all 12 chunks in ONE single Postgres prefix query (0 per-chunk reads)!
+      // Server B reads all 12 chunks in ONE exact-path Postgres query (0 per-chunk reads, 0 prefix scans)!
       const fullRead = await serverB.call<{
         chunks: Array<{ seq: number; data: string }>;
         latestSeq: number;
+        exactPathsQueryCalls: number;
+        exactPathsRowsReturned: number;
         prefixQueryCalls: number;
         fileReadCalls: number;
       } | null>({
@@ -1222,32 +1224,51 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
       expect(fullRead?.latestSeq).toBe(12);
       expect(fullRead?.chunks).toHaveLength(12);
       expect(fullRead?.chunks.map((c) => c.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-      expect(fullRead?.prefixQueryCalls).toBe(1);
-      // Only 1 readJsonObjectFile call for the metadata row — ZERO per-chunk reads!
+      expect(fullRead?.exactPathsQueryCalls).toBe(1);
+      expect(fullRead?.exactPathsRowsReturned).toBe(12);
+      expect(fullRead?.prefixQueryCalls).toBe(0);
       expect(fullRead?.fileReadCalls).toBe(1);
 
-      // Server B reads incrementally with afterSeq=10 and receives ONLY chunks 11 and 12 in 1 query!
-      const delta = await serverB.call<{
+      // Item 1: with 12 stored chunks and afterSeq=11, Postgres runs 1 query and returns EXACTLY 1 row!
+      const singleDelta = await serverB.call<{
         chunks: Array<{ seq: number; data: string }>;
         latestSeq: number;
+        exactPathsQueryCalls: number;
+        exactPathsRowsReturned: number;
         prefixQueryCalls: number;
         fileReadCalls: number;
       } | null>({
         op: "readTerminalChunksAfter",
         orgId,
         sessionId: session.id,
-        afterSeq: 10,
+        afterSeq: 11,
       });
-      expect(delta).not.toBeNull();
-      expect(delta?.latestSeq).toBe(12);
-      expect(delta?.chunks).toEqual([
-        { seq: 11, data: "PG_CHUNK_LINE_11\n" },
-        { seq: 12, data: "PG_CHUNK_LINE_12\n" },
-      ]);
-      expect(delta?.prefixQueryCalls).toBe(1);
-      expect(delta?.fileReadCalls).toBe(1);
+      expect(singleDelta).not.toBeNull();
+      expect(singleDelta?.latestSeq).toBe(12);
+      expect(singleDelta?.chunks).toEqual([{ seq: 12, data: "PG_CHUNK_LINE_12\n" }]);
+      expect(singleDelta?.exactPathsQueryCalls).toBe(1);
+      expect(singleDelta?.exactPathsRowsReturned).toBe(1);
+      expect(singleDelta?.prefixQueryCalls).toBe(0);
+      expect(singleDelta?.fileReadCalls).toBe(1);
 
-      // Deleting the thread on Server B removes ALL 12 terminal chunk rows AND the terminal metadata row from Postgres!
+      // Caught-up poll (afterSeq=12) executes 0 chunk queries!
+      const caughtUp = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+        exactPathsQueryCalls: number;
+        exactPathsRowsReturned: number;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: session.id,
+        afterSeq: 12,
+      });
+      expect(caughtUp?.chunks).toEqual([]);
+      expect(caughtUp?.exactPathsQueryCalls).toBe(0);
+      expect(caughtUp?.exactPathsRowsReturned).toBe(0);
+
+      // Item 3: simulate first cleanup failure during thread delete -> marker stays in Postgres,
+      // late terminal.output on Server A is rejected, and regular sweep on Server A finishes cleanup!
+      await serverB.call({ op: "failNextTerminalDelete", count: 1 });
       await serverB.call({
         op: "deleteChatSession",
         orgId,
@@ -1255,6 +1276,37 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         actorUserId: ownerId,
         hostedMode: true,
       });
+      const markerAfterFailedDelete = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${session.id}.json`,
+        ],
+      });
+      expect(markerAfterFailedDelete.rows).toHaveLength(1);
+
+      // Late terminal.output arriving on Server A while cleanup is pending must not leave new chunk 13.
+      await serverA.call({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: [
+          runnerEnvelope(session.id, 13, {
+            type: "terminal.output",
+            ptyId: "pty_pg_two_srv",
+            data: "LATE_CHUNK_13\n",
+            seq: 13,
+          }),
+        ],
+      });
+
+      // Regular sweep on Server A retries cleanup, removes all chunks + state + cleanup marker!
+      const swept = await serverA.call<{ cleanedUpTerminals: number }>({
+        op: "sweepExpiredRunnerCommands",
+      });
+      expect(swept.cleanedUpTerminals).toBeGreaterThanOrEqual(1);
+
       const chunksAfterDelete = await queryStateAsRoleForTests({
         role: "tenant",
         orgId,
@@ -1269,6 +1321,22 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         params: [clusterKey, `orgs/${orgId}/Dashboard/agent-chat-terminals/${session.id}.json`],
       });
       expect(metaAfterDelete.rows).toHaveLength(0);
+      const markerAfterSweep = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${session.id}.json`,
+        ],
+      });
+      expect(markerAfterSweep.rows).toHaveLength(0);
+      const indexAfterSweep = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [clusterKey, `Dashboard/agent-chat-terminal-cleanup-index/${session.id}.json`],
+      });
+      expect(indexAfterSweep.rows).toHaveLength(0);
 
       // Neither server writes terminal metadata, chunks, or commands to disk.
       expect(

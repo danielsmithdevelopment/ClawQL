@@ -258,6 +258,8 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^Dashboard\/agent-chat-control-results\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-terminals\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-terminal-chunks\/[^/]+\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-terminal-cleanup\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-terminal-cleanup-index\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-sessions\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/org-credits\.json$/.test(rel)) return true;
   if (/^Payments\/credits-balances\/[^/]+\.json$/.test(rel)) return true;
@@ -1102,6 +1104,41 @@ export type PostgresJsonPrefixRow = {
 };
 
 /**
+ * Read ONLY the exact JSON object rows listed in `paths` for `(home, orgId)`
+ * in a single Postgres primary-key query (`path = ANY($2::text[])`).
+ * Runs under tenant/system RLS.
+ */
+export async function listPostgresJsonObjectsByPaths(input: {
+  readonly orgId: string | null;
+  readonly paths: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PostgresJsonPrefixRow[]> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const uniquePaths = [...new Set(input.paths.map((p) => p.trim()).filter(Boolean))];
+    if (uniquePaths.length === 0) return [];
+    const orgId = input.orgId?.trim() || null;
+    listPostgresJsonObjectsByPathsCalls += 1;
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query<{ path: string; body: unknown }>(
+        `SELECT path, body
+         FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND path = ANY($2::text[])
+         ORDER BY path`,
+        [homeKey, uniquePaths]
+      );
+      listPostgresJsonObjectsByPathsRows += result.rows.length;
+      return result.rows.map((row) => ({
+        path: row.path,
+        body: parseBody(row.path, row.body),
+      }));
+    });
+  });
+}
+
+/**
  * Read all JSON object rows under `pathPrefix` for `(home, orgId)` in a single
  * Postgres query leveraging `idx_clawql_state_home_path_prefix`. Runs under
  * tenant/system RLS.
@@ -1291,6 +1328,8 @@ export function listPostgresJsonStatePathsCallCountForTests(): number {
 }
 
 let listPostgresJsonObjectsByPrefixCalls = 0;
+let listPostgresJsonObjectsByPathsCalls = 0;
+let listPostgresJsonObjectsByPathsRows = 0;
 
 /** Test-only: reset the `listPostgresJsonStatePaths` counter. */
 export function resetListPostgresJsonStatePathsCallCountForTests(): void {
@@ -1305,6 +1344,22 @@ export function listPostgresJsonObjectsByPrefixCallCountForTests(): number {
 /** Test-only: reset the `listPostgresJsonObjectsByPrefix` counter. */
 export function resetListPostgresJsonObjectsByPrefixCallCountForTests(): void {
   listPostgresJsonObjectsByPrefixCalls = 0;
+}
+
+/** Test-only: number of `listPostgresJsonObjectsByPaths` calls since last reset. */
+export function listPostgresJsonObjectsByPathsCallCountForTests(): number {
+  return listPostgresJsonObjectsByPathsCalls;
+}
+
+/** Test-only: total rows returned by `listPostgresJsonObjectsByPaths` since last reset. */
+export function listPostgresJsonObjectsByPathsRowCountForTests(): number {
+  return listPostgresJsonObjectsByPathsRows;
+}
+
+/** Test-only: reset `listPostgresJsonObjectsByPaths` call and row counters. */
+export function resetListPostgresJsonObjectsByPathsStatsForTests(): void {
+  listPostgresJsonObjectsByPathsCalls = 0;
+  listPostgresJsonObjectsByPathsRows = 0;
 }
 
 /**

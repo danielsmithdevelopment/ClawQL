@@ -578,51 +578,19 @@ export const deleteAgentChatSessionEffect = (input: {
       isAdmin: input.isAdmin,
       env: input.env,
     });
-    if (isHostedExecutionBlocked(input.env ?? process.env)) {
-      const { closeHostedAgentChatTerminalBestEffortEffect } = yield* Effect.promise(
-        () => import("@/lib/managed/live/agent-chat-runner-terminal")
+    const hostedBlocked = isHostedExecutionBlocked(input.env ?? process.env);
+    // Step A: persist durable deletion/cleanup marker FIRST before any chunk delete or close.
+    if (hostedBlocked) {
+      const { markHostedTerminalCleanupPendingEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/agent-chat-terminal-store")
       );
-      yield* closeHostedAgentChatTerminalBestEffortEffect({
+      yield* markHostedTerminalCleanupPendingEffect({
         orgId: input.orgId,
-        session: existing,
-        reason: "Thread deleted.",
-        enqueueCloseCommand: false,
-        deleteData: true,
+        sessionId: existing.id,
+        runnerId: existing.runnerId ?? null,
         env: input.env,
-      });
+      }).pipe(Effect.orElseSucceed(() => undefined));
     }
-    if (existing.runnerId && isHostedExecutionBlocked(input.env ?? process.env)) {
-      yield* enqueueHostedRunnerControlEffect({
-        orgId: input.orgId,
-        session: existing,
-        env: input.env,
-        persist: true,
-        event: { type: "session.close" },
-      }).pipe(Effect.catch(() => Effect.void));
-    } else if (existing.runnerKind === "remote") {
-      yield* postRemoteRunnerControlEffect({
-        sessionId: input.sessionId,
-        orgId: input.orgId,
-        event: { type: "session.close" },
-        env: input.env,
-      });
-    }
-    yield* Effect.promise(async () => {
-      const { postHostedBrowserAction } =
-        await import("@/lib/managed/live/agent-chat-hosted-browser");
-      await postHostedBrowserAction({
-        orgId: input.orgId,
-        sessionId: input.sessionId,
-        body: { action: "close" },
-        env: input.env,
-      }).catch(() => undefined);
-      const { stopAgentChatDevServers } = await import("@/lib/managed/live/agent-chat-dev-server");
-      await stopAgentChatDevServers({
-        orgId: input.orgId,
-        sessionId: input.sessionId,
-        env: input.env,
-      });
-    });
     const wormEntryId = yield* sealLifecycleAuditEffect({
       orgId: input.orgId,
       actor: input.actor,
@@ -657,6 +625,53 @@ export const deleteAgentChatSessionEffect = (input: {
         );
         return { sessions: replaceAgentChatSession(sessions, next), result: next };
       },
+    });
+    // Step B: now that both the cleanup tombstone and session.deletedAt are durable,
+    // delete terminal chunks/state (clearing the marker only on success) and close runner/dev processes.
+    if (hostedBlocked) {
+      const { closeHostedAgentChatTerminalBestEffortEffect } = yield* Effect.promise(
+        () => import("@/lib/managed/live/agent-chat-runner-terminal")
+      );
+      yield* closeHostedAgentChatTerminalBestEffortEffect({
+        orgId: input.orgId,
+        session: deleted,
+        reason: "Thread deleted.",
+        enqueueCloseCommand: false,
+        deleteData: true,
+        env: input.env,
+      });
+    }
+    if (existing.runnerId && hostedBlocked) {
+      yield* enqueueHostedRunnerControlEffect({
+        orgId: input.orgId,
+        session: deleted,
+        env: input.env,
+        persist: true,
+        event: { type: "session.close" },
+      }).pipe(Effect.catch(() => Effect.void));
+    } else if (existing.runnerKind === "remote") {
+      yield* postRemoteRunnerControlEffect({
+        sessionId: input.sessionId,
+        orgId: input.orgId,
+        event: { type: "session.close" },
+        env: input.env,
+      });
+    }
+    yield* Effect.promise(async () => {
+      const { postHostedBrowserAction } =
+        await import("@/lib/managed/live/agent-chat-hosted-browser");
+      await postHostedBrowserAction({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        body: { action: "close" },
+        env: input.env,
+      }).catch(() => undefined);
+      const { stopAgentChatDevServers } = await import("@/lib/managed/live/agent-chat-dev-server");
+      await stopAgentChatDevServers({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        env: input.env,
+      });
     });
 
     // ADR 0023: soft-delete is journal-only, but a linked worktree leaf must not
