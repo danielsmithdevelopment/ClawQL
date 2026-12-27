@@ -16,6 +16,7 @@ import {
   appendOrgDeleteCompleteAuditPostgresEffect,
   assertRegisteredCompanyDataStoreIds,
   deletePostgresOrgStateRows,
+  deletePostgresPendingExecutionsForOrgEffect,
   destroyOrgAuditKeyEffect,
   destroyOrgConnectionSecretsMetadataEffect,
   getOrCreateOrgAuditKeyEffect,
@@ -396,6 +397,8 @@ const STEP_VAULT_STORE_IDS = assertRegisteredCompanyDataStoreIds([
   "pg.clawql_state",
   "pg.clawql_document_jobs",
   "pg.clawql_document_staging",
+  "pg.clawql_preview_frames",
+  "pg.pending_executions",
   "pg.clawql_erasure_tombstones",
   "obj.out_of_band_erasure_tombstones",
   "vault.hashicorp_connection_secrets",
@@ -855,8 +858,8 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                     }),
                 });
                 // Clear Postgres org state rows (`clawql_state`, `clawql_document_jobs`,
-                // `clawql_document_staging`) plus org-owned system rows such as
-                // `Dashboard/agent-chat-terminal-cleanup-index/*`.
+                // `clawql_document_staging`, `clawql_preview_frames`), `pending_executions`,
+                // plus org-owned system rows such as `Dashboard/agent-chat-terminal-cleanup-index/*`.
                 if (stateDatabaseUrl(vaultEnv)) {
                   yield* Effect.tryPromise({
                     try: async () => {
@@ -872,6 +875,18 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                       }),
                   });
                 }
+                yield* deletePostgresPendingExecutionsForOrgEffect({
+                  orgId,
+                  env: vaultEnv,
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new AccountDeletionError({
+                        reason: `failed to delete Postgres pending_executions for org ${orgId}: ${cause.reason}`,
+                        cause,
+                      })
+                  )
+                );
               })
             );
             if (erased._tag === "Failure") {

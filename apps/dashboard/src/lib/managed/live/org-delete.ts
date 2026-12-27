@@ -7,6 +7,7 @@ import {
   COMPANY_DATA_REGISTRY_VERSION,
   assertRegisteredCompanyDataStoreIds,
   deletePostgresOrgStateRows,
+  deletePostgresPendingExecutionsForOrgEffect,
   destroyOrgAuditKeyEffect,
   getKeptOnOrgDeleteDisclosureItems,
   recordErasedOrgTombstoneEffect,
@@ -139,13 +140,16 @@ const freshSignInOrFail = (
         ? Math.floor(Number(maxAgeRaw))
         : ORG_DELETE_FRESH_SIGN_IN_SECONDS;
     if (!recentAuthSatisfied(authTime, maxAge)) {
-      yield* appendManagedAuditRuntimeEffect({
-        orgId: session.orgId,
-        actor: session.displayName || session.email,
-        action: "org.delete",
-        outcome: "Asked to sign in again before the key prompt",
-        tone: "warn",
-      });
+      yield* appendManagedAuditRuntimeEffect(
+        {
+          orgId: session.orgId,
+          actor: session.displayName || session.email,
+          action: "org.delete",
+          outcome: "Asked to sign in again before the key prompt",
+          tone: "warn",
+        },
+        env
+      );
       return yield* Effect.fail(
         new OrgDeleteError(
           "sign in again before deleting the org",
@@ -244,13 +248,16 @@ export const runOrgAccountDeletionEffect = (input: {
         ? `; runner revoke ok (${runnerRevoke.revoked})`
         : `; runner revoke failed: ${runnerRevoke.detail}`;
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "org.delete",
-      outcome: `Deletion requested${runnerAudit}`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "org.delete",
+        outcome: `Deletion requested${runnerAudit}`,
+        tone: "warn",
+      },
+      env
+    );
 
     const identity = yield* Effect.tryPromise({
       try: () =>
@@ -358,6 +365,12 @@ export const runOrgAccountDeletionEffect = (input: {
         orgId: input.session.orgId,
         env,
       }).pipe(Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed")));
+      yield* deletePostgresPendingExecutionsForOrgEffect({
+        orgId: input.session.orgId,
+        env,
+      }).pipe(
+        Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed"))
+      );
       yield* Effect.tryPromise({
         try: async () => {
           await removeDiskTerminalCleanupIndexForOrg(resolveStateHome(env), input.session.orgId);
@@ -388,6 +401,8 @@ export const runOrgAccountDeletionEffect = (input: {
             "pg.clawql_state",
             "pg.clawql_document_jobs",
             "pg.clawql_document_staging",
+            "pg.clawql_preview_frames",
+            "pg.pending_executions",
             "state.sys.terminal_cleanup_index",
           ]
         : []),

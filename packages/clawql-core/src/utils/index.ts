@@ -45,6 +45,8 @@ export {
   deletePostgresOrgDocumentJobsAndStaging,
   deletePostgresOrgStateRows,
   deletePostgresOrgStateRowsEffect,
+  deletePostgresPendingExecutionsForOrg,
+  deletePostgresPendingExecutionsForOrgEffect,
   deletePostgresPreviewFrame,
   dropStateTableForTests,
   getPostgresDocumentJob,
