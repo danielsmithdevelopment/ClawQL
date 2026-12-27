@@ -1,3 +1,5 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createRequire } from "node:module";
 import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +10,7 @@ import {
   BackupErasureTombstoneError,
   applyBackupErasureTombstones,
   assertOutOfBandErasureTombstonesPath,
+  pruneExpiredErasureTombstones,
   readBackupErasureTombstones,
   recordErasedNoteTombstone,
   recordErasedOrgTombstone,
@@ -570,6 +573,449 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
         ).rejects.toThrow(/failed to remove erased org disk data/);
       } finally {
         await chmod(idxDir, 0o700);
+      }
+    });
+  });
+
+  describe("T35-3 deletion gaps, post-restore Vault destroy, sync bucket wipe, and tombstone TTL pruning", () => {
+    async function startStubS3Server() {
+      const objects = new Map<string, Buffer>();
+      const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+        const url = new URL(req.url ?? "/", "http://127.0.0.1");
+        const pathParts = url.pathname.replace(/^\/+/, "").split("/");
+        const key = pathParts.slice(1).map(decodeURIComponent).join("/");
+        if (req.method === "GET" && url.searchParams.get("list-type") === "2") {
+          const prefix = url.searchParams.get("prefix") ?? "";
+          const keys = [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+          const body =
+            `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>` +
+            `<IsTruncated>false</IsTruncated>` +
+            keys.map((k) => `<Contents><Key>${k}</Key></Contents>`).join("") +
+            `</ListBucketResult>`;
+          res.writeHead(200, { "content-type": "application/xml" });
+          res.end(body);
+          return;
+        }
+        if (req.method === "PUT") {
+          const chunks: Buffer[] = [];
+          req.on("data", (c) => chunks.push(Buffer.from(c)));
+          req.on("end", () => {
+            objects.set(key, Buffer.concat(chunks));
+            res.writeHead(200);
+            res.end();
+          });
+          return;
+        }
+        if (req.method === "GET") {
+          const buf = objects.get(key);
+          if (!buf) {
+            res.writeHead(404);
+            res.end();
+            return;
+          }
+          res.writeHead(200, { "content-type": "application/octet-stream" });
+          res.end(buf);
+          return;
+        }
+        if (req.method === "DELETE") {
+          objects.delete(key);
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(405);
+        res.end();
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+      const address = server.address() as { port: number };
+      return {
+        endpoint: `http://127.0.0.1:${address.port}`,
+        objects,
+        close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+      };
+    }
+
+    it("scrubs all disk system-state gaps, SQLite pending_executions, derived DBs, and CLAWQL_SYNC_BUCKET while preserving sibling orgs", async () => {
+      const root = await makeTempDir("clawql-t35-3-gaps-");
+      const home = join(root, "home");
+      const tombstonesPath = join(root, "tombstones.json");
+      const syncStub = await startStubS3Server();
+
+      try {
+        // Seed erased org & sibling org across every previously gapped system store.
+        await mkdir(join(home, "orgs", "org_gone", "Memory"), { recursive: true });
+        await mkdir(join(home, "orgs", "org_keep", "Memory"), { recursive: true });
+        await mkdir(join(home, "orgs", "org_keep", "lab"), { recursive: true });
+        await mkdir(join(home, "Dashboard", "runner-channel-watch"), { recursive: true });
+        await mkdir(join(home, "idp-archive", "org_gone", "objects", "obj1"), { recursive: true });
+        await mkdir(join(home, "idp-archive", "org_keep", "objects", "obj2"), { recursive: true });
+        await mkdir(join(home, "Payments", "credits-balances"), { recursive: true });
+        await mkdir(join(home, "Payments", "credits-transfers"), { recursive: true });
+        await mkdir(join(home, "Payments", "credits-history", "org_gone"), { recursive: true });
+        await mkdir(join(home, "Payments", "credits-history", "org_keep"), { recursive: true });
+        await mkdir(join(home, "Auth"), { recursive: true });
+
+        await writeFile(
+          join(home, "Dashboard", "runner-channel-watch", "rnr_1111111111111111.json"),
+          JSON.stringify({ orgId: "org_gone", runnerId: "rnr_1111111111111111" })
+        );
+        await writeFile(
+          join(home, "Dashboard", "runner-channel-watch", "rnr_2222222222222222.json"),
+          JSON.stringify({ orgId: "org_keep", runnerId: "rnr_2222222222222222" })
+        );
+        await writeFile(
+          join(home, "Dashboard", "agent-chat-automation-index.json"),
+          JSON.stringify({
+            version: 1,
+            entries: [
+              { tokenHash: "h_gone", orgId: "org_gone", automationId: "aut_1" },
+              { tokenHash: "h_keep", orgId: "org_keep", automationId: "aut_2" },
+            ],
+          })
+        );
+        await writeFile(
+          join(home, "idp-archive", "org_gone", "objects", "obj1", "extracted.md"),
+          "SENSITIVE_IDP_TEXT"
+        );
+        await writeFile(
+          join(home, "idp-archive", "org_keep", "objects", "obj2", "extracted.md"),
+          "KEEP_IDP_TEXT"
+        );
+        await writeFile(join(home, "Payments", "credits-balances", "org_gone.json"), "{}");
+        await writeFile(join(home, "Payments", "credits-transfers", "org_gone.json"), "{}");
+        await writeFile(
+          join(home, "Payments", "credits-history", "org_gone", "2026-12.json"),
+          "{}"
+        );
+        await writeFile(
+          join(home, "Payments", "credits-history", "org_keep", "2026-12.json"),
+          "{}"
+        );
+        await writeFile(
+          join(home, "Payments", "org-team-invites.json"),
+          JSON.stringify({
+            version: 1,
+            invites: {
+              inv_gone: { inviteId: "inv_gone", orgId: "org_gone", email: "pending@gone.example" },
+              inv_keep: { inviteId: "inv_keep", orgId: "org_keep", email: "pending@keep.example" },
+            },
+          })
+        );
+        await writeFile(
+          join(home, "Payments", "usage.json"),
+          JSON.stringify({
+            records: [
+              { tenantId: "org_gone", month: "2026-12", inferenceCalls: 42 },
+              { tenantId: "org_keep", month: "2026-12", inferenceCalls: 7 },
+            ],
+            memoryStoredMb: { org_gone: 120, org_keep: 15 },
+          })
+        );
+        await writeFile(
+          join(home, "Payments", "cancelled-org-reminder-claims.json"),
+          JSON.stringify({
+            version: 1,
+            claims: {
+              "org_gone:1700000000:1": { claimedAtUnix: 1700000001, pid: 1, sent: true },
+              "org_keep:1700000000:1": { claimedAtUnix: 1700000001, pid: 1, sent: true },
+            },
+          })
+        );
+        await writeFile(
+          join(home, "Auth", "account-deletion-jobs.json"),
+          JSON.stringify({
+            version: 1,
+            jobs: [
+              {
+                jobId: "adj_gone",
+                status: "completed",
+                orgIds: ["org_gone"],
+                stripeCustomerIds: ["cus_gone_pii"],
+                supabaseSubjects: ["sub_gone_pii"],
+                email: "owner@gone.example",
+                createdAt: "2026-12-20T00:00:00.000Z",
+                updatedAt: "2026-12-20T00:01:00.000Z",
+              },
+              {
+                jobId: "adj_keep",
+                status: "completed",
+                orgIds: ["org_keep"],
+                stripeCustomerIds: ["cus_keep"],
+                supabaseSubjects: ["sub_keep"],
+                createdAt: "2026-12-20T00:00:00.000Z",
+                updatedAt: "2026-12-20T00:01:00.000Z",
+              },
+            ],
+          })
+        );
+
+        // Seed SQLite pending_executions for both orgs.
+        const req = createRequire(import.meta.url);
+        const { DatabaseSync } = req("node:sqlite") as {
+          DatabaseSync: new (path: string) => {
+            exec(sql: string): void;
+            prepare(sql: string): {
+              run(...args: unknown[]): unknown;
+              all(...args: unknown[]): Array<{ execution_id: string; org_id: string }>;
+            };
+            close(): void;
+          };
+        };
+        const db = new DatabaseSync(join(home, "pending-executions.sqlite"));
+        db.exec(
+          `CREATE TABLE pending_executions (execution_id TEXT PRIMARY KEY, org_id TEXT NOT NULL, status TEXT NOT NULL)`
+        );
+        db.prepare(`INSERT INTO pending_executions VALUES (?, ?, ?)`).run(
+          "exec_gone",
+          "org_gone",
+          "pending"
+        );
+        db.prepare(`INSERT INTO pending_executions VALUES (?, ?, ?)`).run(
+          "exec_keep",
+          "org_keep",
+          "pending"
+        );
+        db.close();
+
+        // Seed derived local DBs inside surviving org_keep for note replay test.
+        await writeFile(join(home, "orgs", "org_keep", "Memory", "secret.md"), "SECRET_NOTE");
+        await writeFile(join(home, "orgs", "org_keep", "ontology.db"), "stale-ontology");
+        await writeFile(join(home, "orgs", "org_keep", "ontology.db-wal"), "stale-wal");
+        await writeFile(join(home, "orgs", "org_keep", "schedule.db"), "stale-schedule");
+        await writeFile(join(home, "orgs", "org_keep", "lab", "matters.duckdb"), "stale-duck");
+
+        // Seed CLAWQL_SYNC_BUCKET stub with org_gone & org_keep objects.
+        syncStub.objects.set("org_gone/Memory/note.md", Buffer.from("gone-sync"));
+        syncStub.objects.set("orgs/org_gone/.clawql/sync/manifest.v1.json", Buffer.from("{}"));
+        syncStub.objects.set("org_keep/Memory/keep.md", Buffer.from("keep-sync"));
+
+        const replayEnv: NodeJS.ProcessEnv = {
+          CLAWQL_HOME: home,
+          CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+          CLAWQL_SYNC_BUCKET: "team-sync",
+          CLAWQL_SYNC_ENDPOINT: syncStub.endpoint,
+          CLAWQL_SYNC_ACCESS_KEY_ID: "test-key",
+          CLAWQL_SYNC_SECRET_ACCESS_KEY: "test-secret",
+          CLAWQL_SYNC_FORCE_PATH_STYLE: "1",
+        };
+
+        await recordErasedOrgTombstone({ orgId: "org_gone", env: replayEnv });
+        await recordErasedNoteTombstone({
+          orgId: "org_keep",
+          notePath: "Memory/secret.md",
+          env: replayEnv,
+        });
+
+        const report = await applyBackupErasureTombstones({
+          tombstonesPath,
+          targetHome: home,
+          env: replayEnv,
+        });
+
+        expect(report.pendingExecutionsDeleted).toBe(1);
+        expect(report.syncBucketKeysDeleted).toHaveLength(2);
+        expect(syncStub.objects.has("org_gone/Memory/note.md")).toBe(false);
+        expect(syncStub.objects.has("orgs/org_gone/.clawql/sync/manifest.v1.json")).toBe(false);
+        expect(syncStub.objects.has("org_keep/Memory/keep.md")).toBe(true);
+
+        expect(
+          await exists(join(home, "Dashboard", "runner-channel-watch", "rnr_1111111111111111.json"))
+        ).toBe(false);
+        expect(
+          await exists(join(home, "Dashboard", "runner-channel-watch", "rnr_2222222222222222.json"))
+        ).toBe(true);
+        expect(await exists(join(home, "idp-archive", "org_gone"))).toBe(false);
+        expect(await exists(join(home, "idp-archive", "org_keep"))).toBe(true);
+
+        const autoIdx = JSON.parse(
+          await readFile(join(home, "Dashboard", "agent-chat-automation-index.json"), "utf8")
+        ) as { entries: Array<{ orgId: string }> };
+        expect(autoIdx.entries.map((e) => e.orgId)).toEqual(["org_keep"]);
+
+        const invites = JSON.parse(
+          await readFile(join(home, "Payments", "org-team-invites.json"), "utf8")
+        ) as { invites: Record<string, { email: string }> };
+        expect(Object.keys(invites.invites)).toEqual(["inv_keep"]);
+
+        const usage = JSON.parse(await readFile(join(home, "Payments", "usage.json"), "utf8")) as {
+          records: Array<{ tenantId: string }>;
+          memoryStoredMb: Record<string, number>;
+        };
+        expect(usage.records.map((r) => r.tenantId)).toEqual(["org_keep"]);
+        expect(usage.memoryStoredMb).toEqual({ org_keep: 15 });
+
+        const claims = JSON.parse(
+          await readFile(join(home, "Payments", "cancelled-org-reminder-claims.json"), "utf8")
+        ) as { claims: Record<string, unknown> };
+        expect(Object.keys(claims.claims)).toEqual(["org_keep:1700000000:1"]);
+
+        const delJobs = JSON.parse(
+          await readFile(join(home, "Auth", "account-deletion-jobs.json"), "utf8")
+        ) as { jobs: Array<Record<string, unknown>> };
+        const goneJob = delJobs.jobs.find((j) => j.jobId === "adj_gone")!;
+        expect(goneJob.stripeCustomerIds).toEqual([]);
+        expect(goneJob.supabaseSubjects).toEqual([]);
+        expect("email" in goneJob).toBe(false);
+        expect(goneJob.status).toBe("completed");
+        const keepJob = delJobs.jobs.find((j) => j.jobId === "adj_keep")!;
+        expect(keepJob.stripeCustomerIds).toEqual(["cus_keep"]);
+
+        // SQLite pending_executions kept only org_keep.
+        const checkDb = new DatabaseSync(join(home, "pending-executions.sqlite"));
+        const remainingPending = checkDb
+          .prepare(`SELECT execution_id, org_id FROM pending_executions`)
+          .all();
+        checkDb.close();
+        expect(remainingPending).toEqual([{ execution_id: "exec_keep", org_id: "org_keep" }]);
+
+        // Derived DBs on note replay were removed.
+        expect(await exists(join(home, "orgs", "org_keep", "ontology.db"))).toBe(false);
+        expect(await exists(join(home, "orgs", "org_keep", "ontology.db-wal"))).toBe(false);
+        expect(await exists(join(home, "orgs", "org_keep", "schedule.db"))).toBe(false);
+        expect(await exists(join(home, "orgs", "org_keep", "lab", "matters.duckdb"))).toBe(false);
+      } finally {
+        await syncStub.close();
+      }
+    });
+
+    it("destroys Vault connection-secrets on post-restore replay (204 & 404 ok, 500 fails closed, skips pre-backup tombstones)", async () => {
+      const root = await makeTempDir("clawql-t35-3-vault-restore-");
+      const home = join(root, "home");
+      const tombstonesPath = join(root, "tombstones.json");
+      const destroyedPaths: string[] = [];
+      let failNextWith500 = false;
+
+      const vaultServer = createServer((req: IncomingMessage, res: ServerResponse) => {
+        if (req.method === "DELETE" && req.headers["x-vault-token"] === "test-vault-tok") {
+          destroyedPaths.push(req.url ?? "");
+          if (failNextWith500) {
+            res.writeHead(500);
+            res.end("vault internal error");
+            return;
+          }
+          if ((req.url ?? "").includes("org_already_gone")) {
+            res.writeHead(404);
+            res.end();
+            return;
+          }
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(403);
+        res.end();
+      });
+      await new Promise<void>((resolve) => vaultServer.listen(0, "127.0.0.1", () => resolve()));
+      const addr = vaultServer.address() as { port: number };
+      const vaultEnv: NodeJS.ProcessEnv = {
+        CLAWQL_HOME: home,
+        CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+        VAULT_ADDR: `http://127.0.0.1:${addr.port}`,
+        VAULT_TOKEN: "test-vault-tok",
+      };
+
+      try {
+        await recordErasedOrgTombstone({
+          orgId: "org_pre_backup",
+          erasedAt: "2026-12-01T00:00:00.000Z",
+          env: vaultEnv,
+        });
+        await recordErasedOrgTombstone({
+          orgId: "org_post_backup",
+          erasedAt: "2026-12-10T00:00:00.000Z",
+          env: vaultEnv,
+        });
+        await recordErasedOrgTombstone({
+          orgId: "org_already_gone",
+          erasedAt: "2026-12-11T00:00:00.000Z",
+          env: vaultEnv,
+        });
+
+        const report = await applyBackupErasureTombstones({
+          tombstonesPath,
+          targetHome: home,
+          backupCreatedAt: "2026-12-05T00:00:00.000Z",
+          env: vaultEnv,
+        });
+        expect(report.vaultEnabled).toBe(true);
+        expect(report.vaultSecretsDestroyed).toEqual(["org_post_backup", "org_already_gone"]);
+        expect(destroyedPaths).toEqual([
+          "/v1/secret/metadata/clawql/orgs/org_post_backup/connection-secrets",
+          "/v1/secret/metadata/clawql/orgs/org_already_gone/connection-secrets",
+        ]);
+
+        // Real Vault error (HTTP 500) must fail closed.
+        failNextWith500 = true;
+        await expect(
+          applyBackupErasureTombstones({
+            tombstonesPath,
+            targetHome: home,
+            backupCreatedAt: "2026-12-05T00:00:00.000Z",
+            env: vaultEnv,
+          })
+        ).rejects.toThrow(/Vault post-restore destroy failed.*HTTP 500/);
+      } finally {
+        await new Promise<void>((resolve) => vaultServer.close(() => resolve()));
+      }
+    });
+
+    it("prunes erasure tombstones older than 42 days (35d backup + 7d grace) while keeping younger tombstones across PVC and S3/R2 bucket", async () => {
+      const root = await makeTempDir("clawql-t35-3-ttl-prune-");
+      const tombstonesPath = join(root, "tombstones.enc.json");
+      const bucketStub = await startStubS3Server();
+      const nowMs = Date.parse("2026-12-27T12:00:00.000Z");
+      const oldIso = new Date(nowMs - 45 * 86_400_000).toISOString(); // > 42d -> PRUNED
+      const boundaryKeptIso = new Date(nowMs - 41 * 86_400_000).toISOString(); // < 42d -> KEPT
+      const recentIso = new Date(nowMs - 5 * 86_400_000).toISOString(); // < 42d -> KEPT
+
+      const env: NodeJS.ProcessEnv = {
+        CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+        CLAWQL_ERASURE_TOMBSTONES_KEY: "test-ttl-enc-key",
+        CLAWQL_BACKUP_BUCKET: "clawql-backups-test",
+        CLAWQL_BACKUP_ENDPOINT: bucketStub.endpoint,
+        CLAWQL_BACKUP_ACCESS_KEY_ID: "bk-id",
+        CLAWQL_BACKUP_SECRET_ACCESS_KEY: "bk-secret",
+        CLAWQL_BACKUP_FORCE_PATH_STYLE: "1",
+      };
+
+      try {
+        await recordErasedOrgTombstone({ orgId: "org_old_45d", erasedAt: oldIso, env });
+        await recordErasedOrgTombstone({
+          orgId: "org_keep_41d",
+          erasedAt: boundaryKeptIso,
+          env,
+        });
+        await recordErasedNoteTombstone({
+          orgId: "org_keep_recent",
+          notePath: "Memory/recent.md",
+          erasedAt: recentIso,
+          env,
+        });
+
+        expect(bucketStub.objects.size).toBe(3);
+
+        const pruned = await pruneExpiredErasureTombstones({
+          tombstonesPath,
+          maxBackupRetentionDays: 35,
+          graceDays: 7,
+          nowMs,
+          env,
+        });
+
+        expect(pruned.totalRetentionDays).toBe(42);
+        expect(pruned.localPruned).toBe(1);
+        expect(pruned.localKept).toBe(2);
+        expect(pruned.bucketObjectsPruned).toBe(1);
+        expect(pruned.bucketObjectsKept).toBe(2);
+        expect(bucketStub.objects.size).toBe(2);
+
+        const after = await readBackupErasureTombstones({ tombstonesPath, env });
+        expect(after.entries.map((e) => (e.kind === "org" ? e.orgId : e.notePath)).sort()).toEqual([
+          "Memory/recent.md",
+          "org_keep_41d",
+        ]);
+      } finally {
+        await bucketStub.close();
       }
     });
   });

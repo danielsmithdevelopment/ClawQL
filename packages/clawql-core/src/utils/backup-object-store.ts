@@ -53,6 +53,60 @@ export function isBackupBucketConfigured(env: NodeJS.ProcessEnv = process.env): 
   return Boolean(env.CLAWQL_BACKUP_BUCKET?.trim());
 }
 
+export function isSyncBucketConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.CLAWQL_SYNC_BUCKET?.trim());
+}
+
+export function resolveSyncBucketConfig(
+  env: NodeJS.ProcessEnv = process.env
+): BackupBucketConfig | null {
+  const bucket = env.CLAWQL_SYNC_BUCKET?.trim();
+  if (!bucket) return null;
+  const endpoint = env.CLAWQL_SYNC_ENDPOINT?.trim() || env.R2_ENDPOINT?.trim() || undefined;
+  const region =
+    env.CLAWQL_SYNC_REGION?.trim() ||
+    env.AWS_REGION?.trim() ||
+    env.AWS_DEFAULT_REGION?.trim() ||
+    (endpoint ? "auto" : "us-east-1");
+  const prefix = (env.CLAWQL_SYNC_PREFIX?.trim() || "").replace(/^\/+/, "").replace(/\/+$/, "");
+  const accessKeyId =
+    env.CLAWQL_SYNC_ACCESS_KEY_ID?.trim() ||
+    env.R2_ACCESS_KEY_ID?.trim() ||
+    env.AWS_ACCESS_KEY_ID?.trim() ||
+    "";
+  const secretAccessKey =
+    env.CLAWQL_SYNC_SECRET_ACCESS_KEY?.trim() ||
+    env.R2_SECRET_ACCESS_KEY?.trim() ||
+    env.AWS_SECRET_ACCESS_KEY?.trim() ||
+    "";
+  const sessionToken =
+    env.CLAWQL_SYNC_SESSION_TOKEN?.trim() || env.AWS_SESSION_TOKEN?.trim() || undefined;
+  const forcePathRaw = env.CLAWQL_SYNC_FORCE_PATH_STYLE?.trim().toLowerCase();
+  const forcePathStyle =
+    forcePathRaw === "1" || forcePathRaw === "true"
+      ? true
+      : forcePathRaw === "0" || forcePathRaw === "false"
+        ? false
+        : Boolean(endpoint);
+
+  if (!accessKeyId || !secretAccessKey) {
+    throw wrapError(
+      "CLAWQL_SYNC_BUCKET is set but credentials are missing (set CLAWQL_SYNC_ACCESS_KEY_ID/CLAWQL_SYNC_SECRET_ACCESS_KEY, R2_ACCESS_KEY_ID/R2_SECRET_ACCESS_KEY, or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY)"
+    );
+  }
+
+  return {
+    bucket,
+    region,
+    endpoint,
+    prefix,
+    accessKeyId,
+    secretAccessKey,
+    sessionToken,
+    forcePathStyle,
+  };
+}
+
 export function resolveBackupBucketConfig(
   env: NodeJS.ProcessEnv = process.env
 ): BackupBucketConfig | null {
@@ -430,6 +484,100 @@ export function listBackupObjectsEffect(input: {
   });
 }
 
+export function deleteBackupObjectEffect(input: {
+  readonly key: string;
+  readonly config?: BackupBucketConfig;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<{ readonly key: string; readonly deleted: boolean }, BackupObjectStoreError> {
+  return Effect.tryPromise({
+    try: async () => {
+      const config = input.config ?? resolveBackupBucketConfig(input.env ?? process.env);
+      if (!config) {
+        throw wrapError("CLAWQL_BACKUP_BUCKET is not configured");
+      }
+      const fullKey = qualifyBackupKey(config, input.key);
+      const res = await signedS3Fetch({
+        config,
+        method: "DELETE",
+        objectKey: fullKey,
+      });
+      if (res.status === 404) {
+        return { key: fullKey, deleted: false };
+      }
+      if (!res.ok) {
+        const detail = await res.text().catch(() => "");
+        throw wrapError(
+          `backup object DELETE failed for s3://${config.bucket}/${fullKey} (HTTP ${res.status}): ${detail.slice(0, 300)}`,
+          undefined,
+          res.status
+        );
+      }
+      return { key: fullKey, deleted: true };
+    },
+    catch: (cause) =>
+      cause instanceof BackupObjectStoreError
+        ? cause
+        : wrapError(`backup object DELETE failed for ${input.key}`, cause),
+  });
+}
+
+export type SyncBucketOrgDeleteResult = {
+  readonly configured: boolean;
+  readonly deletedKeys: readonly string[];
+};
+
+/**
+ * Wipe an erased organization's object-storage prefix in the optional team
+ * vault sync bucket (`CLAWQL_SYNC_BUCKET`). No-op when `CLAWQL_SYNC_BUCKET` is unset.
+ */
+export function deleteSyncBucketOrgPrefixEffect(input: {
+  readonly orgId: string;
+  readonly config?: BackupBucketConfig;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<SyncBucketOrgDeleteResult, BackupObjectStoreError> {
+  return Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (!input.config && !isSyncBucketConfigured(env)) {
+      return { configured: false, deletedKeys: [] };
+    }
+    const config =
+      input.config ??
+      (yield* Effect.try({
+        try: () => resolveSyncBucketConfig(env),
+        catch: (cause) =>
+          cause instanceof BackupObjectStoreError
+            ? cause
+            : wrapError("failed to resolve CLAWQL_SYNC_BUCKET configuration", cause),
+      }));
+    if (!config) {
+      return { configured: false, deletedKeys: [] };
+    }
+    const id = input.orgId.trim();
+    if (!id || id.includes("/") || id.includes("\\") || id.includes("..")) {
+      return yield* Effect.fail(wrapError(`invalid orgId for sync bucket wipe: ${input.orgId}`));
+    }
+    const idLower = id.toLowerCase();
+    const candidatePrefixes = Array.from(
+      new Set([`${id}/`, `${idLower}/`, `orgs/${id}/`, `orgs/${idLower}/`])
+    );
+    const keysToDelete = new Set<string>();
+    for (const prefix of candidatePrefixes) {
+      const listed = yield* listBackupObjectsEffect({ prefix, config, env });
+      for (const key of listed) {
+        keysToDelete.add(key);
+      }
+    }
+    const deletedKeys: string[] = [];
+    for (const key of keysToDelete) {
+      const res = yield* deleteBackupObjectEffect({ key, config, env });
+      if (res.deleted) {
+        deletedKeys.push(res.key);
+      }
+    }
+    return { configured: true, deletedKeys };
+  });
+}
+
 /**
  * Verify S3 Object Lock configuration via `GetObjectLockConfiguration`
  * (`GET /<bucket>?object-lock`). Requires `ObjectLockEnabled === "Enabled"` and
@@ -730,6 +878,22 @@ export async function listBackupObjects(input: {
   return Effect.runPromise(listBackupObjectsEffect(input));
 }
 
+export async function deleteBackupObject(input: {
+  readonly key: string;
+  readonly config?: BackupBucketConfig;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<{ readonly key: string; readonly deleted: boolean }> {
+  return Effect.runPromise(deleteBackupObjectEffect(input));
+}
+
+export async function deleteSyncBucketOrgPrefix(input: {
+  readonly orgId: string;
+  readonly config?: BackupBucketConfig;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<SyncBucketOrgDeleteResult> {
+  return Effect.runPromise(deleteSyncBucketOrgPrefixEffect(input));
+}
+
 export async function verifyBackupBucketLock(input?: {
   readonly provider?: BucketLockProvider;
   readonly minRetentionDays?: number;
@@ -744,6 +908,7 @@ export class BackupObjectStoreService extends Context.Service<
     readonly put: typeof putBackupObjectEffect;
     readonly get: typeof getBackupObjectEffect;
     readonly list: typeof listBackupObjectsEffect;
+    readonly delete: typeof deleteBackupObjectEffect;
     readonly verifyLock: typeof verifyBackupBucketLockEffect;
   }
 >()("clawql/BackupObjectStoreService") {}
@@ -752,5 +917,6 @@ export const BackupObjectStoreLive = Layer.succeed(BackupObjectStoreService, {
   put: putBackupObjectEffect,
   get: getBackupObjectEffect,
   list: listBackupObjectsEffect,
+  delete: deleteBackupObjectEffect,
   verifyLock: verifyBackupBucketLockEffect,
 });

@@ -38,6 +38,7 @@ import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
 import {
   appendThreadTranscript,
   forgetThreadMemory,
+  purgeRunnerLocalOrgCopies,
   readThreadAcpSessionId,
   readThreadChangePaths,
   readThreadTranscript,
@@ -806,6 +807,29 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
   ): Promise<void> {
     const sink = emit ?? options.emit;
     const event = envelope.event as ConsoleToRunnerEvent;
+    if (event.type === "org.purge_local") {
+      const targetOrg = event.orgId.trim();
+      const targetLower = targetOrg.toLowerCase();
+      if (!targetOrg || (orgId.trim() && orgId.trim().toLowerCase() !== targetLower)) {
+        return;
+      }
+      terminal.closeAll(event.reason?.trim() || "Organization deleted.");
+      for (const [id, live] of [...sessions.entries()]) {
+        if (live.orgId.trim().toLowerCase() !== targetLower) continue;
+        if (live.parked) {
+          clearTimeout(live.parked.timer);
+          live.parked.resolve({ outcome: "selected", optionId: "reject-once" });
+          live.parked = null;
+        }
+        clearCancelForce(live);
+        if (live.closeAcp) {
+          await live.closeAcp().catch(() => undefined);
+        }
+        sessions.delete(id);
+      }
+      purgeRunnerLocalOrgCopies({ orgId: targetOrg, env });
+      return;
+    }
     if (event.type === "session.start") {
       const existing = sessions.get(envelope.sessionId);
       const cloudLast = typeof event.lastSeq === "number" ? event.lastSeq : 0;

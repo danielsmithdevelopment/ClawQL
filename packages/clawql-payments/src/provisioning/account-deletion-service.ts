@@ -12,13 +12,16 @@ import {
   COMPANY_DATA_REGISTRY_VERSION,
   OrgIdPathError,
   assertRegisteredCompanyDataStoreIds,
+  deletePendingExecutionsForOrgEffect,
   deletePostgresOrgStateRows,
+  deleteSyncBucketOrgPrefixEffect,
+  destroyVaultConnectionSecretsForErasedOrgEffect,
   getRegistryCoverageForOrgDelete,
   recordErasedOrgTombstoneEffect,
-  removeDiskTerminalCleanupIndexForOrg,
   resolveContainedOrgHomeEffect,
   resolveContainedOrgSubpathEffect,
   sanitizeOrgIdEffect,
+  scrubDiskSystemStateForErasedOrg,
   scrubPostgresSystemStateForErasedOrg,
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
@@ -55,6 +58,8 @@ import {
 
 export class AccountDeletionError extends Data.TaggedError("AccountDeletionError")<{
   readonly reason: string;
+  readonly code?: string;
+  readonly orgIds?: readonly string[];
   readonly cause?: unknown;
 }> {}
 
@@ -64,6 +69,111 @@ export class AccountDeletionIncompleteError extends Data.TaggedError(
   readonly reason: string;
   readonly job: AccountDeletionJob;
 }> {}
+
+export type NatsOrgPurgeResult = {
+  readonly status: "purged" | "skipped" | "unavailable";
+  readonly stream: string;
+  readonly purgedCount: number;
+  readonly filters: readonly string[];
+  readonly warning?: string;
+};
+
+/**
+ * Best-effort JetStream purge of an erased organization's subjects in
+ * `CLAWQL_EVENTS` via `$JS.API.STREAM.PURGE.<stream>` (T35 step 9).
+ *
+ * When `CLAWQL_NATS_URL` is unset, returns `status: "skipped"`.
+ * When NATS or the stream is unreachable, returns `status: "unavailable"` with
+ * an accurate 7-day retention disclosure warning instead of blocking deletion.
+ */
+export const purgeNatsOrgEventsBestEffortEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly requestPurge?: (
+    subject: string,
+    payload: { readonly filter: string }
+  ) => Promise<{ readonly success?: boolean; readonly purged?: number }>;
+}): Effect.Effect<NatsOrgPurgeResult, never> =>
+  Effect.promise(async (): Promise<NatsOrgPurgeResult> => {
+    const env = input.env ?? process.env;
+    const stream = env.CLAWQL_EVENTS_NATS_STREAM?.trim() || "CLAWQL_EVENTS";
+    const root = env.CLAWQL_EVENTS_NATS_ROOT?.trim() || "clawql.events";
+    const url = env.CLAWQL_NATS_URL?.trim();
+    const orgId = input.orgId.trim();
+    const orgLower = orgId.toLowerCase();
+    const filters = Array.from(
+      new Set([
+        `${root}.*.${orgId}`,
+        `${root}.*.${orgLower}`,
+        `${root}.${orgId}.>`,
+        `${root}.${orgLower}.>`,
+      ])
+    );
+
+    if (!input.requestPurge && !url) {
+      return {
+        status: "skipped",
+        stream,
+        purgedCount: 0,
+        filters,
+      };
+    }
+
+    const purgeSubject = `$JS.API.STREAM.PURGE.${stream}`;
+    try {
+      if (input.requestPurge) {
+        let purgedCount = 0;
+        for (const filter of filters) {
+          const resp = await input.requestPurge(purgeSubject, { filter });
+          if (typeof resp?.purged === "number" && Number.isFinite(resp.purged)) {
+            purgedCount += resp.purged;
+          }
+        }
+        return { status: "purged", stream, purgedCount, filters };
+      }
+
+      const nats = await import("nats");
+      const nc = await nats.connect({
+        servers: url!,
+        timeout: 5_000,
+        maxReconnectAttempts: 0,
+      });
+      try {
+        const sc = nats.StringCodec();
+        let purgedCount = 0;
+        for (const filter of filters) {
+          const msg = await nc.request(purgeSubject, sc.encode(JSON.stringify({ filter })), {
+            timeout: 5_000,
+          });
+          const decoded = JSON.parse(sc.decode(msg.data)) as {
+            success?: boolean;
+            purged?: number;
+            error?: { code?: number; description?: string };
+          };
+          if (decoded.error) {
+            // 404 stream not found => nothing to purge.
+            if (decoded.error.code === 404) continue;
+            throw new Error(decoded.error.description || `NATS purge error ${decoded.error.code}`);
+          }
+          if (typeof decoded.purged === "number" && Number.isFinite(decoded.purged)) {
+            purgedCount += decoded.purged;
+          }
+        }
+        return { status: "purged", stream, purgedCount, filters };
+      } finally {
+        await nc.close().catch(() => undefined);
+      }
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      return {
+        status: "unavailable",
+        stream,
+        purgedCount: 0,
+        filters,
+        warning: `NATS JetStream purge for ${stream} was unavailable (${detail.slice(0, 160)}); operational events expire automatically after 7 days.`,
+      };
+    }
+  });
 
 export type DeleteAccountInput = {
   readonly clawqlUserId?: string;
@@ -79,6 +189,11 @@ export type DeleteAccountInput = {
   readonly scope?: AccountDeletionScope;
   /** Required for `scope: "org"`. Ignored for account scope. */
   readonly orgId?: string;
+  /**
+   * When true for `scope: "account"`, refuse deleting a 1-person org automatically unless
+   * the caller explicitly confirmed company deletion (returns `sole_member_company_confirmation_required`).
+   */
+  readonly requireSoleOrgConfirmation?: boolean;
 };
 
 const mapOrgIdPathError = (err: OrgIdPathError): AccountDeletionError =>
@@ -107,26 +222,16 @@ const destroyOrgVaultConnectionSecretsEffect = (
   orgId: string,
   env: NodeJS.ProcessEnv
 ): Effect.Effect<void, AccountDeletionError> =>
-  Effect.tryPromise({
-    try: async () => {
-      const addr = env.VAULT_ADDR?.trim();
-      const token = env.VAULT_TOKEN?.trim();
-      if (!addr || !token) return;
-      const path = `secret/metadata/clawql/orgs/${encodeURIComponent(orgId)}/connection-secrets`;
-      const res = await fetch(`${addr.replace(/\/$/, "")}/v1/${path}`, {
-        method: "DELETE",
-        headers: { "X-Vault-Token": token },
-      });
-      if (res.status !== 200 && res.status !== 204 && res.status !== 404) {
-        throw new Error(`Vault destroy failed HTTP ${res.status}`);
-      }
-    },
-    catch: (cause) =>
-      new AccountDeletionError({
-        reason: `failed to destroy Vault secrets for org ${orgId}`,
-        cause,
-      }),
-  });
+  destroyVaultConnectionSecretsForErasedOrgEffect(orgId, env).pipe(
+    Effect.asVoid,
+    Effect.mapError(
+      (cause) =>
+        new AccountDeletionError({
+          reason: `failed to destroy Vault secrets for org ${orgId}: ${cause.reason}`,
+          cause,
+        })
+    )
+  );
 
 const wipePathEffect = (absPath: string): Effect.Effect<void, AccountDeletionError> =>
   Effect.tryPromise({
@@ -246,12 +351,18 @@ const STEP_VAULT_STORE_IDS = assertRegisteredCompanyDataStoreIds([
   "pg.clawql_state",
   "pg.clawql_document_jobs",
   "pg.clawql_document_staging",
+  "pg.pending_executions",
   "pg.clawql_erasure_tombstones",
   "obj.out_of_band_erasure_tombstones",
+  "obj.team_vault_sync_bucket",
   "vault.hashicorp_connection_secrets",
   "state.sys.org_registries",
   "state.sys.terminal_cleanup_index",
+  "state.sys.runner_channel_watch",
+  "state.sys.automation_index",
   "state.sys.credits_per_org_files",
+  "state.sys.payments_registries",
+  "state.sys.idp_archive",
   "fs.memory_notes",
   "fs.documents_originals",
   "fs.documents_page_images",
@@ -694,16 +805,40 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 yield* wipePathEffect(networkRoot);
                 yield* destroyOrgVaultConnectionSecretsEffect(orgId, vaultEnv);
                 yield* Effect.tryPromise({
-                  try: () => removeDiskTerminalCleanupIndexForOrg(home, orgId),
+                  try: () =>
+                    scrubDiskSystemStateForErasedOrg(home, orgId, {
+                      scrubSharedJson: !stateDatabaseUrl(vaultEnv),
+                    }),
                   catch: (cause) =>
                     new AccountDeletionError({
-                      reason: `failed to remove disk terminal cleanup index for org ${orgId}`,
+                      reason: `failed to scrub disk system state for org ${orgId}`,
                       cause,
                     }),
                 });
+                yield* deletePendingExecutionsForOrgEffect({ orgId, env: vaultEnv }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new AccountDeletionError({
+                        reason: `failed to delete pending_executions for org ${orgId}: ${cause.reason}`,
+                        cause,
+                      })
+                  )
+                );
+                yield* deleteSyncBucketOrgPrefixEffect({ orgId, env: vaultEnv }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new AccountDeletionError({
+                        reason: `failed to wipe CLAWQL_SYNC_BUCKET prefix for org ${orgId}: ${cause.reason}`,
+                        cause,
+                      })
+                  )
+                );
+                // Best-effort NATS CLAWQL_EVENTS stream purge for the erased org (T35 step 9).
+                yield* purgeNatsOrgEventsBestEffortEffect({ orgId, env: vaultEnv });
                 // Clear Postgres org state rows (`clawql_state`, `clawql_document_jobs`,
                 // `clawql_document_staging`) plus org-owned system rows such as
-                // `Dashboard/agent-chat-terminal-cleanup-index/*`.
+                // `Dashboard/agent-chat-terminal-cleanup-index/*`, `runner-channel-watch/*`,
+                // `idp-archive/<orgId>/*`, and root `Payments/*` org entries.
                 if (stateDatabaseUrl(vaultEnv)) {
                   yield* Effect.tryPromise({
                     try: async () => {
@@ -821,8 +956,12 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               _tag: "Complete",
             }).pipe(Effect.mapError(mapJobIllegal));
             const updatedAt = yield* nowIsoEffect();
+            // T35 Decision 7: once a deletion job is completed, scrub PII fields
+            // (stripeCustomerIds, supabaseSubjects) and retain only opaque job metadata.
             next = yield* persist({
               ...next,
+              stripeCustomerIds: [],
+              supabaseSubjects: [],
               wormWritten: true,
               status: completed.status,
               updatedAt,
@@ -832,7 +971,13 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               _tag: "Complete",
             }).pipe(Effect.mapError(mapJobIllegal));
             const updatedAt = yield* nowIsoEffect();
-            next = yield* persist({ ...next, status: completed.status, updatedAt });
+            next = yield* persist({
+              ...next,
+              stripeCustomerIds: [],
+              supabaseSubjects: [],
+              status: completed.status,
+              updatedAt,
+            });
           }
 
           return yield* resultFromJobEffect(next);
@@ -977,6 +1122,8 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             if (listedAsBillingAdmin && !hasMembershipEntry) {
               return yield* Effect.fail(
                 new AccountDeletionError({
+                  code: "sole_billing_admin",
+                  orgIds: [org.orgId],
                   reason: `cannot delete account while listed as billing admin of org ${org.orgId} without a membership record; transfer billing admin or delete the organization first`,
                 })
               );
@@ -994,7 +1141,9 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             ) {
               return yield* Effect.fail(
                 new AccountDeletionError({
-                  reason: `cannot delete account while sole billing admin of org ${org.orgId} with other active members; transfer billing admin or delete the organization first`,
+                  code: "sole_billing_admin",
+                  orgIds: [org.orgId],
+                  reason: `cannot delete account while sole billing admin of org ${org.orgId} with other active members; promote another billing admin first (transfer billing admin) or delete the organization first`,
                 })
               );
             }
@@ -1029,6 +1178,19 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             input.scope === "org"
               ? yield* snapshotOrgTargets(input.clawqlUserId, input.orgId!)
               : yield* snapshotAccountTargets(input.clawqlUserId);
+          if (
+            input.scope === "account" &&
+            input.requireSoleOrgConfirmation === true &&
+            snap.orgIds.length > 0
+          ) {
+            return yield* Effect.fail(
+              new AccountDeletionError({
+                code: "sole_member_company_confirmation_required",
+                orgIds: snap.orgIds,
+                reason: `You are the only member of organization(s) ${snap.orgIds.join(", ")}. Confirm deleting the company together with your account (confirmSoleOrgDeletion: true), or delete the organization first so no orphaned company is left behind.`,
+              })
+            );
+          }
           const jobId = yield* generateAccountDeletionJobIdEffect();
           const now = yield* nowIsoEffect();
           const steps = yield* emptyAccountDeletionStepsEffect();

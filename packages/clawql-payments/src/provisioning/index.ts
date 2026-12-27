@@ -60,10 +60,12 @@ export {
   AccountDeletionIncompleteError,
   AccountDeletionService,
   accountDeletionLiveLayer,
+  purgeNatsOrgEventsBestEffortEffect,
   resolveOrgDataRootEffect,
   type DeleteAccountInput,
   type DeleteAccountRegistryCoverage,
   type DeleteAccountResult,
+  type NatsOrgPurgeResult,
 } from "./account-deletion-service.js";
 export {
   ACCOUNT_DELETION_STEPS,

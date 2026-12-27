@@ -452,6 +452,11 @@ export const ConsoleToRunnerEventSchema = Schema.Union([
     argumentDigest: Schema.NullOr(Schema.String),
     highTierProof: Schema.NullOr(HighTierProofSchema),
   }),
+  Schema.Struct({
+    type: Schema.Literal("org.purge_local"),
+    orgId: Schema.String,
+    reason: Schema.optionalKey(Schema.String),
+  }),
   ControlInvokeEventSchema,
 ]);
 export type ConsoleToRunnerEvent = typeof ConsoleToRunnerEventSchema.Type;

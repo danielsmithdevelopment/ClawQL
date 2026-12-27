@@ -149,6 +149,9 @@ export async function POST(req: Request) {
       resumable: value.resumable,
       message: value.message,
       runnerRevoke: value.runnerRevoke,
+      onlineComputersNotified: value.onlineComputersNotified,
+      offlineComputersNotifiedOnReconnect: value.offlineComputersNotifiedOnReconnect,
+      upstreamRevocationWarnings: value.upstreamRevocationWarnings,
     });
   } catch (cause) {
     captureManagedServerError(cause, {

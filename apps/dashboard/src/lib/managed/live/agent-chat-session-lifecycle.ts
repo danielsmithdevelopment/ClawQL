@@ -19,16 +19,24 @@ import { postRemoteRunnerControlEffect } from "@/lib/managed/live/agent-chat-run
 import { enqueueHostedRunnerControlEffect } from "@/lib/managed/live/agent-chat-turn/hosted-runner-turn";
 import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import type { AgentChatRepositoryBinding } from "@/lib/managed/live/agent-chat-provision";
+import { deleteAgentChatCheckpointsForSessionEffect } from "@/lib/managed/live/agent-chat-checkpoints";
+import { deleteCloudTurnSignalEffect } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
+import { deleteAgentChatPartialEffect } from "@/lib/managed/live/runner-channel-partials";
 import {
   appendAgentChatActivity,
   getAgentChatSessionEffect,
+  hardDeleteAgentChatSessionEffect,
   listAgentChatSessionsEffect,
+  listOrgsWithAgentSessionsEffect,
   mutateAgentChatJournalEffect,
   replaceAgentChatSession,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 
 const TITLE_MAX = 120;
+
+/** Soft-deleted threads are hard-deleted 30 days after `deletedAt` (T35 Decision 8). */
+export const AGENT_CHAT_DELETED_SESSION_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 /** A parent fans out to workers. A child cannot start another child. */
 export const AGENT_CHAT_CHILD_DEPTH_LIMIT = 1;
@@ -638,7 +646,19 @@ export const deleteAgentChatSessionEffect = (input: {
       },
     });
     // Step B: now that both the cleanup tombstone and session.deletedAt are durable,
-    // delete terminal chunks/state (clearing the marker only on success) and close runner/dev processes.
+    // delete terminal chunks/state (clearing the marker only on success), delete
+    // streaming partials & cloud-turn signals immediately (T35 Decision 8), and
+    // close runner/dev processes.
+    yield* deleteAgentChatPartialEffect({
+      orgId: input.orgId,
+      sessionId: deleted.id,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.void));
+    yield* deleteCloudTurnSignalEffect({
+      orgId: input.orgId,
+      sessionId: deleted.id,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.void));
     if (hostedBlocked) {
       const { closeHostedAgentChatTerminalBestEffortEffect } = yield* Effect.promise(
         () => import("@/lib/managed/live/agent-chat-runner-terminal")
@@ -721,6 +741,11 @@ export const deleteAgentChatSessionEffect = (input: {
         )
       );
       if (torn.failed) {
+        yield* deleteAgentChatCheckpointsForSessionEffect({
+          orgId: input.orgId,
+          sessionId: deleted.id,
+          env: input.env,
+        }).pipe(Effect.catch(() => Effect.void));
         const teardownNote = "worktree teardown failed; leaf and checkpoint anchors may remain";
         return yield* mutateAgentChatJournalEffect({
           orgId: input.orgId,
@@ -749,6 +774,11 @@ export const deleteAgentChatSessionEffect = (input: {
         });
       }
       if (torn.removed || torn.deletedAnchorIds.length > 0) {
+        yield* deleteAgentChatCheckpointsForSessionEffect({
+          orgId: input.orgId,
+          sessionId: deleted.id,
+          env: input.env,
+        }).pipe(Effect.catch(() => Effect.void));
         return yield* mutateAgentChatJournalEffect({
           orgId: input.orgId,
           env: input.env,
@@ -776,8 +806,123 @@ export const deleteAgentChatSessionEffect = (input: {
       }
     }
 
+    // T35 Decision 8: immediately delete `Dashboard/agent-checkpoints/<sessionId>/*`
+    // (both Postgres & file mode) on thread deletion.
+    yield* deleteAgentChatCheckpointsForSessionEffect({
+      orgId: input.orgId,
+      sessionId: deleted.id,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.void));
+
     return deleted;
   });
+
+export type ExpiredDeletedSessionsSweepResult = {
+  readonly checkedOrgs: number;
+  readonly hardDeletedSessions: number;
+  readonly deletedSessionIds: readonly string[];
+};
+
+/**
+ * Periodic sweep that permanently hard-deletes soft-deleted Agent Chat thread
+ * records (`Dashboard/agent-sessions/<sessionId>.json` and their index entries
+ * in `Dashboard/agent-sessions.json`) once `nowMs - deletedAtMs >= 30 days`
+ * (T35 Decision 8).
+ */
+export const sweepExpiredDeletedAgentSessionsEffect = (input?: {
+  readonly orgId?: string;
+  readonly now?: Date;
+  readonly nowMs?: number;
+  readonly retentionMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<ExpiredDeletedSessionsSweepResult, Error> =>
+  Effect.gen(function* () {
+    const env = input?.env ?? process.env;
+    const nowMs = input?.nowMs ?? (input?.now ?? new Date()).getTime();
+    const retentionMs = input?.retentionMs ?? AGENT_CHAT_DELETED_SESSION_RETENTION_MS;
+    const filterOrg = input?.orgId?.trim();
+    const targetOrgs: readonly (string | null)[] = filterOrg
+      ? [filterOrg]
+      : yield* listOrgsWithAgentSessionsEffect({ env });
+
+    const deletedSessionIds: string[] = [];
+    for (const orgId of targetOrgs) {
+      const sessions = yield* listAgentChatSessionsEffect({
+        orgId,
+        env,
+        includeArchived: true,
+        includeDeleted: true,
+      }).pipe(Effect.catch(() => Effect.succeed([] as readonly AgentChatSession[])));
+
+      for (const session of sessions) {
+        if (!session.deletedAt) continue;
+        const deletedAtMs = Date.parse(session.deletedAt);
+        if (!Number.isFinite(deletedAtMs)) continue;
+        if (nowMs - deletedAtMs < retentionMs) continue;
+
+        if (orgId) {
+          yield* deleteAgentChatPartialEffect({
+            orgId,
+            sessionId: session.id,
+            env,
+          }).pipe(Effect.catch(() => Effect.void));
+          yield* deleteCloudTurnSignalEffect({
+            orgId,
+            sessionId: session.id,
+            env,
+          }).pipe(Effect.catch(() => Effect.void));
+        }
+        yield* deleteAgentChatCheckpointsForSessionEffect({
+          orgId,
+          sessionId: session.id,
+          env,
+        }).pipe(Effect.catch(() => Effect.void));
+
+        const removed = yield* hardDeleteAgentChatSessionEffect({
+          orgId,
+          sessionId: session.id,
+          env,
+        }).pipe(Effect.catch(() => Effect.succeed(false)));
+        if (removed) {
+          deletedSessionIds.push(session.id);
+        }
+      }
+    }
+
+    return {
+      checkedOrgs: targetOrgs.length,
+      hardDeletedSessions: deletedSessionIds.length,
+      deletedSessionIds,
+    };
+  });
+
+let deletedSessionsSweepTimer: ReturnType<typeof setInterval> | null = null;
+let deletedSessionsSweepEnv: NodeJS.ProcessEnv | undefined;
+
+const DELETED_SESSIONS_SWEEP_INTERVAL_MS = 60 * 60 * 1000; // hourly
+
+export const ensureDeletedAgentSessionsSweeperStarted = (
+  env: NodeJS.ProcessEnv = process.env
+): void => {
+  deletedSessionsSweepEnv = env;
+  if (deletedSessionsSweepTimer) return;
+  const raw = Number(env.CLAWQL_DELETED_SESSIONS_SWEEP_INTERVAL_MS ?? "");
+  const intervalMs =
+    Number.isFinite(raw) && raw > 0 ? raw : DELETED_SESSIONS_SWEEP_INTERVAL_MS;
+  deletedSessionsSweepTimer = setInterval(() => {
+    const activeEnv = deletedSessionsSweepEnv ?? process.env;
+    void Effect.runPromise(sweepExpiredDeletedAgentSessionsEffect({ env: activeEnv })).catch(
+      () => undefined
+    );
+  }, intervalMs);
+  deletedSessionsSweepTimer.unref?.();
+};
+
+export const resetDeletedAgentSessionsSweeperForTests = (): void => {
+  if (deletedSessionsSweepTimer) clearInterval(deletedSessionsSweepTimer);
+  deletedSessionsSweepTimer = null;
+  deletedSessionsSweepEnv = undefined;
+};
 
 /** Optional: fork copies messages/activity into a new idle thread (workspace not cloned). */
 export const forkAgentChatSessionEffect = (input: {

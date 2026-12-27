@@ -6,11 +6,12 @@
 import {
   COMPANY_DATA_REGISTRY_VERSION,
   assertRegisteredCompanyDataStoreIds,
+  deletePendingExecutionsForOrg,
   deletePostgresOrgStateRows,
   getKeptOnOrgDeleteDisclosureItems,
   recordErasedOrgTombstoneEffect,
-  removeDiskTerminalCleanupIndexForOrg,
   resolveStateHome,
+  scrubDiskSystemStateForErasedOrg,
   scrubPostgresSystemStateForErasedOrg,
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
@@ -37,7 +38,15 @@ import {
   recentAuthSatisfied,
   verifyApproveAssertionEffect,
 } from "@/lib/managed/approve-webauthn";
+import {
+  revokeAllOrgUpstreamOAuthTokensBestEffortEffect,
+  type UpstreamOAuthRevocationWarning,
+} from "@/lib/managed/live/connection-oauth";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import {
+  scheduleOrgPurgeForRunnersEffect,
+  type OrgComputerNotification,
+} from "@/lib/managed/live/runner-channel";
 import { revokeAllRunnersForOrgEffect } from "@/lib/managed/live/runners";
 import type { ManagedSession } from "@/lib/managed/session";
 
@@ -82,6 +91,12 @@ export type OrgDeleteCompleteResult = {
   readonly resumable?: boolean;
   readonly message: string;
   readonly runnerRevoke: OrgRunnerRevokeResult;
+  /** Online paired computers immediately queued for `org.purge_local` (T35 step 4). */
+  readonly onlineComputersNotified: readonly OrgComputerNotification[];
+  /** Offline paired computers that will receive `org.purge_local` on next reconnect (T35 step 4). */
+  readonly offlineComputersNotifiedOnReconnect: readonly OrgComputerNotification[];
+  /** Non-fatal upstream OAuth provider revocation warnings (T35 Decision 11). */
+  readonly upstreamRevocationWarnings: readonly UpstreamOAuthRevocationWarning[];
   /** Canonical company data store registry coverage recorded for this org deletion (T35-2). */
   readonly registryCoverage: OrgDeleteRegistryCoverage;
 };
@@ -216,10 +231,30 @@ export const runOrgAccountDeletionEffect = (input: {
   readonly accessToken: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly correlationId?: string;
+  readonly fetchImpl?: typeof fetch;
 }): Effect.Effect<OrgDeleteCompleteResult, OrgDeleteError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     yield* freshSignInOrFail(input.session, env);
+
+    // T35 step 4: inspect all paired non-revoked computers BEFORE revoking them,
+    // enqueue `org.purge_local` for online computers, and persist durable pending
+    // wipe records for offline computers so they wipe local copies on next reconnect.
+    const purgeScheduled = yield* scheduleOrgPurgeForRunnersEffect({
+      orgId: input.session.orgId,
+      env,
+    }).pipe(
+      Effect.catch((cause) => {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        console.error(
+          `[managed-org-delete] runner purge schedule failed for org ${input.session.orgId}: ${detail.slice(0, 160)}`
+        );
+        return Effect.succeed({
+          onlineComputersNotified: [] as readonly OrgComputerNotification[],
+          offlineComputersNotifiedOnReconnect: [] as readonly OrgComputerNotification[],
+        });
+      })
+    );
 
     const runnerRevoke: OrgRunnerRevokeResult = yield* revokeAllRunnersForOrgEffect({
       orgId: input.session.orgId,
@@ -237,6 +272,13 @@ export const runOrgAccountDeletionEffect = (input: {
         });
       })
     );
+
+    // T35 Decision 11: best-effort upstream OAuth revocation BEFORE wiping Vault / local secrets.
+    const oauthRevocation = yield* revokeAllOrgUpstreamOAuthTokensBestEffortEffect({
+      orgId: input.session.orgId,
+      env,
+      fetchImpl: input.fetchImpl,
+    });
 
     const runnerAudit =
       runnerRevoke.status === "ok"
@@ -316,6 +358,11 @@ export const runOrgAccountDeletionEffect = (input: {
     if ("incomplete" in result && result.incomplete) {
       const executedIncomplete = assertRegisteredCompanyDataStoreIds([
         ...(runnerRevoke.status === "ok" ? ["state.org.runners"] : []),
+        ...(purgeScheduled.onlineComputersNotified.length +
+          purgeScheduled.offlineComputersNotifiedOnReconnect.length >
+        0
+          ? ["runner.customer_computer_files", "state.sys.runner_pending_org_wipe"]
+          : []),
       ]);
       return {
         ok: true as const,
@@ -327,6 +374,9 @@ export const runOrgAccountDeletionEffect = (input: {
         message:
           "Deletion requested — erasure is incomplete and resumable; no completion certificate until every step finishes",
         runnerRevoke,
+        onlineComputersNotified: purgeScheduled.onlineComputersNotified,
+        offlineComputersNotifiedOnReconnect: purgeScheduled.offlineComputersNotifiedOnReconnect,
+        upstreamRevocationWarnings: oauthRevocation.warnings,
         registryCoverage: {
           registryVersion: COMPANY_DATA_REGISTRY_VERSION,
           executedStoreIds: executedIncomplete,
@@ -355,7 +405,7 @@ export const runOrgAccountDeletionEffect = (input: {
       });
       // Completion audit recreates the org home. Remove it again so the org tree stays gone.
       // Also clear any recreated Postgres org rows (`clawql_state`, `clawql_document_jobs`,
-      // `clawql_document_staging`); #1940 post-restore erasure replay invokes the same helper.
+      // `clawql_document_staging`), `pending_executions`, and disk/Postgres system state.
       const orgRoot = yield* resolveOrgDataRootEffect({
         orgId: input.session.orgId,
         env,
@@ -363,7 +413,10 @@ export const runOrgAccountDeletionEffect = (input: {
       yield* Effect.tryPromise({
         try: async () => {
           await rm(orgRoot, { recursive: true, force: true });
-          await removeDiskTerminalCleanupIndexForOrg(resolveStateHome(env), input.session.orgId);
+          await scrubDiskSystemStateForErasedOrg(resolveStateHome(env), input.session.orgId, {
+            scrubSharedJson: !stateDatabaseUrl(env),
+          });
+          await deletePendingExecutionsForOrg({ orgId: input.session.orgId, env });
           if (stateDatabaseUrl(env)) {
             await deletePostgresOrgStateRows({ orgId: input.session.orgId, env });
             if (stateSystemDatabaseUrl(env)) {
@@ -383,6 +436,11 @@ export const runOrgAccountDeletionEffect = (input: {
     const executedStoreIds = assertRegisteredCompanyDataStoreIds([
       ...(completed.registryCoverage?.executedStoreIds ?? []),
       ...(runnerRevoke.status === "ok" ? ["state.org.runners"] : []),
+      ...(purgeScheduled.onlineComputersNotified.length +
+        purgeScheduled.offlineComputersNotifiedOnReconnect.length >
+      0
+        ? ["runner.customer_computer_files", "state.sys.runner_pending_org_wipe"]
+        : []),
       ...(finished
         ? [
             "pg.clawql_erasure_tombstones",
@@ -390,7 +448,12 @@ export const runOrgAccountDeletionEffect = (input: {
             "pg.clawql_state",
             "pg.clawql_document_jobs",
             "pg.clawql_document_staging",
+            "pg.pending_executions",
             "state.sys.terminal_cleanup_index",
+            "state.sys.runner_channel_watch",
+            "state.sys.automation_index",
+            "state.sys.idp_archive",
+            "state.sys.payments_registries",
           ]
         : []),
     ]);
@@ -406,6 +469,9 @@ export const runOrgAccountDeletionEffect = (input: {
         ? "Deletion complete"
         : "Deletion requested — waiting for erasure job to finish before issuing a certificate",
       runnerRevoke,
+      onlineComputersNotified: purgeScheduled.onlineComputersNotified,
+      offlineComputersNotifiedOnReconnect: purgeScheduled.offlineComputersNotifiedOnReconnect,
+      upstreamRevocationWarnings: oauthRevocation.warnings,
       registryCoverage: {
         registryVersion: COMPANY_DATA_REGISTRY_VERSION,
         executedStoreIds,

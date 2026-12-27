@@ -36,6 +36,7 @@ import {
   AccountDeletionIncompleteError,
   AccountDeletionService,
   accountDeletionLiveLayer,
+  purgeNatsOrgEventsBestEffortEffect,
   resolveOrgDataRootEffect,
 } from "./account-deletion-service.js";
 import {
@@ -779,5 +780,159 @@ describe("AccountDeletionService", () => {
     expect(await getOrg(setup.accountDeleteId, process.env)).toBeUndefined();
     expect(await getOrg(setup.slugOnlyId, process.env)).toBeTruthy();
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+  });
+
+  it("T35-3: live org deletion scrubs all system-state gaps, scrubs completed job PII, and enforces sole-member confirmation when requested", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const { userId, orgId } = await provisionUser();
+    // Seed system-level stores for orgId and a sibling org.
+    await mkdir(join(home, "Dashboard", "runner-channel-watch"), { recursive: true });
+    await mkdir(join(home, "idp-archive", orgId, "objects", "d1"), { recursive: true });
+    await mkdir(join(home, "idp-archive", "keeporg", "objects", "d2"), { recursive: true });
+    await mkdir(join(home, "Payments", "credits-balances"), { recursive: true });
+    await mkdir(join(home, "Payments", "credits-transfers"), { recursive: true });
+    await mkdir(join(home, "Payments", "credits-history", orgId), { recursive: true });
+    await writeFile(
+      join(home, "Dashboard", "runner-channel-watch", "rnr_1111111111111111.json"),
+      JSON.stringify({ orgId, runnerId: "rnr_1111111111111111" })
+    );
+    await writeFile(
+      join(home, "Dashboard", "agent-chat-automation-index.json"),
+      JSON.stringify({
+        version: 1,
+        entries: [
+          { tokenHash: "gone", orgId, automationId: "aut_1" },
+          { tokenHash: "keep", orgId: "keeporg", automationId: "aut_2" },
+        ],
+      })
+    );
+    await writeFile(join(home, "idp-archive", orgId, "objects", "d1", "extracted.md"), "SECRET");
+    await writeFile(join(home, "idp-archive", "keeporg", "objects", "d2", "extracted.md"), "KEEP");
+    await writeFile(join(home, "Payments", "credits-balances", `${orgId}.json`), "{}");
+    await writeFile(join(home, "Payments", "credits-transfers", `${orgId}.json`), "{}");
+    await writeFile(join(home, "Payments", "credits-history", orgId, "2026-12.json"), "{}");
+    await writeFile(
+      join(home, "Payments", "org-team-invites.json"),
+      JSON.stringify({
+        version: 1,
+        invites: {
+          inv_gone: { inviteId: "inv_gone", orgId, email: "invitee@deleted.example" },
+          inv_keep: { inviteId: "inv_keep", orgId: "keeporg", email: "invitee@keep.example" },
+        },
+      })
+    );
+    await writeFile(
+      join(home, "Payments", "usage.json"),
+      JSON.stringify({
+        records: [
+          { tenantId: orgId, month: "2026-12", inferenceCalls: 9 },
+          { tenantId: "keeporg", month: "2026-12", inferenceCalls: 2 },
+        ],
+        memoryStoredMb: { [orgId]: 30, keeporg: 5 },
+      })
+    );
+    await writeFile(
+      join(home, "Payments", "cancelled-org-reminder-claims.json"),
+      JSON.stringify({
+        version: 1,
+        claims: {
+          [`${orgId}:1700000000:1`]: { claimedAtUnix: 1700000001, pid: 1, sent: true },
+          "keeporg:1700000000:1": { claimedAtUnix: 1700000001, pid: 1, sent: true },
+        },
+      })
+    );
+
+    // 1-person org account deletion refuses when requireSoleOrgConfirmation is true.
+    const soleConfirmErr = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteAccount({
+          clawqlUserId: userId,
+          requireSoleOrgConfirmation: true,
+        });
+      })
+    ).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect(soleConfirmErr).toBeInstanceOf(AccountDeletionError);
+    expect((soleConfirmErr as AccountDeletionError).code).toBe(
+      "sole_member_company_confirmation_required"
+    );
+
+    // Now delete the org and verify every gap is scrubbed and completed job PII is cleared.
+    const deleted = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteOrg({ clawqlUserId: userId, orgId });
+      }),
+      stripeDeleteLayer(() => Effect.void)
+    );
+    expect(deleted.status).toBe("completed");
+    expect(deleted.registryCoverage.executedStoreIds).toContain("pg.pending_executions");
+    expect(deleted.registryCoverage.executedStoreIds).toContain("state.sys.runner_channel_watch");
+    expect(deleted.registryCoverage.executedStoreIds).toContain("state.sys.idp_archive");
+    expect(deleted.registryCoverage.executedStoreIds).toContain("obj.team_vault_sync_bucket");
+
+    const invitesAfter = JSON.parse(
+      await readFile(join(home, "Payments", "org-team-invites.json"), "utf8")
+    ) as { invites: Record<string, unknown> };
+    expect(Object.keys(invitesAfter.invites)).toEqual(["inv_keep"]);
+
+    const usageAfter = JSON.parse(await readFile(join(home, "Payments", "usage.json"), "utf8")) as {
+      records: Array<{ tenantId: string }>;
+      memoryStoredMb: Record<string, number>;
+    };
+    expect(usageAfter.records.map((r) => r.tenantId)).toEqual(["keeporg"]);
+    expect(usageAfter.memoryStoredMb).toEqual({ keeporg: 5 });
+
+    const autoAfter = JSON.parse(
+      await readFile(join(home, "Dashboard", "agent-chat-automation-index.json"), "utf8")
+    ) as { entries: Array<{ orgId: string }> };
+    expect(autoAfter.entries.map((e) => e.orgId)).toEqual(["keeporg"]);
+
+    const jobsFile = JSON.parse(
+      await readFile(join(home, "Auth", "account-deletion-jobs.json"), "utf8")
+    ) as {
+      jobs: Array<{
+        jobId: string;
+        status: string;
+        stripeCustomerIds: string[];
+        supabaseSubjects: string[];
+      }>;
+    };
+    const savedJob = jobsFile.jobs.find((j) => j.jobId === deleted.jobId)!;
+    expect(savedJob.status).toBe("completed");
+    expect(savedJob.stripeCustomerIds).toEqual([]);
+    expect(savedJob.supabaseSubjects).toEqual([]);
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+  });
+
+  it("T35-3: purgeNatsOrgEventsBestEffortEffect issues $JS.API.STREAM.PURGE.CLAWQL_EVENTS and falls back to 7-day disclosure when unavailable", async () => {
+    const calls: Array<{ subject: string; filter: string }> = [];
+    const ok = await Effect.runPromise(
+      purgeNatsOrgEventsBestEffortEffect({
+        orgId: "org_nats_1",
+        requestPurge: async (subject, payload) => {
+          calls.push({ subject, filter: payload.filter });
+          return { success: true, purged: 3 };
+        },
+      })
+    );
+    expect(ok.status).toBe("purged");
+    expect(ok.purgedCount).toBeGreaterThanOrEqual(6);
+    expect(calls[0]?.subject).toBe("$JS.API.STREAM.PURGE.CLAWQL_EVENTS");
+    expect(calls.some((c) => c.filter === "clawql.events.*.org_nats_1")).toBe(true);
+
+    const unavailable = await Effect.runPromise(
+      purgeNatsOrgEventsBestEffortEffect({
+        orgId: "org_nats_2",
+        requestPurge: async () => {
+          throw new Error("connection refused");
+        },
+      })
+    );
+    expect(unavailable.status).toBe("unavailable");
+    expect(unavailable.warning).toMatch(/7 days/);
   });
 });

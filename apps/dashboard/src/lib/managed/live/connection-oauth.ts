@@ -28,6 +28,7 @@ import { connectionLinkOrigin } from "@/lib/managed/console-origin";
 import {
   CONNECTION_FRESH_SIGN_IN_SECONDS,
   ConnectionAccountsError,
+  readOrgConnectionSecretsForRevocationEffect,
   upsertOAuthConnectionAccountEffect,
 } from "@/lib/managed/live/connection-accounts";
 import { findConnectionCatalogEntry } from "@/lib/managed/live/connection-catalog";
@@ -435,3 +436,235 @@ export const completeConnectionOAuthEffect = (input: {
 export function opaqueOAuthStateNonce(): string {
   return randomBytes(16).toString("hex");
 }
+
+export type UpstreamOAuthRevocationWarning = {
+  readonly accountId: string;
+  readonly providerId: string;
+  readonly reason: string;
+  readonly actionRequired: string;
+};
+
+export type UpstreamOAuthRevocationResult = {
+  readonly attempted: boolean;
+  readonly revoked: boolean;
+  readonly warnings: readonly UpstreamOAuthRevocationWarning[];
+};
+
+const REVOCATION_TIMEOUT_MS = 10_000;
+
+function extractTokensFromStoredSecret(plaintextSecret: string): {
+  readonly accessToken: string | null;
+  readonly refreshToken: string | null;
+} {
+  const trimmed = plaintextSecret.trim();
+  if (!trimmed) return { accessToken: null, refreshToken: null };
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        kind?: string;
+        token?: { accessToken?: unknown; refreshToken?: unknown };
+        accessToken?: unknown;
+        refreshToken?: unknown;
+      };
+      const tok = parsed.token ?? parsed;
+      const accessToken =
+        typeof tok.accessToken === "string" && tok.accessToken.trim()
+          ? tok.accessToken.trim()
+          : null;
+      const refreshToken =
+        typeof tok.refreshToken === "string" && tok.refreshToken.trim()
+          ? tok.refreshToken.trim()
+          : null;
+      if (accessToken || refreshToken) {
+        return { accessToken, refreshToken };
+      }
+    } catch {
+      // Fall through to raw token string.
+    }
+  }
+  return { accessToken: trimmed, refreshToken: null };
+}
+
+function manualRevocationGuidance(providerId: string): string {
+  const id = providerId.toLowerCase();
+  if (id === "google") {
+    return "Revoke the app grant manually in your Google Account third-party access settings.";
+  }
+  if (id === "github") {
+    return "Revoke the OAuth grant or token manually in your GitHub Settings -> Applications / Developer settings.";
+  }
+  if (id === "slack" || id === "slack_user") {
+    return "Revoke the app token manually in your Slack workspace app management settings.";
+  }
+  return `Revoke any upstream grant manually in your ${providerId} account settings.`;
+}
+
+/**
+ * Best-effort upstream OAuth token revocation for Google, GitHub, and Slack
+ * (T35 Decision 11). Never throws — callers MUST still delete local and Vault
+ * secrets cleanly and surface any `warnings` to the user/admin.
+ */
+export const revokeUpstreamOAuthTokensBestEffortEffect = (input: {
+  readonly providerId: string;
+  readonly accountId: string;
+  readonly authMethod?: string;
+  readonly plaintextSecret: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
+}): Effect.Effect<UpstreamOAuthRevocationResult, never> =>
+  Effect.promise(async (): Promise<UpstreamOAuthRevocationResult> => {
+    const env = input.env ?? process.env;
+    const fetchImpl = input.fetchImpl ?? fetch;
+    const providerId = input.providerId.trim().toLowerCase();
+    const isSupported =
+      providerId === "google" ||
+      providerId === "github" ||
+      providerId === "slack" ||
+      providerId === "slack_user";
+
+    if (!isSupported) {
+      return { attempted: false, revoked: false, warnings: [] };
+    }
+
+    const warn = (reason: string): UpstreamOAuthRevocationResult => {
+      const warning: UpstreamOAuthRevocationWarning = {
+        accountId: input.accountId,
+        providerId,
+        reason,
+        actionRequired: manualRevocationGuidance(providerId),
+      };
+      console.warn(
+        `[clawql-oauth-revoke] provider=${providerId} account=${input.accountId} warning=${reason}`
+      );
+      return { attempted: true, revoked: false, warnings: [warning] };
+    };
+
+    if (!input.plaintextSecret?.trim()) {
+      // Only warn if it was an OAuth account or supported provider whose token couldn't be read.
+      if (input.authMethod === "oauth_code") {
+        return warn("stored OAuth token could not be decrypted for upstream revocation");
+      }
+      return { attempted: false, revoked: false, warnings: [] };
+    }
+
+    const { accessToken, refreshToken } = extractTokensFromStoredSecret(input.plaintextSecret);
+    const preferredToken = refreshToken || accessToken;
+    if (!preferredToken) {
+      return warn("stored credential contained no revocable OAuth token");
+    }
+
+    try {
+      const signal = AbortSignal.timeout(REVOCATION_TIMEOUT_MS);
+
+      if (providerId === "google") {
+        const revokeUrl =
+          env.CLAWQL_OAUTH_GOOGLE_REVOKE_URL?.trim() || "https://oauth2.googleapis.com/revoke";
+        const res = await fetchImpl(revokeUrl, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ token: preferredToken }).toString(),
+          signal,
+        });
+        if (res.ok) {
+          return { attempted: true, revoked: true, warnings: [] };
+        }
+        return warn(`Google OAuth revoke returned HTTP ${res.status}`);
+      }
+
+      if (providerId === "github") {
+        const clientId =
+          env.CLAWQL_OAUTH_GITHUB_CLIENT_ID?.trim() || env.GITHUB_OAUTH_CLIENT_ID?.trim() || "";
+        const clientSecret =
+          env.CLAWQL_OAUTH_GITHUB_CLIENT_SECRET?.trim() ||
+          env.GITHUB_OAUTH_CLIENT_SECRET?.trim() ||
+          "";
+        if (!clientId || !clientSecret) {
+          return warn(
+            "GitHub OAuth app credentials are not configured; skipped upstream grant revocation"
+          );
+        }
+        const apiBase = (
+          env.CLAWQL_OAUTH_GITHUB_API_URL?.trim() || "https://api.github.com"
+        ).replace(/\/+$/, "");
+        const basic = Buffer.from(`${clientId}:${clientSecret}`, "utf8").toString("base64");
+        const res = await fetchImpl(
+          `${apiBase}/applications/${encodeURIComponent(clientId)}/grant`,
+          {
+            method: "DELETE",
+            headers: {
+              authorization: `Basic ${basic}`,
+              accept: "application/vnd.github+json",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ access_token: accessToken ?? preferredToken }),
+            signal,
+          }
+        );
+        if (res.status === 200 || res.status === 204 || res.status === 404) {
+          return { attempted: true, revoked: true, warnings: [] };
+        }
+        return warn(`GitHub OAuth grant revoke returned HTTP ${res.status}`);
+      }
+
+      // Slack / slack_user
+      const revokeUrl =
+        env.CLAWQL_OAUTH_SLACK_REVOKE_URL?.trim() || "https://slack.com/api/auth.revoke";
+      const res = await fetchImpl(revokeUrl, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${accessToken ?? preferredToken}`,
+          "content-type": "application/x-www-form-urlencoded",
+        },
+        signal,
+      });
+      if (!res.ok) {
+        return warn(`Slack OAuth revoke returned HTTP ${res.status}`);
+      }
+      const body = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+      if (body.ok === true || body.error === "token_revoked") {
+        return { attempted: true, revoked: true, warnings: [] };
+      }
+      return warn(`Slack auth.revoke failed (${body.error ?? "unknown_error"})`);
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      return warn(`upstream revocation request failed: ${detail.slice(0, 160)}`);
+    }
+  });
+
+/**
+ * Best-effort upstream OAuth revocation for every connected account in an org,
+ * executed BEFORE org deletion wipes Vault and local connection secrets.
+ */
+export const revokeAllOrgUpstreamOAuthTokensBestEffortEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
+}): Effect.Effect<
+  {
+    readonly revokedCount: number;
+    readonly warnings: readonly UpstreamOAuthRevocationWarning[];
+  },
+  never
+> =>
+  Effect.gen(function* () {
+    const entries = yield* readOrgConnectionSecretsForRevocationEffect({
+      orgId: input.orgId,
+      env: input.env,
+    }).pipe(Effect.catch(() => Effect.succeed([])));
+
+    let revokedCount = 0;
+    const warnings: UpstreamOAuthRevocationWarning[] = [];
+    for (const entry of entries) {
+      const res = yield* revokeUpstreamOAuthTokensBestEffortEffect({
+        providerId: entry.providerId,
+        accountId: entry.accountId,
+        authMethod: entry.authMethod,
+        plaintextSecret: entry.plaintextSecret,
+        env: input.env,
+        fetchImpl: input.fetchImpl,
+      });
+      if (res.revoked) revokedCount += 1;
+      warnings.push(...res.warnings);
+    }
+    return { revokedCount, warnings };
+  });

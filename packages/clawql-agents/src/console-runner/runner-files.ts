@@ -15,7 +15,11 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { runnerHome } from "./customer-workspace.js";
+import {
+  listSessionWorktreeRecords,
+  removeSessionWorktree,
+  runnerHome,
+} from "./customer-workspace.js";
 
 export const RUNNER_OUTBOX_LIMIT_BYTES = 50 * 1024 * 1024;
 
@@ -439,4 +443,186 @@ export function rememberThreadChangePaths(
     },
     env
   );
+}
+
+export type RunnerLocalOrgPurgeReport = {
+  readonly orgId: string;
+  readonly worktreesRemoved: number;
+  readonly outboxFilesRemoved: number;
+  readonly outboxAsideFilesRemoved: number;
+  readonly checkpointsRemoved: number;
+  readonly credentialsCleared: boolean;
+};
+
+function decodeTokenOrgId(token: string): string | null {
+  const trimmed = token.trim();
+  if (!trimmed.startsWith("clrnr_")) return null;
+  const rest = trimmed.slice("clrnr_".length);
+  const firstDot = rest.indexOf(".");
+  if (firstDot <= 0) return null;
+  try {
+    return Buffer.from(rest.slice(0, firstDot), "base64url").toString("utf8").trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function clearDirectoryEntries(dirPath: string): number {
+  if (!existsSync(dirPath)) return 0;
+  let count = 0;
+  for (const name of readdirSync(dirPath)) {
+    rmSync(join(dirPath, name), { recursive: true, force: true });
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * Wipe all local copies held by this paired computer for an erased organization
+ * (T35 step 4): worktrees, standalone session repos, saved thread journals,
+ * `~/.ClawQL/runner/outbox`, `~/.ClawQL/runner/outbox-aside`, checkpoints,
+ * worktree records, and runner credentials. Never touches customer project checkouts.
+ */
+export function purgeRunnerLocalOrgCopies(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): RunnerLocalOrgPurgeReport {
+  const env = input.env ?? process.env;
+  const targetOrg = input.orgId.trim();
+  const targetLower = targetOrg.toLowerCase();
+  const home = runnerHome(env);
+  const rDir = runnerDir(env);
+
+  const records = listSessionWorktreeRecords(env);
+  const matchingSessionIds = new Set<string>();
+  const otherOrgSessionIds = new Set<string>();
+  for (const row of records) {
+    const rowOrg = row.orgId?.trim().toLowerCase() ?? "";
+    if (!rowOrg || rowOrg === targetLower) {
+      matchingSessionIds.add(row.sessionId);
+    } else {
+      otherOrgSessionIds.add(row.sessionId);
+    }
+  }
+
+  let worktreesRemoved = 0;
+  for (const sessionId of matchingSessionIds) {
+    const res = removeSessionWorktree({ sessionId, env });
+    if (res.removed) worktreesRemoved += 1;
+  }
+
+  const purgeWholeRunnerState = otherOrgSessionIds.size === 0;
+  if (purgeWholeRunnerState) {
+    worktreesRemoved += clearDirectoryEntries(join(home, "worktrees"));
+    clearDirectoryEntries(join(home, "session-repos"));
+  }
+
+  // Remove any org-scoped runner workspace directory under `$CLAWQL_HOME/orgs/<orgId>`.
+  if (
+    targetOrg &&
+    !targetOrg.includes("/") &&
+    !targetOrg.includes("\\") &&
+    !targetOrg.includes("..")
+  ) {
+    const orgWorkspaceDir = join(home, "orgs", targetOrg);
+    if (existsSync(orgWorkspaceDir)) {
+      rmSync(orgWorkspaceDir, { recursive: true, force: true });
+    }
+  }
+
+  // Wipe checkpoints (`~/.ClawQL/runner/checkpoints/*`).
+  const checkpointsDir = join(rDir, "checkpoints");
+  let checkpointsRemoved = 0;
+  if (purgeWholeRunnerState) {
+    checkpointsRemoved = clearDirectoryEntries(checkpointsDir);
+  } else if (existsSync(checkpointsDir)) {
+    for (const sessionId of matchingSessionIds) {
+      const cpPath = join(checkpointsDir, `${sessionId}.json`);
+      if (existsSync(cpPath)) {
+        rmSync(cpPath, { force: true });
+        checkpointsRemoved += 1;
+      }
+    }
+  }
+
+  // Wipe outbox and set-aside outbox events (`outbox/*` and `outbox-aside/*`).
+  const outboxDir = join(rDir, "outbox");
+  const asideDir = join(rDir, "outbox-aside");
+  let outboxFilesRemoved = 0;
+  let outboxAsideFilesRemoved = 0;
+  if (purgeWholeRunnerState) {
+    outboxFilesRemoved = clearDirectoryEntries(outboxDir);
+    outboxAsideFilesRemoved = clearDirectoryEntries(asideDir);
+    const counterFile = join(rDir, "outbox-counter.json");
+    if (existsSync(counterFile)) rmSync(counterFile, { force: true });
+  } else {
+    for (const [dir, bump] of [
+      [outboxDir, () => (outboxFilesRemoved += 1)],
+      [asideDir, () => (outboxAsideFilesRemoved += 1)],
+    ] as const) {
+      if (!existsSync(dir)) continue;
+      for (const name of readdirSync(dir)) {
+        if (!name.endsWith(".json")) continue;
+        const abs = join(dir, name);
+        try {
+          const parsed = JSON.parse(readFileSync(abs, "utf8")) as { sessionId?: string };
+          if (!parsed.sessionId || matchingSessionIds.has(parsed.sessionId)) {
+            rmSync(abs, { force: true });
+            bump();
+          }
+        } catch {
+          rmSync(abs, { force: true });
+          bump();
+        }
+      }
+    }
+  }
+
+  // Wipe saved thread journals, running sessions, seq cursors, finished commands, and records.
+  if (purgeWholeRunnerState) {
+    for (const fileName of [
+      "thread-memory.json",
+      "running-sessions.json",
+      "thread-last-seq.json",
+      "finished-commands.json",
+      "session-worktrees.json",
+    ]) {
+      const abs = join(rDir, fileName);
+      if (existsSync(abs)) rmSync(abs, { force: true });
+    }
+    clearDirectoryEntries(join(rDir, "records"));
+  } else {
+    for (const sessionId of matchingSessionIds) {
+      forgetThreadMemory(sessionId, env);
+    }
+  }
+
+  // Clear credentials if they belong to this erased org (or cannot be decoded).
+  let credentialsCleared = false;
+  const credsPath = join(rDir, "credentials.json");
+  if (existsSync(credsPath)) {
+    let shouldClear = purgeWholeRunnerState;
+    try {
+      const creds = readRunnerCredentials(env);
+      const tokenOrg = creds ? decodeTokenOrgId(creds.token) : null;
+      if (!tokenOrg || tokenOrg.toLowerCase() === targetLower) {
+        shouldClear = true;
+      }
+    } catch {
+      shouldClear = true;
+    }
+    if (shouldClear) {
+      rmSync(credsPath, { force: true });
+      credentialsCleared = true;
+    }
+  }
+
+  return {
+    orgId: targetOrg,
+    worktreesRemoved,
+    outboxFilesRemoved,
+    outboxAsideFilesRemoved,
+    checkpointsRemoved,
+    credentialsCleared,
+  };
 }

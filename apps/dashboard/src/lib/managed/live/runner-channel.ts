@@ -4,10 +4,11 @@
  * One folder per runner: `Dashboard/runner-channel/<runnerId>/`.
  * Commands stay until the runner acknowledges them. Events apply in order.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 
 import {
+  CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   RUNNER_TERMINAL_IDLE_TIMEOUT_MS,
   RUNNER_TERMINAL_POLL_INTERVAL_MS,
   decodeSessionEnvelopeEffect,
@@ -20,6 +21,7 @@ import {
   CONNECTION_SECRETS_ENC_PREFIX,
   agentSessionOrgAad,
   decryptConnectionSecret,
+  deleteJsonObjectFile,
   deletePostgresJsonObject,
   encryptConnectionSecret,
   listPostgresJsonStatePaths,
@@ -49,9 +51,12 @@ import {
 } from "@/lib/managed/live/runner-channel-partials";
 import {
   authenticateRunnerTokenEffect,
+  isRunnerOnline,
+  listRunnersEffect,
   RunnerStoreError,
   type RunnerRecord,
 } from "@/lib/managed/live/runners";
+import { sweepExpiredDeletedAgentSessionsEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { persistRunnerHostedCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import {
   rememberRunnerControlResultEffect,
@@ -585,6 +590,9 @@ export const ensureRunnerExpirySweeperStarted = (env: NodeJS.ProcessEnv = proces
     void Effect.runPromise(sweepPendingTerminalCleanupsEffect({ env: activeEnv })).catch(
       () => undefined
     );
+    void Effect.runPromise(sweepExpiredDeletedAgentSessionsEffect({ env: activeEnv })).catch(
+      () => undefined
+    );
   }, expireIntervalMs(env));
   expireTimer.unref?.();
 };
@@ -745,6 +753,11 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
         env,
         now,
       }).pipe(Effect.orElseSucceed(() => 0));
+      yield* sweepExpiredDeletedAgentSessionsEffect({
+        orgId: filterOrg ?? undefined,
+        env,
+        now,
+      }).pipe(Effect.orElseSucceed(() => ({ checkedOrgs: 0, hardDeletedSessions: 0, deletedSessionIds: [] })));
       return {
         checked: watched.length,
         expiredRunners,
@@ -779,6 +792,11 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
       env,
       now,
     }).pipe(Effect.orElseSucceed(() => 0));
+    yield* sweepExpiredDeletedAgentSessionsEffect({
+      orgId: filterOrg ?? undefined,
+      env,
+      now,
+    }).pipe(Effect.orElseSucceed(() => ({ checkedOrgs: 0, hardDeletedSessions: 0, deletedSessionIds: [] })));
     return { checked, expiredRunners, expiredControlResults, cleanedUpTerminals };
   });
 
@@ -1186,6 +1204,252 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
 }): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
   acknowledgeAndListRunnerCommandsWithStateEffect(input).pipe(Effect.map((row) => row.commands));
 
+export type PendingOrgWipeRecord = {
+  readonly version: 1;
+  readonly runnerId: string;
+  readonly orgId: string;
+  readonly label: string;
+  readonly tokenHash: string;
+  readonly seq: number;
+  readonly commandId: string;
+  readonly createdAt: string;
+  readonly envelope: ConsoleToRunnerEnvelope;
+};
+
+export type OrgComputerNotification = {
+  readonly runnerId: string;
+  readonly label: string;
+};
+
+export type ScheduleOrgPurgeRunnersResult = {
+  readonly onlineComputersNotified: readonly OrgComputerNotification[];
+  readonly offlineComputersNotifiedOnReconnect: readonly OrgComputerNotification[];
+};
+
+function pendingOrgWipePath(runnerId: string, env: NodeJS.ProcessEnv): string {
+  return join(resolveStateHome(env), "Dashboard", "runner-pending-org-wipe", `${runnerId}.json`);
+}
+
+function parseRunnerTokenForWipe(
+  token: string
+): { readonly orgId: string; readonly runnerId: string; readonly hashHex: string } | null {
+  const presented = token.trim();
+  if (!presented.startsWith("clrnr_")) return null;
+  const rest = presented.slice("clrnr_".length);
+  const first = rest.indexOf(".");
+  if (first <= 0) return null;
+  const second = rest.indexOf(".", first + 1);
+  if (second <= first + 1 || second === rest.length - 1) return null;
+  const runnerId = rest.slice(first + 1, second);
+  if (!runnerIdOk(runnerId)) return null;
+  try {
+    const orgId = Buffer.from(rest.slice(0, first), "base64url").toString("utf8").trim();
+    if (!orgId) return null;
+    const hashHex = createHash("sha256").update(presented, "utf8").digest("hex");
+    return { orgId, runnerId, hashHex };
+  } catch {
+    return null;
+  }
+}
+
+function timingSafeHexEqual(leftHex: string, rightHex: string): boolean {
+  const left = Buffer.from(leftHex, "hex");
+  const right = Buffer.from(rightHex, "hex");
+  if (left.length !== 32 || right.length !== 32 || left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
+function asPendingOrgWipeRecord(raw: Record<string, unknown> | null): PendingOrgWipeRecord | null {
+  if (!raw || raw.version !== 1) return null;
+  if (
+    typeof raw.runnerId !== "string" ||
+    typeof raw.orgId !== "string" ||
+    typeof raw.tokenHash !== "string" ||
+    typeof raw.commandId !== "string" ||
+    typeof raw.seq !== "number" ||
+    !raw.envelope ||
+    typeof raw.envelope !== "object"
+  ) {
+    return null;
+  }
+  return {
+    version: 1,
+    runnerId: raw.runnerId,
+    orgId: raw.orgId,
+    label: typeof raw.label === "string" ? raw.label : "Computer",
+    tokenHash: raw.tokenHash,
+    seq: raw.seq,
+    commandId: raw.commandId,
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString(),
+    envelope: raw.envelope as ConsoleToRunnerEnvelope,
+  };
+}
+
+/**
+ * Persist a durable system-scoped pending wipe command (`Dashboard/runner-pending-org-wipe/<runnerId>.json`)
+ * so both online and offline computers receive `org.purge_local` even after the org is deleted (T35 step 4).
+ */
+export const recordPendingOrgWipeEffect = (input: {
+  readonly orgId: string;
+  readonly runner: RunnerRecord;
+  readonly reason?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<PendingOrgWipeRecord, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (!runnerIdOk(input.runner.id)) {
+      return yield* Effect.fail(new Error(`Invalid runner id: ${input.runner.id}`));
+    }
+    const nowIso = (input.now ?? new Date()).toISOString();
+    const seq = 1;
+    const envelope: ConsoleToRunnerEnvelope = {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "__org_purge__",
+      seq,
+      at: nowIso,
+      event: {
+        type: "org.purge_local",
+        orgId: input.orgId,
+        reason: input.reason ?? "Organization deleted.",
+      },
+    };
+    const record: PendingOrgWipeRecord = {
+      version: 1,
+      runnerId: input.runner.id,
+      orgId: input.orgId,
+      label: input.runner.label,
+      tokenHash: input.runner.tokenHash,
+      seq,
+      commandId: `cmd_wipe_${randomBytes(8).toString("hex")}`,
+      createdAt: nowIso,
+      envelope,
+    };
+    const path = pendingOrgWipePath(input.runner.id, env);
+    yield* Effect.tryPromise({
+      try: () => writeJsonObjectFileAtomic(path, record, { env, mode: 0o600 }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return record;
+  });
+
+/**
+ * Verify a revoked/deleted-org runner bearer token against its pending wipe
+ * record (`Dashboard/runner-pending-org-wipe/<runnerId>.json`). Returns the
+ * pending record iff the token hash matches; otherwise `null`.
+ */
+export const authenticatePendingOrgWipeTokenEffect = (input: {
+  readonly token: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<PendingOrgWipeRecord | null, never> =>
+  Effect.promise(async () => {
+    const env = input.env ?? process.env;
+    const parsed = parseRunnerTokenForWipe(input.token);
+    if (!parsed) return null;
+    try {
+      const raw = await readJsonObjectFile(pendingOrgWipePath(parsed.runnerId, env), env);
+      const record = asPendingOrgWipeRecord(raw);
+      if (!record) return null;
+      if (record.orgId.toLowerCase() !== parsed.orgId.toLowerCase()) return null;
+      if (!timingSafeHexEqual(record.tokenHash, parsed.hashHex)) return null;
+      return record;
+    } catch {
+      return null;
+    }
+  });
+
+export const clearPendingOrgWipeEffect = (input: {
+  readonly runnerId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<boolean, never> =>
+  Effect.promise(async () => {
+    if (!runnerIdOk(input.runnerId)) return false;
+    const env = input.env ?? process.env;
+    try {
+      return await deleteJsonObjectFile(pendingOrgWipePath(input.runnerId, env), env);
+    } catch {
+      return false;
+    }
+  });
+
+/**
+ * Before revoking runners during org deletion, inspect every paired non-revoked
+ * computer, enqueue `org.purge_local` for online computers, and persist a
+ * durable pending wipe record so offline computers receive `org.purge_local`
+ * immediately on next reconnect (T35 step 4).
+ */
+export const scheduleOrgPurgeForRunnersEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<ScheduleOrgPurgeRunnersResult, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const now = input.now ?? new Date();
+    const runners = yield* listRunnersEffect({ orgId: input.orgId, env }).pipe(
+      Effect.mapError((err) => new Error(err.message))
+    );
+    const onlineComputersNotified: OrgComputerNotification[] = [];
+    const offlineComputersNotifiedOnReconnect: OrgComputerNotification[] = [];
+
+    for (const runner of runners) {
+      const online = isRunnerOnline(runner, now);
+      const pending = yield* recordPendingOrgWipeEffect({
+        orgId: input.orgId,
+        runner,
+        reason: "Organization deleted.",
+        env,
+        now,
+      });
+
+      if (online) {
+        const path = yield* channelPathEffect({
+          orgId: input.orgId,
+          runnerId: runner.id,
+          file: "commands.json",
+          env,
+        }).pipe(Effect.catch(() => Effect.succeed("")));
+        if (path) {
+          yield* Effect.tryPromise({
+            try: () =>
+              updateJsonObject(
+                path,
+                (current) => {
+                  const file = asCommands(current);
+                  const nextSeq = file.nextSeq;
+                  const queued: StoredQueuedCommand = {
+                    seq: nextSeq,
+                    commandId: pending.commandId,
+                    sessionId: pending.envelope.sessionId,
+                    createdAt: pending.createdAt,
+                    expiresAt: "9999-12-31T00:00:00.000Z",
+                    persist: true,
+                    envelope: { ...pending.envelope, seq: nextSeq },
+                  };
+                  return serializeCommandsFile(
+                    nextSeq + 1,
+                    [...file.commands, queued],
+                    pruneActiveTerminals(file.activeTerminals, now.getTime())
+                  );
+                },
+                env
+              ).then(() => undefined),
+            catch: () => undefined,
+          }).pipe(Effect.catch(() => Effect.void));
+        }
+        onlineComputersNotified.push({ runnerId: runner.id, label: runner.label });
+      } else {
+        offlineComputersNotifiedOnReconnect.push({ runnerId: runner.id, label: runner.label });
+      }
+    }
+
+    return {
+      onlineComputersNotified,
+      offlineComputersNotifiedOnReconnect,
+    };
+  });
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export const waitForRunnerCommandsEffect = (input: {
@@ -1208,6 +1472,28 @@ export const waitForRunnerCommandsEffect = (input: {
           authenticateRunnerTokenEffect({ token: input.token, env, touch: false })
         );
         if (authExit._tag === "Failure") {
+          const pendingWipe = await Effect.runPromise(
+            authenticatePendingOrgWipeTokenEffect({ token: input.token, env })
+          );
+          if (pendingWipe) {
+            if (ack != null && Number.isFinite(ack) && ack >= pendingWipe.seq) {
+              await Effect.runPromise(
+                clearPendingOrgWipeEffect({ runnerId: pendingWipe.runnerId, env })
+              );
+              throw new RunnerChannelError({ status: 401, body: { error: "Pairing failed" } });
+            }
+            return [
+              {
+                seq: pendingWipe.seq,
+                commandId: pendingWipe.commandId,
+                sessionId: pendingWipe.envelope.sessionId,
+                createdAt: pendingWipe.createdAt,
+                expiresAt: "9999-12-31T00:00:00.000Z",
+                persist: true,
+                envelope: pendingWipe.envelope,
+              },
+            ];
+          }
           throw runnerAuthFailure(firstEffectFailureError(authExit.cause));
         }
         const auth = authExit.value;

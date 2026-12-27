@@ -578,6 +578,17 @@ function AdvancedSection({
   saveError: string | null;
 }) {
   const [message, setMessage] = useState<string | null>(null);
+  const [offlineComputers, setOfflineComputers] = useState<
+    readonly { readonly runnerId: string; readonly label: string }[]
+  >([]);
+  const [oauthWarnings, setOauthWarnings] = useState<
+    readonly {
+      readonly accountId: string;
+      readonly providerId: string;
+      readonly reason: string;
+      readonly actionRequired: string;
+    }[]
+  >([]);
   const [busy, setBusy] = useState(false);
   const enforcementOn =
     typeof process !== "undefined" &&
@@ -715,6 +726,8 @@ function AdvancedSection({
             onClick={() => {
               setBusy(true);
               setMessage(null);
+              setOfflineComputers([]);
+              setOauthWarnings([]);
               void (async () => {
                 try {
                   const challengeRes = await fetch("/org/delete", {
@@ -751,11 +764,31 @@ function AdvancedSection({
                     error?: string;
                     message?: string;
                     deletionCertificate?: string;
+                    offlineComputersNotifiedOnReconnect?: readonly {
+                      readonly runnerId: string;
+                      readonly label: string;
+                    }[];
+                    upstreamRevocationWarnings?: readonly {
+                      readonly accountId: string;
+                      readonly providerId: string;
+                      readonly reason: string;
+                      readonly actionRequired: string;
+                    }[];
                   };
                   if (!res.ok) {
                     setMessage(body.error ?? `Delete refused (${res.status})`);
                     return;
                   }
+                  setOfflineComputers(
+                    Array.isArray(body.offlineComputersNotifiedOnReconnect)
+                      ? body.offlineComputersNotifiedOnReconnect
+                      : []
+                  );
+                  setOauthWarnings(
+                    Array.isArray(body.upstreamRevocationWarnings)
+                      ? body.upstreamRevocationWarnings
+                      : []
+                  );
                   setMessage(
                     body.deletionCertificate
                       ? (body.message ?? "Deletion complete")
@@ -777,6 +810,40 @@ function AdvancedSection({
             </p>
           ) : null}
         </div>
+        {offlineComputers.length > 0 ? (
+          <div
+            className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+            role="status"
+            data-testid="settings-delete-org-offline-computers"
+          >
+            <p className="font-medium">
+              Offline computers will remove their local copies when they next connect:
+            </p>
+            <ul className="mt-1 list-disc pl-5">
+              {offlineComputers.map((computer) => (
+                <li key={computer.runnerId}>{computer.label}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {oauthWarnings.length > 0 ? (
+          <div
+            className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+            role="status"
+            data-testid="settings-delete-org-oauth-warnings"
+          >
+            <p className="font-medium">
+              Local tokens were deleted, but some connected providers require manual revocation:
+            </p>
+            <ul className="mt-1 list-disc pl-5">
+              {oauthWarnings.map((warning) => (
+                <li key={`${warning.providerId}:${warning.accountId}`}>
+                  <span className="font-medium">{warning.providerId}</span>: {warning.actionRequired}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </section>
     </div>
   );

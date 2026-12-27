@@ -391,6 +391,30 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
             ack = Math.max(ack, command.seq);
             if (finished.has(command.commandId)) continue;
             const envelope = decodeSessionEnvelopeSync(command.envelope);
+            if (envelope.event.type === "org.purge_local") {
+              await core.handle(envelope, envelope.event.orgId, undefined, { receivedAtMs });
+              // Best-effort ack so the cloud clears the pending wipe record; a 401 is expected once cleared.
+              try {
+                await request(
+                  `/api/runner/v1/commands?ack=${command.seq}`,
+                  {
+                    method: "GET",
+                    headers: { authorization: `Bearer ${options.credentials.token}` },
+                  },
+                  REQUEST_TIMEOUT_MS
+                );
+              } catch (ackErr) {
+                if (!(ackErr instanceof RunnerDisconnectedError)) {
+                  log(
+                    ackErr instanceof Error
+                      ? `Runner wipe ack notice: ${ackErr.message}`
+                      : "Runner wipe ack completed."
+                  );
+                }
+              }
+              log(`Organization ${envelope.event.orgId} deleted; wiped local runner copies.`);
+              throw new RunnerDisconnectedError();
+            }
             const session = core.sessions.get(envelope.sessionId);
             const persistedOrgId =
               session?.orgId ??
