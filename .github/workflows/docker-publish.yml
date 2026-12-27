@@ -1,7 +1,7 @@
 # Build and push ClawQL container images (MCP, dashboard, Panguard bridge) to GitHub Container Registry (GHCR).
-# Daily schedule keeps `latest` / `nightly` fresh; manual runs via workflow_dispatch; path-filtered
-# pushes to `main` (Docker/Helm packaging) also publish so Kyverno verifyImages can pull without waiting on cron.
-# D3 signed kind refuses :nightly older than ~26h — a missed/failed publish breaks the regulated streak.
+# Weekly schedule (Sundays 06:00 UTC) keeps `latest` / `nightly` fresh; manual runs via workflow_dispatch;
+# path-filtered pushes to `main` (Docker/Helm/package files) also publish so Kyverno verifyImages can pull
+# immediately without waiting on cron. D3 signed kind enforces CLAWQL_SIGNED_MAX_IMAGE_AGE_HOURS (default 192h).
 #
 # Golden-image pipeline (this workflow): same **repo** supply-chain gates as CI (**OSV-Scanner**, **Trivy** fs,
 # **Syft** SBOM artifact); **one BuildKit build** exports a **local OCI image layout** → **Trivy** scans it → **skopeo copy**
@@ -16,15 +16,22 @@ name: Docker publish
 
 on:
   schedule:
-    - cron: "0 6 * * *"
+    # Weekly (Sundays 06:00 UTC) + path-filtered pushes to main when Docker/packaging files change.
+    - cron: "0 6 * * 0"
   workflow_dispatch:
   push:
     branches: [main]
     paths:
       - "docker/**"
+      - "Dockerfile*"
+      - ".dockerignore"
       - "apps/dashboard/Dockerfile"
       - "docker/panguard-mcp-bridge/Dockerfile"
       - "deploy/helm/clawql-mcp/**"
+      - "manifests/charts/**"
+      - "package.json"
+      - "package-lock.json"
+      - "packages/*/package.json"
       - ".github/workflows/docker-publish.yml"
       - "scripts/ci/docker-login-ghcr-retry.sh"
       - "scripts/ci/skopeo-copy-ghcr-retry.sh"

@@ -9,6 +9,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      skip_nightly_gate:
+        description: "Emergency override: skip verifying latest main full CI (schedule/dispatch) passed"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: npm-publish-${{ github.workflow }}-${{ github.ref }}
@@ -55,9 +61,45 @@ jobs:
           path: sbom-cyclonedx-npm-publish.cdx.json
           if-no-files-found: error
 
+  nightly-ci-gate:
+    name: Verify nightly full CI on main passed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check latest full CI (schedule/workflow_dispatch) on main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SKIP_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_nightly_gate }}
+        run: |
+          set -euo pipefail
+          if [ "${SKIP_GATE}" = "true" ]; then
+            echo "::warning::skip_nightly_gate=true on manual workflow_dispatch — bypassing full CI gate."
+            exit 0
+          fi
+          LATEST_JSON="$(
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=30" \
+              --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")] | .[0] // empty'
+          )"
+          if [ -z "${LATEST_JSON}" ]; then
+            echo "::error::No completed nightly/full CI run (schedule or workflow_dispatch) found on main. Run 'gh workflow run ci.yml --ref main' and wait for green before releasing."
+            exit 1
+          fi
+          CONCLUSION="$(jq -r '.conclusion // ""' <<< "${LATEST_JSON}")"
+          RUN_URL="$(jq -r '.html_url // ""' <<< "${LATEST_JSON}")"
+          HEAD_SHA="$(jq -r '.head_sha // ""' <<< "${LATEST_JSON}")"
+          EVENT="$(jq -r '.event // ""' <<< "${LATEST_JSON}")"
+          echo "Latest full CI run on main: event=${EVENT} conclusion=${CONCLUSION} sha=${HEAD_SHA} url=${RUN_URL}"
+          if [ "${CONCLUSION}" != "success" ]; then
+            echo "::error::Latest full CI run on main did not succeed (conclusion=${CONCLUSION}): ${RUN_URL}"
+            exit 1
+          fi
+
   publish:
     name: Pack, scan, and publish workspace packages + clawql-mcp
-    needs: [repo-supply-chain]
+    needs: [repo-supply-chain, nightly-ci-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
