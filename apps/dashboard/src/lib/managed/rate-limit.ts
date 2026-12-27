@@ -22,8 +22,8 @@
  * | secrets-manager  | 20 / min | 40 / min |
  * | runners          | 30 / min | 60 / min |
  * | runner-pair      | 10 / min | 20 / min |
- * | runner-commands  | 120 / min | 240 / min |
- * | runner-events    | 600 / min | 1200 / min |
+ * | runner-commands  | 1200 / min | 2400 / min |
+ * | runner-events    | 1200 / min | 2400 / min |
  * | runner-hello     | 30 / min | 60 / min |
  *
  * Override any row with `CLAWQL_CONSOLE_RATE_LIMIT_<ROUTE>_PER_MIN` (user budget);
@@ -142,8 +142,8 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "passkey-recovery": 10,
   runners: 30,
   "runner-pair": 10,
-  "runner-commands": 120,
-  "runner-events": 600,
+  "runner-commands": 1200,
+  "runner-events": 1200,
   "runner-hello": 30,
 };
 

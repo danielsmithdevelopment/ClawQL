@@ -67,6 +67,7 @@ import {
   type WorkspaceFilesListResult,
 } from "./session-protocol.js";
 import { diffSessionWorktree, type RunnerWorktreeChange } from "./worktree-diff.js";
+import type { RunnerTerminalController } from "./runner-terminal.js";
 
 export type RunnerControlSessionView = {
   readonly sessionId: string;
@@ -697,7 +698,10 @@ export async function handleRunnerControlInvoke(
     seq: 1,
     at: new Date().toISOString(),
   },
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: {
+    readonly terminal?: RunnerTerminalController;
+  }
 ): Promise<ControlResultRunnerEvent> {
   const { requestId, ownerUserId, ttlRemainingMs, command } = event;
   try {
@@ -781,6 +785,61 @@ export async function handleRunnerControlInvoke(
           }),
           meta
         );
+      case "terminal.open": {
+        if (!options?.terminal) {
+          return controlErrorResult(requestId, "Terminal is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          options.terminal.open({
+            sessionId: session.sessionId,
+            workspaceRoot: session.workspaceRoot,
+            cols: command.cols,
+            rows: command.rows,
+          }),
+          meta
+        );
+      }
+      case "terminal.input": {
+        if (!options?.terminal) {
+          return controlErrorResult(requestId, "Terminal is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          options.terminal.input({
+            sessionId: session.sessionId,
+            data: command.data,
+          }),
+          meta
+        );
+      }
+      case "terminal.resize": {
+        if (!options?.terminal) {
+          return controlErrorResult(requestId, "Terminal is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          options.terminal.resize({
+            sessionId: session.sessionId,
+            cols: command.cols,
+            rows: command.rows,
+          }),
+          meta
+        );
+      }
+      case "terminal.close": {
+        if (!options?.terminal) {
+          return controlErrorResult(requestId, "Terminal is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          options.terminal.close({
+            sessionId: session.sessionId,
+            reason: command.reason,
+          }),
+          meta
+        );
+      }
       default:
         return controlErrorResult(requestId, "Unsupported control command.");
     }

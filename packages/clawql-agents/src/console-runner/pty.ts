@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { statSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 import { Effect } from "effect";
 
@@ -87,8 +88,9 @@ while alive:
         os.write(stdout_fd, data)
     if stdin_fd in readable:
         data = os.read(stdin_fd, 8192)
-        if data:
-            os.write(master, data)
+        if not data:
+            break
+        os.write(master, data)
     if control_fd in readable:
         chunk = os.read(control_fd, 1024)
         if chunk:
@@ -104,6 +106,32 @@ except OSError:
     pass
 `;
 
+export type ConsoleRunnerPtyCommandSpec = {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+};
+
+/** Optional sandbox wrapper hook (e.g. macOS Seatbelt from T11/#1901). */
+export type ConsoleRunnerPtyCommandWrapper = (spec: ConsoleRunnerPtyCommandSpec) => {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+};
+
+export type ConsoleRunnerPtyExitInfo = {
+  readonly ptyId: string;
+  readonly sessionId: string;
+  readonly exitCode: number | null;
+  readonly signal: NodeJS.Signals | null;
+};
+
+export type ConsoleRunnerPtyChunk = {
+  readonly seq: number;
+  readonly data: string;
+};
+
 export type ConsoleRunnerPtySnapshot = {
   readonly ptyId: string;
   readonly sessionId: string;
@@ -112,6 +140,7 @@ export type ConsoleRunnerPtySnapshot = {
   readonly rows: number;
   readonly alive: boolean;
   readonly scrollback: string;
+  readonly chunks?: readonly ConsoleRunnerPtyChunk[];
   readonly seq: number;
 };
 
@@ -123,8 +152,12 @@ type LivePty = {
   rows: number;
   seq: number;
   scrollback: string;
+  chunks: ConsoleRunnerPtyChunk[];
+  chunksChars: number;
   alive: boolean;
   child: ChildProcess;
+  exitedNotified: boolean;
+  onExit?: (info: ConsoleRunnerPtyExitInfo) => void;
 };
 
 function pythonBin(): string {
@@ -140,6 +173,32 @@ function appendScrollback(current: string, chunk: string): string {
   const next = current + chunk;
   if (next.length <= SCROLLBACK_CAP) return next;
   return next.slice(next.length - SCROLLBACK_CAP);
+}
+
+function appendPtyChunk(live: LivePty, data: string): void {
+  live.seq += 1;
+  live.chunks.push({ seq: live.seq, data });
+  live.chunksChars += data.length;
+  while (live.chunks.length > 1 && live.chunksChars > SCROLLBACK_CAP) {
+    const dropped = live.chunks.shift();
+    if (dropped) live.chunksChars -= dropped.data.length;
+  }
+}
+
+/**
+ * Create a stateful UTF-8 chunk decoder for PTY byte streams so multi-byte
+ * characters (accented letters, CJK, emoji) split across Buffer boundaries
+ * decode losslessly without U+FFFD replacement characters.
+ */
+export function createPtyUtf8ChunkDecoder(): {
+  write(chunk: Buffer): string;
+  end(): string;
+} {
+  const decoder = new StringDecoder("utf8");
+  return {
+    write: (chunk) => decoder.write(chunk),
+    end: () => decoder.end(),
+  };
 }
 
 export function assertPtyWorkspace(workspaceRoot: string): string {
@@ -172,12 +231,28 @@ export class ConsoleRunnerPtyRegistry {
     };
   }
 
+  has(sessionId: string): boolean {
+    const live = this.#bySession.get(sessionId);
+    return Boolean(live?.alive);
+  }
+
+  activeSessionIds(): readonly string[] {
+    const ids: string[] = [];
+    for (const [sessionId, live] of this.#bySession.entries()) {
+      if (live.alive) ids.push(sessionId);
+    }
+    return ids;
+  }
+
   create(input: {
     readonly sessionId: string;
     readonly workspaceRoot: string;
     readonly cols?: number;
     readonly rows?: number;
     readonly env?: NodeJS.ProcessEnv;
+    readonly onData?: (chunk: string, snap: ConsoleRunnerPtySnapshot) => void;
+    readonly onExit?: (info: ConsoleRunnerPtyExitInfo) => void;
+    readonly wrapCommand?: ConsoleRunnerPtyCommandWrapper;
   }): ConsoleRunnerPtySnapshot {
     const existing = this.#bySession.get(input.sessionId);
     if (existing?.alive) return this.snapshot(input.sessionId)!;
@@ -185,19 +260,23 @@ export class ConsoleRunnerPtyRegistry {
     const cwd = assertPtyWorkspace(input.workspaceRoot);
     const cols = clampSize(input.cols, DEFAULT_COLS);
     const rows = clampSize(input.rows, DEFAULT_ROWS);
-    const child = spawn(
-      pythonBin(),
-      ["-c", CONSOLE_RUNNER_PTY_HELPER, cwd, String(cols), String(rows), "bash"],
-      {
-        cwd,
-        env: {
-          ...filterAcpChildEnv(input.env ?? process.env),
-          TERM: "xterm-256color",
-          SHELL: "/bin/bash",
-        },
-        stdio: ["pipe", "pipe", "pipe", "pipe"],
-      }
-    );
+    const childEnv: NodeJS.ProcessEnv = {
+      ...filterAcpChildEnv(input.env ?? process.env),
+      TERM: "xterm-256color",
+      SHELL: "/bin/bash",
+    };
+    const baseSpec: ConsoleRunnerPtyCommandSpec = {
+      command: pythonBin(),
+      args: ["-c", CONSOLE_RUNNER_PTY_HELPER, cwd, String(cols), String(rows), "bash"],
+      cwd,
+      env: childEnv,
+    };
+    const wrapped = input.wrapCommand ? input.wrapCommand(baseSpec) : baseSpec;
+    const child = spawn(wrapped.command, [...wrapped.args], {
+      cwd,
+      env: wrapped.env ?? childEnv,
+      stdio: ["pipe", "pipe", "pipe", "pipe"],
+    });
     const live: LivePty = {
       ptyId: `pty_${randomBytes(6).toString("hex")}`,
       sessionId: input.sessionId,
@@ -206,26 +285,53 @@ export class ConsoleRunnerPtyRegistry {
       rows,
       seq: 0,
       scrollback: "",
+      chunks: [],
+      chunksChars: 0,
       alive: true,
       child,
+      exitedNotified: false,
+      onExit: input.onExit,
     };
-    const onChunk = (chunk: Buffer) => {
-      live.scrollback = appendScrollback(live.scrollback, chunk.toString("utf8"));
-      live.seq += 1;
+    const stdoutDecoder = createPtyUtf8ChunkDecoder();
+    const stderrDecoder = createPtyUtf8ChunkDecoder();
+    const emitDecoded = (text: string) => {
+      if (!text) return;
+      live.scrollback = appendScrollback(live.scrollback, text);
+      appendPtyChunk(live, text);
+      const snap = this.snapshot(input.sessionId);
+      if (snap) input.onData?.(text, snap);
+    };
+    const flushDecoders = () => {
+      emitDecoded(stdoutDecoder.end());
+      emitDecoded(stderrDecoder.end());
+    };
+    const notifyExit = (exitCode: number | null, signal: NodeJS.Signals | null) => {
+      if (live.exitedNotified) return;
+      flushDecoders();
+      live.exitedNotified = true;
+      live.alive = false;
+      live.onExit?.({
+        ptyId: live.ptyId,
+        sessionId: live.sessionId,
+        exitCode,
+        signal,
+      });
     };
     const ignorePipe = () => undefined;
-    child.stdout?.on("data", onChunk);
-    child.stderr?.on("data", onChunk);
+    child.stdout?.on("data", (chunk: Buffer) => emitDecoded(stdoutDecoder.write(chunk)));
+    child.stderr?.on("data", (chunk: Buffer) => emitDecoded(stderrDecoder.write(chunk)));
+    child.stdout?.on("end", () => emitDecoded(stdoutDecoder.end()));
+    child.stderr?.on("end", () => emitDecoded(stderrDecoder.end()));
     child.stdin?.on("error", ignorePipe);
     child.stdout?.on("error", ignorePipe);
     child.stderr?.on("error", ignorePipe);
     const control = child.stdio[3];
     if (control && "on" in control) control.on("error", ignorePipe);
-    child.on("exit", () => {
-      live.alive = false;
+    child.on("exit", (code, signal) => {
+      notifyExit(code, signal);
     });
     child.on("error", () => {
-      live.alive = false;
+      notifyExit(null, null);
     });
     this.#bySession.set(input.sessionId, live);
     return this.snapshot(input.sessionId)!;
@@ -264,8 +370,10 @@ export class ConsoleRunnerPtyRegistry {
     sessionId: string,
     afterSeq = 0
   ): ConsoleRunnerPtySnapshot & { readonly unchanged: boolean } {
+    const live = this.#bySession.get(sessionId);
     const snap = this.attach(sessionId);
-    return { ...snap, unchanged: snap.seq <= afterSeq };
+    const chunks = live ? live.chunks.filter((chunk) => chunk.seq > afterSeq) : [];
+    return { ...snap, chunks, unchanged: snap.seq <= afterSeq };
   }
 
   close(sessionId: string): void {

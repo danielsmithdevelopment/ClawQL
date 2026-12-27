@@ -55,7 +55,7 @@ const defaultAdminDbUrl =
   "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state";
 
 const ALLOWLISTED_STATE_FILE_RE =
-  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|agent-chat-control-results\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json|audit-chain\.jsonl|secrets-generation\.json|connection-secrets\.generation)/;
+  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|agent-chat-control-results\/|agent-chat-terminals\/|agent-chat-terminal-chunks\/|agent-chat-terminal-cleanup(?:-index)?\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json|audit-chain\.jsonl|secrets-generation\.json|connection-secrets\.generation)/;
 
 function runnerEnvelope(
   sessionId: string,
@@ -1056,6 +1056,293 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         nowIso: "2026-12-26T17:10:01.000Z",
       });
       expect(swept.expiredControlResults).toBe(1);
+    });
+  }, 45_000);
+
+  it("T42 terminal: encrypted control.invoke commands and incremental terminal chunks work across Server A and Server B in Postgres with zero plaintext", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+      const orgId = "org_two_srv_t42_term";
+      const ownerId = "user_two_srv_term_owner";
+      await serverA.call({
+        op: "provisionOrg",
+        orgId,
+        adminUserId: "user_two_srv_term_admin",
+        adminEmail: "admin@t42-term.test",
+        memberUserId: ownerId,
+        memberEmail: "owner@t42-term.test",
+        stripeCheckoutSessionId: "cs_test_t42_term_two_srv",
+      });
+      const pairing = await serverA.call<{ code: string }>({
+        op: "issuePairingCode",
+        orgId,
+        ownerUserId: ownerId,
+      });
+      const paired = await serverA.call<{ runnerId: string; token: string }>({
+        op: "consumePairingCode",
+        code: pairing.code,
+        label: "Two-server Mac",
+        platform: "darwin",
+        runnerVersion: "0.1.0",
+      });
+      const session = await serverA.call<{ id: string }>({
+        op: "createChatSession",
+        orgId,
+        title: "Two-server terminal",
+        createdByUserId: ownerId,
+      });
+      await serverA.call({
+        op: "bindSessionToRunner",
+        orgId,
+        sessionId: session.id,
+        runnerId: paired.runnerId,
+      });
+
+      const typedPassword = "PostgresTypedPassword_4242!\n";
+      const fileContent = "POSTGRES_PRIVATE_FILE_CONTENT_8888\n";
+      await serverA.call({
+        op: "enqueueRunnerCommand",
+        orgId,
+        runnerId: paired.runnerId,
+        envelope: {
+          protocolVersion: 1,
+          direction: "console_to_runner",
+          sessionId: session.id,
+          seq: 0,
+          at: new Date().toISOString(),
+          event: {
+            type: "control.invoke",
+            requestId: "ctrl_pg_pwd_1",
+            ownerUserId: ownerId,
+            command: { kind: "terminal.input", data: typedPassword },
+          },
+        },
+      });
+      await serverA.call({
+        op: "enqueueRunnerCommand",
+        orgId,
+        runnerId: paired.runnerId,
+        envelope: {
+          protocolVersion: 1,
+          direction: "console_to_runner",
+          sessionId: session.id,
+          seq: 0,
+          at: new Date().toISOString(),
+          event: {
+            type: "control.invoke",
+            requestId: "ctrl_pg_file_2",
+            ownerUserId: ownerId,
+            command: {
+              kind: "workspace.file.write",
+              path: "pg-secret.txt",
+              content: fileContent,
+              ifMatchContentHash: "b".repeat(64),
+            },
+          },
+        },
+      });
+
+      // Raw Postgres commands.json row must hold ciphertext and ZERO plaintext password or file content!
+      const cmdRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path, body FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/runner-channel/${paired.runnerId}/commands.json`,
+        ],
+      });
+      expect(cmdRows.rows).toHaveLength(1);
+      const rawCmdRow = JSON.stringify(cmdRows.rows[0]);
+      expect(rawCmdRow).toContain("clawql-conn-v1:");
+      expect(rawCmdRow).not.toContain("PostgresTypedPassword_4242!");
+      expect(rawCmdRow).not.toContain("POSTGRES_PRIVATE_FILE_CONTENT_8888");
+
+      // Server B delivers both commands decrypted to the runner!
+      const delivered = await serverB.call<
+        Array<{ envelope: { event: { command?: Record<string, unknown> } } }>
+      >({
+        op: "ackAndListRunnerCommands",
+        orgId,
+        runnerId: paired.runnerId,
+        ack: null,
+      });
+      expect(delivered).toHaveLength(2);
+      expect(delivered[0]?.envelope.event.command).toEqual({
+        kind: "terminal.input",
+        data: typedPassword,
+      });
+      expect(delivered[1]?.envelope.event.command).toMatchObject({
+        kind: "workspace.file.write",
+        path: "pg-secret.txt",
+        content: fileContent,
+      });
+
+      // Runner pushes 12 terminal.output chunks to Server A.
+      const twelveEvents = Array.from({ length: 12 }, (_, idx) => {
+        const seq = idx + 1;
+        return runnerEnvelope(session.id, seq, {
+          type: "terminal.output",
+          ptyId: "pty_pg_two_srv",
+          data: `PG_CHUNK_LINE_${seq}\n`,
+          seq,
+        });
+      });
+      await serverA.call({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: twelveEvents,
+      });
+
+      // Raw Postgres terminal chunk rows must hold ciphertext and ZERO plaintext!
+      const chunkRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path, body FROM clawql_state WHERE home = $1 AND path LIKE $2 ORDER BY path`,
+        params: [clusterKey, `orgs/${orgId}/Dashboard/agent-chat-terminal-chunks/${session.id}/%`],
+      });
+      expect(chunkRows.rows).toHaveLength(12);
+      const rawChunks = JSON.stringify(chunkRows.rows);
+      expect(rawChunks).toContain("clawql-conn-v1:");
+      expect(rawChunks).not.toContain("PG_CHUNK_LINE_1");
+      expect(rawChunks).not.toContain("PG_CHUNK_LINE_12");
+
+      // Server B reads all 12 chunks in ONE exact-path Postgres query (0 per-chunk reads, 0 prefix scans)!
+      const fullRead = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+        latestSeq: number;
+        exactPathsQueryCalls: number;
+        exactPathsRowsReturned: number;
+        prefixQueryCalls: number;
+        fileReadCalls: number;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: session.id,
+        afterSeq: 0,
+      });
+      expect(fullRead).not.toBeNull();
+      expect(fullRead?.latestSeq).toBe(12);
+      expect(fullRead?.chunks).toHaveLength(12);
+      expect(fullRead?.chunks.map((c) => c.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      expect(fullRead?.exactPathsQueryCalls).toBe(1);
+      expect(fullRead?.exactPathsRowsReturned).toBe(12);
+      expect(fullRead?.prefixQueryCalls).toBe(0);
+      expect(fullRead?.fileReadCalls).toBe(1);
+
+      // Item 1: with 12 stored chunks and afterSeq=11, Postgres runs 1 query and returns EXACTLY 1 row!
+      const singleDelta = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+        latestSeq: number;
+        exactPathsQueryCalls: number;
+        exactPathsRowsReturned: number;
+        prefixQueryCalls: number;
+        fileReadCalls: number;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: session.id,
+        afterSeq: 11,
+      });
+      expect(singleDelta).not.toBeNull();
+      expect(singleDelta?.latestSeq).toBe(12);
+      expect(singleDelta?.chunks).toEqual([{ seq: 12, data: "PG_CHUNK_LINE_12\n" }]);
+      expect(singleDelta?.exactPathsQueryCalls).toBe(1);
+      expect(singleDelta?.exactPathsRowsReturned).toBe(1);
+      expect(singleDelta?.prefixQueryCalls).toBe(0);
+      expect(singleDelta?.fileReadCalls).toBe(1);
+
+      // Caught-up poll (afterSeq=12) executes 0 chunk queries!
+      const caughtUp = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+        exactPathsQueryCalls: number;
+        exactPathsRowsReturned: number;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: session.id,
+        afterSeq: 12,
+      });
+      expect(caughtUp?.chunks).toEqual([]);
+      expect(caughtUp?.exactPathsQueryCalls).toBe(0);
+      expect(caughtUp?.exactPathsRowsReturned).toBe(0);
+
+      // Item 3: simulate first cleanup failure during thread delete -> marker stays in Postgres,
+      // late terminal.output on Server A is rejected, and regular sweep on Server A finishes cleanup!
+      await serverB.call({ op: "failNextTerminalDelete", count: 1 });
+      await serverB.call({
+        op: "deleteChatSession",
+        orgId,
+        sessionId: session.id,
+        actorUserId: ownerId,
+        hostedMode: true,
+      });
+      const markerAfterFailedDelete = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${session.id}.json`,
+        ],
+      });
+      expect(markerAfterFailedDelete.rows).toHaveLength(1);
+
+      // Late terminal.output arriving on Server A while cleanup is pending must not leave new chunk 13.
+      await serverA.call({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: [
+          runnerEnvelope(session.id, 13, {
+            type: "terminal.output",
+            ptyId: "pty_pg_two_srv",
+            data: "LATE_CHUNK_13\n",
+            seq: 13,
+          }),
+        ],
+      });
+
+      // Regular sweep on Server A retries cleanup, removes all chunks + state + cleanup marker!
+      const swept = await serverA.call<{ cleanedUpTerminals: number }>({
+        op: "sweepExpiredRunnerCommands",
+      });
+      expect(swept.cleanedUpTerminals).toBeGreaterThanOrEqual(1);
+
+      const chunksAfterDelete = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path LIKE $2`,
+        params: [clusterKey, `orgs/${orgId}/Dashboard/agent-chat-terminal-chunks/${session.id}/%`],
+      });
+      expect(chunksAfterDelete.rows).toHaveLength(0);
+      const metaAfterDelete = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [clusterKey, `orgs/${orgId}/Dashboard/agent-chat-terminals/${session.id}.json`],
+      });
+      expect(metaAfterDelete.rows).toHaveLength(0);
+      const markerAfterSweep = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${session.id}.json`,
+        ],
+      });
+      expect(markerAfterSweep.rows).toHaveLength(0);
+      const indexAfterSweep = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [clusterKey, `Dashboard/agent-chat-terminal-cleanup-index/${session.id}.json`],
+      });
+      expect(indexAfterSweep.rows).toHaveLength(0);
+
+      // Neither server writes terminal metadata, chunks, or commands to disk.
+      expect(
+        (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
     });
   }, 45_000);
 

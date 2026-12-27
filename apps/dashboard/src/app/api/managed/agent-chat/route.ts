@@ -512,7 +512,8 @@ export async function POST(req: Request) {
     body.action === "pty_attach" ||
     body.action === "pty_input" ||
     body.action === "pty_resize" ||
-    body.action === "pty_read";
+    body.action === "pty_read" ||
+    body.action === "pty_close";
   const limited = await enforceManagedRateLimitAsync({
     req,
     route: terminalAction ? "agent-chat-terminal" : "agent-chat",
