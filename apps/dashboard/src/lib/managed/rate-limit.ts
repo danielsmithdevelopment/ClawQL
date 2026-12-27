@@ -124,7 +124,7 @@ type BucketSpec = {
 };
 
 const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
-  "auth-login": 10,
+  "auth-login": 15,
   "auth-magic": 5,
   "auth-reset": 5,
   "auth-signup": 3,
@@ -207,6 +207,11 @@ export function managedRateLimitMaxBuckets(env: NodeJS.ProcessEnv = process.env)
   );
 }
 
+const DEFAULT_IP_PER_MIN_OVERRIDES: Partial<Record<ManagedRateLimitRoute, number>> = {
+  // High per-IP request budget so shared office NATs are never blocked by normal sign-ins.
+  "auth-login": 120,
+};
+
 /** Resolve per-minute budgets for a route (user + IP). */
 export function managedRateLimitBudgets(
   route: ManagedRateLimitRoute,
@@ -221,6 +226,10 @@ export function managedRateLimitBudgets(
   if (ipExplicit !== undefined && ipExplicit.trim() !== "") {
     // Explicit IP budget is absolute (not multiplied again).
     return { userPerMin, ipPerMin: Math.max(1, parsePositiveInt(ipExplicit, userPerMin * 2)) };
+  }
+  const baseIp = DEFAULT_IP_PER_MIN_OVERRIDES[route];
+  if (baseIp !== undefined) {
+    return { userPerMin, ipPerMin: Math.max(1, Math.floor(baseIp * mult)) };
   }
   return { userPerMin, ipPerMin: Math.max(1, userPerMin * 2) };
 }

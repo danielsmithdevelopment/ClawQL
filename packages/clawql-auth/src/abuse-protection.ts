@@ -4,8 +4,22 @@
  * Follows docs/security/idp-login-abuse-ownership.md:
  * - Supabase / customer IdP remains the primary human login provider.
  * - ClawQL adds defense-in-depth throttling, throwaway email domain blocking,
- *   and normalized base-email bucketing with bounded LRU state.
+ *   and normalized base-email bucketing.
+ * - Failed-password counters use the shared Postgres `clawql_rate_limits` store
+ *   whenever `CLAWQL_STATE_DATABASE_URL` (+ system URL) is configured so multiple
+ *   console replicas share one counter; single-node self-hosted falls back to
+ *   bounded-LRU in-memory buckets.
+ * - Lockouts apply to `(email, clientIp)` together (default 5) and high-threshold
+ *   per-IP floods (default 50, avoiding office NAT lockouts). Bare `email` across
+ *   different IPs applies progressive slow-down delay only — never a hard lockout.
  */
+import {
+  consumePostgresRateLimit,
+  readPostgresRateLimit,
+  resetPostgresRateLimitKey,
+  stateDatabaseUrl,
+  stateSystemDatabaseUrl,
+} from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 
 import { normalizeEmailIdentity } from "./email-normalize.js";
@@ -230,15 +244,7 @@ type WindowEntry = {
   updatedAtMs: number;
 };
 
-type PasswordFailureEntry = {
-  failures: number;
-  windowStartMs: number;
-  blockedUntilMs: number;
-  updatedAtMs: number;
-};
-
 const signupWindows = new Map<string, WindowEntry>();
-const passwordFailures = new Map<string, PasswordFailureEntry>();
 
 function evictMapLru<T>(map: Map<string, T>, maxEntries: number): void {
   while (map.size >= maxEntries) {
@@ -301,103 +307,419 @@ export const consumeAbuseWindowEffect = (
     return Effect.succeed({ remaining: Math.max(0, limit - recent.length) });
   });
 
+export const DEFAULT_PASSWORD_THROTTLE_PAIR_MAX_FAILURES = 5;
+/** High per-IP failure threshold so office NATs are never locked out by a few typos. */
+export const DEFAULT_PASSWORD_THROTTLE_IP_MAX_FAILURES = 50;
+export const DEFAULT_PASSWORD_EMAIL_SLOWDOWN_THRESHOLD = 5;
+export const DEFAULT_PASSWORD_EMAIL_SLOWDOWN_BASE_MS = 250;
+export const DEFAULT_PASSWORD_EMAIL_SLOWDOWN_MAX_MS = 3_000;
+
 export type PasswordThrottleConfig = {
-  /** Consecutive failed attempts before progressive backoff begins (default 5). */
-  readonly maxFailuresBeforeThrottle: number;
+  /** Failed attempts for `(normalizedEmail, clientIp)` before hard lockout (default 5). */
+  readonly maxPairFailuresBeforeLockout: number;
+  /** Failed attempts across one IP before hard IP lockout (default 50 — protects office NATs). */
+  readonly maxIpFailuresBeforeLockout: number;
   /** Sliding failure window in ms (default 15 minutes). */
   readonly windowMs: number;
-  /** Base lockout duration in seconds on threshold breach (default 30s, doubles up to maxLockoutSec). */
+  /** Base lockout cap in seconds for reporting retry-after (default 30s). */
   readonly baseLockoutSec: number;
-  /** Maximum backoff duration in seconds (default 900s = 15 minutes). */
+  /** Maximum lockout duration in seconds (default 900s = 15 minutes). */
   readonly maxLockoutSec: number;
+  /** Failed attempts on bare `normalizedEmail` before progressive slow-down begins (default 5). */
+  readonly emailSlowdownThreshold: number;
+  /** Base slow-down delay in ms for bare-email guessing (default 250ms; never hard-locks). */
+  readonly emailSlowdownBaseMs: number;
+  /** Cap on slow-down delay in ms for bare-email guessing (default 3000ms). */
+  readonly emailSlowdownMaxMs: number;
 };
 
 export function passwordThrottleConfig(
   env: NodeJS.ProcessEnv = process.env
 ): PasswordThrottleConfig {
   return {
-    maxFailuresBeforeThrottle: parsePositiveInt(env.CLAWQL_PASSWORD_THROTTLE_MAX_FAILURES, 5),
+    maxPairFailuresBeforeLockout: parsePositiveInt(
+      env.CLAWQL_PASSWORD_THROTTLE_MAX_FAILURES,
+      DEFAULT_PASSWORD_THROTTLE_PAIR_MAX_FAILURES
+    ),
+    maxIpFailuresBeforeLockout: parsePositiveInt(
+      env.CLAWQL_PASSWORD_THROTTLE_IP_MAX_FAILURES,
+      DEFAULT_PASSWORD_THROTTLE_IP_MAX_FAILURES
+    ),
     windowMs: parsePositiveInt(env.CLAWQL_PASSWORD_THROTTLE_WINDOW_MS, 15 * 60_000),
     baseLockoutSec: parsePositiveInt(env.CLAWQL_PASSWORD_THROTTLE_BASE_SEC, 30),
     maxLockoutSec: parsePositiveInt(env.CLAWQL_PASSWORD_THROTTLE_MAX_SEC, 900),
+    emailSlowdownThreshold: parsePositiveInt(
+      env.CLAWQL_PASSWORD_EMAIL_SLOWDOWN_THRESHOLD,
+      DEFAULT_PASSWORD_EMAIL_SLOWDOWN_THRESHOLD
+    ),
+    emailSlowdownBaseMs: parsePositiveInt(
+      env.CLAWQL_PASSWORD_EMAIL_SLOWDOWN_BASE_MS,
+      DEFAULT_PASSWORD_EMAIL_SLOWDOWN_BASE_MS
+    ),
+    emailSlowdownMaxMs: parsePositiveInt(
+      env.CLAWQL_PASSWORD_EMAIL_SLOWDOWN_MAX_MS,
+      DEFAULT_PASSWORD_EMAIL_SLOWDOWN_MAX_MS
+    ),
   };
 }
 
-/** Check whether a normalized email or IP key is currently throttled for failed password guesses. */
-export const checkPasswordThrottleEffect = (input: {
-  readonly key: string;
+export type PasswordCounterBucket = {
+  readonly count: number;
+  readonly windowStartMs: number;
+  readonly expiresAtMs: number;
+};
+
+/**
+ * Storage contract for failed-password counters.
+ * Hosted multi-replica deploys use Postgres `clawql_rate_limits`; single-node
+ * self-hosted falls back to bounded-LRU in-memory storage.
+ */
+export type PasswordThrottleStore = {
+  readonly kind: "postgres" | "memory" | "custom";
+  readonly read: (input: {
+    readonly scope: string;
+    readonly bucketKey: string;
+    readonly nowMs: number;
+    readonly env: NodeJS.ProcessEnv;
+  }) => Promise<PasswordCounterBucket | null>;
+  readonly increment: (input: {
+    readonly scope: string;
+    readonly bucketKey: string;
+    readonly windowMs: number;
+    readonly limit: number;
+    readonly nowMs: number;
+    readonly env: NodeJS.ProcessEnv;
+  }) => Promise<PasswordCounterBucket>;
+  readonly reset: (input: {
+    readonly scope: string;
+    readonly bucketKey: string;
+    readonly env: NodeJS.ProcessEnv;
+  }) => Promise<void>;
+};
+
+const SCOPE_PAIR = "auth:pw-fail:pair";
+const SCOPE_IP = "auth:pw-fail:ip";
+const SCOPE_EMAIL = "auth:pw-fail:email";
+
+/** Create an isolated bounded-LRU in-memory counter store (for single-node or tests). */
+export function createInMemoryPasswordThrottleStore(): PasswordThrottleStore & {
+  readonly clear: () => void;
+} {
+  const entries = new Map<string, PasswordCounterBucket>();
+  const keyOf = (scope: string, bucketKey: string) => `${scope}\0${bucketKey}`;
+
+  return {
+    kind: "memory",
+    async read({ scope, bucketKey, nowMs }) {
+      const k = keyOf(scope, bucketKey);
+      const row = entries.get(k);
+      if (!row) return null;
+      if (row.expiresAtMs <= nowMs) {
+        entries.delete(k);
+        return null;
+      }
+      return row;
+    },
+    async increment({ scope, bucketKey, windowMs, nowMs, env }) {
+      const maxEntries = parsePositiveInt(env.CLAWQL_ABUSE_MAX_BUCKETS, DEFAULT_MAX_ABUSE_BUCKETS);
+      const k = keyOf(scope, bucketKey);
+      const existing = entries.get(k);
+      let next: PasswordCounterBucket;
+      if (!existing || existing.expiresAtMs <= nowMs) {
+        if (!existing && entries.size >= maxEntries) {
+          evictMapLru(entries, maxEntries);
+        }
+        next = {
+          count: 1,
+          windowStartMs: nowMs,
+          expiresAtMs: nowMs + windowMs,
+        };
+      } else {
+        next = {
+          count: existing.count + 1,
+          windowStartMs: existing.windowStartMs,
+          expiresAtMs: existing.expiresAtMs,
+        };
+      }
+      entries.delete(k);
+      entries.set(k, next);
+      return next;
+    },
+    async reset({ scope, bucketKey }) {
+      entries.delete(keyOf(scope, bucketKey));
+    },
+    clear() {
+      entries.clear();
+    },
+  };
+}
+
+const defaultMemoryPasswordStore = createInMemoryPasswordThrottleStore();
+
+/** Shared Postgres `clawql_rate_limits` store with safe fallback on transient DB errors. */
+export const postgresPasswordThrottleStore: PasswordThrottleStore = {
+  kind: "postgres",
+  async read({ scope, bucketKey, nowMs, env }) {
+    try {
+      return await readPostgresRateLimit({ scope, bucketKey, nowMs, env });
+    } catch (err) {
+      console.error(
+        `[password-throttle] Postgres read failed for ${scope}; falling back to local store: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      return defaultMemoryPasswordStore.read({ scope, bucketKey, nowMs, env });
+    }
+  },
+  async increment({ scope, bucketKey, windowMs, limit, nowMs, env }) {
+    try {
+      const res = await consumePostgresRateLimit({
+        scope,
+        bucketKey,
+        windowMs,
+        limit,
+        nowMs,
+        env,
+      });
+      return {
+        count: res.count,
+        windowStartMs: res.windowStartMs,
+        expiresAtMs: res.expiresAtMs,
+      };
+    } catch (err) {
+      console.error(
+        `[password-throttle] Postgres increment failed for ${scope}; falling back to local store: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      return defaultMemoryPasswordStore.increment({
+        scope,
+        bucketKey,
+        windowMs,
+        limit,
+        nowMs,
+        env,
+      });
+    }
+  },
+  async reset({ scope, bucketKey, env }) {
+    try {
+      await resetPostgresRateLimitKey({ scope, bucketKey, env });
+    } catch (err) {
+      console.error(
+        `[password-throttle] Postgres reset failed for ${scope}; falling back to local store: ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+    }
+    await defaultMemoryPasswordStore.reset({ scope, bucketKey, env });
+  },
+};
+
+export function shouldUseSharedPostgresPasswordThrottle(
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  return Boolean(stateDatabaseUrl(env) && stateSystemDatabaseUrl(env));
+}
+
+export function resolvePasswordThrottleStore(
+  env: NodeJS.ProcessEnv = process.env,
+  override?: PasswordThrottleStore
+): PasswordThrottleStore {
+  if (override) return override;
+  if (shouldUseSharedPostgresPasswordThrottle(env)) {
+    return postgresPasswordThrottleStore;
+  }
+  return defaultMemoryPasswordStore;
+}
+
+function normalizeClientIp(raw: string | null | undefined): string | null {
+  const cleaned = (raw ?? "").trim();
+  if (!cleaned || cleaned.toLowerCase() === "unknown") return null;
+  return cleaned;
+}
+
+function pairBucketKey(email: string, ip: string): string {
+  return `${email}|${ip}`;
+}
+
+export type PasswordLoginProtectionCheckResult = {
+  /** Progressive slow-down delay (ms) for bare-email failures across IPs; 0 when none. */
+  readonly slowdownMs: number;
+  readonly pairFailures: number;
+  readonly ipFailures: number;
+  readonly emailFailures: number;
+};
+
+/**
+ * Evaluate failed-password protection before calling the identity provider:
+ * - Hard-blocks (fails with `EmailAbuseError("password_throttled")`) when
+ *   `(normalizedEmail, clientIp)` reaches `maxPairFailuresBeforeLockout` (default 5)
+ *   OR when `clientIp` alone reaches `maxIpFailuresBeforeLockout` (default 50).
+ * - Never hard-blocks on `normalizedEmail` alone across different IPs; instead
+ *   returns a bounded `slowdownMs` delay so targeted guessing from an attacker IP
+ *   cannot DoS the legitimate account owner signing in from their own IP.
+ */
+export const checkPasswordLoginProtectionEffect = (input: {
+  readonly email: string;
+  readonly clientIp?: string | null;
   readonly nowMs?: number;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<void, EmailAbuseError> =>
-  Effect.suspend(() => {
-    const now = input.nowMs ?? Date.now();
-    const cfg = passwordThrottleConfig(input.env);
-    const entry = passwordFailures.get(input.key);
-    if (!entry) return Effect.void;
-    if (now - entry.windowStartMs > cfg.windowMs && entry.blockedUntilMs <= now) {
-      passwordFailures.delete(input.key);
-      return Effect.void;
-    }
-    if (entry.blockedUntilMs > now) {
-      const retryAfterSec = Math.max(1, Math.ceil((entry.blockedUntilMs - now) / 1000));
-      return Effect.fail(
+  readonly store?: PasswordThrottleStore;
+}): Effect.Effect<PasswordLoginProtectionCheckResult, EmailAbuseError> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const nowMs = input.nowMs ?? Date.now();
+    const cfg = passwordThrottleConfig(env);
+    const store = resolvePasswordThrottleStore(env, input.store);
+    const email = input.email.trim().toLowerCase();
+    const ip = normalizeClientIp(input.clientIp);
+
+    const [pairRow, ipRow, emailRow] = yield* Effect.promise(() =>
+      Promise.all([
+        ip
+          ? store.read({ scope: SCOPE_PAIR, bucketKey: pairBucketKey(email, ip), nowMs, env })
+          : Promise.resolve(null),
+        ip ? store.read({ scope: SCOPE_IP, bucketKey: ip, nowMs, env }) : Promise.resolve(null),
+        email
+          ? store.read({ scope: SCOPE_EMAIL, bucketKey: email, nowMs, env })
+          : Promise.resolve(null),
+      ])
+    );
+
+    const pairFailures = pairRow?.count ?? 0;
+    const ipFailures = ipRow?.count ?? 0;
+    const emailFailures = emailRow?.count ?? 0;
+
+    if (
+      pairRow &&
+      pairFailures >= cfg.maxPairFailuresBeforeLockout &&
+      pairRow.expiresAtMs > nowMs
+    ) {
+      const remainingSec = Math.max(1, Math.ceil((pairRow.expiresAtMs - nowMs) / 1000));
+      const retryAfterSec = Math.min(cfg.maxLockoutSec, remainingSec);
+      return yield* Effect.fail(
         new EmailAbuseError({
           code: "password_throttled",
-          reason: `Too many failed sign-in attempts. Try again in ${retryAfterSec} seconds.`,
+          reason: `Too many failed sign-in attempts for this account from your network. Try again in ${retryAfterSec} seconds.`,
           retryAfterSec,
         })
       );
     }
-    return Effect.void;
+
+    if (ipRow && ipFailures >= cfg.maxIpFailuresBeforeLockout && ipRow.expiresAtMs > nowMs) {
+      const remainingSec = Math.max(1, Math.ceil((ipRow.expiresAtMs - nowMs) / 1000));
+      const retryAfterSec = Math.min(cfg.maxLockoutSec, remainingSec);
+      return yield* Effect.fail(
+        new EmailAbuseError({
+          code: "password_throttled",
+          reason: `Too many failed sign-in attempts from this network. Try again in ${retryAfterSec} seconds.`,
+          retryAfterSec,
+        })
+      );
+    }
+
+    let slowdownMs = 0;
+    if (emailRow && emailFailures >= cfg.emailSlowdownThreshold && emailRow.expiresAtMs > nowMs) {
+      const exponent = Math.min(8, emailFailures - cfg.emailSlowdownThreshold);
+      slowdownMs = Math.min(cfg.emailSlowdownMaxMs, cfg.emailSlowdownBaseMs * 2 ** exponent);
+    }
+
+    return {
+      slowdownMs,
+      pairFailures,
+      ipFailures,
+      emailFailures,
+    };
   });
 
-/** Record a failed password attempt and apply progressive backoff after the threshold. */
-export const recordPasswordFailureEffect = (input: {
-  readonly key: string;
+/**
+ * Record an explicit invalid-credentials failure in the shared store.
+ * Callers MUST invoke this ONLY on invalid-credentials responses (never on 5xx / network outages).
+ */
+export const recordPasswordLoginFailureEffect = (input: {
+  readonly email: string;
+  readonly clientIp?: string | null;
   readonly nowMs?: number;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<{ readonly failures: number; readonly blockedUntilMs: number }> =>
-  Effect.sync(() => {
+  readonly store?: PasswordThrottleStore;
+}): Effect.Effect<{
+  readonly pairFailures: number;
+  readonly ipFailures: number;
+  readonly emailFailures: number;
+}> =>
+  Effect.promise(async () => {
     const env = input.env ?? process.env;
-    const now = input.nowMs ?? Date.now();
+    const nowMs = input.nowMs ?? Date.now();
     const cfg = passwordThrottleConfig(env);
-    const maxEntries = parsePositiveInt(env.CLAWQL_ABUSE_MAX_BUCKETS, DEFAULT_MAX_ABUSE_BUCKETS);
-    const existing = passwordFailures.get(input.key);
-    let failures = 1;
-    let windowStartMs = now;
-    if (existing && now - existing.windowStartMs <= cfg.windowMs) {
-      failures = existing.failures + 1;
-      windowStartMs = existing.windowStartMs;
-    }
-    let blockedUntilMs = 0;
-    if (failures >= cfg.maxFailuresBeforeThrottle) {
-      const exponent = Math.min(10, failures - cfg.maxFailuresBeforeThrottle);
-      const lockoutSec = Math.min(cfg.maxLockoutSec, cfg.baseLockoutSec * 2 ** exponent);
-      blockedUntilMs = now + lockoutSec * 1000;
-    }
-    if (!existing && passwordFailures.size >= maxEntries) {
-      evictMapLru(passwordFailures, maxEntries);
-    }
-    passwordFailures.delete(input.key);
-    passwordFailures.set(input.key, {
-      failures,
-      windowStartMs,
-      blockedUntilMs,
-      updatedAtMs: now,
-    });
-    return { failures, blockedUntilMs };
+    const store = resolvePasswordThrottleStore(env, input.store);
+    const email = input.email.trim().toLowerCase();
+    const ip = normalizeClientIp(input.clientIp);
+
+    const [pairRes, ipRes, emailRes] = await Promise.all([
+      ip && email
+        ? store.increment({
+            scope: SCOPE_PAIR,
+            bucketKey: pairBucketKey(email, ip),
+            windowMs: cfg.windowMs,
+            limit: cfg.maxPairFailuresBeforeLockout,
+            nowMs,
+            env,
+          })
+        : Promise.resolve(null),
+      ip
+        ? store.increment({
+            scope: SCOPE_IP,
+            bucketKey: ip,
+            windowMs: cfg.windowMs,
+            limit: cfg.maxIpFailuresBeforeLockout,
+            nowMs,
+            env,
+          })
+        : Promise.resolve(null),
+      email
+        ? store.increment({
+            scope: SCOPE_EMAIL,
+            bucketKey: email,
+            windowMs: cfg.windowMs,
+            limit: cfg.emailSlowdownThreshold,
+            nowMs,
+            env,
+          })
+        : Promise.resolve(null),
+    ]);
+
+    return {
+      pairFailures: pairRes?.count ?? 0,
+      ipFailures: ipRes?.count ?? 0,
+      emailFailures: emailRes?.count ?? 0,
+    };
   });
 
-/** Clear failure counter after a successful password sign-in. */
-export const clearPasswordFailuresEffect = (key: string): Effect.Effect<void> =>
-  Effect.sync(() => {
-    passwordFailures.delete(key);
+/** Clear `(email, ip)` and `email` failure counters after a successful sign-in. */
+export const clearPasswordLoginFailuresEffect = (input: {
+  readonly email: string;
+  readonly clientIp?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly store?: PasswordThrottleStore;
+}): Effect.Effect<void> =>
+  Effect.promise(async () => {
+    const env = input.env ?? process.env;
+    const store = resolvePasswordThrottleStore(env, input.store);
+    const email = input.email.trim().toLowerCase();
+    const ip = normalizeClientIp(input.clientIp);
+    await Promise.all([
+      email ? store.reset({ scope: SCOPE_EMAIL, bucketKey: email, env }) : Promise.resolve(),
+      ip && email
+        ? store.reset({ scope: SCOPE_PAIR, bucketKey: pairBucketKey(email, ip), env })
+        : Promise.resolve(),
+    ]);
   });
 
 /** @internal test helper */
 export function resetAbuseProtectionStateForTests(): void {
   signupWindows.clear();
-  passwordFailures.clear();
+  defaultMemoryPasswordStore.clear();
 }
 
 export const CLAWQL_ABUSE_PROTECTION_TAG = "clawql/AbuseProtection" as const;
@@ -412,24 +734,37 @@ export class AbuseProtectionService extends Context.Service<
     readonly consumeWindow: (
       input: ConsumeAbuseWindowInput
     ) => Effect.Effect<{ readonly remaining: number }, EmailAbuseError>;
-    readonly checkPasswordThrottle: (input: {
-      readonly key: string;
+    readonly checkPasswordLoginProtection: (input: {
+      readonly email: string;
+      readonly clientIp?: string | null;
       readonly nowMs?: number;
       readonly env?: NodeJS.ProcessEnv;
-    }) => Effect.Effect<void, EmailAbuseError>;
-    readonly recordPasswordFailure: (input: {
-      readonly key: string;
+      readonly store?: PasswordThrottleStore;
+    }) => Effect.Effect<PasswordLoginProtectionCheckResult, EmailAbuseError>;
+    readonly recordPasswordLoginFailure: (input: {
+      readonly email: string;
+      readonly clientIp?: string | null;
       readonly nowMs?: number;
       readonly env?: NodeJS.ProcessEnv;
-    }) => Effect.Effect<{ readonly failures: number; readonly blockedUntilMs: number }>;
-    readonly clearPasswordFailures: (key: string) => Effect.Effect<void>;
+      readonly store?: PasswordThrottleStore;
+    }) => Effect.Effect<{
+      readonly pairFailures: number;
+      readonly ipFailures: number;
+      readonly emailFailures: number;
+    }>;
+    readonly clearPasswordLoginFailures: (input: {
+      readonly email: string;
+      readonly clientIp?: string | null;
+      readonly env?: NodeJS.ProcessEnv;
+      readonly store?: PasswordThrottleStore;
+    }) => Effect.Effect<void>;
   }
 >()(CLAWQL_ABUSE_PROTECTION_TAG) {}
 
 export const AbuseProtectionLive = Layer.succeed(AbuseProtectionService, {
   assertEmailNotDisposable: assertEmailNotDisposableEffect,
   consumeWindow: consumeAbuseWindowEffect,
-  checkPasswordThrottle: checkPasswordThrottleEffect,
-  recordPasswordFailure: recordPasswordFailureEffect,
-  clearPasswordFailures: clearPasswordFailuresEffect,
+  checkPasswordLoginProtection: checkPasswordLoginProtectionEffect,
+  recordPasswordLoginFailure: recordPasswordLoginFailureEffect,
+  clearPasswordLoginFailures: clearPasswordLoginFailuresEffect,
 });

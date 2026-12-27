@@ -11,6 +11,7 @@ import { idpPipelineStages, mcpToolTiers } from '@/lib/marketing'
 import { managedConsoleLoginUrl } from '@/lib/managed-console'
 import { hostedFreeTrial } from '@/lib/pricing'
 import { isSignupStripeCheckoutActive } from '@/lib/self-serve-checkout'
+import { shouldShowSignupConsoleSignInLink } from '@/lib/signup-guard'
 import { pageMetadata } from '@/lib/seo'
 import { site } from '@/lib/site'
 
@@ -24,6 +25,7 @@ export const metadata = pageMetadata({
 /** Static export (Lighthouse): plan query is read client-side in SignupCtaForm. */
 export default function Page() {
   const selfServe = isSignupStripeCheckoutActive()
+  const showConsoleSignIn = shouldShowSignupConsoleSignInLink()
   return (
     <>
       <HeroSimpleCentered
@@ -56,12 +58,14 @@ export default function Page() {
         cta={
           <div className="mx-auto flex w-full flex-col items-center gap-3">
             <SignupCtaForm className="mx-auto" />
-            <p className="text-sm text-mist-700 dark:text-mist-400">
-              Already have an account?{' '}
-              <a href={managedConsoleLoginUrl()} className="font-medium underline">
-                Sign in
-              </a>
-            </p>
+            {showConsoleSignIn ? (
+              <p className="text-sm text-mist-700 dark:text-mist-400">
+                Already have an account?{' '}
+                <a href={managedConsoleLoginUrl()} className="font-medium underline">
+                  Sign in
+                </a>
+              </p>
+            ) : null}
           </div>
         }
       />

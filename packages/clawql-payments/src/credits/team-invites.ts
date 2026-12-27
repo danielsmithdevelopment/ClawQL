@@ -24,6 +24,7 @@ import {
 
 export const TEAM_INVITE_MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const DEFAULT_TEAM_INVITE_MAX_PENDING = 25;
+export const DEFAULT_TEAM_INVITE_UNLIMITED_MAX_PENDING = 500;
 export const DEFAULT_TEAM_INVITE_ORG_MAX_PER_HOUR = 50;
 
 function parsePositiveLimit(raw: string | undefined, fallback: number): number {
@@ -32,8 +33,25 @@ function parsePositiveLimit(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-export function teamInviteMaxPending(env: NodeJS.ProcessEnv = process.env): number {
-  return parsePositiveLimit(env.CLAWQL_TEAM_INVITE_MAX_PENDING, DEFAULT_TEAM_INVITE_MAX_PENDING);
+/**
+ * Derive max pending invites from the organization's plan seat limit so large
+ * teams (50/100+ seats) are never artificially blocked by a hardcoded 25 cap,
+ * while explicit `CLAWQL_TEAM_INVITE_MAX_PENDING` overrides still apply.
+ */
+export function teamInviteMaxPending(
+  env: NodeJS.ProcessEnv = process.env,
+  planSeatLimit?: number
+): number {
+  if (env.CLAWQL_TEAM_INVITE_MAX_PENDING?.trim()) {
+    return parsePositiveLimit(env.CLAWQL_TEAM_INVITE_MAX_PENDING, DEFAULT_TEAM_INVITE_MAX_PENDING);
+  }
+  if (planSeatLimit !== undefined) {
+    if (!Number.isFinite(planSeatLimit)) {
+      return DEFAULT_TEAM_INVITE_UNLIMITED_MAX_PENDING;
+    }
+    return Math.max(DEFAULT_TEAM_INVITE_MAX_PENDING, Math.floor(planSeatLimit));
+  }
+  return DEFAULT_TEAM_INVITE_MAX_PENDING;
 }
 
 export function teamInviteOrgMaxPerHour(env: NodeJS.ProcessEnv = process.env): number {
@@ -418,7 +436,8 @@ async function createTeamInviteImpl(
 
     // Seat budget: active members + pending invites.
     const pending = countPendingInvites(file, orgId, nowMs);
-    const maxPending = teamInviteMaxPending(env);
+    const limit = resolveOrgSeatLimit(orgFresh);
+    const maxPending = teamInviteMaxPending(env, limit);
     if (pending >= maxPending) {
       throw new Error(
         `invite_spam_limit: Organization ${orgFresh.orgId} has reached the maximum of ${maxPending} pending invites. Revoke unused invites before sending more.`
@@ -432,7 +451,6 @@ async function createTeamInviteImpl(
       );
     }
     const used = countActiveSeats(orgFresh) + pending;
-    const limit = resolveOrgSeatLimit(orgFresh);
     if (Number.isFinite(limit) && used + 1 > limit) {
       throw new Error(
         `Org ${orgFresh.orgId} seat limit reached (${used}/${limit}). Upgrade plan or raise seatLimit.`

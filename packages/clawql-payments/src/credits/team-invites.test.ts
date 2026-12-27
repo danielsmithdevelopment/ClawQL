@@ -543,4 +543,45 @@ describe("org team invites", () => {
       )
     ).rejects.toThrow(/invite_spam_limit/);
   });
+
+  it("derives pending invite cap from org plan seat limit so a 100-seat plan allows >25 pending invites while keeping hourly spam protection", async () => {
+    await createOrg(
+      {
+        orgId: "bigco",
+        billingAdminTenantId: "owner-big",
+        billingAdminEmail: "owner@bigco.io",
+        planId: "team",
+        seatLimit: 100,
+      },
+      process.env
+    );
+
+    // Send 30 (>25) pending invites without hitting a hardcoded 25-invite cap.
+    for (let i = 1; i <= 30; i += 1) {
+      const res = await createTeamInvite(
+        {
+          orgId: "bigco",
+          actorTenantId: "owner-big",
+          email: `member${i}@bigco.io`,
+        },
+        process.env
+      );
+      expect(res.invite.status).toBe("pending");
+    }
+
+    const pending = await listTeamInvites({ orgId: "bigco", status: "pending" }, process.env);
+    expect(pending).toHaveLength(30);
+
+    // Hourly invite-spam rate limit remains enforced even on large plans.
+    await expect(
+      createTeamInvite(
+        {
+          orgId: "bigco",
+          actorTenantId: "owner-big",
+          email: "member31@bigco.io",
+        },
+        { ...process.env, CLAWQL_TEAM_INVITE_ORG_MAX_PER_HOUR: "30" }
+      )
+    ).rejects.toThrow(/invite_spam_limit/);
+  });
 });

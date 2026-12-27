@@ -5,11 +5,14 @@ import {
   AbuseProtectionService,
   assertEmailNotDisposableEffect,
   canonicalAbuseEmailKey,
-  checkPasswordThrottleEffect,
-  clearPasswordFailuresEffect,
+  checkPasswordLoginProtectionEffect,
+  clearPasswordLoginFailuresEffect,
   consumeAbuseWindowEffect,
+  createInMemoryPasswordThrottleStore,
+  DEFAULT_PASSWORD_THROTTLE_IP_MAX_FAILURES,
   isDisposableEmailDomain,
-  recordPasswordFailureEffect,
+  passwordThrottleConfig,
+  recordPasswordLoginFailureEffect,
   resetAbuseProtectionStateForTests,
 } from "./abuse-protection.js";
 
@@ -80,7 +83,6 @@ describe("abuse protection", () => {
     expect(blocked.code).toBe("signup_rate_limited");
     expect(blocked.retryAfterSec).toBeGreaterThanOrEqual(59);
 
-    // After the window elapses, requests are allowed again.
     const recovered = await Effect.runPromise(
       consumeAbuseWindowEffect({
         scope: "signup",
@@ -94,39 +96,165 @@ describe("abuse protection", () => {
     expect(recovered.remaining).toBe(2);
   });
 
-  it("progressively throttles repeated failed password attempts and clears on success", async () => {
+  it("locks out (email, attackerIp) after 5 failures without locking out the real owner from ownerIp (email-only slow-down)", async () => {
     const now = 1_700_000_000_000;
-    const env = {
-      CLAWQL_PASSWORD_THROTTLE_MAX_FAILURES: "3",
-      CLAWQL_PASSWORD_THROTTLE_BASE_SEC: "30",
-    };
+    const env = {};
+    expect(passwordThrottleConfig(env).maxIpFailuresBeforeLockout).toBeGreaterThanOrEqual(50);
+    expect(DEFAULT_PASSWORD_THROTTLE_IP_MAX_FAILURES).toBeGreaterThanOrEqual(50);
 
-    await Effect.runPromise(recordPasswordFailureEffect({ key: "email:a@b.com", nowMs: now, env }));
-    await Effect.runPromise(
-      recordPasswordFailureEffect({ key: "email:a@b.com", nowMs: now + 100, env })
-    );
-    // Below threshold: not throttled yet.
-    await Effect.runPromise(
-      checkPasswordThrottleEffect({ key: "email:a@b.com", nowMs: now + 200, env })
-    );
+    for (let i = 0; i < 5; i += 1) {
+      await Effect.runPromise(
+        recordPasswordLoginFailureEffect({
+          email: "Alice@Example.COM",
+          clientIp: "198.51.100.77",
+          nowMs: now + i * 100,
+          env,
+        })
+      );
+    }
 
-    // 3rd failure triggers 30s lockout.
-    await Effect.runPromise(
-      recordPasswordFailureEffect({ key: "email:a@b.com", nowMs: now + 300, env })
+    // Attacker IP + Alice's email is hard-locked out.
+    const attackerBlocked = await Effect.runPromise(
+      checkPasswordLoginProtectionEffect({
+        email: "alice@example.com",
+        clientIp: "198.51.100.77",
+        nowMs: now + 1_000,
+        env,
+      }).pipe(Effect.flip)
     );
-    const err = await Effect.runPromise(
-      checkPasswordThrottleEffect({ key: "email:a@b.com", nowMs: now + 1_000, env }).pipe(
-        Effect.flip
-      )
-    );
-    expect(err.code).toBe("password_throttled");
-    expect(err.retryAfterSec).toBeGreaterThanOrEqual(29);
+    expect(attackerBlocked.code).toBe("password_throttled");
+    expect(attackerBlocked.retryAfterSec).toBeGreaterThanOrEqual(1);
 
-    // Clearing after successful sign-in lifts the counter.
-    await Effect.runPromise(clearPasswordFailuresEffect("email:a@b.com"));
-    await Effect.runPromise(
-      checkPasswordThrottleEffect({ key: "email:a@b.com", nowMs: now + 1_500, env })
+    // Real owner signing in from Owner IP is NOT locked out — only receives a progressive slow-down delay.
+    const ownerCheck = await Effect.runPromise(
+      checkPasswordLoginProtectionEffect({
+        email: "alice@example.com",
+        clientIp: "203.0.113.5",
+        nowMs: now + 1_000,
+        env,
+      })
     );
+    expect(ownerCheck.pairFailures).toBe(0);
+    expect(ownerCheck.emailFailures).toBe(5);
+    expect(ownerCheck.slowdownMs).toBeGreaterThanOrEqual(250);
+
+    // Colleague behind the same office NAT IP (198.51.100.77) signing into a different account is NOT locked out!
+    const colleagueCheck = await Effect.runPromise(
+      checkPasswordLoginProtectionEffect({
+        email: "bob@example.com",
+        clientIp: "198.51.100.77",
+        nowMs: now + 1_000,
+        env,
+      })
+    );
+    expect(colleagueCheck.pairFailures).toBe(0);
+    expect(colleagueCheck.ipFailures).toBe(5);
+    expect(colleagueCheck.slowdownMs).toBe(0);
+
+    // Successful owner sign-in clears email + owner-pair counters.
+    await Effect.runPromise(
+      clearPasswordLoginFailuresEffect({
+        email: "alice@example.com",
+        clientIp: "203.0.113.5",
+        env,
+      })
+    );
+    const afterClear = await Effect.runPromise(
+      checkPasswordLoginProtectionEffect({
+        email: "alice@example.com",
+        clientIp: "203.0.113.5",
+        nowMs: now + 2_000,
+        env,
+      })
+    );
+    expect(afterClear.slowdownMs).toBe(0);
+    expect(afterClear.emailFailures).toBe(0);
+  });
+
+  it("enforces high per-IP threshold (>=50) so typos never lock out an office NAT, while floods are blocked", async () => {
+    const now = 1_700_000_000_000;
+    const officeIp = "198.51.100.200";
+
+    // 49 failed logins spread across colleagues behind one office IP stay allowed.
+    for (let i = 0; i < 49; i += 1) {
+      await Effect.runPromise(
+        recordPasswordLoginFailureEffect({
+          email: `user${i}@office.test`,
+          clientIp: officeIp,
+          nowMs: now + i * 10,
+          env: {},
+        })
+      );
+    }
+    const stillAllowed = await Effect.runPromise(
+      checkPasswordLoginProtectionEffect({
+        email: "fresh-user@office.test",
+        clientIp: officeIp,
+        nowMs: now + 1_000,
+        env: {},
+      })
+    );
+    expect(stillAllowed.ipFailures).toBe(49);
+
+    // 50th failure from that IP hits the IP flood cap.
+    await Effect.runPromise(
+      recordPasswordLoginFailureEffect({
+        email: "user49@office.test",
+        clientIp: officeIp,
+        nowMs: now + 1_100,
+        env: {},
+      })
+    );
+    const ipLocked = await Effect.runPromise(
+      checkPasswordLoginProtectionEffect({
+        email: "fresh-user@office.test",
+        clientIp: officeIp,
+        nowMs: now + 1_200,
+        env: {},
+      }).pipe(Effect.flip)
+    );
+    expect(ipLocked.code).toBe("password_throttled");
+  });
+
+  it("shares failed-password counters across two independent server instances via a shared store", async () => {
+    const now = 1_700_000_000_000;
+    const sharedStore = createInMemoryPasswordThrottleStore();
+
+    // Server A records 3 invalid-credentials failures; Server B records 2 more (total 5).
+    for (let i = 0; i < 3; i += 1) {
+      await Effect.runPromise(
+        recordPasswordLoginFailureEffect({
+          email: "shared@company.test",
+          clientIp: "198.51.100.55",
+          nowMs: now + i * 10,
+          store: sharedStore,
+        })
+      );
+    }
+    // Clear process-local default store to prove Server B reads only from the shared store.
+    resetAbuseProtectionStateForTests();
+
+    for (let i = 0; i < 2; i += 1) {
+      await Effect.runPromise(
+        recordPasswordLoginFailureEffect({
+          email: "shared@company.test",
+          clientIp: "198.51.100.55",
+          nowMs: now + 100 + i * 10,
+          store: sharedStore,
+        })
+      );
+    }
+
+    // Server A sees the combined 5 failures and blocks (email, ip).
+    const blockedOnServerA = await Effect.runPromise(
+      checkPasswordLoginProtectionEffect({
+        email: "shared@company.test",
+        clientIp: "198.51.100.55",
+        nowMs: now + 500,
+        store: sharedStore,
+      }).pipe(Effect.flip)
+    );
+    expect(blockedOnServerA.code).toBe("password_throttled");
   });
 
   it("provides AbuseProtectionService Live layer", async () => {

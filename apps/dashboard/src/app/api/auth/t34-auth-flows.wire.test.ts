@@ -67,7 +67,10 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
     "NEXT_PUBLIC_CLAWQL_SSO_PROVIDERS",
     "CLAWQL_CLIENT_IP_SOURCE",
     "CLAWQL_PASSWORD_THROTTLE_MAX_FAILURES",
+    "CLAWQL_PASSWORD_THROTTLE_IP_MAX_FAILURES",
     "CLAWQL_PASSWORD_THROTTLE_BASE_SEC",
+    "CLAWQL_PASSWORD_EMAIL_SLOWDOWN_BASE_MS",
+    "CLAWQL_PASSWORD_EMAIL_SLOWDOWN_MAX_MS",
     "CLAWQL_TEAM_INVITE_EMAIL",
     "CLAWQL_TEAM_INVITE_EMAIL_DRY_RUN",
     "CLAWQL_TEAM_INVITE_EMAIL_PROVIDER",
@@ -125,16 +128,26 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
     if (home) await rm(home, { recursive: true, force: true });
   });
 
-  it("normalizes Alice@Example.COM on email+password sign-in and throttles password guessing", async () => {
-    process.env.CLAWQL_PASSWORD_THROTTLE_MAX_FAILURES = "3";
+  it("normalizes Alice@Example.COM, blocks (email, attackerIp) without locking out ownerIp or office NAT colleagues, and ignores Supabase 503 outages", async () => {
+    process.env.CLAWQL_PASSWORD_THROTTLE_MAX_FAILURES = "5";
+    process.env.CLAWQL_PASSWORD_THROTTLE_IP_MAX_FAILURES = "50";
     process.env.CLAWQL_PASSWORD_THROTTLE_BASE_SEC = "60";
-    process.env.CLAWQL_CONSOLE_RATE_LIMIT_AUTH_LOGIN_PER_MIN = "50";
+    process.env.CLAWQL_PASSWORD_EMAIL_SLOWDOWN_BASE_MS = "10";
+    process.env.CLAWQL_PASSWORD_EMAIL_SLOWDOWN_MAX_MS = "20";
+    process.env.CLAWQL_CONSOLE_RATE_LIMIT_AUTH_LOGIN_PER_MIN = "100";
 
     const seenEmails: string[] = [];
+    let simulateOutage503 = false;
     const jwt = fakeJwt();
     globalThis.fetch = vi.fn(async (url, init) => {
       const u = String(url);
       if (u.endsWith("/auth/v1/token?grant_type=password")) {
+        if (simulateOutage503) {
+          return new Response(JSON.stringify({ msg: "Service temporarily unavailable" }), {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          });
+        }
         const body = JSON.parse(String(init?.body ?? "{}")) as { email?: string; password?: string };
         seenEmails.push(body.email ?? "");
         if (body.password === "CorrectPass123!") {
@@ -143,13 +156,17 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
               access_token: jwt,
               refresh_token: "rt_1",
               expires_in: 3600,
-              user: { id: "user-alice", email: "Alice@Example.COM" },
+              user: { id: "user-alice", email: body.email ?? "Alice@Example.COM" },
             }),
             { status: 200, headers: { "content-type": "application/json" } }
           );
         }
         return new Response(
-          JSON.stringify({ error_description: "Invalid login credentials" }),
+          JSON.stringify({
+            error: "invalid_grant",
+            error_code: "invalid_credentials",
+            error_description: "Invalid login credentials",
+          }),
           { status: 400, headers: { "content-type": "application/json" } }
         );
       }
@@ -169,6 +186,7 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
 
     const { POST } = await import("./login/route");
 
+    // 1. Mixed-case email normalized to lowercase on valid login.
     const okRes = await POST(
       new Request("https://cloud.ontologiql.com/api/auth/login", {
         method: "POST",
@@ -187,8 +205,48 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
     expect(okJson.email).toBe("alice@example.com");
     expect(seenEmails[0]).toBe("alice@example.com");
 
-    // 3 consecutive wrong passwords across mixed-case variants trigger 429 throttle.
-    for (const variant of ["Alice@Example.COM", "ALICE@example.com", "alice@EXAMPLE.com"]) {
+    // 2. Supabase 503 outages MUST NOT increment wrong-password counters.
+    simulateOutage503 = true;
+    for (let i = 0; i < 6; i += 1) {
+      const outageRes = await POST(
+        new Request("https://cloud.ontologiql.com/api/auth/login", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            host: "cloud.ontologiql.com",
+            origin: "https://cloud.ontologiql.com",
+            "cf-connecting-ip": "203.0.113.44",
+          },
+          body: JSON.stringify({ email: "outage@example.com", password: "CorrectPass123!" }),
+        })
+      );
+      expect(outageRes.status).toBe(503);
+    }
+    simulateOutage503 = false;
+    const afterOutage = await POST(
+      new Request("https://cloud.ontologiql.com/api/auth/login", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          host: "cloud.ontologiql.com",
+          origin: "https://cloud.ontologiql.com",
+          "cf-connecting-ip": "203.0.113.44",
+        },
+        body: JSON.stringify({ email: "outage@example.com", password: "CorrectPass123!" }),
+      })
+    );
+    expect(afterOutage.status).toBe(200);
+
+    // 3. 5 invalid-credentials guesses from Attacker IP lock out (alice@example.com, attackerIp).
+    const attackerIp = "203.0.113.11";
+    const variants = [
+      "Alice@Example.COM",
+      "ALICE@example.com",
+      "alice@EXAMPLE.com",
+      "Alice@example.COM",
+      "alice@example.com",
+    ];
+    for (const variant of variants) {
       const bad = await POST(
         new Request("https://cloud.ontologiql.com/api/auth/login", {
           method: "POST",
@@ -196,7 +254,7 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
             "content-type": "application/json",
             host: "cloud.ontologiql.com",
             origin: "https://cloud.ontologiql.com",
-            "cf-connecting-ip": "203.0.113.11",
+            "cf-connecting-ip": attackerIp,
           },
           body: JSON.stringify({ email: variant, password: "WrongPassword!" }),
         })
@@ -204,20 +262,50 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
       expect(bad.status).toBe(401);
     }
 
-    const throttled = await POST(
+    const attackerThrottled = await POST(
       new Request("https://cloud.ontologiql.com/api/auth/login", {
         method: "POST",
         headers: {
           "content-type": "application/json",
           host: "cloud.ontologiql.com",
           origin: "https://cloud.ontologiql.com",
-          "cf-connecting-ip": "203.0.113.11",
+          "cf-connecting-ip": attackerIp,
         },
         body: JSON.stringify({ email: "alice@example.com", password: "CorrectPass123!" }),
       })
     );
-    expect(throttled.status).toBe(429);
-    expect(Number(throttled.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+    expect(attackerThrottled.status).toBe(429);
+    expect(Number(attackerThrottled.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+
+    // 4. Colleague behind the SAME office IP (203.0.113.11) signing into bob@example.com is NOT locked out!
+    const colleagueOk = await POST(
+      new Request("https://cloud.ontologiql.com/api/auth/login", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          host: "cloud.ontologiql.com",
+          origin: "https://cloud.ontologiql.com",
+          "cf-connecting-ip": attackerIp,
+        },
+        body: JSON.stringify({ email: "bob@example.com", password: "CorrectPass123!" }),
+      })
+    );
+    expect(colleagueOk.status).toBe(200);
+
+    // 5. Real account owner signing in as alice@example.com from Owner IP is NOT locked out (only slowed down)!
+    const ownerOk = await POST(
+      new Request("https://cloud.ontologiql.com/api/auth/login", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          host: "cloud.ontologiql.com",
+          origin: "https://cloud.ontologiql.com",
+          "cf-connecting-ip": "203.0.113.99",
+        },
+        body: JSON.stringify({ email: "alice@example.com", password: "CorrectPass123!" }),
+      })
+    );
+    expect(ownerOk.status).toBe(200);
   });
 
   it("handles Google sign-in & enterprise SSO PKCE authorize + callback (valid, reused, expired, wrong, error)", async () => {

@@ -223,6 +223,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/support-impersonation.json",
   "Dashboard/managed-audit-runtime.json",
   "Dashboard/local-inference.json",
+  "Dashboard/onboarding-dismissed.json",
   "Dashboard/passkey-recovery.json",
   "Dashboard/webauthn-credentials.json",
   "Dashboard/chats/index.json",
@@ -2631,6 +2632,66 @@ export async function pruneExpiredPostgresRateLimits(input?: {
   });
 }
 
+export type PostgresRateLimitReadResult = {
+  readonly count: number;
+  readonly windowStartMs: number;
+  readonly expiresAtMs: number;
+};
+
+/**
+ * Read a single per-key bucket in `clawql_rate_limits` without incrementing it.
+ * Returns `null` when absent or already expired at `nowMs`.
+ */
+export async function readPostgresRateLimit(input: {
+  readonly scope: string;
+  readonly bucketKey: string;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PostgresRateLimitReadResult | null> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const scope = input.scope.trim();
+    const bucketKey = input.bucketKey.trim();
+    if (!scope || !bucketKey) {
+      throw new StateDatabaseError({ reason: "rate limit scope and bucketKey are required" });
+    }
+    const nowMs = Math.floor(input.nowMs ?? Date.now());
+    return withRoleTransaction(env, null, async (client) => {
+      const result = await client.query<{
+        count: number;
+        window_start_ms: string;
+        expires_at_ms: string;
+      }>(
+        `SELECT count, window_start_ms, expires_at_ms
+         FROM ${CLAWQL_RATE_LIMITS_TABLE}
+         WHERE home = $1 AND scope = $2 AND bucket_key = $3 AND expires_at_ms > $4::bigint`,
+        [homeKey, scope, bucketKey, String(nowMs)]
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        count: Number(row.count),
+        windowStartMs: Number(row.window_start_ms),
+        expiresAtMs: Number(row.expires_at_ms),
+      };
+    });
+  });
+}
+
+export function readPostgresRateLimitEffect(input: {
+  readonly scope: string;
+  readonly bucketKey: string;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<PostgresRateLimitReadResult | null, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => readPostgresRateLimit(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "rate-limit-read"),
+  });
+}
+
 export function consumePostgresRateLimitEffect(
   input: PostgresRateLimitConsumeInput
 ): Effect.Effect<PostgresRateLimitConsumeResult, StateDatabaseError> {
@@ -2644,9 +2705,20 @@ export function consumePostgresRateLimitEffect(
 export class RateLimitStoreService extends Context.Service<
   RateLimitStoreService,
   {
+    readonly read: (input: {
+      readonly scope: string;
+      readonly bucketKey: string;
+      readonly nowMs?: number;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => Effect.Effect<PostgresRateLimitReadResult | null, StateDatabaseError>;
     readonly consume: (
       input: PostgresRateLimitConsumeInput
     ) => Effect.Effect<PostgresRateLimitConsumeResult, StateDatabaseError>;
+    readonly reset: (input: {
+      readonly scope: string;
+      readonly bucketKey: string;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => Effect.Effect<void, StateDatabaseError>;
     readonly pruneExpired: (input?: {
       readonly nowMs?: number;
       readonly env?: NodeJS.ProcessEnv;
@@ -2655,7 +2727,14 @@ export class RateLimitStoreService extends Context.Service<
 >()("clawql/RateLimitStoreService") {}
 
 export const RateLimitStoreLive = Layer.succeed(RateLimitStoreService, {
+  read: readPostgresRateLimitEffect,
   consume: consumePostgresRateLimitEffect,
+  reset: (input) =>
+    Effect.tryPromise({
+      try: () => resetPostgresRateLimitKey(input),
+      catch: (cause) =>
+        cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "rate-limit-reset"),
+    }),
   pruneExpired: (input) =>
     Effect.tryPromise({
       try: () => pruneExpiredPostgresRateLimits(input),

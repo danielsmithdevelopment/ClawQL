@@ -837,6 +837,28 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     containsPersonalOrDocText: false,
   },
   {
+    id: "state.org.onboarding_dismissed",
+    name: "First-run onboarding checklist dismissal state",
+    category: "settings_and_config",
+    storageKind: "clawql_state_org",
+    location: "orgs/<orgId>/Dashboard/onboarding-dismissed.json",
+    statePaths: ["Dashboard/onboarding-dismissed.json"],
+    exportPolicy: "never_export",
+    privateVisibility: "owner_only",
+    retention: "until_org_delete",
+    retentionDescription:
+      "Per-user UI checklist dismissal timestamps retained until organization deletion.",
+    onOrgDelete: "delete",
+    onMemberRemoval: {
+      action: "preserve_company_data",
+      detail:
+        "Per-user dismissal map entries hold opaque user IDs and timestamps only; removed on organization deletion.",
+    },
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: false,
+    containsPersonalOrDocText: false,
+  },
+  {
     id: "state.org.webauthn_and_passkey_recovery",
     name: "Passkey credentials and recovery records",
     category: "auth_and_security",

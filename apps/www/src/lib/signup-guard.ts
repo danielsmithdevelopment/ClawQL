@@ -121,6 +121,23 @@ export function validateWebsiteSignupEnv(
   }
 }
 
+/**
+ * Only show the console "Sign in" link on the public /signup page when real
+ * hosted sign-up is open — never link prospects to an unlaunched console while
+ * hosted sign-up is still closed (waitlist mode).
+ */
+export function shouldShowSignupConsoleSignInLink(
+  env: NodeJS.ProcessEnv = process.env,
+  opts?: { readonly hostedCheckoutOpen?: boolean },
+): boolean {
+  const pricesOpen = opts?.hostedCheckoutOpen ?? hostedSelfServeCheckoutOpen
+  return (
+    pricesOpen &&
+    isTruthy(env.NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT) &&
+    Boolean(env.NEXT_PUBLIC_CLAWQL_CHECKOUT_API?.trim())
+  )
+}
+
 /** Normalize user email on the marketing sign-up form. */
 export function normalizeSignupEmail(raw: string): string {
   return raw.trim().toLowerCase()

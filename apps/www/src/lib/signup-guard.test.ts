@@ -8,6 +8,7 @@ import { hostedSelfServeCheckoutOpen } from './pricing'
 import {
   isThrowawaySignupEmail,
   normalizeSignupEmail,
+  shouldShowSignupConsoleSignInLink,
   validateWebsiteSignupEnv,
 } from './signup-guard'
 
@@ -79,7 +80,30 @@ describe('website production sign-up guard (T34 step 5 / WEB-02)', () => {
     expect(isThrowawaySignupEmail('alice@company.com')).toBe(false)
   })
 
-  it('points Sign in to the managed console /login route', () => {
+  it('hides the console Sign in link on /signup when real sign-up is closed and shows it when open', () => {
+    // Closed by default while T48 prices are unapproved.
+    expect(shouldShowSignupConsoleSignInLink({})).toBe(false)
+    expect(
+      shouldShowSignupConsoleSignInLink(
+        {
+          NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT: '1',
+          NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://api.clawql.com/payments/checkout/session',
+        },
+        { hostedCheckoutOpen: false },
+      ),
+    ).toBe(false)
+
+    // Open once T48 prices are approved and checkout env vars are configured.
+    expect(
+      shouldShowSignupConsoleSignInLink(
+        {
+          NEXT_PUBLIC_CLAWQL_SELF_SERVE_CHECKOUT: '1',
+          NEXT_PUBLIC_CLAWQL_CHECKOUT_API: 'https://api.clawql.com/payments/checkout/session',
+        },
+        { hostedCheckoutOpen: true },
+      ),
+    ).toBe(true)
+
     expect(
       managedConsoleLoginUrl({ NEXT_PUBLIC_CLAWQL_CONSOLE_URL: 'https://cloud.clawql.com' }),
     ).toBe('https://cloud.clawql.com/login?next=%2F')

@@ -7,7 +7,7 @@
  *
  * Per-user dismissal is persisted in `orgs/<orgId>/Dashboard/onboarding-dismissed.json`.
  */
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { sessionIsAdmin } from "@/lib/api-auth";
@@ -83,7 +83,7 @@ const loadDismissedStoreEffect = (input: {
     );
     if (!path) return { version: 1, dismissedByUserId: {} };
     const parsed = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }).pipe(Effect.catch(() => Effect.succeed(null)));
     if (
@@ -114,19 +114,30 @@ export const setManagedOnboardingDismissedEffect = (input: {
     }
     const env = input.env ?? process.env;
     const path = yield* resolveDismissedPathEffect({ orgId, env });
-    const store = yield* loadDismissedStoreEffect({ orgId, env });
-    const nextMap = { ...store.dismissedByUserId };
-    if (input.dismissed) {
-      nextMap[userId] = new Date().toISOString();
-    } else {
-      delete nextMap[userId];
-    }
     yield* Effect.tryPromise({
       try: () =>
-        writeJsonObjectFileAtomic(
+        updateJsonObject(
           path,
-          { version: 1, dismissedByUserId: nextMap },
-          { mode: 0o600 }
+          (current) => {
+            const existingRaw =
+              current &&
+              typeof current.dismissedByUserId === "object" &&
+              current.dismissedByUserId !== null &&
+              !Array.isArray(current.dismissedByUserId)
+                ? (current.dismissedByUserId as Record<string, unknown>)
+                : {};
+            const nextMap: Record<string, string> = {};
+            for (const [k, v] of Object.entries(existingRaw)) {
+              if (typeof v === "string" && v.trim()) nextMap[k] = v;
+            }
+            if (input.dismissed) {
+              nextMap[userId] = new Date().toISOString();
+            } else {
+              delete nextMap[userId];
+            }
+            return { version: 1, dismissedByUserId: nextMap };
+          },
+          env
         ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
