@@ -27,6 +27,7 @@ import {
   deleteExpiredPostgresJsonObjectsByPrefix,
   deletePostgresJsonObjectsByPrefix,
   dropStateTableForTests,
+  hasActivePostgresDocumentJobForHash,
   listPostgresJsonObjectsByPaths,
   listPostgresJsonObjectsByPathsCallCountForTests,
   listPostgresJsonObjectsByPathsRowCountForTests,
@@ -45,6 +46,7 @@ import {
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
   truncateStateTableForTests,
+  upsertPostgresDocumentJob,
 } from "./postgres-json-state.js";
 import {
   bumpConnectionSecretsGenerationState,
@@ -2118,6 +2120,114 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
         env,
       });
       expect(crossOrg).toEqual([]);
+    });
+  });
+
+  it("hasActivePostgresDocumentJobForHash checks waiting/reading jobs, honors lease-guarded exclusions, and enforces tenant RLS", async () => {
+    await withHome(async () => {
+      const env = process.env;
+      const orgA = "org-doc-hash-a";
+      const orgB = "org-doc-hash-b";
+      const hash = "a".repeat(64);
+      const nowIso = new Date().toISOString();
+      const leaseIso = new Date(Date.now() + 60_000).toISOString();
+
+      await upsertPostgresDocumentJob({
+        orgId: orgA,
+        env,
+        row: {
+          jobId: "job_reading_1",
+          uploaderUserId: "u1",
+          status: "reading",
+          leaseOwner: "server-2",
+          leaseExpiresAt: leaseIso,
+          startedAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          payload: { id: "job_reading_1", orgId: orgA, status: "reading", sha256: hash },
+        },
+      });
+
+      // Active reading job matches in orgA, isolated from orgB by RLS.
+      expect(await hasActivePostgresDocumentJobForHash({ orgId: orgA, sha256: hash, env })).toBe(
+        true
+      );
+      expect(await hasActivePostgresDocumentJobForHash({ orgId: orgB, sha256: hash, env })).toBe(
+        false
+      );
+
+      // Lease-guarded exclusion: stale server-1 does NOT exclude server-2's active lease!
+      expect(
+        await hasActivePostgresDocumentJobForHash({
+          orgId: orgA,
+          sha256: hash,
+          excludeJobId: "job_reading_1",
+          excludeOnlyIfLeaseOwner: "server-1",
+          env,
+        })
+      ).toBe(true);
+
+      // Matching lease owner excludes only that job when no other active job shares the hash.
+      expect(
+        await hasActivePostgresDocumentJobForHash({
+          orgId: orgA,
+          sha256: hash,
+          excludeJobId: "job_reading_1",
+          excludeOnlyIfLeaseOwner: "server-2",
+          env,
+        })
+      ).toBe(false);
+
+      // A second waiting job with the same hash still keeps the guard true even when job_reading_1 is excluded.
+      await upsertPostgresDocumentJob({
+        orgId: orgA,
+        env,
+        row: {
+          jobId: "job_waiting_2",
+          uploaderUserId: "u2",
+          status: "waiting",
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          startedAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          payload: { id: "job_waiting_2", orgId: orgA, status: "waiting", sha256: hash },
+        },
+      });
+      expect(
+        await hasActivePostgresDocumentJobForHash({
+          orgId: orgA,
+          sha256: hash,
+          excludeJobId: "job_reading_1",
+          excludeOnlyIfLeaseOwner: "server-2",
+          env,
+        })
+      ).toBe(true);
+
+      // Once both jobs reach terminal states, the guard returns false.
+      for (const [jobId, status] of [
+        ["job_reading_1", "ready"],
+        ["job_waiting_2", "cancelled"],
+      ] as const) {
+        await upsertPostgresDocumentJob({
+          orgId: orgA,
+          env,
+          row: {
+            jobId,
+            uploaderUserId: "u1",
+            status,
+            leaseOwner: null,
+            leaseExpiresAt: null,
+            startedAt: nowIso,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            payload: { id: jobId, orgId: orgA, status, sha256: hash },
+          },
+        });
+      }
+      expect(await hasActivePostgresDocumentJobForHash({ orgId: orgA, sha256: hash, env })).toBe(
+        false
+      );
     });
   });
 });
