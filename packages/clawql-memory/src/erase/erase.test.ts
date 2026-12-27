@@ -412,6 +412,11 @@ describe("runMemoryErase", () => {
     const erased = await runMemoryErase({ path, correlationId: "u3-test" });
     unreg();
     expect(erased.ok).toBe(true);
+    expect(erased.registryVersion).toBeTruthy();
+    expect(erased.executedRegistryStoreIds).toContain("fs.memory_notes");
+    expect(erased.executedRegistryStoreIds).toContain("fs.crypto_shred_keys_and_path_map");
+    expect(erased.executedRegistryStoreIds).toContain("pg.clawql_erasure_tombstones");
+    expect(erased.executedRegistryStoreIds).toContain("state.org.vault_erasure_and_sync_plumbing");
 
     const retracted = wormEvents.find((e) => e.kind === "MEMORY_RETRACTED");
     expect(retracted).toBeTruthy();

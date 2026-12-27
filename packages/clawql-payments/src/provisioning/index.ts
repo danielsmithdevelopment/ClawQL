@@ -62,6 +62,7 @@ export {
   accountDeletionLiveLayer,
   resolveOrgDataRootEffect,
   type DeleteAccountInput,
+  type DeleteAccountRegistryCoverage,
   type DeleteAccountResult,
 } from "./account-deletion-service.js";
 export {
