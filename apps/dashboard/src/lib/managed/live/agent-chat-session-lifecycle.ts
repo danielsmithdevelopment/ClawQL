@@ -554,6 +554,13 @@ export const archiveAgentChatSessionEffect = (input: {
     });
   });
 
+let failNextDeleteSessionSaveForTests = 0;
+
+/** Test helper: force the next `count` thread-delete journal saves to fail after writing cleanup markers. */
+export function failNextDeleteSessionJournalSaveForTests(count = 1): void {
+  failNextDeleteSessionSaveForTests = Math.max(0, Math.floor(count));
+}
+
 export const deleteAgentChatSessionEffect = (input: {
   readonly sessionId: string;
   readonly orgId: string;
@@ -603,6 +610,10 @@ export const deleteAgentChatSessionEffect = (input: {
       orgId: input.orgId,
       env: input.env,
       mutate: (sessions) => {
+        if (failNextDeleteSessionSaveForTests > 0) {
+          failNextDeleteSessionSaveForTests -= 1;
+          throw new Error("Simulated thread delete journal save failure");
+        }
         const current = sessions.find((session) => session.id === input.sessionId);
         if (!current || current.deletedAt) {
           throw new Error("Session not found");
