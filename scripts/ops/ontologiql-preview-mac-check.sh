@@ -81,7 +81,7 @@ node -e '
   const s2 = http.createServer((_req, res) => { res.writeHead(200); res.end("unlisted-ok"); });
   s1.listen(0, "127.0.0.1", () => {
     s2.listen(0, "127.0.0.1", () => {
-      fs.writeFileSync(process.argv[1], `${s1.address().port} ${s2.address().port}\n`);
+      fs.writeFileSync(process.argv[1], String(s1.address().port) + " " + String(s2.address().port) + "\n");
     });
   });
   setInterval(() => {}, 60000);
