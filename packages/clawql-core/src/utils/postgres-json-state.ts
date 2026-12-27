@@ -3449,6 +3449,50 @@ export async function deletePostgresDocumentStagingForJob(input: {
   );
 }
 
+/**
+ * Return `true` when any active (`waiting` or `reading`) document conversion job in this org
+ * references `sha256`. Used before deleting shared original files (`Documents/<sha256>.<ext>`)
+ * or scan page pictures (`Documents/pages/<sha256>/`) so a server that lost a lease or failed
+ * cleanup never removes files another active job still needs.
+ */
+export async function hasActivePostgresDocumentJobForHash(input: {
+  readonly orgId: string;
+  readonly sha256: string;
+  readonly excludeJobId?: string;
+  readonly excludeOnlyIfLeaseOwner?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  const cleanSha = input.sha256.trim().toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(cleanSha)) return false;
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const excludeJobId = input.excludeJobId?.trim() || null;
+  const excludeLeaseOwner = input.excludeOnlyIfLeaseOwner?.trim() || null;
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query<{ one: number }>(
+        `SELECT 1 AS one
+         FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND status IN ('waiting', 'reading')
+           AND LOWER(COALESCE(payload->>'sha256', payload->>'contentSha256', '')) = $3
+           AND NOT (
+             $4::text IS NOT NULL
+             AND job_id = $4
+             AND (
+               $5::text IS NULL
+               OR (status = 'reading' AND lease_owner = $5)
+             )
+           )
+         LIMIT 1`,
+        [home, input.orgId, cleanSha, excludeJobId, excludeLeaseOwner]
+      );
+      return (res.rowCount ?? 0) > 0;
+    })
+  );
+}
+
 /** List 1-based page numbers of staged page pictures saved for `jobId`. */
 export async function listPostgresDocumentStagingPageNumbers(input: {
   readonly orgId: string;

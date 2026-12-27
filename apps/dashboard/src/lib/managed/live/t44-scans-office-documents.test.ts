@@ -1,6 +1,7 @@
 /**
  * T44 — Scans, Office files, durable background conversion queue, and Documents page tests.
  */
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { deflateRawSync } from "node:zlib";
 
 import { DATA_LOCAL_ONLY_LABEL, updateJsonObject } from "clawql-core";
 import { createOrg } from "clawql-payments";
+import { executeMemoryIngestCore } from "clawql-memory/ingest/ingest";
 import {
   OfficeDocumentError,
   SCAN_DERIVED_TEXT_NOTICE,
@@ -33,6 +35,7 @@ import {
   enqueueDocumentConversionJobEffect,
   ensureDocumentJobLeaseSweeperStarted,
   getDocumentJobEffect,
+  hasActiveDocumentJobForHashEffect,
   pickNextFairDocumentJob,
   processNextDocumentJobEffect,
   pruneExpiredFailedDocumentStagingEffect,
@@ -1637,5 +1640,412 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
       "save_progress_p2",
     ]);
     expect(recoveredOrder.upload.pageImageCount).toBe(2);
+  }, 20_000);
+
+  it("Follow-up to #1945 (file mode): lost-lease cleanup & failed ingest preserve shared original and page pictures while another server has an active job for the same hash, and delete once unreferenced", async () => {
+    const { home, env, alice } = await setupOrg("org_t44_shared_guard");
+    const doclingEnv: NodeJS.ProcessEnv = {
+      ...env,
+      DOCLING_BASE_URL: "http://127.0.0.1:5999",
+    };
+
+    const pdfBytes = await makePdfBytes([""]);
+    const sha256 = createHash("sha256").update(pdfBytes).digest("hex");
+    const vault = join(home, "orgs", alice.orgId);
+    const originalAbs = join(vault, "Documents", `${sha256}.pdf`);
+    const page1Abs = join(vault, "Documents", "pages", sha256, "page-1.png");
+
+    const stubDoclingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const doOcr = String(form.get("do_ocr")) === "true";
+      if (!doOcr) {
+        return new Response(
+          JSON.stringify({
+            document: { json_content: { pages: { "1": { page_no: 1 } }, texts: [] } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              pages: {
+                "1": {
+                  page_no: 1,
+                  image: { uri: `data:image/png;base64,${TINY_PNG_B64}` },
+                },
+              },
+              texts: [{ text: "Shared original scan SHARED_GUARD_OK.", prov: [{ page_no: 1 }] }],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const job = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "shared-scan.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+      })
+    );
+    expect(job.sha256).toBe(sha256);
+
+    // Server 1 claims the job, writes original + page picture + upload record, then pauses
+    // right before processNextDocumentJobEffect commits the job as ready.
+    let server1Uploaded!: () => void;
+    const server1UploadedPromise = new Promise<void>((r) => {
+      server1Uploaded = r;
+    });
+    let releaseServer1!: () => void;
+    const server1Hold = new Promise<void>((r) => {
+      releaseServer1 = r;
+    });
+
+    const server1Task = Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId: alice.orgId,
+        env: doclingEnv,
+        leaseOwner: "server-1",
+        leaseTtlMs: 60_000,
+        doclingFetchImpl: stubDoclingFetch,
+        uploadImpl: (uploadIn) =>
+          Effect.gen(function* () {
+            const res = yield* uploadManagedMemoryFileEffect(uploadIn);
+            server1Uploaded();
+            yield* Effect.promise(() => server1Hold);
+            return res;
+          }),
+      })
+    );
+
+    await server1UploadedPromise;
+
+    // Lease expires and Server 2 claims the same job.
+    const recovered = await Effect.runPromise(
+      recoverInterruptedDocumentJobsEffect({
+        orgId: alice.orgId,
+        env: doclingEnv,
+        nowMs: Date.now() + 120_000,
+      })
+    );
+    expect(recovered.requeued).toBe(1);
+
+    // Server 2 stores the shared original + page picture, then pauses BEFORE saving its upload record.
+    let server2StoredFiles!: () => void;
+    const server2StoredFilesPromise = new Promise<void>((r) => {
+      server2StoredFiles = r;
+    });
+    let releaseServer2!: () => void;
+    const server2Hold = new Promise<void>((r) => {
+      releaseServer2 = r;
+    });
+
+    const server2Task = Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId: alice.orgId,
+        env: doclingEnv,
+        leaseOwner: "server-2",
+        leaseTtlMs: 60_000,
+        doclingFetchImpl: stubDoclingFetch,
+        uploadImpl: (uploadIn) =>
+          uploadManagedMemoryFileEffect({
+            ...uploadIn,
+            ingestImpl: async (v, req) => {
+              // At this point storeOriginalDocumentFile + storeScanPageImages have run,
+              // but Server 2 has NOT saved its upload record to Auth/memory-uploads.json yet!
+              server2StoredFiles();
+              await server2Hold;
+              return executeMemoryIngestCore(v, req);
+            },
+          }),
+      })
+    );
+
+    await server2StoredFilesPromise;
+
+    // Server 1 now finishes and runs lost-lease cleanup while Server 2 is still reading
+    // (before Server 2's upload record exists in Auth/memory-uploads.json!).
+    releaseServer1();
+    await server1Task;
+
+    // Active job check sees Server 2's reading job -> shared original AND page picture MUST survive!
+    expect(
+      await Effect.runPromise(
+        hasActiveDocumentJobForHashEffect({
+          orgId: alice.orgId,
+          sha256,
+          env: doclingEnv,
+        })
+      )
+    ).toBe(true);
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    // Even if a stale Server 1 ingest fails and runs cleanupOrphanedOriginalEffect,
+    // Server 2's active lease on `job.id` MUST protect the shared original and page picture!
+    await expect(
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session: alice,
+          filename: "shared-scan.pdf",
+          bytes: pdfBytes,
+          contentType: "application/pdf",
+          env: doclingEnv,
+          jobId: job.id,
+          leaseOwner: "server-1",
+          doclingFetchImpl: stubDoclingFetch,
+          ingestImpl: async () => {
+            throw new Error("stale_server_ingest_boom");
+          },
+        })
+      )
+    ).rejects.toThrow("stale_server_ingest_boom");
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    // Release Server 2 so it saves its upload record and marks the job ready.
+    releaseServer2();
+    const server2Final = await server2Task;
+    expect(server2Final?.status).toBe("ready");
+    expect(server2Final?.notePath).toBeTruthy();
+
+    // Both original PDF and rendered page-1 picture are intact and readable through Server 2's record!
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+    const readableOrig = await Effect.runPromise(
+      resolveReadableOriginalDocumentEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        notePath: server2Final!.notePath!,
+        env: doclingEnv,
+      })
+    );
+    expect(readableOrig?.bytes.byteLength).toBe(pdfBytes.byteLength);
+    const readablePage1 = await Effect.runPromise(
+      resolveReadableScanPageImageEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        notePath: server2Final!.notePath!,
+        page: 1,
+        env: doclingEnv,
+      })
+    );
+    expect(readablePage1?.bytes.byteLength).toBeGreaterThan(0);
+
+    // Once Server 2's document is deleted (no remaining upload record AND no active job for `sha256`),
+    // cleanup DOES delete both the original and its page pictures!
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: server2Final!.notePath!,
+        env: doclingEnv,
+      })
+    );
+    expect(
+      await Effect.runPromise(
+        hasActiveDocumentJobForHashEffect({
+          orgId: alice.orgId,
+          sha256,
+          env: doclingEnv,
+        })
+      )
+    ).toBe(false);
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+
+    // Also prove cleanupOrphanedOriginalEffect deletes an unreferenced original when NO active job exists.
+    await expect(
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session: alice,
+          filename: "shared-scan.pdf",
+          bytes: pdfBytes,
+          contentType: "application/pdf",
+          env: doclingEnv,
+          doclingFetchImpl: stubDoclingFetch,
+          ingestImpl: async () => {
+            throw new Error("unreferenced_ingest_boom");
+          },
+        })
+      )
+    ).rejects.toThrow("unreferenced_ingest_boom");
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+  }, 20_000);
+
+  it("Follow-up to #1952 (file mode): erasing a note during a waiting job keeps the shared original/pictures, and cancelling or failing that job deletes them when unreferenced", async () => {
+    const { home, env, alice } = await setupOrg("org_t44_erase_then_cancel");
+    const doclingEnv: NodeJS.ProcessEnv = {
+      ...env,
+      DOCLING_BASE_URL: "http://127.0.0.1:5999",
+    };
+
+    const pdfBytes = await makePdfBytes([""]);
+    const sha256 = createHash("sha256").update(pdfBytes).digest("hex");
+    const vault = join(home, "orgs", alice.orgId);
+    const originalAbs = join(vault, "Documents", `${sha256}.pdf`);
+    const page1Abs = join(vault, "Documents", "pages", sha256, "page-1.png");
+
+    const stubDoclingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const doOcr = String(form.get("do_ocr")) === "true";
+      if (!doOcr) {
+        return new Response(
+          JSON.stringify({
+            document: { json_content: { pages: { "1": { page_no: 1 } }, texts: [] } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              pages: {
+                "1": {
+                  page_no: 1,
+                  image: { uri: `data:image/png;base64,${TINY_PNG_B64}` },
+                },
+              },
+              texts: [{ text: "Erase-then-cancel scan ERASE_CANCEL_OK.", prov: [{ page_no: 1 }] }],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    // 1. Upload & finish note A for PDF with hash H (creates Documents/<H>.pdf + Documents/pages/<H>/page-1.png).
+    const noteA = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "erase-cancel-a.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+        doclingFetchImpl: stubDoclingFetch,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    // 2. Enqueue a waiting job B for the SAME PDF (hash H).
+    const jobB = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "erase-cancel-b.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+      })
+    );
+    expect(jobB.status).toBe("waiting");
+    expect(jobB.sha256).toBe(sha256);
+
+    // 3. Erase note A while job B is waiting -> original & page pictures MUST stay on disk!
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: noteA.notePath,
+        env: doclingEnv,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    // 4. Cancel job B -> now ZERO upload records and ZERO active jobs use H -> files MUST be gone!
+    const cancelledB = await Effect.runPromise(
+      cancelDocumentJobEffect({
+        orgId: alice.orgId,
+        jobId: jobB.id,
+        requesterUserId: alice.userId,
+        isAdmin: true,
+        env: doclingEnv,
+      })
+    );
+    expect(cancelledB?.status).toBe("cancelled");
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+
+    // 5. Same sequence when the waiting job FAILS terminally without producing a note.
+    const noteC = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "erase-fail-c.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+        doclingFetchImpl: stubDoclingFetch,
+      })
+    );
+    const jobD = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "erase-fail-d.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+      })
+    );
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: noteC.notePath,
+        env: doclingEnv,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    const failedD = await Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId: alice.orgId,
+        env: doclingEnv,
+        leaseOwner: "server-fail-test",
+        uploadImpl: () => Effect.fail(new Error("corrupt_pdf_permanent")),
+      })
+    );
+    expect(failedD?.id).toBe(jobD.id);
+    expect(failedD?.status).toBe("failed");
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+
+    // 6. Safety: if an upload record STILL exists when another job is cancelled, files MUST stay!
+    const noteE = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "still-referenced-e.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+        doclingFetchImpl: stubDoclingFetch,
+      })
+    );
+    expect(noteE.notePath).toBeTruthy();
+    const jobF = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "still-referenced-f.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: doclingEnv,
+      })
+    );
+    await Effect.runPromise(
+      cancelDocumentJobEffect({
+        orgId: alice.orgId,
+        jobId: jobF.id,
+        requesterUserId: alice.userId,
+        isAdmin: true,
+        env: doclingEnv,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
   }, 20_000);
 });

@@ -12,7 +12,8 @@
  *
  * Skips cleanly when `CLAWQL_STATE_DATABASE_URL` is unset.
  */
-import { mkdtemp, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -26,13 +27,17 @@ import {
   truncateStateTableForTests,
   upsertPostgresDocumentJob,
 } from "clawql-core";
+import { executeMemoryIngestCore } from "clawql-memory/ingest/ingest";
 import { createOrg } from "clawql-payments";
 import { Effect } from "effect";
+import { PDFDocument } from "pdf-lib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  cancelDocumentJobEffect,
   enqueueDocumentConversionJobEffect,
   getDocumentJobEffect,
+  hasActiveDocumentJobForHashEffect,
   processNextDocumentJobEffect,
   pruneExpiredFailedDocumentStagingEffect,
   readDocumentJobsEffect,
@@ -40,6 +45,12 @@ import {
   runDocumentJobSweepOnce,
   updateDocumentJobProgressCasEffect,
 } from "@/lib/managed/live/document-jobs";
+import { deleteManagedDocumentEffect } from "@/lib/managed/live/documents";
+import {
+  resolveReadableOriginalDocumentEffect,
+  resolveReadableScanPageImageEffect,
+  uploadManagedMemoryFileEffect,
+} from "@/lib/managed/live/memory-upload";
 import type { ManagedSession } from "@/lib/managed/session";
 
 const dbUrl = stateDatabaseUrl();
@@ -426,4 +437,352 @@ describe.skipIf(!dbUrl)("T44 two-server Postgres 16 document jobs & shared stagi
       await readPostgresDocumentStagingBytes({ orgId: orgA, jobId: doomed.id, env: envB })
     ).toBeNull();
   });
+
+  it("Follow-up to #1945 (live Postgres 16 two-server): Server 1 lost-lease cleanup preserves shared original & page pictures while Server 2's active job has not yet saved its upload record, and deletes once unreferenced", async () => {
+    const sharedHome = await mkdtemp(join(tmpdir(), "clawql-t44-pg-shared-"));
+    tempDirs.push(sharedHome);
+
+    const sharedNamespace = `t44-two-server-guard-${Date.now()}`;
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: sharedHome,
+      CLAWQL_STATE_HOME: sharedNamespace,
+      CLAWQL_CREDITS_ENABLED: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_MEMORY_DB: "0",
+      CLAWQL_HOSTED_BILLING: "0",
+      CLAWQL_CONSOLE_SURFACE: "self-hosted",
+      DOCLING_BASE_URL: "http://127.0.0.1:5999",
+    };
+
+    const orgId = "org_t44_pg_guard";
+    const otherOrgId = "org_t44_pg_guard_other";
+    const alice: ManagedSession = {
+      mode: "mock",
+      userId: "user_alice_guard",
+      orgId,
+      orgName: orgId,
+      planLabel: "Team plan",
+      initials: "AG",
+      email: "alice@guard.test",
+      displayName: "Alice Guard",
+      role: "Org admin",
+    };
+
+    await createOrg(
+      { orgId, billingAdminTenantId: alice.userId, planId: "internal" },
+      { ...baseEnv, CLAWQL_CREDITS_ENABLED: "1" }
+    );
+
+    const pdfDoc = await PDFDocument.create();
+    pdfDoc.addPage([612, 792]);
+    const pdfBytes = Buffer.from(await pdfDoc.save());
+    const sha256 = createHash("sha256").update(pdfBytes).digest("hex");
+    const tinyPngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+
+    const vault = join(sharedHome, "orgs", orgId);
+    const originalAbs = join(vault, "Documents", `${sha256}.pdf`);
+    const page1Abs = join(vault, "Documents", "pages", sha256, "page-1.png");
+
+    const stubDoclingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const doOcr = String(form.get("do_ocr")) === "true";
+      if (!doOcr) {
+        return new Response(
+          JSON.stringify({
+            document: { json_content: { pages: { "1": { page_no: 1 } }, texts: [] } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              pages: {
+                "1": {
+                  page_no: 1,
+                  image: { uri: `data:image/png;base64,${tinyPngB64}` },
+                },
+              },
+              texts: [{ text: "Postgres two-server scan PG_GUARD_OK.", prov: [{ page_no: 1 }] }],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const job = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "pg-shared-scan.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: baseEnv,
+      })
+    );
+    expect(job.sha256).toBe(sha256);
+
+    // Tenant RLS check: another org cannot see this active job for `sha256`.
+    expect(
+      await Effect.runPromise(
+        hasActiveDocumentJobForHashEffect({
+          orgId: otherOrgId,
+          sha256,
+          env: baseEnv,
+        })
+      )
+    ).toBe(false);
+
+    // 1. Server 1 claims the job, finishes uploadManagedMemoryFileEffect (creating note1 + upload1),
+    //    and pauses before processNextDocumentJobEffect commits status="ready".
+    let server1Uploaded!: () => void;
+    const server1UploadedPromise = new Promise<void>((r) => {
+      server1Uploaded = r;
+    });
+    let releaseServer1!: () => void;
+    const server1Hold = new Promise<void>((r) => {
+      releaseServer1 = r;
+    });
+
+    const server1Task = Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId,
+        env: baseEnv,
+        leaseOwner: "server-1",
+        leaseTtlMs: 60_000,
+        doclingFetchImpl: stubDoclingFetch,
+        uploadImpl: (uploadIn) =>
+          Effect.gen(function* () {
+            const res = yield* uploadManagedMemoryFileEffect(uploadIn);
+            server1Uploaded();
+            yield* Effect.promise(() => server1Hold);
+            return res;
+          }),
+      })
+    );
+
+    await server1UploadedPromise;
+
+    // 2. Server 1's lease expires -> Server 2 recovers and claims the same job in Postgres.
+    const rec = await Effect.runPromise(
+      recoverInterruptedDocumentJobsEffect({
+        orgId,
+        env: baseEnv,
+        nowMs: Date.now() + 120_000,
+      })
+    );
+    expect(rec.requeued).toBe(1);
+
+    // 3. Server 2 stores the shared original (`Documents/<H>.pdf`) and page picture
+    //    (`Documents/pages/<H>/page-1.png`), then pauses BEFORE saving its upload record in Postgres!
+    let server2StoredFiles!: () => void;
+    const server2StoredFilesPromise = new Promise<void>((r) => {
+      server2StoredFiles = r;
+    });
+    let releaseServer2!: () => void;
+    const server2Hold = new Promise<void>((r) => {
+      releaseServer2 = r;
+    });
+
+    const server2Task = Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId,
+        env: baseEnv,
+        leaseOwner: "server-2",
+        leaseTtlMs: 60_000,
+        doclingFetchImpl: stubDoclingFetch,
+        uploadImpl: (uploadIn) =>
+          uploadManagedMemoryFileEffect({
+            ...uploadIn,
+            ingestImpl: async (v, req) => {
+              server2StoredFiles();
+              await server2Hold;
+              return executeMemoryIngestCore(v, req);
+            },
+          }),
+      })
+    );
+
+    await server2StoredFilesPromise;
+
+    // 4. Server 1 resumes, detects lost lease, and runs cleanup while Server 2's upload record
+    //    does NOT exist in Postgres `Auth/memory-uploads.json` yet!
+    releaseServer1();
+    await server1Task;
+
+    // Active Postgres job check MUST see Server 2's reading job and preserve BOTH shared files!
+    expect(
+      await Effect.runPromise(
+        hasActiveDocumentJobForHashEffect({
+          orgId,
+          sha256,
+          env: baseEnv,
+        })
+      )
+    ).toBe(true);
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    // Even if Server 1's stale upload fails and runs cleanupOrphanedOriginalEffect with
+    // `excludeJobId: job.id, excludeOnlyIfLeaseOwner: "server-1"`, Postgres sees lease_owner="server-2"
+    // and MUST refuse to delete BOTH files!
+    await expect(
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session: alice,
+          filename: "pg-shared-scan.pdf",
+          bytes: pdfBytes,
+          contentType: "application/pdf",
+          env: baseEnv,
+          jobId: job.id,
+          leaseOwner: "server-1",
+          doclingFetchImpl: stubDoclingFetch,
+          ingestImpl: async () => {
+            throw new Error("pg_stale_server_boom");
+          },
+        })
+      )
+    ).rejects.toThrow("pg_stale_server_boom");
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    // 5. Server 2 resumes, saves its upload record in Postgres, and marks the job ready.
+    releaseServer2();
+    const server2Done = await server2Task;
+    expect(server2Done?.status).toBe("ready");
+    expect(server2Done?.notePath).toBeTruthy();
+
+    // Both `Documents/<H>.pdf` and `Documents/pages/<H>/page-1.png` are intact and readable!
+    const readableOriginal = await Effect.runPromise(
+      resolveReadableOriginalDocumentEffect({
+        orgId,
+        requesterUserId: alice.userId,
+        notePath: server2Done!.notePath!,
+        env: baseEnv,
+      })
+    );
+    expect(readableOriginal?.bytes.byteLength).toBe(pdfBytes.byteLength);
+    const readablePage1 = await Effect.runPromise(
+      resolveReadableScanPageImageEffect({
+        orgId,
+        requesterUserId: alice.userId,
+        notePath: server2Done!.notePath!,
+        page: 1,
+        env: baseEnv,
+      })
+    );
+    expect(readablePage1?.bytes.byteLength).toBeGreaterThan(0);
+
+    // 6. Once Server 2's document is deleted (zero upload records + zero active Postgres jobs for H),
+    //    cleanup DOES delete both `Documents/<H>.pdf` and `Documents/pages/<H>/page-1.png`!
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: server2Done!.notePath!,
+        env: baseEnv,
+      })
+    );
+    expect(
+      await Effect.runPromise(
+        hasActiveDocumentJobForHashEffect({
+          orgId,
+          sha256,
+          env: baseEnv,
+        })
+      )
+    ).toBe(false);
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+
+    // 7. Follow-up to #1952 (live Postgres 16): erase note A while waiting job B uses hash H ->
+    //    files are kept; then cancel job B -> files MUST be deleted cleanly!
+    const noteA = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "pg-erase-cancel-a.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: baseEnv,
+        doclingFetchImpl: stubDoclingFetch,
+      })
+    );
+    const jobB = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "pg-erase-cancel-b.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: baseEnv,
+      })
+    );
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: noteA.notePath,
+        env: baseEnv,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    const cancelledB = await Effect.runPromise(
+      cancelDocumentJobEffect({
+        orgId,
+        jobId: jobB.id,
+        requesterUserId: alice.userId,
+        isAdmin: true,
+        env: baseEnv,
+      })
+    );
+    expect(cancelledB?.status).toBe("cancelled");
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+
+    // 8. Same sequence when the waiting job FAILS terminally without producing a note on Server 2.
+    const noteC = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "pg-erase-fail-c.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: baseEnv,
+        doclingFetchImpl: stubDoclingFetch,
+      })
+    );
+    const jobD = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "pg-erase-fail-d.pdf",
+        bytes: pdfBytes,
+        contentType: "application/pdf",
+        env: baseEnv,
+      })
+    );
+    await Effect.runPromise(
+      deleteManagedDocumentEffect({
+        session: alice,
+        notePath: noteC.notePath,
+        env: baseEnv,
+      })
+    );
+    await expect(access(originalAbs)).resolves.toBeUndefined();
+    await expect(access(page1Abs)).resolves.toBeUndefined();
+
+    const failedD = await Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId,
+        env: baseEnv,
+        leaseOwner: "server-2",
+        uploadImpl: () => Effect.fail(new Error("corrupt_pdf_permanent")),
+      })
+    );
+    expect(failedD?.id).toBe(jobD.id);
+    expect(failedD?.status).toBe("failed");
+    await expect(access(originalAbs)).rejects.toThrow();
+    await expect(access(page1Abs)).rejects.toThrow();
+  }, 20_000);
 });
