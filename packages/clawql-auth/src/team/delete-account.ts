@@ -3,6 +3,11 @@
  */
 
 import { Effect } from "effect";
+import {
+  COMPANY_DATA_REGISTRY_VERSION,
+  assertRegisteredCompanyDataStoreIds,
+  getRegistryCoverageForMemberRemoval,
+} from "clawql-core";
 import type { Named, UserId } from "clawql-gdp";
 
 import type { AuthEventSink } from "../audit/auth-events.js";
@@ -16,6 +21,8 @@ import {
 } from "./offboard.js";
 
 export type DeleteAccountInput = OffboardSubjectInput;
+
+export const getMemberRemovalRegistryCoverage = getRegistryCoverageForMemberRemoval;
 
 /**
  * Sensitive: revokes credentials for a subject. Demands RecentSignIn about the
@@ -39,6 +46,12 @@ export function deleteAccountEffect<U>(
         })
       );
     }
-    return yield* offboardSubjectEffect(apiKeys, input, options);
+    const result = yield* offboardSubjectEffect(apiKeys, input, options);
+    const verifiedIds = assertRegisteredCompanyDataStoreIds(result.executedRegistryStoreIds);
+    return {
+      ...result,
+      registryVersion: COMPANY_DATA_REGISTRY_VERSION,
+      executedRegistryStoreIds: verifiedIds,
+    };
   });
 }
