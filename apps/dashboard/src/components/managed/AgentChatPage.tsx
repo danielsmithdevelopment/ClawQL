@@ -1045,6 +1045,7 @@ export function AgentChatPage() {
       setSelectedId(res.session.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not accept git config change");
+      void reload(selected.id).catch(() => undefined);
     } finally {
       setBusy(false);
     }
@@ -1064,6 +1065,7 @@ export function AgentChatPage() {
       notifyManagedReviewChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not park pull request approval");
+      void reload(selected.id).catch(() => undefined);
     } finally {
       setBusy(false);
     }

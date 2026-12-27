@@ -17,6 +17,7 @@ import {
   type ConsoleToRunnerEvent,
   type GitAcceptConfigResult,
   type RunnerControlCommand,
+  type RunnerControlGitConfigRefusal,
 } from "clawql-agents";
 import { Effect } from "effect";
 
@@ -42,11 +43,49 @@ export type RunnerControlErrorStatus = 400 | 403 | 404 | 409 | 503;
 export class RunnerControlError extends Error {
   readonly status: RunnerControlErrorStatus;
   readonly code?: string;
-  constructor(status: RunnerControlErrorStatus, message: string, code?: string) {
+  readonly gitConfigRefused?: RunnerControlGitConfigRefusal;
+  constructor(
+    status: RunnerControlErrorStatus,
+    message: string,
+    code?: string,
+    gitConfigRefused?: RunnerControlGitConfigRefusal
+  ) {
     super(message);
     this.name = "RunnerControlError";
     this.status = status;
     this.code = code;
+    this.gitConfigRefused = gitConfigRefused;
+  }
+}
+
+function parseGitConfigRefusalFromControlPayload(
+  payloadJson: string | null | undefined
+): RunnerControlGitConfigRefusal | null {
+  if (!payloadJson) return null;
+  try {
+    const parsed = JSON.parse(payloadJson) as { gitConfigRefused?: unknown };
+    const raw = parsed?.gitConfigRefused;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const row = raw as Record<string, unknown>;
+    const pendingConfigHash =
+      typeof row.pendingConfigHash === "string" ? row.pendingConfigHash.trim() : "";
+    if (!pendingConfigHash || !Array.isArray(row.changedSettings)) return null;
+    const changedSettings = row.changedSettings
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+      .filter((item) => typeof item.key === "string" && item.key.trim() !== "")
+      .map((item) => ({
+        key: (item.key as string).trim(),
+        before: typeof item.before === "string" ? item.before : null,
+        after: typeof item.after === "string" ? item.after : null,
+      }));
+    if (changedSettings.length === 0) return null;
+    return {
+      reason: typeof row.reason === "string" ? row.reason : "Local git config changed.",
+      pendingConfigHash,
+      changedSettings,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -206,6 +245,34 @@ export const invokeRunnerControlEffect = (input: {
       if (row) {
         if (!row.ok) {
           const message = row.error ?? "Control failed on your computer.";
+          const gitConfigRefused = parseGitConfigRefusalFromControlPayload(row.payloadJson);
+          if (gitConfigRefused) {
+            yield* mutateAgentChatJournalEffect({
+              orgId: input.orgId,
+              env,
+              mutate: (sessions) => {
+                const current = sessions.find((s) => s.id === session.id);
+                if (!current) return { sessions, result: null };
+                const next: AgentChatSession = {
+                  ...current,
+                  pendingGitConfigChange: {
+                    reason: gitConfigRefused.reason,
+                    pendingConfigHash: gitConfigRefused.pendingConfigHash,
+                    changedSettings: gitConfigRefused.changedSettings,
+                    detectedAt: new Date().toISOString(),
+                  },
+                  updatedAt: new Date().toISOString(),
+                };
+                return {
+                  sessions: replaceAgentChatSession(sessions, next),
+                  result: next,
+                };
+              },
+            }).pipe(Effect.orElseSucceed(() => null));
+            return yield* Effect.fail(
+              new RunnerControlError(409, message, "git_config_refused", gitConfigRefused)
+            );
+          }
           return yield* Effect.fail(new RunnerControlError(runnerErrorStatus(message), message));
         }
         if (row.payloadJson) {

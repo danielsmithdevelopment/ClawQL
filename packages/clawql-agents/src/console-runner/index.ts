@@ -74,10 +74,12 @@ export {
   isSafeControlRequestId,
   newControlRequestId,
   redactRunnerControlSecrets,
+  safeGitErrorToConfigRefusal,
 } from "./runner-session-control.js";
 export type {
   GitAcceptConfigResult,
   RunnerControlEnvelopeMeta,
+  RunnerControlGitConfigRefusal,
   RunnerControlSessionView,
 } from "./runner-session-control.js";
 
@@ -213,6 +215,8 @@ export {
   isIgnoredGitConfigKey,
   isValidSafeGitConfigSnapshot,
   isWatchedGitConfigKey,
+  maskGitConfigDisplayKey,
+  maskGitConfigDisplayValue,
   readGitPointerFiles,
   readLocalGitConfigSnapshot,
   runGitBeforeAgent,

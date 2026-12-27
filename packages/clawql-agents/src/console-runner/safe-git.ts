@@ -126,6 +126,79 @@ const CONFIG_READ_MAX_BUFFER = 4 * 1024 * 1024;
 const MAX_DISPLAY_SETTING_CHARS = 400;
 const NULL_DEVICE = process.platform === "win32" ? "NUL" : "/dev/null";
 
+const SENSITIVE_KEY_SUFFIXES = new Set([
+  "password",
+  "passwd",
+  "pwd",
+  "secret",
+  "token",
+  "apikey",
+  "api_key",
+  "proxyauth",
+  "cookie",
+  "privatekey",
+]);
+
+function scrubEmbeddedCredentials(text: string): string {
+  return text
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s@]+)@/gi, "$1[redacted]@")
+    .replace(
+      /([?&](?:token|access_token|api_key|apikey|password|passwd|secret|key|auth)=)([^&#\s]+)/gi,
+      "$1[redacted]"
+    )
+    .replace(
+      /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+      "[redacted]"
+    )
+    .replace(/(Authorization\s*:\s*)(?:(?:Basic|Bearer|Token)\s+)?[^\r\n,;]+/gi, "$1[redacted]")
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, "$1[redacted]")
+    .replace(/\b(Basic\s+)[A-Za-z0-9+/=]{6,}/gi, "$1[redacted]")
+    .replace(/\b(x-access-token:)[^\s@'"`]+/gi, "$1[redacted]")
+    .replace(
+      /\b((?:password|passwd|pwd|token|secret|api[_-]?key)\s*[=:]\s*)([^\s'"`;&]+)/gi,
+      "$1[redacted]"
+    )
+    .replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{10,}\b/g, "[redacted]")
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{10,}\b/g, "[redacted]")
+    .replace(/\bsk-(?:live_)?[A-Za-z0-9_-]{8,}\b/g, "[redacted]")
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[redacted]")
+    .replace(/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[redacted]")
+    .replace(/\bcqk_[A-Za-z0-9_-]+\b/g, "[redacted]")
+    .replace(/\b(?:clpair|clrnr)_[^\s"'`]+/g, "[redacted]")
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, "[redacted]");
+}
+
+/** Mask credentials embedded inside a git config key name (e.g. `url.https://user:pass@host/.insteadOf`). */
+export function maskGitConfigDisplayKey(key: string): string {
+  return scrubEmbeddedCredentials(key);
+}
+
+/**
+ * Mask passwords, tokens, URL logins, and HTTP extra headers in a git config
+ * value before displaying it in notices, session journals, or UI cards.
+ * Never affects `pendingConfigHash`, which is computed over exact unmasked values.
+ */
+export function maskGitConfigDisplayValue(key: string, value: string): string {
+  const lower = key.toLowerCase();
+  const lastDot = lower.lastIndexOf(".");
+  const leaf = lastDot >= 0 ? lower.slice(lastDot + 1) : lower;
+
+  if (
+    lower === "http.extraheader" ||
+    (lower.startsWith("http.") && lower.endsWith(".extraheader"))
+  ) {
+    const colon = value.indexOf(":");
+    if (colon > 0) {
+      return `${value.slice(0, colon).trim()}: [redacted]`;
+    }
+    return "[redacted]";
+  }
+  if (SENSITIVE_KEY_SUFFIXES.has(leaf)) {
+    return "[redacted]";
+  }
+  return scrubEmbeddedCredentials(value);
+}
+
 /**
  * Harmless or unconditionally-overridden local config keys excluded from the
  * thread-start snapshot in both `exec_only` and `full` scopes:
@@ -310,9 +383,14 @@ function arraysEqual(a: readonly (string | null)[], b: readonly (string | null)[
   return true;
 }
 
-function formatConfigValue(values: readonly (string | null)[] | undefined): string | null {
+function formatConfigValue(
+  key: string,
+  values: readonly (string | null)[] | undefined
+): string | null {
   if (!values || values.length === 0) return null;
-  const text = values.map((item) => (item === null ? "true" : item)).join(", ");
+  const text = values
+    .map((item) => maskGitConfigDisplayValue(key, item === null ? "true" : item))
+    .join(", ");
   if (text.length <= MAX_DISPLAY_SETTING_CHARS) return text;
   return `${text.slice(0, MAX_DISPLAY_SETTING_CHARS)}...`;
 }
@@ -331,9 +409,9 @@ export function diffGitConfigSettings(
     const next = actual.entries[key];
     if (!prev || !next || !arraysEqual(prev, next)) {
       changed.push({
-        key,
-        before: formatConfigValue(prev),
-        after: formatConfigValue(next),
+        key: maskGitConfigDisplayKey(key),
+        before: formatConfigValue(key, prev),
+        after: formatConfigValue(key, next),
       });
     }
   }
@@ -396,8 +474,14 @@ export function verifyWorktreeGitConfigUnchanged(
   }
   const scope: SafeGitConfigScope = options?.configScope ?? "full";
   const live = readLocalGitConfigSnapshot(record);
-  const changedSettings = diffGitConfigSettings(record.gitConfigSnapshot, live, scope);
-  if (changedSettings.length > 0) {
+  const triggeredSettings = diffGitConfigSettings(record.gitConfigSnapshot, live, scope);
+  if (triggeredSettings.length > 0) {
+    // Always surface the FULL set of changed settings so accepting the snapshot
+    // never silently approves hidden changes alongside an exec_only trigger.
+    const changedSettings =
+      scope === "full"
+        ? triggeredSettings
+        : diffGitConfigSettings(record.gitConfigSnapshot, live, "full");
     const changedKeys = changedSettings.map((item) => item.key);
     throw new SafeGitError(
       `Refused git outside the sandbox: local git config changed since thread start (${changedKeys.join(", ")}).`,

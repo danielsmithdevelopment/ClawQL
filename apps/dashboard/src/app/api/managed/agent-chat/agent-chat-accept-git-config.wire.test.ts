@@ -18,13 +18,19 @@ import { join } from "node:path";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   createConsoleRunnerCore,
+  loadStoredWorktreeRecord,
   readSessionWorktreeRecord,
+  runSafeGit,
   type ConsoleRunnerCore,
   type SessionEnvelope,
 } from "clawql-agents";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import {
+  invokeRunnerControlEffect,
+  RunnerControlError,
+} from "@/lib/managed/live/agent-chat-runner-control";
 import {
   acknowledgeAndListRunnerCommandsEffect,
   applyRunnerEventsEffect,
@@ -550,6 +556,178 @@ describe("T11 follow-up accept_git_config over runner channel (wire)", () => {
       expect(getBody3.session.pendingGitConfigChange).toBeNull();
       expect(getBody3.session.changes.some((c) => c.path === "kept.txt")).toBe(true);
       expect(getBody3.session.changes.some((c) => c.path === "unblocked.txt")).toBe(true);
+    } finally {
+      await stopPump();
+    }
+  }, 30_000);
+
+  it("populates pendingGitConfigChange (masked) when a full-scope control command refuses an added remote, and lets owner accept", async () => {
+    const runner = await pairOwnerRunner();
+    const sessionId = await createSession(runner.id);
+    const runnerEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: runnerHomeDir,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const seqBySession = new Map<string, number>();
+    const core = createConsoleRunnerCore({
+      hostLabel: runner.label,
+      env: runnerEnv,
+      workspaceMode: "customer",
+      resolveLaunch: () => ({ command: agentPath, args: [] }),
+      resolveProjectFolder: (id) => (id === "proj_1" ? projectDir : null),
+      readLastSeq: (id) => seqBySession.get(id) ?? 0,
+      emit: () => undefined,
+      // Simulate pull_request.push running under full scope on the runner.
+      handleAdditionalControlCommand: async (session, command) => {
+        if (command.kind === "workspace.files.list" && command.query === "__pr_push__") {
+          const rec = loadStoredWorktreeRecord(session.sessionId, session.env);
+          const status = runSafeGit(rec, ["status", "--short"], { configScope: "full" });
+          return { pushed: true, status };
+        }
+        return undefined;
+      },
+    });
+
+    const startEmitted: SessionEnvelope[] = [];
+    await core.handle(
+      {
+        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+        direction: "console_to_runner",
+        sessionId,
+        seq: 1,
+        at: new Date().toISOString(),
+        event: {
+          type: "session.start",
+          orgId: ORG,
+          workspaceRoot: "",
+          codingAgent: "claude",
+          modelId: "Agent default",
+          projectId: "proj_1",
+          ownerUserId: OWNER_ID,
+        },
+      },
+      ORG,
+      (envlp) => {
+        startEmitted.push(envlp);
+        seqBySession.set(
+          envlp.sessionId,
+          Math.max(seqBySession.get(envlp.sessionId) ?? 0, envlp.seq)
+        );
+      }
+    );
+    await Effect.runPromise(
+      applyRunnerEventsEffect({
+        orgId: ORG,
+        runner,
+        envelopes: startEmitted,
+        env: process.env,
+      })
+    );
+
+    // Customer adds a remote with credentials + HTTP extraheader in their checkout.
+    execFileSync("git", ["remote", "add", "upstream", "https://alice:s3cr3t@github.com/o/r.git"], {
+      cwd: projectDir,
+      env: TEST_GIT_ENV,
+    });
+    execFileSync(
+      "git",
+      [
+        "config",
+        "--local",
+        "http.https://github.com/.extraheader",
+        "AUTHORIZATION: basic dXNlcjpwYXNz",
+      ],
+      { cwd: projectDir, env: TEST_GIT_ENV }
+    );
+
+    const stopPump = startRunnerPump({
+      runner,
+      getCore: () => core,
+      runnerEnv,
+      setLastSeq: (id, seq) => seqBySession.set(id, Math.max(seqBySession.get(id) ?? 0, seq)),
+    });
+
+    try {
+      const { GET, POST } = await import("./route");
+      const beforeRes = await GET(
+        makeReq("tok-owner", {
+          method: "GET",
+          path: `/api/managed/agent-chat?sessionId=${sessionId}`,
+        })
+      );
+      const beforeSession = ((await beforeRes.json()) as { session: AgentChatSession }).session;
+
+      // Full-scope PR control fails with RunnerControlError (409, git_config_refused).
+      let controlErr: unknown = null;
+      try {
+        await Effect.runPromise(
+          invokeRunnerControlEffect({
+            orgId: ORG,
+            session: beforeSession,
+            actorUserId: OWNER_ID,
+            command: { kind: "workspace.files.list", query: "__pr_push__" },
+            env: process.env,
+            timeoutMs: 5_000,
+            pollIntervalMs: 25,
+          })
+        );
+      } catch (error) {
+        controlErr = error;
+      }
+      expect(controlErr).toBeInstanceOf(RunnerControlError);
+      expect((controlErr as RunnerControlError).status).toBe(409);
+      expect((controlErr as RunnerControlError).code).toBe("git_config_refused");
+
+      // Session now has pendingGitConfigChange populated with MASKED values for the UI banner.
+      const refusedRes = await GET(
+        makeReq("tok-owner", {
+          method: "GET",
+          path: `/api/managed/agent-chat?sessionId=${sessionId}`,
+        })
+      );
+      const refusedSession = ((await refusedRes.json()) as { session: AgentChatSession }).session;
+      expect(JSON.stringify(refusedSession)).not.toContain("s3cr3t");
+      expect(JSON.stringify(refusedSession)).not.toContain("dXNlcjpwYXNz");
+      expect(refusedSession.pendingGitConfigChange?.pendingConfigHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(refusedSession.pendingGitConfigChange?.changedSettings).toContainEqual({
+        key: "remote.upstream.url",
+        before: null,
+        after: "https://[redacted]@github.com/o/r.git",
+      });
+      expect(refusedSession.pendingGitConfigChange?.changedSettings).toContainEqual({
+        key: "http.https://github.com/.extraheader",
+        before: null,
+        after: "AUTHORIZATION: [redacted]",
+      });
+
+      // Owner accepts via accept_git_config and PR control now succeeds.
+      const acceptRes = await POST(
+        makeReq("tok-owner", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "accept_git_config",
+            sessionId,
+            expectedConfigHash: refusedSession.pendingGitConfigChange!.pendingConfigHash,
+          }),
+        })
+      );
+      expect(acceptRes.status).toBe(200);
+      const acceptedBody = (await acceptRes.json()) as { session: AgentChatSession };
+      expect(acceptedBody.session.pendingGitConfigChange).toBeNull();
+
+      const retryOut = (await Effect.runPromise(
+        invokeRunnerControlEffect({
+          orgId: ORG,
+          session: acceptedBody.session,
+          actorUserId: OWNER_ID,
+          command: { kind: "workspace.files.list", query: "__pr_push__" },
+          env: process.env,
+          timeoutMs: 5_000,
+          pollIntervalMs: 25,
+        })
+      )) as { pushed?: boolean };
+      expect(retryOut.pushed).toBe(true);
     } finally {
       await stopPump();
     }
