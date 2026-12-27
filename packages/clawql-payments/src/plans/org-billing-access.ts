@@ -291,6 +291,7 @@ export function isReadOnlyWriteAllowed(input: ReadOnlyWriteCheck): boolean {
     path === "/api/managed/billing/portal" ||
     path.startsWith("/api/managed/billing/") ||
     path === "/org/export" ||
+    path.startsWith("/org/export/") ||
     path === "/org/delete" ||
     path === "/api/managed/auth/sign-out" ||
     path === "/session/end" ||
