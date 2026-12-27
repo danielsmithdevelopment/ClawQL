@@ -210,6 +210,7 @@ fi
 
 echo "6) Verifying WebSocket CONNECT through local loopback proxy ($PROXY_PORT): allowed port ($ALLOWED_PORT) connects, unlisted port ($UNLISTED_PORT) blocked..."
 /usr/bin/sandbox-exec -f "$SB_PATH_CHROME" -- node --input-type=module -e '
+  import { randomBytes } from "node:crypto";
   import { connect } from "node:net";
 
   const proxyPort = Number(process.argv[1]);
@@ -246,12 +247,13 @@ echo "6) Verifying WebSocket CONNECT through local loopback proxy ($PROXY_PORT):
           }
           tunneled = true;
           buf = buf.subarray(headerEnd + 4);
+          const wsKey = randomBytes(16).toString("base64");
           sock.write(
             "GET /ws HTTP/1.1\r\n" +
             "Host: 127.0.0.1:" + String(targetPort) + "\r\n" +
             "Upgrade: websocket\r\n" +
             "Connection: Upgrade\r\n" +
-            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+            "Sec-WebSocket-Key: " + wsKey + "\r\n" +
             "Sec-WebSocket-Version: 13\r\n\r\n"
           );
           return;
