@@ -21,6 +21,7 @@ const { Pool } = pg;
 export const CLAWQL_STATE_TABLE = "clawql_state";
 export const CLAWQL_AUDIT_CHAIN_TABLE = "clawql_audit_chain";
 export const CLAWQL_RATE_LIMITS_TABLE = "clawql_rate_limits";
+export const CLAWQL_ERASURE_TOMBSTONES_TABLE = "clawql_erasure_tombstones";
 export const CLAWQL_DOCUMENT_JOBS_TABLE = "clawql_document_jobs";
 export const CLAWQL_DOCUMENT_STAGING_TABLE = "clawql_document_staging";
 export const CLAWQL_STATE_TENANT_ROLE = "clawql_state_tenant";
@@ -685,6 +686,58 @@ BEGIN
 END
 $$;
 
+CREATE TABLE IF NOT EXISTS ${CLAWQL_ERASURE_TOMBSTONES_TABLE} (
+  home text NOT NULL,
+  tombstone_key text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('org', 'note')),
+  org_id text,
+  note_path text,
+  original_rel_path text,
+  path_id text,
+  content_hash text,
+  deletion_ref text,
+  reason text,
+  erased_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (home, tombstone_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_clawql_erasure_tombstones_erased_at
+  ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} (home, erased_at);
+
+REVOKE ALL ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} FROM PUBLIC;
+GRANT SELECT, INSERT, UPDATE ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} TO ${CLAWQL_STATE_SYSTEM_ROLE};
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = '${CLAWQL_ERASURE_TOMBSTONES_TABLE}'
+      AND c.relrowsecurity
+      AND c.relforcerowsecurity
+  ) THEN
+    ALTER TABLE ${CLAWQL_ERASURE_TOMBSTONES_TABLE} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE ${CLAWQL_ERASURE_TOMBSTONES_TABLE} FORCE ROW LEVEL SECURITY;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_ERASURE_TOMBSTONES_TABLE}'
+      AND policyname = 'clawql_erasure_tombstones_system_iso'
+  ) THEN
+    CREATE POLICY clawql_erasure_tombstones_system_iso ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_SYSTEM_ROLE}
+      USING (true)
+      WITH CHECK (true);
+  END IF;
+END
+$$;
+
 CREATE TABLE IF NOT EXISTS ${CLAWQL_DOCUMENT_JOBS_TABLE} (
   home text NOT NULL,
   org_id text NOT NULL,
@@ -863,13 +916,14 @@ async function assertLoginCannotOwnOrAssumeSystem(
     `SELECT c.relname AS name, pg_get_userbyid(c.relowner) AS owner, current_user AS login
      FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}', '${CLAWQL_RATE_LIMITS_TABLE}', '${CLAWQL_DOCUMENT_JOBS_TABLE}', '${CLAWQL_DOCUMENT_STAGING_TABLE}')
+     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}', '${CLAWQL_RATE_LIMITS_TABLE}', '${CLAWQL_ERASURE_TOMBSTONES_TABLE}', '${CLAWQL_DOCUMENT_JOBS_TABLE}', '${CLAWQL_DOCUMENT_STAGING_TABLE}')
      ORDER BY CASE
        WHEN c.relname = '${CLAWQL_STATE_TABLE}' THEN 0
        WHEN c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}' THEN 1
        WHEN c.relname = '${CLAWQL_RATE_LIMITS_TABLE}' THEN 2
-       WHEN c.relname = '${CLAWQL_DOCUMENT_JOBS_TABLE}' THEN 3
-       ELSE 4
+       WHEN c.relname = '${CLAWQL_ERASURE_TOMBSTONES_TABLE}' THEN 3
+       WHEN c.relname = '${CLAWQL_DOCUMENT_JOBS_TABLE}' THEN 4
+       ELSE 5
      END`
   );
   for (const row of owner.rows) {
@@ -919,6 +973,7 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
        to_regclass('public.${CLAWQL_STATE_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_AUDIT_CHAIN_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_RATE_LIMITS_TABLE}') IS NOT NULL
+         AND to_regclass('public.${CLAWQL_ERASURE_TOMBSTONES_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_DOCUMENT_JOBS_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_DOCUMENT_STAGING_TABLE}') IS NOT NULL
          AND EXISTS (
@@ -949,6 +1004,14 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          JOIN pg_namespace n ON n.oid = c.relnamespace
          WHERE n.nspname = 'public'
            AND c.relname = '${CLAWQL_RATE_LIMITS_TABLE}'
+           AND c.relrowsecurity
+           AND c.relforcerowsecurity
+       ) AND EXISTS (
+         SELECT 1
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_ERASURE_TOMBSTONES_TABLE}'
            AND c.relrowsecurity
            AND c.relforcerowsecurity
        ) AND EXISTS (
@@ -998,6 +1061,11 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          WHERE schemaname = 'public'
            AND tablename = '${CLAWQL_RATE_LIMITS_TABLE}'
            AND policyname = 'clawql_rate_limits_system_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_ERASURE_TOMBSTONES_TABLE}'
+           AND policyname = 'clawql_erasure_tombstones_system_iso'
        ) AND EXISTS (
          SELECT 1 FROM pg_policies
          WHERE schemaname = 'public'
@@ -1778,7 +1846,7 @@ export async function truncateStateTableForTests(
   await bootstrapStateSchemaAsAdmin(env);
   await withAdminLock(env, async (client) => {
     await client.query(
-      `TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}, ${CLAWQL_RATE_LIMITS_TABLE}, ${CLAWQL_DOCUMENT_JOBS_TABLE}, ${CLAWQL_DOCUMENT_STAGING_TABLE}`
+      `TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}, ${CLAWQL_RATE_LIMITS_TABLE}, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}, ${CLAWQL_DOCUMENT_JOBS_TABLE}, ${CLAWQL_DOCUMENT_STAGING_TABLE}`
     );
   });
 }
@@ -1790,6 +1858,7 @@ export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.en
       CLAWQL_STATE_TABLE,
       CLAWQL_AUDIT_CHAIN_TABLE,
       CLAWQL_RATE_LIMITS_TABLE,
+      CLAWQL_ERASURE_TOMBSTONES_TABLE,
       CLAWQL_DOCUMENT_JOBS_TABLE,
       CLAWQL_DOCUMENT_STAGING_TABLE,
     ]) {
@@ -1807,6 +1876,7 @@ export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.en
     }
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_DOCUMENT_STAGING_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_DOCUMENT_JOBS_TABLE}`);
+    await client.query(`DROP TABLE IF EXISTS ${CLAWQL_ERASURE_TOMBSTONES_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_RATE_LIMITS_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_AUDIT_CHAIN_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_STATE_TABLE}`);
@@ -1950,6 +2020,314 @@ export async function readPostgresAuditChainTip(input: {
       if (!row) return { seq: 0, hash: HASH_CHAIN_GENESIS };
       return { seq: Number(row.seq), hash: row.hash };
     });
+  });
+}
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+export type PostgresSystemOrgScrubResult = {
+  readonly rowsDeleted: number;
+  readonly rowsScrubbed: number;
+};
+
+/**
+ * Remove org-specific system rows and scrub references to an erased org from
+ * shared system JSON stores (`Payments/org-credits.json`, `Auth/identities.json`,
+ * `Auth/issued-api-key-orgs.json`) using `clawql_state_system`.
+ * Never touches `clawql_audit_chain`.
+ */
+export async function scrubPostgresSystemStateForErasedOrg(
+  orgId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<PostgresSystemOrgScrubResult> {
+  return runStatePromise(async () => {
+    const id = orgId.trim();
+    if (!orgIdLooksValid(id)) {
+      throw new StateDatabaseError({
+        reason: `invalid org id for system state scrub: ${orgId}`,
+      });
+    }
+    const idLower = id.toLowerCase();
+    const homeKey = resolveStateNamespace(env);
+    const exactPaths = Array.from(
+      new Set([
+        `Payments/credits-balances/${id}.json`,
+        `Payments/credits-balances/${idLower}.json`,
+        `Payments/credits-transfers/${id}.json`,
+        `Payments/credits-transfers/${idLower}.json`,
+      ])
+    );
+    const prefixes = Array.from(
+      new Set([
+        `Payments/credits-history/${escapeLikePattern(id)}/%`,
+        `Payments/credits-history/${escapeLikePattern(idLower)}/%`,
+        `agents/registry/orgs/${escapeLikePattern(id)}/%`,
+        `agents/registry/orgs/${escapeLikePattern(idLower)}/%`,
+        `network/registry/orgs/${escapeLikePattern(id)}/%`,
+        `network/registry/orgs/${escapeLikePattern(idLower)}/%`,
+      ])
+    );
+
+    return withRoleTransaction(env, null, async (client) => {
+      const deletedExact = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = ANY($2::text[])`,
+        [homeKey, exactPaths]
+      );
+      let rowsDeleted = deletedExact.rowCount ?? 0;
+
+      for (const pattern of prefixes) {
+        const deletedPrefix = await client.query(
+          `DELETE FROM ${CLAWQL_STATE_TABLE}
+           WHERE home = $1 AND org_id IS NULL AND path LIKE $2 ESCAPE '\\'`,
+          [homeKey, pattern]
+        );
+        rowsDeleted += deletedPrefix.rowCount ?? 0;
+      }
+
+      // System-level terminal cleanup index markers (`org_id IS NULL`) carrying `body->>'orgId'`.
+      const deletedTerminalCleanupIndex = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND org_id IS NULL
+           AND path LIKE 'Dashboard/agent-chat-terminal-cleanup-index/%'
+           AND lower(COALESCE(body->>'orgId', '')) = $2`,
+        [homeKey, idLower]
+      );
+      rowsDeleted += deletedTerminalCleanupIndex.rowCount ?? 0;
+
+      let rowsScrubbed = 0;
+
+      // 1. Payments/org-credits.json
+      const orgCreditsRes = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = 'Payments/org-credits.json'`,
+        [homeKey]
+      );
+      if (orgCreditsRes.rows[0]) {
+        const body = parseBody("Payments/org-credits.json", orgCreditsRes.rows[0].body);
+        const orgs = body.orgs;
+        if (orgs && typeof orgs === "object" && !Array.isArray(orgs)) {
+          const map = { ...(orgs as Record<string, unknown>) };
+          let changed = false;
+          for (const key of Object.keys(map)) {
+            if (key === id || key.toLowerCase() === idLower) {
+              delete map[key];
+              changed = true;
+            }
+          }
+          if (changed) {
+            const nextBody = { ...body, orgs: map };
+            await client.query(
+              `UPDATE ${CLAWQL_STATE_TABLE}
+               SET body = $2::jsonb, version = version + 1, updated_at = now()
+               WHERE home = $1 AND org_id IS NULL AND path = 'Payments/org-credits.json'`,
+              [homeKey, JSON.stringify(nextBody)]
+            );
+            rowsScrubbed += 1;
+          }
+        }
+      }
+
+      // 2. Auth/identities.json
+      const identitiesRes = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = 'Auth/identities.json'`,
+        [homeKey]
+      );
+      if (identitiesRes.rows[0]) {
+        const body = parseBody("Auth/identities.json", identitiesRes.rows[0].body);
+        if (Array.isArray(body.users)) {
+          let changed = false;
+          const now = new Date().toISOString();
+          const nextUsers = body.users.map((entry) => {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+            const rec = entry as Record<string, unknown>;
+            if (!Array.isArray(rec.orgIds)) return entry;
+            const filtered = rec.orgIds.filter(
+              (item) =>
+                typeof item !== "string" || (item !== id && item.trim().toLowerCase() !== idLower)
+            );
+            if (filtered.length !== rec.orgIds.length) {
+              changed = true;
+              return { ...rec, orgIds: filtered, updatedAt: now };
+            }
+            return entry;
+          });
+          if (changed) {
+            const nextBody = { ...body, users: nextUsers };
+            await client.query(
+              `UPDATE ${CLAWQL_STATE_TABLE}
+               SET body = $2::jsonb, version = version + 1, updated_at = now()
+               WHERE home = $1 AND org_id IS NULL AND path = 'Auth/identities.json'`,
+              [homeKey, JSON.stringify(nextBody)]
+            );
+            rowsScrubbed += 1;
+          }
+        }
+      }
+
+      // 3. Auth/issued-api-key-orgs.json
+      const apiKeyIdxRes = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = 'Auth/issued-api-key-orgs.json'`,
+        [homeKey]
+      );
+      if (apiKeyIdxRes.rows[0]) {
+        const body = parseBody("Auth/issued-api-key-orgs.json", apiKeyIdxRes.rows[0].body);
+        const keys = body.keys;
+        if (keys && typeof keys === "object" && !Array.isArray(keys)) {
+          const nextKeys: Record<string, unknown> = {};
+          let changed = false;
+          const orgPathPrefix = `orgs/${id}/`;
+          const orgPathPrefixLower = `orgs/${idLower}/`;
+          for (const [keyId, val] of Object.entries(keys as Record<string, unknown>)) {
+            const rec =
+              val && typeof val === "object" && !Array.isArray(val)
+                ? (val as { orgId?: unknown; path?: unknown })
+                : null;
+            const recOrg = typeof rec?.orgId === "string" ? rec.orgId.trim() : "";
+            const recPath = typeof rec?.path === "string" ? rec.path.trim() : "";
+            const matches =
+              recOrg === id ||
+              recOrg.toLowerCase() === idLower ||
+              recPath.startsWith(orgPathPrefix) ||
+              recPath.toLowerCase().startsWith(orgPathPrefixLower);
+            if (matches) {
+              changed = true;
+            } else {
+              nextKeys[keyId] = val;
+            }
+          }
+          if (changed) {
+            const nextBody = { ...body, keys: nextKeys };
+            await client.query(
+              `UPDATE ${CLAWQL_STATE_TABLE}
+               SET body = $2::jsonb, version = version + 1, updated_at = now()
+               WHERE home = $1 AND org_id IS NULL AND path = 'Auth/issued-api-key-orgs.json'`,
+              [homeKey, JSON.stringify(nextBody)]
+            );
+            rowsScrubbed += 1;
+          }
+        }
+      }
+
+      return { rowsDeleted, rowsScrubbed };
+    });
+  });
+}
+
+export type PostgresAuditChainInvariantStatus = {
+  readonly ok: boolean;
+  readonly hasTable: boolean;
+  readonly rlsForced: boolean;
+  readonly hasTenantPolicy: boolean;
+  readonly hasAbortUpdateTrigger: boolean;
+  readonly hasAbortDeleteTrigger: boolean;
+};
+
+/**
+ * Inspect Postgres catalog metadata to confirm `clawql_audit_chain` retains
+ * forced RLS, tenant isolation policy, and both append-only abort triggers.
+ */
+export async function verifyPostgresAuditChainAppendOnlyInvariants(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<PostgresAuditChainInvariantStatus> {
+  return runStatePromise(async () => {
+    const p = getPool(env);
+    const client = await p.connect();
+    try {
+      const result = await client.query<{
+        has_table: boolean;
+        rls_forced: boolean;
+        has_tenant_policy: boolean;
+        has_abort_update: boolean;
+        has_abort_delete: boolean;
+      }>(
+        `SELECT
+           to_regclass('public.${CLAWQL_AUDIT_CHAIN_TABLE}') IS NOT NULL AS has_table,
+           EXISTS (
+             SELECT 1
+             FROM pg_class c
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public'
+               AND c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}'
+               AND c.relrowsecurity
+               AND c.relforcerowsecurity
+           ) AS rls_forced,
+           EXISTS (
+             SELECT 1 FROM pg_policies
+             WHERE schemaname = 'public'
+               AND tablename = '${CLAWQL_AUDIT_CHAIN_TABLE}'
+               AND policyname = 'clawql_audit_chain_tenant_iso'
+           ) AS has_tenant_policy,
+           EXISTS (
+             SELECT 1 FROM pg_trigger t
+             JOIN pg_class c ON c.oid = t.tgrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public'
+               AND c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}'
+               AND NOT t.tgisinternal
+               AND t.tgname = 'clawql_audit_chain_abort_update'
+           ) AS has_abort_update,
+           EXISTS (
+             SELECT 1 FROM pg_trigger t
+             JOIN pg_class c ON c.oid = t.tgrelid
+             JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public'
+               AND c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}'
+               AND NOT t.tgisinternal
+               AND t.tgname = 'clawql_audit_chain_abort_delete'
+           ) AS has_abort_delete`
+      );
+      const row = result.rows[0];
+      const hasTable = Boolean(row?.has_table);
+      const rlsForced = Boolean(row?.rls_forced);
+      const hasTenantPolicy = Boolean(row?.has_tenant_policy);
+      const hasAbortUpdateTrigger = Boolean(row?.has_abort_update);
+      const hasAbortDeleteTrigger = Boolean(row?.has_abort_delete);
+      return {
+        ok:
+          hasTable &&
+          rlsForced &&
+          hasTenantPolicy &&
+          hasAbortUpdateTrigger &&
+          hasAbortDeleteTrigger,
+        hasTable,
+        rlsForced,
+        hasTenantPolicy,
+        hasAbortUpdateTrigger,
+        hasAbortDeleteTrigger,
+      };
+    } catch (cause) {
+      if (cause instanceof StateDatabaseError) throw cause;
+      throw wrapDbError(cause, "audit-chain-invariants");
+    } finally {
+      client.release();
+    }
+  });
+}
+
+export function scrubPostgresSystemStateForErasedOrgEffect(
+  orgId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<PostgresSystemOrgScrubResult, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => scrubPostgresSystemStateForErasedOrg(orgId, env),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "system-state-scrub"),
+  });
+}
+
+export function verifyPostgresAuditChainAppendOnlyInvariantsEffect(
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<PostgresAuditChainInvariantStatus, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => verifyPostgresAuditChainAppendOnlyInvariants(env),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "audit-chain-invariants"),
   });
 }
 
@@ -2219,6 +2597,125 @@ export const JsonStateStoreLive = Layer.succeed(JsonStateStoreService, {
       catch: (cause) => (cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "write")),
     }),
 });
+
+export type PostgresErasureTombstoneRow = {
+  readonly tombstoneKey: string;
+  readonly kind: "org" | "note";
+  readonly orgId: string | null;
+  readonly notePath: string | null;
+  readonly originalRelPath: string | null;
+  readonly pathId: string | null;
+  readonly contentHash: string | null;
+  readonly deletionRef: string | null;
+  readonly reason: string | null;
+  readonly erasedAt: string;
+};
+
+/**
+ * Atomically upsert an erasure tombstone in `clawql_erasure_tombstones` via the
+ * shared `clawql_state_system` role so multiple console/gateway replicas with
+ * separate disks share one consistent tombstone log.
+ */
+export async function upsertPostgresErasureTombstone(
+  row: PostgresErasureTombstoneRow,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  await runStatePromise(async () => {
+    const homeKey = resolveStateNamespace(env);
+    await withRoleTransaction(env, null, async (client) => {
+      await client.query(
+        `INSERT INTO ${CLAWQL_ERASURE_TOMBSTONES_TABLE}
+           (home, tombstone_key, kind, org_id, note_path, original_rel_path, path_id, content_hash, deletion_ref, reason, erased_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::timestamptz, now())
+         ON CONFLICT (home, tombstone_key) DO UPDATE SET
+           kind = EXCLUDED.kind,
+           org_id = EXCLUDED.org_id,
+           note_path = EXCLUDED.note_path,
+           original_rel_path = COALESCE(EXCLUDED.original_rel_path, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}.original_rel_path),
+           path_id = COALESCE(EXCLUDED.path_id, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}.path_id),
+           content_hash = COALESCE(EXCLUDED.content_hash, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}.content_hash),
+           deletion_ref = COALESCE(EXCLUDED.deletion_ref, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}.deletion_ref),
+           reason = COALESCE(EXCLUDED.reason, ${CLAWQL_ERASURE_TOMBSTONES_TABLE}.reason),
+           erased_at = GREATEST(${CLAWQL_ERASURE_TOMBSTONES_TABLE}.erased_at, EXCLUDED.erased_at),
+           updated_at = now()`,
+        [
+          homeKey,
+          row.tombstoneKey,
+          row.kind,
+          row.orgId,
+          row.notePath,
+          row.originalRelPath,
+          row.pathId,
+          row.contentHash,
+          row.deletionRef,
+          row.reason,
+          row.erasedAt,
+        ]
+      );
+    });
+  });
+}
+
+export async function listPostgresErasureTombstones(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<PostgresErasureTombstoneRow[]> {
+  return runStatePromise(async () => {
+    const homeKey = resolveStateNamespace(env);
+    return withRoleTransaction(env, null, async (client) => {
+      const result = await client.query<{
+        tombstone_key: string;
+        kind: "org" | "note";
+        org_id: string | null;
+        note_path: string | null;
+        original_rel_path: string | null;
+        path_id: string | null;
+        content_hash: string | null;
+        deletion_ref: string | null;
+        reason: string | null;
+        erased_at: Date | string;
+      }>(
+        `SELECT tombstone_key, kind, org_id, note_path, original_rel_path, path_id, content_hash, deletion_ref, reason, erased_at
+         FROM ${CLAWQL_ERASURE_TOMBSTONES_TABLE}
+         WHERE home = $1
+         ORDER BY erased_at ASC, tombstone_key ASC`,
+        [homeKey]
+      );
+      return result.rows.map((r) => ({
+        tombstoneKey: r.tombstone_key,
+        kind: r.kind,
+        orgId: r.org_id,
+        notePath: r.note_path,
+        originalRelPath: r.original_rel_path,
+        pathId: r.path_id,
+        contentHash: r.content_hash,
+        deletionRef: r.deletion_ref,
+        reason: r.reason,
+        erasedAt: r.erased_at instanceof Date ? r.erased_at.toISOString() : String(r.erased_at),
+      }));
+    });
+  });
+}
+
+export function upsertPostgresErasureTombstoneEffect(
+  row: PostgresErasureTombstoneRow,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<void, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => upsertPostgresErasureTombstone(row, env),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "erasure-tombstone-upsert"),
+  });
+}
+
+export function listPostgresErasureTombstonesEffect(
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<readonly PostgresErasureTombstoneRow[], StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => listPostgresErasureTombstones(env),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "erasure-tombstone-list"),
+  });
+}
 
 export type PostgresDocumentJobRow = {
   readonly jobId: string;
@@ -2790,6 +3287,91 @@ export async function pruneExpiredFailedPostgresDocumentStaging(input: {
       return ids.length;
     })
   );
+}
+
+export type PostgresOrgStateDeleteResult = {
+  readonly stateDeleted: number;
+  readonly jobsDeleted: number;
+  readonly stagingDeleted: number;
+};
+
+export function deletePostgresOrgStateRowsEffect(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<PostgresOrgStateDeleteResult, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => deletePostgresOrgStateRows(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "org-state-delete"),
+  });
+}
+
+/**
+ * Remove any `clawql_document_jobs` and `clawql_document_staging` rows (including
+ * per-batch staged page picture rows keyed as `<jobId>:page:<N>`) for a specific
+ * erased note/original inside a surviving org (used by T32/#1940 post-restore
+ * erasure replay).
+ */
+export async function deletePostgresDocumentJobsAndStagingForNote(input: {
+  readonly orgId: string;
+  readonly notePath: string;
+  readonly originalRelPath?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<{ readonly jobsDeleted: number; readonly stagingDeleted: number }> {
+  const env = input.env ?? process.env;
+  if (!stateDatabaseUrl(env)) return { jobsDeleted: 0, stagingDeleted: 0 };
+  const home = resolveStateNamespace(env);
+  const notePath = input.notePath.trim().replace(/\\/g, "/");
+  const originalPath = input.originalRelPath?.trim().replace(/\\/g, "/") || null;
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const matched = await client.query<{ job_id: string }>(
+        `SELECT job_id
+         FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND (
+             payload->>'notePath' = $3
+             OR ($4::text IS NOT NULL AND (payload->>'originalPath' = $4 OR payload->>'originalRelPath' = $4))
+           )`,
+        [home, input.orgId, notePath, originalPath]
+      );
+      if (matched.rows.length === 0) return { jobsDeleted: 0, stagingDeleted: 0 };
+      const ids = matched.rows.map((r) => r.job_id);
+      const staging = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND (job_id = ANY($3::text[]) OR split_part(job_id, ':page:', 1) = ANY($3::text[]))`,
+        [home, input.orgId, ids]
+      );
+      const jobs = await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1 AND org_id = $2 AND job_id = ANY($3::text[])`,
+        [home, input.orgId, ids]
+      );
+      return {
+        jobsDeleted: jobs.rowCount ?? 0,
+        stagingDeleted: staging.rowCount ?? 0,
+      };
+    })
+  );
+}
+
+export function deletePostgresDocumentJobsAndStagingForNoteEffect(input: {
+  readonly orgId: string;
+  readonly notePath: string;
+  readonly originalRelPath?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  { readonly jobsDeleted: number; readonly stagingDeleted: number },
+  StateDatabaseError
+> {
+  return Effect.tryPromise({
+    try: () => deletePostgresDocumentJobsAndStagingForNote(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "doc-jobs-note-delete"),
+  });
 }
 
 /**

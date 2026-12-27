@@ -535,8 +535,17 @@ describe("AccountDeletionService", () => {
       "Payments/audit.jsonl",
       "Payments/audit.meta.json",
       "Auth/account-deletion-jobs.json",
+      ".clawql/backup-erasure-tombstones.json",
     ]);
     expect(hits).toEqual([]);
+    const tombstonesRaw = await readFile(
+      join(home, ".clawql", "backup-erasure-tombstones.json"),
+      "utf8"
+    );
+    const tombstones = JSON.parse(tombstonesRaw) as {
+      entries: Array<{ kind: string; orgId?: string }>;
+    };
+    expect(tombstones.entries.some((e) => e.kind === "org" && e.orgId === orgId)).toBe(true);
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 

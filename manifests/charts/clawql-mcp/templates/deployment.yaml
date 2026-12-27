@@ -527,6 +527,37 @@ spec:
               value: "1"
             - name: CLAWQL_HOME
               value: {{ ((.Values.dashboard.home | default dict).mountPath | default "/app/.clawql") | quote }}
+            {{- $gwTombPath := trim ($dashManaged.erasureTombstonesPath | default ((.Values.backups | default dict).erasureTombstonesPath | default "")) }}
+            - name: CLAWQL_ERASURE_TOMBSTONES_PATH
+              value: {{ $gwTombPath | quote }}
+            {{- $gwBackups := .Values.backups | default dict }}
+            {{- if ($gwBackups.enabled | default false) }}
+            {{- $gwBackupBucket := trim ($gwBackups.bucket | default "") }}
+            {{- $gwBackupDest := trim ($gwBackups.destination | default "") }}
+            {{- if and (not $gwBackupBucket) $gwBackupDest }}
+            {{- $gwBackupBucket = index (splitList "/" (trimPrefix "s3://" (trimPrefix "r2://" $gwBackupDest))) 0 }}
+            {{- end }}
+            {{- $gwBackupEncSecret := $gwBackups.encryptionKeyExistingSecret | default dict }}
+            - name: CLAWQL_BACKUPS_ENABLED
+              value: "1"
+            - name: CLAWQL_BACKUP_BUCKET
+              value: {{ $gwBackupBucket | quote }}
+            {{- if trim ($gwBackups.endpoint | default "") }}
+            - name: CLAWQL_BACKUP_ENDPOINT
+              value: {{ $gwBackups.endpoint | quote }}
+            {{- end }}
+            - name: CLAWQL_BACKUP_REGION
+              value: {{ ($gwBackups.region | default "us-east-1") | quote }}
+            - name: CLAWQL_BACKUP_PREFIX
+              value: {{ ($gwBackups.prefix | default "clawql-backups") | quote }}
+            - name: CLAWQL_BACKUP_LOCK_PROVIDER
+              value: {{ ($gwBackups.lockProvider | default "auto") | quote }}
+            - name: CLAWQL_BACKUP_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $gwBackupEncSecret.name | quote }}
+                  key: {{ ($gwBackupEncSecret.key | default "backupEncryptionKey") | quote }}
+            {{- end }}
             - name: CLAWQL_HOSTED_BILLING
               value: "1"
             {{- $gwNatsUrl := trim ($dashManaged.natsUrl | default "") }}
@@ -587,7 +618,9 @@ spec:
           {{- if and .Values.secretSourcing.requireVaultBackedSecrets (not .Values.envFromSecret) (eq (len .Values.envFromSecrets) 0) (not $chartDocPipelineAuthSecret) (not $idpSecretManaged) }}
           {{- fail "secretSourcing.requireVaultBackedSecrets=true requires envFromSecret or envFromSecrets (Vault-synced Kubernetes Secret names)." }}
           {{- end }}
-          {{- if or $chartDocPipelineAuthSecret $idpSecretManaged .Values.envFromSecret (gt (len .Values.envFromSecrets) 0) }}
+          {{- $gwBackupsCreds := trim (((.Values.backups | default dict).destinationCredentialsExistingSecret) | default "") }}
+          {{- $gwBackupsOn := ((.Values.backups | default dict).enabled | default false) }}
+          {{- if or $chartDocPipelineAuthSecret $idpSecretManaged .Values.envFromSecret (gt (len .Values.envFromSecrets) 0) (and $gwBackupsOn (ne $gwBackupsCreds "")) }}
           envFrom:
             {{- if $chartDocPipelineAuthSecret }}
             - secretRef:
@@ -605,6 +638,10 @@ spec:
             - secretRef:
                 name: {{ . | quote }}
             {{- end }}
+            {{- if and $gwBackupsOn (ne $gwBackupsCreds "") }}
+            - secretRef:
+                name: {{ $gwBackupsCreds | quote }}
+            {{- end }}
           {{- end }}
           startupProbe:
             {{- toYaml .Values.startupProbe | nindent 12 }}
@@ -621,6 +658,11 @@ spec:
             {{- if and .Values.dashboard.enabled ($dashManagedMount.enabled | default false) ((.Values.dashboard.home | default dict).existingClaim) }}
             - name: dashboard-home
               mountPath: {{ ((.Values.dashboard.home | default dict).mountPath | default "/app/.clawql") | quote }}
+            {{- end }}
+            {{- $gwTombClaimMount := trim ($dashManagedMount.erasureTombstonesExistingClaim | default ((.Values.backups | default dict).erasureTombstonesExistingClaim | default "")) }}
+            {{- if and .Values.dashboard.enabled ($dashManagedMount.enabled | default false) $gwTombClaimMount }}
+            - name: erasure-tombstones
+              mountPath: {{ ($dashManagedMount.erasureTombstonesMountPath | default ((.Values.backups | default dict).erasureTombstonesMountPath | default "/var/lib/clawql-tombstones")) | quote }}
             {{- end }}
             {{- if and .Values.instanceSpec.enabled .Values.instanceSpec.configMapName }}
             - name: clawql-instance-spec
@@ -674,6 +716,12 @@ spec:
         - name: dashboard-home
           persistentVolumeClaim:
             claimName: {{ .Values.dashboard.home.existingClaim | quote }}
+        {{- end }}
+        {{- $gwTombClaimVol := trim ($dashManagedVol.erasureTombstonesExistingClaim | default ((.Values.backups | default dict).erasureTombstonesExistingClaim | default "")) }}
+        {{- if and .Values.dashboard.enabled ($dashManagedVol.enabled | default false) $gwTombClaimVol }}
+        - name: erasure-tombstones
+          persistentVolumeClaim:
+            claimName: {{ $gwTombClaimVol | quote }}
         {{- end }}
         {{- /* Volume "obsidian-vault": Obsidian Markdown memory (.Values.vault / persistence), not HashiCorp Vault — #161 */}}
         - name: obsidian-vault

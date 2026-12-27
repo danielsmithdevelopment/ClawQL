@@ -1,0 +1,53 @@
+# Dedicated small ClawQL backup & restore image (T32 item 2).
+# Contains bash, PostgreSQL client tools (pg_dump, pg_dumpall, psql), Node 22,
+# compiled clawql-core (AES-256-GCM crypto, S3/R2 SigV4 client, Object Lock /
+# R2 lock verifier, Postgres tombstone replay), and scripts/ops/.
+# Runs strictly as non-root uid 1000.
+
+FROM node:22-alpine AS builder
+WORKDIR /build
+
+COPY package.json package-lock.json tsconfig.json ./
+COPY packages/clawql-merkle/package.json packages/clawql-merkle/
+COPY packages/clawql-core/package.json packages/clawql-core/
+COPY packages/clawql-merkle packages/clawql-merkle
+COPY packages/clawql-core packages/clawql-core
+
+RUN npm ci --ignore-scripts --workspace=clawql-merkle --workspace=clawql-core --include-workspace-root=false && \
+    npm install --no-save tsup typescript @types/node @types/pg && \
+    npm run build -w clawql-merkle && \
+    npm run build -w clawql-core
+
+FROM node:22-alpine AS prod-deps
+WORKDIR /deps
+COPY package.json package-lock.json ./
+COPY packages/clawql-merkle/package.json packages/clawql-merkle/
+COPY packages/clawql-core/package.json packages/clawql-core/
+RUN npm ci --omit=dev --ignore-scripts --workspace=clawql-merkle --workspace=clawql-core --include-workspace-root=false
+
+FROM node:22-alpine AS runtime
+RUN apk add --no-cache \
+      bash \
+      ca-certificates \
+      coreutils \
+      curl \
+      gzip \
+      postgresql17-client \
+      tar
+
+WORKDIR /app
+
+COPY --from=prod-deps /deps/node_modules /app/node_modules
+COPY --from=builder /build/packages/clawql-merkle/package.json /app/packages/clawql-merkle/package.json
+COPY --from=builder /build/packages/clawql-merkle/dist /app/packages/clawql-merkle/dist
+COPY --from=builder /build/packages/clawql-core/package.json /app/packages/clawql-core/package.json
+COPY --from=builder /build/packages/clawql-core/dist /app/packages/clawql-core/dist
+COPY package.json /app/package.json
+COPY scripts/ops /app/scripts/ops
+
+RUN chmod +x /app/scripts/ops/*.sh /app/scripts/ops/*.mjs /app/scripts/ops/*.ts && \
+    chown -R 1000:1000 /app
+
+USER 1000:1000
+
+ENTRYPOINT ["bash", "/app/scripts/ops/backup-daily-job.sh"]
