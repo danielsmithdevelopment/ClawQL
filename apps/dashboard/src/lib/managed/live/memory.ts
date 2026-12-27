@@ -20,6 +20,7 @@ import {
   MEMORY_UPLOADS,
 } from "@/lib/managed/fixtures-ops";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { hasActiveDocumentJobForHashEffect } from "@/lib/managed/live/document-job-hash-guard";
 import {
   assertConsoleMemoryEraseAuthorizedEffect,
   markManagedMemoryUploadErasedEffect,
@@ -598,6 +599,29 @@ export const eraseManagedMemorySubjectEffect = (input: {
                   path: notePath,
                   originalRelPath,
                   correlationId: jobId,
+                  isDocumentOriginalStillInUse: async (originalRel, sha256) => {
+                    if (sha256) {
+                      const activeJob = await Effect.runPromise(
+                        hasActiveDocumentJobForHashEffect({ orgId, sha256, env }).pipe(
+                          Effect.catch(() => Effect.succeed(true))
+                        )
+                      );
+                      if (activeJob) return true;
+                    }
+                    const uploads = await Effect.runPromise(
+                      readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
+                        Effect.catch(() => Effect.succeed([] as ManagedMemoryUploadRecord[]))
+                      )
+                    );
+                    return uploads.some(
+                      (u) =>
+                        !u.erased &&
+                        u.notePath !== notePath &&
+                        (u.originalPath?.toLowerCase() === originalRel.toLowerCase() ||
+                          (Boolean(sha256) &&
+                            u.sha256?.trim().toLowerCase() === sha256.toLowerCase()))
+                    );
+                  },
                 });
               })
             )

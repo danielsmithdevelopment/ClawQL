@@ -49,6 +49,15 @@ export type MemoryEraseInput = {
   /** Optional vault-relative original document path, e.g. Documents/<sha256>.pdf */
   originalRelPath?: string;
   correlationId?: string;
+  /**
+   * Optional caller guard consulted before unlinking a shared `Documents/<sha256>.<ext>`
+   * original referenced by the erased note. Return `true` to keep the file (for example,
+   * while an active background document job or upload record still references that hash).
+   */
+  isDocumentOriginalStillInUse?: (
+    originalRel: string,
+    sha256: string
+  ) => Promise<boolean> | boolean;
 };
 
 export type MemoryEraseStores = {
@@ -157,6 +166,7 @@ function causeMessage(cause: Cause.Cause<unknown>): string {
 }
 
 const DOCUMENT_ORIGINAL_REF_RE = /\bDocuments\/[a-f0-9]{64}\.[a-z0-9]{1,12}\b/gi;
+const DOCUMENT_ORIGINAL_SHA_RE = /^Documents\/([a-f0-9]{64})\.[a-z0-9]{1,12}$/i;
 
 function extractDocumentOriginalRefs(text: string): string[] {
   const out = new Set<string>();
@@ -168,7 +178,8 @@ function extractDocumentOriginalRefs(text: string): string[] {
 
 async function deleteUnreferencedDocumentOriginals(
   vault: string,
-  candidates: readonly string[]
+  candidates: readonly string[],
+  isDocumentOriginalStillInUse?: MemoryEraseInput["isDocumentOriginalStillInUse"]
 ): Promise<void> {
   if (candidates.length === 0) return;
   const { listVaultMarkdownRelPaths } = await import("../vault/slug-index.js");
@@ -191,6 +202,17 @@ async function deleteUnreferencedDocumentOriginals(
   }
   for (const originalRel of candidates) {
     if (stillReferenced.has(originalRel.toLowerCase())) continue;
+    if (isDocumentOriginalStillInUse) {
+      const sha = DOCUMENT_ORIGINAL_SHA_RE.exec(originalRel)?.[1]?.toLowerCase() ?? "";
+      let stillInUse: boolean;
+      try {
+        stillInUse = Boolean(await isDocumentOriginalStillInUse(originalRel, sha));
+      } catch {
+        // Conservative fail-safe: if the guard fails, keep the shared original.
+        stillInUse = true;
+      }
+      if (stillInUse) continue;
+    }
     try {
       const absOriginal = resolveVaultPath(vault, originalRel);
       await unlink(absOriginal);
@@ -204,7 +226,8 @@ async function deleteUnreferencedDocumentOriginals(
 async function eraseUnderVaultLock(
   vault: string,
   rel: string,
-  state: EraseLockState
+  state: EraseLockState,
+  isDocumentOriginalStillInUse?: MemoryEraseInput["isDocumentOriginalStillInUse"]
 ): Promise<void> {
   let referencedOriginals: string[] = [];
   try {
@@ -260,7 +283,11 @@ async function eraseUnderVaultLock(
   }
 
   if (referencedOriginals.length > 0) {
-    await deleteUnreferencedDocumentOriginals(vault, referencedOriginals);
+    await deleteUnreferencedDocumentOriginals(
+      vault,
+      referencedOriginals,
+      isDocumentOriginalStillInUse
+    );
   }
 
   if (state.noteId) {
@@ -391,7 +418,10 @@ export function executeMemoryEraseCoreEffect(
 
     const lockExit = yield* Effect.exit(
       Effect.tryPromise({
-        try: () => withVaultWriteLock(vault, () => eraseUnderVaultLock(vault, rel, state)),
+        try: () =>
+          withVaultWriteLock(vault, () =>
+            eraseUnderVaultLock(vault, rel, state, input.isDocumentOriginalStillInUse)
+          ),
         catch: (e) => (e instanceof Error ? e : new Error(String(e))),
       })
     );
