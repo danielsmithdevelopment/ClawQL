@@ -1332,7 +1332,8 @@ jobs:
             src/composition/gateway-auth.postgres.integration.test.ts \
             packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/ledger.postgres.integration.test.ts \
-            packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts
+            packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts \
+            packages/clawql-payments/src/stripe/t29-stores.postgres.integration.test.ts
           (
             cd apps/dashboard &&
             npx vitest run --no-file-parallelism \
@@ -1341,7 +1342,8 @@ jobs:
               src/lib/managed/live/agent-session-journal.postgres.integration.test.ts \
               src/lib/managed/live/t44-two-server.postgres.integration.test.ts \
               src/lib/managed/live/two-server.postgres.integration.test.ts \
-              src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts
+              src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts \
+              src/lib/managed/live/t29-stores.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:

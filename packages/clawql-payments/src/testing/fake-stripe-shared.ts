@@ -9,9 +9,8 @@ import { createHash } from "node:crypto";
 import { Layer } from "effect";
 import { Effect } from "effect";
 import type Stripe from "stripe";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
-import { withPaymentsJsonFileLock } from "../stripe/payments-json-file-lock.js";
 import { StripeClientService } from "../stripe/stripe-client-service.js";
 
 export type FakeStripeLookupMode = "found" | "not_found" | "search_unavailable";
@@ -21,7 +20,7 @@ export function fakeStripeCreatesPath(env: NodeJS.ProcessEnv = process.env): str
 }
 
 async function loadCreates(env: NodeJS.ProcessEnv): Promise<Record<string, string>> {
-  const parsed = await readJsonObjectFile(fakeStripeCreatesPath(env));
+  const parsed = await readJsonObjectFile(fakeStripeCreatesPath(env), env);
   return (parsed as Record<string, string> | null) ?? {};
 }
 
@@ -65,24 +64,28 @@ export function fakeStripeClientLayer(
   ): Promise<Stripe.PaymentIntent> => {
     const key = String(createOpts?.idempotencyKey ?? "").trim();
     if (!key) throw new Error("fake Stripe create requires idempotencyKey");
-    return withPaymentsJsonFileLock(createsPath, async () => {
-      const store = await loadCreates(env);
-      if (!forgetKeys && store[key]) {
-        return {
-          id: store[key],
-          status: "processing",
-          object: "payment_intent",
-        } as Stripe.PaymentIntent;
-      }
-      const id = piIdForKey(`${key}:${Object.keys(store).length}`);
-      store[key] = id;
-      await writeJsonObjectFileAtomic(createsPath, store);
-      return {
-        id,
-        status: "processing",
-        object: "payment_intent",
-      } as Stripe.PaymentIntent;
-    });
+    let id = "";
+    await updateJsonObject(
+      createsPath,
+      (current) => {
+        const store: Record<string, string> = current
+          ? { ...(current as Record<string, string>) }
+          : {};
+        if (!forgetKeys && store[key]) {
+          id = store[key]!;
+          return store;
+        }
+        id = piIdForKey(`${key}:${Object.keys(store).length}`);
+        store[key] = id;
+        return store;
+      },
+      env
+    );
+    return {
+      id,
+      status: "processing",
+      object: "payment_intent",
+    } as Stripe.PaymentIntent;
   };
 
   const search = async (): Promise<Stripe.ApiSearchResultPromise<Stripe.PaymentIntent>> => {
