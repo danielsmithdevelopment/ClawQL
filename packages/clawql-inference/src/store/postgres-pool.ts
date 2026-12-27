@@ -1,5 +1,6 @@
 import pg from "pg";
 import { Context, Effect, Layer } from "effect";
+import { assertInferencePostgresAllowed } from "../policy/hosted-mode.js";
 import { runInferencePostgresMigrationsEffect } from "./postgres-migrations.js";
 
 let pool: pg.Pool | null = null;
@@ -42,6 +43,7 @@ function resolveInferencePoolConfig(env: NodeJS.ProcessEnv = process.env): Infer
 export function getInferencePgPool(env: NodeJS.ProcessEnv = process.env): pg.Pool | null {
   const config = resolveInferencePoolConfig(env);
   if (!config) return null;
+  assertInferencePostgresAllowed(env, "CLAWQL_INFERENCE_DATABASE_URL");
   if (!pool) {
     pool =
       typeof config === "string"

@@ -24,6 +24,7 @@ import { withEntitlementEnforcement } from "./entitlements/enforced-gateway.js";
 import { withTokenEfficiency } from "./efficiency/efficiency-gateway.js";
 import type { CacheIntent } from "./efficiency/types.js";
 import { resolveInferenceEffectiveEnv } from "./policy/manifest.js";
+import { isHostedInferenceMode } from "./policy/hosted-mode.js";
 import { withModelLifecycleHooks } from "./hooks/hooked-gateway.js";
 import type { HookedInferenceGatewayOptions } from "./hooks/hooked-gateway.js";
 
@@ -43,9 +44,15 @@ export interface InferenceRequest {
   correlationId?: string;
   team?: string;
   tenantId?: string;
+  orgId?: string;
+  userId?: string;
   virtualKeyId?: string;
   /** Layer 5 — read vs write cache safety (`auto` infers from message text). */
   cacheIntent?: CacheIntent;
+  /** Never read from or write to semantic cache when true (private/local-only content). */
+  containsPrivateOrLocalOnlyContent?: boolean;
+  /** Explicitly bypass semantic cache read/write for this request. */
+  bypassCache?: boolean;
   maxTokens?: number;
   /** Layer 4 — provider prompt-cache markers (set by TokenEfficiencyGateway). */
   promptCacheEnabled?: boolean;
@@ -177,7 +184,8 @@ function composeInferenceGateway(
       ? inner
       : withFallbackChain(inner, { env, config: options.fallback?.config });
 
-  let semanticOptions = options.semanticCache;
+  const hosted = isHostedInferenceMode(env);
+  let semanticOptions = hosted ? false : options.semanticCache;
   if (semanticOptions !== false && !semanticOptions?.cache) {
     const config = semanticOptions?.config ?? loadSemanticCacheConfig(env);
     if (config.enabled) {
@@ -189,13 +197,15 @@ function composeInferenceGateway(
           threshold: config.threshold,
           ttlMs: config.ttlMs,
           maxEntries: config.maxEntries,
+          requireTenantScope: config.requireTenantScope,
+          env,
         }),
       };
     }
   }
 
   const cached =
-    options.semanticCache === false
+    hosted || semanticOptions === false
       ? withFallback
       : withSemanticCache(withFallback, { env, ...semanticOptions });
   const efficient = withTokenEfficiency(cached, { env });
@@ -237,7 +247,8 @@ export function createInferenceGatewayEffect(
       });
     const inner = new ConfiguredInferenceGateway(providers, env);
 
-    let semanticOptions = resolved.semanticCache;
+    const hosted = isHostedInferenceMode(env);
+    let semanticOptions = hosted ? false : resolved.semanticCache;
     if (semanticOptions !== false && !semanticOptions?.cache) {
       const config = semanticOptions?.config ?? loadSemanticCacheConfig(env);
       if (config.enabled) {

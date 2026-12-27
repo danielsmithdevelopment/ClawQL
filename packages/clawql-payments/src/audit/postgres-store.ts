@@ -136,9 +136,20 @@ export class PostgresPaymentAuditStore implements PaymentAuditStore {
   }
 }
 
+function envTruthy(raw: string | undefined): boolean {
+  const v = (raw ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
 export function createPostgresPaymentAuditStore(
   env: NodeJS.ProcessEnv = process.env
 ): PostgresPaymentAuditStore | null {
+  if (envTruthy(env.CLAWQL_MANAGED_MULTI_TENANT)) {
+    throw new Error(
+      "CLAWQL_PAYMENTS_AUDIT_STORE=postgres (clawql_payments_audit / clawql_payments_audit_meta) " +
+        "is refused in hosted multi-tenant mode (CLAWQL_MANAGED_MULTI_TENANT=1): tables lack org_id isolation."
+    );
+  }
   const pool = getPaymentsAuditPgPool(env);
   if (!pool) return null;
   registerPaymentsAuditPoolShutdownHooks();

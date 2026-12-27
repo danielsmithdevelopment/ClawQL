@@ -1,6 +1,7 @@
 import type { InferenceListQuery, InferenceRecord, InferenceStore, SpendRow } from "./types.js";
 
 function matchesQuery(record: InferenceRecord, query: InferenceListQuery): boolean {
+  if (query.orgId !== undefined && (record.orgId ?? "") !== query.orgId.trim()) return false;
   if (query.modelId && record.modelId !== query.modelId) return false;
   if (query.provider && record.provider !== query.provider) return false;
   if (query.tier && record.tier !== query.tier) return false;
@@ -26,19 +27,29 @@ export class InMemoryInferenceStore implements InferenceStore {
     return query.limit ? sorted.slice(0, query.limit) : sorted;
   }
 
-  async getByCorrelationId(correlationId: string): Promise<InferenceRecord[]> {
-    return sortNewestFirst(this.records.filter((r) => r.correlationId === correlationId));
+  async getByCorrelationId(correlationId: string, orgId?: string): Promise<InferenceRecord[]> {
+    const scopeOrg = orgId?.trim();
+    return sortNewestFirst(
+      this.records.filter(
+        (r) =>
+          r.correlationId === correlationId &&
+          (scopeOrg === undefined || (r.orgId ?? "") === scopeOrg)
+      )
+    );
   }
 
   async spendRollup(
     options: {
       since?: Date;
       groupBy?: import("./types.js").SpendGroupBy;
+      orgId?: string;
     } = {}
   ): Promise<SpendRow[]> {
     const groupBy = options.groupBy ?? "model";
+    const scopeOrg = options.orgId?.trim();
     const rows = new Map<string, SpendRow>();
     for (const record of this.records) {
+      if (scopeOrg !== undefined && (record.orgId ?? "") !== scopeOrg) continue;
       if (options.since && new Date(record.timestamp) < options.since) continue;
       const key =
         groupBy === "provider"

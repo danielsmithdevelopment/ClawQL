@@ -19,6 +19,7 @@ import {
   type PendingExecutionRecord,
   type PendingExecutionStatus,
 } from "./pending-execution-types.js";
+import { resolvePendingOrgId } from "./pending-org.js";
 
 const DIR_MODE = 0o700;
 
@@ -59,6 +60,7 @@ WHERE execution_id = ?
   AND status = 'approved'
   AND args_hash = ?
   AND expires_at_ms > ?
+  AND org_id = ?
 RETURNING execution_id
 `.trim();
 
@@ -104,6 +106,7 @@ function openDbOnce(home: string): DatabaseSyncInstance {
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS pending_executions (
       execution_id TEXT PRIMARY KEY,
+      org_id TEXT NOT NULL DEFAULT '',
       payload_json TEXT NOT NULL,
       status TEXT NOT NULL,
       args_hash TEXT NOT NULL,
@@ -115,6 +118,15 @@ function openDbOnce(home: string): DatabaseSyncInstance {
     );
     CREATE INDEX IF NOT EXISTS idx_pending_status ON pending_executions(status);
   `);
+    const cols = db.prepare(`PRAGMA table_info(pending_executions)`).all() as Array<{
+      name?: string;
+    }>;
+    if (!cols.some((c) => c.name === "org_id")) {
+      db.exec(`ALTER TABLE pending_executions ADD COLUMN org_id TEXT NOT NULL DEFAULT '';`);
+    }
+    db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_pending_org_status ON pending_executions(org_id, status);`
+    );
   } catch (cause) {
     try {
       db.close();
@@ -143,6 +155,7 @@ function rowToRecord(payloadJson: string): PendingExecutionRecord {
   const raw = JSON.parse(payloadJson) as PendingExecutionRecord;
   return {
     ...raw,
+    orgId: raw.orgId ?? null,
     where: raw.where ?? null,
     consumedAt: raw.consumedAt ?? null,
     consumedBy: raw.consumedBy ?? null,
@@ -152,16 +165,29 @@ function rowToRecord(payloadJson: string): PendingExecutionRecord {
   };
 }
 
-function upsertRecord(db: DatabaseSyncInstance, record: PendingExecutionRecord): void {
+function upsertRecord(
+  db: DatabaseSyncInstance,
+  record: PendingExecutionRecord,
+  orgId: string
+): void {
   const expiresAtMs = Date.parse(record.expiresAt);
   const updatedAt = new Date().toISOString();
-  const payload = JSON.stringify(record);
+  const stamped: PendingExecutionRecord = orgId ? { ...record, orgId } : record;
+  const payload = JSON.stringify(stamped);
+  const existing = db
+    .prepare(`SELECT org_id FROM pending_executions WHERE execution_id = ?`)
+    .get(stamped.executionId) as { org_id: string } | undefined;
+  if (existing && existing.org_id !== orgId) {
+    throw new Error(
+      `Cross-tenant write refused for pending_executions executionId=${stamped.executionId}`
+    );
+  }
   db.prepare(
     `
     INSERT INTO pending_executions (
-      execution_id, payload_json, status, args_hash, expires_at_ms,
+      execution_id, org_id, payload_json, status, args_hash, expires_at_ms,
       consumed_at, consumed_by, last_error, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(execution_id) DO UPDATE SET
       payload_json = excluded.payload_json,
       status = excluded.status,
@@ -173,28 +199,33 @@ function upsertRecord(db: DatabaseSyncInstance, record: PendingExecutionRecord):
       updated_at = excluded.updated_at
   `
   ).run(
-    record.executionId,
+    stamped.executionId,
+    orgId,
     payload,
-    record.status,
-    record.argsHash,
+    stamped.status,
+    stamped.argsHash,
     Number.isFinite(expiresAtMs) ? expiresAtMs : 0,
-    record.consumedAt,
-    record.consumedBy,
-    record.lastError,
+    stamped.consumedAt,
+    stamped.consumedBy,
+    stamped.lastError,
     updatedAt
   );
 }
 
 export const readPendingSqliteEffect = (
   executionId: string,
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.try({
     try: () => {
+      const scopeOrgId = resolvePendingOrgId({ home, orgId });
       const db = openDb(home);
       const row = db
-        .prepare(`SELECT payload_json FROM pending_executions WHERE execution_id = ?`)
-        .get(executionId) as { payload_json: string } | undefined;
+        .prepare(
+          `SELECT payload_json FROM pending_executions WHERE execution_id = ? AND org_id = ?`
+        )
+        .get(executionId, scopeOrgId) as { payload_json: string } | undefined;
       return row ? rowToRecord(row.payload_json) : null;
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -202,12 +233,14 @@ export const readPendingSqliteEffect = (
 
 export const writePendingSqliteEffect = (
   record: PendingExecutionRecord,
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<string, Error> =>
   Effect.try({
     try: () => {
+      const scopeOrgId = resolvePendingOrgId({ home, orgId: orgId ?? record.orgId });
       const db = openDb(home);
-      upsertRecord(db, record);
+      upsertRecord(db, record, scopeOrgId);
       return pendingSqlitePath(home);
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -223,10 +256,11 @@ export const updatePendingSqliteStatusEffect = (
     readonly consumedAt?: string | null;
     readonly consumedBy?: string | null;
   },
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<PendingExecutionRecord, Error> =>
   Effect.gen(function* () {
-    const existing = yield* readPendingSqliteEffect(executionId, home);
+    const existing = yield* readPendingSqliteEffect(executionId, home, orgId);
     if (!existing) {
       return yield* Effect.fail(new Error(`Unknown executionId: ${executionId}`));
     }
@@ -239,7 +273,7 @@ export const updatePendingSqliteStatusEffect = (
       consumedAt: patch.consumedAt !== undefined ? patch.consumedAt : existing.consumedAt,
       consumedBy: patch.consumedBy !== undefined ? patch.consumedBy : existing.consumedBy,
     };
-    yield* writePendingSqliteEffect(next, home);
+    yield* writePendingSqliteEffect(next, home, orgId);
     return next;
   });
 
@@ -252,10 +286,12 @@ export type TryConsumeApprovedInput = {
 export const tryConsumeApprovedSqliteEffect = (
   executionId: string,
   input: TryConsumeApprovedInput,
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.try({
     try: () => {
+      const scopeOrgId = resolvePendingOrgId({ home, orgId });
       const nowMs = input.nowMs ?? Date.now();
       const consumedAt = new Date(nowMs).toISOString();
       const consumedBy = input.consumedBy?.trim() || `pid:${process.pid}`;
@@ -266,15 +302,24 @@ export const tryConsumeApprovedSqliteEffect = (
           db.exec("BEGIN IMMEDIATE");
           const hit = db
             .prepare(CONSUME_SQL)
-            .get(consumedAt, consumedBy, consumedAt, executionId, input.argsHash, nowMs) as
-            { execution_id: string } | undefined;
+            .get(
+              consumedAt,
+              consumedBy,
+              consumedAt,
+              executionId,
+              input.argsHash,
+              nowMs,
+              scopeOrgId
+            ) as { execution_id: string } | undefined;
           if (!hit) {
             db.exec("ROLLBACK");
             return null;
           }
           const row = db
-            .prepare(`SELECT payload_json FROM pending_executions WHERE execution_id = ?`)
-            .get(executionId) as { payload_json: string };
+            .prepare(
+              `SELECT payload_json FROM pending_executions WHERE execution_id = ? AND org_id = ?`
+            )
+            .get(executionId, scopeOrgId) as { payload_json: string };
           const existing = rowToRecord(row.payload_json);
           const next: PendingExecutionRecord = {
             ...existing,
@@ -284,8 +329,8 @@ export const tryConsumeApprovedSqliteEffect = (
             lastError: null,
           };
           db.prepare(
-            `UPDATE pending_executions SET payload_json = ?, updated_at = ? WHERE execution_id = ?`
-          ).run(JSON.stringify(next), consumedAt, executionId);
+            `UPDATE pending_executions SET payload_json = ?, updated_at = ? WHERE execution_id = ? AND org_id = ?`
+          ).run(JSON.stringify(next), consumedAt, executionId, scopeOrgId);
           db.exec("COMMIT");
           return next;
         } catch (e) {
@@ -311,16 +356,20 @@ export const tryConsumeApprovedSqliteEffect = (
 export const tryClaimOutcomeUnknownRedriveSqliteEffect = (
   executionId: string,
   claimedBy: string,
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.try({
     try: () => {
+      const scopeOrgId = resolvePendingOrgId({ home, orgId });
       const db = openDb(home);
       db.exec("BEGIN IMMEDIATE");
       try {
         const row = db
-          .prepare(`SELECT payload_json FROM pending_executions WHERE execution_id = ?`)
-          .get(executionId) as { payload_json: string } | undefined;
+          .prepare(
+            `SELECT payload_json FROM pending_executions WHERE execution_id = ? AND org_id = ?`
+          )
+          .get(executionId, scopeOrgId) as { payload_json: string } | undefined;
         if (!row) {
           db.exec("ROLLBACK");
           return null;
@@ -333,8 +382,8 @@ export const tryClaimOutcomeUnknownRedriveSqliteEffect = (
           return null;
         }
         db.prepare(
-          `UPDATE pending_executions SET payload_json = ?, updated_at = ? WHERE execution_id = ?`
-        ).run(JSON.stringify(next), now, executionId);
+          `UPDATE pending_executions SET payload_json = ?, updated_at = ? WHERE execution_id = ? AND org_id = ?`
+        ).run(JSON.stringify(next), now, executionId, scopeOrgId);
         db.exec("COMMIT");
         return next;
       } catch (e) {
@@ -350,14 +399,18 @@ export const tryClaimOutcomeUnknownRedriveSqliteEffect = (
   });
 
 export const listPendingSqliteIdsEffect = (
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<readonly string[], Error> =>
   Effect.try({
     try: () => {
+      const scopeOrgId = resolvePendingOrgId({ home, orgId });
       const db = openDb(home);
       const rows = db
-        .prepare(`SELECT execution_id FROM pending_executions ORDER BY execution_id`)
-        .all() as { execution_id: string }[];
+        .prepare(
+          `SELECT execution_id FROM pending_executions WHERE org_id = ? ORDER BY execution_id`
+        )
+        .all(scopeOrgId) as { execution_id: string }[];
       return rows.map((r) => r.execution_id);
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -365,13 +418,15 @@ export const listPendingSqliteIdsEffect = (
 
 export const deletePendingSqliteEffect = (
   executionId: string,
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<void, Error> =>
   Effect.try({
     try: () => {
+      const scopeOrgId = resolvePendingOrgId({ home, orgId });
       openDb(home)
-        .prepare(`DELETE FROM pending_executions WHERE execution_id = ?`)
-        .run(executionId);
+        .prepare(`DELETE FROM pending_executions WHERE execution_id = ? AND org_id = ?`)
+        .run(executionId, scopeOrgId);
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });

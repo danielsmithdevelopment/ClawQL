@@ -382,7 +382,7 @@ describe("regulated gRPC wire (D6a G0–G5)", () => {
         expect(parkJson.executionId).toMatch(/^pex_/);
 
         const { loadPendingExecution } = await import("clawql-api");
-        const pending = await loadPendingExecution(parkJson.executionId!, home);
+        const pending = await loadPendingExecution(parkJson.executionId!, home, tenantT);
         expect(pending?.status).toBe("pending");
 
         const auditRes = await fetch(`http://127.0.0.1:${auditPort}/entries`, {
@@ -463,7 +463,7 @@ describe("regulated gRPC wire (D6a G0–G5)", () => {
         expect(resumeJson.error ?? resumeText).toMatch(/decline-only|cannot self-approve/i);
 
         const { loadPendingExecution } = await import("clawql-api");
-        const still = await loadPendingExecution(executionId, home);
+        const still = await loadPendingExecution(executionId, home, tenantT);
         expect(still?.status).toBe("pending");
 
         const auditRes = await fetch(`http://127.0.0.1:${auditPort}/entries`, {

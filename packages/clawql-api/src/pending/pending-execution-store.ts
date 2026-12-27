@@ -222,22 +222,28 @@ function fileTryConsume(
 
 export const readPendingExecutionEffect = (
   executionId: string,
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<PendingExecutionRecord | null, Error> => {
   const backend = pendingStoreBackend();
-  if (backend === "postgres") return readPendingPostgresEffect(executionId);
-  if (backend === "sqlite") return readPendingSqliteEffect(executionId, home);
+  if (backend === "postgres") {
+    return readPendingPostgresEffect(executionId, process.env, { home, orgId });
+  }
+  if (backend === "sqlite") return readPendingSqliteEffect(executionId, home, orgId);
   return readFilePending(executionId, home);
 };
 
 export const writePendingExecutionEffect = (
   record: PendingExecutionRecord,
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<string, Error> => {
   const normalized = normalizeRecord(record);
   const backend = pendingStoreBackend();
-  if (backend === "postgres") return writePendingPostgresEffect(normalized);
-  if (backend === "sqlite") return writePendingSqliteEffect(normalized, home);
+  if (backend === "postgres") {
+    return writePendingPostgresEffect(normalized, process.env, { home, orgId });
+  }
+  if (backend === "sqlite") return writePendingSqliteEffect(normalized, home, orgId);
   return writeFilePending(normalized, home);
 };
 
@@ -251,11 +257,14 @@ export const updatePendingStatusEffect = (
     readonly consumedAt?: string | null;
     readonly consumedBy?: string | null;
   },
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<PendingExecutionRecord, Error> => {
   const backend = pendingStoreBackend();
-  if (backend === "postgres") return updatePendingPostgresStatusEffect(executionId, patch);
-  if (backend === "sqlite") return updatePendingSqliteStatusEffect(executionId, patch, home);
+  if (backend === "postgres") {
+    return updatePendingPostgresStatusEffect(executionId, patch, process.env, { home, orgId });
+  }
+  if (backend === "sqlite") return updatePendingSqliteStatusEffect(executionId, patch, home, orgId);
   return fileUpdateStatus(executionId, patch, home);
 };
 
@@ -266,20 +275,26 @@ export const updatePendingStatusEffect = (
 export const tryConsumeApprovedEffect = (
   executionId: string,
   input: TryConsumeApprovedInput,
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<PendingExecutionRecord | null, Error> => {
   const backend = pendingStoreBackend();
-  if (backend === "postgres") return tryConsumeApprovedPostgresEffect(executionId, input);
-  if (backend === "sqlite") return tryConsumeApprovedSqliteEffect(executionId, input, home);
+  if (backend === "postgres") {
+    return tryConsumeApprovedPostgresEffect(executionId, input, process.env, { home, orgId });
+  }
+  if (backend === "sqlite") {
+    return tryConsumeApprovedSqliteEffect(executionId, input, home, orgId);
+  }
   return fileTryConsume(executionId, input, home);
 };
 
 export const listPendingExecutionIdsEffect = (
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<readonly string[], Error> => {
   const backend = pendingStoreBackend();
-  if (backend === "postgres") return listPendingPostgresIdsEffect();
-  if (backend === "sqlite") return listPendingSqliteIdsEffect(home);
+  if (backend === "postgres") return listPendingPostgresIdsEffect(process.env, { home, orgId });
+  if (backend === "sqlite") return listPendingSqliteIdsEffect(home, orgId);
   return Effect.tryPromise({
     try: async () => {
       const dir = getPendingExecutionsDir(home);
@@ -299,11 +314,14 @@ export const listPendingExecutionIdsEffect = (
 
 export const deletePendingExecutionEffect = (
   executionId: string,
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<void, Error> => {
   const backend = pendingStoreBackend();
-  if (backend === "postgres") return deletePendingPostgresEffect(executionId);
-  if (backend === "sqlite") return deletePendingSqliteEffect(executionId, home);
+  if (backend === "postgres") {
+    return deletePendingPostgresEffect(executionId, process.env, { home, orgId });
+  }
+  if (backend === "sqlite") return deletePendingSqliteEffect(executionId, home, orgId);
   return Effect.tryPromise({
     try: async () => {
       try {
@@ -333,6 +351,9 @@ export {
   POSTGRES_CONSUME_SQL,
   pendingDatabaseUrl,
   resetPendingPostgresPoolForTests,
+  setPendingPostgresPoolForTests,
+  type PendingPgPool,
+  type PendingPgPoolClient,
 } from "./pending-execution-postgres.js";
 export { pendingStoreBackend, requiresSharedPendingPostgres } from "./pending-store-backend.js";
 
@@ -344,15 +365,19 @@ export { pendingStoreBackend, requiresSharedPendingPostgres } from "./pending-st
 export const tryClaimOutcomeUnknownRedriveEffect = (
   executionId: string,
   claimedBy: string,
-  home = resolveClawqlHome()
+  home = resolveClawqlHome(),
+  orgId?: string
 ): Effect.Effect<PendingExecutionRecord | null, Error> => {
   const backend = pendingStoreBackend();
 
   if (backend === "postgres") {
-    return tryClaimOutcomeUnknownRedrivePostgresEffect(executionId, claimedBy);
+    return tryClaimOutcomeUnknownRedrivePostgresEffect(executionId, claimedBy, process.env, {
+      home,
+      orgId,
+    });
   }
   if (backend === "sqlite") {
-    return tryClaimOutcomeUnknownRedriveSqliteEffect(executionId, claimedBy, home);
+    return tryClaimOutcomeUnknownRedriveSqliteEffect(executionId, claimedBy, home, orgId);
   }
 
   return Effect.tryPromise({

@@ -8,7 +8,11 @@
 import pg from "pg";
 import { Effect } from "effect";
 import { runPostgresHybridMemoryMigrationsEffect } from "../db/postgres-migrations.js";
-import { aggregateScoresToDocumentBest, type VectorRankedRow } from "../embedding/embedding.js";
+import {
+  aggregateScoresToDocumentBest,
+  assertHostedMemoryVectorBackendAllowed,
+  type VectorRankedRow,
+} from "../embedding/embedding.js";
 import { MemoryError } from "../effect/memory-errors.js";
 import { memoryFromPromise } from "../effect/memory-effect-utils.js";
 import { isMemoryMultiTenantMode } from "../vault/config.js";
@@ -16,8 +20,9 @@ import { isMemoryMultiTenantMode } from "../vault/config.js";
 let pool: pg.Pool | null = null;
 let shutdownHooksRegistered = false;
 
-export function getPostgresVectorPool(): pg.Pool | null {
-  const url = process.env.CLAWQL_VECTOR_DATABASE_URL?.trim();
+export function getPostgresVectorPool(env: NodeJS.ProcessEnv = process.env): pg.Pool | null {
+  assertHostedMemoryVectorBackendAllowed(env);
+  const url = env.CLAWQL_VECTOR_DATABASE_URL?.trim() || env.CLAWQL_MEMORY_PG_URL?.trim();
   if (!url) return null;
   if (!pool) {
     pool = new pg.Pool({ connectionString: url, max: 8 });

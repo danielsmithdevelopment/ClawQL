@@ -118,4 +118,59 @@ describe.skipIf(!dbUrl)("postgres multi-process shared-store consume", () => {
     expect(after?.redriveClaimedAt).toBeTruthy();
     expect(after?.status).toBe("outcome_unknown");
   }, 60_000);
+
+  it("isolates Company A and Company B pending_executions rows strictly by org_id in live Postgres", async () => {
+    process.env.CLAWQL_PENDING_STORE = "postgres";
+    process.env.CLAWQL_PENDING_DATABASE_URL = dbUrl!;
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    await resetPendingPostgresPoolForTests();
+
+    try {
+      const { listPendingExecutionIdsEffect } = await import("./pending-execution-store.js");
+      const { Effect } = await import("effect");
+
+      const parkedA = await parkMandateExecute({
+        operationId: "deleteWidget",
+        args: { id: "w-org-a" },
+        orgId: "org-alpha",
+        home: "/tmp/clawql/orgs/org-alpha",
+        risk: {
+          level: "HIGH",
+          policy: "mandate",
+          source: "spec-default",
+          reason: "HTTP DELETE",
+        },
+      });
+      await decidePendingExecution(parkedA.executionId, "approve", {
+        home: "/tmp/clawql/orgs/org-alpha",
+        approvedBy: { kind: "operator", id: "op-alpha" },
+      });
+
+      // Org Beta cannot list, read, or consume Org Alpha's execution
+      const betaIds = await Effect.runPromise(
+        listPendingExecutionIdsEffect("/tmp/clawql/orgs/org-beta")
+      );
+      expect(betaIds).not.toContain(parkedA.executionId);
+
+      const betaRead = await loadPendingExecution(parkedA.executionId, "/tmp/clawql/orgs/org-beta");
+      expect(betaRead).toBeNull();
+
+      const betaConsume = await tryConsumeApprovedMandate({
+        executionId: parkedA.executionId,
+        argsHash: parkedA.argsHash,
+        home: "/tmp/clawql/orgs/org-beta",
+      });
+      expect(betaConsume).toBeNull();
+
+      // Org Alpha still sees and consumes its own execution
+      const alphaConsume = await tryConsumeApprovedMandate({
+        executionId: parkedA.executionId,
+        argsHash: parkedA.argsHash,
+        home: "/tmp/clawql/orgs/org-alpha",
+      });
+      expect(alphaConsume?.status).toBe("outcome_unknown");
+    } finally {
+      delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+    }
+  }, 60_000);
 });
