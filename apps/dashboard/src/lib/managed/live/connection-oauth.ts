@@ -17,10 +17,9 @@ import {
   type AuthFlowState,
   type StoredOAuthToken,
 } from "clawql-auth";
-import { writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 import { createHash, randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { accessTokenAuthTimeSec, recentAuthSatisfied } from "@/lib/managed/approve-webauthn";
@@ -132,47 +131,65 @@ function oauthClientConfig(
   return null;
 }
 
-async function readPending(home: string): Promise<OAuthPendingFile> {
-  try {
-    const raw = await readFile(join(home, "Connections", "oauth-pending.json"), "utf8");
-    return JSON.parse(raw) as OAuthPendingFile;
-  } catch (e: unknown) {
-    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return emptyPending();
-    throw e;
-  }
+function parsePending(parsed: Record<string, unknown> | null): OAuthPendingFile {
+  if (!parsed) return emptyPending();
+  const raw = parsed as Partial<OAuthPendingFile>;
+  const flows =
+    raw.flows && typeof raw.flows === "object" && !Array.isArray(raw.flows)
+      ? { ...(raw.flows as OAuthPendingFile["flows"]) }
+      : {};
+  return { version: 1, flows };
 }
 
-function createFileAuthFlowPersistence(home: string): AuthFlowPersistence {
+async function readPending(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<OAuthPendingFile> {
+  const parsed = await readJsonObjectFile(join(home, "Connections", "oauth-pending.json"), env);
+  return parsePending(parsed);
+}
+
+function createFileAuthFlowPersistence(
+  home: string,
+  env: NodeJS.ProcessEnv = process.env
+): AuthFlowPersistence {
+  const path = join(home, "Connections", "oauth-pending.json");
   return {
     storeFlowState: (state, data) =>
       Effect.tryPromise({
         try: async () => {
-          const file = await readPending(home);
-          // AuthFlowState only — session binding fields are written by startEffect wrapper.
-          const next: OAuthPendingFile = {
-            version: 1,
-            flows: {
-              ...file.flows,
-              [state]: {
-                ...data,
-                orgId: (data as { orgId?: string }).orgId ?? "",
-                userId: (data as { userId?: string }).userId ?? "",
-                sessionFingerprint:
-                  (data as { sessionFingerprint?: string }).sessionFingerprint ?? "",
-                ownership: (data as { ownership?: "org" | "personal" }).ownership ?? "org",
-                handle: (data as { handle?: string }).handle,
-                accountId: (data as { accountId?: string }).accountId,
-              },
+          await updateJsonObject(
+            path,
+            (parsed) => {
+              const file = parsePending(parsed);
+              // AuthFlowState only — session binding fields are written by startEffect wrapper.
+              const next: OAuthPendingFile = {
+                version: 1,
+                flows: {
+                  ...file.flows,
+                  [state]: {
+                    ...data,
+                    orgId: (data as { orgId?: string }).orgId ?? "",
+                    userId: (data as { userId?: string }).userId ?? "",
+                    sessionFingerprint:
+                      (data as { sessionFingerprint?: string }).sessionFingerprint ?? "",
+                    ownership: (data as { ownership?: "org" | "personal" }).ownership ?? "org",
+                    handle: (data as { handle?: string }).handle,
+                    accountId: (data as { accountId?: string }).accountId,
+                  },
+                },
+              };
+              return next as unknown as Record<string, unknown>;
             },
-          };
-          await writeJsonObjectFileAtomic(join(home, "Connections", "oauth-pending.json"), next);
+            env
+          );
         },
         catch: (cause) => cause,
       }),
     getFlowState: (state) =>
       Effect.tryPromise({
         try: async () => {
-          const file = await readPending(home);
+          const file = await readPending(home, env);
           return file.flows[state] ?? null;
         },
         catch: (cause) => cause,
@@ -180,13 +197,16 @@ function createFileAuthFlowPersistence(home: string): AuthFlowPersistence {
     deleteFlowState: (state) =>
       Effect.tryPromise({
         try: async () => {
-          const file = await readPending(home);
-          const flows = { ...file.flows };
-          delete flows[state];
-          await writeJsonObjectFileAtomic(join(home, "Connections", "oauth-pending.json"), {
-            version: 1,
-            flows,
-          });
+          await updateJsonObject(
+            path,
+            (parsed) => {
+              const file = parsePending(parsed);
+              const flows = { ...file.flows };
+              delete flows[state];
+              return { version: 1, flows };
+            },
+            env
+          );
         },
         catch: (cause) => cause,
       }),
@@ -275,7 +295,7 @@ export const startConnectionOAuthEffect = (input: {
 
     const redirectUri = connectionOAuthRedirectUri(env);
     const fingerprint = sessionFingerprint(input.session);
-    const persistence = createFileAuthFlowPersistence(home);
+    const persistence = createFileAuthFlowPersistence(home, env);
 
     // Wrap storeFlowState to inject session binding.
     const boundPersistence: AuthFlowPersistence = {
@@ -336,7 +356,7 @@ export const completeConnectionOAuthEffect = (input: {
     );
 
     const pending = yield* Effect.tryPromise({
-      try: () => readPending(home),
+      try: () => readPending(home, env),
       catch: (cause) =>
         new ConnectionAccountsError(
           cause instanceof Error ? cause.message : String(cause),
@@ -380,14 +400,14 @@ export const completeConnectionOAuthEffect = (input: {
 
     const ageMs = Date.now() - flowState.createdAtMs;
     if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > OAUTH_PENDING_STATE_TTL_MS) {
-      const persistenceEarly = createFileAuthFlowPersistence(home);
+      const persistenceEarly = createFileAuthFlowPersistence(home, env);
       yield* persistenceEarly.deleteFlowState(input.state).pipe(Effect.catch(() => Effect.void));
       return yield* Effect.fail(
         new ConnectionAccountsError("Invalid or expired OAuth state", 400, "invalid_state")
       );
     }
 
-    const persistence = createFileAuthFlowPersistence(home);
+    const persistence = createFileAuthFlowPersistence(home, env);
     // Memory setOAuthToken no-op — we persist via upsertOAuthConnectionAccountEffect.
     const mem = createMemoryAuthFlowPersistence();
     const hybrid: AuthFlowPersistence = {

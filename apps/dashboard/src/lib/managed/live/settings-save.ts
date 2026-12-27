@@ -1,7 +1,7 @@
 /**
  * Persist org Settings general fields under org-scoped $CLAWQL_HOME.
  */
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { liveConsoleAddress } from "@/lib/managed/live/settings";
@@ -108,8 +108,8 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredSetti
   };
 }
 
-async function readStored(path: string): Promise<StoredSettings | null> {
-  const parsed = await readJsonObjectFile(path);
+async function readStored(path: string, env?: NodeJS.ProcessEnv): Promise<StoredSettings | null> {
+  const parsed = await readJsonObjectFile(path, env);
   if (!parsed) return null;
   return parseStored(path, parsed);
 }
@@ -120,9 +120,10 @@ export const loadStoredSettingsEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<StoredSettings | null, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* resolveSettingsPathEffect(input);
     return yield* Effect.tryPromise({
-      try: () => readStored(path),
+      try: () => readStored(path, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });
@@ -135,33 +136,42 @@ export const saveManagedSettingsEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const path = yield* resolveSettingsPathEffect({ orgId: input.session.orgId, env });
-    // Fail closed: unreadable / corrupt existing file must not be treated as empty.
-    const existing = yield* loadStoredSettingsEffect({ orgId: input.session.orgId, env });
-    const next: StoredSettings = {
-      version: 1,
-      name:
-        (
-          input.patch.name ??
-          existing?.name ??
-          input.session.orgName ??
-          "Your organization"
-        ).trim() || "Your organization",
-      timeZone: (input.patch.timeZone ?? existing?.timeZone ?? "UTC").trim() || "UTC",
-      securityContact: (
-        input.patch.securityContact ??
-        existing?.securityContact ??
-        input.session.email ??
-        ""
-      ).trim(),
-      idleTimeoutMinutes: input.patch.idleTimeoutMinutes ?? existing?.idleTimeoutMinutes,
-      maxSessionMinutes: input.patch.maxSessionMinutes ?? existing?.maxSessionMinutes,
-      agentChatRequireOrgVaultCredentials:
-        input.patch.agentChatRequireOrgVaultCredentials ??
-        existing?.agentChatRequireOrgVaultCredentials,
-      updatedAt: new Date().toISOString(),
-    };
-    yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, next, { mode: 0o600 }),
+    const next = yield* Effect.tryPromise({
+      try: async () => {
+        let saved!: StoredSettings;
+        await updateJsonObject(
+          path,
+          (parsed) => {
+            const existing = parsed ? parseStored(path, parsed) : null;
+            saved = {
+              version: 1,
+              name:
+                (
+                  input.patch.name ??
+                  existing?.name ??
+                  input.session.orgName ??
+                  "Your organization"
+                ).trim() || "Your organization",
+              timeZone: (input.patch.timeZone ?? existing?.timeZone ?? "UTC").trim() || "UTC",
+              securityContact: (
+                input.patch.securityContact ??
+                existing?.securityContact ??
+                input.session.email ??
+                ""
+              ).trim(),
+              idleTimeoutMinutes: input.patch.idleTimeoutMinutes ?? existing?.idleTimeoutMinutes,
+              maxSessionMinutes: input.patch.maxSessionMinutes ?? existing?.maxSessionMinutes,
+              agentChatRequireOrgVaultCredentials:
+                input.patch.agentChatRequireOrgVaultCredentials ??
+                existing?.agentChatRequireOrgVaultCredentials,
+              updatedAt: new Date().toISOString(),
+            };
+            return saved as unknown as Record<string, unknown>;
+          },
+          env
+        );
+        return saved;
+      },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     yield* appendManagedAuditRuntimeEffect({

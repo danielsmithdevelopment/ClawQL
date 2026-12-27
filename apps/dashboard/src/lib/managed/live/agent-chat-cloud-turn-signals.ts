@@ -104,11 +104,15 @@ export const setCloudTurnStopRequestedEffect = (input: {
     const now = input.at ?? new Date().toISOString();
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => ({
-          sessionId: input.sessionId,
-          heartbeatAt: typeof current?.heartbeatAt === "string" ? current.heartbeatAt : now,
-          turnStopRequestedAt: now,
-        })),
+        updateJsonObject(
+          path,
+          (current) => ({
+            sessionId: input.sessionId,
+            heartbeatAt: typeof current?.heartbeatAt === "string" ? current.heartbeatAt : now,
+            turnStopRequestedAt: now,
+          }),
+          input.env
+        ),
       catch: toError,
     });
   });
@@ -122,7 +126,7 @@ export const clearCloudTurnSignalEffect = (input: {
     const path = yield* recordPathEffect(input).pipe(Effect.orElseSucceed(() => ""));
     if (!path) return;
     yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, { cleared: true }),
+      try: () => writeJsonObjectFileAtomic(path, { cleared: true }, { env: input.env }),
       catch: () => undefined,
     }).pipe(Effect.orElseSucceed(() => undefined));
   });
