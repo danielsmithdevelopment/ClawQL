@@ -299,4 +299,30 @@ describe("T31 Step 2 — Launch alert rules, runbook links, and live firing veri
       expect(firing).toEqual([scenario.expectedAlert]);
     });
   }
+
+  it("fires absent() alerts for sign-in, database, NATS, Vault, and backup age when metrics are completely missing", async () => {
+    const rulesFile = await Effect.runPromise(loadObservabilityAlertRulesEffect(launchAlertsPath));
+    const evaluated = await Effect.runPromise(
+      evaluateLaunchAlertsEffect({
+        rulesFile,
+        beforeMetricsText: "",
+        afterMetricsText: "",
+        windowSeconds: 300,
+      })
+    );
+
+    const firing = evaluated
+      .filter((r) => r.firing)
+      .map((r) => r.alert)
+      .sort();
+    expect(firing).toEqual(
+      [
+        "ClawQLBackupTooOld",
+        "ClawQLDatabaseDown",
+        "ClawQLNatsDown",
+        "ClawQLSignInDown",
+        "ClawQLVaultDownOrSealed",
+      ].sort()
+    );
+  });
 });

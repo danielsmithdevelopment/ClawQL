@@ -32,6 +32,8 @@ export const OPS09_SLOS = {
   consoleP95MsMax: 500,
   gatewayP95MsMax: 300,
   errorRateMax: 0.005, // 0.5%
+  runnerPollMaxMsMax: 35_000, // real runners time out at 40s
+  chatFirstOutputMaxMsMax: 2_000, // first SSE output must arrive under 2s
 };
 
 export function percentile(sortedValues, p) {
@@ -88,6 +90,14 @@ export function evaluateOps09Slos(report) {
   if (report.phase2.errorRate >= OPS09_SLOS.errorRateMax) {
     failures.push(`Phase 2 runner error rate ${(report.phase2.errorRate * 100).toFixed(3)}% >= 0.5%`);
   }
+  if (
+    report.phase2.latency &&
+    report.phase2.latency.maxMs > OPS09_SLOS.runnerPollMaxMsMax
+  ) {
+    failures.push(
+      `Phase 2 max runner poll ${report.phase2.latency.maxMs}ms > ${OPS09_SLOS.runnerPollMaxMsMax}ms`
+    );
+  }
   if (report.phase3.openTerminals < report.config.terminals) {
     failures.push(
       `Open terminals (${report.phase3.openTerminals}) < target (${report.config.terminals})`
@@ -106,6 +116,14 @@ export function evaluateOps09Slos(report) {
   if (report.phase4.errorRate >= OPS09_SLOS.errorRateMax) {
     failures.push(
       `Phase 4 streaming chat error rate ${(report.phase4.errorRate * 100).toFixed(3)}% >= 0.5%`
+    );
+  }
+  if (
+    report.phase4.ttfe &&
+    report.phase4.ttfe.maxMs > OPS09_SLOS.chatFirstOutputMaxMsMax
+  ) {
+    failures.push(
+      `Phase 4 max first chat output ${report.phase4.ttfe.maxMs}ms > ${OPS09_SLOS.chatFirstOutputMaxMsMax}ms`
     );
   }
   return { ok: failures.length === 0, failures };
@@ -215,6 +233,7 @@ async function runOps09LoadTest(opts) {
     CLAWQL_INTERNAL_PLAN_ORG_IDS: orgId,
     CLAWQL_AUTH_MODE: "apiKey",
     CLAWQL_ENABLE_HTTP_METRICS: "1",
+    CLAWQL_METRICS_TOKEN: `ops09_metrics_${randomBytes(12).toString("hex")}`,
     CLAWQL_HTTP_SKIP_GRAPHQL: "1",
     ...(process.env.CLAWQL_NATS_URL || process.env.NATS_URL
       ? {}

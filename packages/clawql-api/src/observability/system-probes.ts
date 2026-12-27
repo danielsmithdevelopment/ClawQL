@@ -6,7 +6,7 @@
  * timeouts and strict zero-customer-content guarantees.
  */
 
-import { X509Certificate } from "node:crypto";
+import { timingSafeEqual, X509Certificate } from "node:crypto";
 import { readFile, statfs } from "node:fs/promises";
 import { connect as netConnect } from "node:net";
 import { join } from "node:path";
@@ -234,6 +234,68 @@ export function collectDependencyHealthMetricsEffect(input?: {
   });
 }
 
+export type MetricsScrapeAuthResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly status: 401 | 503; readonly error: string };
+
+function envTruthyFlag(v: string | undefined): boolean {
+  if (!v) return false;
+  const t = v.trim().toLowerCase();
+  return t === "1" || t === "true" || t === "yes" || t === "on";
+}
+
+function timingSafeBearerEqual(presented: string, expected: string): boolean {
+  const a = Buffer.from(presented, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
+/**
+ * Enforce Bearer authentication for Prometheus `/api/metrics` and `/metrics` scrapes (T31).
+ *
+ * - In hosted multi-tenant mode (`CLAWQL_MANAGED_MULTI_TENANT=1`): fail closed (`503`)
+ *   when `CLAWQL_METRICS_TOKEN` is unset, and refuse (`401`) unless a matching
+ *   `Authorization: Bearer <token>` header is presented.
+ * - Outside hosted mode: enforce Bearer auth whenever `CLAWQL_METRICS_TOKEN` is configured.
+ */
+export function verifyMetricsScrapeAuth(
+  authorizationHeader: string | undefined | null,
+  env: NodeJS.ProcessEnv = process.env
+): MetricsScrapeAuthResult {
+  const hosted = envTruthyFlag(env.CLAWQL_MANAGED_MULTI_TENANT);
+  const expected =
+    env.CLAWQL_METRICS_TOKEN?.trim() || env.CLAWQL_METRICS_SCRAPE_TOKEN?.trim() || "";
+
+  if (!expected) {
+    if (hosted) {
+      return {
+        ok: false,
+        status: 503,
+        error: "Metrics scrape token is not configured in hosted mode",
+      };
+    }
+    return { ok: true };
+  }
+
+  const rawAuth = (authorizationHeader ?? "").trim();
+  if (!rawAuth.toLowerCase().startsWith("bearer ")) {
+    return { ok: false, status: 401, error: "Unauthorized" };
+  }
+  const presented = rawAuth.slice(7).trim();
+  if (!presented || !timingSafeBearerEqual(presented, expected)) {
+    return { ok: false, status: 401, error: "Unauthorized" };
+  }
+  return { ok: true };
+}
+
+export function resolveBackupStatusPath(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env.CLAWQL_BACKUP_STATUS_PATH?.trim();
+  if (explicit) return explicit;
+  const home = env.CLAWQL_HOME?.trim() || process.cwd();
+  return join(home, "Ops", "last-backup-status.json");
+}
+
 export function refreshOperationalMetricsFromEnvEffect(
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void> {
@@ -252,8 +314,7 @@ export function refreshOperationalMetricsFromEnvEffect(
   if (env.CLAWQL_CONSOLE_TLS_CERT_PATH?.trim()) {
     certTargets.push({ cert: "console_tls", path: env.CLAWQL_CONSOLE_TLS_CERT_PATH.trim() });
   }
-  const backupStatusPath =
-    env.CLAWQL_BACKUP_STATUS_PATH?.trim() || join(home, "Ops", "last-backup-status.json");
+  const backupStatusPath = resolveBackupStatusPath(env);
 
   return Effect.all(
     [

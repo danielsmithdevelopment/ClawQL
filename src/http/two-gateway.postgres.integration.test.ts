@@ -83,6 +83,7 @@ describe.skipIf(!dbUrl)(
       "CLAWQL_API_KEYS_PATH",
       "CLAWQL_API_KEY",
       "CLAWQL_ENABLE_HTTP_METRICS",
+      "CLAWQL_METRICS_TOKEN",
       "CLAWQL_HTTP_SKIP_GRAPHQL",
     ] as const;
 
@@ -126,6 +127,7 @@ describe.skipIf(!dbUrl)(
       process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL =
         process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ?? defaultSystemDbUrl;
       process.env.CLAWQL_ENABLE_HTTP_METRICS = "1";
+      delete process.env.CLAWQL_METRICS_TOKEN;
       process.env.CLAWQL_HTTP_SKIP_GRAPHQL = "1";
       delete process.env.CLAWQL_AUTH_API_KEY_STORE_PATH;
       delete process.env.CLAWQL_API_KEYS_PATH;
@@ -164,10 +166,29 @@ describe.skipIf(!dbUrl)(
           expect(body.status).toBe("ok");
         }
 
-        // Verify both gateways expose T31 Prometheus metrics
+        // Hosted mode MUST fail closed (503) when CLAWQL_METRICS_TOKEN is unset,
+        // refuse unauthenticated scrapes (401) when set, and serve Prometheus text with Bearer token.
+        const unconfiguredMetrics = await fetch(`${gatewayA.baseUrl}/metrics`);
+        expect(unconfiguredMetrics.status).toBe(503);
+
+        process.env.CLAWQL_METRICS_TOKEN = "metrics_secret_two_gw_token";
+        const unauthMetrics = await fetch(`${gatewayA.baseUrl}/metrics`);
+        expect(unauthMetrics.status).toBe(401);
+
+        // Verify both gateways expose T31 Prometheus metrics when authenticated
         const [metricsA, metricsB] = await Promise.all([
-          fetch(`${gatewayA.baseUrl}/metrics`).then((r) => r.text()),
-          fetch(`${gatewayB.baseUrl}/metrics`).then((r) => r.text()),
+          fetch(`${gatewayA.baseUrl}/metrics`, {
+            headers: { Authorization: "Bearer metrics_secret_two_gw_token" },
+          }).then((r) => {
+            expect(r.status).toBe(200);
+            return r.text();
+          }),
+          fetch(`${gatewayB.baseUrl}/metrics`, {
+            headers: { Authorization: "Bearer metrics_secret_two_gw_token" },
+          }).then((r) => {
+            expect(r.status).toBe(200);
+            return r.text();
+          }),
         ]);
         expect(metricsA).toContain("clawql_http_requests_total");
         expect(metricsB).toContain("clawql_http_requests_total");

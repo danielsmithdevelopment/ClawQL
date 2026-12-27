@@ -102,13 +102,11 @@ if [[ -n "${CLAWQL_ERASURE_TOMBSTONES_PATH:-}" && -f "${CLAWQL_ERASURE_TOMBSTONE
 fi
 
 STATUS_PATH="${CLAWQL_BACKUP_STATUS_PATH:-${HOME_SRC}/Ops/last-backup-status.json}"
-if mkdir -p "$(dirname "${STATUS_PATH}")" 2>/dev/null; then
-  NOW_EPOCH="$(date -u +%s)"
-  TMP_STATUS="${STATUS_PATH}.tmp.$$"
-  if printf '{"version":1,"ok":true,"lastSuccessTimestampSeconds":%s,"createdAt":"%s","objectKey":"%s"}\n' \
-    "${NOW_EPOCH}" "${CREATED_AT}" "${OBJECT_KEY}" >"${TMP_STATUS}" 2>/dev/null; then
-    mv -f "${TMP_STATUS}" "${STATUS_PATH}" 2>/dev/null || rm -f "${TMP_STATUS}"
-  fi
-fi
+mkdir -p "$(dirname "${STATUS_PATH}")" || die "Cannot create backup status directory for ${STATUS_PATH}"
+NOW_EPOCH="$(date -u +%s)"
+TMP_STATUS="${STATUS_PATH}.tmp.$$"
+printf '{"version":1,"ok":true,"lastSuccessTimestampSeconds":%s,"createdAt":"%s","objectKey":"%s"}\n' \
+  "${NOW_EPOCH}" "${CREATED_AT}" "${OBJECT_KEY}" >"${TMP_STATUS}" || die "Failed to write backup status file ${TMP_STATUS}"
+mv -f "${TMP_STATUS}" "${STATUS_PATH}" || { rm -f "${TMP_STATUS}"; die "Failed to finalize backup status file ${STATUS_PATH}"; }
 
 log "DAILY BACKUP PASSED (${OBJECT_KEY}, createdAt=${CREATED_AT})"

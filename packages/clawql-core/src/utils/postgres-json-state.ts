@@ -372,13 +372,21 @@ async function runStatePromise<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const STATE_POOL_MAX = 8;
+const DEFAULT_STATE_POOL_MAX = 32;
 const STATE_CONNECTION_TIMEOUT_MS = 5_000;
 
-function makePool(url: string): PgPool {
+function resolveStatePoolMax(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number.parseInt(env.CLAWQL_STATE_PG_POOL_MAX?.trim() ?? "", 10);
+  if (Number.isFinite(raw) && raw >= 4) {
+    return Math.min(100, raw);
+  }
+  return DEFAULT_STATE_POOL_MAX;
+}
+
+function makePool(url: string, env: NodeJS.ProcessEnv = process.env): PgPool {
   const next = new Pool({
     connectionString: url,
-    max: STATE_POOL_MAX,
+    max: resolveStatePoolMax(env),
     connectionTimeoutMillis: STATE_CONNECTION_TIMEOUT_MS,
   });
   next.on("error", () => {
@@ -395,7 +403,7 @@ function getPool(env: NodeJS.ProcessEnv = process.env): PgPool {
     });
   }
   if (!pool || poolUrl !== url) {
-    pool = makePool(url);
+    pool = makePool(url, env);
     poolUrl = url;
     schemaReady = false;
   }
@@ -411,7 +419,7 @@ function getSystemPool(env: NodeJS.ProcessEnv = process.env): PgPool {
     });
   }
   if (!systemPool || systemPoolUrl !== url) {
-    systemPool = makePool(url);
+    systemPool = makePool(url, env);
     systemPoolUrl = url;
   }
   return systemPool;
@@ -999,6 +1007,23 @@ async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
   }
 }
 
+const LOGIN_ROLE_VERIFY_TTL_MS = 30_000;
+const verifiedLoginRoles = new Map<string, number>();
+
+async function assertLoginCannotOwnOrAssumeSystemCached(
+  client: PgClient,
+  kind: "app" | "system",
+  url: string
+): Promise<void> {
+  const key = `${kind}:${url}`;
+  const verifiedAt = verifiedLoginRoles.get(key);
+  if (verifiedAt !== undefined && Date.now() - verifiedAt < LOGIN_ROLE_VERIFY_TTL_MS) {
+    return;
+  }
+  await assertLoginCannotOwnOrAssumeSystem(client, kind);
+  verifiedLoginRoles.set(key, Date.now());
+}
+
 async function assertLoginCannotOwnOrAssumeSystem(
   client: PgClient,
   kind: "app" | "system"
@@ -1346,9 +1371,11 @@ async function withRoleTransaction<T>(
   let client: PgClient | undefined;
   try {
     await ensureSchema(env);
+    const kind = orgId ? "app" : "system";
     const p = orgId ? getPool(env) : getSystemPool(env);
+    const activeUrl = orgId ? (poolUrl ?? "") : (systemPoolUrl ?? "");
     client = await p.connect();
-    await assertLoginCannotOwnOrAssumeSystem(client, orgId ? "app" : "system");
+    await assertLoginCannotOwnOrAssumeSystemCached(client, kind, activeUrl);
     await client.query("BEGIN");
     if (orgId) {
       await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_TENANT_ROLE}`);
@@ -1888,6 +1915,7 @@ export async function queryStateAsRoleForTests(input: {
 }
 
 export async function resetStatePostgresPoolForTests(): Promise<void> {
+  verifiedLoginRoles.clear();
   if (pool) {
     await pool.end().catch(() => undefined);
     pool = null;

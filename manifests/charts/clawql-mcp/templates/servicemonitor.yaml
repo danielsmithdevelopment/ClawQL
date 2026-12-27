@@ -1,4 +1,7 @@
 {{- if .Values.metrics.serviceMonitor.enabled }}
+{{- $metricsTokenSecret := .Values.metrics.tokenExistingSecret | default dict -}}
+{{- $metricsTokenSecretName := trim ($metricsTokenSecret.name | default "") -}}
+{{- $metricsTokenSecretKey := trim ($metricsTokenSecret.key | default "metricsToken") -}}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
@@ -21,6 +24,11 @@ spec:
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout }}
       scheme: http
+      {{- if $metricsTokenSecretName }}
+      bearerTokenSecret:
+        name: {{ $metricsTokenSecretName | quote }}
+        key: {{ $metricsTokenSecretKey | quote }}
+      {{- end }}
 {{- if .Values.dashboard.enabled }}
 ---
 apiVersion: monitoring.coreos.com/v1
@@ -47,5 +55,10 @@ spec:
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout }}
       scheme: http
+      {{- if $metricsTokenSecretName }}
+      bearerTokenSecret:
+        name: {{ $metricsTokenSecretName | quote }}
+        key: {{ $metricsTokenSecretKey | quote }}
+      {{- end }}
 {{- end }}
 {{- end }}

@@ -97,6 +97,12 @@ gatewayVault:
     enabled: true
     role: clawql-gateway
     mount: kubernetes
+# T31: Hosted mode fails closed on /api/metrics and /metrics unless
+# CLAWQL_METRICS_TOKEN is injected from this Secret and referenced by ServiceMonitor.
+metrics:
+  tokenExistingSecret:
+    name: ""
+    key: metricsToken
 # Operator backup & disaster recovery policy (T32 — provisioned outside Helm;
 # see docs/deployment/restore-drill.md for full runbook and verification):
 #   - Postgres (clawql_state + clawql_audit_chain): continuous 14-day PITR +

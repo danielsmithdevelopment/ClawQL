@@ -268,8 +268,17 @@ function evaluateSingleCondition(
   after: readonly PrometheusSample[],
   windowSeconds: number
 ): { readonly firing: boolean; readonly value: number | null } {
+  const trimmed = clause.trim();
+  const absentMatch = /^absent\((.+)\)$/.exec(trimmed);
+  if (absentMatch) {
+    const matched = filterSeries(after, absentMatch[1]!);
+    return {
+      firing: matched.length === 0,
+      value: matched.length === 0 ? 1 : null,
+    };
+  }
   const cmpMatch = /^(.+?)\s*(==|!=|>=|<=|>|<)\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)$/.exec(
-    clause.trim()
+    trimmed
   );
   if (!cmpMatch) {
     throw new Error(`Unsupported PromQL comparison clause: ${clause}`);

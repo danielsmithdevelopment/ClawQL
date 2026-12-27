@@ -115,6 +115,11 @@ metrics:
     labels: {}
     interval: 30s
     scrapeTimeout: 10s
+  # T31: Bearer token Secret required to scrape /metrics and /api/metrics in hosted mode.
+  # Wired into console/gateway env (CLAWQL_METRICS_TOKEN) and ServiceMonitor bearerTokenSecret.
+  tokenExistingSecret:
+    name: ""
+    key: metricsToken
   # T31 Step 2: monitoring.coreos.com/v1 PrometheusRule for launch SLO, audit,
   # cross-org isolation, backup age, queue stall, and dependency health alerts.
   launchAlerts:

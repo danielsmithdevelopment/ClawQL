@@ -17,7 +17,7 @@ spec:
       interval: 30s
       rules:
         - alert: ClawQLSignInDown
-          expr: min(clawql_signin_service_up) == 0
+          expr: min(clawql_signin_service_up) == 0 or absent(clawql_signin_service_up)
           for: 1m
           labels:
             severity: critical
@@ -131,7 +131,7 @@ spec:
       interval: 30s
       rules:
         - alert: ClawQLBackupTooOld
-          expr: max(clawql_backup_age_seconds) > 93600
+          expr: max(clawql_backup_age_seconds) > 93600 or absent(clawql_backup_age_seconds)
           for: 5m
           labels:
             severity: critical
@@ -155,7 +155,7 @@ spec:
             runbook_path: docs/runbooks/bad-deploy.md
             runbook_url: "{{ $runbookBase }}/bad-deploy.md"
         - alert: ClawQLDatabaseDown
-          expr: min(clawql_dependency_up{dependency="postgres"}) == 0
+          expr: min(clawql_dependency_up{dependency="postgres"}) == 0 or absent(clawql_dependency_up{dependency="postgres"})
           for: 1m
           labels:
             severity: critical
@@ -163,11 +163,11 @@ spec:
             category: dependency
           annotations:
             summary: Postgres database health check failing
-            description: Postgres dependency probe reports down (clawql_dependency_up{dependency="postgres"} == 0).
+            description: Postgres dependency probe reports down or missing (clawql_dependency_up{dependency="postgres"} == 0 or absent).
             runbook_path: docs/runbooks/database-down.md
             runbook_url: "{{ $runbookBase }}/database-down.md"
         - alert: ClawQLNatsDown
-          expr: min(clawql_dependency_up{dependency="nats"}) == 0
+          expr: min(clawql_dependency_up{dependency="nats"}) == 0 or absent(clawql_dependency_up{dependency="nats"})
           for: 1m
           labels:
             severity: critical
@@ -175,11 +175,11 @@ spec:
             category: dependency
           annotations:
             summary: NATS messaging health check failing
-            description: NATS dependency probe reports down (clawql_dependency_up{dependency="nats"} == 0).
+            description: NATS dependency probe reports down or missing (clawql_dependency_up{dependency="nats"} == 0 or absent).
             runbook_path: docs/runbooks/nats-down.md
             runbook_url: "{{ $runbookBase }}/nats-down.md"
         - alert: ClawQLVaultDownOrSealed
-          expr: min(clawql_dependency_up{dependency="vault"}) == 0
+          expr: min(clawql_dependency_up{dependency="vault"}) == 0 or absent(clawql_dependency_up{dependency="vault"})
           for: 1m
           labels:
             severity: critical
@@ -187,7 +187,7 @@ spec:
             category: dependency
           annotations:
             summary: HashiCorp Vault is sealed or unreachable
-            description: Vault health probe reports down or sealed (clawql_dependency_up{dependency="vault"} == 0).
+            description: Vault health probe reports down, sealed, or missing (clawql_dependency_up{dependency="vault"} == 0 or absent).
             runbook_path: docs/runbooks/vault-sealed.md
             runbook_url: "{{ $runbookBase }}/vault-sealed.md"
         - alert: ClawQLTlsCertExpiringSoon

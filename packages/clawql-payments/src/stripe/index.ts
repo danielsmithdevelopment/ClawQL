@@ -62,6 +62,11 @@ export {
   type StripeWebhookEvent,
   type StripeWebhookVerifyResult,
 } from "./webhook.js";
+export {
+  getStripeWebhookBacklogCount,
+  recordStripeWebhookFailure,
+  refreshBillingWebhookBacklogMetricEffect,
+} from "./webhook-event-store.js";
 export { StripeNotConfiguredError, StripeWebhookVerificationError } from "./errors.js";
 export {
   classifyFailedInvoiceEffect,

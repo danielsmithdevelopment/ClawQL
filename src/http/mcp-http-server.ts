@@ -53,6 +53,7 @@ import {
   recordHttpRequestMetric,
   refreshOperationalMetricsFromEnvEffect,
   renderPrometheusMetrics,
+  verifyMetricsScrapeAuth,
 } from "clawql-api";
 import { maybeVerifyReleaseManifestAtStartup } from "../host/release-manifest-startup.js";
 import { createWebhookRateLimiter } from "./webhooks/webhook-rate-limit.js";
@@ -587,7 +588,12 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   }
 
   if (httpMetricsEnabledForHttp()) {
-    app.get("/metrics", async (_req, res) => {
+    app.get("/metrics", async (req, res) => {
+      const scrapeAuth = verifyMetricsScrapeAuth(req.headers.authorization, process.env);
+      if (!scrapeAuth.ok) {
+        res.status(scrapeAuth.status).json({ error: scrapeAuth.error });
+        return;
+      }
       try {
         await Effect.runPromise(refreshOperationalMetricsFromEnvEffect(process.env));
         const { body, contentType } = await renderPrometheusMetrics();

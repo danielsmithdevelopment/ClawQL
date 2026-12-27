@@ -1,3 +1,4 @@
+import { recordRunnerEventMetric } from "clawql-api";
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
@@ -28,8 +29,14 @@ export async function GET(req: Request) {
     route: "runner-commands",
     userId: token || (ip === UNKNOWN_CLIENT_IP ? "runner-commands" : ip),
   });
-  if (limited) return limited;
-  if (!token) return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
+  if (limited) {
+    recordRunnerEventMetric({ eventType: "commands", outcome: "rejected", failureReason: "other" });
+    return limited;
+  }
+  if (!token) {
+    recordRunnerEventMetric({ eventType: "commands", outcome: "rejected", failureReason: "auth" });
+    return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
+  }
   const url = new URL(req.url);
   const ackRaw = url.searchParams.get("ack");
   const ack = ackRaw == null || ackRaw === "" ? null : Number(ackRaw);
@@ -42,10 +49,21 @@ export async function GET(req: Request) {
   if (exit._tag === "Failure") {
     const error = firstEffectFailureError(exit.cause);
     if (error instanceof RunnerChannelError) {
+      recordRunnerEventMetric({
+        eventType: "commands",
+        outcome: error.status >= 500 ? "error" : "rejected",
+        failureReason: error.status === 401 || error.status === 403 ? "auth" : "storage",
+      });
       return NextResponse.json(error.body, { status: error.status });
     }
     const failure = runnerAuthFailure(error);
+    recordRunnerEventMetric({
+      eventType: "commands",
+      outcome: failure.status === 503 ? "error" : "rejected",
+      failureReason: failure.status === 503 ? "storage" : "auth",
+    });
     return NextResponse.json(failure.body, { status: failure.status });
   }
+  recordRunnerEventMetric({ eventType: "commands", outcome: "ok" });
   return NextResponse.json({ commands: exit.value });
 }

@@ -1,3 +1,4 @@
+import { recordRunnerEventMetric } from "clawql-api";
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
@@ -33,25 +34,51 @@ export async function POST(req: Request) {
     route: "runner-hello",
     userId: token || (ip === UNKNOWN_CLIENT_IP ? "runner-hello" : ip),
   });
-  if (limited) return limited;
-  if (!token) return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
+  if (limited) {
+    recordRunnerEventMetric({ eventType: "hello", outcome: "rejected", failureReason: "other" });
+    return limited;
+  }
+  if (!token) {
+    recordRunnerEventMetric({ eventType: "hello", outcome: "rejected", failureReason: "auth" });
+    return NextResponse.json({ error: "Pairing failed" }, { status: 401 });
+  }
   const auth = await Effect.runPromiseExit(authenticateRunnerTokenEffect({ token }));
   if (auth._tag === "Failure") {
     const failure = runnerAuthFailure(firstEffectFailureError(auth.cause));
+    recordRunnerEventMetric({
+      eventType: "hello",
+      outcome: failure.status === 503 ? "error" : "rejected",
+      failureReason: failure.status === 503 ? "storage" : "auth",
+    });
     return NextResponse.json(failure.body, { status: failure.status });
   }
   const raw = await readRunnerRequestBody(req, RUNNER_HELLO_MAX_BYTES);
   if (!raw.ok) {
+    recordRunnerEventMetric({
+      eventType: "hello",
+      outcome: "rejected",
+      failureReason: "payload_too_large",
+    });
     return NextResponse.json({ error: "Request is too large" }, { status: 413 });
   }
   let body: { capabilities?: unknown } | null = null;
   try {
     body = JSON.parse(raw.text) as { capabilities?: unknown };
   } catch {
+    recordRunnerEventMetric({
+      eventType: "hello",
+      outcome: "rejected",
+      failureReason: "validation",
+    });
     return NextResponse.json({ error: "Invalid capabilities" }, { status: 400 });
   }
   const capabilities = parseRunnerCapabilities(body?.capabilities);
   if (!capabilities) {
+    recordRunnerEventMetric({
+      eventType: "hello",
+      outcome: "rejected",
+      failureReason: "validation",
+    });
     return NextResponse.json({ error: "Invalid capabilities" }, { status: 400 });
   }
   const updated = await Effect.runPromiseExit(
@@ -63,7 +90,13 @@ export async function POST(req: Request) {
   );
   if (updated._tag === "Failure") {
     const failure = runnerAuthFailure(firstEffectFailureError(updated.cause));
+    recordRunnerEventMetric({
+      eventType: "hello",
+      outcome: failure.status === 503 ? "error" : "rejected",
+      failureReason: failure.status === 503 ? "storage" : "other",
+    });
     return NextResponse.json(failure.body, { status: failure.status });
   }
+  recordRunnerEventMetric({ eventType: "hello", outcome: "ok" });
   return NextResponse.json({ ok: true });
 }

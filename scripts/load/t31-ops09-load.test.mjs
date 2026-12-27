@@ -16,7 +16,7 @@ describe("T31 OPS-09 load harness math & SLO gates", () => {
     assert.equal(summary.p95Ms, 95);
   });
 
-  it("passes when all OPS-09 targets are met and fails when any target breaches", () => {
+  it("passes when all OPS-09 targets are met and fails when runner poll > 35s, chat TTFE > 2s, or Phase 1 breaches", () => {
     const passing = {
       config: { users: 50, rps: 20, runners: 200, terminals: 20, streams: 100 },
       phase1: {
@@ -25,9 +25,9 @@ describe("T31 OPS-09 load harness math & SLO gates", () => {
         gateway: { p95Ms: 18 },
         audit: { expectedCalls: 600, entries: 600, chainVerified: true },
       },
-      phase2: { connectedRunners: 200, errorRate: 0 },
+      phase2: { connectedRunners: 200, errorRate: 0, latency: { maxMs: 26_100 } },
       phase3: { openTerminals: 20, errorRate: 0 },
-      phase4: { activeStreams: 100, errorRate: 0 },
+      phase4: { activeStreams: 100, errorRate: 0, ttfe: { maxMs: 850 } },
     };
     assert.deepEqual(evaluateOps09Slos(passing), { ok: true, failures: [] });
 
@@ -39,9 +39,13 @@ describe("T31 OPS-09 load harness math & SLO gates", () => {
         gateway: { p95Ms: 310 },
         audit: { expectedCalls: 600, entries: 599, chainVerified: false },
       },
+      phase2: { connectedRunners: 200, errorRate: 0, latency: { maxMs: 35_001 } },
+      phase4: { activeStreams: 100, errorRate: 0, ttfe: { maxMs: 2_001 } },
     };
     const res = evaluateOps09Slos(failing);
     assert.equal(res.ok, false);
-    assert.equal(res.failures.length, 5);
+    assert.equal(res.failures.length, 7);
+    assert.ok(res.failures.some((f) => f.includes("35000ms")));
+    assert.ok(res.failures.some((f) => f.includes("2000ms")));
   });
 });
