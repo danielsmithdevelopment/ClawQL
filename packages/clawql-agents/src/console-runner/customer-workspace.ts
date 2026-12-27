@@ -367,6 +367,7 @@ export function ensureProjectWorktree(input: {
     projectFolder: folder,
     worktree,
     startCommit: gitHead(worktree),
+    ownedBranches: [branch],
     orgId: input.orgId,
     ownerUserId: input.ownerUserId,
     env,
@@ -449,6 +450,9 @@ export type SessionWorktreeRecord = {
   readonly startCommit?: string | null;
   readonly orgId?: string | null;
   readonly ownerUserId?: string | null;
+  readonly ownedBranches?: readonly string[];
+  /** Last commit SHA pushed by this thread per owned branch name (enables fast-forward follow-up pushes). */
+  readonly pushedBranches?: Readonly<Record<string, string>>;
 };
 
 function sessionWorktreePath(env: NodeJS.ProcessEnv): string {
@@ -483,11 +487,19 @@ export function rememberSessionWorktree(input: {
   readonly startCommit?: string | null;
   readonly orgId?: string | null;
   readonly ownerUserId?: string | null;
+  readonly ownedBranches?: readonly string[];
   readonly env?: NodeJS.ProcessEnv;
 }): void {
   const env = input.env ?? process.env;
   const previous = readSessionWorktrees(env).find((row) => row.sessionId === input.sessionId);
   const next = readSessionWorktrees(env).filter((row) => row.sessionId !== input.sessionId);
+  const mergedBranches = [
+    ...new Set(
+      [...(previous?.ownedBranches ?? []), ...(input.ownedBranches ?? [])]
+        .map((b) => b.trim())
+        .filter(Boolean)
+    ),
+  ];
   next.push({
     sessionId: input.sessionId,
     projectFolder: input.projectFolder,
@@ -495,9 +507,69 @@ export function rememberSessionWorktree(input: {
     startCommit: input.startCommit ?? previous?.startCommit ?? gitHead(input.worktree),
     orgId: input.orgId?.trim() || previous?.orgId || null,
     ownerUserId: input.ownerUserId?.trim() || previous?.ownerUserId || null,
+    ...(mergedBranches.length > 0 ? { ownedBranches: mergedBranches } : {}),
+    ...(previous?.pushedBranches ? { pushedBranches: previous.pushedBranches } : {}),
   });
   writeSessionWorktrees(next, env);
   ensureStoredWorktreeRecordIfWorktree(input.sessionId, input.worktree, env);
+}
+
+export function readThreadOwnedBranches(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): readonly string[] {
+  const row = readSessionWorktreeRecord({ sessionId, env });
+  return row?.ownedBranches ?? [];
+}
+
+export function readThreadLastPushedCommit(
+  sessionId: string,
+  branch: string,
+  env: NodeJS.ProcessEnv = process.env
+): string | null {
+  const row = readSessionWorktreeRecord({ sessionId, env });
+  const sha = row?.pushedBranches?.[branch.trim()]?.trim() ?? "";
+  return sha || null;
+}
+
+export function rememberThreadOwnedBranch(
+  sessionId: string,
+  branch: string,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const trimmed = branch.trim();
+  if (!trimmed) return;
+  const rows = readSessionWorktrees(env);
+  const existing = rows.find((row) => row.sessionId === sessionId);
+  if (!existing) return;
+  const owned = [...new Set([...(existing.ownedBranches ?? []), trimmed])];
+  const updated = rows.map((row) =>
+    row.sessionId === sessionId ? { ...row, ownedBranches: owned } : row
+  );
+  writeSessionWorktrees(updated, env);
+}
+
+export function rememberThreadPushedBranch(
+  sessionId: string,
+  branch: string,
+  commitHash: string,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const trimmedBranch = branch.trim();
+  const trimmedSha = commitHash.trim();
+  if (!trimmedBranch || !trimmedSha) return;
+  const rows = readSessionWorktrees(env);
+  const existing = rows.find((row) => row.sessionId === sessionId);
+  if (!existing) return;
+  const owned = [...new Set([...(existing.ownedBranches ?? []), trimmedBranch])];
+  const pushedBranches = {
+    ...(existing.pushedBranches ?? {}),
+    [trimmedBranch]: trimmedSha,
+  };
+  const updated = rows.map((row) =>
+    row.sessionId === sessionId ? { ...row, ownedBranches: owned, pushedBranches } : row
+  );
+  writeSessionWorktrees(updated, env);
 }
 
 export function readSessionWorktreeRecord(input: {

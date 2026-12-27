@@ -16,6 +16,5 @@ export const HOSTED_EXECUTION_BLOCKED_ROUTE_ACTIONS = {
     "run_workspace_command",
     "ensure_repository_base",
     "evict_repository_base",
-    "open_pull_request",
   ] as const,
 } as const;

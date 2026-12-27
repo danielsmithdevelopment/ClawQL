@@ -23,6 +23,9 @@ export type AgentChatPostBody = {
   fullName?: string;
   defaultRef?: string;
   title?: string;
+  branch?: string;
+  base?: string;
+  body?: string;
   setupCommand?: string | null;
   checkCommand?: string | null;
   includePaths?: unknown;

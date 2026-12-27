@@ -1023,6 +1023,7 @@ export function AgentChatPage() {
       notifyManagedReviewChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not record the decision");
+      if (session?.id) void reload(session.id).catch(() => undefined);
     } finally {
       setBusy(false);
     }

@@ -438,6 +438,67 @@
                         },
                         "required": ["kind", "scope"],
                         "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["pull_request.prepare"]
+                          },
+                          "branch": {
+                            "type": "string"
+                          },
+                          "commitMessage": {
+                            "type": "string"
+                          },
+                          "baseBranch": {
+                            "type": "string"
+                          },
+                          "expectedRepository": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "branch", "commitMessage"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["pull_request.push"]
+                          },
+                          "branch": {
+                            "type": "string"
+                          },
+                          "commitHash": {
+                            "type": "string"
+                          },
+                          "treeHash": {
+                            "type": "string"
+                          },
+                          "baseBranch": {
+                            "type": "string"
+                          },
+                          "expectedRepository": {
+                            "type": "string"
+                          },
+                          "expectedFiles": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "expectedSkippedSymlinks": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": ["kind", "branch", "commitHash", "treeHash", "expectedFiles"],
+                        "additionalProperties": true
                       }
                     ]
                   }
