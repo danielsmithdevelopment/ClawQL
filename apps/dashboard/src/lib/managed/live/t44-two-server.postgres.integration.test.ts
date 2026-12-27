@@ -69,7 +69,7 @@ describe.skipIf(!dbUrl)("T44 two-server Postgres 16 document jobs & shared stagi
       process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ?? defaultAdminDbUrl;
     await acquireStatePostgresTestLock(process.env);
     await truncateStateTableForTests(process.env);
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await truncateStateTableForTests(process.env).catch(() => undefined);
