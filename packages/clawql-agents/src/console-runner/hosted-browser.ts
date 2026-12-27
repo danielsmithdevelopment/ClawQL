@@ -206,7 +206,7 @@ class CdpClient {
   async open(): Promise<void> {
     if (this.socket.readyState === WebSocket.OPEN) return;
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Chromium DevTools timed out.")), 10_000);
+      const timer = setTimeout(() => reject(new Error("Chromium DevTools timed out.")), 15_000);
       this.socket.addEventListener(
         "open",
         () => {
@@ -239,7 +239,7 @@ class CdpClient {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Chromium DevTools ${method} timed out.`));
-      }, 15_000);
+      }, 25_000);
       this.pending.set(id, {
         resolve: (value) => {
           clearTimeout(timer);
@@ -337,7 +337,7 @@ function waitForDebuggerUrl(child: ChildProcess): Promise<string> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       reject(new Error(BROWSER_UNAVAILABLE_MESSAGE));
-    }, 15_000);
+    }, 25_000);
     let stderr = "";
     const onData = (chunk: Buffer | string) => {
       stderr += String(chunk);
@@ -363,10 +363,10 @@ function waitForDebuggerUrl(child: ChildProcess): Promise<string> {
 async function pageWebSocketUrl(browserWs: string): Promise<string> {
   const parsed = new URL(browserWs);
   const listUrl = `http://${parsed.hostname}:${parsed.port}/json/list`;
-  const deadline = Date.now() + 8_000;
+  const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(listUrl, { signal: AbortSignal.timeout(1000) });
+      const res = await fetch(listUrl, { signal: AbortSignal.timeout(2000) });
       if (res.ok) {
         const rows = (await res.json()) as Array<{ type?: string; webSocketDebuggerUrl?: string }>;
         const page = rows.find((row) => row.type === "page" && row.webSocketDebuggerUrl);
@@ -555,7 +555,7 @@ export class HostedBrowserSession {
 
   private async waitForLoad(): Promise<void> {
     const cdp = this.requireCdp();
-    const deadline = Date.now() + 10_000;
+    const deadline = Date.now() + 15_000;
     while (Date.now() < deadline) {
       const ready = await cdp.send("Runtime.evaluate", {
         expression: "document.readyState",
@@ -728,12 +728,42 @@ export class HostedBrowserSession {
     this.cdp = null;
     this.browserCdp?.close();
     this.browserCdp = null;
-    if (this.child && this.child.exitCode === null) {
-      this.child.kill("SIGTERM");
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      if (this.child.exitCode === null) this.child.kill("SIGKILL");
-    }
+    const child = this.child;
     this.child = null;
+    if (child) {
+      child.stderr?.destroy();
+      if (child.exitCode === null && child.signalCode === null) {
+        await new Promise<void>((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(sigkillTimer);
+            clearTimeout(hardTimer);
+            child.off("exit", finish);
+            child.off("close", finish);
+            resolve();
+          };
+          child.once("exit", finish);
+          child.once("close", finish);
+          const sigkillTimer = setTimeout(() => {
+            if (child.exitCode === null && child.signalCode === null) {
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                finish();
+              }
+            }
+          }, 500);
+          const hardTimer = setTimeout(finish, 2_500);
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            finish();
+          }
+        });
+      }
+    }
     if (this.profileDir) {
       await rm(this.profileDir, { recursive: true, force: true }).catch(() => undefined);
       this.profileDir = null;

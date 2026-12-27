@@ -38,7 +38,7 @@ SIGNED_IMAGE_TAG="${CLAWQL_SIGNED_IMAGE_TAG:-nightly}"
 # Partial WORM S3 credentials fail-fast (`2cad86add`, #1573). Signed :nightly must
 # include this revision or K2 hangs Running with no credential log line.
 SIGNED_MIN_IMAGE_SHA="${CLAWQL_SIGNED_MIN_IMAGE_SHA:-2cad86addb2e9497f5ff2de6df5e05ed548ebd78}"
-# Refuse a :nightly older than this many hours (docker-publish schedule is daily).
+# Refuse a :nightly more than this many hours behind the newest image-content commit (daily schedule).
 SIGNED_MAX_IMAGE_AGE_HOURS="${CLAWQL_SIGNED_MAX_IMAGE_AGE_HOURS:-26}"
 # Must match values-regulated.yaml kyverno.imageSignaturePolicy.cosign.subjectRegExp.
 REAL_SUBJECT='^https://github\.com/danielsmithdevelopment/ClawQL/\.github/workflows/docker-publish\.yml@refs/(heads/main|tags/v.*)$'
@@ -295,13 +295,48 @@ print(opt.get("1.3.6.1.4.1.57264.1.3") or opt.get("githubWorkflowSha") or "")
     echo "FAIL: stale image — revision ${IMAGE_REV} is older than fail-fast ${SIGNED_MIN_IMAGE_SHA} (K2 would hang without credential logs)" >&2
     exit 1
   fi
-  if [[ -n "${IMAGE_CREATED}" ]]; then
+  # Verify the signed :nightly image includes the newest main commit that changed
+  # MCP image contents, allowing SIGNED_MAX_IMAGE_AGE_HOURS (default 26h) for the
+  # daily docker-publish build (which skips rebuilding when nothing changed).
+  MCP_IMAGE_PATHS=(
+    docker
+    .dockerignore
+    src
+    packages
+    providers
+    bin
+    scripts
+    package.json
+    package-lock.json
+    tsconfig.json
+    vitest.e2e.config.ts
+    .github/workflows/docker-publish.yml
+  )
+  LATEST_IMAGE_COMMIT="$(git log -1 --format=%H -- "${MCP_IMAGE_PATHS[@]}" 2>/dev/null || true)"
+  LATEST_IMAGE_COMMIT_EPOCH="$(git log -1 --format=%ct -- "${MCP_IMAGE_PATHS[@]}" 2>/dev/null || true)"
+  now_epoch="$(date -u +%s)"
+  if [[ -n "${LATEST_IMAGE_COMMIT}" ]]; then
+    echo "Newest image-content commit on checkout: ${LATEST_IMAGE_COMMIT}"
+    if git merge-base --is-ancestor "${LATEST_IMAGE_COMMIT}" "${IMAGE_REV}"; then
+      echo "Published signed image ${IMAGE_REV} includes newest image-content commit ${LATEST_IMAGE_COMMIT} (up to date)"
+    else
+      if [[ -z "${LATEST_IMAGE_COMMIT_EPOCH}" ]]; then
+        echo "FAIL: stale image — could not read commit timestamp for ${LATEST_IMAGE_COMMIT}" >&2
+        exit 1
+      fi
+      lag_hours=$(((now_epoch - LATEST_IMAGE_COMMIT_EPOCH) / 3600))
+      echo "Image-content lag_hours=${lag_hours} since ${LATEST_IMAGE_COMMIT} (max ${SIGNED_MAX_IMAGE_AGE_HOURS}h)"
+      if ((lag_hours > SIGNED_MAX_IMAGE_AGE_HOURS)); then
+        echo "FAIL: stale image — newest image-content commit ${LATEST_IMAGE_COMMIT} (${lag_hours}h old, max ${SIGNED_MAX_IMAGE_AGE_HOURS}h) is not included in published :nightly revision ${IMAGE_REV}; promote a fresh :nightly via docker-publish" >&2
+        exit 1
+      fi
+    fi
+  elif [[ -n "${IMAGE_CREATED}" ]]; then
     created_epoch="$(date -u -d "${IMAGE_CREATED}" +%s 2>/dev/null || date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "${IMAGE_CREATED}" +%s 2>/dev/null || true)"
-    now_epoch="$(date -u +%s)"
     if [[ -n "${created_epoch}" ]]; then
-      age_hours=$(( (now_epoch - created_epoch) / 3600 ))
+      age_hours=$(((now_epoch - created_epoch) / 3600))
       echo "Published image age_hours=${age_hours} (max ${SIGNED_MAX_IMAGE_AGE_HOURS})"
-      if (( age_hours > SIGNED_MAX_IMAGE_AGE_HOURS )); then
+      if ((age_hours > SIGNED_MAX_IMAGE_AGE_HOURS)); then
         echo "FAIL: stale image — Created ${IMAGE_CREATED} is ${age_hours}h old (max ${SIGNED_MAX_IMAGE_AGE_HOURS}h); promote a fresh :nightly via docker-publish" >&2
         exit 1
       fi
@@ -479,11 +514,21 @@ spec:
           ports:
             - containerPort: 80
           command: ["nginx", "-g", "daemon off;"]
+          readinessProbe:
+            httpGet:
+              path: /.well-known/jwks.json
+              port: 80
+            initialDelaySeconds: 1
+            periodSeconds: 2
+            failureThreshold: 30
       volumes:
         - name: jwks
           configMap:
             name: clawql-jwks
 EOF
+
+echo "==> Wait for JWKS fixture deployment"
+kubectl -n "${NS}" rollout status deployment/clawql-jwks --timeout=120s
 
 echo "==> Wait for LocalStack + create Object Lock bucket clawql-worm"
 kubectl -n "${NS}" rollout status deployment/clawql-localstack --timeout=180s
