@@ -343,7 +343,7 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
             subjects: new Set<string>(),
             reviews: new Set<string>(),
             connections: new Set<string>(),
-            auditActions: new Set<string>(),
+            auditIds: new Set<string>(),
           },
           [ORG_B]: {
             keys: new Set<string>(),
@@ -352,7 +352,7 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
             subjects: new Set<string>(),
             reviews: new Set<string>(),
             connections: new Set<string>(),
-            auditActions: new Set<string>(),
+            auditIds: new Set<string>(),
           },
         };
 
@@ -675,16 +675,19 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
               break;
             }
             case "append_audit": {
-              await Effect.runPromise(
-                appendManagedAuditRuntimeEffect({
-                  orgId: op.actor,
-                  actor: `user@${op.actor}.example`,
-                  action: op.action,
-                  outcome: "ok",
-                  tone: "ok",
-                })
+              const id = await Effect.runPromise(
+                appendManagedAuditRuntimeEffect(
+                  {
+                    orgId: op.actor,
+                    actor: `user@${op.actor}.example`,
+                    action: op.action,
+                    outcome: `ok:${op.actor}`,
+                    tone: "ok",
+                  },
+                  env
+                )
               );
-              owned[op.actor].auditActions.add(op.action);
+              if (id) owned[op.actor].auditIds.add(id);
               break;
             }
             case "list_audit": {
@@ -694,7 +697,9 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
               expect(listed.source).toBe("live");
               expect(listed.incident).toBeNull();
               for (const e of listed.entries) {
-                expect(owned[other(op.actor)].auditActions.has(e.action)).toBe(false);
+                expect(owned[other(op.actor)].auditIds.has(e.id)).toBe(false);
+                expect(e.actor).not.toContain(other(op.actor));
+                expect(e.outcome).not.toContain(other(op.actor));
               }
               break;
             }
@@ -736,7 +741,9 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
           expect(audits.source).toBe("live");
           expect(audits.incident).toBeNull();
           for (const e of audits.entries) {
-            expect(owned[other(org)].auditActions.has(e.action)).toBe(false);
+            expect(owned[other(org)].auditIds.has(e.id)).toBe(false);
+            expect(e.actor).not.toContain(other(org));
+            expect(e.outcome).not.toContain(other(org));
           }
         }
       }),
@@ -767,6 +774,48 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
     expect(b.source).toBe("live");
     expect(b.incident).toBeNull();
     expect(b.entries).toEqual([]);
+  });
+
+  it("same allowlisted action written by both orgs stays isolated by entry id, actor, and decrypted outcome", async () => {
+    const homeRoot = await mkdtemp(join(tmpdir(), "clawql-p10-same-action-"));
+    const env: NodeJS.ProcessEnv = {
+      CLAWQL_HOME: homeRoot,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+    };
+    await Effect.runPromise(resetImpersonationForTestsEffect());
+    const idA = await Effect.runPromise(
+      appendManagedAuditRuntimeEffect(
+        {
+          orgId: ORG_A,
+          actor: `user@${ORG_A}.example`,
+          action: "key.issue",
+          outcome: `ok:${ORG_A}`,
+          tone: "ok",
+        },
+        env
+      )
+    );
+    const idB = await Effect.runPromise(
+      appendManagedAuditRuntimeEffect(
+        {
+          orgId: ORG_B,
+          actor: `user@${ORG_B}.example`,
+          action: "key.issue",
+          outcome: `ok:${ORG_B}`,
+          tone: "ok",
+        },
+        env
+      )
+    );
+    const a = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_A, env }));
+    const b = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_B, env }));
+    expect(a.entries.map((e) => e.id)).toContain(idA);
+    expect(a.entries.map((e) => e.id)).not.toContain(idB);
+    expect(a.entries.every((e) => !e.actor.includes(ORG_B) && !e.outcome.includes(ORG_B))).toBe(true);
+    expect(b.entries.map((e) => e.id)).toContain(idB);
+    expect(b.entries.map((e) => e.id)).not.toContain(idA);
+    expect(b.entries.every((e) => !e.actor.includes(ORG_A) && !e.outcome.includes(ORG_A))).toBe(true);
   });
 
   it("hashOrgTree notices pending-executions.sqlite row writes (logical dump)", async () => {
