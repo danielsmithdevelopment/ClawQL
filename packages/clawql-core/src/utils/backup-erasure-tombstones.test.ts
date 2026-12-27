@@ -1,15 +1,17 @@
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  BackupErasureTombstoneError,
   applyBackupErasureTombstones,
   assertOutOfBandErasureTombstonesPath,
   readBackupErasureTombstones,
   recordErasedNoteTombstone,
   recordErasedOrgTombstone,
+  removeDiskTerminalCleanupIndexForOrg,
 } from "./backup-erasure-tombstones.js";
 
 const tempDirs: string[] = [];
@@ -458,5 +460,117 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
         CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/clawql-tombstones/tombstones.enc.json",
       })
     ).toBe("/var/lib/clawql-tombstones/tombstones.enc.json");
+  });
+
+  describe("removeDiskTerminalCleanupIndexForOrg error handling", () => {
+    it("returns 0 cleanly when the cleanup index directory does not exist (ENOENT)", async () => {
+      const home = await makeTempDir("clawql-t32-term-idx-missing-");
+      const removed: string[] = [];
+      const count = await removeDiskTerminalCleanupIndexForOrg(home, "org_gone", removed);
+      expect(count).toBe(0);
+      expect(removed).toEqual([]);
+    });
+
+    it("removes only the erased org's markers and keeps other orgs' markers intact", async () => {
+      const home = await makeTempDir("clawql-t32-term-idx-ok-");
+      const idxDir = join(home, "Dashboard", "agent-chat-terminal-cleanup-index");
+      await mkdir(idxDir, { recursive: true });
+      const gonePath = join(idxDir, "acs_gone.json");
+      const keepPath = join(idxDir, "acs_keep.json");
+      await writeFile(
+        gonePath,
+        JSON.stringify({ orgId: "org_gone", sessionId: "acs_gone" }),
+        "utf8"
+      );
+      await writeFile(
+        keepPath,
+        JSON.stringify({ orgId: "org_keep", sessionId: "acs_keep" }),
+        "utf8"
+      );
+
+      const removed: string[] = [];
+      const count = await removeDiskTerminalCleanupIndexForOrg(home, "org_gone", removed);
+      expect(count).toBe(1);
+      expect(removed).toEqual([gonePath]);
+      expect(await exists(gonePath)).toBe(false);
+      expect(await exists(keepPath)).toBe(true);
+    });
+
+    it("reports non-ENOENT errors (EISDIR, corrupt JSON, ENOTDIR) instead of swallowing them", async () => {
+      // 1. EISDIR: directory entry named *.json
+      const homeIsDir = await makeTempDir("clawql-t32-term-idx-eisdir-");
+      const idxDirIsDir = join(homeIsDir, "Dashboard", "agent-chat-terminal-cleanup-index");
+      await mkdir(join(idxDirIsDir, "bad-entry.json"), { recursive: true });
+      const erasablePath = join(idxDirIsDir, "acs_gone.json");
+      await writeFile(
+        erasablePath,
+        JSON.stringify({ orgId: "org_gone", sessionId: "acs_gone" }),
+        "utf8"
+      );
+      await expect(removeDiskTerminalCleanupIndexForOrg(homeIsDir, "org_gone")).rejects.toThrow(
+        BackupErasureTombstoneError
+      );
+      // Other erasable markers were still removed before surfacing the failure.
+      expect(await exists(erasablePath)).toBe(false);
+
+      // 2. Corrupt JSON marker file
+      const homeCorrupt = await makeTempDir("clawql-t32-term-idx-corrupt-");
+      const idxDirCorrupt = join(homeCorrupt, "Dashboard", "agent-chat-terminal-cleanup-index");
+      await mkdir(idxDirCorrupt, { recursive: true });
+      await writeFile(join(idxDirCorrupt, "corrupt.json"), "{not-valid-json", "utf8");
+      await expect(removeDiskTerminalCleanupIndexForOrg(homeCorrupt, "org_gone")).rejects.toThrow(
+        /failed to clean 1 terminal cleanup index entry/
+      );
+
+      // 3. ENOTDIR: regular file where directory is expected
+      const homeNotDir = await makeTempDir("clawql-t32-term-idx-enotdir-");
+      await mkdir(join(homeNotDir, "Dashboard"), { recursive: true });
+      await writeFile(
+        join(homeNotDir, "Dashboard", "agent-chat-terminal-cleanup-index"),
+        "x",
+        "utf8"
+      );
+      await expect(removeDiskTerminalCleanupIndexForOrg(homeNotDir, "org_gone")).rejects.toThrow(
+        /failed to read terminal cleanup index directory/
+      );
+    });
+
+    it("fails loudly on unwritable directory (EACCES) so a failed delete never counts as done", async () => {
+      if (process.getuid?.() === 0) return;
+      const root = await makeTempDir("clawql-t32-term-idx-eacces-");
+      const restoredHome = join(root, "home");
+      const tombstonesPath = join(root, "tombstones.enc.json");
+      const idxDir = join(restoredHome, "Dashboard", "agent-chat-terminal-cleanup-index");
+      await mkdir(idxDir, { recursive: true });
+      const markerPath = join(idxDir, "acs_locked.json");
+      await writeFile(
+        markerPath,
+        JSON.stringify({ orgId: "org_locked", sessionId: "acs_locked" }),
+        "utf8"
+      );
+
+      await recordErasedOrgTombstone({
+        orgId: "org_locked",
+        env: { CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath },
+      });
+
+      await chmod(idxDir, 0o500);
+      try {
+        await expect(
+          removeDiskTerminalCleanupIndexForOrg(restoredHome, "org_locked")
+        ).rejects.toThrow(/EACCES|permission denied/i);
+
+        // Post-restore tombstone replay must also fail rather than count the deletion as done.
+        await expect(
+          applyBackupErasureTombstones({
+            tombstonesPath,
+            targetHome: restoredHome,
+            env: { CLAWQL_HOME: restoredHome, CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath },
+          })
+        ).rejects.toThrow(/failed to remove erased org disk data/);
+      } finally {
+        await chmod(idxDir, 0o700);
+      }
+    });
   });
 });
