@@ -34,6 +34,10 @@ export type AgentChatCheckpoint = {
   readonly beforeFilesTruncated?: boolean;
   /** True when the change list hit WORKSPACE_DIFF_MAX_CHANGES (40) / git soft cap. */
   readonly changesTruncated?: boolean;
+  /** True when untracked files exceeded the runner checkpoint byte cap. */
+  readonly untrackedTruncated?: boolean;
+  /** Untracked paths skipped because they exceeded the runner checkpoint byte cap. */
+  readonly skippedPaths?: readonly string[];
   /**
    * Set when the git anchor was explicitly deleted (e.g. worktree teardown).
    * Revert must refuse git restore for these rows — the stash object is gone.
@@ -54,6 +58,56 @@ const resolveCheckpointDirEffect = (input: {
     orgId: input.orgId,
     env: input.env,
     segments: ["Dashboard", "agent-checkpoints", input.sessionId],
+  });
+
+/** T42 — server stores checkpoint metadata only for runner-hosted threads (no beforeFiles). */
+export const persistRunnerHostedCheckpointEffect = (input: {
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly sessionId: string;
+  readonly checkpointId: string;
+  readonly messageId?: string | null;
+  readonly changeCount?: number;
+  readonly changesTruncated?: boolean;
+  readonly untrackedTruncated?: boolean;
+  readonly skippedPaths?: readonly string[];
+  readonly at?: string;
+}): Effect.Effect<AgentChatCheckpoint, Error> =>
+  Effect.gen(function* () {
+    const dir = yield* resolveCheckpointDirEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env: input.env,
+    });
+    const id = input.checkpointId.trim();
+    if (!id || id.includes("/") || id.includes("..") || !id.startsWith("ckpt_")) {
+      return yield* Effect.fail(new Error("Invalid checkpoint id"));
+    }
+    const checkpoint: AgentChatCheckpoint = {
+      id,
+      sessionId: input.sessionId,
+      at: input.at ?? new Date().toISOString(),
+      messageId: input.messageId ?? null,
+      changes: [],
+      beforeFiles: null,
+      beforeGitRef: null,
+      beforeUntrackedPaths: null,
+      beforeFilesTruncated: false,
+      changesTruncated: input.changesTruncated === true,
+      ...(input.untrackedTruncated ? { untrackedTruncated: true } : {}),
+      ...(input.skippedPaths && input.skippedPaths.length > 0
+        ? { skippedPaths: [...input.skippedPaths] }
+        : {}),
+    };
+    const path = join(dir, `${checkpoint.id}.json`);
+    yield* Effect.tryPromise({
+      try: async () => {
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, `${JSON.stringify(checkpoint, null, 2)}\n`, "utf8");
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return checkpoint;
   });
 
 export const persistAgentChatCheckpointEffect = (input: {

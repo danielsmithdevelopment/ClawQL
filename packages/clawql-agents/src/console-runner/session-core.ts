@@ -23,8 +23,13 @@ import {
   readSessionStartCommit,
 } from "./customer-workspace.js";
 import {
+  beginRunnerTurnCheckpoint,
   controlErrorResult,
+  finishRunnerTurnCheckpoint,
   handleRunnerControlInvoke,
+  redactRunnerControlSecrets,
+  safeGitErrorToConfigRefusal,
+  type PendingTurnCheckpoint,
   type RunnerControlEnvelopeMeta,
   type RunnerControlGitConfigRefusal,
 } from "./runner-session-control.js";
@@ -108,6 +113,8 @@ export type LiveSession = {
   cancelForceTimer: ReturnType<typeof setTimeout> | null;
   /** Last unaccepted local git config hash already reported to the thread (deduplicates notices across turns). */
   lastNotifiedGitConfigHash: string | null;
+  lastCheckpointId: string | null;
+  readonly env: NodeJS.ProcessEnv;
 };
 
 export const RUNNER_CANCEL_FORCE_MS = 10_000;
@@ -384,6 +391,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       env,
     });
     const chunks: string[] = [];
+    let pendingCheckpoint: PendingTurnCheckpoint | null = null;
     let pendingDelta = "";
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
     let acceptAcpUpdates = true;
@@ -446,6 +454,58 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             });
           }
           rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
+        }
+        // Only emit checkpoint.created when a real git checkpoint was saved
+        // (threads with no git repository never store or show an empty checkpoint).
+        if (pendingCheckpoint) {
+          try {
+            const created = finishRunnerTurnCheckpoint({
+              session,
+              pending: pendingCheckpoint,
+              changeCount: diff.changes.length,
+              changesTruncated: diff.truncated,
+              messageId: reply ? messageId : null,
+              env,
+            });
+            if (created) {
+              session.lastCheckpointId = pendingCheckpoint.checkpointId;
+              emitTo(session, created);
+              emitTo(session, {
+                type: "activity.append",
+                id: `act_${session.seq + 1}`,
+                kind: "status",
+                title: "Checkpoint",
+                detail: created.checkpointId,
+                policyDecision: null,
+                taintLabels: null,
+                wormEntryId: null,
+                checkpointRef: created.checkpointId,
+              });
+            }
+          } catch (error) {
+            const reason = redactRunnerControlSecrets(
+              error instanceof Error ? error.message : String(error)
+            );
+            const notice = `Could not save a rewind checkpoint for this turn: ${reason}`;
+            console.error(`[runner] ${notice}`);
+            emitTo(session, {
+              type: "message.append",
+              id: `msg_${session.seq + 1}`,
+              role: "system",
+              text: notice,
+            });
+            emitTo(session, {
+              type: "activity.append",
+              id: `act_${session.seq + 1}`,
+              kind: "status",
+              title: "Checkpoint unavailable",
+              detail: notice,
+              policyDecision: null,
+              taintLabels: null,
+              wormEntryId: null,
+              checkpointRef: null,
+            });
+          }
         }
       }
     };
@@ -623,6 +683,40 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           if (session.cancelReason) {
             return;
           }
+          if (mode === "customer") {
+            try {
+              pendingCheckpoint = beginRunnerTurnCheckpoint(session, env);
+            } catch (error) {
+              pendingCheckpoint = null;
+              const refusal = safeGitErrorToConfigRefusal(error);
+              if (refusal) {
+                emitGitConfigRefusedOnce(session, refusal);
+              } else {
+                const reason = redactRunnerControlSecrets(
+                  error instanceof Error ? error.message : String(error)
+                );
+                const notice = `Could not create a rewind checkpoint for this turn: ${reason}`;
+                console.error(`[runner] ${notice}`);
+                emitTo(session, {
+                  type: "message.append",
+                  id: `msg_${session.seq + 1}`,
+                  role: "system",
+                  text: notice,
+                });
+                emitTo(session, {
+                  type: "activity.append",
+                  id: `act_${session.seq + 1}`,
+                  kind: "status",
+                  title: "Checkpoint unavailable",
+                  detail: notice,
+                  policyDecision: null,
+                  taintLabels: null,
+                  wormEntryId: null,
+                  checkpointRef: null,
+                });
+              }
+            }
+          }
           yield* acp.prompt({
             sessionId: created.sessionId,
             prompt: [{ type: "text", text: promptText }],
@@ -792,6 +886,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         promptFinishIdle: null,
         cancelForceTimer: null,
         lastNotifiedGitConfigHash: null,
+        lastCheckpointId: null,
+        env,
       };
       sessions.set(envelope.sessionId, session);
       emitTo(session, {
@@ -873,17 +969,24 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
               promptFinishIdle: null,
               cancelForceTimer: null,
               lastNotifiedGitConfigHash: null,
+              lastCheckpointId: null,
+              env,
             };
             sessions.set(envelope.sessionId, restored);
-            const result = await handleRunnerControlInvoke({ ...restored, env }, event, {
-              sessionId: restored.sessionId,
-              seq: restored.seq + 1,
-              at: nowIso(),
-              receivedAtMs: handleOptions?.receivedAtMs,
-              nowMs: handleOptions?.nowMs,
-              onGitConfigRefused: (refusal) => emitGitConfigRefusedOnce(restored, refusal, sink),
-              handleAdditionalCommand: options.handleAdditionalControlCommand,
-            });
+            const result = await handleRunnerControlInvoke(
+              restored,
+              event,
+              {
+                sessionId: restored.sessionId,
+                seq: restored.seq + 1,
+                at: nowIso(),
+                receivedAtMs: handleOptions?.receivedAtMs,
+                nowMs: handleOptions?.nowMs,
+                onGitConfigRefused: (refusal) => emitGitConfigRefusedOnce(restored, refusal, sink),
+                handleAdditionalCommand: options.handleAdditionalControlCommand,
+              },
+              env
+            );
             if (result.ok && event.command.kind === "git.accept_config") {
               restored.lastNotifiedGitConfigHash = null;
             }
@@ -1028,15 +1131,20 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
 
     if (event.type === "control.invoke") {
       session.sink = sink;
-      const result = await handleRunnerControlInvoke({ ...session, env }, event, {
-        sessionId: session.sessionId,
-        seq: session.seq + 1,
-        at: nowIso(),
-        receivedAtMs: handleOptions?.receivedAtMs,
-        nowMs: handleOptions?.nowMs,
-        onGitConfigRefused: (refusal) => emitGitConfigRefusedOnce(session, refusal, sink),
-        handleAdditionalCommand: options.handleAdditionalControlCommand,
-      });
+      const result = await handleRunnerControlInvoke(
+        session,
+        event,
+        {
+          sessionId: session.sessionId,
+          seq: session.seq + 1,
+          at: nowIso(),
+          receivedAtMs: handleOptions?.receivedAtMs,
+          nowMs: handleOptions?.nowMs,
+          onGitConfigRefused: (refusal) => emitGitConfigRefusedOnce(session, refusal, sink),
+          handleAdditionalCommand: options.handleAdditionalControlCommand,
+        },
+        env
+      );
       if (result.ok && event.command.kind === "git.accept_config") {
         session.lastNotifiedGitConfigHash = null;
       }

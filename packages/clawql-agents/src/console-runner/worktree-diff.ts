@@ -172,7 +172,7 @@ function parseNameStatusZ(raw: string): NameStatusRow[] {
   return rows;
 }
 
-function relativeOk(path: string): boolean {
+export function isWorktreeRelativePathSafe(path: string): boolean {
   if (!path || path.includes("\0")) return false;
   if (path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path)) return false;
   return !path.split(/[\\/]/).some((part) => part === ".." || part === ".");
@@ -182,7 +182,7 @@ function relativeOk(path: string): boolean {
  * Every parent folder's real path must stay inside the worktree. A folder link
  * that leaves the worktree is refused. The file itself may be a link.
  */
-function parentsInsideWorktree(workspaceRoot: string, rel: string): boolean {
+export function parentsInsideWorktree(workspaceRoot: string, rel: string): boolean {
   let rootReal: string;
   try {
     rootReal = realpathSync(workspaceRoot);
@@ -227,8 +227,40 @@ function parentsInsideWorktree(workspaceRoot: string, rel: string): boolean {
   }
 }
 
-function readUntrackedBody(workspaceRoot: string, rel: string): string | null {
-  if (!relativeOk(rel) || !parentsInsideWorktree(workspaceRoot, rel)) return null;
+export function readSafeWorktreeRegularFileBytes(
+  workspaceRoot: string,
+  rel: string,
+  maxBytes = RUNNER_DIFF_MAX_FILE_BYTES
+): { readonly bytes: Buffer; readonly truncated: boolean } | null {
+  if (!isWorktreeRelativePathSafe(rel) || !parentsInsideWorktree(workspaceRoot, rel)) return null;
+  const abs = join(workspaceRoot, rel);
+  let info;
+  try {
+    info = lstatSync(abs);
+  } catch {
+    return null;
+  }
+  if (info.isSymbolicLink() || !info.isFile()) return null;
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+  let fd: number | null = null;
+  try {
+    fd = openSync(abs, flags);
+    const size = Math.min(info.size, maxBytes);
+    const buf = Buffer.alloc(size);
+    const read = readSync(fd, buf, 0, size, 0);
+    return {
+      bytes: buf.subarray(0, read),
+      truncated: info.size > maxBytes,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd != null) closeSync(fd);
+  }
+}
+
+export function readSafeWorktreeUntrackedBody(workspaceRoot: string, rel: string): string | null {
+  if (!isWorktreeRelativePathSafe(rel) || !parentsInsideWorktree(workspaceRoot, rel)) return null;
   const abs = join(workspaceRoot, rel);
   let info;
   try {
@@ -243,21 +275,10 @@ function readUntrackedBody(workspaceRoot: string, rel: string): string | null {
       return "";
     }
   }
-  if (!info.isFile()) return null;
-  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
-  let fd: number | null = null;
-  try {
-    fd = openSync(abs, flags);
-    const size = Math.min(info.size, RUNNER_DIFF_MAX_FILE_BYTES);
-    const buf = Buffer.alloc(size);
-    const read = readSync(fd, buf, 0, size, 0);
-    const body = buf.subarray(0, read).toString("utf8");
-    return info.size > RUNNER_DIFF_MAX_FILE_BYTES ? `${body}\n${RUNNER_DIFF_SHORTENED}` : body;
-  } catch {
-    return "";
-  } finally {
-    if (fd != null) closeSync(fd);
-  }
+  const read = readSafeWorktreeRegularFileBytes(workspaceRoot, rel, RUNNER_DIFF_MAX_FILE_BYTES);
+  if (!read) return null;
+  const body = read.bytes.toString("utf8");
+  return read.truncated ? `${body}\n${RUNNER_DIFF_SHORTENED}` : body;
 }
 
 function headCommit(
@@ -329,7 +350,7 @@ export function diffSessionWorktree(
     throw error;
   }
   for (const row of parseNameStatusZ(nameStatus)) {
-    if (!relativeOk(row.path)) continue;
+    if (!isWorktreeRelativePathSafe(row.path)) continue;
     if (!row.code.startsWith("D") && !parentsInsideWorktree(workspaceRoot, row.path)) continue;
     seen.add(row.path);
     if (row.oldPath) seen.add(row.oldPath);
@@ -381,8 +402,8 @@ export function diffSessionWorktree(
   }
   for (const path of splitNul(untracked)) {
     const rel = path;
-    if (!rel || seen.has(rel) || !relativeOk(rel)) continue;
-    const body = readUntrackedBody(workspaceRoot, rel);
+    if (!rel || seen.has(rel) || !isWorktreeRelativePathSafe(rel)) continue;
+    const body = readSafeWorktreeUntrackedBody(workspaceRoot, rel);
     if (body == null) continue;
     rows.push({
       path: rel,

@@ -137,26 +137,56 @@ export function AgentChatDialogs() {
     <>
       {pendingConfirm ? (
         <div
-          className="mb-2 flex shrink-0 flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+          className="mb-2 flex shrink-0 flex-col gap-2 rounded-lg border px-3 py-2 text-sm"
           data-testid="agent-chat-confirm"
         >
-          <span>{pendingConfirm.message}</span>
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => {
-              const target = sessions.find((row) => row.id === pendingConfirm.sessionId);
-              if (!target) return;
-              if (pendingConfirm.kind === "archive") void onArchiveSession(target);
-              if (pendingConfirm.kind === "delete") void onDeleteSession(target);
-              if (pendingConfirm.kind === "revert") void onRevertTurn();
-            }}
-          >
-            Confirm
-          </Button>
-          <Button type="button" size="sm" variant="outline" onClick={() => setPendingConfirm(null)}>
-            Cancel
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <span>{pendingConfirm.message}</span>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                const target = sessions.find((row) => row.id === pendingConfirm.sessionId);
+                if (!target) return;
+                if (pendingConfirm.kind === "archive") void onArchiveSession(target);
+                if (pendingConfirm.kind === "delete") void onDeleteSession(target);
+                if (pendingConfirm.kind === "revert") void onRevertTurn();
+              }}
+            >
+              Confirm
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => setPendingConfirm(null)}
+            >
+              Cancel
+            </Button>
+          </div>
+          {pendingConfirm.warning ? (
+            <p
+              className="text-xs text-amber-600 dark:text-amber-400"
+              data-testid="agent-chat-confirm-warning"
+            >
+              {pendingConfirm.warning}
+            </p>
+          ) : null}
+          {pendingConfirm.files && pendingConfirm.files.length > 0 ? (
+            <ul
+              className="max-h-36 list-disc overflow-y-auto pl-5 text-xs text-muted-foreground"
+              data-testid="agent-chat-confirm-files"
+            >
+              {pendingConfirm.files.slice(0, 25).map((item) => (
+                <li key={`${item.action}:${item.path}`}>
+                  <span className="font-mono">{item.path}</span> ({item.action})
+                </li>
+              ))}
+              {pendingConfirm.files.length > 25 ? (
+                <li>…and {pendingConfirm.files.length - 25} more</li>
+              ) : null}
+            </ul>
+          ) : null}
         </div>
       ) : null}
       {rerunPrompt ? (

@@ -120,6 +120,25 @@ const commandEnvelope = (
   event,
 });
 
+function requiredRunnerCapability(command: RunnerControlCommand): {
+  readonly key: "files" | "rewind" | "diffs";
+  readonly label: string;
+} | null {
+  switch (command.kind) {
+    case "checkpoint.preview":
+    case "checkpoint.rewind":
+      return { key: "rewind", label: "rewind" };
+    case "workspace.diff":
+      return { key: "diffs", label: "workspace diffs" };
+    case "workspace.files.list":
+    case "workspace.file.read":
+    case "workspace.file.write":
+      return { key: "files", label: "workspace files" };
+    case "git.accept_config":
+      return null;
+  }
+}
+
 function runnerErrorStatus(message: string): RunnerControlErrorStatus {
   if (/only the thread owner/i.test(message)) return 403;
   if (
@@ -198,9 +217,10 @@ export const invokeRunnerControlEffect = (input: {
     if (runner.revokedAt || !isRunnerOnline(runner, new Date())) {
       return yield* Effect.fail(new RunnerControlError(409, "Your computer is offline."));
     }
-    if (input.command.kind.startsWith("workspace.") && runner.capabilities?.files !== true) {
+    const cap = requiredRunnerCapability(input.command);
+    if (cap && runner.capabilities?.[cap.key] !== true) {
       return yield* Effect.fail(
-        new RunnerControlError(409, "Update the runner on your computer to use workspace files.")
+        new RunnerControlError(409, `Update the runner on your computer to use ${cap.label}.`)
       );
     }
     const timeoutMs = input.timeoutMs ?? CONTROL_WAIT_TIMEOUT_MS;

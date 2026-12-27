@@ -1,6 +1,9 @@
 export {
   ActivityKindSchema,
   ChangeStatusSchema,
+  CheckpointCreatedEventSchema,
+  CheckpointPreviewControlCommandSchema,
+  CheckpointRewindControlCommandSchema,
   CONSOLE_RUNNER_SESSION_PROTOCOL_SCHEMA_PATH,
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   ConsoleRunnerSessionStatusSchema,
@@ -27,6 +30,7 @@ export {
   SessionEnvelopeSchema,
   SessionMcpServerSchema,
   SessionRepositorySchema,
+  WorkspaceDiffControlCommandSchema,
   WorkspaceFileReadControlCommandSchema,
   WorkspaceFileWriteControlCommandSchema,
   WorkspaceFilesListControlCommandSchema,
@@ -40,6 +44,9 @@ export {
 export type {
   ActivityKind,
   ChangeStatus,
+  CheckpointCreatedRunnerEvent,
+  CheckpointPreviewControlCommand,
+  CheckpointRewindControlCommand,
   ConsoleRunnerSessionStatus,
   ConsoleToRunnerEnvelope,
   ConsoleToRunnerEvent,
@@ -59,6 +66,7 @@ export type {
   SessionEnvelope,
   SessionMcpServer,
   SessionRepository,
+  WorkspaceDiffControlCommand,
   WorkspaceFileReadControlCommand,
   WorkspaceFileWriteControlCommand,
   WorkspaceFilesListControlCommand,
@@ -68,20 +76,48 @@ export type {
 } from "./session-protocol.js";
 export {
   RUNNER_CONTROL_SECRET_PATTERNS,
+  beginRunnerTurnCheckpoint,
   containsRunnerControlSecret,
   controlErrorResult,
+  finishRunnerTurnCheckpoint,
   handleRunnerControlInvoke,
   isSafeControlRequestId,
   newControlRequestId,
+  newRunnerCheckpointId,
   redactRunnerControlSecrets,
   safeGitErrorToConfigRefusal,
 } from "./runner-session-control.js";
 export type {
   GitAcceptConfigResult,
+  PendingTurnCheckpoint,
   RunnerControlEnvelopeMeta,
   RunnerControlGitConfigRefusal,
   RunnerControlSessionView,
 } from "./runner-session-control.js";
+export {
+  GIT_DIFF_MAX_CHANGES,
+  RUNNER_CHECKPOINT_UNTRACKED_MAX_BYTES,
+  anchorGitCheckpointRef,
+  applyGitCheckpointCommit,
+  buildUntrackedTruncatedWarning,
+  captureGitCheckpointCommit,
+  deleteGitCheckpointRef,
+  diffAgainstGitCheckpoint,
+  diffGitBranch,
+  diffGitUnstaged,
+  previewGitCheckpointRewind,
+  requireStoredWorktreeRecord,
+  resolveStoredWorktreeRecordOrNull,
+  verifyGitCheckpointHash,
+} from "./git-checkpoint.js";
+export type {
+  ApplyGitCheckpointResult,
+  CapturedGitCheckpoint,
+  GitDiffResult,
+  RunnerGitChange,
+  RunnerRewindPreviewFile,
+  RunnerRewindPreviewResult,
+} from "./git-checkpoint.js";
 
 export { CONFORMANCE_FIXTURES, assertConformanceFixtureRoundTrips } from "./conformance.js";
 export {

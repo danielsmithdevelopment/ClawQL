@@ -1559,6 +1559,42 @@ export async function recordManagedAgentChatLocalFailure(input: {
   return { session: body.session, source: "live" };
 }
 
+export type ManagedAgentChatRevertPreviewFile = {
+  readonly path: string;
+  readonly action: "restore" | "delete";
+};
+
+export type ManagedAgentChatRevertPreview = {
+  readonly checkpointId: string;
+  readonly files: readonly ManagedAgentChatRevertPreviewFile[];
+  readonly truncated: boolean;
+  readonly untrackedTruncated: boolean;
+  readonly skippedPaths: readonly string[];
+  readonly warning: string | null;
+};
+
+export async function previewRevertManagedAgentChatTurn(input: {
+  sessionId: string;
+  checkpointRef: string;
+}): Promise<{
+  preview: ManagedAgentChatRevertPreview;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "preview_revert_turn", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    preview?: ManagedAgentChatRevertPreview;
+    error?: string;
+  };
+  if (!res.ok || !body.preview) {
+    throw new Error(body.error || `Could not preview rewind (${res.status})`);
+  }
+  return { preview: body.preview, source: "live" };
+}
+
 export async function revertManagedAgentChatTurn(input: {
   sessionId: string;
   checkpointRef: string;
