@@ -43,7 +43,7 @@ That is **spec-first iteration with a paper trail**: not only the final answer, 
 
 1. Set **`CLAWQL_ENABLE_OUROBOROS_TOOLS=1`** or instance/tier **`ouroboros.enabled: true`**, then restart — **`listTools`** lists **`clawql_think`** and the **`ouroboros_*`** tools ([#141](https://github.com/danielsmithdevelopment/ClawQL/issues/141)). Default is **off** (8.0 demotion). The old name **`CLAWQL_ENABLE_OUROBOROS`** is deleted.
 2. Optional **durable lineage:** **`CLAWQL_OUROBOROS_DATABASE_URL`** or split **`CLAWQL_OUROBOROS_DB_*`** → Postgres table **`clawql_ouroboros_events`**. Without it, **`InMemoryEventStore`** resets on process exit ([#142](https://github.com/danielsmithdevelopment/ClawQL/issues/142)).
-3. Helm: set **`enableOuroboros`** / **`ouroboros.enabled`** plus **`ouroborosDatabaseUrl`** / **`ouroborosPostgres.*`** as needed — [Helm deployment docs](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/deployment/helm.md).
+3. Helm (single-tenant self-hosted only): set **`enableOuroboros`** / **`ouroboros.enabled`** plus **`ouroborosDatabaseUrlExistingSecret`** (or **`ouroborosPostgres.*`**) as needed — [Helm deployment docs](https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/deployment/helm.md). In hosted multi-tenant mode (`CLAWQL_MANAGED_MULTI_TENANT=1`), do **not** enable Ouroboros or set **`ouroborosDatabaseUrlExistingSecret`** (hosted servers refuse to start until multi-tenant **`org_id`** isolation lands for **`clawql_ouroboros_events`**).
 4. Langfuse eval → seed revision remains nested **opt-in**: **`CLAWQL_ENABLE_LANGFUSE_EVAL=1`** (requires the harness gate above).
 
 ## Route hints with search and execute
