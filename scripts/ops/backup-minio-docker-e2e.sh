@@ -119,8 +119,18 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'clawql_backup_reader') THEN
     CREATE ROLE clawql_backup_reader LOGIN PASSWORD 'clawql_backup_reader' NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE;
   END IF;
+  -- Simulated hosted-provider roles (e.g. RDS / Supabase / Cloud SQL) that must
+  -- NOT be recreated when restoring onto a different Postgres server.
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rdsadmin_provider_sim') THEN
+    CREATE ROLE rdsadmin_provider_sim NOLOGIN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin_sim') THEN
+    CREATE ROLE supabase_admin_sim NOLOGIN;
+  END IF;
 END
 $$;
+GRANT rdsadmin_provider_sim TO clawql;
+GRANT supabase_admin_sim TO clawql_state_app;
 GRANT CONNECT ON DATABASE clawql_state TO clawql_state_admin, clawql_state_app, clawql_state_system_login, clawql_backup_reader;
 GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_admin WITH GRANT OPTION;
 GRANT USAGE ON SCHEMA public TO clawql_state_app, clawql_state_system_login, clawql_backup_reader;
@@ -463,5 +473,27 @@ if docker exec "${PG_DST_CTR}" psql -U postgres -d clawql_state -v ON_ERROR_STOP
   exit 1
 fi
 log "Verified live DELETE on restored clawql_audit_chain blocked on 2nd Postgres server"
+
+# Confirm hosted-provider roles from the source server were NOT recreated on the restored 2nd Postgres server,
+# while all required clawql_* roles WERE restored!
+PROVIDER_ROLES_PRESENT="$(docker exec "${PG_DST_CTR}" psql -U postgres -d clawql_state -Atc \
+  "SELECT count(*) FROM pg_roles WHERE rolname IN ('rdsadmin_provider_sim', 'supabase_admin_sim', 'clawql');")"
+if [[ "${PROVIDER_ROLES_PRESENT}" != "0" ]]; then
+  echo "FAIL: hosted-provider/source-bootstrap roles leaked onto restored 2nd Postgres server (count=${PROVIDER_ROLES_PRESENT})" >&2
+  exit 1
+fi
+CLAWQL_ROLES_PRESENT="$(docker exec "${PG_DST_CTR}" psql -U postgres -d clawql_state -Atc \
+  "SELECT count(*) FROM pg_roles WHERE rolname IN ('clawql_state_tenant', 'clawql_state_system', 'clawql_state_path_reader', 'clawql_state_control_sweeper', 'clawql_state_admin', 'clawql_state_app', 'clawql_state_system_login', 'clawql_backup_reader');")"
+if [[ "${CLAWQL_ROLES_PRESENT}" != "8" ]]; then
+  echo "FAIL: expected all 8 clawql_* roles on restored 2nd Postgres server, got ${CLAWQL_ROLES_PRESENT}" >&2
+  exit 1
+fi
+CLAWQL_MEMBERSHIPS="$(docker exec "${PG_DST_CTR}" psql -U postgres -d clawql_state -Atc \
+  "SELECT pg_has_role('clawql_state_app', 'clawql_state_tenant', 'MEMBER') || '|' || pg_has_role('clawql_state_system_login', 'clawql_state_system', 'MEMBER') || '|' || pg_has_role('clawql_state_admin', 'clawql_state_path_reader', 'MEMBER') || '|' || pg_has_role('clawql_state_admin', 'clawql_state_control_sweeper', 'MEMBER') || '|' || pg_has_role('clawql_backup_reader', 'pg_read_all_data', 'MEMBER') || '|' || (SELECT rolsuper || '|' || rolbypassrls FROM pg_roles WHERE rolname = 'clawql_backup_reader');")"
+if [[ "${CLAWQL_MEMBERSHIPS}" != "true|true|true|true|true|false|true" ]]; then
+  echo "FAIL: expected all clawql_* role memberships + backup role flags on restored 2nd Postgres server, got ${CLAWQL_MEMBERSHIPS}" >&2
+  exit 1
+fi
+log "Verified all 8 clawql_* roles + memberships restored and 0 provider roles (rdsadmin_provider_sim, supabase_admin_sim, clawql) leaked onto 2nd Postgres server"
 
 log "PASSED — Non-superuser BYPASSRLS backup + 2nd brand-new empty Postgres 16 restore + S3 Object Lock E2E verified!"

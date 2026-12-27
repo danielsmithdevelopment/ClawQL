@@ -4,6 +4,12 @@
  * contains all required ClawQL roles (and zero password hashes) and sanitize
  * roles SQL for idempotent, passwordless restore onto a brand-new empty
  * Postgres server.
+ *
+ * Strict restore allowlist: ONLY `clawql_*` roles, memberships between
+ * `clawql_*` roles, and safe built-in Postgres predefined roles (such as
+ * `pg_read_all_data`) granted to `clawql_*` roles are emitted. Hosted-provider
+ * roles (`rdsadmin`, `supabase_admin`, `cloudsqlsuperuser`, `postgres`, etc.)
+ * are never recreated or altered during restore.
  */
 
 import { readFile, writeFile } from "node:fs/promises";
@@ -19,6 +25,18 @@ export const DEFAULT_REQUIRED_ROLES = [
   "clawql_state_app",
   "clawql_state_system_login",
 ];
+
+/** Built-in PostgreSQL predefined roles safe to preserve when granted to a `clawql_*` role. */
+export const SAFE_PG_PREDEFINED_ROLES = new Set([
+  "pg_read_all_data",
+  "pg_read_all_stats",
+  "pg_stat_scan_tables",
+  "pg_monitor",
+]);
+
+export function isClawqlRoleName(roleName) {
+  return typeof roleName === "string" && /^clawql_[a-zA-Z0-9_]+$/.test(roleName);
+}
 
 function stripQuotes(ident) {
   const s = ident.trim();
@@ -70,35 +88,45 @@ export function verifyRolesDump(sqlText, requiredRoles = DEFAULT_REQUIRED_ROLES)
 
 /**
  * Prepare a `pg_dumpall --roles-only` file for safe, idempotent, passwordless
- * restore onto a brand-new empty Postgres server (even if the target server
- * uses a different bootstrap superuser name such as `postgres` vs `clawql`).
+ * restore onto a brand-new empty Postgres server.
+ *
+ * Strictly allowlists:
+ *   - Safe session header `SET` statements (excluding PG 17+ `transaction_timeout`)
+ *   - `CREATE ROLE` / `ALTER ROLE` for `clawql_*` roles only (passwordless, no `SUPERUSER`)
+ *   - `GRANT <role> TO <grantee>` ONLY when `<grantee>` is `clawql_*` AND `<role>` is
+ *     either `clawql_*` or a safe built-in PostgreSQL predefined role (`pg_read_all_data`, etc.)
+ *
+ * All hosted-provider roles (`rdsadmin`, `supabase_admin`, `cloudsqlsuperuser`,
+ * `postgres`, etc.) and any memberships involving them are dropped.
  */
 export function sanitizeRolesDumpForRestore(sqlText, opts = {}) {
-  const skipRoles = new Set(
-    [opts.currentUser, opts.sourceSuperuser, "postgres"]
-      .filter((v) => typeof v === "string" && v.trim())
-      .map((v) => v.trim())
-  );
-
+  const currentUser = typeof opts.currentUser === "string" ? opts.currentUser.trim() : "";
   const lines = sqlText.split(/\r?\n/);
   const out = [];
 
   for (const rawLine of lines) {
-    // Strip PG 17+ GUC header if restoring into PG <= 16.
-    if (/^\s*SET\s+transaction_timeout\s*=\s*0;\s*$/i.test(rawLine)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // Keep safe session SET headers (strip PG 17+ transaction_timeout for PG <= 16 compat).
+    if (/^SET\s+/i.test(trimmed)) {
+      if (/^SET\s+transaction_timeout\s*=\s*0;\s*$/i.test(trimmed)) continue;
+      if (/^SET\s+(?:default_transaction_read_only|client_encoding|standard_conforming_strings)\s*=/i.test(trimmed)) {
+        out.push(trimmed);
+      }
       continue;
     }
 
     // Strip any PASSWORD clause defensively so passwords are never written from backups.
-    let line = rawLine.replace(/\s+(?:ENCRYPTED\s+)?PASSWORD\s+'(?:''|[^'])*'/gi, "");
+    let line = trimmed.replace(/\s+(?:ENCRYPTED\s+)?PASSWORD\s+'(?:''|[^'])*'/gi, "");
 
-    // Skip CREATE ROLE / ALTER ROLE for existing bootstrap/superuser accounts.
+    // 1. CREATE ROLE: strictly `clawql_*` roles only (idempotent).
     const createMatch = line.match(
-      /^\s*CREATE\s+ROLE\s+("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s*;\s*$/i
+      /^CREATE\s+ROLE\s+("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s*;\s*$/i
     );
     if (createMatch?.[1]) {
       const roleName = stripQuotes(createMatch[1]);
-      if (skipRoles.has(roleName)) {
+      if (!isClawqlRoleName(roleName) || roleName === currentUser) {
         continue;
       }
       out.push(
@@ -107,15 +135,15 @@ export function sanitizeRolesDumpForRestore(sqlText, opts = {}) {
       continue;
     }
 
+    // 2. ALTER ROLE: strictly `clawql_*` roles only, never SUPERUSER.
     const alterMatch = line.match(
-      /^\s*ALTER\s+ROLE\s+("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\b/i
+      /^ALTER\s+ROLE\s+("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\b/i
     );
     if (alterMatch?.[1]) {
       const roleName = stripQuotes(alterMatch[1]);
-      if (skipRoles.has(roleName)) {
+      if (!isClawqlRoleName(roleName) || roleName === currentUser) {
         continue;
       }
-      // Never grant SUPERUSER from a roles dump during restore.
       if (/\bSUPERUSER\b/i.test(line) && !/\bNOSUPERUSER\b/i.test(line)) {
         continue;
       }
@@ -123,24 +151,27 @@ export function sanitizeRolesDumpForRestore(sqlText, opts = {}) {
       continue;
     }
 
-    // Strip `GRANTED BY <old_bootstrap_role>` from GRANT role memberships so
-    // restoring onto a brand-new server with a different bootstrap user succeeds.
+    // 3. GRANT <role> TO <grantee>: strictly `clawql_*` grantee and either
+    //    `clawql_*` role or safe built-in Postgres predefined role (e.g. pg_read_all_data).
     const grantMatch = line.match(
-      /^\s*GRANT\s+("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s+TO\s+("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\b/i
+      /^GRANT\s+("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\s+TO\s+("[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)\b/i
     );
     if (grantMatch?.[1] && grantMatch?.[2]) {
       const granted = stripQuotes(grantMatch[1]);
       const grantee = stripQuotes(grantMatch[2]);
-      if (skipRoles.has(grantee)) {
+      if (!isClawqlRoleName(grantee) || grantee === currentUser) {
         continue;
       }
-      line = line.replace(/\s+GRANTED\s+BY\s+(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)/gi, "");
+      if (!isClawqlRoleName(granted) && !SAFE_PG_PREDEFINED_ROLES.has(granted)) {
+        continue;
+      }
       if (granted === grantee) continue;
+      line = line.replace(/\s+GRANTED\s+BY\s+(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_$]*)/gi, "");
       out.push(line);
       continue;
     }
 
-    out.push(line);
+    // All other statements (provider roles, tablespaces, comments on non-clawql roles) are dropped.
   }
 
   return `${out.join("\n")}\n`;
@@ -164,17 +195,13 @@ async function main() {
   if (cmd === "prepare-restore" && rest.length >= 2) {
     const sqlText = await readFile(resolve(rest[0]), "utf8");
     let currentUser = "";
-    let sourceSuperuser = "";
     for (let i = 2; i < rest.length; i++) {
       if (rest[i] === "--current-user") {
         currentUser = rest[i + 1] ?? "";
         i += 1;
-      } else if (rest[i] === "--source-superuser") {
-        sourceSuperuser = rest[i + 1] ?? "";
-        i += 1;
       }
     }
-    const prepared = sanitizeRolesDumpForRestore(sqlText, { currentUser, sourceSuperuser });
+    const prepared = sanitizeRolesDumpForRestore(sqlText, { currentUser });
     await writeFile(resolve(rest[1]), prepared, { encoding: "utf8", mode: 0o600 });
     console.log(JSON.stringify({ ok: true, outPath: resolve(rest[1]) }));
     return;
