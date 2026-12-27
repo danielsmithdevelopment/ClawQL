@@ -53,6 +53,7 @@ import {
   SUPPORTED_DOCUMENT_EXTENSIONS,
   SUPPORTED_DOCUMENT_MIME_TYPES,
 } from "@/lib/managed/document-upload-types";
+import { hasActiveDocumentJobForHashEffect } from "@/lib/managed/live/document-job-hash-guard";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { CLAWQL_TAINTED_TAG } from "@/lib/managed/live/memory-vault";
 import { inspectPdfPageCountIsolated } from "@/lib/managed/live/pdf-page-count-worker";
@@ -1284,17 +1285,44 @@ export const markManagedMemoryUploadErasedEffect = (input: {
           .filter((u) => !u.erased && u.originalPath)
           .map((u) => u.originalPath!.toLowerCase())
       );
+      const stillReferencedShas = new Set(
+        remaining
+          .filter((u) => !u.erased)
+          .map(
+            (u) =>
+              u.sha256?.trim().toLowerCase() ||
+              /^Documents\/([a-f0-9]{64})\.[a-z0-9]+$/i
+                .exec(u.originalPath?.trim() ?? "")?.[1]
+                ?.toLowerCase() ||
+              ""
+          )
+          .filter((s) => /^[a-f0-9]{64}$/.test(s))
+      );
       for (const rec of removed) {
         const orig = rec.originalPath?.trim();
         if (!orig || !isSafeOriginalDocumentRelPath(orig)) continue;
         if (stillReferencedOriginals.has(orig.toLowerCase())) continue;
+        const sha =
+          rec.sha256?.trim().toLowerCase() ||
+          /^Documents\/([a-f0-9]{64})\.[a-z0-9]+$/i.exec(orig)?.[1]?.toLowerCase() ||
+          "";
+        if (sha) {
+          const activeJobUsesHash = yield* hasActiveDocumentJobForHashEffect({
+            orgId: input.orgId,
+            sha256: sha,
+            env: input.env,
+          }).pipe(Effect.catch(() => Effect.succeed(true)));
+          if (activeJobUsesHash) continue;
+        }
         const docsRoot = resolve(vault, MEMORY_CONSOLE_DOCUMENTS_FOLDER);
         const absOriginal = resolve(vault, orig);
         if (!absOriginal.startsWith(`${docsRoot}${sep}`)) continue;
         yield* Effect.tryPromise({
           try: async () => {
             await rm(absOriginal, { force: true });
-            await removeScanPageImagesForSha(vault, rec.sha256);
+            if (!sha || !stillReferencedShas.has(sha)) {
+              await removeScanPageImagesForSha(vault, sha || rec.sha256);
+            }
           },
           catch: () => undefined,
         }).pipe(Effect.ignore);
@@ -1369,6 +1397,8 @@ export type UploadManagedMemoryFileInput = {
   readonly localOnly?: boolean;
   /** T44: background job id when created via the document conversion job queue. */
   readonly jobId?: string;
+  /** T44: lease owner for the background worker running `jobId` (guards lost-lease cleanup). */
+  readonly leaseOwner?: string;
   /** Optional PDF extraction page cap override (tests). */
   readonly maxPdfPages?: number;
   /** Optional Office extraction limit overrides (tests). */
@@ -1516,13 +1546,31 @@ export const uploadManagedMemoryFileEffect = (
         (row) => !row.erased && row.originalPath?.toLowerCase() === originalPath.toLowerCase()
       );
       if (stillReferenced) return;
+      const activeJobUsesHash = yield* hasActiveDocumentJobForHashEffect({
+        orgId,
+        sha256,
+        ...(input.jobId ? { excludeJobId: input.jobId } : {}),
+        ...(input.leaseOwner ? { excludeOnlyIfLeaseOwner: input.leaseOwner } : {}),
+        env,
+      }).pipe(Effect.catch(() => Effect.succeed(true)));
+      if (activeJobUsesHash) return;
+      const stillReferencedSha = currentRecords.some(
+        (row) =>
+          !row.erased &&
+          (row.sha256?.trim().toLowerCase() === sha256.toLowerCase() ||
+            /^Documents\/([a-f0-9]{64})\.[a-z0-9]+$/i
+              .exec(row.originalPath?.trim() ?? "")?.[1]
+              ?.toLowerCase() === sha256.toLowerCase())
+      );
       const docsRoot = resolve(vault, MEMORY_CONSOLE_DOCUMENTS_FOLDER);
       const absOriginal = resolve(vault, originalPath);
       if (!absOriginal.startsWith(`${docsRoot}${sep}`)) return;
       yield* Effect.tryPromise({
         try: async () => {
           await rm(absOriginal, { force: true });
-          await removeScanPageImagesForSha(vault, sha256);
+          if (!stillReferencedSha) {
+            await removeScanPageImagesForSha(vault, sha256);
+          }
         },
         catch: () => undefined,
       }).pipe(Effect.ignore);

@@ -18,7 +18,7 @@
  * - Startup recovery (`startDocumentJobStartupRecovery`) resumes waiting and expired-lease jobs
  *   at server boot via `apps/dashboard/src/instrumentation.ts`.
  */
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -48,6 +48,10 @@ import {
 import type { OfficeExtractOptions } from "clawql-memory/recall/recall";
 import { Effect } from "effect";
 
+import {
+  DOCUMENT_JOBS_DIR_SEGMENTS,
+  hasActiveDocumentJobForHashEffect,
+} from "@/lib/managed/live/document-job-hash-guard";
 import {
   classifyUploadFile,
   getMemoryConsoleUploadMaxBytes,
@@ -81,7 +85,8 @@ export const FAILED_JOB_STAGING_RETENTION_DAYS = 7;
 export const FAILED_JOB_STAGING_RETENTION_MS =
   FAILED_JOB_STAGING_RETENTION_DAYS * 24 * 60 * 60 * 1000;
 
-const DOCUMENT_JOBS_DIR_SEGMENTS = ["Auth", "document-jobs"] as const;
+export { hasActiveDocumentJobForHashEffect };
+
 const DOCUMENT_JOBS_STAGING_FOLDER = "Documents/.staging";
 const MAX_CONCURRENT_BACKGROUND_JOBS = 2;
 const DEFAULT_LEASE_OWNER = `${hostname()}:${process.pid}:${randomBytes(3).toString("hex")}`;
@@ -93,6 +98,8 @@ export type DocumentConversionJob = {
   readonly ext: string;
   readonly contentType: string;
   readonly sizeBytes: number;
+  /** SHA-256 hex digest of the uploaded bytes (guards shared `Documents/<sha256>.*` cleanup). */
+  readonly sha256?: string;
   readonly uploaderUserId: string;
   readonly uploaderEmail: string;
   readonly uploaderDisplayName: string;
@@ -673,6 +680,7 @@ export const enqueueDocumentConversionJobEffect = (input: {
     const now = new Date().toISOString();
     const jobId = `docjob_${Date.now().toString(36)}_${randomBytes(4).toString("hex")}`;
     const filename = normalizeUploadFilename(input.filename);
+    const sha256 = createHash("sha256").update(input.bytes).digest("hex");
 
     const stagingRelPath = yield* Effect.tryPromise({
       try: () =>
@@ -693,6 +701,7 @@ export const enqueueDocumentConversionJobEffect = (input: {
       ext: classified.ext,
       contentType: (input.contentType ?? "").split(";")[0]?.trim() || "",
       sizeBytes: input.bytes.byteLength,
+      sha256,
       uploaderUserId,
       uploaderEmail: input.session.email || "",
       uploaderDisplayName: input.session.displayName || input.session.email || "Console",
@@ -992,6 +1001,7 @@ export const processNextDocumentJobEffect = (
         visibility: claimed.visibility,
         localOnly: claimed.localOnly,
         jobId: claimed.id,
+        leaseOwner,
         maxPdfPages: input.maxPdfPages,
         doclingBatchSize: input.doclingBatchSize,
         resumeProgress: preCheck.batchProgress,
