@@ -615,9 +615,6 @@
                             "type": "string",
                             "enum": ["preview.start"]
                           },
-                          "startCommand": {
-                            "type": "string"
-                          },
                           "viewportWidth": {
                             "anyOf": [
                               {
@@ -652,6 +649,9 @@
                             "enum": ["preview.dev_server.start"]
                           },
                           "command": {
+                            "type": "string"
+                          },
+                          "expectedCommandHash": {
                             "type": "string"
                           }
                         },
@@ -919,6 +919,10 @@
                           "kind": {
                             "type": "string",
                             "enum": ["preview.close"]
+                          },
+                          "target": {
+                            "type": "string",
+                            "enum": ["all", "browser", "dev_server"]
                           },
                           "reason": {
                             "type": "string"

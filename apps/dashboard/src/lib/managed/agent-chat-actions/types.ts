@@ -43,6 +43,8 @@ export type AgentChatPostBody = {
   expectedConfigHash?: string;
   previewUrl?: string;
   browserAction?: string;
+  target?: "browser" | "dev_server" | "all";
+  expectedCommandHash?: string;
   url?: string;
   port?: number;
   input?: Record<string, unknown>;

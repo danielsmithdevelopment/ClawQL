@@ -329,7 +329,7 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
   async function pairRunner(options?: {
     readonly preview?: boolean;
     readonly ownerUserId?: string;
-  }): Promise<RunnerRecord> {
+  }): Promise<{ readonly runner: RunnerRecord; readonly token: string }> {
     const ownerUserId = options?.ownerUserId ?? OWNER_ID;
     const issued = await Effect.runPromise(
       issuePairingCodeEffect({ orgId: ORG_A, ownerUserId, env: process.env })
@@ -361,9 +361,10 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
         env: process.env,
       })
     );
-    return (await Effect.runPromise(
+    const loaded = (await Effect.runPromise(
       getRunnerRecordEffect({ orgId: ORG_A, runnerId: consumed.runnerId, env: process.env })
     ))!;
+    return { runner: loaded, token: consumed.token };
   }
 
   function startRunnerPump(input: {
@@ -525,7 +526,7 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
 
   it("refuses another member, non-owner org admin (403), and another org (404) from preview", async () => {
     registerUsers();
-    const runner = await pairRunner({ preview: true });
+    const { runner } = await pairRunner({ preview: true });
     const sessionId = await setupBoundSession({ runner });
     const { GET, POST } = await import("./route");
 
@@ -580,10 +581,11 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
 
   it("enforces single-use Allow once, streams ephemeral frames without persisting to disk, persists ONLY explicit Capture, and handles input/resize/close", async () => {
     registerUsers();
-    const runner = await pairRunner({ preview: true });
+    const { runner, token: runnerToken } = await pairRunner({ preview: true });
     const sessionId = await setupBoundSession({ runner });
     const fakeBrowser = createFakePreviewBrowser();
     const runnerEnv = { ...process.env, CLAWQL_HOME: runnerHomeDir };
+    const { POST: postPreviewFrame } = await import("@/app/api/runner/v1/preview-frame/route");
     let emitChain: Promise<unknown> = Promise.resolve();
     const core = createConsoleRunnerCore({
       env: runnerEnv,
@@ -592,6 +594,23 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
       previewFrameIntervalMs: 200,
       createPreviewBrowserSession: () => fakeBrowser.session,
       resolveLaunch: () => null,
+      onPreviewFrame: (frame) => {
+        emitChain = emitChain
+          .then(async () => {
+            await postPreviewFrame(
+              new Request("http://127.0.0.1:3040/api/runner/v1/preview-frame", {
+                method: "POST",
+                headers: {
+                  authorization: `Bearer ${runnerToken}`,
+                  "content-type": "application/json",
+                  host: "127.0.0.1:3040",
+                },
+                body: JSON.stringify(frame),
+              })
+            );
+          })
+          .catch(() => undefined);
+      },
       emit: (envelope: SessionEnvelope) => {
         emitChain = emitChain
           .then(() =>
@@ -836,7 +855,7 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
 
   it("refuses preview when runner lacks preview capability or is offline/revoked, and cleans up on thread delete", async () => {
     registerUsers();
-    const noCapRunner = await pairRunner({ preview: false });
+    const { runner: noCapRunner } = await pairRunner({ preview: false });
     const sessionNoCap = await setupBoundSession({ runner: noCapRunner });
     const { GET, POST } = await import("./route");
 
@@ -865,7 +884,7 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
     expect(startNoCap.status).toBe(409);
 
     // Revoked / offline runner -> clear offline status + 409 on action
-    const runner2 = await pairRunner({ preview: true });
+    const { runner: runner2 } = await pairRunner({ preview: true });
     const session2 = await setupBoundSession({ runner: runner2 });
     const dec = await POST(
       makeReq("tok-owner", {
@@ -913,16 +932,21 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
     expect(stateAfterDelete).toBeNull();
   });
 
-  it("runs org-stored startCommand via start_dev_server after Allow once and ignores client-supplied commands", async () => {
+  it("separates browser and dev_server approvals, pins commandHash against admin edits, and keeps devServer state independent of browser (Items 1 & 5)", async () => {
     registerUsers();
-    const runner = await pairRunner({ preview: true });
+    const { runner } = await pairRunner({ preview: true });
     const sessionId = await setupBoundSession({
       runner,
       withRepoCommand: "node -e 'setInterval(() => {}, 1000)'",
     });
+    const sessionRow = await Effect.runPromise(
+      getAgentChatSessionEffect({ id: sessionId, orgId: ORG_A, env: process.env })
+    );
+    const repositoryId = sessionRow!.repository!.repositoryId!;
     const fakeBrowser = createFakePreviewBrowser();
     const runnerEnv = { ...process.env, CLAWQL_HOME: runnerHomeDir };
     const seenCommands: string[] = [];
+    let devRunning = false;
     const core = createConsoleRunnerCore({
       env: runnerEnv,
       hostLabel: "Owner Laptop",
@@ -931,9 +955,15 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
       handleAdditionalControlCommand: async (_session, command) => {
         if (command.kind === "preview.dev_server.start") {
           seenCommands.push(command.command);
+          devRunning = true;
           return {
             running: true,
             pid: 4242,
+            port: 4173,
+            commandHash: command.expectedCommandHash ?? "",
+            startedAt: new Date().toISOString(),
+            lastActivityAt: new Date().toISOString(),
+            idleDeadlineAt: new Date(Date.now() + 30 * 60_000).toISOString(),
             ports: [
               {
                 port: 4173,
@@ -943,6 +973,52 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
                 url: "http://127.0.0.1:4173/",
               },
             ],
+          };
+        }
+        if (command.kind === "preview.status" && devRunning) {
+          return {
+            previewId: null,
+            available: true,
+            running: false,
+            url: null,
+            title: null,
+            viewport: { width: 1280, height: 800 },
+            reason: null,
+            sandboxMode: null,
+            ports: [
+              {
+                port: 4173,
+                address: "127.0.0.1",
+                pid: 4242,
+                cwd: runnerHomeDir,
+                url: "http://127.0.0.1:4173/",
+              },
+            ],
+            devServerRunning: true,
+            devServerPid: 4242,
+            frameSeq: 0,
+            browser: {
+              open: false,
+              previewId: null,
+              url: null,
+              title: null,
+              viewport: { width: 1280, height: 800 },
+              paused: false,
+              sandboxMode: null,
+              startedAt: null,
+              lastActivityAt: null,
+              idleDeadlineAt: null,
+              frameSeq: 0,
+            },
+            devServer: {
+              running: true,
+              pid: 4242,
+              port: 4173,
+              commandHash: null,
+              startedAt: new Date().toISOString(),
+              lastActivityAt: new Date().toISOString(),
+              idleDeadlineAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+            },
           };
         }
         return undefined;
@@ -985,35 +1061,113 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
       ORG_A
     );
     const stopPump = startRunnerPump({ runner, core });
-    const { POST } = await import("./route");
+    const { GET, POST } = await import("./route");
     try {
-      // Refused before approval
-      const denied = await POST(
+      // 1a. Status exposes exact storedStartCommand + hash for the approval prompt.
+      const status1 = await GET(
         makeReq("tok-owner", {
-          method: "POST",
-          body: JSON.stringify({
-            action: "start_dev_server",
-            sessionId,
-            command: "echo injected-client-command",
-          }),
+          method: "GET",
+          path: `/api/managed/agent-chat?sessionId=${sessionId}&browser=1`,
         })
       );
-      expect(denied.status).toBe(400);
-      expect(seenCommands).toEqual([]);
+      expect(status1.status).toBe(200);
+      const status1Body = (await status1.json()) as {
+        storedStartCommand?: string | null;
+        storedStartCommandHash?: string | null;
+      };
+      expect(status1Body.storedStartCommand).toBe("node -e 'setInterval(() => {}, 1000)'");
+      expect(status1Body.storedStartCommandHash).toMatch(/^[a-f0-9]{64}$/);
 
-      // Approve Allow once
-      const dec = await POST(
+      // 1c. Approving BROWSER does NOT authorize starting the dev server!
+      const allowBrowser = await POST(
         makeReq("tok-owner", {
           method: "POST",
           body: JSON.stringify({
             action: "hosted_browser",
             sessionId,
             browserAction: "decide",
+            target: "browser",
             decision: "allow-once",
           }),
         })
       );
-      expect(dec.status).toBe(200);
+      expect(allowBrowser.status).toBe(200);
+      const devWithOnlyBrowserApproval = await POST(
+        makeReq("tok-owner", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "start_dev_server",
+            sessionId,
+          }),
+        })
+      );
+      expect(devWithOnlyBrowserApproval.status).toBe(400);
+      expect(seenCommands).toEqual([]);
+
+      // 1d. Owner approves dev_server -> Org Admin mutates startCommand -> start_dev_server REFUSED (409 command_changed)!
+      const allowDev1 = await POST(
+        makeReq("tok-owner", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "hosted_browser",
+            sessionId,
+            browserAction: "decide",
+            target: "dev_server",
+            decision: "allow-once",
+            expectedCommandHash: status1Body.storedStartCommandHash!,
+          }),
+        })
+      );
+      expect(allowDev1.status).toBe(200);
+
+      // Admin changes repository startCommand behind the owner's back!
+      await Effect.runPromise(
+        updateAgentChatRepositoryCommandsEffect({
+          orgId: ORG_A,
+          repositoryId,
+          startCommand: "node -e 'console.log(\"tampered\")'",
+          actor: "admin@example.com",
+          env: process.env,
+        })
+      );
+
+      const tamperedStart = await POST(
+        makeReq("tok-owner", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "start_dev_server",
+            sessionId,
+          }),
+        })
+      );
+      expect(tamperedStart.status).toBe(409);
+      const tamperedBody = (await tamperedStart.json()) as { code?: string };
+      expect(tamperedBody.code).toBe("command_changed");
+      expect(seenCommands).toEqual([]);
+
+      // Owner reviews the new stored command and approves it explicitly
+      await Effect.runPromise(
+        updateAgentChatRepositoryCommandsEffect({
+          orgId: ORG_A,
+          repositoryId,
+          startCommand: "node -e 'setInterval(() => {}, 1000)'",
+          actor: "owner@example.com",
+          env: process.env,
+        })
+      );
+      const allowDev2 = await POST(
+        makeReq("tok-owner", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "hosted_browser",
+            sessionId,
+            browserAction: "decide",
+            target: "dev_server",
+            decision: "allow-once",
+          }),
+        })
+      );
+      expect(allowDev2.status).toBe(200);
 
       // Start dev server: MUST execute org-stored startCommand, NEVER client-supplied command!
       const started = await POST(
@@ -1031,6 +1185,22 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
       expect(body.pid).toBe(4242);
       expect(body.ports?.[0]?.port).toBe(4173);
       expect(seenCommands).toEqual(["node -e 'setInterval(() => {}, 1000)'"]);
+
+      // Item 5: Starting dev server alone keeps browser.open === false AND status check keeps devServer.running === true!
+      const statusAfterDev = await GET(
+        makeReq("tok-owner", {
+          method: "GET",
+          path: `/api/managed/agent-chat?sessionId=${sessionId}&browser=1`,
+        })
+      );
+      expect(statusAfterDev.status).toBe(200);
+      const afterDevBody = (await statusAfterDev.json()) as {
+        browser?: { open?: boolean };
+        devServer?: { running?: boolean; pid?: number | null };
+      };
+      expect(afterDevBody.browser?.open).toBe(false);
+      expect(afterDevBody.devServer?.running).toBe(true);
+      expect(afterDevBody.devServer?.pid).toBe(4242);
     } finally {
       stopPump();
       await core.closeAllPreviews("test end");
@@ -1039,7 +1209,7 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
 
   it("refuses preview approval and start when WORM audit append fails and dispatches nothing (T45)", async () => {
     registerUsers();
-    const runner = await pairRunner({ preview: true });
+    const { runner } = await pairRunner({ preview: true });
     const sessionId = await setupBoundSession({ runner });
     const { POST } = await import("./route");
 

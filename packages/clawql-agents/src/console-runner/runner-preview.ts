@@ -3,14 +3,20 @@
  *
  * Security & resource invariants:
  * - Runs exclusively on the customer's computer (never on Ontologiql's servers).
+ * - Browser and managed dev server are tracked as completely separate state objects,
+ *   each with its own independent 30-minute idle auto-close timer.
+ * - `startDevServer` verifies `expectedCommandHash` (SHA-256 of trimmed command) and
+ *   refuses execution if the command changed after approval.
  * - Fresh empty Chromium profile inside runner private state (`~/.ClawQL/runner/preview-profiles`),
  *   deleted cleanly on close (zero customer cookies).
  * - Sandbox invariant via `HostedBrowserSession` + `preview-sandbox.ts` (never runs with neither sandbox).
  * - Navigation confined strictly to discovered loopback dev-server ports for this thread's worktree.
- * - Frame streaming strictly <= 5 fps (min 200 ms interval), <= 256 KiB raw & envelope cap,
- *   and SHA-256 unchanged-frame dedupe (sends 0 frames when nothing changes).
- * - Every URL, title, error, and explicit capture payload is secret-scrubbed and size-limited.
- * - Clean teardown (browser + dev server + empty profile) on close, thread close, disconnect, or 30-min idle.
+ * - Live frames flow ONLY through the dedicated in-memory `onFrame` callback (NEVER written to
+ *   `~/.ClawQL/runner/outbox`, NEVER consuming thread `seq` numbers!), strictly <= 5 fps,
+ *   <= 256 KiB, SHA-256 unchanged-frame deduped, and automatically paused after 10 seconds with
+ *   no watcher activity (resuming on the next viewer request).
+ * - Explicit Capture preserves the real image MIME type (`image/png` or `image/jpeg` on JPEG fallback)
+ *   with matching `dataUrl` and `filename`, scrubbed for secrets.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
@@ -55,16 +61,28 @@ import {
   RUNNER_PREVIEW_VIEWPORT_HEIGHT_MIN,
   RUNNER_PREVIEW_VIEWPORT_WIDTH_MAX,
   RUNNER_PREVIEW_VIEWPORT_WIDTH_MIN,
+  RUNNER_PREVIEW_WATCHER_PAUSE_MS,
   type PreviewBrowserInput,
+  type PreviewBrowserStateResult,
+  type PreviewCaptureMimeType,
   type PreviewCaptureResult,
   type PreviewCloseResult,
   type PreviewDevServerStartResult,
+  type PreviewDevServerStateResult,
   type PreviewDiscoveredPortResult,
+  type PreviewFramePayload,
   type PreviewStatusResult,
   type RunnerToConsoleEvent,
 } from "./session-protocol.js";
 
 export const RUNNER_PREVIEW_IDLE_CLOSED_REASON = "Preview closed after 30 minutes of inactivity.";
+export const RUNNER_DEV_SERVER_IDLE_CLOSED_REASON =
+  "Managed dev server stopped after 30 minutes of inactivity.";
+
+/** Canonical SHA-256 hex digest of a stored dev server startCommand (shared by server & runner). */
+export function hashPreviewStartCommand(command: string): string {
+  return createHash("sha256").update(command.trim(), "utf8").digest("hex");
+}
 
 export type PreviewBrowserSessionLike = {
   readonly sessionId: string;
@@ -97,7 +115,6 @@ export type RunnerPreviewController = {
     readonly orgId: string;
     readonly sessionId: string;
     readonly workspaceRoot: string;
-    readonly startCommand?: string;
     readonly viewportWidth?: number;
     readonly viewportHeight?: number;
   }): Promise<PreviewStatusResult>;
@@ -106,6 +123,7 @@ export type RunnerPreviewController = {
     readonly sessionId: string;
     readonly workspaceRoot: string;
     readonly command: string;
+    readonly expectedCommandHash?: string;
   }): Promise<PreviewDevServerStartResult>;
   navigate(input: {
     readonly sessionId: string;
@@ -134,19 +152,28 @@ export type RunnerPreviewController = {
   }): Promise<PreviewCaptureResult>;
   close(input: {
     readonly sessionId: string;
+    readonly target?: "all" | "browser" | "dev_server";
     readonly reason?: string;
   }): Promise<PreviewCloseResult>;
   closeAll(reason?: string): Promise<void>;
+  /** Extend the 10-second watcher heartbeat and resume paused screenshot capture. */
+  touchWatcher(sessionId: string): void;
   hasActive(sessionId?: string): boolean;
+  hasActiveBrowser(sessionId?: string): boolean;
+  hasActiveDevServer(sessionId?: string): boolean;
 };
 
 export type RunnerPreviewManagerOptions = {
   readonly env?: NodeJS.ProcessEnv;
   /** Minimum interval between emitted frames (clamped >= 200 ms, i.e. <= 5 fps). */
   readonly frameIntervalMs?: number;
-  /** Auto-close timeout for idle previews (defaults to 30 min). */
+  /** Auto-close timeout for idle preview browser (defaults to 30 min). */
   readonly idleTimeoutMs?: number;
-  /** Max raw bytes per frame (clamped <= 180 KiB so base64 envelope stays <= 256 KiB). */
+  /** Auto-stop timeout for idle managed dev server (defaults to idleTimeoutMs / 30 min). */
+  readonly devServerIdleTimeoutMs?: number;
+  /** Pause screenshot capture after this many ms with no viewer activity (defaults to 10s). */
+  readonly watcherPauseMs?: number;
+  /** Max raw bytes per frame (clamped <= 180 KiB so payload stays strictly <= 256 KiB). */
   readonly maxFrameRawBytes?: number;
   /** Parent directory for fresh empty browser profiles (defaults to ~/.ClawQL/runner/preview-profiles). */
   readonly profileParentDir?: string;
@@ -156,28 +183,60 @@ export type RunnerPreviewManagerOptions = {
   readonly wrapDevServerCommand?: ConsoleRunnerPtyCommandWrapper;
   /** Ports excluded from discovery (e.g. runner's own port). */
   readonly excludePorts?: readonly number[];
+  /** Lifecycle events (`preview.closed`) sent on the reliable event stream. */
   readonly emitEvent: (sessionId: string, event: RunnerToConsoleEvent) => void;
+  /**
+   * Dedicated in-memory frame push callback.
+   * Frames MUST NEVER go into `~/.ClawQL/runner/outbox` or consume thread `seq`.
+   */
+  readonly onFrame?: (frame: PreviewFramePayload) => void;
   /** Test/runtime dependency injection hooks. */
   readonly createBrowserSession?: (sessionId: string) => PreviewBrowserSessionLike;
   readonly discoverPorts?: (input: {
     readonly workspaceRoot?: string | null;
     readonly excludePorts?: readonly number[];
   }) => Promise<readonly DiscoveredListenPort[]>;
+  readonly startDevServerImpl?: (input: {
+    readonly orgId: string;
+    readonly sessionId: string;
+    readonly workspaceRoot: string;
+    readonly command: string;
+  }) => Promise<{ readonly pid: number; readonly ports: readonly DiscoveredListenPort[] }>;
+  readonly stopDevServerImpl?: (input: {
+    readonly sessionId: string;
+  }) => Promise<{ readonly stoppedPids: readonly number[]; readonly command: string | null }>;
   readonly nowMs?: () => number;
 };
 
-type ManagedPreview = {
+type ManagedBrowserEntry = {
   readonly sessionId: string;
   readonly previewId: string;
   readonly workspaceRoot: string;
   readonly browser: PreviewBrowserSessionLike;
+  readonly startedAt: string;
+  lastActivityAt: string;
+  idleDeadlineAt: string;
   frameSeq: number;
   lastSentSha256: string | null;
   lastEmitMs: number;
+  lastWatcherActivityMs: number;
+  paused: boolean;
   capturing: boolean;
   frameTimer: ReturnType<typeof setInterval> | null;
   idleTimer: ReturnType<typeof setTimeout> | null;
   closedEmitted: boolean;
+};
+
+type ManagedDevServerEntry = {
+  readonly sessionId: string;
+  readonly workspaceRoot: string;
+  readonly pid: number;
+  port: number | null;
+  readonly commandHash: string;
+  readonly startedAt: string;
+  lastActivityAt: string;
+  idleDeadlineAt: string;
+  idleTimer: ReturnType<typeof setTimeout> | null;
 };
 
 function clampDim(value: number | undefined, min: number, max: number, fallback: number): number {
@@ -241,15 +300,25 @@ export function createRunnerPreviewManager(
   const env = options.env ?? process.env;
   const devOwner = {};
   const devRegistry = managedDevServerRegistry(devOwner);
-  const managed = new Map<string, ManagedPreview>();
+  const browsers = new Map<string, ManagedBrowserEntry>();
+  const devServers = new Map<string, ManagedDevServerEntry>();
+
   // Enforce <= 5 fps strictly (min 200 ms between frames).
   const frameIntervalMs = Math.max(
     RUNNER_PREVIEW_MIN_FRAME_INTERVAL_MS,
     Math.floor(options.frameIntervalMs ?? RUNNER_PREVIEW_MIN_FRAME_INTERVAL_MS)
   );
-  const idleTimeoutMs = Math.max(
+  const browserIdleTimeoutMs = Math.max(
     10,
     Math.floor(options.idleTimeoutMs ?? RUNNER_PREVIEW_IDLE_TIMEOUT_MS)
+  );
+  const devServerIdleTimeoutMs = Math.max(
+    10,
+    Math.floor(options.devServerIdleTimeoutMs ?? browserIdleTimeoutMs)
+  );
+  const watcherPauseMs = Math.max(
+    50,
+    Math.floor(options.watcherPauseMs ?? RUNNER_PREVIEW_WATCHER_PAUSE_MS)
   );
   // Enforce both raw 256 KiB cap and envelope-safe raw cap.
   const maxFrameRawBytes = Math.min(
@@ -269,7 +338,7 @@ export function createRunnerPreviewManager(
     return join(ensureRunnerDir(env), "preview-profiles");
   };
 
-  const clearTimers = (entry: ManagedPreview): void => {
+  const clearBrowserTimers = (entry: ManagedBrowserEntry): void => {
     if (entry.frameTimer) {
       clearInterval(entry.frameTimer);
       entry.frameTimer = null;
@@ -280,12 +349,19 @@ export function createRunnerPreviewManager(
     }
   };
 
-  const emitClosedOnce = (entry: ManagedPreview, reason: string | null): void => {
+  const clearDevServerTimer = (entry: ManagedDevServerEntry): void => {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+  };
+
+  const emitBrowserClosedOnce = (entry: ManagedBrowserEntry, reason: string | null): void => {
     if (entry.closedEmitted) return;
     entry.closedEmitted = true;
-    clearTimers(entry);
-    if (managed.get(entry.sessionId) === entry) {
-      managed.delete(entry.sessionId);
+    clearBrowserTimers(entry);
+    if (browsers.get(entry.sessionId) === entry) {
+      browsers.delete(entry.sessionId);
     }
     options.emitEvent(entry.sessionId, {
       type: "preview.closed",
@@ -294,52 +370,84 @@ export function createRunnerPreviewManager(
     });
   };
 
-  const closeEntry = async (
+  const closeBrowserEntry = async (
     sessionId: string,
     reason: string | null
-  ): Promise<PreviewCloseResult> => {
-    const entry = managed.get(sessionId);
+  ): Promise<{ readonly closed: boolean; readonly previewId: string | null }> => {
+    const entry = browsers.get(sessionId);
     const previewId = entry?.previewId ?? null;
-    if (entry) {
-      clearTimers(entry);
-      if (managed.get(sessionId) === entry) {
-        managed.delete(sessionId);
-      }
-      const profilePath = entry.browser.profileDirPath ?? null;
-      await entry.browser.close().catch(() => undefined);
-      if (profilePath) {
-        await rm(profilePath, { recursive: true, force: true }).catch(() => undefined);
-      }
-      emitClosedOnce(entry, reason);
+    if (!entry) return { closed: false, previewId: null };
+    clearBrowserTimers(entry);
+    if (browsers.get(sessionId) === entry) {
+      browsers.delete(sessionId);
     }
-    const stopped = await stopManagedDevServers({ registry: devRegistry, sessionId }).catch(() => ({
-      stoppedPids: [],
-      command: null,
-    }));
-    const devServerStopped = stopped.stoppedPids.length > 0 || stopped.command !== null;
-    return {
-      closed: Boolean(entry) || devServerStopped,
-      previewId,
-      devServerStopped,
-    };
+    const profilePath = entry.browser.profileDirPath ?? null;
+    await entry.browser.close().catch(() => undefined);
+    if (profilePath) {
+      await rm(profilePath, { recursive: true, force: true }).catch(() => undefined);
+    }
+    emitBrowserClosedOnce(entry, reason);
+    return { closed: true, previewId };
   };
 
-  const armIdleTimer = (entry: ManagedPreview): void => {
+  const closeDevServerEntry = async (sessionId: string): Promise<boolean> => {
+    const entry = devServers.get(sessionId);
+    if (entry) {
+      clearDevServerTimer(entry);
+      devServers.delete(sessionId);
+    }
+    const stopped = options.stopDevServerImpl
+      ? await options.stopDevServerImpl({ sessionId }).catch(() => ({
+          stoppedPids: [],
+          command: null,
+        }))
+      : await stopManagedDevServers({ registry: devRegistry, sessionId }).catch(() => ({
+          stoppedPids: [],
+          command: null,
+        }));
+    return Boolean(entry) || stopped.stoppedPids.length > 0 || stopped.command !== null;
+  };
+
+  const armBrowserIdleTimer = (entry: ManagedBrowserEntry): void => {
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;
     }
     if (entry.closedEmitted) return;
+    const now = nowMs();
+    entry.lastActivityAt = new Date(now).toISOString();
+    entry.idleDeadlineAt = new Date(now + browserIdleTimeoutMs).toISOString();
     entry.idleTimer = setTimeout(() => {
-      if (managed.get(entry.sessionId) !== entry) return;
-      void closeEntry(entry.sessionId, RUNNER_PREVIEW_IDLE_CLOSED_REASON);
-    }, idleTimeoutMs);
+      if (browsers.get(entry.sessionId) !== entry) return;
+      void closeBrowserEntry(entry.sessionId, RUNNER_PREVIEW_IDLE_CLOSED_REASON);
+    }, browserIdleTimeoutMs);
     entry.idleTimer.unref?.();
   };
 
-  const maybeEmitFrame = async (entry: ManagedPreview, force = false): Promise<boolean> => {
+  const armDevServerIdleTimer = (entry: ManagedDevServerEntry): void => {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+    const now = nowMs();
+    entry.lastActivityAt = new Date(now).toISOString();
+    entry.idleDeadlineAt = new Date(now + devServerIdleTimeoutMs).toISOString();
+    entry.idleTimer = setTimeout(() => {
+      if (devServers.get(entry.sessionId) !== entry) return;
+      void closeDevServerEntry(entry.sessionId);
+    }, devServerIdleTimeoutMs);
+    entry.idleTimer.unref?.();
+  };
+
+  const maybeEmitFrame = async (entry: ManagedBrowserEntry, force = false): Promise<boolean> => {
     if (entry.closedEmitted || !entry.browser.running || entry.capturing) return false;
     const now = nowMs();
+    // Item 6: pause screenshots automatically after 10 seconds with no watcher activity.
+    if (!force && now - entry.lastWatcherActivityMs >= watcherPauseMs) {
+      entry.paused = true;
+      return false;
+    }
+    entry.paused = false;
     if (entry.lastEmitMs > 0 && now - entry.lastEmitMs < frameIntervalMs) {
       return false;
     }
@@ -361,8 +469,8 @@ export function createRunnerPreviewManager(
       entry.lastSentSha256 = sha256;
       entry.lastEmitMs = nowMs();
       entry.frameSeq += 1;
-      options.emitEvent(entry.sessionId, {
-        type: "preview.frame",
+      const payload: PreviewFramePayload = {
+        sessionId: entry.sessionId,
         previewId: entry.previewId,
         frameSeq: entry.frameSeq,
         mimeType: "image/jpeg",
@@ -372,7 +480,9 @@ export function createRunnerPreviewManager(
         height: frame.height,
         url: scrubOptionalText(frame.url, RUNNER_PREVIEW_URL_MAX_CHARS),
         title: scrubOptionalText(frame.title, RUNNER_PREVIEW_TITLE_MAX_CHARS),
-      });
+      };
+      // Item 2: frames go ONLY through the dedicated in-memory push callback — never outbox/disk/seq.
+      options.onFrame?.(payload);
       return true;
     } catch {
       return false;
@@ -381,7 +491,7 @@ export function createRunnerPreviewManager(
     }
   };
 
-  const startFrameLoop = (entry: ManagedPreview): void => {
+  const startFrameLoop = (entry: ManagedBrowserEntry): void => {
     if (entry.frameTimer || entry.closedEmitted) return;
     entry.frameTimer = setInterval(() => {
       void maybeEmitFrame(entry, false);
@@ -392,59 +502,117 @@ export function createRunnerPreviewManager(
   const buildStatus = async (input: {
     readonly sessionId: string;
     readonly workspaceRoot: string;
-    readonly entry: ManagedPreview | undefined;
+    readonly browserEntry: ManagedBrowserEntry | undefined;
   }): Promise<PreviewStatusResult> => {
-    const devStatus = await readManagedDevServerStatus({
-      registry: devRegistry,
-      sessionId: input.sessionId,
-      workspaceRoot: input.workspaceRoot,
-    });
+    const devEntry = devServers.get(input.sessionId);
+    const osDevStatus = options.startDevServerImpl
+      ? {
+          running: Boolean(devEntry),
+          pid: devEntry?.pid ?? null,
+          command: null,
+          ports: [] as readonly DiscoveredListenPort[],
+        }
+      : await readManagedDevServerStatus({
+          registry: devRegistry,
+          sessionId: input.sessionId,
+          workspaceRoot: input.workspaceRoot,
+        });
+    if (devEntry && !osDevStatus.running) {
+      clearDevServerTimer(devEntry);
+      devServers.delete(input.sessionId);
+    }
+    const liveDevEntry = devServers.get(input.sessionId);
     const discovered = await discoverPorts({
       workspaceRoot: input.workspaceRoot,
       excludePorts: options.excludePorts,
     });
-    const mergedPorts = sanitizePorts(discovered.length > 0 ? discovered : devStatus.ports);
-    const browserStatus = input.entry?.browser.status();
-    return {
-      previewId: input.entry?.previewId ?? null,
-      available: browserStatus ? browserStatus.available : true,
-      running: Boolean(input.entry && browserStatus?.running),
-      url: scrubOptionalText(browserStatus?.url ?? null, RUNNER_PREVIEW_URL_MAX_CHARS),
-      title: scrubOptionalText(browserStatus?.title ?? null, RUNNER_PREVIEW_TITLE_MAX_CHARS),
-      viewport: browserStatus?.viewport ?? {
-        width: HOSTED_BROWSER_VIEWPORT.width,
-        height: HOSTED_BROWSER_VIEWPORT.height,
-      },
-      reason: scrubOptionalText(browserStatus?.reason ?? null, 300),
+    const mergedPorts = sanitizePorts(discovered.length > 0 ? discovered : osDevStatus.ports);
+    if (liveDevEntry && mergedPorts[0]?.port) {
+      liveDevEntry.port = mergedPorts[0].port;
+    }
+    const browserStatus = input.browserEntry?.browser.status();
+    const browserOpen = Boolean(input.browserEntry && browserStatus?.running);
+    const viewport = browserStatus?.viewport ?? {
+      width: HOSTED_BROWSER_VIEWPORT.width,
+      height: HOSTED_BROWSER_VIEWPORT.height,
+    };
+    const url = scrubOptionalText(browserStatus?.url ?? null, RUNNER_PREVIEW_URL_MAX_CHARS);
+    const title = scrubOptionalText(browserStatus?.title ?? null, RUNNER_PREVIEW_TITLE_MAX_CHARS);
+
+    const browserState: PreviewBrowserStateResult = {
+      open: browserOpen,
+      previewId: input.browserEntry?.previewId ?? null,
+      url,
+      title,
+      viewport,
+      paused: input.browserEntry?.paused ?? false,
       sandboxMode: browserStatus?.sandboxMode ?? null,
+      startedAt: input.browserEntry?.startedAt ?? null,
+      lastActivityAt: input.browserEntry?.lastActivityAt ?? null,
+      idleDeadlineAt: input.browserEntry?.idleDeadlineAt ?? null,
+      frameSeq: input.browserEntry?.frameSeq ?? 0,
+    };
+    const devServerState: PreviewDevServerStateResult = {
+      running: Boolean(liveDevEntry && osDevStatus.running),
+      pid: osDevStatus.running ? (liveDevEntry?.pid ?? osDevStatus.pid) : null,
+      port: osDevStatus.running ? (liveDevEntry?.port ?? mergedPorts[0]?.port ?? null) : null,
+      commandHash: liveDevEntry?.commandHash ?? null,
+      startedAt: liveDevEntry?.startedAt ?? null,
+      lastActivityAt: liveDevEntry?.lastActivityAt ?? null,
+      idleDeadlineAt: liveDevEntry?.idleDeadlineAt ?? null,
+    };
+    return {
+      previewId: browserState.previewId,
+      available: browserStatus ? browserStatus.available : true,
+      running: browserState.open,
+      url: browserState.url,
+      title: browserState.title,
+      viewport: browserState.viewport,
+      reason: scrubOptionalText(browserStatus?.reason ?? null, 300),
+      sandboxMode: browserState.sandboxMode,
       ports: mergedPorts,
-      devServerRunning: devStatus.running,
-      devServerPid: devStatus.pid,
-      frameSeq: input.entry?.frameSeq ?? 0,
+      devServerRunning: devServerState.running,
+      devServerPid: devServerState.pid,
+      frameSeq: browserState.frameSeq,
+      browser: browserState,
+      devServer: devServerState,
     };
   };
 
-  const requireRunningEntry = (sessionId: string): ManagedPreview => {
-    const entry = managed.get(sessionId);
+  const requireRunningBrowser = (sessionId: string): ManagedBrowserEntry => {
+    const entry = browsers.get(sessionId);
     if (!entry || !entry.browser.running || entry.closedEmitted) {
       throw new Error("preview_closed: Preview browser is not running.");
     }
     return entry;
   };
 
+  const touchWatcherNow = (sessionId: string): void => {
+    const entry = browsers.get(sessionId);
+    if (!entry || !entry.browser.running || entry.closedEmitted) return;
+    const wasPaused = entry.paused;
+    entry.lastWatcherActivityMs = nowMs();
+    entry.paused = false;
+    if (wasPaused) {
+      void maybeEmitFrame(entry, false);
+    }
+  };
+
   return {
     async status(input) {
-      const entry = managed.get(input.sessionId);
-      if (entry && entry.browser.running) {
-        armIdleTimer(entry);
+      const browserEntry = browsers.get(input.sessionId);
+      if (browserEntry && browserEntry.browser.running) {
         if (input.requestFrame) {
-          await maybeEmitFrame(entry, true);
+          browserEntry.lastWatcherActivityMs = nowMs();
+          browserEntry.paused = false;
+          armBrowserIdleTimer(browserEntry);
+          await maybeEmitFrame(browserEntry, true);
         }
       }
       return buildStatus({
         sessionId: input.sessionId,
         workspaceRoot: input.workspaceRoot,
-        entry,
+        browserEntry,
       });
     },
 
@@ -464,21 +632,11 @@ export function createRunnerPreviewManager(
         ),
       };
 
-      if (input.startCommand?.trim()) {
-        await startManagedDevServer({
-          registry: devRegistry,
-          orgId: input.orgId,
-          sessionId: input.sessionId,
-          workspaceRoot: input.workspaceRoot,
-          command: input.startCommand.trim(),
-          wrapCommand: options.wrapDevServerCommand,
-          env,
-        });
-      }
-
-      const existing = managed.get(input.sessionId);
+      const existing = browsers.get(input.sessionId);
       if (existing && existing.browser.running && !existing.closedEmitted) {
-        armIdleTimer(existing);
+        existing.lastWatcherActivityMs = nowMs();
+        existing.paused = false;
+        armBrowserIdleTimer(existing);
         if (input.viewportWidth !== undefined || input.viewportHeight !== undefined) {
           await existing.browser.resize(viewport.width, viewport.height);
         }
@@ -486,13 +644,13 @@ export function createRunnerPreviewManager(
         return buildStatus({
           sessionId: input.sessionId,
           workspaceRoot: input.workspaceRoot,
-          entry: existing,
+          browserEntry: existing,
         });
       }
       if (existing) {
-        clearTimers(existing);
+        clearBrowserTimers(existing);
         await existing.browser.close().catch(() => undefined);
-        managed.delete(input.sessionId);
+        browsers.delete(input.sessionId);
       }
 
       const browser = createBrowser(input.sessionId);
@@ -507,54 +665,103 @@ export function createRunnerPreviewManager(
         throw new Error(started.reason || BROWSER_UNAVAILABLE_MESSAGE);
       }
 
-      const entry: ManagedPreview = {
+      const now = nowMs();
+      const nowIso = new Date(now).toISOString();
+      const entry: ManagedBrowserEntry = {
         sessionId: input.sessionId,
         previewId: `prv_${randomBytes(6).toString("hex")}`,
         workspaceRoot: input.workspaceRoot,
         browser,
+        startedAt: nowIso,
+        lastActivityAt: nowIso,
+        idleDeadlineAt: new Date(now + browserIdleTimeoutMs).toISOString(),
         frameSeq: 0,
         lastSentSha256: null,
         lastEmitMs: 0,
+        lastWatcherActivityMs: now,
+        paused: false,
         capturing: false,
         frameTimer: null,
         idleTimer: null,
         closedEmitted: false,
       };
-      managed.set(input.sessionId, entry);
-      armIdleTimer(entry);
+      browsers.set(input.sessionId, entry);
+      armBrowserIdleTimer(entry);
       startFrameLoop(entry);
       await maybeEmitFrame(entry, true);
       return buildStatus({
         sessionId: input.sessionId,
         workspaceRoot: input.workspaceRoot,
-        entry,
+        browserEntry: entry,
       });
     },
 
     async startDevServer(input) {
-      const started = await startManagedDevServer({
-        registry: devRegistry,
-        orgId: input.orgId,
+      const command = input.command.trim();
+      const actualHash = hashPreviewStartCommand(command);
+      if (input.expectedCommandHash !== undefined) {
+        const expected = input.expectedCommandHash.trim().toLowerCase();
+        if (!expected || expected !== actualHash) {
+          throw new Error(
+            "command_changed: The stored start command changed after approval. Review the command and approve again."
+          );
+        }
+      }
+      const started = options.startDevServerImpl
+        ? await options.startDevServerImpl({
+            orgId: input.orgId,
+            sessionId: input.sessionId,
+            workspaceRoot: input.workspaceRoot,
+            command,
+          })
+        : await startManagedDevServer({
+            registry: devRegistry,
+            orgId: input.orgId,
+            sessionId: input.sessionId,
+            workspaceRoot: input.workspaceRoot,
+            command,
+            wrapCommand: options.wrapDevServerCommand,
+            env,
+          }).then((res) => ({ pid: res.record.pid, ports: res.ports }));
+
+      const existing = devServers.get(input.sessionId);
+      if (existing) clearDevServerTimer(existing);
+      const now = nowMs();
+      const nowIso = new Date(now).toISOString();
+      const ports = sanitizePorts(started.ports);
+      const entry: ManagedDevServerEntry = {
         sessionId: input.sessionId,
         workspaceRoot: input.workspaceRoot,
-        command: input.command,
-        wrapCommand: options.wrapDevServerCommand,
-        env,
-      });
-      const entry = managed.get(input.sessionId);
-      if (entry && entry.browser.running) {
-        armIdleTimer(entry);
-      }
+        pid: started.pid,
+        port: ports[0]?.port ?? null,
+        commandHash: actualHash,
+        startedAt: nowIso,
+        lastActivityAt: nowIso,
+        idleDeadlineAt: new Date(now + devServerIdleTimeoutMs).toISOString(),
+        idleTimer: null,
+      };
+      devServers.set(input.sessionId, entry);
+      armDevServerIdleTimer(entry);
       return {
         running: true,
-        pid: started.record.pid,
-        ports: sanitizePorts(started.ports),
+        pid: entry.pid,
+        port: entry.port,
+        commandHash: actualHash,
+        startedAt: entry.startedAt,
+        lastActivityAt: entry.lastActivityAt,
+        idleDeadlineAt: entry.idleDeadlineAt,
+        ports,
       };
     },
 
     async navigate(input) {
-      const entry = requireRunningEntry(input.sessionId);
-      armIdleTimer(entry);
+      const entry = requireRunningBrowser(input.sessionId);
+      entry.lastWatcherActivityMs = nowMs();
+      entry.paused = false;
+      armBrowserIdleTimer(entry);
+      const devEntry = devServers.get(input.sessionId);
+      if (devEntry) armDevServerIdleTimer(devEntry);
+
       let confined: URL;
       if (typeof input.url === "string" && input.url.trim()) {
         confined = confineHostedBrowserUrl(input.url.trim());
@@ -584,13 +791,18 @@ export function createRunnerPreviewManager(
       return buildStatus({
         sessionId: input.sessionId,
         workspaceRoot: input.workspaceRoot,
-        entry,
+        browserEntry: entry,
       });
     },
 
     async input(input) {
-      const entry = requireRunningEntry(input.sessionId);
-      armIdleTimer(entry);
+      const entry = requireRunningBrowser(input.sessionId);
+      entry.lastWatcherActivityMs = nowMs();
+      entry.paused = false;
+      armBrowserIdleTimer(entry);
+      const devEntry = devServers.get(input.sessionId);
+      if (devEntry) armDevServerIdleTimer(devEntry);
+
       const validated = validatePreviewInput(input.input);
       await entry.browser.input(validated);
       await entry.browser.assertLoopbackLocation();
@@ -600,14 +812,16 @@ export function createRunnerPreviewManager(
         status: await buildStatus({
           sessionId: input.sessionId,
           workspaceRoot: input.workspaceRoot,
-          entry,
+          browserEntry: entry,
         }),
       };
     },
 
     async resize(input) {
-      const entry = requireRunningEntry(input.sessionId);
-      armIdleTimer(entry);
+      const entry = requireRunningBrowser(input.sessionId);
+      entry.lastWatcherActivityMs = nowMs();
+      entry.paused = false;
+      armBrowserIdleTimer(entry);
       const width = clampDim(
         input.width,
         RUNNER_PREVIEW_VIEWPORT_WIDTH_MIN,
@@ -625,13 +839,15 @@ export function createRunnerPreviewManager(
       return buildStatus({
         sessionId: input.sessionId,
         workspaceRoot: input.workspaceRoot,
-        entry,
+        browserEntry: entry,
       });
     },
 
     async capture(input) {
-      const entry = requireRunningEntry(input.sessionId);
-      armIdleTimer(entry);
+      const entry = requireRunningBrowser(input.sessionId);
+      entry.lastWatcherActivityMs = nowMs();
+      entry.paused = false;
+      armBrowserIdleTimer(entry);
       await entry.browser.assertLoopbackLocation();
       const rawCapture =
         typeof input.x === "number" &&
@@ -652,12 +868,17 @@ export function createRunnerPreviewManager(
             })
           : await entry.browser.captureFullPage();
 
-      let pngBase64 = rawCapture.pngBase64;
-      if (pngBase64.length > RUNNER_PREVIEW_CAPTURE_PNG_MAX_BASE64_CHARS) {
-        // Fall back to compressed viewport JPEG if raw PNG exceeds control envelope budget.
+      // Item 7: store and report the REAL MIME type, dataUrl, and filename when falling back to JPEG!
+      let mimeType: PreviewCaptureMimeType = "image/png";
+      let imageBase64 = rawCapture.pngBase64;
+      if (imageBase64.length > RUNNER_PREVIEW_CAPTURE_PNG_MAX_BASE64_CHARS) {
         const compact = await entry.browser.frame({ maxBytes: 120 * 1024 });
-        pngBase64 = compact.bytes.toString("base64");
+        imageBase64 = compact.bytes.toString("base64");
+        mimeType = "image/jpeg";
       }
+      const boundedBase64 = imageBase64.slice(0, RUNNER_PREVIEW_CAPTURE_PNG_MAX_BASE64_CHARS);
+      const filename = mimeType === "image/jpeg" ? "preview-capture.jpg" : "preview-capture.png";
+      const dataUrl = `data:${mimeType};base64,${boundedBase64}`;
 
       return {
         url: scrubOptionalText(rawCapture.url, RUNNER_PREVIEW_URL_MAX_CHARS) ?? "about:blank",
@@ -670,31 +891,68 @@ export function createRunnerPreviewManager(
           0,
           RUNNER_PREVIEW_CAPTURE_CSS_MAX_CHARS
         ),
-        pngBase64: pngBase64.slice(0, RUNNER_PREVIEW_CAPTURE_PNG_MAX_BASE64_CHARS),
+        mimeType,
+        filename,
+        dataUrl,
+        pngBase64: boundedBase64,
         box: rawCapture.box,
       };
     },
 
     async close(input) {
-      return closeEntry(input.sessionId, input.reason?.trim() || "Preview closed.");
+      const target = input.target ?? "all";
+      const reason = input.reason?.trim() || "Preview closed.";
+      const browserRes =
+        target === "all" || target === "browser"
+          ? await closeBrowserEntry(input.sessionId, reason)
+          : { closed: false, previewId: null };
+      const devServerStopped =
+        target === "all" || target === "dev_server"
+          ? await closeDevServerEntry(input.sessionId)
+          : false;
+      return {
+        closed: browserRes.closed || devServerStopped,
+        previewId: browserRes.previewId,
+        devServerStopped,
+      };
     },
 
     async closeAll(reason = "Computer disconnected.") {
-      const sessionIds = new Set<string>([...managed.keys(), ...devRegistry.keys()]);
+      const sessionIds = new Set<string>([
+        ...browsers.keys(),
+        ...devServers.keys(),
+        ...devRegistry.keys(),
+      ]);
       for (const sessionId of sessionIds) {
-        await closeEntry(sessionId, reason);
+        await closeBrowserEntry(sessionId, reason);
+        await closeDevServerEntry(sessionId);
       }
     },
 
-    hasActive(sessionId) {
+    touchWatcher(sessionId) {
+      touchWatcherNow(sessionId);
+    },
+
+    hasActiveBrowser(sessionId) {
       if (sessionId !== undefined) {
-        const entry = managed.get(sessionId);
+        const entry = browsers.get(sessionId);
         return Boolean(entry && entry.browser.running && !entry.closedEmitted);
       }
-      for (const entry of managed.values()) {
+      for (const entry of browsers.values()) {
         if (entry.browser.running && !entry.closedEmitted) return true;
       }
       return false;
+    },
+
+    hasActiveDevServer(sessionId) {
+      if (sessionId !== undefined) {
+        return devServers.has(sessionId);
+      }
+      return devServers.size > 0;
+    },
+
+    hasActive(sessionId) {
+      return this.hasActiveBrowser(sessionId) || this.hasActiveDevServer(sessionId);
     },
   };
 }

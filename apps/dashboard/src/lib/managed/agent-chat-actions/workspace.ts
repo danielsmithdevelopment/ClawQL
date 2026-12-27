@@ -38,6 +38,7 @@ export async function handleStartDevServer(ctx: AgentChatActionContext): Promise
         session: started.session,
         ports: started.ports,
         pid: started.pid,
+        devServer: started.devServer,
         source: "live",
       });
     }

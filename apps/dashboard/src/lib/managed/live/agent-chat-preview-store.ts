@@ -1,11 +1,13 @@
 /**
- * Lightweight, Postgres-allowlisted per-session approval and open/closed
- * metadata store for hosted T42d preview browsers.
+ * Lightweight, Postgres-allowlisted per-session approval and lifecycle
+ * metadata store for hosted T42d preview browsers and managed dev servers.
  *
  * Stored at `Dashboard/agent-chat-previews/<sessionId>.json`.
- * NEVER stores preview frames, screenshots, cookies, or page HTML — only
- * single-use approval state and open/closed lifecycle metadata so multiple
- * console servers share authorization consistently.
+ * - NEVER stores preview frames, screenshots, cookies, or page HTML.
+ * - Tracks `browser` and `devServer` as COMPLETELY SEPARATE state objects,
+ *   each with its own single-use approval (`browserApproval` vs `devServerApproval`
+ *   pinned to SHA-256 `commandHash`) and its own independent 30-minute idle timer.
+ * - Tracks `lastFrameRequestedAt` so the runner pauses screenshots after 10s with no watcher.
  */
 import {
   deleteJsonObjectFile,
@@ -25,19 +27,70 @@ export type HostedPreviewApprovalRecord = {
   readonly expiresAt: string;
 };
 
+export type HostedDevServerApprovalRecord = HostedPreviewApprovalRecord & {
+  /** SHA-256 hex digest of the exact org-stored startCommand shown at approval time. */
+  readonly commandHash: string;
+};
+
+export type HostedPreviewBrowserState = {
+  readonly open: boolean;
+  readonly openedByUserId: string | null;
+  readonly previewId: string | null;
+  readonly startedAt: string | null;
+  readonly lastActivityAt: string | null;
+  readonly idleDeadlineAt: string | null;
+  readonly closedReason: string | null;
+};
+
+export type HostedPreviewDevServerState = {
+  readonly running: boolean;
+  readonly startedByUserId: string | null;
+  readonly pid: number | null;
+  readonly port: number | null;
+  readonly commandHash: string | null;
+  readonly startedAt: string | null;
+  readonly lastActivityAt: string | null;
+  readonly idleDeadlineAt: string | null;
+  readonly closedReason: string | null;
+};
+
 export type HostedPreviewRecord = {
   readonly sessionId: string;
   readonly runnerId: string;
   readonly ownerUserId: string;
-  readonly approval: HostedPreviewApprovalRecord | null;
-  readonly openedByUserId: string | null;
-  readonly open: boolean;
-  readonly previewId: string | null;
-  readonly devServerRunning: boolean;
-  readonly closedReason: string | null;
-  readonly lastActivityAt: string;
+  readonly browserApproval: HostedPreviewApprovalRecord | null;
+  readonly devServerApproval: HostedDevServerApprovalRecord | null;
+  readonly browser: HostedPreviewBrowserState;
+  readonly devServer: HostedPreviewDevServerState;
+  readonly lastFrameRequestedAt: string | null;
   readonly updatedAt: string;
 };
+
+function emptyBrowserState(closedReason: string | null = null): HostedPreviewBrowserState {
+  return {
+    open: false,
+    openedByUserId: null,
+    previewId: null,
+    startedAt: null,
+    lastActivityAt: null,
+    idleDeadlineAt: null,
+    closedReason,
+  };
+}
+
+function emptyDevServerState(closedReason: string | null = null): HostedPreviewDevServerState {
+  return {
+    running: false,
+    startedByUserId: null,
+    pid: null,
+    port: null,
+    commandHash: null,
+    startedAt: null,
+    lastActivityAt: null,
+    idleDeadlineAt: null,
+    closedReason,
+  };
+}
 
 function assertSafeSessionId(sessionId: string): string {
   const id = sessionId.trim();
@@ -75,32 +128,67 @@ function parseApproval(raw: unknown): HostedPreviewApprovalRecord | null {
   return { state, actorUserId, expiresAt };
 }
 
+function parseDevServerApproval(raw: unknown): HostedDevServerApprovalRecord | null {
+  const base = parseApproval(raw);
+  if (!base) return null;
+  const row = raw as Record<string, unknown>;
+  const commandHash =
+    typeof row.commandHash === "string" ? row.commandHash.trim().toLowerCase() : "";
+  if (!commandHash) return null;
+  return { ...base, commandHash };
+}
+
+function optStr(raw: unknown): string | null {
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function parseBrowserState(raw: unknown): HostedPreviewBrowserState {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return emptyBrowserState();
+  const row = raw as Record<string, unknown>;
+  return {
+    open: row.open === true,
+    openedByUserId: optStr(row.openedByUserId),
+    previewId: optStr(row.previewId),
+    startedAt: optStr(row.startedAt),
+    lastActivityAt: optStr(row.lastActivityAt),
+    idleDeadlineAt: optStr(row.idleDeadlineAt),
+    closedReason: optStr(row.closedReason)?.slice(0, 300) ?? null,
+  };
+}
+
+function parseDevServerState(raw: unknown): HostedPreviewDevServerState {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return emptyDevServerState();
+  const row = raw as Record<string, unknown>;
+  return {
+    running: row.running === true,
+    startedByUserId: optStr(row.startedByUserId),
+    pid: typeof row.pid === "number" && Number.isFinite(row.pid) ? row.pid : null,
+    port: typeof row.port === "number" && Number.isFinite(row.port) ? row.port : null,
+    commandHash: optStr(row.commandHash)?.toLowerCase() ?? null,
+    startedAt: optStr(row.startedAt),
+    lastActivityAt: optStr(row.lastActivityAt),
+    idleDeadlineAt: optStr(row.idleDeadlineAt),
+    closedReason: optStr(row.closedReason)?.slice(0, 300) ?? null,
+  };
+}
+
 function parseHostedPreviewRecord(raw: Record<string, unknown> | null): HostedPreviewRecord | null {
   if (!raw || raw.kind !== AGENT_CHAT_PREVIEW_STATE_KIND || raw.version !== 1) return null;
-  const sessionId = typeof raw.sessionId === "string" ? raw.sessionId.trim() : "";
-  const runnerId = typeof raw.runnerId === "string" ? raw.runnerId.trim() : "";
-  const ownerUserId = typeof raw.ownerUserId === "string" ? raw.ownerUserId.trim() : "";
+  const sessionId = optStr(raw.sessionId);
+  const runnerId = optStr(raw.runnerId);
+  const ownerUserId = optStr(raw.ownerUserId);
   if (!sessionId || !runnerId || !ownerUserId) return null;
   const nowIso = new Date().toISOString();
   return {
     sessionId,
     runnerId,
     ownerUserId,
-    approval: parseApproval(raw.approval),
-    openedByUserId:
-      typeof raw.openedByUserId === "string" && raw.openedByUserId.trim()
-        ? raw.openedByUserId.trim()
-        : null,
-    open: raw.open === true,
-    previewId:
-      typeof raw.previewId === "string" && raw.previewId.trim() ? raw.previewId.trim() : null,
-    devServerRunning: raw.devServerRunning === true,
-    closedReason:
-      typeof raw.closedReason === "string" && raw.closedReason.trim()
-        ? raw.closedReason.trim().slice(0, 300)
-        : null,
-    lastActivityAt: typeof raw.lastActivityAt === "string" ? raw.lastActivityAt : nowIso,
-    updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : nowIso,
+    browserApproval: parseApproval(raw.browserApproval ?? raw.approval),
+    devServerApproval: parseDevServerApproval(raw.devServerApproval),
+    browser: parseBrowserState(raw.browser),
+    devServer: parseDevServerState(raw.devServer),
+    lastFrameRequestedAt: optStr(raw.lastFrameRequestedAt),
+    updatedAt: optStr(raw.updatedAt) ?? nowIso,
   };
 }
 
@@ -111,13 +199,11 @@ function serializeHostedPreviewRecord(record: HostedPreviewRecord): Record<strin
     sessionId: record.sessionId,
     runnerId: record.runnerId,
     ownerUserId: record.ownerUserId,
-    approval: record.approval,
-    openedByUserId: record.openedByUserId,
-    open: record.open,
-    previewId: record.previewId,
-    devServerRunning: record.devServerRunning,
-    closedReason: record.closedReason,
-    lastActivityAt: record.lastActivityAt,
+    browserApproval: record.browserApproval,
+    devServerApproval: record.devServerApproval,
+    browser: record.browser,
+    devServer: record.devServer,
+    lastFrameRequestedAt: record.lastFrameRequestedAt,
     updatedAt: record.updatedAt,
   };
 }
@@ -137,7 +223,7 @@ export const readHostedPreviewStateEffect = (input: {
     return parseHostedPreviewRecord(raw);
   });
 
-export const saveHostedPreviewApprovalEffect = (input: {
+export const saveHostedPreviewBrowserApprovalEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
   readonly runnerId: string;
@@ -167,22 +253,18 @@ export const saveHostedPreviewApprovalEffect = (input: {
               sessionId: input.sessionId,
               runnerId: input.runnerId,
               ownerUserId: input.ownerUserId,
-              approval: {
+              browserApproval: {
                 state: input.decision,
                 actorUserId: input.actorUserId,
                 expiresAt: input.expiresAt,
               },
-              openedByUserId:
-                input.decision === "reject-once" ? null : (existing?.openedByUserId ?? null),
-              open: input.decision === "reject-once" ? false : (existing?.open ?? false),
-              previewId: input.decision === "reject-once" ? null : (existing?.previewId ?? null),
-              devServerRunning:
-                input.decision === "reject-once" ? false : (existing?.devServerRunning ?? false),
-              closedReason:
+              devServerApproval: existing?.devServerApproval ?? null,
+              browser:
                 input.decision === "reject-once"
-                  ? "Preview rejected."
-                  : (existing?.closedReason ?? null),
-              lastActivityAt: nowIso,
+                  ? emptyBrowserState("Preview browser rejected.")
+                  : (existing?.browser ?? emptyBrowserState()),
+              devServer: existing?.devServer ?? emptyDevServerState(),
+              lastFrameRequestedAt: existing?.lastFrameRequestedAt ?? null,
               updatedAt: nowIso,
             };
             saved = next;
@@ -195,18 +277,15 @@ export const saveHostedPreviewApprovalEffect = (input: {
     return saved!;
   });
 
-/**
- * Mark preview open and atomically CONSUME single-use `"allow-once"` approval so
- * closing and reopening always requires a fresh approval.
- */
-export const recordHostedPreviewOpenEffect = (input: {
+export const saveHostedPreviewDevServerApprovalEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
   readonly runnerId: string;
   readonly ownerUserId: string;
-  readonly openedByUserId: string;
-  readonly previewId: string | null;
-  readonly devServerRunning?: boolean;
+  readonly actorUserId: string;
+  readonly decision: "allow-once" | "reject-once";
+  readonly commandHash: string;
+  readonly expiresAt: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
 }): Effect.Effect<HostedPreviewRecord, Error> =>
@@ -229,14 +308,172 @@ export const recordHostedPreviewOpenEffect = (input: {
               sessionId: input.sessionId,
               runnerId: input.runnerId,
               ownerUserId: input.ownerUserId,
-              // Consume single-use allow-once approval upon open.
-              approval: null,
-              openedByUserId: input.openedByUserId,
-              open: true,
-              previewId: input.previewId ?? existing?.previewId ?? null,
-              devServerRunning: input.devServerRunning ?? existing?.devServerRunning ?? false,
-              closedReason: null,
-              lastActivityAt: nowIso,
+              browserApproval: existing?.browserApproval ?? null,
+              devServerApproval: {
+                state: input.decision,
+                actorUserId: input.actorUserId,
+                expiresAt: input.expiresAt,
+                commandHash: input.commandHash.trim().toLowerCase(),
+              },
+              browser: existing?.browser ?? emptyBrowserState(),
+              devServer:
+                input.decision === "reject-once"
+                  ? emptyDevServerState("Dev server rejected.")
+                  : (existing?.devServer ?? emptyDevServerState()),
+              lastFrameRequestedAt: existing?.lastFrameRequestedAt ?? null,
+              updatedAt: nowIso,
+            };
+            saved = next;
+            return serializeHostedPreviewRecord(next);
+          },
+          env
+        ),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return saved!;
+  });
+
+export const clearHostedPreviewDevServerApprovalEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const path = yield* previewStatePathEffect({ ...input, env });
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (current) => {
+            const existing = parseHostedPreviewRecord(current);
+            if (!existing) return current ?? {};
+            return serializeHostedPreviewRecord({
+              ...existing,
+              devServerApproval: null,
+              updatedAt: new Date().toISOString(),
+            });
+          },
+          env
+        ).then(() => undefined),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+/**
+ * Mark preview browser open and atomically CONSUME single-use `browserApproval`
+ * without touching `devServer` or `devServerApproval`.
+ */
+export const recordHostedPreviewBrowserOpenEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly runnerId: string;
+  readonly ownerUserId: string;
+  readonly openedByUserId: string;
+  readonly previewId: string | null;
+  readonly idleTimeoutMs: number;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<HostedPreviewRecord, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const now = input.now ?? new Date();
+    const nowIso = now.toISOString();
+    const idleDeadlineAt = new Date(now.getTime() + input.idleTimeoutMs).toISOString();
+    const path = yield* previewStatePathEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env,
+    });
+    let saved: HostedPreviewRecord | null = null;
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (current) => {
+            const existing = parseHostedPreviewRecord(current);
+            const next: HostedPreviewRecord = {
+              sessionId: input.sessionId,
+              runnerId: input.runnerId,
+              ownerUserId: input.ownerUserId,
+              browserApproval: null,
+              devServerApproval: existing?.devServerApproval ?? null,
+              browser: {
+                open: true,
+                openedByUserId: input.openedByUserId,
+                previewId: input.previewId ?? existing?.browser.previewId ?? null,
+                startedAt: existing?.browser.open ? existing.browser.startedAt : nowIso,
+                lastActivityAt: nowIso,
+                idleDeadlineAt,
+                closedReason: null,
+              },
+              devServer: existing?.devServer ?? emptyDevServerState(),
+              lastFrameRequestedAt: nowIso,
+              updatedAt: nowIso,
+            };
+            saved = next;
+            return serializeHostedPreviewRecord(next);
+          },
+          env
+        ),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    return saved!;
+  });
+
+/**
+ * Mark managed dev server running and atomically CONSUME single-use `devServerApproval`
+ * without touching `browser` or `browserApproval`.
+ */
+export const recordHostedPreviewDevServerStartEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly runnerId: string;
+  readonly ownerUserId: string;
+  readonly startedByUserId: string;
+  readonly pid: number | null;
+  readonly port: number | null;
+  readonly commandHash: string;
+  readonly idleTimeoutMs: number;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<HostedPreviewRecord, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const now = input.now ?? new Date();
+    const nowIso = now.toISOString();
+    const idleDeadlineAt = new Date(now.getTime() + input.idleTimeoutMs).toISOString();
+    const path = yield* previewStatePathEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env,
+    });
+    let saved: HostedPreviewRecord | null = null;
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (current) => {
+            const existing = parseHostedPreviewRecord(current);
+            const next: HostedPreviewRecord = {
+              sessionId: input.sessionId,
+              runnerId: input.runnerId,
+              ownerUserId: input.ownerUserId,
+              browserApproval: existing?.browserApproval ?? null,
+              devServerApproval: null,
+              browser: existing?.browser ?? emptyBrowserState(),
+              devServer: {
+                running: true,
+                startedByUserId: input.startedByUserId,
+                pid: input.pid,
+                port: input.port,
+                commandHash: input.commandHash.trim().toLowerCase(),
+                startedAt: nowIso,
+                lastActivityAt: nowIso,
+                idleDeadlineAt,
+                closedReason: null,
+              },
+              lastFrameRequestedAt: existing?.lastFrameRequestedAt ?? null,
               updatedAt: nowIso,
             };
             saved = next;
@@ -252,13 +489,19 @@ export const recordHostedPreviewOpenEffect = (input: {
 export const touchHostedPreviewActivityEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
-  readonly devServerRunning?: boolean;
+  readonly touchBrowser?: boolean;
+  readonly touchDevServer?: boolean;
+  readonly touchWatcher?: boolean;
+  readonly idleTimeoutMs?: number;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
 }): Effect.Effect<HostedPreviewRecord | null, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const nowIso = (input.now ?? new Date()).toISOString();
+    const now = input.now ?? new Date();
+    const nowIso = now.toISOString();
+    const idleMs = input.idleTimeoutMs ?? 30 * 60 * 1000;
+    const nextDeadline = new Date(now.getTime() + idleMs).toISOString();
     const path = yield* previewStatePathEffect({
       orgId: input.orgId,
       sessionId: input.sessionId,
@@ -274,8 +517,23 @@ export const touchHostedPreviewActivityEffect = (input: {
             if (!existing) return current ?? {};
             const next: HostedPreviewRecord = {
               ...existing,
-              devServerRunning: input.devServerRunning ?? existing.devServerRunning,
-              lastActivityAt: nowIso,
+              browser:
+                input.touchBrowser && existing.browser.open
+                  ? {
+                      ...existing.browser,
+                      lastActivityAt: nowIso,
+                      idleDeadlineAt: nextDeadline,
+                    }
+                  : existing.browser,
+              devServer:
+                input.touchDevServer && existing.devServer.running
+                  ? {
+                      ...existing.devServer,
+                      lastActivityAt: nowIso,
+                      idleDeadlineAt: nextDeadline,
+                    }
+                  : existing.devServer,
+              lastFrameRequestedAt: input.touchWatcher ? nowIso : existing.lastFrameRequestedAt,
               updatedAt: nowIso,
             };
             saved = next;
@@ -291,6 +549,7 @@ export const touchHostedPreviewActivityEffect = (input: {
 export const recordHostedPreviewClosedEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;
+  readonly target?: "all" | "browser" | "dev_server";
   readonly previewId?: string | null;
   readonly reason?: string | null;
   readonly env?: NodeJS.ProcessEnv;
@@ -298,6 +557,7 @@ export const recordHostedPreviewClosedEffect = (input: {
 }): Effect.Effect<HostedPreviewRecord | null, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
+    const target = input.target ?? "all";
     const nowIso = (input.now ?? new Date()).toISOString();
     const path = yield* previewStatePathEffect({
       orgId: input.orgId,
@@ -317,20 +577,28 @@ export const recordHostedPreviewClosedEffect = (input: {
           (current) => {
             const existing = parseHostedPreviewRecord(current);
             if (!existing) return current ?? {};
-            if (input.previewId && existing.previewId && existing.previewId !== input.previewId) {
+            const closeBrowser = target === "all" || target === "browser";
+            const closeDevServer = target === "all" || target === "dev_server";
+            if (
+              closeBrowser &&
+              !closeDevServer &&
+              input.previewId &&
+              existing.browser.previewId &&
+              existing.browser.previewId !== input.previewId
+            ) {
               saved = existing;
               return serializeHostedPreviewRecord(existing);
             }
+            const reason = input.reason?.trim()
+              ? input.reason.trim().slice(0, 300)
+              : "Preview closed.";
             const next: HostedPreviewRecord = {
               ...existing,
-              approval: null,
-              openedByUserId: null,
-              open: false,
-              previewId: null,
-              devServerRunning: false,
-              closedReason: input.reason?.trim()
-                ? input.reason.trim().slice(0, 300)
-                : "Preview closed.",
+              browserApproval: closeBrowser ? null : existing.browserApproval,
+              devServerApproval: closeDevServer ? null : existing.devServerApproval,
+              browser: closeBrowser ? emptyBrowserState(reason) : existing.browser,
+              devServer: closeDevServer ? emptyDevServerState(reason) : existing.devServer,
+              lastFrameRequestedAt: closeBrowser ? null : existing.lastFrameRequestedAt,
               updatedAt: nowIso,
             };
             saved = next;

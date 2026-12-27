@@ -41,6 +41,7 @@ export {
   RUNNER_PREVIEW_VIEWPORT_HEIGHT_MIN,
   RUNNER_PREVIEW_VIEWPORT_WIDTH_MAX,
   RUNNER_PREVIEW_VIEWPORT_WIDTH_MIN,
+  RUNNER_PREVIEW_WATCHER_PAUSE_MS,
   RUNNER_TERMINAL_COLS_MAX,
   RUNNER_TERMINAL_COLS_MIN,
   RUNNER_TERMINAL_FLUSH_MS,
@@ -109,14 +110,18 @@ export type {
   PolicyDecision,
   PolicyOutcome,
   PreviewBrowserInput,
+  PreviewBrowserStateResult,
   PreviewCaptureControlCommand,
+  PreviewCaptureMimeType,
   PreviewCaptureResult,
   PreviewCloseControlCommand,
   PreviewCloseResult,
   PreviewClosedRunnerEvent,
   PreviewDevServerStartControlCommand,
   PreviewDevServerStartResult,
+  PreviewDevServerStateResult,
   PreviewDiscoveredPortResult,
+  PreviewFramePayload,
   PreviewFrameRunnerEvent,
   PreviewInputControlCommand,
   PreviewNavigateControlCommand,
@@ -157,7 +162,12 @@ export {
   takeUtf8BytePrefix,
 } from "./runner-terminal.js";
 export type { RunnerTerminalController, RunnerTerminalManagerOptions } from "./runner-terminal.js";
-export { RUNNER_PREVIEW_IDLE_CLOSED_REASON, createRunnerPreviewManager } from "./runner-preview.js";
+export {
+  RUNNER_DEV_SERVER_IDLE_CLOSED_REASON,
+  RUNNER_PREVIEW_IDLE_CLOSED_REASON,
+  createRunnerPreviewManager,
+  hashPreviewStartCommand,
+} from "./runner-preview.js";
 export type {
   PreviewBrowserSessionLike,
   RunnerPreviewController,

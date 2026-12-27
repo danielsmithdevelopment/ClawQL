@@ -81,6 +81,12 @@ export function AgentChatWorkspacePane({
   const [browserApproval, setBrowserApproval] = useState<"required" | "allowed" | "rejected">(
     "required"
   );
+  const [devServerApproval, setDevServerApproval] = useState<"required" | "allowed" | "rejected">(
+    "required"
+  );
+  const [devServerRunning, setDevServerRunning] = useState(false);
+  const [storedStartCommand, setStoredStartCommand] = useState<string | null>(null);
+  const [storedStartCommandHash, setStoredStartCommandHash] = useState<string | null>(null);
   const [browserReason, setBrowserReason] = useState<string | null>(null);
   const [browserUrl, setBrowserUrl] = useState<string | null>(null);
   const [ports, setPorts] = useState<readonly ManagedAgentChatBrowserPort[]>([]);
@@ -172,7 +178,15 @@ export function AgentChatWorkspacePane({
           if (cancelled) return;
           setBrowserAvailable(status.available);
           setBrowserRunning(status.running);
-          setBrowserApproval(status.approval ?? (hostExecution ? "allowed" : "required"));
+          setBrowserApproval(
+            status.browserApproval ?? status.approval ?? (hostExecution ? "allowed" : "required")
+          );
+          setDevServerApproval(
+            status.devServerApproval ?? (hostExecution ? "allowed" : "required")
+          );
+          setDevServerRunning(Boolean(status.devServerRunning));
+          setStoredStartCommand(status.storedStartCommand ?? null);
+          setStoredStartCommandHash(status.storedStartCommandHash ?? null);
           setBrowserReason(status.reason);
           setBrowserUrl(status.url);
           setPorts(status.ports);
@@ -648,6 +662,154 @@ export function AgentChatWorkspacePane({
               {browserReason || "The preview browser is unavailable."}
             </p>
           ) : null}
+          {session && !runnerOffline && !hostExecution && browserAvailable && storedStartCommand ? (
+            <div
+              className="flex flex-col gap-2 rounded-md border p-2"
+              data-testid="agent-chat-dev-server-section"
+            >
+              <p className="text-xs font-medium">Stored dev server</p>
+              <code
+                className="block overflow-x-auto rounded bg-muted px-2 py-1 font-mono text-xs"
+                data-testid="agent-chat-dev-server-command"
+              >
+                {storedStartCommand}
+              </code>
+              {devServerRunning ? (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    Dev server is running on your computer.
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="agent-chat-stop-dev-server"
+                    onClick={() => {
+                      void postManagedAgentChatBrowser({
+                        sessionId: session.id,
+                        action: "close",
+                        target: "dev_server",
+                      })
+                        .then(() => {
+                          setDevServerRunning(false);
+                          setDevServerApproval("required");
+                          setNote("Dev server stopped.");
+                        })
+                        .catch((error: unknown) => {
+                          setNote(
+                            error instanceof Error ? error.message : "Could not stop the server"
+                          );
+                        });
+                    }}
+                  >
+                    Stop server
+                  </Button>
+                </div>
+              ) : devServerApproval !== "allowed" ? (
+                <div className="flex flex-col gap-1.5" data-testid="agent-chat-dev-server-approval">
+                  <p className="text-xs text-muted-foreground">
+                    Review the exact command above and approve once before starting it on your
+                    computer.
+                  </p>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="agent-chat-dev-server-allow"
+                      onClick={() => {
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "decide",
+                          target: "dev_server",
+                          decision: "allow-once",
+                          expectedCommandHash: storedStartCommandHash ?? undefined,
+                        })
+                          .then((res) => {
+                            if (res.status) {
+                              setDevServerApproval(res.status.devServerApproval ?? "allowed");
+                              setStoredStartCommand(
+                                res.status.storedStartCommand ?? storedStartCommand
+                              );
+                              setStoredStartCommandHash(
+                                res.status.storedStartCommandHash ?? storedStartCommandHash
+                              );
+                            }
+                            setNote(null);
+                          })
+                          .catch((error: unknown) => {
+                            setNote(
+                              error instanceof Error
+                                ? error.message
+                                : "Could not allow stored server"
+                            );
+                          });
+                      }}
+                    >
+                      Allow dev server once
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="agent-chat-dev-server-reject"
+                      onClick={() => {
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "decide",
+                          target: "dev_server",
+                          decision: "reject-once",
+                          expectedCommandHash: storedStartCommandHash ?? undefined,
+                        })
+                          .then((res) => {
+                            if (res.status) {
+                              setDevServerApproval(res.status.devServerApproval ?? "rejected");
+                            }
+                            setNote(null);
+                          })
+                          .catch((error: unknown) => {
+                            setNote(
+                              error instanceof Error
+                                ? error.message
+                                : "Could not reject stored server"
+                            );
+                          });
+                      }}
+                    >
+                      Reject
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="agent-chat-start-dev-server"
+                    onClick={() => {
+                      void startManagedAgentChatDevServer({ sessionId: session.id })
+                        .then((started) => {
+                          onSession(started.session);
+                          setPorts(started.ports);
+                          setDevServerRunning(true);
+                          setDevServerApproval("required");
+                          setNote(null);
+                        })
+                        .catch((error: unknown) => {
+                          setNote(
+                            error instanceof Error
+                              ? error.message
+                              : "Could not start the stored server"
+                          );
+                        });
+                    }}
+                  >
+                    Start stored server
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : null}
           {session &&
           !runnerOffline &&
           !hostExecution &&
@@ -656,8 +818,8 @@ export function AgentChatWorkspacePane({
           browserApproval !== "allowed" ? (
             <div className="flex flex-col gap-2" data-testid="agent-chat-preview-approval">
               <p className="text-sm text-muted-foreground">
-                Approval is required before starting the preview browser or dev server on your
-                computer. Allow once or reject.
+                Approval is required before starting the preview browser on your computer. Allow
+                once or reject.
               </p>
               <div className="flex gap-2">
                 <Button
@@ -668,13 +830,16 @@ export function AgentChatWorkspacePane({
                     void postManagedAgentChatBrowser({
                       sessionId: session.id,
                       action: "decide",
+                      target: "browser",
                       decision: "allow-once",
                     })
                       .then((res) => {
                         if (res.status) {
                           setBrowserAvailable(res.status.available);
                           setBrowserRunning(res.status.running);
-                          setBrowserApproval(res.status.approval ?? "allowed");
+                          setBrowserApproval(
+                            res.status.browserApproval ?? res.status.approval ?? "allowed"
+                          );
                           setPorts(res.status.ports);
                         }
                         setNote(null);
@@ -684,7 +849,7 @@ export function AgentChatWorkspacePane({
                       });
                   }}
                 >
-                  Allow once
+                  Allow preview once
                 </Button>
                 <Button
                   type="button"
@@ -695,13 +860,16 @@ export function AgentChatWorkspacePane({
                     void postManagedAgentChatBrowser({
                       sessionId: session.id,
                       action: "decide",
+                      target: "browser",
                       decision: "reject-once",
                     })
                       .then((res) => {
                         if (res.status) {
                           setBrowserAvailable(res.status.available);
                           setBrowserRunning(res.status.running);
-                          setBrowserApproval(res.status.approval ?? "rejected");
+                          setBrowserApproval(
+                            res.status.browserApproval ?? res.status.approval ?? "rejected"
+                          );
                         }
                         setNote(null);
                       })
@@ -757,56 +925,36 @@ export function AgentChatWorkspacePane({
               >
                 Start preview
               </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="agent-chat-start-dev-server"
-                onClick={() => {
-                  void startManagedAgentChatDevServer({ sessionId: session.id })
-                    .then((started) => {
-                      onSession(started.session);
-                      setPorts(started.ports);
-                      setNote(null);
-                    })
-                    .catch((error: unknown) => {
-                      setNote(
-                        error instanceof Error ? error.message : "Could not start the stored server"
-                      );
-                    });
-                }}
-              >
-                Start stored server
-              </Button>
             </div>
           ) : null}
           {session && !runnerOffline && browserAvailable && (hostExecution || browserRunning) ? (
             <>
               <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid="agent-chat-start-dev-server"
-                  onClick={() => {
-                    void startManagedAgentChatDevServer({ sessionId: session.id })
-                      .then((started) => {
-                        onSession(started.session);
-                        setPorts(started.ports);
-                        setNote(null);
-                      })
-                      .catch((error: unknown) => {
-                        setNote(
-                          error instanceof Error
-                            ? error.message
-                            : "Could not start the stored server"
-                        );
-                      });
-                  }}
-                >
-                  Start stored server
-                </Button>
-                {!hostExecution ? (
+                {hostExecution ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="agent-chat-start-dev-server"
+                    onClick={() => {
+                      void startManagedAgentChatDevServer({ sessionId: session.id })
+                        .then((started) => {
+                          onSession(started.session);
+                          setPorts(started.ports);
+                          setNote(null);
+                        })
+                        .catch((error: unknown) => {
+                          setNote(
+                            error instanceof Error
+                              ? error.message
+                              : "Could not start the stored server"
+                          );
+                        });
+                    }}
+                  >
+                    Start stored server
+                  </Button>
+                ) : (
                   <>
                     <Button
                       type="button"
@@ -849,6 +997,7 @@ export function AgentChatWorkspacePane({
                         void postManagedAgentChatBrowser({
                           sessionId: session.id,
                           action: "close",
+                          target: "browser",
                         })
                           .then(() => {
                             setBrowserRunning(false);
@@ -868,7 +1017,7 @@ export function AgentChatWorkspacePane({
                       Close preview
                     </Button>
                   </>
-                ) : null}
+                )}
               </div>
               <div className="flex flex-wrap gap-2" data-testid="agent-chat-browser-ports">
                 {ports.length === 0 ? (
@@ -957,8 +1106,11 @@ export function AgentChatWorkspacePane({
                     })
                       .then((body) => {
                         if (body.session) onSession(body.session);
-                        if (body.draft && body.capture?.pngBase64) {
-                          onVisualReply?.(body.draft, body.capture.pngBase64);
+                        if (body.draft && (body.capture?.dataUrl || body.capture?.pngBase64)) {
+                          onVisualReply?.(
+                            body.draft,
+                            body.capture.dataUrl || body.capture.pngBase64
+                          );
                         }
                         setCaptureMode(false);
                         setNote("Captured the element for the next turn.");

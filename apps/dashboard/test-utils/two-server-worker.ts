@@ -52,6 +52,12 @@ import {
   takeRunnerControlResultEffect,
 } from "@/lib/managed/live/agent-chat-runner-control-store";
 import {
+  clearPreviewFrameEffect,
+  purgeExpiredPreviewFramesEffect,
+  readPreviewFrameEffect,
+  rememberPreviewFrameEffect,
+} from "@/lib/managed/live/agent-chat-preview-ephemeral";
+import {
   failNextHostedTerminalDeleteForTests,
   readHostedTerminalChunksAfterEffect,
 } from "@/lib/managed/live/agent-chat-terminal-store";
@@ -342,6 +348,41 @@ export type TwoServerWorkerCall =
       readonly ttlMs?: number;
     }
   | { readonly op: "reset" }
+  | {
+      readonly op: "rememberPreviewFrame";
+      readonly orgId: string;
+      readonly sessionId: string;
+      readonly runnerId: string;
+      readonly ownerUserId: string;
+      readonly previewId: string;
+      readonly frameSeq: number;
+      readonly dataBase64: string;
+      readonly sha256: string;
+      readonly width: number;
+      readonly height: number;
+      readonly url: string | null;
+      readonly title: string | null;
+      readonly nowMs?: number;
+      readonly ttlMs?: number;
+    }
+  | {
+      readonly op: "readPreviewFrame";
+      readonly orgId: string;
+      readonly sessionId: string;
+      readonly actorUserId: string;
+      readonly runnerId?: string;
+      readonly nowMs?: number;
+    }
+  | {
+      readonly op: "clearPreviewFrame";
+      readonly orgId: string;
+      readonly sessionId: string;
+    }
+  | {
+      readonly op: "purgeExpiredPreviewFrames";
+      readonly orgId: string;
+      readonly nowMs?: number;
+    }
   | { readonly op: "shutdown" };
 
 export type WorkerRpcRequest = {
@@ -897,6 +938,75 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
       invalidateOrgConnectionSecretsCache();
       await resetStatePostgresPoolForTests();
       return { ok: true };
+
+    case "rememberPreviewFrame":
+      return Effect.runPromise(
+        rememberPreviewFrameEffect({
+          orgId: call.orgId,
+          sessionId: call.sessionId,
+          runnerId: call.runnerId,
+          ownerUserId: call.ownerUserId,
+          previewId: call.previewId,
+          frameSeq: call.frameSeq,
+          mimeType: "image/jpeg",
+          dataBase64: call.dataBase64,
+          sha256: call.sha256,
+          width: call.width,
+          height: call.height,
+          url: call.url,
+          title: call.title,
+          nowMs: call.nowMs,
+          ttlMs: call.ttlMs,
+          env,
+        })
+      );
+
+    case "readPreviewFrame": {
+      const frame = await Effect.runPromise(
+        readPreviewFrameEffect({
+          orgId: call.orgId,
+          sessionId: call.sessionId,
+          actorUserId: call.actorUserId,
+          runnerId: call.runnerId,
+          nowMs: call.nowMs,
+          env,
+        })
+      );
+      if (!frame) return null;
+      return {
+        orgId: frame.orgId,
+        sessionId: frame.sessionId,
+        runnerId: frame.runnerId,
+        ownerUserId: frame.ownerUserId,
+        previewId: frame.previewId,
+        frameSeq: frame.frameSeq,
+        sha256: frame.sha256,
+        width: frame.width,
+        height: frame.height,
+        url: frame.url,
+        title: frame.title,
+        dataBase64: frame.bytes.toString("base64"),
+      };
+    }
+
+    case "clearPreviewFrame":
+      await Effect.runPromise(
+        clearPreviewFrameEffect({
+          orgId: call.orgId,
+          sessionId: call.sessionId,
+          env,
+        })
+      );
+      return { ok: true };
+
+    case "purgeExpiredPreviewFrames":
+      return Effect.runPromise(
+        purgeExpiredPreviewFramesEffect({
+          orgId: call.orgId,
+          nowMs: call.nowMs,
+          env,
+        })
+      );
 
     case "shutdown":
       await resetStatePostgresPoolForTests();

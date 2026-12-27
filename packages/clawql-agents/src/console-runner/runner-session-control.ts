@@ -866,7 +866,6 @@ export async function handleRunnerControlInvoke(
             orgId: session.orgId ?? "default",
             sessionId: session.sessionId,
             workspaceRoot: session.workspaceRoot,
-            startCommand: command.startCommand,
             viewportWidth: command.viewportWidth,
             viewportHeight: command.viewportHeight,
           }),
@@ -884,6 +883,7 @@ export async function handleRunnerControlInvoke(
             sessionId: session.sessionId,
             workspaceRoot: session.workspaceRoot,
             command: command.command,
+            expectedCommandHash: command.expectedCommandHash,
           }),
           meta
         );
@@ -957,6 +957,7 @@ export async function handleRunnerControlInvoke(
           requestId,
           await options.preview.close({
             sessionId: session.sessionId,
+            target: command.target,
             reason: command.reason,
           }),
           meta

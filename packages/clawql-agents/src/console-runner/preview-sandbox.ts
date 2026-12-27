@@ -136,25 +136,23 @@ export function buildPreviewBrowserSeatbeltProfile(input: {
 
   const outboundRules =
     ports.length > 0
-      ? ports
-          .map(
-            (port) =>
-              `(allow network-outbound (remote tcp "localhost:${port}"))\n` +
-              `(allow network-outbound (remote tcp "127.0.0.1:${port}"))`
-          )
-          .join("\n")
+      ? ports.map((port) => `(allow network-outbound (remote tcp "localhost:${port}"))`).join("\n")
       : `(allow network-outbound (remote ip "localhost:*"))`;
 
+  // macOS Seatbelt evaluates rules in order where the LAST matching rule wins.
+  // Because `profileAbs` lives inside `~/.ClawQL/runner/preview-profiles/...`,
+  // the profile allow rules MUST appear strictly AFTER all sensitive-path denies.
   return `; Ontologiql T42d preview browser Seatbelt profile (non-nested, loopback-only)
 (version 1)
 (allow default)
 (deny file-write*)
 (allow file-write*
-  (subpath "${escapeSeatbeltLiteral(profileAbs)}")
   (subpath "/tmp")
   (subpath "/private/tmp"))
 ${deniedReads}
 ${deniedWrites}
+(allow file-read* (subpath "${escapeSeatbeltLiteral(profileAbs)}"))
+(allow file-write* (subpath "${escapeSeatbeltLiteral(profileAbs)}"))
 (deny network*)
 (allow network-bind (local ip "localhost:*"))
 (allow network-inbound (local ip "localhost:*"))

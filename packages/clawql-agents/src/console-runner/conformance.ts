@@ -465,7 +465,6 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
         ownerUserId: "user_owner",
         command: {
           kind: "preview.start",
-          startCommand: "npm run dev",
           viewportWidth: 1280,
           viewportHeight: 800,
         },
@@ -484,7 +483,11 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
         type: "control.invoke",
         requestId: "ctrl_a123456789abcdef",
         ownerUserId: "user_owner",
-        command: { kind: "preview.dev_server.start", command: "npm run dev" },
+        command: {
+          kind: "preview.dev_server.start",
+          command: "npm run dev",
+          expectedCommandHash: "a".repeat(64),
+        },
       },
     },
   },

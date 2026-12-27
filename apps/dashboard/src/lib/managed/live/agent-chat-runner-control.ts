@@ -159,7 +159,7 @@ function requiredRunnerCapability(command: RunnerControlCommand): {
 function runnerErrorStatus(message: string): RunnerControlErrorStatus {
   if (/only the thread owner/i.test(message)) return 403;
   if (
-    /changed since|stop the turn|session_not_loaded|no longer exists|command_expired|terminal_closed|preview_closed/i.test(
+    /changed since|stop the turn|session_not_loaded|no longer exists|command_expired|command_changed|terminal_closed|preview_closed/i.test(
       message
     )
   ) {

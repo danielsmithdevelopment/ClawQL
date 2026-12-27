@@ -11,36 +11,54 @@ import {
 import { parseLsofListenOutput } from "./port-discovery.js";
 
 describe("T42d preview browser sandbox policy and invariant", () => {
-  it("builds a macOS Seatbelt profile that denies customer browser profiles, secrets, and non-loopback network", () => {
+  it("builds a macOS Seatbelt profile with profile allow strictly AFTER ~/.ClawQL/runner denies and zero 127.0.0.1 literals", () => {
+    const profileDir = "/Users/alice/.ClawQL/runner/preview-profiles/clawql-hosted-browser-abc";
     const profile = buildPreviewBrowserSeatbeltProfile({
-      profileDir: "/Users/alice/.ClawQL/runner/preview-profiles/clawql-hosted-browser-abc",
+      profileDir,
       homeDir: "/Users/alice",
     });
     expect(profile).toContain("(version 1)");
     expect(profile).toContain("(deny file-write*)");
-    expect(profile).toContain(
-      '(subpath "/Users/alice/.ClawQL/runner/preview-profiles/clawql-hosted-browser-abc")'
-    );
     expect(profile).toContain("(deny network*)");
     expect(profile).toContain('(allow network-bind (local ip "localhost:*"))');
     expect(profile).toContain('(allow network-inbound (local ip "localhost:*"))');
     expect(profile).toContain('(allow network-outbound (remote ip "localhost:*"))');
+    // Item 4b: macOS Seatbelt ONLY accepts "localhost" or "*", NEVER "127.0.0.1"!
+    expect(profile).not.toContain("127.0.0.1");
+
     for (const rel of PREVIEW_SEATBELT_DENIED_HOME_SUBPATHS) {
       expect(profile).toContain(`(deny file-read* (subpath "/Users/alice/${rel}"))`);
       expect(profile).toContain(`(deny file-write* (subpath "/Users/alice/${rel}"))`);
     }
+
+    // Item 4a & 4c: In macOS Seatbelt, LAST matching rule wins. Profile read+write allow MUST come
+    // strictly AFTER the deny rules for ~/.ClawQL/runner so Chromium can access its own profile dir!
+    const denyReadRunnerIdx = profile.indexOf(
+      '(deny file-read* (subpath "/Users/alice/.ClawQL/runner"))'
+    );
+    const denyWriteRunnerIdx = profile.indexOf(
+      '(deny file-write* (subpath "/Users/alice/.ClawQL/runner"))'
+    );
+    const allowReadProfileIdx = profile.indexOf(`(allow file-read* (subpath "${profileDir}"))`);
+    const allowWriteProfileIdx = profile.indexOf(`(allow file-write* (subpath "${profileDir}"))`);
+
+    expect(denyReadRunnerIdx).toBeGreaterThan(-1);
+    expect(denyWriteRunnerIdx).toBeGreaterThan(-1);
+    expect(allowReadProfileIdx).toBeGreaterThan(denyReadRunnerIdx);
+    expect(allowReadProfileIdx).toBeGreaterThan(denyWriteRunnerIdx);
+    expect(allowWriteProfileIdx).toBeGreaterThan(denyReadRunnerIdx);
+    expect(allowWriteProfileIdx).toBeGreaterThan(denyWriteRunnerIdx);
   });
 
-  it("restricts Seatbelt outbound TCP strictly to allowed loopback ports when provided", () => {
+  it("restricts Seatbelt outbound TCP strictly to localhost:<port> with zero 127.0.0.1 rules", () => {
     const profile = buildPreviewBrowserSeatbeltProfile({
       profileDir: "/tmp/preview-profile",
       homeDir: "/Users/alice",
       allowedLoopbackPorts: [3000, 4173, 3000, -1, 99999],
     });
     expect(profile).toContain('(allow network-outbound (remote tcp "localhost:3000"))');
-    expect(profile).toContain('(allow network-outbound (remote tcp "127.0.0.1:3000"))');
     expect(profile).toContain('(allow network-outbound (remote tcp "localhost:4173"))');
-    expect(profile).toContain('(allow network-outbound (remote tcp "127.0.0.1:4173"))');
+    expect(profile).not.toContain("127.0.0.1");
     expect(profile).not.toContain('(allow network-outbound (remote ip "localhost:*"))');
   });
 
@@ -57,6 +75,7 @@ describe("T42d preview browser sandbox policy and invariant", () => {
     expect(plan.browserSandboxOn).toBe(false);
     expect(plan.networkRestrictedToLoopback).toBe(true);
     expect(plan.seatbeltProfile).toContain("(deny network*)");
+    expect(plan.seatbeltProfile).not.toContain("127.0.0.1");
     expect(() =>
       assertPreviewBrowserSandboxInvariant({
         plan,

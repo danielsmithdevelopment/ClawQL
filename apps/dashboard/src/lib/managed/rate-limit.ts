@@ -94,6 +94,7 @@ export type ManagedRateLimitRoute =
   | "runner-pair"
   | "runner-commands"
   | "runner-events"
+  | "runner-preview-frame"
   | "runner-hello";
 
 /** Sentinel when no trusted client IP can be derived. */
@@ -142,6 +143,7 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "runner-pair": 10,
   "runner-commands": 1200,
   "runner-events": 1200,
+  "runner-preview-frame": 600,
   "runner-hello": 30,
 };
 

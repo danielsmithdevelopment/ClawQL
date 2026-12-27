@@ -52,6 +52,7 @@ import { permissionRequestDetails, permissionTimeoutMs } from "./permission-dige
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   type ConsoleToRunnerEvent,
+  type PreviewFramePayload,
   type RunnerToConsoleEvent,
   type ModelSecretRef,
   type SessionEnvelope,
@@ -88,8 +89,17 @@ export type ConsoleRunnerCoreOptions = {
   readonly wrapTerminalCommand?: ConsoleRunnerPtyCommandWrapper;
   /** T42d preview frame interval (clamped >= 200 ms, i.e. <= 5 fps). */
   readonly previewFrameIntervalMs?: number;
-  /** T42d preview idle auto-close timeout (defaults to 30 min). */
+  /** T42d preview browser idle auto-close timeout (defaults to 30 min). */
   readonly previewIdleTimeoutMs?: number;
+  /** T42d preview dev server idle auto-stop timeout (defaults to 30 min). */
+  readonly previewDevServerIdleTimeoutMs?: number;
+  /** T42d pause screenshot capture after no watcher polls for this duration (defaults to 10s). */
+  readonly previewWatcherPauseMs?: number;
+  /**
+   * Dedicated in-memory preview frame push callback.
+   * Frames MUST NEVER enter the runner outbox or consume thread `seq`.
+   */
+  readonly onPreviewFrame?: (frame: PreviewFramePayload) => void;
   /** Optional outer sandbox wrapper for the preview browser. */
   readonly outerBrowserSandbox?: PreviewBrowserSandboxWrapper | null;
   /** Optional sandbox wrapper for managed dev server commands. */
@@ -185,8 +195,12 @@ export type ConsoleRunnerCore = {
   hasActiveTerminal(sessionId?: string): boolean;
   /** Close every active preview browser and managed dev server on this runner. */
   closeAllPreviews(reason?: string): Promise<void>;
-  /** True when at least one (or the given) session has an active preview browser. */
+  /** Extend the 10-second watcher heartbeat and resume paused screenshot capture. */
+  touchPreviewWatcher(sessionId: string): void;
+  /** True when at least one (or the given) session has an active preview browser or dev server. */
   hasActivePreview(sessionId?: string): boolean;
+  hasActivePreviewBrowser(sessionId?: string): boolean;
+  hasActivePreviewDevServer(sessionId?: string): boolean;
 };
 
 function nowIso(): string {
@@ -375,10 +389,13 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     env,
     frameIntervalMs: options.previewFrameIntervalMs,
     idleTimeoutMs: options.previewIdleTimeoutMs,
+    devServerIdleTimeoutMs: options.previewDevServerIdleTimeoutMs,
+    watcherPauseMs: options.previewWatcherPauseMs,
     outerBrowserSandbox: options.outerBrowserSandbox,
     wrapDevServerCommand: options.wrapDevServerCommand,
     createBrowserSession: options.createPreviewBrowserSession,
     emitEvent: emitSessionEvent,
+    onFrame: options.onPreviewFrame,
   });
 
   const resolveWorkspace = (
@@ -827,8 +844,17 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     closeAllPreviews(reason) {
       return preview.closeAll(reason);
     },
+    touchPreviewWatcher(sessionId) {
+      preview.touchWatcher(sessionId);
+    },
     hasActivePreview(sessionId) {
       return preview.hasActive(sessionId);
+    },
+    hasActivePreviewBrowser(sessionId) {
+      return preview.hasActiveBrowser(sessionId);
+    },
+    hasActivePreviewDevServer(sessionId) {
+      return preview.hasActiveDevServer(sessionId);
     },
   };
 

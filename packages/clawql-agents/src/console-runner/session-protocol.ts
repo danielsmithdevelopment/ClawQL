@@ -40,6 +40,8 @@ export const RUNNER_PREVIEW_FRAME_MAX_BYTES = 256 * 1024;
 /** Raw JPEG byte cap so base64 + JSON envelope stays strictly <= 256 KiB (`RUNNER_EVENT_MAX_BYTES`). */
 export const RUNNER_PREVIEW_FRAME_ENVELOPE_RAW_MAX_BYTES = 180 * 1024;
 export const RUNNER_PREVIEW_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+/** Pause screenshot capture on the runner if no console viewer requested frames for 10 seconds. */
+export const RUNNER_PREVIEW_WATCHER_PAUSE_MS = 10_000;
 export const RUNNER_PREVIEW_VIEWPORT_WIDTH_MIN = 320;
 export const RUNNER_PREVIEW_VIEWPORT_WIDTH_MAX = 1920;
 export const RUNNER_PREVIEW_VIEWPORT_HEIGHT_MIN = 240;
@@ -361,13 +363,11 @@ export type PreviewStatusControlCommand = {
 
 export const PreviewStartControlCommandSchema = Schema.Struct({
   kind: Schema.Literal("preview.start"),
-  startCommand: Schema.optionalKey(Schema.String),
   viewportWidth: Schema.optionalKey(Schema.Number),
   viewportHeight: Schema.optionalKey(Schema.Number),
 });
 export type PreviewStartControlCommand = {
   readonly kind: "preview.start";
-  readonly startCommand?: string;
   readonly viewportWidth?: number;
   readonly viewportHeight?: number;
 };
@@ -375,10 +375,12 @@ export type PreviewStartControlCommand = {
 export const PreviewDevServerStartControlCommandSchema = Schema.Struct({
   kind: Schema.Literal("preview.dev_server.start"),
   command: Schema.String,
+  expectedCommandHash: Schema.optionalKey(Schema.String),
 });
 export type PreviewDevServerStartControlCommand = {
   readonly kind: "preview.dev_server.start";
   readonly command: string;
+  readonly expectedCommandHash?: string;
 };
 
 export const PreviewNavigateControlCommandSchema = Schema.Struct({
@@ -429,10 +431,12 @@ export type PreviewCaptureControlCommand = {
 
 export const PreviewCloseControlCommandSchema = Schema.Struct({
   kind: Schema.Literal("preview.close"),
+  target: Schema.optionalKey(Schema.Literals(["all", "browser", "dev_server"])),
   reason: Schema.optionalKey(Schema.String),
 });
 export type PreviewCloseControlCommand = {
   readonly kind: "preview.close";
+  readonly target?: "all" | "browser" | "dev_server";
   readonly reason?: string;
 };
 
@@ -442,6 +446,30 @@ export type PreviewDiscoveredPortResult = {
   readonly pid: number | null;
   readonly cwd: string | null;
   readonly url: string;
+};
+
+export type PreviewBrowserStateResult = {
+  readonly open: boolean;
+  readonly previewId: string | null;
+  readonly url: string | null;
+  readonly title: string | null;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly paused: boolean;
+  readonly sandboxMode: string | null;
+  readonly startedAt: string | null;
+  readonly lastActivityAt: string | null;
+  readonly idleDeadlineAt: string | null;
+  readonly frameSeq: number;
+};
+
+export type PreviewDevServerStateResult = {
+  readonly running: boolean;
+  readonly pid: number | null;
+  readonly port: number | null;
+  readonly commandHash: string | null;
+  readonly startedAt: string | null;
+  readonly lastActivityAt: string | null;
+  readonly idleDeadlineAt: string | null;
 };
 
 export type PreviewStatusResult = {
@@ -457,19 +485,31 @@ export type PreviewStatusResult = {
   readonly devServerRunning: boolean;
   readonly devServerPid: number | null;
   readonly frameSeq: number;
+  readonly browser: PreviewBrowserStateResult;
+  readonly devServer: PreviewDevServerStateResult;
 };
 
 export type PreviewDevServerStartResult = {
   readonly running: boolean;
   readonly pid: number | null;
+  readonly port: number | null;
+  readonly commandHash: string;
+  readonly startedAt: string;
+  readonly lastActivityAt: string;
+  readonly idleDeadlineAt: string;
   readonly ports: readonly PreviewDiscoveredPortResult[];
 };
+
+export type PreviewCaptureMimeType = "image/png" | "image/jpeg";
 
 export type PreviewCaptureResult = {
   readonly url: string;
   readonly selector: string;
   readonly html: string;
   readonly css: string;
+  readonly mimeType: PreviewCaptureMimeType;
+  readonly filename: string;
+  readonly dataUrl: string;
   readonly pngBase64: string;
   readonly box: {
     readonly x: number;
@@ -477,6 +517,19 @@ export type PreviewCaptureResult = {
     readonly width: number;
     readonly height: number;
   };
+};
+
+export type PreviewFramePayload = {
+  readonly sessionId: string;
+  readonly previewId: string;
+  readonly frameSeq: number;
+  readonly mimeType: "image/jpeg";
+  readonly dataBase64: string;
+  readonly sha256: string;
+  readonly width: number;
+  readonly height: number;
+  readonly url: string | null;
+  readonly title: string | null;
 };
 
 export type PreviewCloseResult = {

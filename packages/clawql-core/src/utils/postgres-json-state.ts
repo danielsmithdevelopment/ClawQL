@@ -23,6 +23,7 @@ export const CLAWQL_AUDIT_CHAIN_TABLE = "clawql_audit_chain";
 export const CLAWQL_RATE_LIMITS_TABLE = "clawql_rate_limits";
 export const CLAWQL_DOCUMENT_JOBS_TABLE = "clawql_document_jobs";
 export const CLAWQL_DOCUMENT_STAGING_TABLE = "clawql_document_staging";
+export const CLAWQL_PREVIEW_FRAMES_TABLE = "clawql_preview_frames";
 export const CLAWQL_STATE_TENANT_ROLE = "clawql_state_tenant";
 export const CLAWQL_STATE_SYSTEM_ROLE = "clawql_state_system";
 /** NOLOGIN owner of the path-list function. FORCE RLS still applies to this role. */
@@ -841,6 +842,62 @@ BEGIN
   END IF;
 END
 $$;
+
+CREATE UNLOGGED TABLE IF NOT EXISTS public.${CLAWQL_PREVIEW_FRAMES_TABLE} (
+  home text NOT NULL,
+  org_id text NOT NULL,
+  session_id text NOT NULL,
+  runner_id text NOT NULL,
+  owner_user_id text NOT NULL,
+  preview_id text NOT NULL,
+  frame_seq integer NOT NULL,
+  sha256 text NOT NULL,
+  width integer NOT NULL,
+  height integer NOT NULL,
+  encrypted_payload text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (home, org_id, session_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_clawql_preview_frames_expires
+  ON public.${CLAWQL_PREVIEW_FRAMES_TABLE} (expires_at);
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.${CLAWQL_PREVIEW_FRAMES_TABLE} TO ${CLAWQL_STATE_TENANT_ROLE};
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_class c
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relname = '${CLAWQL_PREVIEW_FRAMES_TABLE}'
+      AND c.relrowsecurity
+      AND c.relforcerowsecurity
+  ) THEN
+    ALTER TABLE public.${CLAWQL_PREVIEW_FRAMES_TABLE} ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE public.${CLAWQL_PREVIEW_FRAMES_TABLE} FORCE ROW LEVEL SECURITY;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public'
+      AND tablename = '${CLAWQL_PREVIEW_FRAMES_TABLE}'
+      AND policyname = 'clawql_preview_frames_tenant_iso'
+  ) THEN
+    CREATE POLICY clawql_preview_frames_tenant_iso ON public.${CLAWQL_PREVIEW_FRAMES_TABLE}
+      FOR ALL
+      TO ${CLAWQL_STATE_TENANT_ROLE}
+      USING (
+        org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+      )
+      WITH CHECK (
+        org_id = NULLIF(current_setting('${CLAWQL_STATE_ORG_SETTING}', true), '')
+      );
+  END IF;
+END
+$$;
 `;
 
 async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
@@ -864,13 +921,14 @@ async function assertLoginCannotOwnOrAssumeSystem(
     `SELECT c.relname AS name, pg_get_userbyid(c.relowner) AS owner, current_user AS login
      FROM pg_class c
      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}', '${CLAWQL_RATE_LIMITS_TABLE}', '${CLAWQL_DOCUMENT_JOBS_TABLE}', '${CLAWQL_DOCUMENT_STAGING_TABLE}')
+     WHERE n.nspname = 'public' AND c.relname IN ('${CLAWQL_STATE_TABLE}', '${CLAWQL_AUDIT_CHAIN_TABLE}', '${CLAWQL_RATE_LIMITS_TABLE}', '${CLAWQL_DOCUMENT_JOBS_TABLE}', '${CLAWQL_DOCUMENT_STAGING_TABLE}', '${CLAWQL_PREVIEW_FRAMES_TABLE}')
      ORDER BY CASE
        WHEN c.relname = '${CLAWQL_STATE_TABLE}' THEN 0
        WHEN c.relname = '${CLAWQL_AUDIT_CHAIN_TABLE}' THEN 1
        WHEN c.relname = '${CLAWQL_RATE_LIMITS_TABLE}' THEN 2
        WHEN c.relname = '${CLAWQL_DOCUMENT_JOBS_TABLE}' THEN 3
-       ELSE 4
+       WHEN c.relname = '${CLAWQL_DOCUMENT_STAGING_TABLE}' THEN 4
+       ELSE 5
      END`
   );
   for (const row of owner.rows) {
@@ -922,6 +980,7 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          AND to_regclass('public.${CLAWQL_RATE_LIMITS_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_DOCUMENT_JOBS_TABLE}') IS NOT NULL
          AND to_regclass('public.${CLAWQL_DOCUMENT_STAGING_TABLE}') IS NOT NULL
+         AND to_regclass('public.${CLAWQL_PREVIEW_FRAMES_TABLE}') IS NOT NULL
          AND EXISTS (
            SELECT 1 FROM information_schema.columns
            WHERE table_schema = 'public'
@@ -968,6 +1027,14 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
            AND c.relname = '${CLAWQL_DOCUMENT_STAGING_TABLE}'
            AND c.relrowsecurity
            AND c.relforcerowsecurity
+       ) AND EXISTS (
+         SELECT 1
+         FROM pg_class c
+         JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relname = '${CLAWQL_PREVIEW_FRAMES_TABLE}'
+           AND c.relrowsecurity
+           AND c.relforcerowsecurity
        ) AS rls_forced,
        EXISTS (
          SELECT 1 FROM pg_policies
@@ -1009,6 +1076,11 @@ async function schemaIsCurrent(client: PgClient): Promise<boolean> {
          WHERE schemaname = 'public'
            AND tablename = '${CLAWQL_DOCUMENT_STAGING_TABLE}'
            AND policyname = 'clawql_document_staging_tenant_iso'
+       ) AND EXISTS (
+         SELECT 1 FROM pg_policies
+         WHERE schemaname = 'public'
+           AND tablename = '${CLAWQL_PREVIEW_FRAMES_TABLE}'
+           AND policyname = 'clawql_preview_frames_tenant_iso'
        ) AND EXISTS (
          SELECT 1 FROM pg_trigger t
          JOIN pg_class c ON c.oid = t.tgrelid
@@ -1779,7 +1851,7 @@ export async function truncateStateTableForTests(
   await bootstrapStateSchemaAsAdmin(env);
   await withAdminLock(env, async (client) => {
     await client.query(
-      `TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}, ${CLAWQL_RATE_LIMITS_TABLE}, ${CLAWQL_DOCUMENT_JOBS_TABLE}, ${CLAWQL_DOCUMENT_STAGING_TABLE}`
+      `TRUNCATE ${CLAWQL_STATE_TABLE}, ${CLAWQL_AUDIT_CHAIN_TABLE}, ${CLAWQL_RATE_LIMITS_TABLE}, ${CLAWQL_DOCUMENT_JOBS_TABLE}, ${CLAWQL_DOCUMENT_STAGING_TABLE}, ${CLAWQL_PREVIEW_FRAMES_TABLE}`
     );
   });
 }
@@ -1793,6 +1865,7 @@ export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.en
       CLAWQL_RATE_LIMITS_TABLE,
       CLAWQL_DOCUMENT_JOBS_TABLE,
       CLAWQL_DOCUMENT_STAGING_TABLE,
+      CLAWQL_PREVIEW_FRAMES_TABLE,
     ]) {
       const present = await client.query<{ present: boolean }>(
         `SELECT to_regclass('public.${table}') IS NOT NULL AS present`
@@ -1806,6 +1879,7 @@ export async function dropStateTableForTests(env: NodeJS.ProcessEnv = process.en
         }
       }
     }
+    await client.query(`DROP TABLE IF EXISTS ${CLAWQL_PREVIEW_FRAMES_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_DOCUMENT_STAGING_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_DOCUMENT_JOBS_TABLE}`);
     await client.query(`DROP TABLE IF EXISTS ${CLAWQL_RATE_LIMITS_TABLE}`);
@@ -2892,6 +2966,188 @@ export async function listPostgresDocumentStagingPageNumbers(input: {
         .map((r) => Number.parseInt(r.job_id.slice(prefix.length), 10))
         .filter((n) => Number.isFinite(n) && n >= 1)
         .sort((a, b) => a - b);
+    })
+  );
+}
+
+export type PostgresPreviewFrameRow = {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly runnerId: string;
+  readonly ownerUserId: string;
+  readonly previewId: string;
+  readonly frameSeq: number;
+  readonly sha256: string;
+  readonly width: number;
+  readonly height: number;
+  readonly encryptedPayload: string;
+  readonly expiresAt: string;
+  readonly updatedAt: string;
+};
+
+/**
+ * Upsert the single encrypted live preview frame row for `(home, org_id, session_id)`
+ * into the UNLOGGED `public.clawql_preview_frames` table (never `clawql_state`).
+ */
+export async function upsertPostgresPreviewFrame(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly runnerId: string;
+  readonly ownerUserId: string;
+  readonly previewId: string;
+  readonly frameSeq: number;
+  readonly sha256: string;
+  readonly width: number;
+  readonly height: number;
+  readonly encryptedPayload: string;
+  readonly ttlMs?: number;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const nowMs = input.nowMs ?? Date.now();
+  const ttlMs = Math.max(1_000, Math.min(60_000, Math.floor(input.ttlMs ?? 30_000)));
+  const nowIso = new Date(nowMs).toISOString();
+  const expiresIso = new Date(nowMs + ttlMs).toISOString();
+  await runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      await client.query(
+        `INSERT INTO public.${CLAWQL_PREVIEW_FRAMES_TABLE}
+          (home, org_id, session_id, runner_id, owner_user_id, preview_id, frame_seq, sha256, width, height, encrypted_payload, expires_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::timestamptz, $13::timestamptz)
+         ON CONFLICT (home, org_id, session_id)
+         DO UPDATE SET
+           runner_id = EXCLUDED.runner_id,
+           owner_user_id = EXCLUDED.owner_user_id,
+           preview_id = EXCLUDED.preview_id,
+           frame_seq = EXCLUDED.frame_seq,
+           sha256 = EXCLUDED.sha256,
+           width = EXCLUDED.width,
+           height = EXCLUDED.height,
+           encrypted_payload = EXCLUDED.encrypted_payload,
+           expires_at = EXCLUDED.expires_at,
+           updated_at = EXCLUDED.updated_at`,
+        [
+          home,
+          input.orgId,
+          input.sessionId,
+          input.runnerId,
+          input.ownerUserId,
+          input.previewId,
+          input.frameSeq,
+          input.sha256,
+          input.width,
+          input.height,
+          input.encryptedPayload,
+          expiresIso,
+          nowIso,
+        ]
+      );
+    })
+  );
+}
+
+/**
+ * Read the single non-expired encrypted preview frame row for `(orgId, sessionId)`
+ * under tenant RLS, verifying `owner_user_id` and `expires_at > now`.
+ */
+export async function readPostgresPreviewFrame(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly ownerUserId: string;
+  readonly runnerId?: string;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PostgresPreviewFrameRow | null> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const nowIso = new Date(input.nowMs ?? Date.now()).toISOString();
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query<{
+        org_id: string;
+        session_id: string;
+        runner_id: string;
+        owner_user_id: string;
+        preview_id: string;
+        frame_seq: number;
+        sha256: string;
+        width: number;
+        height: number;
+        encrypted_payload: string;
+        expires_at: Date | string;
+        updated_at: Date | string;
+      }>(
+        `SELECT org_id, session_id, runner_id, owner_user_id, preview_id, frame_seq, sha256, width, height, encrypted_payload, expires_at, updated_at
+         FROM public.${CLAWQL_PREVIEW_FRAMES_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND session_id = $3
+           AND owner_user_id = $4
+           AND ($5::text IS NULL OR runner_id = $5)
+           AND expires_at > $6::timestamptz`,
+        [home, input.orgId, input.sessionId, input.ownerUserId, input.runnerId ?? null, nowIso]
+      );
+      const row = res.rows[0];
+      if (!row) return null;
+      return {
+        orgId: row.org_id,
+        sessionId: row.session_id,
+        runnerId: row.runner_id,
+        ownerUserId: row.owner_user_id,
+        previewId: row.preview_id,
+        frameSeq: Number(row.frame_seq),
+        sha256: row.sha256,
+        width: Number(row.width),
+        height: Number(row.height),
+        encryptedPayload: row.encrypted_payload,
+        expiresAt:
+          row.expires_at instanceof Date ? row.expires_at.toISOString() : String(row.expires_at),
+        updatedAt:
+          row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at),
+      };
+    })
+  );
+}
+
+/** Immediately delete a thread's live preview frame row (on close, disconnect, archive, or delete). */
+export async function deletePostgresPreviewFrame(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query(
+        `DELETE FROM public.${CLAWQL_PREVIEW_FRAMES_TABLE}
+         WHERE home = $1 AND org_id = $2 AND session_id = $3`,
+        [home, input.orgId, input.sessionId]
+      );
+      return (res.rowCount ?? 0) > 0;
+    })
+  );
+}
+
+/** Purge expired preview frame rows for an org (`expires_at <= now`). */
+export async function purgeExpiredPostgresPreviewFrames(input: {
+  readonly orgId: string;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const nowIso = new Date(input.nowMs ?? Date.now()).toISOString();
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query(
+        `DELETE FROM public.${CLAWQL_PREVIEW_FRAMES_TABLE}
+         WHERE home = $1 AND org_id = $2 AND expires_at <= $3::timestamptz`,
+        [home, input.orgId, nowIso]
+      );
+      return res.rowCount ?? 0;
     })
   );
 }

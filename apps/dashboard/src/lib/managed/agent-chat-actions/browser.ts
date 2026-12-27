@@ -91,9 +91,13 @@ export async function handleHostedBrowser(ctx: AgentChatActionContext): Promise<
         if (body.decision !== "allow-once" && body.decision !== "reject-once") {
           return NextResponse.json({ error: "decision is required" }, { status: 400 });
         }
+        const target = body.target === "dev_server" ? "dev_server" : "browser";
         const status = await decideHostedAgentChatPreview({
           ...actor,
+          target,
           decision: body.decision,
+          expectedCommandHash:
+            typeof body.expectedCommandHash === "string" ? body.expectedCommandHash : undefined,
         });
         return NextResponse.json({ status, ...status, source: "live" });
       }
@@ -146,8 +150,13 @@ export async function handleHostedBrowser(ctx: AgentChatActionContext): Promise<
         });
       }
       if (browserAction === "close") {
+        const target =
+          body.target === "browser" || body.target === "dev_server" || body.target === "all"
+            ? body.target
+            : "all";
         const closed = await closeHostedAgentChatPreview({
           ...actor,
+          target,
           reason: typeof body.reason === "string" ? body.reason : undefined,
         });
         return NextResponse.json({ ...closed, source: "live" });

@@ -63,8 +63,8 @@ import {
   sweepPendingTerminalCleanupsEffect,
 } from "@/lib/managed/live/agent-chat-terminal-store";
 import {
-  clearEphemeralPreviewFrame,
-  rememberEphemeralPreviewFrame,
+  clearPreviewFrameEffect,
+  rememberPreviewFrameEffect,
 } from "@/lib/managed/live/agent-chat-preview-ephemeral";
 import { recordHostedPreviewClosedEffect } from "@/lib/managed/live/agent-chat-preview-store";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -1590,8 +1590,8 @@ const applyOneEventEffect = (input: {
     }
     if (event.type === "preview.frame") {
       if (input.session.deletedAt) return;
-      // Ephemeral live delivery ONLY — never written to clawql_state, disk, or journal.
-      rememberEphemeralPreviewFrame({
+      // Ephemeral live delivery ONLY (UNLOGGED clawql_preview_frames or RAM LRU — never clawql_state/disk/journal).
+      yield* rememberPreviewFrameEffect({
         orgId: input.orgId,
         sessionId: input.session.id,
         runnerId: input.runnerId,
@@ -1605,7 +1605,8 @@ const applyOneEventEffect = (input: {
         height: event.height,
         url: event.url,
         title: event.title,
-      });
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => false));
       yield* extendRunnerActiveTerminalIfNeededEffect({
         orgId: input.orgId,
         runnerId: input.runnerId,
@@ -1615,11 +1616,16 @@ const applyOneEventEffect = (input: {
       return;
     }
     if (event.type === "preview.closed") {
-      clearEphemeralPreviewFrame({ orgId: input.orgId, sessionId: input.session.id });
+      yield* clearPreviewFrameEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
       if (!input.session.deletedAt) {
         yield* recordHostedPreviewClosedEffect({
           orgId: input.orgId,
           sessionId: input.session.id,
+          target: "browser",
           previewId: event.previewId,
           reason: event.reason,
           env: input.env,
