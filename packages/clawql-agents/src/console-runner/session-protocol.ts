@@ -21,6 +21,18 @@ export const RUNNER_CONTROL_ENVELOPE_MAX_BYTES = 256 * 1024;
 export const RUNNER_CONTROL_ERROR_MAX_CHARS = 500;
 export const RUNNER_CONTROL_WAIT_TIMEOUT_MS = 90_000;
 
+/** T42 Terminal limits and cadence shared by console and runner. */
+export const RUNNER_TERMINAL_INPUT_MAX_BYTES = 16 * 1024;
+export const RUNNER_TERMINAL_OUTPUT_MAX_BYTES = 64 * 1024;
+export const RUNNER_TERMINAL_SCROLLBACK_MAX_CHARS = 256_000;
+export const RUNNER_TERMINAL_COLS_MIN = 2;
+export const RUNNER_TERMINAL_COLS_MAX = 400;
+export const RUNNER_TERMINAL_ROWS_MIN = 2;
+export const RUNNER_TERMINAL_ROWS_MAX = 400;
+export const RUNNER_TERMINAL_FLUSH_MS = 50;
+export const RUNNER_TERMINAL_POLL_INTERVAL_MS = 50;
+export const RUNNER_TERMINAL_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
 export const ConsoleRunnerSessionStatusSchema = Schema.Literals([
   "working",
   "waiting_approval",
@@ -136,15 +148,204 @@ export type WorkspaceFileWriteControlCommand = {
   readonly ifMatchContentHash: string;
 };
 
+export const GitChangedSettingSchema = Schema.Struct({
+  key: Schema.String,
+  before: Schema.NullOr(Schema.String),
+  after: Schema.NullOr(Schema.String),
+});
+export type GitChangedSetting = {
+  readonly key: string;
+  readonly before: string | null;
+  readonly after: string | null;
+};
+
+export const GitAcceptConfigControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("git.accept_config"),
+  expectedConfigHash: Schema.String,
+});
+export type GitAcceptConfigControlCommand = {
+  readonly kind: "git.accept_config";
+  readonly expectedConfigHash: string;
+};
+
+export const CheckpointPreviewControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("checkpoint.preview"),
+  checkpointId: Schema.String,
+});
+export type CheckpointPreviewControlCommand = {
+  readonly kind: "checkpoint.preview";
+  readonly checkpointId: string;
+};
+
+export const CheckpointRewindControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("checkpoint.rewind"),
+  checkpointId: Schema.String,
+});
+export type CheckpointRewindControlCommand = {
+  readonly kind: "checkpoint.rewind";
+  readonly checkpointId: string;
+};
+
+export const WorkspaceDiffControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("workspace.diff"),
+  scope: Schema.Literals(["turn", "uncommitted", "branch"]),
+  checkpointId: Schema.optionalKey(Schema.String),
+  hideWhitespace: Schema.optionalKey(Schema.Boolean),
+});
+export type WorkspaceDiffControlCommand = {
+  readonly kind: "workspace.diff";
+  readonly scope: "turn" | "uncommitted" | "branch";
+  readonly checkpointId?: string;
+  readonly hideWhitespace?: boolean;
+};
+
+export const PullRequestPrepareControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("pull_request.prepare"),
+  branch: Schema.String,
+  commitMessage: Schema.String,
+  baseBranch: Schema.optionalKey(Schema.String),
+  expectedRepository: Schema.optionalKey(Schema.String),
+});
+export type PullRequestPrepareControlCommand = {
+  readonly kind: "pull_request.prepare";
+  readonly branch: string;
+  readonly commitMessage: string;
+  readonly baseBranch?: string;
+  readonly expectedRepository?: string;
+};
+
+export const PullRequestPushControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("pull_request.push"),
+  branch: Schema.String,
+  commitHash: Schema.String,
+  treeHash: Schema.String,
+  baseBranch: Schema.optionalKey(Schema.String),
+  expectedRepository: Schema.optionalKey(Schema.String),
+  expectedFiles: Schema.Array(Schema.String),
+  expectedSkippedSymlinks: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type PullRequestPushControlCommand = {
+  readonly kind: "pull_request.push";
+  readonly branch: string;
+  readonly commitHash: string;
+  readonly treeHash: string;
+  readonly baseBranch?: string;
+  readonly expectedRepository?: string;
+  readonly expectedFiles: readonly string[];
+  readonly expectedSkippedSymlinks?: readonly string[];
+};
+
+export const TerminalOpenControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("terminal.open"),
+  cols: Schema.optionalKey(Schema.Number),
+  rows: Schema.optionalKey(Schema.Number),
+});
+export type TerminalOpenControlCommand = {
+  readonly kind: "terminal.open";
+  readonly cols?: number;
+  readonly rows?: number;
+};
+
+export const TerminalInputControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("terminal.input"),
+  data: Schema.String,
+});
+export type TerminalInputControlCommand = {
+  readonly kind: "terminal.input";
+  readonly data: string;
+};
+
+export const TerminalResizeControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("terminal.resize"),
+  cols: Schema.Number,
+  rows: Schema.Number,
+});
+export type TerminalResizeControlCommand = {
+  readonly kind: "terminal.resize";
+  readonly cols: number;
+  readonly rows: number;
+};
+
+export const TerminalCloseControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("terminal.close"),
+  reason: Schema.optionalKey(Schema.String),
+});
+export type TerminalCloseControlCommand = {
+  readonly kind: "terminal.close";
+  readonly reason?: string;
+};
+
+export type TerminalSnapshotResult = {
+  readonly ptyId: string;
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly cols: number;
+  readonly rows: number;
+  readonly alive: boolean;
+  readonly scrollback: string;
+  readonly seq: number;
+};
+
+export type TerminalInputResult = {
+  readonly ptyId: string;
+  readonly sessionId: string;
+  readonly alive: boolean;
+  readonly seq: number;
+};
+
+export type TerminalCloseResult = {
+  readonly closed: boolean;
+  readonly ptyId: string | null;
+};
+
 export const RunnerControlCommandSchema = Schema.Union([
   WorkspaceFilesListControlCommandSchema,
   WorkspaceFileReadControlCommandSchema,
   WorkspaceFileWriteControlCommandSchema,
+  GitAcceptConfigControlCommandSchema,
+  CheckpointPreviewControlCommandSchema,
+  CheckpointRewindControlCommandSchema,
+  WorkspaceDiffControlCommandSchema,
+  PullRequestPrepareControlCommandSchema,
+  PullRequestPushControlCommandSchema,
+  TerminalOpenControlCommandSchema,
+  TerminalInputControlCommandSchema,
+  TerminalResizeControlCommandSchema,
+  TerminalCloseControlCommandSchema,
 ]);
 export type RunnerControlCommand =
   | WorkspaceFilesListControlCommand
   | WorkspaceFileReadControlCommand
-  | WorkspaceFileWriteControlCommand;
+  | WorkspaceFileWriteControlCommand
+  | GitAcceptConfigControlCommand
+  | CheckpointPreviewControlCommand
+  | CheckpointRewindControlCommand
+  | WorkspaceDiffControlCommand
+  | PullRequestPrepareControlCommand
+  | PullRequestPushControlCommand
+  | TerminalOpenControlCommand
+  | TerminalInputControlCommand
+  | TerminalResizeControlCommand
+  | TerminalCloseControlCommand;
+
+export const CheckpointCreatedEventSchema = Schema.Struct({
+  type: Schema.Literal("checkpoint.created"),
+  checkpointId: Schema.String,
+  messageId: Schema.NullOr(Schema.String),
+  changeCount: Schema.Number,
+  changesTruncated: Schema.Boolean,
+  untrackedTruncated: Schema.optionalKey(Schema.Boolean),
+  skippedPaths: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type CheckpointCreatedRunnerEvent = {
+  readonly type: "checkpoint.created";
+  readonly checkpointId: string;
+  readonly messageId: string | null;
+  readonly changeCount: number;
+  readonly changesTruncated: boolean;
+  readonly untrackedTruncated?: boolean;
+  readonly skippedPaths?: readonly string[];
+};
 
 export const ControlInvokeEventSchema = Schema.Struct({
   type: Schema.Literal("control.invoke"),
@@ -177,6 +378,32 @@ export type ControlResultRunnerEvent = {
   readonly ok: boolean;
   readonly error: string | null;
   readonly payloadJson: string | null;
+};
+
+export const TerminalOutputEventSchema = Schema.Struct({
+  type: Schema.Literal("terminal.output"),
+  ptyId: Schema.String,
+  data: Schema.String,
+  seq: Schema.Number,
+});
+export type TerminalOutputRunnerEvent = {
+  readonly type: "terminal.output";
+  readonly ptyId: string;
+  readonly data: string;
+  readonly seq: number;
+};
+
+export const TerminalClosedEventSchema = Schema.Struct({
+  type: Schema.Literal("terminal.closed"),
+  ptyId: Schema.String,
+  reason: Schema.NullOr(Schema.String),
+  exitCode: Schema.NullOr(Schema.Number),
+});
+export type TerminalClosedRunnerEvent = {
+  readonly type: "terminal.closed";
+  readonly ptyId: string;
+  readonly reason: string | null;
+  readonly exitCode: number | null;
 };
 
 /** Console → runner commands. */
@@ -294,7 +521,19 @@ export const RunnerToConsoleEventSchema = Schema.Union([
     type: Schema.Literal("session.heartbeat"),
     seqAck: Schema.Number,
   }),
+  Schema.Struct({
+    type: Schema.Literal("git.config_refused"),
+    reason: Schema.String,
+    pendingConfigHash: Schema.String,
+    changedSettings: Schema.Array(GitChangedSettingSchema),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("git.config_cleared"),
+  }),
+  CheckpointCreatedEventSchema,
   ControlResultEventSchema,
+  TerminalOutputEventSchema,
+  TerminalClosedEventSchema,
 ]);
 export type RunnerToConsoleEvent = typeof RunnerToConsoleEventSchema.Type;
 

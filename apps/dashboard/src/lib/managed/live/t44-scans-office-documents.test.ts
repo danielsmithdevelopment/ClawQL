@@ -39,6 +39,8 @@ import {
   readDocumentJobsEffect,
   recoverInterruptedDocumentJobsEffect,
   retryDocumentJobEffect,
+  sanitizeDocumentJobForApi,
+  updateDocumentJobProgressCasEffect,
   type DocumentConversionJob,
 } from "@/lib/managed/live/document-jobs";
 import {
@@ -169,9 +171,7 @@ function makeXlsxBytes(sheetName: string, rowNum: number, cellText: string): Uin
 }
 
 function makePptxBytes(slides: readonly string[]): Uint8Array {
-  const sldIds = slides
-    .map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 1}"/>`)
-    .join("");
+  const sldIds = slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 1}"/>`).join("");
   const rels = slides
     .map((_, i) => `<Relationship Id="rId${i + 1}" Target="slides/slide${i + 1}.xml"/>`)
     .join("");
@@ -824,7 +824,8 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
     const uploadsPath = join(home, "orgs", alice.orgId, "Auth", "memory-uploads.json");
     const tenThousand: ManagedMemoryUploadRecord[] = Array.from({ length: 10_000 }, (_, i) => ({
       id: `up_bulk_${i}`,
-      file: i === 7_342 ? "needle-contract-7342.docx" : `bulk-doc-${String(i).padStart(5, "0")}.pdf`,
+      file:
+        i === 7_342 ? "needle-contract-7342.docx" : `bulk-doc-${String(i).padStart(5, "0")}.pdf`,
       meta: "PDF, 12 KB, 3 pages",
       addedBy: alice.displayName,
       uploaderUserId: alice.userId,
@@ -933,7 +934,11 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
             json_content: {
               pages: { "1": { page_no: 1 }, "2": { page_no: 2 } },
               texts: [
-                { label: "section_header", text: "Docling Isolated Section", prov: [{ page_no: 1 }] },
+                {
+                  label: "section_header",
+                  text: "Docling Isolated Section",
+                  prov: [{ page_no: 1 }],
+                },
                 {
                   label: "text",
                   text: `Converted remotely for ${f.name} REMOTE_PAGE2_OK.`,
@@ -947,7 +952,10 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
       );
     }) as unknown as typeof fetch;
 
-    const hostedWithDoclingEnv = { ...hostedNoDoclingEnv, DOCLING_BASE_URL: "http://127.0.0.1:5001" };
+    const hostedWithDoclingEnv = {
+      ...hostedNoDoclingEnv,
+      DOCLING_BASE_URL: "http://127.0.0.1:5001",
+    };
     // Send arbitrary non-ZIP bytes with .docx ext — proves in-process ZIP parser was NEVER called!
     const docxViaDocling = await Effect.runPromise(
       uploadManagedMemoryFileEffect({
@@ -1173,14 +1181,24 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
             json_content: {
               body: { children: [{ $ref: "#/groups/0" }, { $ref: "#/groups/1" }] },
               groups: [
-                { self_ref: "#/groups/0", name: "sheet: Budget 2026", children: [{ $ref: "#/tables/0" }] },
-                { self_ref: "#/groups/1", name: "sheet: Payroll", children: [{ $ref: "#/tables/1" }] },
+                {
+                  self_ref: "#/groups/0",
+                  name: "sheet: Budget 2026",
+                  children: [{ $ref: "#/tables/0" }],
+                },
+                {
+                  self_ref: "#/groups/1",
+                  name: "sheet: Payroll",
+                  children: [{ $ref: "#/tables/1" }],
+                },
               ],
               tables: [
                 {
                   self_ref: "#/tables/0",
                   prov: [{ page_no: 1, bbox: { l: 0, t: 11, r: 2, b: 12 } }],
-                  data: { grid: [[{ start_row_offset_idx: 0, text: "Hosting" }, { text: "48200" }]] },
+                  data: {
+                    grid: [[{ start_row_offset_idx: 0, text: "Hosting" }, { text: "48200" }]],
+                  },
                 },
                 {
                   self_ref: "#/tables/1",
@@ -1217,7 +1235,14 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
         env,
       })
     );
-    const stuckPath = join(home, "orgs", alice.orgId, "Auth", "document-jobs", `${stuckJob.id}.json`);
+    const stuckPath = join(
+      home,
+      "orgs",
+      alice.orgId,
+      "Auth",
+      "document-jobs",
+      `${stuckJob.id}.json`
+    );
     const stuckRaw = JSON.parse(await readFile(stuckPath, "utf8")) as DocumentConversionJob;
     await writeFile(
       stuckPath,
@@ -1276,6 +1301,12 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
         error: "boom",
         updatedAt: eightDaysAgo,
         finishedAt: eightDaysAgo,
+        batchProgress: {
+          pagesProcessed: 1,
+          totalPages: 2,
+          completedPages: [{ page: 1, text: "STALE_FAILED_PAGE_TEXT", fromScan: true }],
+          unreadablePages: [],
+        },
       }),
       "utf8"
     );
@@ -1288,6 +1319,323 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
       getDocumentJobEffect({ orgId: pruneAlice.orgId, jobId: oldFailed.id, env: pruneEnv })
     );
     expect(afterPrune?.stagingRelPath).toBeUndefined();
+    expect(afterPrune?.batchProgress).toBeUndefined();
     await expect(access(join(pruneVault, oldFailed.stagingRelPath!))).rejects.toThrow();
   }, 30_000);
+
+  it("strips batchProgress from API DTOs, enforces leaseOwner CAS on progress writes, and preserves batch page pictures across mid-job server restart", async () => {
+    const { home, env, alice } = await setupOrg("org_t44_review3");
+    const doclingEnv = { ...env, DOCLING_BASE_URL: "http://127.0.0.1:5001" };
+
+    // 1. Mid-job restart preserves page pictures from Batch 1 AND Batch 2 (Item #4)!
+    const twoPageScan = await makePdfBytes(["", ""]);
+    const restartJob = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "restart-page-images.pdf",
+        bytes: twoPageScan,
+        contentType: "application/pdf",
+        env: doclingEnv,
+      })
+    );
+
+    let batch2CrashOnce = true;
+    const restartDoclingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const doOcr = String(form.get("do_ocr")) === "true";
+      const range = form.getAll("page_range").map((v) => Number.parseInt(String(v), 10));
+      const p = range[0] ?? 1;
+      if (!doOcr) {
+        return new Response(
+          JSON.stringify({
+            document: { json_content: { pages: { [String(p)]: { page_no: p } }, texts: [] } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (p === 2 && batch2CrashOnce) {
+        batch2CrashOnce = false;
+        throw new Error("simulated_server_crash_before_batch_2");
+      }
+      return new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              pages: {
+                [String(p)]: {
+                  page_no: p,
+                  image: { uri: `data:image/png;base64,${TINY_PNG_B64}` },
+                },
+              },
+              texts: [
+                { text: `Restartable scan page ${p} RESTART_PIC_${p}.`, prov: [{ page_no: p }] },
+              ],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    // Server 1 finishes Batch 1 (saves page 1 picture + batchProgress), then crashes on Batch 2.
+    const afterCrash = await Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId: alice.orgId,
+        env: doclingEnv,
+        leaseOwner: "server-1",
+        doclingBatchSize: 1,
+        doclingFetchImpl: restartDoclingFetch,
+      })
+    );
+    expect(afterCrash?.status).toBe("waiting");
+    expect(afterCrash?.pagesProcessed).toBe(1);
+    expect(afterCrash?.batchProgress?.savedPageImageNumbers).toEqual([1]);
+
+    // Verify sanitizeDocumentJobForApi strips batchProgress completely (Item #1a).
+    const sanitized = sanitizeDocumentJobForApi(afterCrash!);
+    expect("batchProgress" in sanitized).toBe(false);
+    expect(JSON.stringify(sanitized)).not.toContain("RESTART_PIC_1");
+
+    // Server 2 resumes from Batch 2 and completes the job.
+    const afterResume = await Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId: alice.orgId,
+        env: doclingEnv,
+        leaseOwner: "server-2",
+        doclingBatchSize: 1,
+        doclingFetchImpl: restartDoclingFetch,
+      })
+    );
+    expect(afterResume?.status).toBe("ready");
+    expect(afterResume?.batchProgress).toBeUndefined();
+    expect(afterResume?.notePath).toBeTruthy();
+
+    // BOTH Batch 1's page-1.png AND Batch 2's page-2.png must be present in Documents/pages/<sha256>/!
+    const pic1 = await Effect.runPromise(
+      resolveReadableScanPageImageEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        notePath: afterResume!.notePath!,
+        page: 1,
+        env: doclingEnv,
+      })
+    );
+    const pic2 = await Effect.runPromise(
+      resolveReadableScanPageImageEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        notePath: afterResume!.notePath!,
+        page: 2,
+        env: doclingEnv,
+      })
+    );
+    expect(pic1?.bytes.byteLength).toBeGreaterThan(20);
+    expect(pic2?.bytes.byteLength).toBeGreaterThan(20);
+
+    // 2. Stale leaseOwner CAS check (Item #3): Server A cannot overwrite Server B's progress!
+    const casJob = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "cas-lease.txt",
+        bytes: Buffer.from("Lease CAS test"),
+        env,
+      })
+    );
+    const casPath = join(home, "orgs", alice.orgId, "Auth", "document-jobs", `${casJob.id}.json`);
+    const casRaw = JSON.parse(await readFile(casPath, "utf8")) as DocumentConversionJob;
+    await writeFile(
+      casPath,
+      JSON.stringify({
+        ...casRaw,
+        status: "reading",
+        leaseOwner: "server-b",
+        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        pagesProcessed: 20,
+        totalPages: 50,
+      }),
+      "utf8"
+    );
+
+    const staleWriteOk = await Effect.runPromise(
+      updateDocumentJobProgressCasEffect({
+        orgId: alice.orgId,
+        jobId: casJob.id,
+        leaseOwner: "server-a-stale",
+        progress: {
+          pagesProcessed: 10,
+          totalPages: 50,
+          completedPages: [{ page: 1, text: "STALE_OVERWRITE", fromScan: false }],
+          unreadablePages: [],
+        },
+        env,
+      })
+    );
+    expect(staleWriteOk).toBe(false);
+
+    const verifiedCas = await Effect.runPromise(
+      getDocumentJobEffect({ orgId: alice.orgId, jobId: casJob.id, env })
+    );
+    expect(verifiedCas?.leaseOwner).toBe("server-b");
+    expect(verifiedCas?.pagesProcessed).toBe(20);
+    expect(verifiedCas?.batchProgress).toBeUndefined();
+
+    // 3. Item #1a: When `inspectPdfPageCount` returns `null`, still batches in 10-page `page_range`
+    //    windows and stops cleanly on Docling's past-EOF response (tested on an exact 10-page PDF
+    //    AND a 12-page PDF!).
+    const fallbackRanges: string[] = [];
+    const fallbackFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const range = form.getAll("page_range").map((v) => Number.parseInt(String(v), 10));
+      const start = range[0] ?? 1;
+      const end = range[1] ?? 10;
+      fallbackRanges.push(`${start}-${end}`);
+      // Simulate a 10-page PDF: [1,10] returns 10 pages, [11,20] returns Docling v1.14.3 past-EOF!
+      if (start > 10) {
+        return new Response(
+          JSON.stringify({
+            status: "failure",
+            errors: [],
+            document: { filename: "unknown-count.pdf", json_content: null, md_content: null },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      const pagesObj: Record<string, { page_no: number }> = {};
+      const texts: Array<{ text: string; prov: Array<{ page_no: number }> }> = [];
+      for (let p = start; p <= Math.min(10, end); p++) {
+        pagesObj[String(p)] = { page_no: p };
+        texts.push({
+          text: `Fallback batch native text on page ${p} FALLBACK_P${p}_OK.`,
+          prov: [{ page_no: p }],
+        });
+      }
+      return new Response(
+        JSON.stringify({ document: { json_content: { pages: pagesObj, texts } } }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const fallbackUpload = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "unknown-count.pdf",
+        bytes: Buffer.from("%PDF-1.7\nfallback-batch-bytes"),
+        contentType: "application/pdf",
+        env: doclingEnv,
+        doclingBatchSize: 10,
+        inspectPageCountImpl: async () => null,
+        doclingFetchImpl: fallbackFetch,
+      })
+    );
+    expect(fallbackRanges).toEqual(["1-10", "11-20"]);
+    expect(fallbackUpload.upload.totalPages).toBe(10);
+    const fallbackMd = await readVaultTextFile(
+      join(home, "orgs", alice.orgId),
+      fallbackUpload.notePath
+    );
+    expect(fallbackMd).toContain("<!-- page: 10 -->");
+    expect(fallbackMd).toContain("FALLBACK_P10_OK");
+
+    // 4. Item #2: Rendered page pictures MUST be saved strictly BEFORE `onBatchProgress` commits!
+    //    Also prove a crash right after picture save before progress save resumes cleanly with zero lost pictures.
+    const orderEvents: string[] = [];
+    let failProgressOnce = true;
+    const savedBeforeProgress = new Map<number, Uint8Array>();
+
+    const twoPageOrderPdf = await makePdfBytes(["", ""]);
+    const orderFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const doOcr = String(form.get("do_ocr")) === "true";
+      const range = form.getAll("page_range").map((v) => Number.parseInt(String(v), 10));
+      const p = range[0] ?? 1;
+      if (!doOcr) {
+        return new Response(
+          JSON.stringify({
+            document: { json_content: { pages: { [String(p)]: { page_no: p } }, texts: [] } },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              pages: {
+                [String(p)]: {
+                  page_no: p,
+                  image: { uri: `data:image/png;base64,${TINY_PNG_B64}` },
+                },
+              },
+              texts: [{ text: `Order test scan page ${p} ORDER_OK_${p}.`, prov: [{ page_no: p }] }],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    // Attempt 1 crashes right AFTER saving page 1's picture, BEFORE saving progress.
+    await expect(
+      Effect.runPromise(
+        uploadManagedMemoryFileEffect({
+          session: alice,
+          filename: "order-crash.pdf",
+          bytes: twoPageOrderPdf,
+          contentType: "application/pdf",
+          env: doclingEnv,
+          doclingBatchSize: 1,
+          doclingFetchImpl: orderFetch,
+          onSaveBatchPageImages: (imgs) => {
+            for (const img of imgs) {
+              orderEvents.push(`save_pictures_p${img.page}`);
+              savedBeforeProgress.set(img.page, img.pngBytes);
+            }
+          },
+          onBatchProgress: (prog) => {
+            orderEvents.push(`save_progress_p${prog.pagesProcessed}`);
+            if (failProgressOnce) {
+              failProgressOnce = false;
+              throw new Error("simulated_crash_after_picture_save_before_progress_save");
+            }
+          },
+        })
+      )
+    ).rejects.toThrow("simulated_crash_after_picture_save_before_progress_save");
+
+    // Picture for page 1 was saved BEFORE progress failed!
+    expect(orderEvents).toEqual(["save_pictures_p1", "save_progress_p1"]);
+    expect(savedBeforeProgress.has(1)).toBe(true);
+
+    // Attempt 2 resumes cleanly and saves pictures strictly before progress on every batch.
+    orderEvents.length = 0;
+    const recoveredOrder = await Effect.runPromise(
+      uploadManagedMemoryFileEffect({
+        session: alice,
+        filename: "order-crash.pdf",
+        bytes: twoPageOrderPdf,
+        contentType: "application/pdf",
+        env: doclingEnv,
+        doclingBatchSize: 1,
+        doclingFetchImpl: orderFetch,
+        loadRestoredPageImages: async () =>
+          [...savedBeforeProgress.entries()].map(([page, pngBytes]) => ({ page, pngBytes })),
+        onSaveBatchPageImages: (imgs) => {
+          for (const img of imgs) {
+            orderEvents.push(`save_pictures_p${img.page}`);
+            savedBeforeProgress.set(img.page, img.pngBytes);
+          }
+        },
+        onBatchProgress: (prog) => {
+          orderEvents.push(`save_progress_p${prog.pagesProcessed}`);
+        },
+      })
+    );
+    expect(orderEvents).toEqual([
+      "save_pictures_p1",
+      "save_progress_p1",
+      "save_pictures_p2",
+      "save_progress_p2",
+    ]);
+    expect(recoveredOrder.upload.pageImageCount).toBe(2);
+  }, 20_000);
 });

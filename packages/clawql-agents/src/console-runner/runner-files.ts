@@ -330,6 +330,45 @@ export function rememberThreadAcpSessionId(
   );
 }
 
+export function clearThreadAcpSessionId(
+  sessionId: string,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const file = readThreadMemory(env);
+  const previous = file.sessions[sessionId];
+  if (!previous) return;
+  writeThreadMemory(
+    {
+      sessions: {
+        ...file.sessions,
+        [sessionId]: { ...previous, acpSessionId: null },
+      },
+    },
+    env
+  );
+}
+
+export function truncateThreadTranscript(
+  sessionId: string,
+  maxLength: number,
+  env: NodeJS.ProcessEnv = process.env
+): void {
+  const file = readThreadMemory(env);
+  const previous = file.sessions[sessionId];
+  if (!previous) return;
+  const clamped = Math.max(0, Math.floor(maxLength));
+  const transcript = (previous.transcript ?? []).slice(0, clamped);
+  writeThreadMemory(
+    {
+      sessions: {
+        ...file.sessions,
+        [sessionId]: { ...previous, transcript },
+      },
+    },
+    env
+  );
+}
+
 export function readThreadTranscript(
   sessionId: string,
   env: NodeJS.ProcessEnv = process.env

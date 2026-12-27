@@ -110,8 +110,9 @@ export function isPathInsideHome(path: string, home: string): boolean {
  * workspace text, density-bag tool arguments, money-request invite tokens,
  * repository commands, ACP launch arguments, and path-map HMAC keys must
  * never enter `clawql_state`, including helper reads and writes.
- * Org-credits purchase tokens, Agent Chat session secret fields, and Agent Chat
- * runner control results are encrypted before they are stored as rows.
+ * Org-credits purchase tokens, Agent Chat session secret fields, Agent Chat
+ * runner control results, and Agent Chat terminal state are encrypted before
+ * they are stored as rows.
  */
 export function isDiskOnlySecretStatePath(path: string, home: string): boolean {
   if (!isPathInsideHome(path, home)) return false;
@@ -258,6 +259,10 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^Dashboard\/agent-chat-partials\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-cloud-turn\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-control-results\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-terminals\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-terminal-chunks\/[^/]+\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-terminal-cleanup\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-terminal-cleanup-index\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-sessions\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/org-credits\.json$/.test(rel)) return true;
   if (/^Payments\/credits-balances\/[^/]+\.json$/.test(rel)) return true;
@@ -831,8 +836,10 @@ AS $$
   FROM ${CLAWQL_DOCUMENT_JOBS_TABLE} j
   WHERE j.home = p_home
     AND j.status = 'failed'
-    AND (j.payload->>'stagingRelPath') IS NOT NULL
-    AND (j.payload->>'stagingRelPath') <> ''
+    AND (
+      ((j.payload->>'stagingRelPath') IS NOT NULL AND (j.payload->>'stagingRelPath') <> '')
+      OR (j.payload ? 'batchProgress')
+    )
     AND j.updated_at < p_cutoff
   ORDER BY j.org_id;
 $$;
@@ -1347,6 +1354,108 @@ export async function takePostgresJsonObject(
   });
 }
 
+export type PostgresJsonPrefixRow = {
+  readonly path: string;
+  readonly body: Record<string, unknown>;
+};
+
+/**
+ * Read ONLY the exact JSON object rows listed in `paths` for `(home, orgId)`
+ * in a single Postgres primary-key query (`path = ANY($2::text[])`).
+ * Runs under tenant/system RLS.
+ */
+export async function listPostgresJsonObjectsByPaths(input: {
+  readonly orgId: string | null;
+  readonly paths: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PostgresJsonPrefixRow[]> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const uniquePaths = [...new Set(input.paths.map((p) => p.trim()).filter(Boolean))];
+    if (uniquePaths.length === 0) return [];
+    const orgId = input.orgId?.trim() || null;
+    listPostgresJsonObjectsByPathsCalls += 1;
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query<{ path: string; body: unknown }>(
+        `SELECT path, body
+         FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND path = ANY($2::text[])
+         ORDER BY path`,
+        [homeKey, uniquePaths]
+      );
+      listPostgresJsonObjectsByPathsRows += result.rows.length;
+      return result.rows.map((row) => ({
+        path: row.path,
+        body: parseBody(row.path, row.body),
+      }));
+    });
+  });
+}
+
+/**
+ * Read all JSON object rows under `pathPrefix` for `(home, orgId)` in a single
+ * Postgres query leveraging `idx_clawql_state_home_path_prefix`. Runs under
+ * tenant/system RLS.
+ */
+export async function listPostgresJsonObjectsByPrefix(input: {
+  readonly orgId: string | null;
+  readonly pathPrefix: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PostgresJsonPrefixRow[]> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const prefix = input.pathPrefix.trim();
+    if (!prefix) return [];
+    const orgId = input.orgId?.trim() || null;
+    listPostgresJsonObjectsByPrefixCalls += 1;
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query<{ path: string; body: unknown }>(
+        `SELECT path, body
+         FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND starts_with(path, $2)
+         ORDER BY path`,
+        [homeKey, prefix]
+      );
+      return result.rows.map((row) => ({
+        path: row.path,
+        body: parseBody(row.path, row.body),
+      }));
+    });
+  });
+}
+
+/**
+ * Delete all JSON object rows under `pathPrefix` for `(home, orgId)` in a
+ * single Postgres query leveraging `idx_clawql_state_home_path_prefix`. Runs
+ * under tenant/system RLS.
+ */
+export async function deletePostgresJsonObjectsByPrefix(input: {
+  readonly orgId: string | null;
+  readonly pathPrefix: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const prefix = input.pathPrefix.trim();
+    if (!prefix) return 0;
+    const orgId = input.orgId?.trim() || null;
+    return withRoleTransaction(env, orgId, async (client) => {
+      const result = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND starts_with(path, $2)`,
+        [homeKey, prefix]
+      );
+      return result.rowCount ?? 0;
+    });
+  });
+}
+
 /**
  * Delete JSON object rows under `pathPrefix` whose top-level ISO-8601
  * `body->>'expiresAt'` timestamp is at or before `nowIso`.
@@ -1474,9 +1583,39 @@ export function listPostgresJsonStatePathsCallCountForTests(): number {
   return listPostgresJsonStatePathsCalls;
 }
 
+let listPostgresJsonObjectsByPrefixCalls = 0;
+let listPostgresJsonObjectsByPathsCalls = 0;
+let listPostgresJsonObjectsByPathsRows = 0;
+
 /** Test-only: reset the `listPostgresJsonStatePaths` counter. */
 export function resetListPostgresJsonStatePathsCallCountForTests(): void {
   listPostgresJsonStatePathsCalls = 0;
+}
+
+/** Test-only: number of `listPostgresJsonObjectsByPrefix` calls since last reset. */
+export function listPostgresJsonObjectsByPrefixCallCountForTests(): number {
+  return listPostgresJsonObjectsByPrefixCalls;
+}
+
+/** Test-only: reset the `listPostgresJsonObjectsByPrefix` counter. */
+export function resetListPostgresJsonObjectsByPrefixCallCountForTests(): void {
+  listPostgresJsonObjectsByPrefixCalls = 0;
+}
+
+/** Test-only: number of `listPostgresJsonObjectsByPaths` calls since last reset. */
+export function listPostgresJsonObjectsByPathsCallCountForTests(): number {
+  return listPostgresJsonObjectsByPathsCalls;
+}
+
+/** Test-only: total rows returned by `listPostgresJsonObjectsByPaths` since last reset. */
+export function listPostgresJsonObjectsByPathsRowCountForTests(): number {
+  return listPostgresJsonObjectsByPathsRows;
+}
+
+/** Test-only: reset `listPostgresJsonObjectsByPaths` call and row counters. */
+export function resetListPostgresJsonObjectsByPathsStatsForTests(): void {
+  listPostgresJsonObjectsByPathsCalls = 0;
+  listPostgresJsonObjectsByPathsRows = 0;
 }
 
 /**
@@ -3091,8 +3230,9 @@ export async function listPostgresOrgsWithExpiredFailedDocumentStaging(input: {
 }
 
 /**
- * Remove staged bytes for `failed` jobs older than `olderThanIso` (default 7 days)
- * and clear `stagingRelPath` from the job payload so the UI no longer offers retry.
+ * Remove staged bytes (including partial batch page pictures) AND `batchProgress`
+ * for `failed` jobs older than `olderThanIso` (default 7 days), clearing
+ * `stagingRelPath` and `batchProgress` from the job payload.
  */
 export async function pruneExpiredFailedPostgresDocumentStaging(input: {
   readonly orgId: string;
@@ -3110,8 +3250,10 @@ export async function pruneExpiredFailedPostgresDocumentStaging(input: {
          WHERE home = $1
            AND org_id = $2
            AND status = 'failed'
-           AND (payload->>'stagingRelPath') IS NOT NULL
-           AND (payload->>'stagingRelPath') <> ''
+           AND (
+             ((payload->>'stagingRelPath') IS NOT NULL AND (payload->>'stagingRelPath') <> '')
+             OR (payload ? 'batchProgress')
+           )
            AND updated_at < $3::timestamptz
          FOR UPDATE SKIP LOCKED`,
         [home, input.orgId, input.olderThanIso]
@@ -3120,12 +3262,14 @@ export async function pruneExpiredFailedPostgresDocumentStaging(input: {
       const ids = stale.rows.map((r) => r.job_id);
       await client.query(
         `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
-         WHERE home = $1 AND org_id = $2 AND job_id = ANY($3::text[])`,
+         WHERE home = $1
+           AND org_id = $2
+           AND split_part(job_id, ':page:', 1) = ANY($3::text[])`,
         [home, input.orgId, ids]
       );
       await client.query(
         `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
-         SET payload = payload - 'stagingRelPath'
+         SET payload = payload - 'stagingRelPath' - 'batchProgress'
          WHERE home = $1 AND org_id = $2 AND job_id = ANY($3::text[])`,
         [home, input.orgId, ids]
       );
@@ -3152,9 +3296,10 @@ export function deletePostgresOrgStateRowsEffect(input: {
 }
 
 /**
- * Remove any `clawql_document_jobs` and `clawql_document_staging` rows for a
- * specific erased note/original inside a surviving org (used by T32/#1940
- * post-restore erasure replay).
+ * Remove any `clawql_document_jobs` and `clawql_document_staging` rows (including
+ * per-batch staged page picture rows keyed as `<jobId>:page:<N>`) for a specific
+ * erased note/original inside a surviving org (used by T32/#1940 post-restore
+ * erasure replay).
  */
 export async function deletePostgresDocumentJobsAndStagingForNote(input: {
   readonly orgId: string;
@@ -3184,7 +3329,9 @@ export async function deletePostgresDocumentJobsAndStagingForNote(input: {
       const ids = matched.rows.map((r) => r.job_id);
       const staging = await client.query(
         `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
-         WHERE home = $1 AND org_id = $2 AND job_id = ANY($3::text[])`,
+         WHERE home = $1
+           AND org_id = $2
+           AND (job_id = ANY($3::text[]) OR split_part(job_id, ':page:', 1) = ANY($3::text[]))`,
         [home, input.orgId, ids]
       );
       const jobs = await client.query(
@@ -3214,4 +3361,107 @@ export function deletePostgresDocumentJobsAndStagingForNoteEffect(input: {
     catch: (cause) =>
       cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "doc-jobs-note-delete"),
   });
+}
+
+/**
+ * CAS progress + lease update: strictly requires `status = 'reading' AND lease_owner = $leaseOwner`.
+ * Returns `false` if another replica took over the lease or the job was cancelled.
+ */
+export async function updatePostgresDocumentJobProgressCas(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly leaseOwner: string;
+  readonly leaseTtlMs: number;
+  readonly pagesProcessed: number;
+  readonly totalPages: number;
+  readonly batchProgress: Record<string, unknown>;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const leaseExpiresIso = new Date(nowMs + Math.max(1_000, input.leaseTtlMs)).toISOString();
+  const patch = {
+    pagesProcessed: input.pagesProcessed,
+    totalPages: input.totalPages,
+    batchProgress: input.batchProgress,
+    leaseExpiresAt: leaseExpiresIso,
+    updatedAt: nowIso,
+  };
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query(
+        `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         SET lease_expires_at = $5::timestamptz,
+             updated_at = $6::timestamptz,
+             payload = payload || $7::jsonb
+         WHERE home = $1
+           AND org_id = $2
+           AND job_id = $3
+           AND status = 'reading'
+           AND lease_owner = $4`,
+        [
+          home,
+          input.orgId,
+          input.jobId,
+          input.leaseOwner,
+          leaseExpiresIso,
+          nowIso,
+          JSON.stringify(patch),
+        ]
+      );
+      return (res.rowCount ?? 0) > 0;
+    })
+  );
+}
+
+/** Delete both the main staged file and all per-batch staged page pictures (`<jobId>:page:<N>`). */
+export async function deletePostgresDocumentStagingForJob(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  await runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND (job_id = $3 OR split_part(job_id, ':page:', 1) = $3)`,
+        [home, input.orgId, input.jobId]
+      );
+    })
+  );
+}
+
+/** List 1-based page numbers of staged page pictures saved for `jobId`. */
+export async function listPostgresDocumentStagingPageNumbers(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number[]> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const prefix = `${input.jobId}:page:`;
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query<{ job_id: string }>(
+        `SELECT job_id
+         FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND split_part(job_id, ':page:', 1) = $3
+           AND job_id <> $3`,
+        [home, input.orgId, input.jobId]
+      );
+      return res.rows
+        .map((r) => Number.parseInt(r.job_id.slice(prefix.length), 10))
+        .filter((n) => Number.isFinite(n) && n >= 1)
+        .sort((a, b) => a - b);
+    })
+  );
 }

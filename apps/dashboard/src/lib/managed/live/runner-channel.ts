@@ -8,13 +8,20 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
 import {
+  RUNNER_TERMINAL_IDLE_TIMEOUT_MS,
+  RUNNER_TERMINAL_POLL_INTERVAL_MS,
   decodeSessionEnvelopeEffect,
   type ConsoleToRunnerEnvelope,
+  type RunnerControlCommand,
   type RunnerToConsoleEnvelope,
   type SessionEnvelope,
 } from "clawql-agents";
 import {
+  CONNECTION_SECRETS_ENC_PREFIX,
+  agentSessionOrgAad,
+  decryptConnectionSecret,
   deletePostgresJsonObject,
+  encryptConnectionSecret,
   listPostgresJsonStatePaths,
   readJsonObjectFile,
   resolveStateHome,
@@ -45,10 +52,16 @@ import {
   RunnerStoreError,
   type RunnerRecord,
 } from "@/lib/managed/live/runners";
+import { persistRunnerHostedCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import {
   rememberRunnerControlResultEffect,
   sweepExpiredControlResultsEffect,
 } from "@/lib/managed/live/agent-chat-runner-control-store";
+import {
+  appendHostedTerminalOutputEffect,
+  recordHostedTerminalClosedEffect,
+  sweepPendingTerminalCleanupsEffect,
+} from "@/lib/managed/live/agent-chat-terminal-store";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { RunnerRecord as RunnerCapabilities } from "@/lib/managed/live/runner-types";
 
@@ -60,6 +73,7 @@ export const RUNNER_HELLO_MAX_BYTES = 64 * 1024;
 export const RUNNER_HELLO_MAX_ITEMS = 100;
 export const RUNNER_POLL_WAIT_MS = 25_000;
 export const RUNNER_POLL_INTERVAL_MS = 300;
+export { RUNNER_TERMINAL_POLL_INTERVAL_MS };
 export const RUNNER_NO_RESPONSE = "Your computer did not respond.";
 export const RUNNER_AUTH_UNAVAILABLE = "Authentication is temporarily unavailable";
 
@@ -106,10 +120,89 @@ type QueuedCommand = {
   readonly envelope: ConsoleToRunnerEnvelope;
 };
 
+type StoredQueuedCommand = QueuedCommand & {
+  /** AES-256-GCM encrypted JSON of `envelope.event.command` for `control.invoke` commands. */
+  readonly encryptedCommand?: string;
+};
+
 type CommandsFile = {
   readonly nextSeq: number;
-  readonly commands: QueuedCommand[];
+  readonly commands: StoredQueuedCommand[];
+  /** T42: sessionId -> ISO expiry while an interactive terminal is open (enables 50 ms polling). */
+  readonly activeTerminals?: Record<string, string>;
 };
+
+function controlCommandAad(
+  orgId: string,
+  runnerId: string,
+  commandId: string
+): { readonly orgId: string; readonly accountId: string } {
+  return {
+    orgId: agentSessionOrgAad(orgId),
+    accountId: `runner-control-command:${runnerId}:${commandId}`,
+  };
+}
+
+/**
+ * Encrypt `control.invoke` command payloads (typed terminal passwords, file
+ * contents, paths) before persisting to `commands.json` / Postgres.
+ */
+function encryptQueuedCommandForStorage(
+  command: QueuedCommand,
+  orgId: string,
+  runnerId: string,
+  env: NodeJS.ProcessEnv
+): StoredQueuedCommand {
+  if (command.envelope.event.type !== "control.invoke") return command;
+  const { command: innerCommand, ...eventMeta } = command.envelope.event;
+  const encryptedCommand = encryptConnectionSecret(
+    JSON.stringify(innerCommand),
+    env,
+    controlCommandAad(orgId, runnerId, command.commandId)
+  );
+  return {
+    ...command,
+    encryptedCommand,
+    envelope: {
+      ...command.envelope,
+      event: eventMeta as unknown as ConsoleToRunnerEnvelope["event"],
+    },
+  };
+}
+
+function decryptQueuedCommandForDelivery(
+  stored: StoredQueuedCommand,
+  orgId: string,
+  runnerId: string,
+  env: NodeJS.ProcessEnv
+): QueuedCommand {
+  if (stored.envelope.event.type !== "control.invoke") {
+    return stored;
+  }
+  const { encryptedCommand, ...base } = stored;
+  if (
+    typeof encryptedCommand === "string" &&
+    encryptedCommand.startsWith(CONNECTION_SECRETS_ENC_PREFIX)
+  ) {
+    const plain = decryptConnectionSecret(
+      encryptedCommand,
+      env,
+      controlCommandAad(orgId, runnerId, stored.commandId)
+    );
+    const parsed = JSON.parse(plain) as RunnerControlCommand;
+    return {
+      ...base,
+      envelope: {
+        ...stored.envelope,
+        event: {
+          ...stored.envelope.event,
+          command: parsed,
+        },
+      },
+    };
+  }
+  return base;
+}
 
 type CursorFile = {
   readonly sessions: Record<string, number>;
@@ -143,10 +236,60 @@ const channelPathEffect = (input: {
   );
 };
 
+const parseActiveTerminals = (raw: unknown): Record<string, string> => {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === "string" && key.trim()) out[key] = value;
+  }
+  return out;
+};
+
+const pruneActiveTerminals = (
+  active: Record<string, string> | undefined,
+  nowMs: number
+): Record<string, string> => {
+  if (!active) return {};
+  const next: Record<string, string> = {};
+  for (const [sessionId, expiresAt] of Object.entries(active)) {
+    const ts = Date.parse(expiresAt);
+    if (Number.isFinite(ts) && ts > nowMs) {
+      next[sessionId] = expiresAt;
+    }
+  }
+  return next;
+};
+
+const hasActiveTerminalNow = (
+  active: Record<string, string> | undefined,
+  nowMs: number
+): boolean => {
+  if (!active) return false;
+  for (const expiresAt of Object.values(active)) {
+    const ts = Date.parse(expiresAt);
+    if (Number.isFinite(ts) && ts > nowMs) return true;
+  }
+  return false;
+};
+
+export const runnerPollIntervalMs = (hasActiveTerminal: boolean): number =>
+  hasActiveTerminal ? RUNNER_TERMINAL_POLL_INTERVAL_MS : RUNNER_POLL_INTERVAL_MS;
+
+const serializeCommandsFile = (
+  nextSeq: number,
+  commands: StoredQueuedCommand[],
+  activeTerminals: Record<string, string>
+): Record<string, unknown> => ({
+  nextSeq,
+  commands,
+  ...(Object.keys(activeTerminals).length > 0 ? { activeTerminals } : {}),
+});
+
 const asCommands = (raw: Record<string, unknown> | null): CommandsFile => {
   const nextSeq = typeof raw?.nextSeq === "number" && raw.nextSeq >= 1 ? raw.nextSeq : 1;
-  const commands = Array.isArray(raw?.commands) ? (raw.commands as QueuedCommand[]) : [];
-  return { nextSeq, commands };
+  const commands = Array.isArray(raw?.commands) ? (raw.commands as StoredQueuedCommand[]) : [];
+  const activeTerminals = parseActiveTerminals(raw?.activeTerminals);
+  return { nextSeq, commands, activeTerminals };
 };
 
 const asCursor = (raw: Record<string, unknown> | null): CursorFile => {
@@ -439,6 +582,9 @@ export const ensureRunnerExpirySweeperStarted = (env: NodeJS.ProcessEnv = proces
     void Effect.runPromise(sweepExpiredControlResultsEffect({ env: activeEnv })).catch(
       () => undefined
     );
+    void Effect.runPromise(sweepPendingTerminalCleanupsEffect({ env: activeEnv })).catch(
+      () => undefined
+    );
   }, expireIntervalMs(env));
   expireTimer.unref?.();
 };
@@ -517,10 +663,11 @@ export const expireRunnerCommandsEffect = (input: {
             }
             remainingCount = kept.length;
             nextDeadline = earliestExpirableDeadline(kept);
-            return {
-              nextSeq: latest.nextSeq,
-              commands: kept,
-            };
+            return serializeCommandsFile(
+              latest.nextSeq,
+              kept,
+              pruneActiveTerminals(latest.activeTerminals, now.getTime())
+            );
           },
           env
         ),
@@ -562,6 +709,7 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
   readonly checked: number;
   readonly expiredRunners: number;
   readonly expiredControlResults: number;
+  readonly cleanedUpTerminals: number;
 }> =>
   Effect.gen(function* () {
     const env = input?.env ?? process.env;
@@ -592,7 +740,16 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
         env,
         now,
       }).pipe(Effect.orElseSucceed(() => 0));
-      return { checked: watched.length, expiredRunners, expiredControlResults };
+      const cleanedUpTerminals = yield* sweepPendingTerminalCleanupsEffect({
+        orgId: filterOrg ?? undefined,
+        env,
+      }).pipe(Effect.orElseSucceed(() => 0));
+      return {
+        checked: watched.length,
+        expiredRunners,
+        expiredControlResults,
+        cleanedUpTerminals,
+      };
     }
 
     let checked = 0;
@@ -616,7 +773,11 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
       env,
       now,
     }).pipe(Effect.orElseSucceed(() => 0));
-    return { checked, expiredRunners, expiredControlResults };
+    const cleanedUpTerminals = yield* sweepPendingTerminalCleanupsEffect({
+      orgId: filterOrg ?? undefined,
+      env,
+    }).pipe(Effect.orElseSucceed(() => 0));
+    return { checked, expiredRunners, expiredControlResults, cleanedUpTerminals };
   });
 
 export const expireRunnerCommandsForSessionEffect = (input: {
@@ -698,9 +859,10 @@ export const enqueueRunnerCommandsEffect = (input: {
             full = false;
             const file = asCommands(current);
             full = file.commands.length + input.envelopes.length > RUNNER_COMMAND_LIMIT;
+            const liveTerminals = pruneActiveTerminals(file.activeTerminals, now.getTime());
             if (full) {
               nextDeadline = earliestExpirableDeadline(file.commands);
-              return { nextSeq: file.nextSeq, commands: file.commands };
+              return serializeCommandsFile(file.nextSeq, file.commands, liveTerminals);
             }
             queued = input.envelopes.map((envelope, index) => ({
               seq: file.nextSeq + index,
@@ -713,12 +875,12 @@ export const enqueueRunnerCommandsEffect = (input: {
               persist: input.persist === true,
               envelope: { ...envelope, seq: file.nextSeq + index },
             }));
-            const nextCommands = [...file.commands, ...queued];
+            const storedQueued = queued.map((row) =>
+              encryptQueuedCommandForStorage(row, input.orgId, input.runnerId, env)
+            );
+            const nextCommands = [...file.commands, ...storedQueued];
             nextDeadline = earliestExpirableDeadline(nextCommands);
-            return {
-              nextSeq: file.nextSeq + queued.length,
-              commands: nextCommands,
-            };
+            return serializeCommandsFile(file.nextSeq + queued.length, nextCommands, liveTerminals);
           },
           env
         ),
@@ -773,6 +935,128 @@ export const enqueueRunnerCommandEffect = (input: {
     )
   );
 
+function resolvedTerminalFastPollTtlMs(env: NodeJS.ProcessEnv, ttlMs?: number): number {
+  if (ttlMs !== undefined && Number.isFinite(ttlMs) && ttlMs > 0) return ttlMs;
+  const raw = Number(env.CLAWQL_RUNNER_TERMINAL_IDLE_TIMEOUT_MS ?? "");
+  return Number.isFinite(raw) && raw > 0 ? raw : RUNNER_TERMINAL_IDLE_TIMEOUT_MS;
+}
+
+export const setRunnerActiveTerminalEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly sessionId: string;
+  readonly active: boolean;
+  readonly ttlMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<void, RunnerChannelError> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const now = input.now ?? new Date();
+    const path = yield* channelPathEffect({
+      orgId: input.orgId,
+      runnerId: input.runnerId,
+      file: "commands.json",
+      env,
+    });
+    const ttlMs = resolvedTerminalFastPollTtlMs(env, input.ttlMs);
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (current) => {
+            const latest = asCommands(current);
+            const live = pruneActiveTerminals(latest.activeTerminals, now.getTime());
+            if (input.active) {
+              live[input.sessionId] = new Date(now.getTime() + ttlMs).toISOString();
+            } else {
+              delete live[input.sessionId];
+            }
+            return serializeCommandsFile(latest.nextSeq, latest.commands, live);
+          },
+          env
+        ).then(() => undefined),
+      catch: () =>
+        new RunnerChannelError({
+          status: 503,
+          body: { error: "The channel is temporarily unavailable" },
+        }),
+    });
+  });
+
+export const clearRunnerActiveTerminalsEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, RunnerChannelError> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const path = yield* channelPathEffect({
+      orgId: input.orgId,
+      runnerId: input.runnerId,
+      file: "commands.json",
+      env,
+    });
+    const existing = yield* readJsonEffect(path, env);
+    if (!existing) return;
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (current) => {
+            const latest = asCommands(current);
+            return serializeCommandsFile(latest.nextSeq, latest.commands, {});
+          },
+          env
+        ).then(() => undefined),
+      catch: () =>
+        new RunnerChannelError({
+          status: 503,
+          body: { error: "The channel is temporarily unavailable" },
+        }),
+    });
+  });
+
+/**
+ * Extend fast-polling expiry on active terminal output when at least 10% of the
+ * window has elapsed, avoiding redundant writes on rapid 50 ms bursts.
+ */
+const extendRunnerActiveTerminalIfNeededEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<void, RunnerChannelError> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const now = input.now ?? new Date();
+    const ttlMs = resolvedTerminalFastPollTtlMs(env);
+    const path = yield* channelPathEffect({
+      orgId: input.orgId,
+      runnerId: input.runnerId,
+      file: "commands.json",
+      env,
+    });
+    const raw = yield* readJsonEffect(path, env);
+    const file = asCommands(raw);
+    const currentExpiry = file.activeTerminals?.[input.sessionId];
+    if (!currentExpiry) return;
+    const expMs = Date.parse(currentExpiry);
+    if (Number.isFinite(expMs) && expMs - now.getTime() > ttlMs * 0.9) {
+      return;
+    }
+    yield* setRunnerActiveTerminalEffect({
+      orgId: input.orgId,
+      runnerId: input.runnerId,
+      sessionId: input.sessionId,
+      active: true,
+      ttlMs,
+      env,
+      now,
+    });
+  });
+
 function withDeliveryTtlRemaining(command: QueuedCommand, nowMs: number): QueuedCommand {
   if (command.envelope.event.type !== "control.invoke") return command;
   const expiresMs = Date.parse(command.expiresAt);
@@ -789,13 +1073,16 @@ function withDeliveryTtlRemaining(command: QueuedCommand, nowMs: number): Queued
   };
 }
 
-export const acknowledgeAndListRunnerCommandsEffect = (input: {
+export const acknowledgeAndListRunnerCommandsWithStateEffect = (input: {
   readonly orgId: string;
   readonly runnerId: string;
   readonly ack: number | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
-}): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
+}): Effect.Effect<
+  { readonly commands: readonly QueuedCommand[]; readonly hasActiveTerminal: boolean },
+  RunnerChannelError
+> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const now = input.now ?? new Date();
@@ -814,6 +1101,7 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
       if (file.commands.some((command) => command.seq <= ack)) {
         let remaining: QueuedCommand[] = [];
         let nextDeadline: string | null = null;
+        let hasTerminal = false;
         yield* Effect.tryPromise({
           try: () =>
             updateJsonObject(
@@ -822,10 +1110,9 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
                 const latest = asCommands(current);
                 remaining = latest.commands.filter((command) => command.seq > ack);
                 nextDeadline = earliestExpirableDeadline(remaining);
-                return {
-                  nextSeq: latest.nextSeq,
-                  commands: remaining,
-                };
+                const liveTerminals = pruneActiveTerminals(latest.activeTerminals, now.getTime());
+                hasTerminal = Object.keys(liveTerminals).length > 0;
+                return serializeCommandsFile(latest.nextSeq, remaining, liveTerminals);
               },
               env
             ),
@@ -835,9 +1122,22 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
               body: { error: "The channel is temporarily unavailable" },
             }),
         });
-        const activeRemaining = remaining
-          .filter(notExpired)
-          .map((command) => withDeliveryTtlRemaining(command, nowMs));
+        const activeRemaining = yield* Effect.try({
+          try: () =>
+            remaining
+              .filter(notExpired)
+              .map((command) =>
+                withDeliveryTtlRemaining(
+                  decryptQueuedCommandForDelivery(command, input.orgId, input.runnerId, env),
+                  nowMs
+                )
+              ),
+          catch: () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            }),
+        });
         if (activeRemaining.length === 0) watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
         yield* syncSharedRunnerWatchEffect({
           orgId: input.orgId,
@@ -847,17 +1147,42 @@ export const acknowledgeAndListRunnerCommandsEffect = (input: {
           now,
           env,
         });
-        return activeRemaining;
+        return { commands: activeRemaining, hasActiveTerminal: hasTerminal };
       }
     }
-    const active = file.commands
-      .filter(notExpired)
-      .map((command) => withDeliveryTtlRemaining(command, nowMs));
+    const active = yield* Effect.try({
+      try: () =>
+        file.commands
+          .filter(notExpired)
+          .map((command) =>
+            withDeliveryTtlRemaining(
+              decryptQueuedCommandForDelivery(command, input.orgId, input.runnerId, env),
+              nowMs
+            )
+          ),
+      catch: () =>
+        new RunnerChannelError({
+          status: 503,
+          body: { error: "The channel is temporarily unavailable" },
+        }),
+    });
     if (active.length === 0) {
       watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
     }
-    return active;
+    return {
+      commands: active,
+      hasActiveTerminal: hasActiveTerminalNow(file.activeTerminals, now.getTime()),
+    };
   });
+
+export const acknowledgeAndListRunnerCommandsEffect = (input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly ack: number | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
+  acknowledgeAndListRunnerCommandsWithStateEffect(input).pipe(Effect.map((row) => row.commands));
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -866,6 +1191,8 @@ export const waitForRunnerCommandsEffect = (input: {
   readonly ack: number | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly waitMs?: number;
+  /** Test hook: observe each poll interval chosen (50 ms with open terminal vs 300 ms idle). */
+  readonly onPollDelay?: (delayMs: number) => void;
 }): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
   Effect.tryPromise({
     try: async () => {
@@ -882,8 +1209,8 @@ export const waitForRunnerCommandsEffect = (input: {
           throw runnerAuthFailure(firstEffectFailureError(authExit.cause));
         }
         const auth = authExit.value;
-        const commands = await Effect.runPromise(
-          acknowledgeAndListRunnerCommandsEffect({
+        const { commands, hasActiveTerminal } = await Effect.runPromise(
+          acknowledgeAndListRunnerCommandsWithStateEffect({
             orgId: auth.orgId,
             runnerId: auth.runner.id,
             ack,
@@ -909,7 +1236,9 @@ export const waitForRunnerCommandsEffect = (input: {
           ).catch(() => undefined);
           return commands;
         }
-        await sleep(RUNNER_POLL_INTERVAL_MS);
+        const delayMs = runnerPollIntervalMs(hasActiveTerminal);
+        input.onPollDelay?.(delayMs);
+        await sleep(delayMs);
       }
     },
     catch: (cause) => (cause instanceof RunnerChannelError ? cause : runnerAuthFailure(cause)),
@@ -1174,6 +1503,84 @@ const applyOneEventEffect = (input: {
       ensureRunnerExpirySweeperStarted(input.env ?? process.env);
       return;
     }
+    if (event.type === "checkpoint.created") {
+      yield* persistRunnerHostedCheckpointEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        checkpointId: event.checkpointId,
+        messageId: event.messageId,
+        changesTruncated: event.changesTruncated,
+        untrackedTruncated: event.untrackedTruncated,
+        skippedPaths: event.skippedPaths,
+        at: input.envelope.at,
+        env: input.env,
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            })
+        )
+      );
+      // Do not return: let applyRunnerEnvelopeToSession update session.checkpointRef too if needed.
+    }
+    if (event.type === "terminal.output") {
+      if (input.session.deletedAt) return;
+      yield* appendHostedTerminalOutputEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        runnerId: input.runnerId,
+        ownerUserId: input.session.createdByUserId ?? "",
+        ptyId: event.ptyId,
+        data: event.data,
+        seq: event.seq,
+        env: input.env,
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            })
+        )
+      );
+      yield* extendRunnerActiveTerminalIfNeededEffect({
+        orgId: input.orgId,
+        runnerId: input.runnerId,
+        sessionId: input.session.id,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
+      return;
+    }
+    if (event.type === "terminal.closed") {
+      if (!input.session.deletedAt) {
+        yield* recordHostedTerminalClosedEffect({
+          orgId: input.orgId,
+          sessionId: input.session.id,
+          ptyId: event.ptyId,
+          reason: event.reason,
+          exitCode: event.exitCode,
+          env: input.env,
+        }).pipe(
+          Effect.mapError(
+            () =>
+              new RunnerChannelError({
+                status: 503,
+                body: { error: "The channel is temporarily unavailable" },
+              })
+          )
+        );
+      }
+      yield* setRunnerActiveTerminalEffect({
+        orgId: input.orgId,
+        runnerId: input.runnerId,
+        sessionId: input.session.id,
+        active: false,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
+      return;
+    }
     if (event.type === "message.delta") {
       yield* noteAgentChatDeltaEffect({
         orgId: input.orgId,
@@ -1301,10 +1708,17 @@ export const parseRunnerCapabilities = (
     return val;
   };
   const files = optionalBool("files");
+  const terminal = optionalBool("terminal");
   const rewind = optionalBool("rewind");
   const diffs = optionalBool("diffs");
   const pullRequests = optionalBool("pullRequests");
-  if (files === null || rewind === null || diffs === null || pullRequests === null) {
+  if (
+    files === null ||
+    terminal === null ||
+    rewind === null ||
+    diffs === null ||
+    pullRequests === null
+  ) {
     return null;
   }
   return {
@@ -1315,6 +1729,7 @@ export const parseRunnerCapabilities = (
     runnerVersion: row.runnerVersion.slice(0, 40),
     protocolVersion: row.protocolVersion,
     ...(files !== undefined ? { files } : {}),
+    ...(terminal !== undefined ? { terminal } : {}),
     ...(rewind !== undefined ? { rewind } : {}),
     ...(diffs !== undefined ? { diffs } : {}),
     ...(pullRequests !== undefined ? { pullRequests } : {}),

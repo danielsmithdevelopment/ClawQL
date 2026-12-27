@@ -10,6 +10,7 @@ export type RunnerCapabilities = {
   runnerVersion: string;
   protocolVersion: number;
   files?: boolean;
+  terminal?: boolean;
   rewind?: boolean;
   diffs?: boolean;
   pullRequests?: boolean;

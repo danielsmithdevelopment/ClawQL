@@ -245,6 +245,11 @@ docker run --rm --network host \
       jobId: "job_keep_1",
       bytes: Buffer.from("KEEP_DOC_STAGING_PAYLOAD"),
     });
+    await writePostgresDocumentStagingBytes({
+      orgId: "org_minio_keep",
+      jobId: "job_keep_1:page:1",
+      bytes: Buffer.from("KEEP_DOC_PAGE_1_PAYLOAD"),
+    });
     await upsertPostgresDocumentJob({
       orgId: "org_minio_keep",
       row: {
@@ -263,6 +268,11 @@ docker run --rm --network host \
       orgId: "org_minio_keep",
       jobId: "job_doomed_note_1",
       bytes: Buffer.from("DOOMED_NOTE_STAGING_PAYLOAD"),
+    });
+    await writePostgresDocumentStagingBytes({
+      orgId: "org_minio_keep",
+      jobId: "job_doomed_note_1:page:1",
+      bytes: Buffer.from("DOOMED_NOTE_PAGE_1_PAYLOAD"),
     });
     await upsertPostgresDocumentJob({
       orgId: "org_minio_erase",
@@ -451,9 +461,17 @@ docker run --rm --network host \
     if (!keepStaging || Buffer.from(keepStaging).toString("utf8") !== "KEEP_DOC_STAGING_PAYLOAD") {
       throw new Error("Surviving org clawql_document_staging bytes missing or corrupted after restore");
     }
+    const keepPage1Staging = await readPostgresDocumentStagingBytes({ orgId: "org_minio_keep", jobId: "job_keep_1:page:1" });
+    if (!keepPage1Staging || Buffer.from(keepPage1Staging).toString("utf8") !== "KEEP_DOC_PAGE_1_PAYLOAD") {
+      throw new Error("Surviving org clawql_document_staging :page:1 bytes missing or corrupted after restore");
+    }
     const doomedNoteStaging = await readPostgresDocumentStagingBytes({ orgId: "org_minio_keep", jobId: "job_doomed_note_1" });
     if (doomedNoteStaging !== null) {
       throw new Error("Erased note clawql_document_staging row resurrected after replay");
+    }
+    const doomedNotePage1Staging = await readPostgresDocumentStagingBytes({ orgId: "org_minio_keep", jobId: "job_doomed_note_1:page:1" });
+    if (doomedNotePage1Staging !== null) {
+      throw new Error("Erased note clawql_document_staging :page:1 row resurrected after replay");
     }
     const eraseOrgJobs = await listPostgresDocumentJobs({ orgId: "org_minio_erase" });
     if (eraseOrgJobs.length !== 0) {

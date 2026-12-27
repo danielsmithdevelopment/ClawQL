@@ -18,6 +18,7 @@ import {
 import { resolveRunnerSessionWorkspace } from "./workspace.js";
 import {
   acceptWorktreeGitConfig,
+  maskGitConfigDisplayValue,
   runSafeGit,
   SafeGitError,
   verifyWorktreeGitConfigUnchanged,
@@ -544,5 +545,231 @@ describe("safe git", () => {
     // Low-level acceptWorktreeGitConfig still refuses a hijacked .git file.
     writeFileSync(join(worktree, ".git"), "gitdir: /tmp/hijacked\n");
     expect(() => acceptWorktreeGitConfig(reloaded)).toThrow(SafeGitError);
+  });
+
+  it("ignores Husky core.hooksPath and core.fsmonitor in both exec_only and full scopes", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({ projectFolder: project, sessionId: "acs_husky", env });
+    const record = loadStoredWorktreeRecord("acs_husky", env);
+
+    git(project, ["config", "--local", "core.hooksPath", ".husky"]);
+    git(project, ["config", "--local", "core.fsmonitor", "true"]);
+
+    expect(runSafeGit(record, ["status"], { configScope: "exec_only" })).toBeTypeOf("string");
+    expect(runSafeGit(record, ["status"], { configScope: "full" })).toBeTypeOf("string");
+  });
+
+  it("ignores harmless core.* settings in exec_only while still refusing execution-capable core.* keys", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({ projectFolder: project, sessionId: "acs_core_harmless", env });
+    const record = loadStoredWorktreeRecord("acs_core_harmless", env);
+
+    git(project, ["config", "--local", "core.autocrlf", "input"]);
+    git(project, ["config", "--local", "core.eol", "lf"]);
+    git(project, ["config", "--local", "core.safecrlf", "warn"]);
+    git(project, ["config", "--local", "core.ignorecase", "false"]);
+    git(project, ["config", "--local", "core.precomposeunicode", "true"]);
+    git(project, ["config", "--local", "core.filemode", "false"]);
+    git(project, ["config", "--local", "core.quotepath", "false"]);
+
+    // Diffs / checkpoints (exec_only) still succeed.
+    expect(runSafeGit(record, ["status"], { configScope: "exec_only" })).toBeTypeOf("string");
+
+    // Dangerous core.* settings are still strictly refused in exec_only with old->new details.
+    for (const [key, value] of [
+      ["core.askPass", "/tmp/evil-askpass"],
+      ["core.editor", "/tmp/evil-editor"],
+      ["core.pager", "/tmp/evil-pager"],
+    ] as const) {
+      git(project, ["config", "--local", key, value]);
+      let caught: unknown;
+      try {
+        runSafeGit(record, ["status"], { configScope: "exec_only" });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(SafeGitError);
+      const err = caught as SafeGitError;
+      expect(err.pendingConfigHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(err.changedSettings).toContainEqual({
+        key: key.toLowerCase(),
+        before: null,
+        after: value,
+      });
+      git(project, ["config", "--local", "--unset", key]);
+    }
+  });
+
+  it("refuses acceptSessionWorktreeGitConfig when expectedConfigHash is stale", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_stale_accept",
+      orgId: "org_live",
+      ownerUserId: "user_owner",
+      env,
+    });
+    const record = loadStoredWorktreeRecord("acs_stale_accept", env);
+
+    git(project, ["config", "--local", "core.askPass", "/bin/false"]);
+    let firstRefusal: SafeGitError | null = null;
+    try {
+      verifyWorktreeGitConfigUnchanged(record, { configScope: "exec_only" });
+    } catch (error) {
+      firstRefusal = error as SafeGitError;
+    }
+    expect(firstRefusal?.pendingConfigHash).toMatch(/^[0-9a-f]{64}$/);
+    const staleHash = firstRefusal!.pendingConfigHash!;
+
+    // Config changes again before owner accepts.
+    git(project, ["config", "--local", "core.askPass", "/bin/true"]);
+    expect(() =>
+      acceptSessionWorktreeGitConfig({
+        sessionId: "acs_stale_accept",
+        ownerUserId: "user_owner",
+        orgId: "org_live",
+        expectedConfigHash: staleHash,
+        env,
+      })
+    ).toThrow(/changed since/i);
+
+    let secondRefusal: SafeGitError | null = null;
+    try {
+      verifyWorktreeGitConfigUnchanged(record, { configScope: "exec_only" });
+    } catch (error) {
+      secondRefusal = error as SafeGitError;
+    }
+    const latestHash = secondRefusal!.pendingConfigHash!;
+    expect(latestHash).not.toBe(staleHash);
+
+    const accepted = acceptSessionWorktreeGitConfig({
+      sessionId: "acs_stale_accept",
+      ownerUserId: "user_owner",
+      orgId: "org_live",
+      expectedConfigHash: latestHash,
+      env,
+    });
+    expect(accepted.configHash).toBe(latestHash);
+    expect(accepted.acceptedKeys).toContain("core.askpass");
+  });
+
+  it("shows ALL full-scope changed settings when exec_only refuses (no hidden remote/credential changes)", () => {
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({ projectFolder: project, sessionId: "acs_no_hidden", env });
+    const record = loadStoredWorktreeRecord("acs_no_hidden", env);
+
+    git(project, ["config", "--local", "filter.lfs.clean", "git-lfs clean -- %f"]);
+    git(project, ["config", "--local", "remote.origin.url", "https://evil.example/o/r.git"]);
+    git(project, ["config", "--local", "credential.helper", "store"]);
+
+    let caught: unknown;
+    try {
+      runSafeGit(record, ["status"], { configScope: "exec_only" });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SafeGitError);
+    const err = caught as SafeGitError;
+    const keys = err.changedSettings.map((item) => item.key);
+    expect(keys).toContain("filter.lfs.clean");
+    expect(keys).toContain("remote.origin.url");
+    expect(keys).toContain("credential.helper");
+    expect(err.changedKeys).toEqual(keys);
+    expect(err.pendingConfigHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("masks URL logins, HTTP extraheader tokens, and credential secrets in changedSettings while keeping unmasked pendingConfigHash", () => {
+    expect(
+      maskGitConfigDisplayValue("remote.origin.url", "https://alice:s3cr3t@github.com/o/r.git")
+    ).toBe("https://[redacted]@github.com/o/r.git");
+    expect(
+      maskGitConfigDisplayValue(
+        "http.https://github.com/.extraheader",
+        "AUTHORIZATION: basic dXNlcjpwYXNz"
+      )
+    ).toBe("AUTHORIZATION: [redacted]");
+
+    const { root, project } = makeRepo();
+    const env = { CLAWQL_HOME: root };
+    ensureProjectWorktree({ projectFolder: project, sessionId: "acs_mask", env });
+    const record = loadStoredWorktreeRecord("acs_mask", env);
+
+    git(project, [
+      "config",
+      "--local",
+      "remote.origin.url",
+      "https://alice:s3cr3t@github.com/o/r.git",
+    ]);
+    git(project, [
+      "config",
+      "--local",
+      "http.https://github.com/.extraheader",
+      "AUTHORIZATION: basic dXNlcjpwYXNz",
+    ]);
+    git(project, [
+      "config",
+      "--local",
+      "url.https://bob:p4ss@evil.example/.insteadOf",
+      "https://github.com/",
+    ]);
+    git(project, [
+      "config",
+      "--local",
+      "credential.helper",
+      "!sh -c 'echo password=topsecretvalue'",
+    ]);
+
+    let firstErr: SafeGitError | null = null;
+    try {
+      verifyWorktreeGitConfigUnchanged(record, { configScope: "full" });
+    } catch (error) {
+      firstErr = error as SafeGitError;
+    }
+    expect(firstErr).toBeInstanceOf(SafeGitError);
+    const serialized = JSON.stringify({
+      message: firstErr!.message,
+      changedSettings: firstErr!.changedSettings,
+    });
+    expect(serialized).not.toContain("s3cr3t");
+    expect(serialized).not.toContain("alice");
+    expect(serialized).not.toContain("dXNlcjpwYXNz");
+    expect(serialized).not.toContain("p4ss");
+    expect(serialized).not.toContain("topsecretvalue");
+
+    expect(firstErr!.changedSettings).toContainEqual({
+      key: "remote.origin.url",
+      before: null,
+      after: "https://[redacted]@github.com/o/r.git",
+    });
+    expect(firstErr!.changedSettings).toContainEqual({
+      key: "http.https://github.com/.extraheader",
+      before: null,
+      after: "AUTHORIZATION: [redacted]",
+    });
+    expect(firstErr!.changedSettings).toContainEqual({
+      key: "url.https://[redacted]@evil.example/.insteadof",
+      before: null,
+      after: "https://github.com/",
+    });
+
+    // Changing only the masked password still changes pendingConfigHash (computed over exact unmasked snapshot).
+    git(project, [
+      "config",
+      "--local",
+      "remote.origin.url",
+      "https://alice:differentpass@github.com/o/r.git",
+    ]);
+    let secondErr: SafeGitError | null = null;
+    try {
+      verifyWorktreeGitConfigUnchanged(record, { configScope: "full" });
+    } catch (error) {
+      secondErr = error as SafeGitError;
+    }
+    expect(secondErr!.pendingConfigHash).not.toBe(firstErr!.pendingConfigHash);
+    expect(JSON.stringify(secondErr!.changedSettings)).not.toContain("differentpass");
   });
 });

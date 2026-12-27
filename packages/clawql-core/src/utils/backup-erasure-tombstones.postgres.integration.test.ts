@@ -223,6 +223,12 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
         bytes: Buffer.from("KEEP_STAGING_BYTES"),
         env,
       });
+      await writePostgresDocumentStagingBytes({
+        orgId: "org_keep",
+        jobId: "job_keep_survive:page:1",
+        bytes: Buffer.from("KEEP_PAGE_1_BYTES"),
+        env,
+      });
       await upsertPostgresDocumentJob({
         orgId: "org_keep",
         row: {
@@ -242,6 +248,12 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
         orgId: "org_keep",
         jobId: "job_keep_doomed_note",
         bytes: Buffer.from("DOOMED_NOTE_STAGING_BYTES"),
+        env,
+      });
+      await writePostgresDocumentStagingBytes({
+        orgId: "org_keep",
+        jobId: "job_keep_doomed_note:page:1",
+        bytes: Buffer.from("DOOMED_NOTE_PAGE_1_BYTES"),
         env,
       });
       await upsertPostgresDocumentJob({
@@ -324,7 +336,7 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
       expect(report.erasedOrgsApplied).toEqual(["org_gone"]);
       expect(report.postgresOrgRowsDeleted).toBe(2);
       expect(report.postgresDocumentJobsDeleted).toBe(2);
-      expect(report.postgresDocumentStagingDeleted).toBe(2);
+      expect(report.postgresDocumentStagingDeleted).toBe(3);
       expect(report.postgresSystemRowsDeleted).toBe(1);
       expect(report.postgresSystemRowsScrubbed).toBe(3);
 
@@ -334,7 +346,7 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
       expect(
         await readPostgresDocumentStagingBytes({ orgId: "org_gone", jobId: "job_gone_org", env })
       ).toBeNull();
-      // org_keep keeps its surviving doc job & staging while its erased-note doc job & staging are purged
+      // org_keep keeps its surviving doc job & staging (including :page:1) while its erased-note doc job & staging (including :page:1) are purged
       const keepJobs = await listPostgresDocumentJobs({ orgId: "org_keep", env });
       expect(keepJobs.map((j) => j.id)).toEqual(["job_keep_survive"]);
       const keepStagingBytes = await readPostgresDocumentStagingBytes({
@@ -344,10 +356,24 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
       });
       expect(keepStagingBytes).not.toBeNull();
       expect(Buffer.from(keepStagingBytes!).toString("utf8")).toBe("KEEP_STAGING_BYTES");
+      const keepPage1Bytes = await readPostgresDocumentStagingBytes({
+        orgId: "org_keep",
+        jobId: "job_keep_survive:page:1",
+        env,
+      });
+      expect(keepPage1Bytes).not.toBeNull();
+      expect(Buffer.from(keepPage1Bytes!).toString("utf8")).toBe("KEEP_PAGE_1_BYTES");
       expect(
         await readPostgresDocumentStagingBytes({
           orgId: "org_keep",
           jobId: "job_keep_doomed_note",
+          env,
+        })
+      ).toBeNull();
+      expect(
+        await readPostgresDocumentStagingBytes({
+          orgId: "org_keep",
+          jobId: "job_keep_doomed_note:page:1",
           env,
         })
       ).toBeNull();

@@ -258,6 +258,8 @@ spec:
               value: {{ default 120 (.Values.documentPipeline.docling.limits).maxDocumentTimeoutSeconds | quote }}
             - name: DOCLING_SERVE_ENABLE_REMOTE_SERVICES
               value: "false"
+            - name: DOCLING_SERVE_OPTIONS_CACHE_SIZE
+              value: "1"
             - name: TMPDIR
               value: /tmp
           ports:

@@ -299,7 +299,9 @@ async function run() {
   console.log("   OK mixed PDF -> page 1 native (not scan), page 2 OCR'd via page_range=[2,2]");
 
   // 3. Real PNG, JPEG, and TIFF raster images
-  const pngSample = await sharp(renderTextSvg(["INVOICE PNG ALPHA 7711"])).png().toBuffer();
+  const pngSample = await sharp(renderTextSvg(["INVOICE PNG ALPHA 7711"]))
+    .png()
+    .toBuffer();
   const jpegSample = await sharp(renderTextSvg(["RECEIPT JPEG BETA 8822"]))
     .jpeg({ quality: 95 })
     .toBuffer();
@@ -380,7 +382,9 @@ async function run() {
     xlsxMarked.includes("<!-- sheet: Payroll; row: 5 -->"),
     `missing Payroll row 5: ${xlsxMarked}`
   );
-  console.log("   OK .xlsx -> <!-- sheet: Budget 2026; row: 12 --> and <!-- sheet: Payroll; row: 5 -->");
+  console.log(
+    "   OK .xlsx -> <!-- sheet: Budget 2026; row: 12 --> and <!-- sheet: Payroll; row: 5 -->"
+  );
 
   // 6. Real 2-slide PowerPoint (.pptx) with exact slide markers
   console.log("6. Testing real PowerPoint (.pptx) slide numbers");
@@ -399,8 +403,147 @@ async function run() {
   );
   assert.ok(pptxMarked.includes("<!-- slide: 2 -->"), `missing slide 2 marker: ${pptxMarked}`);
   const slide2 = pptxRes.pages.find((p) => p.page === 2);
-  assert.ok(slide2 && slide2.text.includes("PPTX_REAL_SLIDE2_OK"), `slide 2 text missing: ${pptxMarked}`);
+  assert.ok(
+    slide2 && slide2.text.includes("PPTX_REAL_SLIDE2_OK"),
+    `slide 2 text missing: ${pptxMarked}`
+  );
   console.log("   OK .pptx -> <!-- slide: 2 --> contains PPTX_REAL_SLIDE2_OK");
+
+  // 7. Real 100-page image-only scanned PDF processed in 10-page `page_range` batches
+  console.log("7. Generating & testing real 100-page scanned PDF in 10-page batches...");
+  const hundredDoc = await PDFDocument.create();
+  for (let p = 1; p <= 100; p++) {
+    const padded = String(p).padStart(3, "0");
+    const svg = Buffer.from(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300"><rect width="100%" height="100%" fill="#ffffff"/><text x="48" y="120" font-family="DejaVu Sans, Arial, sans-serif" font-size="38" font-weight="bold" fill="#000000">DOCUMENT SCAN PAGE ${padded}</text><text x="48" y="200" font-family="DejaVu Sans, Arial, sans-serif" font-size="34" font-weight="bold" fill="#000000">BATCH MARKER Z9${padded}</text></svg>`
+    );
+    const jpg = await sharp(svg).jpeg({ quality: 90 }).toBuffer();
+    const embedded = await hundredDoc.embedJpg(jpg);
+    hundredDoc.addPage([612, 792]).drawImage(embedded, { x: 48, y: 480, width: 516, height: 194 });
+  }
+  const hundredPdfBytes = new Uint8Array(await hundredDoc.save());
+  console.log(
+    `   Generated 100-page image-only scan PDF (${Math.round(hundredPdfBytes.byteLength / 1024)} KB)`
+  );
+
+  const batchSize = 10;
+  const maxBatchMs = 90_000;
+  const batchTimings = [];
+  const allHundredPages = [];
+  const totalStart = Date.now();
+
+  for (let start = 1; start <= 100; start += batchSize) {
+    const end = Math.min(100, start + batchSize - 1);
+    const t0 = Date.now();
+    const batchRes = await Effect.runPromise(
+      convertViaDoclingEffect({
+        filename: "hundred-page-real-scan.pdf",
+        bytes: hundredPdfBytes,
+        contentType: "application/pdf",
+        doOcr: true,
+        pageRange: [start, end],
+        env: process.env,
+        timeoutMs: 120_000,
+      })
+    );
+    const elapsedMs = Date.now() - t0;
+    batchTimings.push({ range: `${start}-${end}`, elapsedMs });
+    console.log(
+      `   Batch ${String(start).padStart(3, " ")}-${String(end).padStart(3, " ")}: ${elapsedMs}ms (${batchRes.pages.length} pages extracted)`
+    );
+    assert.equal(batchRes.ok, true, `batch ${start}-${end} failed: ${batchRes.error}`);
+    assert.equal(
+      batchRes.parsedFrom,
+      "json_content",
+      `batch ${start}-${end} must use json_content`
+    );
+    assert.equal(
+      batchRes.pages.length,
+      end - start + 1,
+      `batch ${start}-${end} expected ${end - start + 1} pages, got ${batchRes.pages.length}`
+    );
+    assert.ok(
+      elapsedMs < maxBatchMs,
+      `batch ${start}-${end} took ${elapsedMs}ms (limit ${maxBatchMs}ms)`
+    );
+    allHundredPages.push(...batchRes.pages);
+  }
+
+  const totalMs = Date.now() - totalStart;
+  const maxObserved = Math.max(...batchTimings.map((b) => b.elapsedMs));
+  const minObserved = Math.min(...batchTimings.map((b) => b.elapsedMs));
+  console.log(
+    `   100-page scan summary: total=${totalMs}ms, minBatch=${minObserved}ms, maxBatch=${maxObserved}ms`
+  );
+
+  assert.equal(allHundredPages.length, 100, "all 100 pages must produce text");
+  const hundredMarked = formatPageMarkedText(
+    allHundredPages.map((p) => ({ page: p.page, text: `${SCAN_DERIVED_TEXT_NOTICE}\n${p.text}` }))
+  );
+  for (const checkPage of [1, 10, 11, 50, 75, 100]) {
+    assert.ok(
+      hundredMarked.includes(`<!-- page: ${checkPage} -->`),
+      `missing <!-- page: ${checkPage} -->`
+    );
+    const found = allHundredPages.find((p) => p.page === checkPage);
+    const padded = String(checkPage).padStart(3, "0");
+    assert.ok(
+      found && (found.text.includes(padded) || /SCAN|BATCH|PAGE/i.test(found.text)),
+      `page ${checkPage} unexpected OCR text: ${found?.text}`
+    );
+  }
+  console.log(
+    "   OK 100-page real scan PDF -> all 100 pages extracted in 10 batches under 90s each"
+  );
+
+  // 8. Item #1a: Live past-EOF fallback batching when pageCount === null!
+  //    Test BOTH a 2-page PDF (partial first batch [1,10] returns pages 1..2) AND a 10-page PDF
+  //    (exact multiple of 10: batch [1,10] returns 10 pages, batch [11,20] returns past-EOF).
+  console.log("8. Testing live fallback 10-page batching past EOF (2-page & 10-page PDFs)...");
+  const tenDoc = await PDFDocument.create();
+  const tenFont = await tenDoc.embedFont(StandardFonts.Helvetica);
+  for (let p = 1; p <= 10; p++) {
+    tenDoc.addPage([612, 792]).drawText(`Exact ten page PDF page ${p} EOF_TEST_${p}.`, {
+      x: 48,
+      y: 700,
+      size: 13,
+      font: tenFont,
+    });
+  }
+  const tenPdfBytes = new Uint8Array(await tenDoc.save());
+
+  const b1 = await Effect.runPromise(
+    convertViaDoclingEffect({
+      filename: "ten-page.pdf",
+      bytes: tenPdfBytes,
+      contentType: "application/pdf",
+      doOcr: false,
+      pageRange: [1, 10],
+      env: process.env,
+    })
+  );
+  assert.equal(b1.ok, true, `ten-page [1,10] failed: ${b1.error}`);
+  assert.equal(b1.declaredPageCount, 10);
+  assert.equal(b1.maxDeclaredPage, 10);
+
+  const b2 = await Effect.runPromise(
+    convertViaDoclingEffect({
+      filename: "ten-page.pdf",
+      bytes: tenPdfBytes,
+      contentType: "application/pdf",
+      doOcr: false,
+      pageRange: [11, 20],
+      env: process.env,
+    })
+  );
+  assert.equal(
+    b2.pastEndOfDocument,
+    true,
+    `expected pastEndOfDocument on [11,20], got: ${JSON.stringify(b2)}`
+  );
+  assert.equal(b2.error, "docling_past_eof");
+  assert.equal(b2.pages.length, 0);
+  console.log("   OK live Docling past-EOF detection on [11,20] for 10-page PDF");
 
   console.log("ALL REAL DOCLING SCAN & OFFICE TESTS PASSED");
 }

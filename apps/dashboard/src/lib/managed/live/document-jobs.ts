@@ -26,9 +26,10 @@ import { join, resolve, sep } from "node:path";
 import {
   claimNextFairPostgresDocumentJob,
   deletePostgresDocumentJob,
-  deletePostgresDocumentStagingBytes,
+  deletePostgresDocumentStagingForJob,
   getPostgresDocumentJob,
   listPostgresDocumentJobs,
+  listPostgresDocumentStagingPageNumbers,
   listPostgresOrgsWithExpiredFailedDocumentStaging,
   listPostgresOrgsWithPendingDocumentJobs,
   pruneExpiredFailedPostgresDocumentStaging,
@@ -38,6 +39,7 @@ import {
   resolveStateHome,
   stateDatabaseUrl,
   updatePostgresDocumentJobAtomic,
+  updatePostgresDocumentJobProgressCas,
   upsertPostgresDocumentJob,
   withWxFileLock,
   writePostgresDocumentStagingBytes,
@@ -118,6 +120,49 @@ export type DocumentConversionJob = {
   readonly error?: string;
 };
 
+export class DocumentJobLeaseLostError extends Error {
+  readonly code = "document_job_lease_lost";
+  readonly jobId: string;
+  readonly leaseOwner: string;
+  constructor(jobId: string, leaseOwner: string) {
+    super(`Document job ${jobId} lease lost by ${leaseOwner}.`);
+    this.name = "DocumentJobLeaseLostError";
+    this.jobId = jobId;
+    this.leaseOwner = leaseOwner;
+  }
+}
+
+/**
+ * Safe public API projection for a document conversion job.
+ * NEVER exposes `batchProgress` (which holds extracted page text), internal
+ * staging paths, or lease metadata in any HTTP API response (T44 Item #1a).
+ */
+export type PublicDocumentConversionJob = Omit<
+  DocumentConversionJob,
+  "batchProgress" | "stagingRelPath" | "leaseOwner" | "leaseExpiresAt"
+> & {
+  readonly canRetry: boolean;
+  readonly canCancel: boolean;
+};
+
+export function sanitizeDocumentJobForApi(job: DocumentConversionJob): PublicDocumentConversionJob {
+  const {
+    batchProgress: _dropBatchProgress,
+    stagingRelPath,
+    leaseOwner: _dropLeaseOwner,
+    leaseExpiresAt: _dropLeaseExpiresAt,
+    ...safe
+  } = job;
+  void _dropBatchProgress;
+  void _dropLeaseOwner;
+  void _dropLeaseExpiresAt;
+  return {
+    ...safe,
+    canRetry: job.status === "failed" && Boolean(stagingRelPath),
+    canCancel: job.status === "waiting" || job.status === "reading",
+  };
+}
+
 const activeControllers = new Map<string, AbortController>();
 const activeDrains = new Map<string, Promise<void>>();
 
@@ -142,7 +187,9 @@ function toPostgresRow(job: DocumentConversionJob): PostgresDocumentJobRow {
 function isValidJob(raw: unknown): raw is DocumentConversionJob {
   if (!raw || typeof raw !== "object") return false;
   const obj = raw as Record<string, unknown>;
-  return typeof obj.id === "string" && typeof obj.status === "string" && typeof obj.orgId === "string";
+  return (
+    typeof obj.id === "string" && typeof obj.status === "string" && typeof obj.orgId === "string"
+  );
 }
 
 function safeJobId(jobId: string): string {
@@ -332,6 +379,90 @@ async function loadStagingBytes(input: {
   return new Uint8Array(await readFile(abs));
 }
 
+async function storeStagedPageImages(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly pageImages: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  if (input.pageImages.length === 0) return;
+  if (isPostgresJobsEnabled(input.env)) {
+    for (const img of input.pageImages) {
+      if (!Number.isFinite(img.page) || img.page < 1 || img.pngBytes.byteLength === 0) continue;
+      await writePostgresDocumentStagingBytes({
+        orgId: input.orgId,
+        jobId: `${input.jobId}:page:${Math.floor(img.page)}`,
+        bytes: img.pngBytes,
+        env: input.env,
+      });
+    }
+    return;
+  }
+  const vault = await Effect.runPromise(
+    resolveDashboardManagedHomeEffect({ orgId: input.orgId, env: input.env }).pipe(
+      Effect.mapError((e) => new Error(e.detail ?? e.reason))
+    )
+  );
+  const pagesDir = resolve(vault, DOCUMENT_JOBS_STAGING_FOLDER, `${safeJobId(input.jobId)}-pages`);
+  const stagingRoot = resolve(vault, DOCUMENT_JOBS_STAGING_FOLDER);
+  if (!pagesDir.startsWith(`${stagingRoot}${sep}`)) {
+    throw new Error("invalid_staging_path");
+  }
+  await mkdir(pagesDir, { recursive: true });
+  for (const img of input.pageImages) {
+    if (!Number.isFinite(img.page) || img.page < 1 || img.pngBytes.byteLength === 0) continue;
+    const abs = join(pagesDir, `page-${Math.floor(img.page)}.png`);
+    const tmp = `${abs}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    await writeFile(tmp, img.pngBytes, { mode: 0o600 });
+    await rename(tmp, abs);
+  }
+}
+
+async function loadStagedPageImages(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<Array<{ readonly page: number; readonly pngBytes: Uint8Array }>> {
+  if (isPostgresJobsEnabled(input.env)) {
+    const pageNums = await listPostgresDocumentStagingPageNumbers({
+      orgId: input.orgId,
+      jobId: input.jobId,
+      env: input.env,
+    }).catch(() => [] as number[]);
+    const out: Array<{ readonly page: number; readonly pngBytes: Uint8Array }> = [];
+    for (const p of pageNums) {
+      const bytes = await readPostgresDocumentStagingBytes({
+        orgId: input.orgId,
+        jobId: `${input.jobId}:page:${p}`,
+        env: input.env,
+      }).catch(() => null);
+      if (bytes && bytes.byteLength > 0) out.push({ page: p, pngBytes: bytes });
+    }
+    return out;
+  }
+  const vault = await Effect.runPromise(
+    resolveDashboardManagedHomeEffect({ orgId: input.orgId, env: input.env }).pipe(
+      Effect.catch(() => Effect.succeed(null))
+    )
+  );
+  if (!vault) return [];
+  const stagingRoot = resolve(vault, DOCUMENT_JOBS_STAGING_FOLDER);
+  const pagesDir = resolve(stagingRoot, `${safeJobId(input.jobId)}-pages`);
+  if (!pagesDir.startsWith(`${stagingRoot}${sep}`)) return [];
+  const names = await readdir(pagesDir).catch(() => [] as string[]);
+  const out: Array<{ readonly page: number; readonly pngBytes: Uint8Array }> = [];
+  for (const name of names) {
+    const m = /^page-(\d+)\.png$/.exec(name);
+    if (!m) continue;
+    const page = Number.parseInt(m[1]!, 10);
+    if (!Number.isFinite(page) || page < 1) continue;
+    const buf = await readFile(join(pagesDir, name)).catch(() => null);
+    if (buf && buf.byteLength > 0) out.push({ page, pngBytes: new Uint8Array(buf) });
+  }
+  out.sort((a, b) => a.page - b.page);
+  return out;
+}
+
 async function removeStagingBytes(input: {
   readonly orgId: string;
   readonly jobId: string;
@@ -340,7 +471,7 @@ async function removeStagingBytes(input: {
   readonly env: NodeJS.ProcessEnv;
 }): Promise<void> {
   if (isPostgresJobsEnabled(input.env) || input.stagingRelPath?.startsWith("pg:")) {
-    await deletePostgresDocumentStagingBytes({
+    await deletePostgresDocumentStagingForJob({
       orgId: input.orgId,
       jobId: input.jobId,
       env: input.env,
@@ -353,17 +484,83 @@ async function removeStagingBytes(input: {
     )
   );
   if (!vault) return;
+  const stagingRoot = resolve(vault, DOCUMENT_JOBS_STAGING_FOLDER);
   const rel =
     input.stagingRelPath?.trim() ||
     (input.ext
       ? `${DOCUMENT_JOBS_STAGING_FOLDER}/${safeJobId(input.jobId)}${input.ext.toLowerCase().replace(/[^.a-z0-9]/g, "")}`
       : "");
-  if (!rel) return;
-  const stagingRoot = resolve(vault, DOCUMENT_JOBS_STAGING_FOLDER);
-  const abs = resolve(vault, rel);
-  if (!abs.startsWith(`${stagingRoot}${sep}`)) return;
-  await rm(abs, { force: true }).catch(() => undefined);
+  if (rel) {
+    const abs = resolve(vault, rel);
+    if (abs.startsWith(`${stagingRoot}${sep}`)) {
+      await rm(abs, { force: true }).catch(() => undefined);
+    }
+  }
+  const pagesDir = resolve(stagingRoot, `${safeJobId(input.jobId)}-pages`);
+  if (pagesDir.startsWith(`${stagingRoot}${sep}`)) {
+    await rm(pagesDir, { recursive: true, force: true }).catch(() => undefined);
+  }
 }
+
+/**
+ * CAS progress update (T44 Item #3): updates `pagesProcessed`, `totalPages`,
+ * `batchProgress`, and renews `leaseExpiresAt` ONLY when `status === "reading"`
+ * AND `leaseOwner` still matches. Returns `false` if another replica stole the lease.
+ */
+export const updateDocumentJobProgressCasEffect = (input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly leaseOwner: string;
+  readonly leaseTtlMs?: number;
+  readonly progress: PdfBatchProgress;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<boolean, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const leaseTtlMs = input.leaseTtlMs ?? DOCUMENT_JOB_LEASE_TTL_MS;
+    if (isPostgresJobsEnabled(env)) {
+      return yield* Effect.tryPromise({
+        try: () =>
+          updatePostgresDocumentJobProgressCas({
+            orgId: input.orgId,
+            jobId: input.jobId,
+            leaseOwner: input.leaseOwner,
+            leaseTtlMs,
+            pagesProcessed: input.progress.pagesProcessed,
+            totalPages: input.progress.totalPages,
+            batchProgress: input.progress as unknown as Record<string, unknown>,
+            nowMs: input.nowMs,
+            env,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      });
+    }
+
+    const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
+    return yield* Effect.tryPromise({
+      try: () =>
+        withFileJobsLock(dir, async () => {
+          const cur = await readJobFile(dir, input.jobId);
+          if (!cur || cur.status !== "reading" || cur.leaseOwner !== input.leaseOwner) {
+            return false;
+          }
+          const nowMs = input.nowMs ?? Date.now();
+          const nowIso = new Date(nowMs).toISOString();
+          const nextLeaseIso = new Date(nowMs + Math.max(1_000, leaseTtlMs)).toISOString();
+          await writeJobFileAtomic(dir, {
+            ...cur,
+            pagesProcessed: input.progress.pagesProcessed,
+            totalPages: input.progress.totalPages,
+            batchProgress: input.progress,
+            leaseExpiresAt: nextLeaseIso,
+            updatedAt: nowIso,
+          });
+          return true;
+        }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
 
 export const readDocumentJobsEffect = (input: {
   readonly orgId: string;
@@ -635,7 +832,10 @@ export type ProcessNextJobOptions = {
   readonly doclingFetchImpl?: typeof fetch;
   readonly uploadImpl?: (
     input: UploadManagedMemoryFileInput
-  ) => Effect.Effect<{ readonly upload: ManagedMemoryUploadRecord; readonly notePath: string }, Error>;
+  ) => Effect.Effect<
+    { readonly upload: ManagedMemoryUploadRecord; readonly notePath: string },
+    Error
+  >;
 };
 
 /**
@@ -703,35 +903,38 @@ export const processNextDocumentJobEffect = (
     activeControllers.set(claimed.id, controller);
 
     // Renew lease periodically while reading so long OCR/Office jobs never get stolen mid-flight.
-    const renewTimer = setInterval(() => {
-      if (controller.signal.aborted) return;
-      if (isPostgresJobsEnabled(env)) {
-        void renewPostgresDocumentJobLease({
-          orgId: input.orgId,
-          jobId: claimed!.id,
-          leaseOwner,
-          leaseTtlMs,
-          env,
-        }).catch(() => undefined);
-      } else {
-        void Effect.runPromise(
-          mutateOneJobEffect({
+    const renewTimer = setInterval(
+      () => {
+        if (controller.signal.aborted) return;
+        if (isPostgresJobsEnabled(env)) {
+          void renewPostgresDocumentJobLease({
             orgId: input.orgId,
             jobId: claimed!.id,
+            leaseOwner,
+            leaseTtlMs,
             env,
-            change: (cur) => {
-              if (!cur || cur.status !== "reading" || cur.leaseOwner !== leaseOwner) return null;
-              const nowMs = Date.now();
-              return {
-                ...cur,
-                leaseExpiresAt: new Date(nowMs + Math.max(1_000, leaseTtlMs)).toISOString(),
-                updatedAt: new Date(nowMs).toISOString(),
-              };
-            },
-          })
-        ).catch(() => undefined);
-      }
-    }, Math.max(500, renewEveryMs));
+          }).catch(() => undefined);
+        } else {
+          void Effect.runPromise(
+            mutateOneJobEffect({
+              orgId: input.orgId,
+              jobId: claimed!.id,
+              env,
+              change: (cur) => {
+                if (!cur || cur.status !== "reading" || cur.leaseOwner !== leaseOwner) return null;
+                const nowMs = Date.now();
+                return {
+                  ...cur,
+                  leaseExpiresAt: new Date(nowMs + Math.max(1_000, leaseTtlMs)).toISOString(),
+                  updatedAt: new Date(nowMs).toISOString(),
+                };
+              },
+            })
+          ).catch(() => undefined);
+        }
+      },
+      Math.max(500, renewEveryMs)
+    );
     renewTimer.unref?.();
 
     const session: ManagedSession = {
@@ -792,28 +995,41 @@ export const processNextDocumentJobEffect = (
         maxPdfPages: input.maxPdfPages,
         doclingBatchSize: input.doclingBatchSize,
         resumeProgress: preCheck.batchProgress,
+        loadRestoredPageImages: () =>
+          loadStagedPageImages({ orgId: input.orgId, jobId: claimed!.id, env }),
+        onSaveBatchPageImages: async (batchPageImages) => {
+          if (batchPageImages.length === 0) return;
+          // Verify lease before writing page pictures (Item #2: pictures saved BEFORE progress!).
+          const cur = await Effect.runPromise(
+            getDocumentJobEffect({ orgId: input.orgId, jobId: claimed!.id, env })
+          );
+          if (!cur || cur.status !== "reading" || cur.leaseOwner !== leaseOwner) {
+            controller.abort();
+            throw new DocumentJobLeaseLostError(claimed!.id, leaseOwner);
+          }
+          await storeStagedPageImages({
+            orgId: input.orgId,
+            jobId: claimed!.id,
+            pageImages: batchPageImages,
+            env,
+          });
+        },
         onBatchProgress: async (progress) => {
-          const nowMs = Date.now();
-          const nowIso = new Date(nowMs).toISOString();
-          const nextLeaseIso = new Date(nowMs + Math.max(1_000, leaseTtlMs)).toISOString();
-          await Effect.runPromise(
-            mutateOneJobEffect({
+          // Item #3: strictly verify `leaseOwner` via CAS when committing progress (AFTER pictures!).
+          const updated = await Effect.runPromise(
+            updateDocumentJobProgressCasEffect({
               orgId: input.orgId,
               jobId: claimed!.id,
+              leaseOwner,
+              leaseTtlMs,
+              progress,
               env,
-              change: (cur) => {
-                if (!cur || cur.status !== "reading") return null;
-                return {
-                  ...cur,
-                  pagesProcessed: progress.pagesProcessed,
-                  totalPages: progress.totalPages,
-                  batchProgress: progress,
-                  leaseExpiresAt: nextLeaseIso,
-                  updatedAt: nowIso,
-                };
-              },
             })
-          ).catch(() => undefined);
+          );
+          if (!updated) {
+            controller.abort();
+            throw new DocumentJobLeaseLostError(claimed!.id, leaseOwner);
+          }
         },
         officeOptions: input.officeOptions,
         signal: controller.signal,
@@ -823,6 +1039,7 @@ export const processNextDocumentJobEffect = (
       if (uploadOutcome._tag === "Success") {
         const res = uploadOutcome.success;
         let cancelledDuringRead = false;
+        let lostLeaseDuringRead = false;
         const finalJob = yield* mutateOneJobEffect({
           orgId: input.orgId,
           jobId: claimed.id,
@@ -845,6 +1062,10 @@ export const processNextDocumentJobEffect = (
                 finishedAt: cur.finishedAt ?? now,
               };
             }
+            if (cur.status !== "reading" || cur.leaseOwner !== leaseOwner) {
+              lostLeaseDuringRead = true;
+              return null;
+            }
             const now = new Date().toISOString();
             return {
               ...cur,
@@ -865,22 +1086,23 @@ export const processNextDocumentJobEffect = (
           },
         });
 
-        // Always delete staged bytes once done or cancelled.
-        yield* Effect.tryPromise({
-          try: () =>
-            removeStagingBytes({
-              orgId: input.orgId,
-              jobId: claimed!.id,
-              ext: claimed!.ext,
-              stagingRelPath: claimed!.stagingRelPath,
-              env,
-            }),
-          catch: () => undefined,
-        }).pipe(Effect.ignore);
+        // Only delete staged bytes when we still own the job or it was cancelled.
+        if (!lostLeaseDuringRead) {
+          yield* Effect.tryPromise({
+            try: () =>
+              removeStagingBytes({
+                orgId: input.orgId,
+                jobId: claimed!.id,
+                ext: claimed!.ext,
+                stagingRelPath: claimed!.stagingRelPath,
+                env,
+              }),
+            catch: () => undefined,
+          }).pipe(Effect.ignore);
+        }
 
-        // Item #7: if cancelled while `reading` was in flight, delete the just-created note,
-        // upload record, original file, and page pictures so nothing leaks into Memory!
-        if (cancelledDuringRead) {
+        // Item #7: if cancelled (or lease was lost to another replica), remove our orphan artifacts!
+        if (cancelledDuringRead || lostLeaseDuringRead) {
           yield* Effect.tryPromise({
             try: () =>
               cleanupCancelledJobArtifacts({
@@ -894,6 +1116,12 @@ export const processNextDocumentJobEffect = (
         }
 
         return finalJob ?? claimed;
+      }
+
+      if (uploadOutcome.failure instanceof DocumentJobLeaseLostError) {
+        return (
+          (yield* getDocumentJobEffect({ orgId: input.orgId, jobId: claimed.id, env })) ?? claimed
+        );
       }
 
       const errMsg =
@@ -919,6 +1147,8 @@ export const processNextDocumentJobEffect = (
         env,
         change: (cur) => {
           if (!cur || cur.status === "cancelled") return cur;
+          // Never clobber another replica's active lease or completed state.
+          if (cur.status !== "reading" || cur.leaseOwner !== leaseOwner) return null;
           const now = new Date().toISOString();
           if (controller.signal.aborted) {
             return {
@@ -926,6 +1156,7 @@ export const processNextDocumentJobEffect = (
               status: "cancelled",
               leaseOwner: undefined,
               leaseExpiresAt: undefined,
+              batchProgress: undefined,
               stagingRelPath: undefined,
               updatedAt: now,
               finishedAt: now,
@@ -955,6 +1186,11 @@ export const processNextDocumentJobEffect = (
       });
       return finalJob ?? claimed;
     } catch (cause) {
+      if (cause instanceof DocumentJobLeaseLostError) {
+        return (
+          (yield* getDocumentJobEffect({ orgId: input.orgId, jobId: claimed.id, env })) ?? claimed
+        );
+      }
       const errMsg = cause instanceof Error ? cause.message : String(cause);
       const finalJob = yield* mutateOneJobEffect({
         orgId: input.orgId,
@@ -962,12 +1198,14 @@ export const processNextDocumentJobEffect = (
         env,
         change: (cur) => {
           if (!cur || cur.status === "cancelled") return cur;
+          if (cur.status !== "reading" || cur.leaseOwner !== leaseOwner) return null;
           const now = new Date().toISOString();
           return {
             ...cur,
             status: controller.signal.aborted ? "cancelled" : "failed",
             leaseOwner: undefined,
             leaseExpiresAt: undefined,
+            ...(controller.signal.aborted ? { batchProgress: undefined } : {}),
             error: controller.signal.aborted ? undefined : errMsg,
             updatedAt: now,
             finishedAt: now,
@@ -1020,6 +1258,7 @@ export const cancelDocumentJobEffect = (input: {
           status: "cancelled",
           leaseOwner: undefined,
           leaseExpiresAt: undefined,
+          batchProgress: undefined,
           stagingRelPath: undefined,
           updatedAt: now,
           finishedAt: now,
@@ -1235,8 +1474,7 @@ export async function startDocumentJobStartupRecovery(
       const hasPending = jobs.some(
         (j) =>
           j.status === "waiting" ||
-          (j.status === "reading" &&
-            (!j.leaseExpiresAt || Date.parse(j.leaseExpiresAt) <= nowMs))
+          (j.status === "reading" && (!j.leaseExpiresAt || Date.parse(j.leaseExpiresAt) <= nowMs))
       );
       if (hasPending) orgIds.add(orgId);
     }
@@ -1244,9 +1482,9 @@ export async function startDocumentJobStartupRecovery(
 
   const resumed = [...orgIds];
   for (const orgId of resumed) {
-    await Effect.runPromise(
-      recoverInterruptedDocumentJobsEffect({ orgId, env })
-    ).catch(() => undefined);
+    await Effect.runPromise(recoverInterruptedDocumentJobsEffect({ orgId, env })).catch(
+      () => undefined
+    );
     scheduleDocumentJobDrain({ orgId, env });
   }
   return { orgsResumed: resumed };
@@ -1289,7 +1527,7 @@ export const pruneExpiredFailedDocumentStagingEffect = (input: {
           const jobs = await listJobFiles(dir);
           let pruned = 0;
           for (const job of jobs) {
-            if (job.status !== "failed" || !job.stagingRelPath) continue;
+            if (job.status !== "failed" || (!job.stagingRelPath && !job.batchProgress)) continue;
             const ts = Date.parse(job.finishedAt ?? job.updatedAt);
             if (!Number.isFinite(ts) || ts >= cutoffMs) continue;
             await removeStagingBytes({
@@ -1302,6 +1540,7 @@ export const pruneExpiredFailedDocumentStagingEffect = (input: {
             await writeJobFileAtomic(dir, {
               ...job,
               stagingRelPath: undefined,
+              batchProgress: undefined,
             });
             pruned += 1;
           }
@@ -1369,15 +1608,18 @@ export function ensureDocumentJobLeaseSweeperStarted(
   intervalMs: number = DOCUMENT_JOB_SWEEP_INTERVAL_MS
 ): () => void {
   if (!activeSweeperTimer) {
-    activeSweeperTimer = setInterval(() => {
-      if (sweepInFlight) return;
-      sweepInFlight = true;
-      void runDocumentJobSweepOnce({ env })
-        .catch(() => undefined)
-        .finally(() => {
-          sweepInFlight = false;
-        });
-    }, Math.max(50, intervalMs));
+    activeSweeperTimer = setInterval(
+      () => {
+        if (sweepInFlight) return;
+        sweepInFlight = true;
+        void runDocumentJobSweepOnce({ env })
+          .catch(() => undefined)
+          .finally(() => {
+            sweepInFlight = false;
+          });
+      },
+      Math.max(50, intervalMs)
+    );
     activeSweeperTimer.unref?.();
   }
   return () => {

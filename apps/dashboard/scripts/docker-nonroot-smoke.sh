@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# T21d: production dashboard image must start, run as non-root, and accept an upload.
+# T21d + T44 (Item #1c): production dashboard image must start, run as non-root,
+# accept a text upload, and count & batch a real 30-page PDF upload via the
+# isolated `pdf-page-count-worker` inside the built production container (`totalPages === 30`).
 set -euo pipefail
 
 IMAGE="${CLAWQL_DASHBOARD_IMAGE:-clawql-dashboard:ci-smoke}"
@@ -8,9 +10,11 @@ HOST_PORT="${CLAWQL_DASHBOARD_SMOKE_PORT:-13041}"
 STUB_PORT="${CLAWQL_DASHBOARD_STUB_PORT:-13099}"
 TOKEN="t21d-dashboard-upload-token"
 ANON_KEY="t21d-anon-key"
+DOCLING_LOG="$(mktemp)"
 
 cleanup() {
   docker rm -f "$NAME" >/dev/null 2>&1 || true
+  rm -f "$DOCLING_LOG" >/dev/null 2>&1 || true
   if [[ -n "${STUB_PID:-}" ]]; then
     kill "$STUB_PID" >/dev/null 2>&1 || true
     wait "$STUB_PID" >/dev/null 2>&1 || true
@@ -20,13 +24,15 @@ trap cleanup EXIT
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 
-python3 - "$STUB_PORT" "$TOKEN" <<'PY' &
+python3 - "$STUB_PORT" "$TOKEN" "$DOCLING_LOG" <<'PY' &
 import json
+import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 port = int(sys.argv[1])
 token = sys.argv[2]
+docling_log_path = sys.argv[3]
 user = {
     "id": "user_t21d_uploader",
     "email": "uploader@t21d.test",
@@ -42,7 +48,14 @@ user = {
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.split("?", 1)[0] != "/auth/v1/user":
+        path = self.path.split("?", 1)[0]
+        if path == "/health":
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+            return
+        if path != "/auth/v1/user":
             self.send_response(404)
             self.send_header("content-type", "application/json")
             self.end_headers()
@@ -63,6 +76,42 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        length = int(self.headers.get("content-length") or "0")
+        raw = self.rfile.read(length) if length > 0 else b""
+        if path != "/v1/convert/file":
+            self.send_response(404)
+            self.end_headers()
+            return
+        text_body = raw.decode("latin1", errors="ignore")
+        ranges = [int(m) for m in re.findall(r'name="page_range"\r\n\r\n(\d+)', text_body)]
+        start_p = ranges[0] if len(ranges) >= 1 else 1
+        end_p = ranges[1] if len(ranges) >= 2 else start_p
+        with open(docling_log_path, "a", encoding="utf-8") as fh:
+            fh.write(f"{start_p}-{end_p}\n")
+        pages_obj = {}
+        texts = []
+        for p in range(start_p, min(end_p, 30) + 1):
+            pages_obj[str(p)] = {"page_no": p}
+            texts.append({
+                "text": f"Built Docker image PDF page {p} native content SMOKE_P{p}_OK.",
+                "prov": [{"page_no": p}],
+            })
+        payload = json.dumps({
+            "status": "success" if pages_obj else "failure",
+            "errors": [],
+            "document": {
+                "filename": "smoke-30-page.pdf",
+                "json_content": {"pages": pages_obj, "texts": texts} if pages_obj else None,
+            },
+        }).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def log_message(self, fmt, *args):
         return
 
@@ -71,7 +120,7 @@ PY
 STUB_PID=$!
 
 for _ in $(seq 1 20); do
-  if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${STUB_PORT}/auth/v1/user')" >/dev/null 2>&1; then
+  if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${STUB_PORT}/health')" >/dev/null 2>&1; then
     break
   fi
   sleep 0.2
@@ -87,6 +136,7 @@ docker run -d --name "$NAME" -p "${HOST_PORT}:3040" \
   -e CLAWQL_ERASURE_TOMBSTONES_PATH=/tmp/clawql-t21d-erasure-tombstones.json \
   -e CLAWQL_SUPABASE_URL="http://host.docker.internal:${STUB_PORT}" \
   -e CLAWQL_SUPABASE_ANON_KEY="$ANON_KEY" \
+  -e DOCLING_BASE_URL="http://host.docker.internal:${STUB_PORT}" \
   "$IMAGE"
 
 ready=0
@@ -168,4 +218,109 @@ if ! grep -q '"ok":true' "$upload_body" && ! grep -q '"ok": true' "$upload_body"
   echo "upload response did not report ok" >&2
   exit 1
 fi
+rm -f "$upload_body"
 echo "upload works"
+
+# T44 Item #1c: Upload a REAL 30-page PDF to `/api/managed/documents` inside the built
+# production Docker image and assert `pdf-page-count-worker` counts `totalPages === 30`
+# and dispatches three 10-page batches (`1-10`, `11-20`, `21-30`) with zero worker warning.
+pdf_file="$(mktemp --suffix=.pdf)"
+python3 - "$pdf_file" <<'PY'
+import sys
+
+out_path = sys.argv[1]
+num_pages = 30
+objects = []
+# 1: Catalog, 2: Pages, 3..32: Page objects
+kids = " ".join(f"{3 + i} 0 R" for i in range(num_pages))
+objects.append("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+objects.append(f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {num_pages} >>\nendobj\n")
+for i in range(num_pages):
+    objects.append(
+        f"{3 + i} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>\nendobj\n"
+    )
+
+buf = bytearray(b"%PDF-1.4\n")
+offsets = [0]
+for obj in objects:
+    offsets.append(len(buf))
+    buf.extend(obj.encode("ascii"))
+xref_pos = len(buf)
+buf.extend(f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n".encode("ascii"))
+for off in offsets[1:]:
+    buf.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+buf.extend(
+    f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+        "ascii"
+    )
+)
+with open(out_path, "wb") as fh:
+    fh.write(buf)
+PY
+
+doc_resp="$(mktemp)"
+doc_code="$(
+  curl -sS -o "$doc_resp" -w "%{http_code}" \
+    -X POST "http://127.0.0.1:${HOST_PORT}/api/managed/documents" \
+    -H "Cookie: clawql-supabase-access-token=${TOKEN}" \
+    -H "Origin: http://127.0.0.1:${HOST_PORT}" \
+    -F "files=@${pdf_file};filename=smoke-30-page.pdf;type=application/pdf"
+)"
+rm -f "$pdf_file"
+echo "30-page PDF upload HTTP ${doc_code}"
+cat "$doc_resp"
+echo
+if [[ "$doc_code" != "202" ]]; then
+  echo "expected 30-page PDF upload HTTP 202, got ${doc_code}" >&2
+  docker logs "$NAME" || true
+  exit 1
+fi
+job_id="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["jobs"][0]["id"])' "$doc_resp")"
+rm -f "$doc_resp"
+
+jobs_body="$(mktemp)"
+job_ready=0
+for _ in $(seq 1 40); do
+  curl -sf -o "$jobs_body" \
+    -H "Cookie: clawql-supabase-access-token=${TOKEN}" \
+    "http://127.0.0.1:${HOST_PORT}/api/managed/documents/jobs"
+  status="$(python3 -c 'import json,sys; jobs=json.load(open(sys.argv[1]))["jobs"]; hit=[j for j in jobs if j["id"]==sys.argv[2]]; print(hit[0]["status"] if hit else "")' "$jobs_body" "$job_id")"
+  if [[ "$status" == "ready" ]]; then
+    job_ready=1
+    break
+  fi
+  if [[ "$status" == "failed" ]]; then
+    echo "30-page PDF job failed:" >&2
+    cat "$jobs_body" >&2
+    docker logs "$NAME" || true
+    exit 1
+  fi
+  sleep 0.5
+done
+
+if [[ "$job_ready" != "1" ]]; then
+  echo "30-page PDF job did not reach ready in time" >&2
+  cat "$jobs_body" >&2
+  docker logs "$NAME" || true
+  exit 1
+fi
+
+python3 - "$jobs_body" "$job_id" "$DOCLING_LOG" <<'PY'
+import json, sys
+jobs = json.load(open(sys.argv[1]))["jobs"]
+job = [j for j in jobs if j["id"] == sys.argv[2]][0]
+assert job.get("totalPages") == 30, f"expected totalPages=30, got {job}"
+assert job.get("pagesProcessed") == 30, f"expected pagesProcessed=30, got {job}"
+assert "batchProgress" not in job, f"batchProgress must never appear in API response: {job}"
+ranges = [line.strip() for line in open(sys.argv[3]) if line.strip()]
+assert ranges == ["1-10", "11-20", "21-30"], f"expected three 10-page batches, got {ranges}"
+print(f"OK built Docker image counted totalPages={job['totalPages']} and sent batches {ranges}")
+PY
+rm -f "$jobs_body"
+
+if docker logs "$NAME" 2>&1 | grep -q "pdf_page_count_unavailable"; then
+  echo "unexpected pdf_page_count_unavailable warning in built container logs" >&2
+  docker logs "$NAME" || true
+  exit 1
+fi
+echo "30-page PDF built-image smoke passed"

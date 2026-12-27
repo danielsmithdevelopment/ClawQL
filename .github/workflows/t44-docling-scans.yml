@@ -71,11 +71,12 @@ jobs:
             --security-opt no-new-privileges:true \
             --tmpfs /tmp:size=512m \
             --tmpfs /home/docling/.cache:size=2g \
-            --memory 4g \
+            --memory 6g \
             -e DOCLING_SERVE_MAX_FILE_SIZE=52428800 \
             -e DOCLING_SERVE_MAX_NUM_PAGES=500 \
             -e DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT=120 \
             -e DOCLING_SERVE_ENABLE_REMOTE_SERVICES=false \
+            -e DOCLING_SERVE_OPTIONS_CACHE_SIZE=1 \
             quay.io/docling-project/docling-serve-cpu:v1.14.3
           docker run -d \
             --name t44-docling-proxy \

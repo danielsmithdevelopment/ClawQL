@@ -23,6 +23,9 @@ export type AgentChatPostBody = {
   fullName?: string;
   defaultRef?: string;
   title?: string;
+  branch?: string;
+  base?: string;
+  body?: string;
   setupCommand?: string | null;
   checkCommand?: string | null;
   includePaths?: unknown;
@@ -36,6 +39,8 @@ export type AgentChatPostBody = {
   content?: string;
   /** Optimistic concurrency hash from when the file was opened (T42). */
   ifMatchContentHash?: string;
+  /** SHA-256 hash of the pending local git config snapshot shown to the thread owner (T11). */
+  expectedConfigHash?: string;
   previewUrl?: string;
   browserAction?: string;
   url?: string;

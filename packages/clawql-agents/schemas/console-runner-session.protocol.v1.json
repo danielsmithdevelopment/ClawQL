@@ -375,6 +375,224 @@
                         },
                         "required": ["kind", "path", "content", "ifMatchContentHash"],
                         "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["git.accept_config"]
+                          },
+                          "expectedConfigHash": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "expectedConfigHash"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["checkpoint.preview"]
+                          },
+                          "checkpointId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "checkpointId"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["checkpoint.rewind"]
+                          },
+                          "checkpointId": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "checkpointId"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["workspace.diff"]
+                          },
+                          "scope": {
+                            "type": "string",
+                            "enum": ["turn", "uncommitted", "branch"]
+                          },
+                          "checkpointId": {
+                            "type": "string"
+                          },
+                          "hideWhitespace": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": ["kind", "scope"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["pull_request.prepare"]
+                          },
+                          "branch": {
+                            "type": "string"
+                          },
+                          "commitMessage": {
+                            "type": "string"
+                          },
+                          "baseBranch": {
+                            "type": "string"
+                          },
+                          "expectedRepository": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "branch", "commitMessage"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["pull_request.push"]
+                          },
+                          "branch": {
+                            "type": "string"
+                          },
+                          "commitHash": {
+                            "type": "string"
+                          },
+                          "treeHash": {
+                            "type": "string"
+                          },
+                          "baseBranch": {
+                            "type": "string"
+                          },
+                          "expectedRepository": {
+                            "type": "string"
+                          },
+                          "expectedFiles": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "expectedSkippedSymlinks": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "required": ["kind", "branch", "commitHash", "treeHash", "expectedFiles"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["terminal.open"]
+                          },
+                          "cols": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["Infinity", "-Infinity", "NaN"]
+                              }
+                            ]
+                          },
+                          "rows": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["Infinity", "-Infinity", "NaN"]
+                              }
+                            ]
+                          }
+                        },
+                        "required": ["kind"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["terminal.input"]
+                          },
+                          "data": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind", "data"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["terminal.resize"]
+                          },
+                          "cols": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["Infinity", "-Infinity", "NaN"]
+                              }
+                            ]
+                          },
+                          "rows": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["Infinity", "-Infinity", "NaN"]
+                              }
+                            ]
+                          }
+                        },
+                        "required": ["kind", "cols", "rows"],
+                        "additionalProperties": true
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": ["terminal.close"]
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["kind"],
+                        "additionalProperties": true
                       }
                     ]
                   }
@@ -732,6 +950,120 @@
                 "properties": {
                   "type": {
                     "type": "string",
+                    "enum": ["git.config_refused"]
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "pendingConfigHash": {
+                    "type": "string"
+                  },
+                  "changedSettings": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "before": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "after": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": ["key", "before", "after"],
+                      "additionalProperties": true
+                    }
+                  }
+                },
+                "required": ["type", "reason", "pendingConfigHash", "changedSettings"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["git.config_cleared"]
+                  }
+                },
+                "required": ["type"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["checkpoint.created"]
+                  },
+                  "checkpointId": {
+                    "type": "string"
+                  },
+                  "messageId": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "changeCount": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["Infinity", "-Infinity", "NaN"]
+                      }
+                    ]
+                  },
+                  "changesTruncated": {
+                    "type": "boolean"
+                  },
+                  "untrackedTruncated": {
+                    "type": "boolean"
+                  },
+                  "skippedPaths": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "required": [
+                  "type",
+                  "checkpointId",
+                  "messageId",
+                  "changeCount",
+                  "changesTruncated"
+                ],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
                     "enum": ["control.result"]
                   },
                   "requestId": {
@@ -762,6 +1094,76 @@
                   }
                 },
                 "required": ["type", "requestId", "ok", "error", "payloadJson"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["terminal.output"]
+                  },
+                  "ptyId": {
+                    "type": "string"
+                  },
+                  "data": {
+                    "type": "string"
+                  },
+                  "seq": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["Infinity", "-Infinity", "NaN"]
+                      }
+                    ]
+                  }
+                },
+                "required": ["type", "ptyId", "data", "seq"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["terminal.closed"]
+                  },
+                  "ptyId": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "exitCode": {
+                    "anyOf": [
+                      {
+                        "anyOf": [
+                          {
+                            "type": "number"
+                          },
+                          {
+                            "type": "string",
+                            "enum": ["Infinity", "-Infinity", "NaN"]
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["type", "ptyId", "reason", "exitCode"],
                 "additionalProperties": true
               }
             ]

@@ -245,5 +245,22 @@ describe("Docling Serve v1 json_content parser (T44)", () => {
     expect(capturedRange).toEqual(["11", "12"]);
     expect(res.pages).toEqual([{ page: 11, text: "Batch page eleven text" }]);
     expect(res.unreadablePages).toEqual([12]);
+    expect(res.declaredPageCount).toBe(2);
+    expect(res.maxDeclaredPage).toBe(12);
+  });
+
+  it("detects Docling Serve v1.14.3 past-EOF response cleanly when page_range exceeds PDF length", () => {
+    const pastEof = parseDoclingConvertPayload(
+      {
+        status: "failure",
+        errors: [],
+        document: { filename: "two.pdf", json_content: null, md_content: null },
+      },
+      [11, 20]
+    );
+    expect(pastEof.pastEndOfDocument).toBe(true);
+    expect(pastEof.pages).toEqual([]);
+    expect(pastEof.unreadablePages).toEqual([]);
+    expect(pastEof.declaredPageCount).toBe(0);
   });
 });

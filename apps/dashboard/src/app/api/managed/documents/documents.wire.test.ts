@@ -9,7 +9,12 @@ import { createOrg } from "clawql-payments";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { processNextDocumentJobEffect } from "@/lib/managed/live/document-jobs";
+import {
+  enqueueDocumentConversionJobEffect,
+  getDocumentJobEffect,
+  processNextDocumentJobEffect,
+} from "@/lib/managed/live/document-jobs";
+import { readFile, writeFile } from "node:fs/promises";
 import type { ManagedSession } from "@/lib/managed/session";
 
 const cleanupDirs: string[] = [];
@@ -144,6 +149,92 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
       );
       const afterBody = (await listAfter.json()) as { total: number };
       expect(afterBody.total).toBe(1);
+
+      // Item #1a & #1b: Admin cancelling (or listing/retrying) another user's private job with
+      // saved `batchProgress` must NEVER receive page text or `batchProgress`, and cancel clears it!
+      const bobSession: ManagedSession = {
+        ...testSession,
+        userId: "user_wire_bob",
+        email: "bob@wire.example",
+        displayName: "Bob Wire",
+        role: "Member",
+      };
+      const secretText = "TOP_SECRET_PRIVATE_DOC_PAGE_TEXT_88421";
+      const privJob = await Effect.runPromise(
+        enqueueDocumentConversionJobEffect({
+          session: bobSession,
+          filename: "bob-private-scan.pdf",
+          bytes: Buffer.from("%PDF-1.4\nprivate content"),
+          contentType: "application/pdf",
+          visibility: "private",
+          env: process.env,
+        })
+      );
+      const privJobFile = join(
+        home,
+        "orgs",
+        testSession.orgId,
+        "Auth",
+        "document-jobs",
+        `${privJob.id}.json`
+      );
+      const rawPriv = JSON.parse(await readFile(privJobFile, "utf8")) as Record<string, unknown>;
+      await writeFile(
+        privJobFile,
+        JSON.stringify({
+          ...rawPriv,
+          status: "failed",
+          pagesProcessed: 1,
+          totalPages: 3,
+          batchProgress: {
+            pagesProcessed: 1,
+            totalPages: 3,
+            completedPages: [{ page: 1, text: secretText, fromScan: true }],
+            unreadablePages: [],
+          },
+        }),
+        "utf8"
+      );
+
+      // Admin GET /jobs does not leak Bob's private job or page text.
+      const adminListRes = await jobsRoute.GET(
+        new Request("http://127.0.0.1/api/managed/documents/jobs")
+      );
+      const adminListText = await adminListRes.text();
+      expect(adminListText).not.toContain(secretText);
+      expect(adminListText).not.toContain("batchProgress");
+
+      // Admin retry response must NEVER contain page text or `batchProgress`.
+      const adminRetryRes = await jobsRoute.POST(
+        new Request("http://127.0.0.1/api/managed/documents/jobs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "retry", jobId: privJob.id }),
+        })
+      );
+      expect(adminRetryRes.status).toBe(200);
+      const adminRetryText = await adminRetryRes.text();
+      expect(adminRetryText).not.toContain(secretText);
+      expect(adminRetryText).not.toContain("batchProgress");
+
+      // Admin cancel response must NEVER contain page text or `batchProgress`, and storage clears it!
+      const adminCancelRes = await jobsRoute.POST(
+        new Request("http://127.0.0.1/api/managed/documents/jobs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "cancel", jobId: privJob.id }),
+        })
+      );
+      expect(adminCancelRes.status).toBe(200);
+      const adminCancelText = await adminCancelRes.text();
+      expect(adminCancelText).not.toContain(secretText);
+      expect(adminCancelText).not.toContain("batchProgress");
+
+      const storedAfterCancel = await Effect.runPromise(
+        getDocumentJobEffect({ orgId: testSession.orgId, jobId: privJob.id, env: process.env })
+      );
+      expect(storedAfterCancel?.status).toBe("cancelled");
+      expect(storedAfterCancel?.batchProgress).toBeUndefined();
     } finally {
       if (prevHome === undefined) delete process.env.CLAWQL_HOME;
       else process.env.CLAWQL_HOME = prevHome;
