@@ -865,13 +865,13 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               })
             );
           }
-          const oauthEnv = env ?? process.env;
+          const stepEnv = env ?? process.env;
           let oauthTokensRevoked = 0;
           const warnings: UpstreamOAuthRevocationWarning[] = [];
           for (const orgId of job.orgIds) {
             const res = yield* revokeOrgUpstreamOAuthTokensBestEffortEffect({
               orgId,
-              env: oauthEnv,
+              env: stepEnv,
               fetchImpl,
             });
             oauthTokensRevoked += res.revokedCount;
