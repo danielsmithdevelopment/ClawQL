@@ -160,7 +160,7 @@ bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh --dry-run
 
 **Expected healthy output:** Lists `[dry-run]` plans for `ontologiql.com`, `www.ontologiql.com`, `docs.ontologiql.com`, `cloud.ontologiql.com`, `staging.ontologiql.com`, `cloud.clawql.com`, TLS `ssl=strict` + `websockets=on`, cache-bypass & no-rewriter rulesets on `cloud.ontologiql.com` / `staging.ontologiql.com`, and T41 `308` redirect ruleset on `clawql.com` / `docs.clawql.com` — ending with `Dry-run complete (no changes made)`.
 
-2. Save a pre-cutover DNS snapshot and apply (Daniel):
+2. Save a mandatory pre-cutover snapshot (DNS records by ID, existing rulesets, and TLS settings) and apply (Daniel — rulesets are merged non-destructively so pre-existing custom Cloudflare rules stay untouched):
 
 ```bash
 mkdir -p /tmp/ontologiql-dns-backups
@@ -294,6 +294,6 @@ bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
   --rollback "${DNS_SNAPSHOT}"
 ```
 
-**Expected healthy output:** Lists each restored DNS record across `ontologiql.com` and `clawql.com`, ending with `Rollback complete`.
+**Expected healthy output:** Deletes newly created DNS records by exact ID, restores modified/deleted DNS records (including multi-record sets sharing the same name), and restores the snapshotted Cloudflare rulesets and TLS/SSL settings across `ontologiql.com` and `clawql.com`, ending with `Rollback complete`.
 
 3. Expect propagation within one TTL window (5 minutes for DNS-only `ttl=300`, near-immediate for proxied records) and verify traffic resolves back to the previous target before closing the incident.

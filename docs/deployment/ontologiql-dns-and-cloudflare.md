@@ -130,6 +130,8 @@ bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh --dry-run
 
 ### Snapshot + Apply (Daniel only for production DNS cutover)
 
+`--apply` **requires** `--snapshot <file>` (it refuses to run without one). Before mutating Cloudflare, the script captures all existing DNS records (by exact Cloudflare record ID), existing Cloudflare cache/config/redirect rulesets, and existing TLS/SSL/WebSockets settings into the snapshot file, then merges only Ontologiql-managed rules (`ontologiql_managed_*` / `[ontologiql-managed:*]`) so all pre-existing custom Cloudflare rules stay untouched.
+
 ```bash
 mkdir -p /tmp/ontologiql-dns-backups
 bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
@@ -147,9 +149,11 @@ bash scripts/deploy/verify-ontologiql-edge.sh --staging-only
 bash scripts/deploy/verify-ontologiql-edge.sh
 ```
 
-### Undo DNS cutover (restore snapshot)
+### Undo DNS cutover (restore DNS records, rulesets, and TLS settings)
 
 ```bash
 bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
   --rollback /tmp/ontologiql-dns-backups/pre-cutover-<timestamp>.json
 ```
+
+`--rollback` deletes newly created DNS records by exact record ID, restores modified/deleted DNS records (including multiple records sharing the same name such as multiple `TXT`, `MX`, or `A` records), restores the snapshotted Cloudflare rulesets, and restores the snapshotted TLS/SSL/WebSockets settings.
