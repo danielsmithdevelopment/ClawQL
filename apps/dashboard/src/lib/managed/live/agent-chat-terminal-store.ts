@@ -45,6 +45,8 @@ export const AGENT_CHAT_TERMINAL_STATE_KIND = "agent-chat-terminal";
 export const AGENT_CHAT_TERMINAL_CHUNK_KIND = "agent-chat-terminal-chunk";
 export const AGENT_CHAT_TERMINAL_CLEANUP_KIND = "agent-chat-terminal-cleanup";
 export const MAX_HOSTED_TERMINAL_CHUNKS = 512;
+/** Orphan cleanup markers for a live (non-deleted) thread are removed after 5 minutes. */
+export const HOSTED_TERMINAL_CLEANUP_ORPHAN_TTL_MS = 5 * 60_000;
 
 const TERMINAL_CLEANUP_INDEX_PREFIX = "Dashboard/agent-chat-terminal-cleanup-index/";
 
@@ -350,9 +352,12 @@ export const clearHostedTerminalCleanupPendingEffect = (input: {
   });
 
 /**
- * True when the thread has a pending deletion/cleanup marker OR is already
- * marked `deletedAt` in the session journal. Checked both BEFORE and AFTER
- * writing terminal chunks/state to close concurrent thread-delete races.
+ * True when the thread itself is marked `deletedAt` in the session journal (or
+ * no longer exists in the journal while a cleanup marker is present).
+ *
+ * When a cleanup marker exists but the thread still exists and is NOT marked
+ * deleted (e.g. saving `deletedAt` failed after writing the marker), the marker
+ * is ignored so the live thread never drops new terminal output.
  */
 export const isHostedTerminalDeletedEffect = (input: {
   readonly orgId: string;
@@ -362,30 +367,35 @@ export const isHostedTerminalDeletedEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const sessionId = input.sessionId.trim();
+    const { getAgentChatSessionEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/agent-session-journal")
+    );
+    const loaded = yield* getAgentChatSessionEffect({
+      id: sessionId,
+      orgId: input.orgId,
+      env,
+      includeDeleted: true,
+    }).pipe(
+      Effect.map((session) => ({ ok: true as const, session })),
+      Effect.catch(() => Effect.succeed({ ok: false as const, session: null }))
+    );
+    if (!loaded.ok) {
+      return false;
+    }
+    if (loaded.session) {
+      return Boolean(loaded.session.deletedAt);
+    }
     const markerPath = yield* terminalCleanupPathEffect({
       orgId: input.orgId,
       sessionId,
       env,
     }).pipe(Effect.orElseSucceed(() => null));
-    if (markerPath) {
-      const marker = yield* Effect.tryPromise({
-        try: () => readJsonObjectFile(markerPath, env),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => null));
-      if (marker && marker.kind === AGENT_CHAT_TERMINAL_CLEANUP_KIND) {
-        return true;
-      }
-    }
-    const { getAgentChatSessionEffect } = yield* Effect.promise(
-      () => import("@/lib/managed/live/agent-session-journal")
-    );
-    const session = yield* getAgentChatSessionEffect({
-      id: sessionId,
-      orgId: input.orgId,
-      env,
-      includeDeleted: true,
+    if (!markerPath) return false;
+    const marker = yield* Effect.tryPromise({
+      try: () => readJsonObjectFile(markerPath, env),
+      catch: () => null,
     }).pipe(Effect.orElseSucceed(() => null));
-    return Boolean(session?.deletedAt);
+    return Boolean(marker && marker.kind === AGENT_CHAT_TERMINAL_CLEANUP_KIND);
   });
 
 function terminalChunkPathEffect(input: {
@@ -1327,15 +1337,21 @@ async function listLocalCleanupMarkersInDir(
 
 /**
  * Retry any pending terminal deletions whose cleanup marker is still present.
- * Removes a marker ONLY AFTER `deleteHostedTerminalDataEffect` succeeds; if
- * deletion fails again, leaves the marker intact for the next regular sweep.
+ *
+ * - If the thread IS marked deleted (or no longer exists in the journal):
+ *   deletes terminal chunks + state and removes the marker only on success.
+ * - If the thread still exists and is NOT marked deleted: NEVER deletes that
+ *   thread's terminal output; removes the stale orphan marker once it is at
+ *   least 5 minutes old (`HOSTED_TERMINAL_CLEANUP_ORPHAN_TTL_MS`).
  */
 export const sweepPendingTerminalCleanupsEffect = (input?: {
   readonly orgId?: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
 }): Effect.Effect<number, Error> =>
   Effect.gen(function* () {
     const env = input?.env ?? process.env;
+    const nowMs = (input?.now ?? new Date()).getTime();
     const filterOrg = input?.orgId?.trim() || null;
     const pending: PendingTerminalCleanupMarker[] = [];
 
@@ -1403,8 +1419,39 @@ export const sweepPendingTerminalCleanupsEffect = (input?: {
       }
     }
 
+    const { getAgentChatSessionEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/agent-session-journal")
+    );
+
     let cleaned = 0;
     for (const marker of pending) {
+      const loaded = yield* getAgentChatSessionEffect({
+        id: marker.sessionId,
+        orgId: marker.orgId,
+        env,
+        includeDeleted: true,
+      }).pipe(
+        Effect.map((session) => ({ ok: true as const, session })),
+        Effect.catch(() => Effect.succeed({ ok: false as const, session: null }))
+      );
+      if (!loaded.ok) {
+        continue;
+      }
+      if (loaded.session && !loaded.session.deletedAt) {
+        // Thread is still alive — never delete its terminal output. Remove stale orphan markers after 5 min.
+        const markerMs = Date.parse(marker.deletedAt);
+        if (
+          !Number.isFinite(markerMs) ||
+          nowMs - markerMs >= HOSTED_TERMINAL_CLEANUP_ORPHAN_TTL_MS
+        ) {
+          yield* clearHostedTerminalCleanupPendingEffect({
+            orgId: marker.orgId,
+            sessionId: marker.sessionId,
+            env,
+          }).pipe(Effect.orElseSucceed(() => false));
+        }
+        continue;
+      }
       const deleted = yield* deleteHostedTerminalDataEffect({
         orgId: marker.orgId,
         sessionId: marker.sessionId,
