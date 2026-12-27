@@ -1794,13 +1794,31 @@ export const uploadManagedMemoryFileEffect = (
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
+    const noteId = yield* Effect.tryPromise({
+      try: () => opaqueNoteIdForVaultPath({ vault, path: notePath }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
     yield* appendManagedAuditRuntimeEffect(
       {
         orgId,
         actor,
         action: "memory.upload",
-        outcome: `Uploaded ${filename} → ${notePath} (${originalPath})`,
+        outcome: `Uploaded document (noteId=${noteId})`,
         tone: details.needsTextRecognition ? "warn" : "ok",
+        noteId,
+        privateOwnerUserId:
+          upload.visibility === "private" ? upload.uploaderUserId || undefined : undefined,
+        privateItem: upload.visibility === "private" ? true : undefined,
+        details: {
+          noteId,
+          uploadId: upload.id,
+          visibility: upload.visibility ?? "org",
+          needsTextRecognition: details.needsTextRecognition,
+          ...(upload.visibility === "private" && upload.uploaderUserId
+            ? { ownerUserId: upload.uploaderUserId }
+            : {}),
+        },
       },
       env
     );
@@ -2095,6 +2113,8 @@ export const setManagedMemoryUploadLocalOnlyEffect = (input: {
         action: "memory.upload_local_only",
         outcome: `id=${noteId}; localOnly=${input.localOnly}`,
         tone: "ok",
+        noteId,
+        details: { noteId, localOnly: input.localOnly },
       },
       env
     );

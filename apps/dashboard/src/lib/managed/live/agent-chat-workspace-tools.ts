@@ -132,6 +132,12 @@ async function saveCommandResult(
   );
 }
 
+const WORKSPACE_TOOL_AUDIT_ACTION = {
+  setup: "agent_chat.setup",
+  check: "agent_chat.check",
+  shell: "agent_chat.shell",
+} as const;
+
 async function journalCommandInvocation(input: {
   readonly orgId: string;
   readonly sessionId: string;
@@ -148,9 +154,10 @@ async function journalCommandInvocation(input: {
         orgId: input.orgId,
         time: clockTime(),
         actor: input.actor,
-        action: `agent_chat.${input.kind}`,
+        action: WORKSPACE_TOOL_AUDIT_ACTION[input.kind],
         outcome: `About to run ${input.kind}: ${input.command}`.slice(0, 500),
         tone: "warn",
+        details: { sessionId: input.sessionId, kind: input.kind },
       },
     })
   );

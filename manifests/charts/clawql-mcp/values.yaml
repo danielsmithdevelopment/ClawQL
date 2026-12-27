@@ -1577,12 +1577,24 @@ dashboard:
     namespace: clawql
     secretName: clawql-provider-env
     deploymentName: clawql-mcp-http
+  serviceAccount:
+    # Dedicated console ServiceAccount, distinct from the gateway ServiceAccount so
+    # Vault Kubernetes auth binds `clawql-console` ONLY to console pods (T35-5).
+    create: true
+    automount: true
+    annotations: {}
+    name: ""
   vault:
     namespace: clawql
     pod: clawql-vault-0
     addr: http://127.0.0.1:8200
     mount: secret
     path: clawql/providers
+    # Dedicated console Vault Kubernetes auth role (bound to dashboard ServiceAccount only).
+    kubernetesAuth:
+      enabled: true
+      role: clawql-console
+      mount: kubernetes
   resources:
     requests:
       cpu: 100m

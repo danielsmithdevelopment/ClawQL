@@ -103,6 +103,14 @@ export const saveAgentChatMessageToMemoryEffect = (input: {
       return yield* Effect.fail(new Error(ingested.error || "Could not save note to memory"));
     }
 
+    const { opaqueNoteIdForVaultPath } = yield* Effect.promise(
+      () => import("clawql-memory/visibility/admin-private")
+    );
+    const noteId = yield* Effect.tryPromise({
+      try: () => opaqueNoteIdForVaultPath({ vault, path: ingested.path! }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+
     yield* appendManagedAuditChainEntryEffect({
       entry: {
         id: `aud_${randomBytes(8).toString("hex")}`,
@@ -110,8 +118,18 @@ export const saveAgentChatMessageToMemoryEffect = (input: {
         time: clockTime(),
         actor: input.actor,
         action: "agent_chat.save_to_memory",
-        outcome: `session=${session.id}; path=${ingested.path}; visibility=${visibility}; localOnly=${isLocalOnly}`,
+        outcome: `Saved note (noteId=${noteId}); session=${session.id}; visibility=${visibility}; localOnly=${isLocalOnly}`,
         tone: "ok",
+        noteId,
+        privateOwnerUserId: visibility === "private" ? ownerUserId || undefined : undefined,
+        privateItem: visibility === "private" ? true : undefined,
+        details: {
+          noteId,
+          sessionId: session.id,
+          visibility,
+          localOnly: isLocalOnly,
+          ...(visibility === "private" && ownerUserId ? { ownerUserId } : {}),
+        },
       },
       env,
     }).pipe(Effect.catch(() => Effect.void));
