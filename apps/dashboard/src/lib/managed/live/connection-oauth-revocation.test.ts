@@ -90,7 +90,7 @@ describe("upstream OAuth token revocation (T35 Decision 11)", () => {
         auth: headers.get("authorization") ?? undefined,
         body: typeof init?.body === "string" ? init.body : undefined,
       });
-      if (String(input).includes("slack.com")) {
+      if (new URL(String(input)).hostname === "slack.com") {
         return new Response(JSON.stringify({ ok: true, revoked: true }), { status: 200 });
       }
       return new Response(null, { status: 204 });
