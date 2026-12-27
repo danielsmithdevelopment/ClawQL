@@ -11,10 +11,9 @@
  * - When no outer sandbox is active (e.g. Linux without an outer wrapper),
  *   Chromium MUST run with its own built-in sandbox enabled (never `--no-sandbox`).
  */
-import { constants } from "node:fs";
-import { accessSync } from "node:fs";
+import { accessSync, constants, existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 export type PreviewBrowserSandboxMode =
   "outer_seatbelt_loopback_only" | "outer_wrapper" | "browser_sandbox" | "refused";
@@ -97,6 +96,36 @@ function escapeSeatbeltLiteral(value: string): string {
   return value.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
 }
 
+/**
+ * Canonicalize a path for macOS Seatbelt `(subpath ...)` rules.
+ * On macOS, `mktemp` returns `/var/folders/...` which resolves via symlink to
+ * `/private/var/folders/...`; Seatbelt matches against the canonical realpath,
+ * so unresolved symlink paths would fail to match. When the leaf does not exist
+ * yet, resolves the deepest existing ancestor with `realpathSync` and re-joins
+ * the remaining path segments.
+ */
+export function canonicalizeSeatbeltPath(targetPath: string): string {
+  const abs = resolve(targetPath);
+  const trailing: string[] = [];
+  let cursor = abs;
+  while (true) {
+    if (existsSync(cursor)) {
+      let realAncestor: string;
+      try {
+        realAncestor = realpathSync(cursor);
+      } catch {
+        realAncestor = cursor;
+      }
+      return trailing.length > 0 ? join(realAncestor, ...trailing.reverse()) : realAncestor;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return abs;
+    const segment = cursor.slice(parent.endsWith("/") ? parent.length : parent.length + 1);
+    if (segment) trailing.push(segment);
+    cursor = parent;
+  }
+}
+
 function normalizePorts(ports?: readonly number[]): readonly number[] {
   if (!ports || ports.length === 0) return [];
   const unique = new Set<number>();
@@ -111,17 +140,25 @@ function normalizePorts(ports?: readonly number[]): readonly number[] {
 
 /**
  * Build a macOS Seatbelt (SBPL) profile for the preview browser:
+ * - Canonicalizes `profileDir` and `homeDir` via `realpathSync` so `/var` -> `/private/var`
+ *   symlinks on macOS always match Seatbelt's kernel path checks.
  * - Denies writes everywhere except the fresh empty profile directory and temp dirs.
  * - Denies reading customer secrets and customer browser profiles (zero customer cookies).
- * - Denies ALL network access except loopback (`localhost` / `127.0.0.1`) on this computer.
+ * - Denies ALL network access except loopback (`localhost`) on this computer.
+ *
+ * NOTE: macOS Seatbelt network rules are fixed at Chromium launch time and cannot be
+ * hot-reloaded when a dev server starts later on a new port. Therefore, the dynamic
+ * per-session request filter in `HostedBrowserSession` (`hostedBrowserRequestAllowed`
+ * with dynamically updated `allowedLoopbackPorts` across main page, subframes, popups,
+ * and workers) is the primary control for per-worktree loopback port isolation.
  */
 export function buildPreviewBrowserSeatbeltProfile(input: {
   readonly profileDir: string;
   readonly homeDir?: string;
   readonly allowedLoopbackPorts?: readonly number[];
 }): string {
-  const profileAbs = resolve(input.profileDir);
-  const realHome = resolve(input.homeDir ?? homedir());
+  const profileAbs = canonicalizeSeatbeltPath(input.profileDir);
+  const realHome = canonicalizeSeatbeltPath(input.homeDir ?? homedir());
   const ports = normalizePorts(input.allowedLoopbackPorts);
 
   const deniedReads = PREVIEW_SEATBELT_DENIED_HOME_SUBPATHS.map((rel) => {

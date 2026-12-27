@@ -2,9 +2,16 @@
 set -euo pipefail
 
 # T42d macOS Seatbelt + Chromium preview browser verification script.
-# Invokes the REAL shipped `buildPreviewBrowserSeatbeltProfile()` from `clawql-agents`
-# (never a copy of the rules) and verifies filesystem, loopback-port, external-egress,
-# and non-nested Chromium invariants under `/usr/bin/sandbox-exec`.
+# Invokes the REAL shipped `resolveHostedChromiumPath()` and
+# `buildPreviewBrowserSeatbeltProfile()` from `clawql-agents` (never copies
+# of the browser list or rules) and verifies filesystem, loopback-port,
+# external-egress, and non-nested Chromium invariants under `/usr/bin/sandbox-exec`.
+#
+# NOTE: macOS Seatbelt network rules are fixed at Chromium launch time and cannot
+# be hot-reloaded when a dev server starts later on a new port. Therefore, the
+# dynamic CDP Fetch request filter in `HostedBrowserSession` (`allowedLoopbackPorts`
+# enforced across main page, subframes, popups, and Web/Service Workers) is the
+# primary control for per-worktree loopback port isolation at runtime.
 
 if [ "$(uname -s)" != "Darwin" ]; then
   echo "SKIP: macOS Seatbelt preview check runs only on Darwin."
@@ -25,22 +32,16 @@ if [ ! -f "$AGENTS_DIST" ]; then
   (cd "$REPO_ROOT" && npm run build -w clawql-agents)
 fi
 
-CHROME_BIN="${CLAWQL_AGENT_CHAT_CHROMIUM:-}"
-if [ -z "$CHROME_BIN" ]; then
-  for candidate in \
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-    "/Applications/Chromium.app/Contents/MacOS/Chromium" \
-    "$(command -v google-chrome || true)" \
-    "$(command -v chromium || true)"; do
-    if [ -n "$candidate" ] && [ -x "$candidate" ]; then
-      CHROME_BIN="$candidate"
-      break
-    fi
-  done
-fi
+# Resolve Chrome/Chromium via the REAL shipped resolveHostedChromiumPath() function.
+CHROME_BIN="$(node --input-type=module -e '
+  import { pathToFileURL } from "node:url";
+  const mod = await import(pathToFileURL(process.argv[1]).href);
+  const found = await mod.resolveHostedChromiumPath(process.env);
+  if (found) process.stdout.write(found);
+' "$AGENTS_DIST")"
 
 if [ -z "$CHROME_BIN" ]; then
-  echo "FAIL: No Chrome/Chromium binary found (set CLAWQL_AGENT_CHAT_CHROMIUM)." >&2
+  echo "FAIL: resolveHostedChromiumPath() found no Chrome/Chromium binary (set CLAWQL_AGENT_CHAT_CHROMIUM or install Google Chrome / Chromium in /Applications or ~/Applications)." >&2
   exit 1
 fi
 

@@ -179,6 +179,7 @@ export {
   PreviewSandboxInvariantError,
   assertPreviewBrowserSandboxInvariant,
   buildPreviewBrowserSeatbeltProfile,
+  canonicalizeSeatbeltPath,
   isMacOsSandboxExecAvailable,
   resolvePreviewBrowserSandboxPlan,
 } from "./preview-sandbox.js";
@@ -279,6 +280,8 @@ export {
   closeHostedBrowser,
   getOrStartHostedBrowser,
   hostedBrowserRegistry,
+  hostedBrowserRequestAllowed,
+  macOsChromiumBundleCandidates,
   CHROMIUM_UNAVAILABLE_SKIP,
   resolveHostedChromiumPath,
 } from "./hosted-browser.js";
@@ -287,6 +290,7 @@ export type {
   HostedBrowserFrame,
   HostedBrowserInput,
   HostedBrowserStatus,
+  ResolveHostedChromiumOptions,
 } from "./hosted-browser.js";
 export {
   discoverSessionListenPorts,

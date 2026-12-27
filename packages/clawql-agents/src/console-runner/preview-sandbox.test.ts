@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,6 +11,7 @@ import {
   PreviewSandboxInvariantError,
   assertPreviewBrowserSandboxInvariant,
   buildPreviewBrowserSeatbeltProfile,
+  canonicalizeSeatbeltPath,
   resolvePreviewBrowserSandboxPlan,
 } from "./preview-sandbox.js";
 import { parseLsofListenOutput } from "./port-discovery.js";
@@ -70,16 +72,55 @@ describe("T42d preview browser sandbox policy and invariant", () => {
     expect(profile).not.toContain('(allow network-outbound (remote ip "*"))');
   });
 
-  it("Mac check script invokes the real shipped buildPreviewBrowserSeatbeltProfile() instead of duplicating rules", () => {
+  it("canonicalizes symlinked profileDir and homeDir via realpathSync (e.g. macOS /var -> /private/var)", () => {
+    const base = mkdtempSync(join(tmpdir(), "clawql-sb-realpath-"));
+    try {
+      const realPrivateVar = join(base, "private", "var", "folders", "abc");
+      const realHome = join(base, "real-users", "alice");
+      mkdirSync(realPrivateVar, { recursive: true });
+      mkdirSync(realHome, { recursive: true });
+
+      const symlinkedVar = join(base, "var");
+      const symlinkedHome = join(base, "home-link");
+      symlinkSync(join(base, "private", "var"), symlinkedVar);
+      symlinkSync(realHome, symlinkedHome);
+
+      // Test both an existing symlinked dir and a not-yet-created leaf inside a symlinked ancestor.
+      const symlinkedProfileDir = join(symlinkedVar, "folders", "abc", "new-preview-profile");
+      const expectedCanonicalProfile = join(realpathSync(realPrivateVar), "new-preview-profile");
+      const expectedCanonicalHome = realpathSync(realHome);
+
+      expect(canonicalizeSeatbeltPath(symlinkedProfileDir)).toBe(expectedCanonicalProfile);
+      expect(canonicalizeSeatbeltPath(symlinkedHome)).toBe(expectedCanonicalHome);
+
+      const profile = buildPreviewBrowserSeatbeltProfile({
+        profileDir: symlinkedProfileDir,
+        homeDir: symlinkedHome,
+      });
+      expect(profile).toContain(`(allow file-read* (subpath "${expectedCanonicalProfile}"))`);
+      expect(profile).toContain(`(allow file-write* (subpath "${expectedCanonicalProfile}"))`);
+      expect(profile).toContain(
+        `(deny file-read* (subpath "${join(expectedCanonicalHome, ".ClawQL/runner")}"))`
+      );
+      expect(profile).not.toContain(symlinkedProfileDir);
+      expect(profile).not.toContain(symlinkedHome);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("Mac check script invokes the real shipped resolveHostedChromiumPath() and buildPreviewBrowserSeatbeltProfile()", () => {
     const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../../../..");
     const script = readFileSync(
       join(repoRoot, "scripts/ops/ontologiql-preview-mac-check.sh"),
       "utf8"
     );
+    expect(script).toContain("resolveHostedChromiumPath");
     expect(script).toContain("buildPreviewBrowserSeatbeltProfile");
     expect(script).toContain("UNLISTED_PORT");
     expect(script).toContain("1.1.1.1");
     expect(script).not.toContain("(deny file-write*)");
+    expect(script).not.toContain('"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"');
   });
 
   it("uses non-nested outer Seatbelt with loopback-only network on macOS when sandbox-exec is available", () => {

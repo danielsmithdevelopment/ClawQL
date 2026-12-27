@@ -92,7 +92,29 @@ export function hostedBrowserPort(url: URL): number {
 /** Non-loopback names do not resolve. IP literals still need the request interceptor. */
 export const HOSTED_BROWSER_RESOLVER_RULES = "MAP * ~NOTFOUND, EXCLUDE 127.0.0.1";
 
-export function hostedBrowserRequestAllowed(raw: string): boolean {
+function normalizeAllowedLoopbackPorts(ports: readonly number[]): Set<number> {
+  const out = new Set<number>();
+  for (const raw of ports) {
+    const port = Math.floor(raw);
+    if (Number.isFinite(port) && port >= 1 && port <= 65535) {
+      out.add(port);
+    }
+  }
+  return out;
+}
+
+/**
+ * Request filter enforced across the main page, subframes, popups, and Web/Service Workers.
+ *
+ * NOTE: macOS Seatbelt network rules are fixed at Chromium launch time, so this dynamic
+ * CDP `Fetch` request filter with per-worktree `allowedLoopbackPorts` is the primary
+ * control preventing a preview page (or its popups/workers) from reaching unrelated local
+ * ports (databases, Ollama, other projects) on the customer's computer.
+ */
+export function hostedBrowserRequestAllowed(
+  raw: string,
+  allowedLoopbackPorts?: ReadonlySet<number> | readonly number[] | null
+): boolean {
   const value = raw.trim();
   if (
     value === "about:blank" ||
@@ -103,7 +125,14 @@ export function hostedBrowserRequestAllowed(raw: string): boolean {
     return true;
   }
   try {
-    confineHostedBrowserUrl(value);
+    const confined = confineHostedBrowserUrl(value);
+    if (allowedLoopbackPorts != null) {
+      const port = hostedBrowserPort(confined);
+      if (allowedLoopbackPorts instanceof Set) {
+        return allowedLoopbackPorts.has(port);
+      }
+      return (allowedLoopbackPorts as readonly number[]).includes(port);
+    }
     return true;
   } catch {
     return false;
@@ -293,29 +322,52 @@ class CdpClient {
   }
 }
 
+export function macOsChromiumBundleCandidates(homeDir: string = homedir()): readonly string[] {
+  return [
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    join(homeDir, "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    join(homeDir, "Applications/Chromium.app/Contents/MacOS/Chromium"),
+  ];
+}
+
+export type ResolveHostedChromiumOptions = {
+  readonly platform?: NodeJS.Platform;
+  readonly homeDir?: string;
+  readonly isExecutable?: (path: string) => Promise<boolean>;
+};
+
+async function defaultIsExecutable(candidate: string): Promise<boolean> {
+  try {
+    await access(candidate, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveHostedChromiumPath(
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: ResolveHostedChromiumOptions
 ): Promise<string | null> {
+  const isExec = options?.isExecutable ?? defaultIsExecutable;
   const override = env.CLAWQL_AGENT_CHAT_CHROMIUM?.trim();
   if (override) {
-    try {
-      await access(override, constants.X_OK);
-      return override;
-    } catch {
-      return null;
-    }
+    return (await isExec(override)) ? override : null;
   }
   const names = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome"];
   const dirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
   for (const dir of dirs) {
     for (const name of names) {
       const candidate = join(dir, name);
-      try {
-        await access(candidate, constants.X_OK);
-        return candidate;
-      } catch {
-        // Keep looking.
-      }
+      if (await isExec(candidate)) return candidate;
+    }
+  }
+  const platform = options?.platform ?? process.platform;
+  if (platform === "darwin") {
+    const home = options?.homeDir ?? (env.HOME?.trim() || homedir());
+    for (const candidate of macOsChromiumBundleCandidates(home)) {
+      if (await isExec(candidate)) return candidate;
     }
   }
   return null;
@@ -324,12 +376,17 @@ export async function resolveHostedChromiumPath(
 /** Suite skip reason when no Chromium binary resolves. Launch failure is not absence. */
 export const CHROMIUM_UNAVAILABLE_SKIP = "skipped: no Chromium available";
 
-function continueOrBlockPausedRequest(cdp: CdpClient, params: CdpResult, sessionId?: string): void {
+function continueOrBlockPausedRequest(
+  cdp: CdpClient,
+  params: CdpResult,
+  allowedLoopbackPorts: ReadonlySet<number> | null,
+  sessionId?: string
+): void {
   const requestId = typeof params.requestId === "string" ? params.requestId : "";
   const request = params.request as { url?: string } | undefined;
   const target = typeof request?.url === "string" ? request.url : "";
   if (!requestId) return;
-  if (hostedBrowserRequestAllowed(target)) {
+  if (hostedBrowserRequestAllowed(target, allowedLoopbackPorts)) {
     void cdp.send("Fetch.continueRequest", { requestId }, sessionId).catch(() => undefined);
     return;
   }
@@ -427,6 +484,7 @@ export class HostedBrowserSession {
   private profileDir: string | null = null;
   private unavailableReason: string | null = null;
   private currentSandboxMode: PreviewBrowserSandboxMode = "browser_sandbox";
+  private allowedLoopbackPorts: Set<number> | null = null;
   private currentViewport: { width: number; height: number } = {
     width: HOSTED_BROWSER_VIEWPORT.width,
     height: HOSTED_BROWSER_VIEWPORT.height,
@@ -448,6 +506,15 @@ export class HostedBrowserSession {
 
   get sandboxMode(): PreviewBrowserSandboxMode {
     return this.currentSandboxMode;
+  }
+
+  /** Dynamically update the allowed loopback ports enforced by the CDP Fetch request filter. */
+  setAllowedLoopbackPorts(ports: readonly number[]): void {
+    this.allowedLoopbackPorts = normalizeAllowedLoopbackPorts(ports);
+  }
+
+  getAllowedLoopbackPorts(): readonly number[] | null {
+    return this.allowedLoopbackPorts ? [...this.allowedLoopbackPorts].sort((a, b) => a - b) : null;
   }
 
   status(): HostedBrowserStatus {
@@ -481,6 +548,10 @@ export class HostedBrowserSession {
       ? (envOrOptions as HostedBrowserStartOptions)
       : { env: envOrOptions as NodeJS.ProcessEnv };
     const env = startOpts.env ?? process.env;
+
+    if (startOpts.allowedLoopbackPorts !== undefined) {
+      this.allowedLoopbackPorts = normalizeAllowedLoopbackPorts(startOpts.allowedLoopbackPorts);
+    }
 
     if (startOpts.viewport) {
       this.currentViewport = {
@@ -523,10 +594,13 @@ export class HostedBrowserSession {
     ]);
 
     const realHome = env.HOME?.trim() || homedir();
+    // macOS Seatbelt network rules are fixed at Chromium launch time, so Seatbelt restricts
+    // network egress strictly to loopback (`localhost:*`) while the dynamic CDP Fetch request
+    // filter (`this.allowedLoopbackPorts`) enforces per-worktree loopback port isolation across
+    // the main page, subframes, popups, and Web/Service Workers as dev servers come and go.
     const sandboxPlan = resolvePreviewBrowserSandboxPlan({
       profileDir,
       homeDir: realHome,
-      allowedLoopbackPorts: startOpts.allowedLoopbackPorts,
       platform: startOpts.platform,
       sandboxExecAvailable: startOpts.sandboxExecAvailable,
       outerWrapper: startOpts.outerSandbox ?? null,
@@ -619,13 +693,13 @@ export class HostedBrowserSession {
       await cdp.send("DOM.enable");
       cdp.onEvent((method, params) => {
         if (method !== "Fetch.requestPaused") return;
-        continueOrBlockPausedRequest(cdp, params);
+        continueOrBlockPausedRequest(cdp, params, this.allowedLoopbackPorts);
       });
       await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
       let attachChain = Promise.resolve();
       browserCdp.onEvent((method, params, sessionId) => {
         if (method === "Fetch.requestPaused") {
-          continueOrBlockPausedRequest(browserCdp, params, sessionId);
+          continueOrBlockPausedRequest(browserCdp, params, this.allowedLoopbackPorts, sessionId);
           return;
         }
         if (method !== "Target.attachedToTarget") return;
@@ -712,6 +786,12 @@ export class HostedBrowserSession {
   async navigate(url: string): Promise<HostedBrowserStatus> {
     const cdp = this.requireCdp();
     const parsed = confineHostedBrowserUrl(url);
+    if (
+      this.allowedLoopbackPorts !== null &&
+      !this.allowedLoopbackPorts.has(hostedBrowserPort(parsed))
+    ) {
+      throw new Error(BROWSER_NAVIGATION_REFUSED);
+    }
     await cdp.send("Page.navigate", { url: parsed.toString() });
     await this.waitForLoad();
     try {
@@ -747,11 +827,17 @@ export class HostedBrowserSession {
     return typeof value === "string" && value.trim() ? value.trim() : null;
   }
 
-  /** Refuse a frame or capture after the page left loopback, including by redirect. */
+  /** Refuse a frame or capture after the page left loopback or an allowed port, including by redirect. */
   async assertLoopbackLocation(): Promise<void> {
     const href = await this.readLocation();
     if (!href || href === "about:blank") return;
-    confineHostedBrowserUrl(href);
+    const confined = confineHostedBrowserUrl(href);
+    if (
+      this.allowedLoopbackPorts !== null &&
+      !this.allowedLoopbackPorts.has(hostedBrowserPort(confined))
+    ) {
+      throw new Error(BROWSER_NAVIGATION_REFUSED);
+    }
   }
 
   private async waitForLoad(): Promise<void> {

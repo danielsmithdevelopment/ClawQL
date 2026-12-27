@@ -90,6 +90,7 @@ export type PreviewBrowserSessionLike = {
   readonly profileDirPath?: string | null;
   status(): HostedBrowserStatus;
   start(options?: HostedBrowserStartOptions): Promise<HostedBrowserStatus>;
+  setAllowedLoopbackPorts?(ports: readonly number[]): void;
   navigate(url: string): Promise<HostedBrowserStatus>;
   resize(width: number, height: number): Promise<HostedBrowserStatus>;
   frame(options?: { readonly maxBytes?: number }): Promise<HostedBrowserFrame>;
@@ -527,6 +528,10 @@ export function createRunnerPreviewManager(
       excludePorts: options.excludePorts,
     });
     const mergedPorts = sanitizePorts(discovered.length > 0 ? discovered : osDevStatus.ports);
+    // Dynamically keep the active browser's per-worktree allowed loopback ports in sync.
+    if (input.browserEntry && input.browserEntry.browser.running) {
+      input.browserEntry.browser.setAllowedLoopbackPorts?.(mergedPorts.map((row) => row.port));
+    }
     if (liveDevEntry && mergedPorts[0]?.port) {
       liveDevEntry.port = mergedPorts[0].port;
     }
@@ -653,11 +658,18 @@ export function createRunnerPreviewManager(
         browsers.delete(input.sessionId);
       }
 
+      const initialDiscovered = await discoverPorts({
+        workspaceRoot: input.workspaceRoot,
+        excludePorts: options.excludePorts,
+      });
+      const initialAllowedPorts = initialDiscovered.map((row) => row.port);
+
       const browser = createBrowser(input.sessionId);
       const started = await browser.start({
         env,
         profileParentDir: resolveProfileParentDir(),
         outerSandbox: options.outerBrowserSandbox ?? null,
+        allowedLoopbackPorts: initialAllowedPorts,
         viewport,
       });
       if (!started.available || !started.running) {
@@ -729,6 +741,17 @@ export function createRunnerPreviewManager(
       const now = nowMs();
       const nowIso = new Date(now).toISOString();
       const ports = sanitizePorts(started.ports);
+      const liveBrowser = browsers.get(input.sessionId);
+      if (liveBrowser && liveBrowser.browser.running) {
+        const discoveredNow = await discoverPorts({
+          workspaceRoot: input.workspaceRoot,
+          excludePorts: options.excludePorts,
+        });
+        const allowedPorts = [
+          ...new Set([...ports.map((row) => row.port), ...discoveredNow.map((row) => row.port)]),
+        ];
+        liveBrowser.browser.setAllowedLoopbackPorts?.(allowedPorts);
+      }
       const entry: ManagedDevServerEntry = {
         sessionId: input.sessionId,
         workspaceRoot: input.workspaceRoot,
@@ -780,6 +803,7 @@ export function createRunnerPreviewManager(
         workspaceRoot: input.workspaceRoot,
         excludePorts: options.excludePorts,
       });
+      entry.browser.setAllowedLoopbackPorts?.(ports.map((row) => row.port));
       const targetPort = hostedBrowserPort(confined);
       if (!ports.some((row) => row.port === targetPort)) {
         throw new Error(
