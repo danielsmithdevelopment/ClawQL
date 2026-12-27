@@ -13,6 +13,7 @@
 - HTTP `/events` door into this package (catalog, subscriptions, SSE CloudEvents, inbound GitHub/Stripe/Figma). Same store as MCP JSON-RPC; redact before stream/NATS publish; `Nats-Msg-Id` = event id.
 - Inbound webhooks label `source: inbound:{provider}` + `untrusted: true` and **opt-in only** via `arguments.source` — existing `stream.changed` projection subscribers never receive GitHub/Stripe/Figma by default.
 - Managed multi-replica: `EventStreamPublisher` → JetStream is required (`CLAWQL_EVENTS_REQUIRE_JETSTREAM` / managed surface); webhook workers use queue group `clawql-events-webhook`.
+- Webhook deliveries carry their own random `webhook-id` (`msg_…`), kept across retries, instead of the `eventId`. A receiver with two matching subscriptions no longer drops the second as a duplicate.
 
 ## 0.1.0
 

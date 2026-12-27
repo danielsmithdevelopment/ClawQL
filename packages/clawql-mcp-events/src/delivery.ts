@@ -134,6 +134,9 @@ export function sendSignedEvent(
     const maxAttempts = opts?.maxAttempts ?? 5;
     const baseDelayMs = opts?.baseDelayMs ?? 200;
     let lastStatus = 0;
+    // One id per message (this event on this subscription), kept across retries. Not the
+    // eventId: other subscriptions share it, and receivers deduplicate on webhook-id.
+    const msgId = `msg_${randomBytes(16).toString("hex")}`;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const signedAt = new Date();
@@ -143,13 +146,13 @@ export function sendSignedEvent(
         Date.parse(subscription.previousSecretExpiresAt) > Date.now()
           ? subscription.previousSecret
           : undefined;
-      const signature = dualSign(subscription.secret, previousOk, event.eventId, signedAt, body);
+      const signature = dualSign(subscription.secret, previousOk, msgId, signedAt, body);
 
       const result = yield* webhookPostJson(
         webhookFetch,
         subscription.url,
         {
-          "webhook-id": event.eventId,
+          "webhook-id": msgId,
           "webhook-timestamp": String(Math.floor(signedAt.getTime() / 1000)),
           "webhook-signature": signature,
           "X-MCP-Subscription-Id": subscription.id,
