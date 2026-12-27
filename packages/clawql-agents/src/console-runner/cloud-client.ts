@@ -346,6 +346,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
             files: true,
             rewind: true,
             diffs: true,
+            pullRequests: true,
           },
         }),
       });

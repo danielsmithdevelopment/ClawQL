@@ -44,6 +44,11 @@ import {
 } from "./runner-files.js";
 import { SafeGitError } from "./safe-git.js";
 import {
+  prepareWorktreePullRequest,
+  pushWorktreeBranch,
+  scrubGitSecrets,
+} from "./runner-pr-push.js";
+import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   RUNNER_CONTROL_ENVELOPE_MAX_BYTES,
   RUNNER_CONTROL_ERROR_MAX_CHARS,
@@ -223,7 +228,7 @@ function sha256Text(text: string): string {
 }
 
 function safeErrorText(message: string): string {
-  const scrubbed = redactRunnerControlSecrets(message).trim();
+  const scrubbed = redactRunnerControlSecrets(scrubGitSecrets(message)).trim();
   const text = scrubbed || "Control failed on your computer.";
   return text.slice(0, RUNNER_CONTROL_ERROR_MAX_CHARS);
 }
@@ -739,6 +744,43 @@ export async function handleRunnerControlInvoke(
         );
       case "workspace.diff":
         return buildSuccessResult(requestId, workspaceDiff(session, command, env), meta);
+      case "pull_request.prepare":
+        if (session.turnWorking) {
+          throw new Error("Stop the turn before preparing a pull request.");
+        }
+        return buildSuccessResult(
+          requestId,
+          prepareWorktreePullRequest({
+            sessionId: session.sessionId,
+            workspaceRoot: session.workspaceRoot,
+            branch: command.branch,
+            commitMessage: command.commitMessage,
+            baseBranch: command.baseBranch ?? null,
+            expectedRepository: command.expectedRepository ?? null,
+            env,
+          }),
+          meta
+        );
+      case "pull_request.push":
+        if (session.turnWorking) {
+          throw new Error("Stop the turn before pushing a pull request.");
+        }
+        return buildSuccessResult(
+          requestId,
+          pushWorktreeBranch({
+            sessionId: session.sessionId,
+            workspaceRoot: session.workspaceRoot,
+            branch: command.branch,
+            commitHash: command.commitHash,
+            treeHash: command.treeHash,
+            baseBranch: command.baseBranch ?? null,
+            expectedRepository: command.expectedRepository ?? null,
+            expectedFiles: command.expectedFiles,
+            expectedSkippedSymlinks: command.expectedSkippedSymlinks,
+            env,
+          }),
+          meta
+        );
       default:
         return controlErrorResult(requestId, "Unsupported control command.");
     }

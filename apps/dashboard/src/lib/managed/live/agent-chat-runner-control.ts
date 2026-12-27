@@ -121,7 +121,7 @@ const commandEnvelope = (
 });
 
 function requiredRunnerCapability(command: RunnerControlCommand): {
-  readonly key: "files" | "rewind" | "diffs";
+  readonly key: "files" | "rewind" | "diffs" | "pullRequests";
   readonly label: string;
 } | null {
   switch (command.kind) {
@@ -130,6 +130,9 @@ function requiredRunnerCapability(command: RunnerControlCommand): {
       return { key: "rewind", label: "rewind" };
     case "workspace.diff":
       return { key: "diffs", label: "workspace diffs" };
+    case "pull_request.prepare":
+    case "pull_request.push":
+      return { key: "pullRequests", label: "pull requests" };
     case "workspace.files.list":
     case "workspace.file.read":
     case "workspace.file.write":

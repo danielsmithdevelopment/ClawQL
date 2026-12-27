@@ -187,6 +187,42 @@ export type WorkspaceDiffControlCommand = {
   readonly hideWhitespace?: boolean;
 };
 
+export const PullRequestPrepareControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("pull_request.prepare"),
+  branch: Schema.String,
+  commitMessage: Schema.String,
+  baseBranch: Schema.optionalKey(Schema.String),
+  expectedRepository: Schema.optionalKey(Schema.String),
+});
+export type PullRequestPrepareControlCommand = {
+  readonly kind: "pull_request.prepare";
+  readonly branch: string;
+  readonly commitMessage: string;
+  readonly baseBranch?: string;
+  readonly expectedRepository?: string;
+};
+
+export const PullRequestPushControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("pull_request.push"),
+  branch: Schema.String,
+  commitHash: Schema.String,
+  treeHash: Schema.String,
+  baseBranch: Schema.optionalKey(Schema.String),
+  expectedRepository: Schema.optionalKey(Schema.String),
+  expectedFiles: Schema.Array(Schema.String),
+  expectedSkippedSymlinks: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type PullRequestPushControlCommand = {
+  readonly kind: "pull_request.push";
+  readonly branch: string;
+  readonly commitHash: string;
+  readonly treeHash: string;
+  readonly baseBranch?: string;
+  readonly expectedRepository?: string;
+  readonly expectedFiles: readonly string[];
+  readonly expectedSkippedSymlinks?: readonly string[];
+};
+
 export const RunnerControlCommandSchema = Schema.Union([
   WorkspaceFilesListControlCommandSchema,
   WorkspaceFileReadControlCommandSchema,
@@ -195,6 +231,8 @@ export const RunnerControlCommandSchema = Schema.Union([
   CheckpointPreviewControlCommandSchema,
   CheckpointRewindControlCommandSchema,
   WorkspaceDiffControlCommandSchema,
+  PullRequestPrepareControlCommandSchema,
+  PullRequestPushControlCommandSchema,
 ]);
 export type RunnerControlCommand =
   | WorkspaceFilesListControlCommand
@@ -203,7 +241,9 @@ export type RunnerControlCommand =
   | GitAcceptConfigControlCommand
   | CheckpointPreviewControlCommand
   | CheckpointRewindControlCommand
-  | WorkspaceDiffControlCommand;
+  | WorkspaceDiffControlCommand
+  | PullRequestPrepareControlCommand
+  | PullRequestPushControlCommand;
 
 export const CheckpointCreatedEventSchema = Schema.Struct({
   type: Schema.Literal("checkpoint.created"),

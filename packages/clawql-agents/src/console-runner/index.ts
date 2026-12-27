@@ -17,6 +17,8 @@ export {
   PermissionOutcomeSchema,
   PolicyDecisionSchema,
   PolicyOutcomeSchema,
+  PullRequestPrepareControlCommandSchema,
+  PullRequestPushControlCommandSchema,
   RUNNER_CONTROL_ENVELOPE_MAX_BYTES,
   RUNNER_CONTROL_ERROR_MAX_CHARS,
   RUNNER_CONTROL_FILE_MAX_BYTES,
@@ -59,6 +61,8 @@ export type {
   PermissionOutcome,
   PolicyDecision,
   PolicyOutcome,
+  PullRequestPrepareControlCommand,
+  PullRequestPushControlCommand,
   RunnerControlCommand,
   RunnerKind,
   RunnerToConsoleEnvelope,
@@ -118,6 +122,22 @@ export type {
   RunnerRewindPreviewFile,
   RunnerRewindPreviewResult,
 } from "./git-checkpoint.js";
+export {
+  parseGithubRepoFromRemoteUrl,
+  prepareWorktreePullRequest,
+  pushWorktreeBranch,
+  resolveRemoteBaseCommitFromPushUrl,
+  resolveValidatedOriginPushUrl,
+  scrubGitSecrets,
+  validatePushBranchName,
+} from "./runner-pr-push.js";
+export type {
+  PrepareWorktreePullRequestInput,
+  PrepareWorktreePullRequestResult,
+  PushWorktreeBranchInput,
+  PushWorktreeBranchResult,
+  ValidatedOriginPushUrl,
+} from "./runner-pr-push.js";
 
 export { CONFORMANCE_FIXTURES, assertConformanceFixtureRoundTrips } from "./conformance.js";
 export {
@@ -227,7 +247,9 @@ export {
   loadStoredWorktreeRecordEffect,
   projectDisplayName,
   readSessionWorktreeRecord,
+  readThreadOwnedBranches,
   readWorktreeRecord,
+  rememberThreadOwnedBranch,
   runnerHome,
   saveWorktreeRecord,
   worktreeRecordPath,
