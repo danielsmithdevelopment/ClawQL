@@ -55,7 +55,10 @@ import {
   failNextHostedTerminalDeleteForTests,
   readHostedTerminalChunksAfterEffect,
 } from "@/lib/managed/live/agent-chat-terminal-store";
-import { deleteAgentChatSessionEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
+import {
+  deleteAgentChatSessionEffect,
+  failNextDeleteSessionJournalSaveForTests,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
   appendAgentChatMessage,
@@ -298,6 +301,10 @@ export type TwoServerWorkerCall =
     }
   | {
       readonly op: "failNextTerminalDelete";
+      readonly count?: number;
+    }
+  | {
+      readonly op: "failNextDeleteSessionJournalSave";
       readonly count?: number;
     }
   | {
@@ -787,6 +794,10 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
 
     case "failNextTerminalDelete":
       failNextHostedTerminalDeleteForTests(call.count ?? 1);
+      return { ok: true };
+
+    case "failNextDeleteSessionJournalSave":
+      failNextDeleteSessionJournalSaveForTests(call.count ?? 1);
       return { ok: true };
 
     case "deleteChatSession":
