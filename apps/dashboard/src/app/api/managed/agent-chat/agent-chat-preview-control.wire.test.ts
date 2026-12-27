@@ -19,7 +19,7 @@
  *   clears ephemeral frames and preview metadata.
  */
 import { createHash } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -1035,5 +1035,75 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
       stopPump();
       await core.closeAllPreviews("test end");
     }
+  });
+
+  it("refuses preview approval and start when WORM audit append fails and dispatches nothing (T45)", async () => {
+    registerUsers();
+    const runner = await pairRunner({ preview: true });
+    const sessionId = await setupBoundSession({ runner });
+    const { POST } = await import("./route");
+
+    // Break audit-chain.jsonl by placing a directory at its path.
+    const auditChainPath = join(home, "orgs", ORG_A, "Dashboard", "audit-chain.jsonl");
+    await rm(auditChainPath, { recursive: true, force: true });
+    await mkdir(auditChainPath, { recursive: true });
+
+    const decideRes = await POST(
+      makeReq("tok-owner", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "hosted_browser",
+          sessionId,
+          browserAction: "decide",
+          decision: "allow-once",
+        }),
+      })
+    );
+    expect(decideRes.status).toBe(503);
+    const stateAfterFailedDecide = await Effect.runPromise(
+      readHostedPreviewStateEffect({ orgId: ORG_A, sessionId, env: process.env })
+    );
+    expect(stateAfterFailedDecide).toBeNull();
+
+    // Restore audit-chain.jsonl, record allow-once, then break it before start!
+    await rm(auditChainPath, { recursive: true, force: true });
+    const okDecide = await POST(
+      makeReq("tok-owner", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "hosted_browser",
+          sessionId,
+          browserAction: "decide",
+          decision: "allow-once",
+        }),
+      })
+    );
+    expect(okDecide.status).toBe(200);
+
+    await rm(auditChainPath, { recursive: true, force: true });
+    await mkdir(auditChainPath, { recursive: true });
+
+    const failedStart = await POST(
+      makeReq("tok-owner", {
+        method: "POST",
+        body: JSON.stringify({
+          action: "hosted_browser",
+          sessionId,
+          browserAction: "start",
+        }),
+      })
+    );
+    expect(failedStart.status).toBe(503);
+
+    // Zero preview.start commands were enqueued to the runner channel.
+    const queued = await Effect.runPromise(
+      acknowledgeAndListRunnerCommandsEffect({
+        orgId: ORG_A,
+        runnerId: runner.id,
+        ack: 0,
+        env: process.env,
+      })
+    );
+    expect(queued).toEqual([]);
   });
 });
