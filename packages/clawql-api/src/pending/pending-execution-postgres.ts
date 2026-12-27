@@ -3,6 +3,7 @@
  *
  * Consume is one conditional UPDATE using the database clock (`NOW()`):
  * safe across gateway replicas. Managed multi-node must use this backend.
+ * Every query is strictly scoped by `org_id`.
  *
  * Env: CLAWQL_PENDING_DATABASE_URL
  */
@@ -14,8 +15,9 @@ import {
   type PendingExecutionRecord,
   type PendingExecutionStatus,
 } from "./pending-execution-types.js";
+import { resolvePendingOrgId, type PendingOrgScope } from "./pending-org.js";
 
-type PgPoolClient = {
+export type PendingPgPoolClient = {
   query: (
     text: string,
     params?: unknown[]
@@ -23,8 +25,8 @@ type PgPoolClient = {
   release: () => void;
 };
 
-type PgPool = {
-  connect: () => Promise<PgPoolClient>;
+export type PendingPgPool = {
+  connect: () => Promise<PendingPgPoolClient>;
   query: (
     text: string,
     params?: unknown[]
@@ -33,10 +35,10 @@ type PgPool = {
 };
 
 type PgModule = {
-  Pool: new (config: { connectionString: string; max?: number }) => PgPool;
+  Pool: new (config: { connectionString: string; max?: number }) => PendingPgPool;
 };
 
-/** Same predicate shape as SQLite / the TLA+ Consume action. */
+/** Same predicate shape as SQLite / the TLA+ Consume action, scoped by `org_id`. */
 export const POSTGRES_CONSUME_SQL = `
 UPDATE pending_executions
 SET status = 'outcome_unknown',
@@ -48,12 +50,14 @@ WHERE execution_id = $2
   AND status = 'approved'
   AND args_hash = $3
   AND expires_at > CASE WHEN $4::timestamptz IS NULL THEN NOW() ELSE $4::timestamptz END
+  AND org_id = $5
 RETURNING execution_id, payload_json, consumed_at, consumed_by
 `.trim();
 
 const DDL = `
 CREATE TABLE IF NOT EXISTS pending_executions (
   execution_id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL DEFAULT '',
   payload_json JSONB NOT NULL,
   status TEXT NOT NULL,
   args_hash TEXT NOT NULL,
@@ -64,9 +68,15 @@ CREATE TABLE IF NOT EXISTS pending_executions (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_pending_exec_status ON pending_executions(status);
+CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org_id, status);
 `;
 
-let pool: PgPool | null = null;
+const MIGRATE_ORG_ID_DDL = `
+ALTER TABLE pending_executions ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org_id, status);
+`;
+
+let pool: PendingPgPool | null = null;
 let schemaReady = false;
 
 function loadPg(): PgModule {
@@ -86,18 +96,23 @@ export function pendingDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string
   return url || null;
 }
 
-function getPool(env: NodeJS.ProcessEnv = process.env): PgPool {
+function getPool(env: NodeJS.ProcessEnv = process.env): PendingPgPool {
+  if (pool) return pool;
   const url = pendingDatabaseUrl(env);
   if (!url) {
     throw new Error(
       "CLAWQL_PENDING_STORE=postgres (or managed multi-node) requires CLAWQL_PENDING_DATABASE_URL"
     );
   }
-  if (!pool) {
-    const pg = loadPg();
-    pool = new pg.Pool({ connectionString: url, max: 8 });
-  }
+  const pg = loadPg();
+  pool = new pg.Pool({ connectionString: url, max: 8 });
   return pool;
+}
+
+/** Test helper — inject a mock/custom PgPool without opening a network socket. */
+export function setPendingPostgresPoolForTests(customPool: PendingPgPool | null): void {
+  pool = customPool;
+  schemaReady = false;
 }
 
 export async function resetPendingPostgresPoolForTests(): Promise<void> {
@@ -108,10 +123,32 @@ export async function resetPendingPostgresPoolForTests(): Promise<void> {
   }
 }
 
-async function ensureSchema(env: NodeJS.ProcessEnv = process.env): Promise<PgPool> {
+async function probeSchemaState(p: PendingPgPool): Promise<"ready" | "needs_org_id" | "missing"> {
+  const tableRes = await p.query(
+    `SELECT to_regclass(format('%I.%I', current_schema(), 'pending_executions')) IS NOT NULL AS exists`
+  );
+  const exists = (tableRes.rows[0] as { exists?: boolean } | undefined)?.exists === true;
+  if (!exists) return "missing";
+  const colRes = await p.query(
+    `SELECT 1 AS ok
+     FROM information_schema.columns
+     WHERE table_schema = current_schema()
+       AND table_name = 'pending_executions'
+       AND column_name = 'org_id'
+     LIMIT 1`
+  );
+  return colRes.rows.length > 0 ? "ready" : "needs_org_id";
+}
+
+async function ensureSchema(env: NodeJS.ProcessEnv = process.env): Promise<PendingPgPool> {
   const p = getPool(env);
   if (!schemaReady) {
-    await p.query(DDL);
+    const state = await probeSchemaState(p);
+    if (state === "missing") {
+      await p.query(DDL);
+    } else if (state === "needs_org_id") {
+      await p.query(MIGRATE_ORG_ID_DDL);
+    }
     schemaReady = true;
   }
   return p;
@@ -124,6 +161,7 @@ function rowToRecord(payload: unknown): PendingExecutionRecord {
       : (payload as PendingExecutionRecord);
   return {
     ...raw,
+    orgId: raw.orgId ?? null,
     where: raw.where ?? null,
     consumedAt: raw.consumedAt ?? null,
     consumedBy: raw.consumedBy ?? null,
@@ -141,14 +179,16 @@ function toIso(v: unknown): string {
 
 export const readPendingPostgresEffect = (
   executionId: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.tryPromise({
     try: async () => {
+      const orgId = resolvePendingOrgId({ ...scope, env });
       const p = await ensureSchema(env);
       const r = await p.query(
-        `SELECT payload_json FROM pending_executions WHERE execution_id = $1`,
-        [executionId]
+        `SELECT payload_json FROM pending_executions WHERE execution_id = $1 AND org_id = $2`,
+        [executionId, orgId]
       );
       if (!r.rows[0]) return null;
       return rowToRecord((r.rows[0] as { payload_json: unknown }).payload_json);
@@ -158,18 +198,25 @@ export const readPendingPostgresEffect = (
 
 export const writePendingPostgresEffect = (
   record: PendingExecutionRecord,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
 ): Effect.Effect<string, Error> =>
   Effect.tryPromise({
     try: async () => {
+      const orgId = resolvePendingOrgId({
+        ...scope,
+        orgId: scope?.orgId ?? record.orgId,
+        env,
+      });
       const p = await ensureSchema(env);
       const expiresAt = record.expiresAt;
-      await p.query(
+      const stamped: PendingExecutionRecord = orgId ? { ...record, orgId } : record;
+      const res = await p.query(
         `
         INSERT INTO pending_executions (
-          execution_id, payload_json, status, args_hash, expires_at,
+          execution_id, org_id, payload_json, status, args_hash, expires_at,
           consumed_at, consumed_by, last_error, updated_at
-        ) VALUES ($1, $2::jsonb, $3, $4, $5::timestamptz, $6::timestamptz, $7, $8, NOW())
+        ) VALUES ($1, $2, $3::jsonb, $4, $5, $6::timestamptz, $7::timestamptz, $8, $9, NOW())
         ON CONFLICT (execution_id) DO UPDATE SET
           payload_json = EXCLUDED.payload_json,
           status = EXCLUDED.status,
@@ -179,19 +226,26 @@ export const writePendingPostgresEffect = (
           consumed_by = EXCLUDED.consumed_by,
           last_error = EXCLUDED.last_error,
           updated_at = NOW()
+        WHERE pending_executions.org_id = EXCLUDED.org_id
       `,
         [
-          record.executionId,
-          JSON.stringify(record),
-          record.status,
-          record.argsHash,
+          stamped.executionId,
+          orgId,
+          JSON.stringify(stamped),
+          stamped.status,
+          stamped.argsHash,
           expiresAt,
-          record.consumedAt,
-          record.consumedBy,
-          record.lastError,
+          stamped.consumedAt,
+          stamped.consumedBy,
+          stamped.lastError,
         ]
       );
-      return `postgres:pending_executions/${record.executionId}`;
+      if (res.rowCount === 0) {
+        throw new Error(
+          `Cross-tenant write refused for pending_executions executionId=${stamped.executionId}`
+        );
+      }
+      return `postgres:pending_executions/${stamped.executionId}`;
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
@@ -206,10 +260,11 @@ export const updatePendingPostgresStatusEffect = (
     readonly consumedAt?: string | null;
     readonly consumedBy?: string | null;
   },
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
 ): Effect.Effect<PendingExecutionRecord, Error> =>
   Effect.gen(function* () {
-    const existing = yield* readPendingPostgresEffect(executionId, env);
+    const existing = yield* readPendingPostgresEffect(executionId, env, scope);
     if (!existing) {
       return yield* Effect.fail(new Error(`Unknown executionId: ${executionId}`));
     }
@@ -222,7 +277,7 @@ export const updatePendingPostgresStatusEffect = (
       consumedAt: patch.consumedAt !== undefined ? patch.consumedAt : existing.consumedAt,
       consumedBy: patch.consumedBy !== undefined ? patch.consumedBy : existing.consumedBy,
     };
-    yield* writePendingPostgresEffect(next, env);
+    yield* writePendingPostgresEffect(next, env, scope);
     return next;
   });
 
@@ -236,10 +291,12 @@ export type TryConsumeApprovedInput = {
 export const tryConsumeApprovedPostgresEffect = (
   executionId: string,
   input: TryConsumeApprovedInput,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.tryPromise({
     try: async () => {
+      const orgId = resolvePendingOrgId({ ...scope, env });
       const p = await ensureSchema(env);
       const client = await p.connect();
       const consumedBy = input.consumedBy?.trim() || `pid:${process.pid}`;
@@ -251,6 +308,7 @@ export const tryConsumeApprovedPostgresEffect = (
           executionId,
           input.argsHash,
           nowParam,
+          orgId,
         ]);
         if (!r.rows[0]) {
           await client.query("ROLLBACK");
@@ -270,8 +328,8 @@ export const tryConsumeApprovedPostgresEffect = (
           lastError: null,
         };
         await client.query(
-          `UPDATE pending_executions SET payload_json = $1::jsonb WHERE execution_id = $2`,
-          [JSON.stringify(next), executionId]
+          `UPDATE pending_executions SET payload_json = $1::jsonb WHERE execution_id = $2 AND org_id = $3`,
+          [JSON.stringify(next), executionId, orgId]
         );
         await client.query("COMMIT");
         return next;
@@ -290,22 +348,24 @@ export const tryConsumeApprovedPostgresEffect = (
   });
 
 /**
- * Keyed outcome_unknown redrive claim under row lock (audit 2.18).
+ * Keyed outcome_unknown redrive claim under row lock (audit 2.18), scoped by `org_id`.
  */
 export const tryClaimOutcomeUnknownRedrivePostgresEffect = (
   executionId: string,
   claimedBy: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
 ): Effect.Effect<PendingExecutionRecord | null, Error> =>
   Effect.tryPromise({
     try: async () => {
+      const orgId = resolvePendingOrgId({ ...scope, env });
       const p = await ensureSchema(env);
       const client = await p.connect();
       try {
         await client.query("BEGIN");
         const r = await client.query(
-          `SELECT payload_json FROM pending_executions WHERE execution_id = $1 FOR UPDATE`,
-          [executionId]
+          `SELECT payload_json FROM pending_executions WHERE execution_id = $1 AND org_id = $2 FOR UPDATE`,
+          [executionId, orgId]
         );
         if (!r.rows[0]) {
           await client.query("ROLLBACK");
@@ -319,8 +379,8 @@ export const tryClaimOutcomeUnknownRedrivePostgresEffect = (
           return null;
         }
         await client.query(
-          `UPDATE pending_executions SET payload_json = $1::jsonb, updated_at = NOW() WHERE execution_id = $2`,
-          [JSON.stringify(next), executionId]
+          `UPDATE pending_executions SET payload_json = $1::jsonb, updated_at = NOW() WHERE execution_id = $2 AND org_id = $3`,
+          [JSON.stringify(next), executionId, orgId]
         );
         await client.query("COMMIT");
         return next;
@@ -339,12 +399,17 @@ export const tryClaimOutcomeUnknownRedrivePostgresEffect = (
   });
 
 export const listPendingPostgresIdsEffect = (
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
 ): Effect.Effect<readonly string[], Error> =>
   Effect.tryPromise({
     try: async () => {
+      const orgId = resolvePendingOrgId({ ...scope, env });
       const p = await ensureSchema(env);
-      const r = await p.query(`SELECT execution_id FROM pending_executions ORDER BY execution_id`);
+      const r = await p.query(
+        `SELECT execution_id FROM pending_executions WHERE org_id = $1 ORDER BY execution_id`,
+        [orgId]
+      );
       return r.rows.map((row) => (row as { execution_id: string }).execution_id);
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -352,12 +417,17 @@ export const listPendingPostgresIdsEffect = (
 
 export const deletePendingPostgresEffect = (
   executionId: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  scope?: Omit<PendingOrgScope, "env">
 ): Effect.Effect<void, Error> =>
   Effect.tryPromise({
     try: async () => {
+      const orgId = resolvePendingOrgId({ ...scope, env });
       const p = await ensureSchema(env);
-      await p.query(`DELETE FROM pending_executions WHERE execution_id = $1`, [executionId]);
+      await p.query(`DELETE FROM pending_executions WHERE execution_id = $1 AND org_id = $2`, [
+        executionId,
+        orgId,
+      ]);
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });

@@ -29,6 +29,7 @@ import {
   type ParkExecuteResult,
   type PendingExecutionRecord,
 } from "./pending-execution-types.js";
+import { resolvePendingOrgId } from "./pending-org.js";
 
 export type ParkInput = {
   readonly operationId: string;
@@ -37,6 +38,7 @@ export type ParkInput = {
   readonly where?: string;
   readonly risk: OperationRisk;
   readonly home?: string;
+  readonly orgId?: string;
   /** Override: connector honors Idempotency-Key (Stripe, etc.). */
   readonly idempotencyCapable?: boolean;
 };
@@ -120,9 +122,11 @@ export const PendingExecutionLive = Layer.succeed(
         });
         const createdAt = new Date().toISOString();
         const expiresAt = new Date(Date.now() + pendingTtlHours() * 60 * 60 * 1000).toISOString();
+        const resolvedOrgId = resolvePendingOrgId({ home, orgId: input.orgId });
         const record: PendingExecutionRecord = {
           version: 1,
           executionId,
+          orgId: resolvedOrgId || null,
           operationId: input.operationId,
           args: input.args,
           fields: input.fields ? [...input.fields] : null,
@@ -141,7 +145,7 @@ export const PendingExecutionLive = Layer.succeed(
           redriveClaimedAt: null,
           redriveClaimedBy: null,
         };
-        yield* writePendingExecutionEffect(record, home);
+        yield* writePendingExecutionEffect(record, home, resolvedOrgId || undefined);
         // D6 G4 / gRPC-T1: stamp verified ALS claims so wire suites can assert
         // tenant + subject survived Session message rebinding.
         const mcpCtx = getMcpRequestContext();

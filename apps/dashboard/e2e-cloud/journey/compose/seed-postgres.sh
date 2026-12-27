@@ -57,6 +57,7 @@ CREATE OR REPLACE TRIGGER worm_entries_abort_delete
 DROP TABLE IF EXISTS pending_executions;
 CREATE TABLE pending_executions (
   execution_id text PRIMARY KEY,
+  org_id text NOT NULL DEFAULT '',
   payload_json jsonb NOT NULL,
   status text NOT NULL,
   args_hash text NOT NULL,
@@ -67,6 +68,7 @@ CREATE TABLE pending_executions (
   updated_at timestamptz NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_pending_exec_status ON pending_executions(status);
+CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org_id, status);
 GRANT SELECT, INSERT ON worm_entries TO clawql_worm_app;
 GRANT SELECT, INSERT, DELETE ON worm_outbox TO clawql_worm_app;
 GRANT SELECT, INSERT, UPDATE ON worm_merkle_roots TO clawql_worm_app;
