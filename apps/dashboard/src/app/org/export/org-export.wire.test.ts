@@ -4,13 +4,18 @@
  * cross-user/cross-org isolation, and 24-hour link expiry (410 Gone).
  */
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { waitForOrgExportJobForTests, type OrgExportReport } from "@/lib/managed/live/org-export";
+import {
+  exportArtifactPath,
+  ORG_EXPORT_ENC_MAGIC,
+  waitForOrgExportJobForTests,
+  type OrgExportReport,
+} from "@/lib/managed/live/org-export";
 import {
   applyManagedEnv,
   ensureInternalWireMember,
@@ -223,7 +228,20 @@ describe("Org & member export HTTP wire", () => {
     );
     expect(crossOrgRes.status).toBe(404);
 
-    // 7. Owner with fresh sign-in downloads streamed zip -> 200
+    // 7. Owner with fresh sign-in downloads streamed decrypted zip -> 200, while on-disk `.zip.enc` is encrypted!
+    const onDiskArtifact = exportArtifactPath({
+      orgRoot,
+      orgId: ORG,
+      exportId: startedAdmin.exportId,
+      env: process.env,
+    });
+    const rawDiskBytes = await readFile(onDiskArtifact);
+    expect(rawDiskBytes.subarray(0, ORG_EXPORT_ENC_MAGIC.length).equals(ORG_EXPORT_ENC_MAGIC)).toBe(
+      true
+    );
+    expect(rawDiskBytes.includes(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(false);
+    expect(rawDiskBytes.toString("latin1")).not.toContain("wire-shared-content");
+
     const adminDownloadRes = await idRoute.GET(
       exportRequest(adminFresh, startedAdmin.downloadUrl, { method: "GET" }),
       { params: Promise.resolve({ exportId: startedAdmin.exportId }) }
@@ -231,7 +249,7 @@ describe("Org & member export HTTP wire", () => {
     expect(adminDownloadRes.status).toBe(200);
     expect(adminDownloadRes.headers.get("content-type")).toBe("application/zip");
     const adminZip = unzipSync(new Uint8Array(await adminDownloadRes.arrayBuffer()));
-    expect(adminZip["notes/uploads/shared-note.md"]).toBeDefined();
+    expect(strFromU8(adminZip["notes/uploads/shared-note.md"]!)).toContain("wire-shared-content");
     expect(adminZip["settings/settings.json"]).toBeDefined();
     expect(adminZip["notes/uploads/alice-note.md"]).toBeUndefined();
     expect(adminZip[`documents/originals/${aliceSha}.pdf`]).toBeUndefined();

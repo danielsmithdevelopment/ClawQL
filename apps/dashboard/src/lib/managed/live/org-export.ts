@@ -1,41 +1,55 @@
 /**
  * T35-1 — Managed console org & member data export.
  *
- * - Strict, typed ALLOW-LIST (no blocklist walk): anything not on the allow-list
- *   on disk or in `clawql_state` is omitted and recorded by category/redacted
- *   pattern in `export-report.json`.
- * - Reads from BOTH Postgres (`clawql_state` + `clawql_document_jobs`) and disk.
- * - Enforces T43 visibility on notes, threads, upload records, originals
- *   (`Documents/<sha256>.<ext>`), scan page pictures
- *   (`Documents/pages/<sha256>/page-<N>.png`), and document jobs.
- * - Supports admin org export (`scope: "org"`) and member self-export
- *   (`scope: "self"`). Non-admins never receive org-wide billing/admin settings
- *   or another member's private items.
- * - Streams entries to disk using `fflate` (`Zip`, `ZipDeflate`, `ZipPassThrough`)
- *   with no 100 MiB / 5,000-file `zipSync` cap.
- * - Background job state lives under `Dashboard/org-exports/<exportId>.json`
- *   (allowlisted in `clawql_state`) with 24-hour download link expiry and fresh
- *   sign-in verification on both start and download.
+ * - Single source of truth: uses `COMPANY_DATA_REGISTRY` (`allow` + `allow_cleaned`)
+ *   as the ONLY allow-list. Anything not exportable in `COMPANY_DATA_REGISTRY` on
+ *   disk or in `clawql_state` is omitted and recorded by category/redacted pattern
+ *   in `export-report.json`.
+ * - Fail-closed reads: any error reading `agent-chat-private-threads.json`,
+ *   `listPostgresJsonStatePathsForOrg`, `readDocumentJobsEffect`, `getOrg`, or
+ *   any allow-listed store FAILS the export instead of silently dropping data.
+ * - Unreadable/undecryptable threads are omitted completely and recorded by opaque
+ *   thread ID under `skippedUnreadable` in `export-report.json`.
+ * - Streams one thread at a time to `threads/<id>.json` (no duplicate
+ *   `threads/agent-sessions.json` and no holding all threads in memory).
+ * - Encrypts the streamed zip directly to disk using chunked authenticated
+ *   AES-256-GCM (`.exports/<exportId>.zip.enc`) and stream-decrypts on download.
+ * - Tracks `lastHeartbeatAt` while running, marks stuck running jobs (>=10 min
+ *   without heartbeat) as failed, sweeps expired (>24h) archives & leftover
+ *   `*.tmp-*` files across all companies hourly (`ensureOrgExportCleanupSweeperStarted`).
  */
-import { randomBytes } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  hkdfSync,
+  randomBytes,
+} from "node:crypto";
 import { createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
+import { Readable, Transform } from "node:stream";
 
 import {
+  COMPANY_DATA_REGISTRY,
   CONNECTION_SECRETS_ENC_PREFIX,
   decryptAgentSessionThread,
   deleteJsonObjectFile,
+  findCompanyDataStoreForStatePath,
+  isCompanyDataExportablePolicy,
   isSafeAgentSessionId,
   listPostgresJsonObjectsByPrefix,
+  listPostgresJsonStatePaths,
   listPostgresJsonStatePathsForOrg,
   OrgIdPathError,
   readJsonObjectFile,
   resolveContainedOrgHomeEffect,
+  resolveConnectionSecretsKeyMaterial,
   sanitizeOrgIdEffect,
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
+  stateSystemDatabaseUrl,
   writeJsonObjectFileAtomic,
+  type CompanyDataStoreEntry,
 } from "clawql-core";
 import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
 import {
@@ -62,8 +76,20 @@ import type { ManagedSession } from "@/lib/managed/session";
 /** Match org-delete / KEY-09 default (5 minutes). */
 export const ORG_EXPORT_FRESH_SIGN_IN_SECONDS = 300;
 
-/** Download links and stored export archives expire after 24 hours. */
+/** Download links and stored encrypted export archives expire after 24 hours. */
 export const ORG_EXPORT_EXPIRY_MS = 24 * 60 * 60 * 1000;
+
+/** Periodic cleanup sweep across all orgs (1 hour). */
+export const ORG_EXPORT_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+
+/** Heartbeat update interval while an export job is running (30 seconds). */
+export const ORG_EXPORT_HEARTBEAT_INTERVAL_MS = 30_000;
+
+/** A running export job with no heartbeat for 10 minutes is marked failed and its temp file removed. */
+export const ORG_EXPORT_STUCK_RUNNING_MS = 10 * 60 * 1000;
+
+/** Orphan temp files older than 10 minutes are deleted during cleanup. */
+export const ORG_EXPORT_TEMP_MAX_AGE_MS = 10 * 60 * 1000;
 
 /** Keep expired job tombstones for 7 days so expired links return 410 Gone instead of 404. */
 const ORG_EXPORT_TOMBSTONE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -72,97 +98,49 @@ const SAFE_EXPORT_ID_RE = /^exp_[a-z0-9_-]{8,96}$/i;
 const SAFE_ORIGINAL_REL_RE = /^Documents\/([a-f0-9]{64})\.([a-z0-9]{1,12})$/i;
 const SAFE_PAGE_IMAGE_REL_RE = /^Documents\/pages\/([a-f0-9]{64})\/page-(\d+)\.png$/i;
 const AGENT_SESSION_THREAD_REL_RE = /^Dashboard\/agent-sessions\/([^/]+)\.json$/;
-const MEMORY_NOTE_REL_RE = /^Memory\/(?!\.clawql\/)(?:.+\/)?[^/]+\.md$/i;
+const LEGACY_CHAT_THREAD_META_REL_RE = /^Dashboard\/chats\/threads\/([^/]+)\/meta\.json$/;
+const SOURCE_SPEC_REL_RE = /^sources\/([^/]+)\/(spec|introspection|openapi)\.json$/;
+const TEMP_ARTIFACT_RE = /^(exp_[a-z0-9_-]{8,96})\.zip(?:\.enc)?\.tmp-/i;
 const ALREADY_COMPRESSED_EXT_RE =
   /\.(pdf|png|jpe?g|gif|webp|avif|zip|gz|bz2|xz|7z|docx|xlsx|pptx|mp4|mov|webm|mp3|ogg|woff2?)$/i;
 
+/** Chunked authenticated AES-256-GCM at-rest container magic (`CQEX1`). */
+export const ORG_EXPORT_ENC_MAGIC = Buffer.from("CQEX1", "ascii");
+const ORG_EXPORT_ENC_HEADER_BYTES = ORG_EXPORT_ENC_MAGIC.length + 16 + 8; // 5 + 16 salt + 8 noncePrefix = 29
+const ORG_EXPORT_ENC_CHUNK_BYTES = 64 * 1024;
+const ORG_EXPORT_ENC_TAG_BYTES = 16;
+
 export type OrgExportScope = "org" | "self";
 
-export type OrgExportAllowlistCategory =
-  | "threads"
-  | "notes"
-  | "originals"
-  | "page_images"
-  | "documents"
-  | "document_jobs"
-  | "settings"
-  | "connections"
-  | "billing_and_access"
-  | "audit";
-
-export type OrgExportAllowlistRule = {
-  readonly category: OrgExportAllowlistCategory;
-  readonly scope: "shared_and_self" | "org_admin_only";
-  readonly pattern: RegExp;
-  readonly description: string;
-};
+export type OrgExportRegistryScope = "shared_and_self" | "org_admin_only";
 
 /**
- * Explicit allow-list of exportable relative paths inside an org home / `clawql_state`.
- * Anything not matching a rule here is NEVER exported.
+ * Explicit mapping from every exportable `COMPANY_DATA_REGISTRY` entry ID
+ * (`exportPolicy: "allow" | "allow_cleaned"`) to its export access scope.
+ * `COMPANY_DATA_REGISTRY` is the SINGLE source of truth for what may be exported.
  */
-export const ORG_EXPORT_ALLOWLIST: readonly OrgExportAllowlistRule[] = [
-  {
-    category: "threads",
-    scope: "shared_and_self",
-    pattern: /^Dashboard\/agent-sessions\.json$/,
-    description: "Agent Chat thread journal (decrypted, secret-redacted, T43-filtered)",
-  },
-  {
-    category: "threads",
-    scope: "shared_and_self",
-    pattern: AGENT_SESSION_THREAD_REL_RE,
-    description: "Agent Chat thread files (decrypted, secret-redacted, T43-filtered)",
-  },
-  {
-    category: "notes",
-    scope: "shared_and_self",
-    pattern: MEMORY_NOTE_REL_RE,
-    description: "Markdown notes and redacted Memory catalogs (T43-filtered)",
-  },
-  {
-    category: "originals",
-    scope: "shared_and_self",
-    pattern: SAFE_ORIGINAL_REL_RE,
-    description: "Uploaded original files referenced by a readable non-erased note",
-  },
-  {
-    category: "page_images",
-    scope: "shared_and_self",
-    pattern: SAFE_PAGE_IMAGE_REL_RE,
-    description: "Scan page pictures referenced by a readable non-erased note",
-  },
-  {
-    category: "documents",
-    scope: "shared_and_self",
-    pattern: /^Auth\/memory-uploads\.json$/,
-    description: "Uploaded document metadata (non-erased, T43-filtered)",
-  },
-  {
-    category: "document_jobs",
-    scope: "shared_and_self",
-    pattern: /^Auth\/document-jobs\/[^/]+\.json$/,
-    description: "Sanitized document conversion job records (T43-filtered, no batchProgress)",
-  },
-  {
-    category: "settings",
-    scope: "org_admin_only",
-    pattern: /^Dashboard\/(settings|data-policy|usage-limits|agent-chat-usage)\.json$/,
-    description: "Org settings, document data policy, usage limits, and usage counters",
-  },
-  {
-    category: "connections",
-    scope: "org_admin_only",
-    pattern: /^Connections\/accounts\.json$/,
-    description: "Non-secret connection metadata (provider, label, scopes, status only)",
-  },
-  {
-    category: "billing_and_access",
-    scope: "org_admin_only",
-    pattern: /^(Payments\/org-credits\.json|Auth\/api-keys\.json|Dashboard\/runners\.json)$/,
-    description: "Credits metadata (purchase tokens stripped), API key metadata, runner labels",
-  },
-];
+export const EXPORT_SCOPE_BY_REGISTRY_ID: Readonly<Record<string, OrgExportRegistryScope>> = {
+  "state.org.agent_sessions": "shared_and_self",
+  "state.org.legacy_chats": "shared_and_self",
+  "state.org.memory_uploads": "shared_and_self",
+  "pg.clawql_document_jobs": "shared_and_self",
+  "fs.document_jobs_disk": "shared_and_self",
+  "fs.memory_notes": "shared_and_self",
+  "fs.documents_originals": "shared_and_self",
+  "fs.documents_page_images": "shared_and_self",
+  "state.org.dashboard_settings_and_policy": "org_admin_only",
+  "state.org.connections_metadata": "org_admin_only",
+  "state.org.review_evidence": "org_admin_only",
+  "state.org.sources_specs": "org_admin_only",
+  "state.org.gateway_network_sandbox_config": "org_admin_only",
+  "state.org.org_credits": "org_admin_only",
+  "state.org.api_keys": "org_admin_only",
+  "state.org.runners": "org_admin_only",
+};
+
+export const EXPORTED_COMPANY_DATA_REGISTRY_IDS: readonly string[] = Object.keys(
+  EXPORT_SCOPE_BY_REGISTRY_ID
+).sort();
 
 export type OrgExportOmittedCategory =
   | "secrets"
@@ -205,6 +183,8 @@ export type OrgExportIncludedCounts = {
   readonly settings: number;
   readonly connections: number;
   readonly billingAndAccess: number;
+  readonly configAndSources: number;
+  readonly legacyChats: number;
   readonly audit: number;
   readonly totalEntries: number;
   readonly uncompressedBytes: number;
@@ -225,7 +205,8 @@ export type OrgExportReport = {
     readonly role: string;
   };
   readonly storageMode: "postgres" | "disk";
-  readonly allowlistCategories: readonly OrgExportAllowlistCategory[];
+  readonly encryptedAtRest: true;
+  readonly registryStoreIds: readonly string[];
   readonly includedFiles: readonly string[];
   readonly includedCounts: OrgExportIncludedCounts;
   readonly redactedFieldCount: number;
@@ -252,10 +233,14 @@ export type OrgExportJob = {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly startedAt?: string;
+  readonly lastHeartbeatAt?: string;
   readonly finishedAt?: string;
   readonly expiresAt: string;
   readonly filename: string;
+  /** Exact decrypted zip byte length (used for Content-Length during streamed decryption). */
   readonly sizeBytes?: number;
+  /** Encrypted `.zip.enc` byte length on disk. */
+  readonly encryptedSizeBytes?: number;
   readonly report?: OrgExportReport;
   readonly error?: string;
   readonly errorCode?: string;
@@ -268,6 +253,7 @@ export type OrgExportResult = {
   readonly bytes: Uint8Array;
   readonly contentType: "application/zip";
   readonly expiresAt: string;
+  readonly artifactPath: string;
   readonly fileCount: number;
   readonly redactedFieldCount: number;
   readonly skippedFiles: number;
@@ -277,10 +263,24 @@ export type OrgExportResult = {
 
 export type OrgExportDownloadHandle = {
   readonly job: OrgExportJob;
+  readonly orgId: string;
+  readonly exportId: string;
   readonly artifactPath: string;
   readonly sizeBytes: number;
+  readonly encryptedSizeBytes: number;
   readonly filename: string;
   readonly contentType: "application/zip";
+  readonly env: NodeJS.ProcessEnv;
+};
+
+/** Optional dependency overrides for deterministic fault-injection unit tests. */
+export type OrgExportDeps = {
+  readonly readJsonObjectFile?: typeof readJsonObjectFile;
+  readonly writeJsonObjectFileAtomic?: typeof writeJsonObjectFileAtomic;
+  readonly listPostgresJsonStatePathsForOrg?: typeof listPostgresJsonStatePathsForOrg;
+  readonly readDocumentJobsEffect?: typeof readDocumentJobsEffect;
+  readonly getOrg?: typeof getOrg;
+  readonly listManagedAuditEffect?: typeof listManagedAuditEffect;
 };
 
 export class OrgExportError extends Error {
@@ -458,21 +458,26 @@ function normalizeRelPath(relativePath: string): string {
   return relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
 }
 
-/** Match a relative org path against the explicit allow-list. Returns `null` when not allowlisted. */
+/**
+ * Resolve a relative org path against `COMPANY_DATA_REGISTRY` (the single allow-list).
+ * Returns the registry entry ONLY when its `exportPolicy` is `"allow"` or `"allow_cleaned"`
+ * AND the requested `scope` is permitted to read it.
+ */
 export function matchOrgExportAllowlist(
   relativePath: string,
   scope: OrgExportScope = "org"
-): OrgExportAllowlistRule | null {
+): CompanyDataStoreEntry | null {
   const norm = normalizeRelPath(relativePath);
-  for (const rule of ORG_EXPORT_ALLOWLIST) {
-    if (!rule.pattern.test(norm)) continue;
-    if (scope === "self" && rule.scope === "org_admin_only") return null;
-    return rule;
-  }
-  return null;
+  if (!norm) return null;
+  const entry = findCompanyDataStoreForStatePath(norm);
+  if (!entry || !isCompanyDataExportablePolicy(entry.exportPolicy)) return null;
+  const allowedScope = EXPORT_SCOPE_BY_REGISTRY_ID[entry.id];
+  if (!allowedScope) return null;
+  if (scope === "self" && allowedScope === "org_admin_only") return null;
+  return entry;
 }
 
-/** True ONLY when `relativePath` matches an explicit allow-list rule for `scope`. */
+/** True ONLY when `relativePath` is exportable in `COMPANY_DATA_REGISTRY` for `scope`. */
 export function isExportPathAllowed(
   relativePath: string,
   scope: OrgExportScope = "org"
@@ -480,7 +485,7 @@ export function isExportPathAllowed(
   return matchOrgExportAllowlist(relativePath, scope) !== null;
 }
 
-/** Backwards-compatible inverse predicate: true whenever a path is NOT on the allow-list. */
+/** Inverse predicate: true whenever a path is NOT exportable in `COMPANY_DATA_REGISTRY`. */
 export const shouldSkipExportPath = (
   relativePath: string,
   scope: OrgExportScope = "org"
@@ -496,7 +501,6 @@ export function classifyOmittedExportPath(
     return { category: "unallowlisted", redactedPattern: "<unknown>" };
   }
 
-  // Exact high-sensitivity files
   if (norm === ".clawql/path-map.json") {
     return { category: "secrets", redactedPattern: ".clawql/path-map.json" };
   }
@@ -516,14 +520,12 @@ export function classifyOmittedExportPath(
     return { category: "private_index", redactedPattern: `Dashboard/${PRIVATE_THREAD_FILE}` };
   }
 
-  // Prefix-matched non-exportable directories
   for (const dirRule of OMITTED_DIR_PATTERNS) {
     if (norm === dirRule.prefix || norm.startsWith(`${dirRule.prefix}/`)) {
       return { category: dirRule.category, redactedPattern: dirRule.redactedPattern };
     }
   }
 
-  // Terminal / preview / partial flat files (e.g. Dashboard/agent-chat-terminals.json, etc.)
   if (/^Dashboard\/agent-chat-terminal-chunks/i.test(norm)) {
     return { category: "terminals", redactedPattern: "Dashboard/agent-chat-terminal-chunks*" };
   }
@@ -537,7 +539,6 @@ export function classifyOmittedExportPath(
     return { category: "previews", redactedPattern: "Dashboard/agent-chat-previews*" };
   }
 
-  // Database files anywhere under org root
   if (
     /(^|\/)(memory\.db|ontology\.db|catalog\.sqlite|schedule\.db)(-wal|-shm|-journal)?$/i.test(
       norm
@@ -548,7 +549,6 @@ export function classifyOmittedExportPath(
     return { category: "databases", redactedPattern: base };
   }
 
-  // Secret extensions / dotfiles anywhere
   if (
     /(^|\/)(\.env([./].*)?|.*\.(pem|p12|pfx|key)|id_rsa|id_ed25519|credentials\.secret)$/i.test(
       norm
@@ -561,12 +561,10 @@ export function classifyOmittedExportPath(
     };
   }
 
-  // If allowlisted for org admins, but omitted because requester asked for self scope
   if (scope === "self" && matchOrgExportAllowlist(norm, "org") !== null) {
     return { category: "admin_only_in_self_scope", redactedPattern: norm };
   }
 
-  // Generic unallowlisted path — redact leaf segment for subdirectories so filenames never leak.
   const parts = norm.split("/");
   if (parts.length >= 3) {
     return { category: "unallowlisted", redactedPattern: `${parts[0]}/${parts[1]}/*` };
@@ -698,7 +696,6 @@ export function sanitizeConnectionAccountsForExport(
         ...(typeof row.updatedAt === "string" ? { updatedAt: row.updatedAt } : {}),
         ...(typeof row.createdByUserId === "string" ? { createdByUserId: row.createdByUserId } : {}),
       };
-      // Count any stripped secret-bearing keys on the raw row for audit visibility
       for (const key of Object.keys(row)) {
         if (!(key in projected) && (SECRET_FIELD_RE.test(key) || OMIT_FIELD_RE.test(key))) {
           stats.redacted += 1;
@@ -805,6 +802,203 @@ function projectOrgMembersAndPlan(org: OrgRecord): Record<string, unknown> {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Streaming chunked AES-256-GCM encryption / decryption for `.exports/*.zip.enc`
+// ---------------------------------------------------------------------------
+
+function deriveExportArchiveKey(input: {
+  readonly masterKey: Buffer;
+  readonly salt: Buffer;
+  readonly orgId: string;
+  readonly exportId: string;
+}): Buffer {
+  return Buffer.from(
+    hkdfSync(
+      "sha256",
+      input.masterKey,
+      input.salt,
+      Buffer.from(`clawql-org-export-v1|${input.orgId}|${input.exportId}`, "utf8"),
+      32
+    )
+  );
+}
+
+function buildChunkIv(noncePrefix: Buffer, seq: number): Buffer {
+  const iv = Buffer.allocUnsafe(12);
+  noncePrefix.copy(iv, 0, 0, 8);
+  iv.writeUInt32BE(seq >>> 0, 8);
+  return iv;
+}
+
+function buildChunkAad(orgId: string, exportId: string, seq: number, isFinal: boolean): Buffer {
+  return Buffer.from(`CQEX1|${orgId}|${exportId}|${seq}|${isFinal ? 1 : 0}`, "utf8");
+}
+
+function encryptChunkFrame(input: {
+  readonly subkey: Buffer;
+  readonly noncePrefix: Buffer;
+  readonly orgId: string;
+  readonly exportId: string;
+  readonly seq: number;
+  readonly plaintext: Buffer;
+  readonly isFinal: boolean;
+}): Buffer {
+  const iv = buildChunkIv(input.noncePrefix, input.seq);
+  const cipher = createCipheriv("aes-256-gcm", input.subkey, iv);
+  cipher.setAAD(buildChunkAad(input.orgId, input.exportId, input.seq, input.isFinal));
+  const ct = Buffer.concat([cipher.update(input.plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const frameHeader = Buffer.allocUnsafe(5);
+  frameHeader.writeUInt8(input.isFinal ? 1 : 0, 0);
+  frameHeader.writeUInt32BE(ct.length, 1);
+  return Buffer.concat([frameHeader, ct, tag]);
+}
+
+/**
+ * Transform stream that decrypts a `CQEX1` chunked AES-256-GCM `.zip.enc` stream
+ * on the fly into plaintext `.zip` bytes with O(chunk) memory.
+ */
+class ChunkedAesGcmDecryptTransform extends Transform {
+  private readonly masterKey: Buffer;
+  private readonly orgId: string;
+  private readonly exportId: string;
+  private buf: Buffer = Buffer.alloc(0);
+  private subkey: Buffer | null = null;
+  private noncePrefix: Buffer | null = null;
+  private seq = 0;
+  private sawFinal = false;
+
+  constructor(input: {
+    readonly masterKey: Buffer;
+    readonly orgId: string;
+    readonly exportId: string;
+  }) {
+    super();
+    this.masterKey = input.masterKey;
+    this.orgId = input.orgId;
+    this.exportId = input.exportId;
+  }
+
+  override _transform(
+    chunk: Buffer,
+    _encoding: BufferEncoding,
+    callback: (error?: Error | null) => void
+  ): void {
+    try {
+      this.buf = this.buf.length > 0 ? Buffer.concat([this.buf, chunk]) : chunk;
+
+      if (!this.subkey) {
+        if (this.buf.length < ORG_EXPORT_ENC_HEADER_BYTES) {
+          callback();
+          return;
+        }
+        const magic = this.buf.subarray(0, ORG_EXPORT_ENC_MAGIC.length);
+        if (!magic.equals(ORG_EXPORT_ENC_MAGIC)) {
+          callback(new OrgExportError("Invalid encrypted export archive header", 500, "export_decrypt_failed"));
+          return;
+        }
+        const salt = Buffer.from(
+          this.buf.subarray(ORG_EXPORT_ENC_MAGIC.length, ORG_EXPORT_ENC_MAGIC.length + 16)
+        );
+        this.noncePrefix = Buffer.from(
+          this.buf.subarray(ORG_EXPORT_ENC_MAGIC.length + 16, ORG_EXPORT_ENC_HEADER_BYTES)
+        );
+        this.subkey = deriveExportArchiveKey({
+          masterKey: this.masterKey,
+          salt,
+          orgId: this.orgId,
+          exportId: this.exportId,
+        });
+        this.buf = this.buf.subarray(ORG_EXPORT_ENC_HEADER_BYTES);
+      }
+
+      while (this.buf.length >= 5) {
+        if (this.sawFinal) {
+          callback(new OrgExportError("Unexpected trailing data after final export chunk", 500, "export_decrypt_failed"));
+          return;
+        }
+        const flags = this.buf.readUInt8(0);
+        if (flags !== 0 && flags !== 1) {
+          callback(new OrgExportError("Invalid encrypted export chunk flags", 500, "export_decrypt_failed"));
+          return;
+        }
+        const ctLen = this.buf.readUInt32BE(1);
+        if (ctLen > ORG_EXPORT_ENC_CHUNK_BYTES * 2) {
+          callback(new OrgExportError("Encrypted export chunk exceeds maximum size", 500, "export_decrypt_failed"));
+          return;
+        }
+        const totalFrame = 5 + ctLen + ORG_EXPORT_ENC_TAG_BYTES;
+        if (this.buf.length < totalFrame) break;
+
+        const isFinal = flags === 1;
+        const ct = this.buf.subarray(5, 5 + ctLen);
+        const tag = this.buf.subarray(5 + ctLen, totalFrame);
+        const iv = buildChunkIv(this.noncePrefix!, this.seq);
+        const decipher = createDecipheriv("aes-256-gcm", this.subkey, iv);
+        decipher.setAAD(buildChunkAad(this.orgId, this.exportId, this.seq, isFinal));
+        decipher.setAuthTag(tag);
+        const pt = Buffer.concat([decipher.update(ct), decipher.final()]);
+        this.seq += 1;
+        this.buf = this.buf.subarray(totalFrame);
+        if (pt.length > 0) this.push(pt);
+        if (isFinal) this.sawFinal = true;
+      }
+
+      callback();
+    } catch (cause) {
+      callback(
+        cause instanceof OrgExportError
+          ? cause
+          : new OrgExportError(
+              cause instanceof Error ? `Export decryption failed: ${cause.message}` : "Export decryption failed",
+              500,
+              "export_decrypt_failed"
+            )
+      );
+    }
+  }
+
+  override _flush(callback: (error?: Error | null) => void): void {
+    if (!this.sawFinal || this.buf.length !== 0) {
+      callback(new OrgExportError("Encrypted export archive is truncated or corrupt", 500, "export_decrypt_failed"));
+      return;
+    }
+    callback();
+  }
+}
+
+/** Stream-decrypt an encrypted `.zip.enc` export archive on the fly without buffering it in RAM. */
+export function createOrgExportDecryptStream(handle: {
+  readonly artifactPath: string;
+  readonly orgId: string;
+  readonly exportId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Readable {
+  const masterKey = resolveConnectionSecretsKeyMaterial(handle.env ?? process.env);
+  const src = createReadStream(handle.artifactPath, { highWaterMark: ORG_EXPORT_ENC_CHUNK_BYTES });
+  const decryptor = new ChunkedAesGcmDecryptTransform({
+    masterKey,
+    orgId: handle.orgId,
+    exportId: handle.exportId,
+  });
+  src.on("error", (err) => decryptor.destroy(err));
+  return src.pipe(decryptor);
+}
+
+async function readDecryptedExportBytes(handle: {
+  readonly artifactPath: string;
+  readonly orgId: string;
+  readonly exportId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<Uint8Array> {
+  const stream = createOrgExportDecryptStream(handle);
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
 type AgentSessionExportRow = {
   readonly id?: unknown;
   readonly createdByUserId?: unknown;
@@ -849,19 +1043,35 @@ export async function shouldExportAgentChatSession(
   return true;
 }
 
+/**
+ * Fail-closed private-thread registry loader (Item #1).
+ * Absent file/row (`null`) -> empty set. ANY read/parse/Postgres error FAILS the export.
+ */
 async function loadPrivateThreadSessionIds(
   orgRoot: string,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  readJson: typeof readJsonObjectFile
 ): Promise<Set<string>> {
-  let parsed: Record<string, unknown> | null = null;
+  let parsed: Record<string, unknown> | null;
   try {
-    parsed = await readJsonObjectFile(join(orgRoot, "Dashboard", PRIVATE_THREAD_FILE), env);
-  } catch {
-    return new Set();
+    parsed = await readJson(join(orgRoot, "Dashboard", PRIVATE_THREAD_FILE), env);
+  } catch (cause) {
+    throw new OrgExportError(
+      `Failed to read private threads registry: ${cause instanceof Error ? cause.message : String(cause)}`,
+      500,
+      "private_threads_read_failed"
+    );
   }
-  if (!parsed || typeof parsed !== "object") return new Set();
+  if (parsed === null) return new Set();
   const sessions = parsed.sessions;
-  if (!sessions || typeof sessions !== "object") return new Set();
+  if (sessions === undefined) return new Set();
+  if (!sessions || typeof sessions !== "object" || Array.isArray(sessions)) {
+    throw new OrgExportError(
+      "Private threads registry is malformed — refusing export to prevent private thread leakage",
+      500,
+      "private_threads_corrupt"
+    );
+  }
   const ids = new Set<string>();
   for (const [sessionId, row] of Object.entries(sessions as Record<string, unknown>)) {
     if (!sessionId.trim()) continue;
@@ -876,7 +1086,6 @@ async function loadPrivateThreadSessionIds(
   return ids;
 }
 
-/** Extract any 64-char SHA-256 referenced by note frontmatter (`sha256:` or `original_path: Documents/<sha>.<ext>`). */
 function extractSha256sFromNoteMarkdown(markdown: string): string[] {
   const out = new Set<string>();
   const trimmed = markdown.replace(/^\uFEFF/, "");
@@ -909,17 +1118,44 @@ function sha256FromUploadRow(row: Record<string, unknown>): string | null {
   return m?.[1] ? m[1].toLowerCase() : null;
 }
 
-/** Streaming ZIP writer piping chunks directly to a disk WriteStream (no zipSync RAM cap). */
-class StreamingZipArchive {
+/**
+ * Streaming encrypted ZIP writer: pipes `fflate` zip chunks directly through
+ * chunked authenticated AES-256-GCM into a disk `WriteStream` (`.zip.enc.tmp-*`).
+ * Zero plaintext zip bytes ever touch disk; peak RAM stays O(64 KiB).
+ */
+class StreamingEncryptedZipArchive {
   private readonly zip: Zip;
   private readonly out: WriteStream;
   private readonly donePromise: Promise<void>;
+  private readonly subkey: Buffer;
+  private readonly noncePrefix: Buffer;
+  private readonly orgId: string;
+  private readonly exportId: string;
+  private pendingPlaintext: Buffer = Buffer.alloc(0);
+  private seq = 0;
+  private plaintextZipBytes = 0;
   private streamError: Error | null = null;
   private closed = false;
   private pendingDrain: Promise<void> = Promise.resolve();
 
-  constructor(tempZipPath: string) {
-    this.out = createWriteStream(tempZipPath, { mode: 0o600 });
+  constructor(input: {
+    readonly tempEncPath: string;
+    readonly orgId: string;
+    readonly exportId: string;
+    readonly masterKey: Buffer;
+  }) {
+    this.orgId = input.orgId;
+    this.exportId = input.exportId;
+    const salt = randomBytes(16);
+    this.noncePrefix = randomBytes(8);
+    this.subkey = deriveExportArchiveKey({
+      masterKey: input.masterKey,
+      salt,
+      orgId: input.orgId,
+      exportId: input.exportId,
+    });
+
+    this.out = createWriteStream(input.tempEncPath, { mode: 0o600 });
     let zipEnded = false;
     let outFinished = false;
     let resolveDone!: () => void;
@@ -950,34 +1186,76 @@ class StreamingZipArchive {
       maybeResolve();
     });
 
+    const writeRaw = (buf: Buffer): void => {
+      const ok = this.out.write(buf);
+      if (!ok) {
+        this.pendingDrain = new Promise<void>((res) => {
+          const onReady = () => {
+            this.out.off("drain", onReady);
+            this.out.off("close", onReady);
+            this.out.off("error", onReady);
+            res();
+          };
+          this.out.once("drain", onReady);
+          this.out.once("close", onReady);
+          this.out.once("error", onReady);
+        });
+      }
+    };
+
+    // Write 29-byte CQEX1 header immediately
+    writeRaw(Buffer.concat([ORG_EXPORT_ENC_MAGIC, salt, this.noncePrefix]));
+
+    const emitEncryptedFrame = (plaintext: Buffer, isFinal: boolean): void => {
+      const frame = encryptChunkFrame({
+        subkey: this.subkey,
+        noncePrefix: this.noncePrefix,
+        orgId: this.orgId,
+        exportId: this.exportId,
+        seq: this.seq,
+        plaintext,
+        isFinal,
+      });
+      this.seq += 1;
+      writeRaw(frame);
+    };
+
     this.zip = new Zip((err, data, final) => {
       if (err) {
         fail(err);
         return;
       }
       if (this.streamError) return;
-      if (data && data.byteLength > 0) {
-        const ok = this.out.write(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
-        if (!ok) {
-          this.pendingDrain = new Promise<void>((res) => {
-            const onReady = () => {
-              this.out.off("drain", onReady);
-              this.out.off("close", onReady);
-              this.out.off("error", onReady);
-              res();
-            };
-            this.out.once("drain", onReady);
-            this.out.once("close", onReady);
-            this.out.once("error", onReady);
-          });
+      try {
+        if (data && data.byteLength > 0) {
+          this.plaintextZipBytes += data.byteLength;
+          const piece = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+          this.pendingPlaintext =
+            this.pendingPlaintext.length > 0
+              ? Buffer.concat([this.pendingPlaintext, piece])
+              : piece;
+          while (this.pendingPlaintext.length >= ORG_EXPORT_ENC_CHUNK_BYTES) {
+            const slice = this.pendingPlaintext.subarray(0, ORG_EXPORT_ENC_CHUNK_BYTES);
+            this.pendingPlaintext = this.pendingPlaintext.subarray(ORG_EXPORT_ENC_CHUNK_BYTES);
+            // Keep at least 1 byte or emit empty final frame at end
+            emitEncryptedFrame(slice, false);
+          }
         }
-      }
-      if (final) {
-        zipEnded = true;
-        this.out.end();
-        maybeResolve();
+        if (final) {
+          emitEncryptedFrame(this.pendingPlaintext, true);
+          this.pendingPlaintext = Buffer.alloc(0);
+          zipEnded = true;
+          this.out.end();
+          maybeResolve();
+        }
+      } catch (encErr) {
+        fail(encErr);
       }
     });
+  }
+
+  getPlaintextZipBytes(): number {
+    return this.plaintextZipBytes;
   }
 
   private assertOpen(): void {
@@ -1074,6 +1352,14 @@ function assertValidExportId(exportId: string): string {
   return cleaned;
 }
 
+function validateExportIdEffect(exportId: string): Effect.Effect<string, OrgExportError> {
+  const cleaned = exportId.trim();
+  if (!SAFE_EXPORT_ID_RE.test(cleaned)) {
+    return Effect.fail(new OrgExportError("invalid export id", 400, "invalid_export_id"));
+  }
+  return Effect.succeed(cleaned);
+}
+
 export function resolveOrgExportArtifactsDir(input: {
   readonly orgRoot: string;
   readonly orgId: string;
@@ -1092,7 +1378,7 @@ export function resolveOrgExportArtifactsDir(input: {
   return join(resolve(input.orgRoot), ".exports");
 }
 
-function exportArtifactPath(input: {
+export function exportArtifactPath(input: {
   readonly orgRoot: string;
   readonly orgId: string;
   readonly exportId: string;
@@ -1100,7 +1386,7 @@ function exportArtifactPath(input: {
 }): string {
   const id = assertValidExportId(input.exportId);
   const dir = resolveOrgExportArtifactsDir(input);
-  const abs = resolve(dir, `${id}.zip`);
+  const abs = resolve(dir, `${id}.zip.enc`);
   const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`;
   if (!abs.startsWith(prefix)) {
     throw new OrgExportError("invalid export artifact path", 400, "path_escape");
@@ -1173,14 +1459,6 @@ function assertScopeAuthorizedEffect(
   return Effect.void;
 }
 
-function validateExportIdEffect(exportId: string): Effect.Effect<string, OrgExportError> {
-  const cleaned = exportId.trim();
-  if (!SAFE_EXPORT_ID_RE.test(cleaned)) {
-    return Effect.fail(new OrgExportError("invalid export id", 400, "invalid_export_id"));
-  }
-  return Effect.succeed(cleaned);
-}
-
 export function parseOrgExportScope(raw: unknown): OrgExportScope {
   if (raw === undefined || raw === null || raw === "") return "org";
   const cleaned = String(raw).trim().toLowerCase();
@@ -1195,21 +1473,18 @@ async function readJobRecord(
   env: NodeJS.ProcessEnv
 ): Promise<OrgExportJob | null> {
   const path = exportJobStatePath(orgRoot, exportId);
-  try {
-    const raw = await readJsonObjectFile(path, env);
-    return isValidOrgExportJob(raw) ? raw : null;
-  } catch {
-    return null;
-  }
+  const raw = await readJsonObjectFile(path, env);
+  return isValidOrgExportJob(raw) ? raw : null;
 }
 
 async function writeJobRecord(
   orgRoot: string,
   job: OrgExportJob,
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  writeJson: typeof writeJsonObjectFileAtomic = writeJsonObjectFileAtomic
 ): Promise<void> {
   const path = exportJobStatePath(orgRoot, job.exportId);
-  await writeJsonObjectFileAtomic(path, job, { env });
+  await writeJson(path, job, { env });
 }
 
 async function listAllOrgExportJobs(
@@ -1233,7 +1508,13 @@ async function listAllOrgExportJobs(
   }
 
   const dir = join(resolve(orgRoot), "Dashboard", "org-exports");
-  const names = await readdir(dir).catch(() => [] as string[]);
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return [];
+    throw cause;
+  }
   const jobs: OrgExportJob[] = [];
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
@@ -1241,19 +1522,49 @@ async function listAllOrgExportJobs(
       const raw = await readJsonObjectFile(join(dir, name), env);
       if (isValidOrgExportJob(raw)) jobs.push(raw);
     } catch {
-      // ignore corrupt job file
+      // ignore corrupt individual job file during sweep
     }
   }
   jobs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   return jobs;
 }
 
-/** Delete expired export `.zip` artifacts and prune tombstones older than retention window. */
+function isRunningJobStuck(job: OrgExportJob, nowMs: number): boolean {
+  if (job.status !== "running") return false;
+  const hbRaw = job.lastHeartbeatAt ?? job.startedAt ?? job.updatedAt ?? job.createdAt;
+  const hbMs = Date.parse(hbRaw);
+  return Number.isFinite(hbMs) && nowMs - hbMs >= ORG_EXPORT_STUCK_RUNNING_MS;
+}
+
+async function removeTempArtifactsForExport(artifactsDir: string, exportId: string): Promise<number> {
+  const names = await readdir(artifactsDir).catch(() => [] as string[]);
+  let removed = 0;
+  const prefix = `${exportId}.zip`;
+  for (const name of names) {
+    if (name.startsWith(prefix) && name.includes(".tmp-")) {
+      await rm(join(artifactsDir, name), { force: true }).catch(() => undefined);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+export type OrgExportPruneResult = {
+  readonly artifactsDeleted: number;
+  readonly tempFilesDeleted: number;
+  readonly stuckJobsFailed: number;
+  readonly jobsRemoved: number;
+};
+
+/**
+ * Clean up expired (>24h) export archives, fail stuck running jobs (>=10 min
+ * without heartbeat), and remove leftover `*.tmp-*` temp files for one org.
+ */
 export const pruneExpiredOrgExportsEffect = (input: {
   readonly orgId: string;
   readonly nowMs?: number;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<{ readonly artifactsDeleted: number; readonly jobsRemoved: number }, OrgExportError> =>
+}): Effect.Effect<OrgExportPruneResult, OrgExportError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const nowMs = input.nowMs ?? Date.now();
@@ -1262,28 +1573,56 @@ export const pruneExpiredOrgExportsEffect = (input: {
     return yield* Effect.tryPromise({
       try: async () => {
         let artifactsDeleted = 0;
+        let tempFilesDeleted = 0;
+        let stuckJobsFailed = 0;
         let jobsRemoved = 0;
+
         const jobs = await listAllOrgExportJobs(orgRoot, orgId, env);
-        const activeZipNames = new Set<string>();
+        const artifactsDir = resolveOrgExportArtifactsDir({ orgRoot, orgId, env });
+        const activeArtifactNames = new Set<string>();
+        const runningExportIds = new Set<string>();
         const nowIso = new Date(nowMs).toISOString();
 
         for (const job of jobs) {
+          // 4c: Mark stuck running jobs (>=10 min without heartbeat) as failed & clean up temps
+          if (isRunningJobStuck(job, nowMs)) {
+            stuckJobsFailed += 1;
+            const failedJob: OrgExportJob = {
+              ...job,
+              status: "failed",
+              updatedAt: nowIso,
+              finishedAt: nowIso,
+              error: "Export job timed out without heartbeat (server may have restarted)",
+              errorCode: "export_stalled",
+            };
+            await writeJobRecord(orgRoot, failedJob, env).catch(() => undefined);
+            tempFilesDeleted += await removeTempArtifactsForExport(artifactsDir, job.exportId);
+            continue;
+          }
+
+          if (job.status === "running") {
+            runningExportIds.add(job.exportId);
+          }
+
           const expMs = Date.parse(job.expiresAt);
           const expired = Number.isFinite(expMs) && nowMs >= expMs;
           if (!expired && job.status !== "expired") {
-            activeZipNames.add(`${job.exportId}.zip`);
+            activeArtifactNames.add(`${job.exportId}.zip.enc`);
+            activeArtifactNames.add(`${job.exportId}.zip`);
             continue;
           }
-          const zipAbs = exportArtifactPath({ orgRoot, orgId, exportId: job.exportId, env });
-          const removedZip = await rm(zipAbs, { force: true })
-            .then(() => true)
-            .catch(() => false);
-          if (removedZip) artifactsDeleted += 1;
 
-          if (
-            Number.isFinite(expMs) &&
-            nowMs >= expMs + ORG_EXPORT_TOMBSTONE_RETENTION_MS
-          ) {
+          for (const ext of [".zip.enc", ".zip"]) {
+            const abs = resolve(artifactsDir, `${job.exportId}${ext}`);
+            const exists = await stat(abs).then(() => true, () => false);
+            if (exists) {
+              await rm(abs, { force: true }).catch(() => undefined);
+              artifactsDeleted += 1;
+            }
+          }
+          tempFilesDeleted += await removeTempArtifactsForExport(artifactsDir, job.exportId);
+
+          if (Number.isFinite(expMs) && nowMs >= expMs + ORG_EXPORT_TOMBSTONE_RETENTION_MS) {
             await deleteJsonObjectFile(exportJobStatePath(orgRoot, job.exportId), env).catch(
               () => false
             );
@@ -1297,21 +1636,37 @@ export const pruneExpiredOrgExportsEffect = (input: {
           }
         }
 
-        // Remove any orphaned `.zip` files older than expiry without a live job record
-        const artifactsDir = resolveOrgExportArtifactsDir({ orgRoot, orgId, env });
+        // 4b: Sweep leftover `*.tmp-*` temp files and orphan expired `.zip` / `.zip.enc` files
         const entries = await readdir(artifactsDir).catch(() => [] as string[]);
         const expiryMs = resolveExportExpiryMs(env);
         for (const name of entries) {
-          if (!name.endsWith(".zip") || activeZipNames.has(name)) continue;
           const abs = join(artifactsDir, name);
           const info = await stat(abs).catch(() => null);
-          if (info && nowMs - info.mtimeMs >= expiryMs) {
+          if (!info || !info.isFile()) continue;
+
+          const tmpMatch = TEMP_ARTIFACT_RE.exec(name);
+          if (tmpMatch || name.includes(".tmp-")) {
+            const tmpExportId = tmpMatch?.[1] ?? "";
+            const isActivelyRunning = Boolean(tmpExportId && runningExportIds.has(tmpExportId));
+            const tooOld = nowMs - info.mtimeMs >= ORG_EXPORT_TEMP_MAX_AGE_MS;
+            if (!isActivelyRunning || tooOld) {
+              await rm(abs, { force: true }).catch(() => undefined);
+              tempFilesDeleted += 1;
+            }
+            continue;
+          }
+
+          if (
+            (name.endsWith(".zip.enc") || name.endsWith(".zip")) &&
+            !activeArtifactNames.has(name) &&
+            nowMs - info.mtimeMs >= expiryMs
+          ) {
             await rm(abs, { force: true }).catch(() => undefined);
             artifactsDeleted += 1;
           }
         }
 
-        return { artifactsDeleted, jobsRemoved };
+        return { artifactsDeleted, tempFilesDeleted, stuckJobsFailed, jobsRemoved };
       },
       catch: (cause) =>
         cause instanceof OrgExportError
@@ -1325,10 +1680,122 @@ export const pruneExpiredOrgExportsEffect = (input: {
   });
 
 /**
- * Stream an allow-listed, T43-filtered export archive directly to `artifactAbs` on disk.
- * Never buffers the archive in RAM (`zipSync` is never used) and imposes no 100 MiB / 5,000-file cap.
+ * Item 4a — Run one cleanup sweep across ALL companies (disk org homes, custom
+ * export directory, and Postgres `clawql_state` when system URL is configured).
  */
-async function streamOrgExportToDisk(input: {
+export async function runOrgExportSweepOnce(input?: {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly nowMs?: number;
+}): Promise<{
+  readonly orgsScanned: number;
+  readonly artifactsDeleted: number;
+  readonly tempFilesDeleted: number;
+  readonly stuckJobsFailed: number;
+  readonly jobsRemoved: number;
+}> {
+  const env = input?.env ?? process.env;
+  const nowMs = input?.nowMs ?? Date.now();
+  const orgIds = new Set<string>();
+
+  // 1. Discover orgs under $CLAWQL_HOME/orgs/
+  const home = resolveClawqlHomeForExport(env);
+  const diskOrgEntries = await readdir(join(home, "orgs"), { withFileTypes: true }).catch(() => []);
+  for (const ent of diskOrgEntries) {
+    if (ent.isDirectory() && !ent.name.startsWith(".")) {
+      orgIds.add(ent.name);
+    }
+  }
+
+  // 2. Discover orgs under CLAWQL_ORG_EXPORT_DIR if configured
+  const customRoot = env.CLAWQL_ORG_EXPORT_DIR?.trim();
+  if (customRoot) {
+    const customEntries = await readdir(resolve(customRoot), { withFileTypes: true }).catch(() => []);
+    for (const ent of customEntries) {
+      if (ent.isDirectory() && !ent.name.startsWith(".")) {
+        orgIds.add(ent.name);
+      }
+    }
+  }
+
+  // 3. Discover orgs with export jobs in Postgres `clawql_state` when system role URL is available
+  if (stateDatabaseUrl(env) && stateSystemDatabaseUrl(env)) {
+    const allPaths = await listPostgresJsonStatePaths(env).catch(() => [] as string[]);
+    for (const rel of allPaths) {
+      const m = /^orgs\/([^/]+)\/Dashboard\/org-exports\/[^/]+\.json$/.exec(rel);
+      if (m?.[1]) orgIds.add(m[1]);
+    }
+  }
+
+  let artifactsDeleted = 0;
+  let tempFilesDeleted = 0;
+  let stuckJobsFailed = 0;
+  let jobsRemoved = 0;
+
+  for (const orgId of orgIds) {
+    const res = await Effect.runPromise(
+      pruneExpiredOrgExportsEffect({ orgId, nowMs, env })
+    ).catch(() => null);
+    if (res) {
+      artifactsDeleted += res.artifactsDeleted;
+      tempFilesDeleted += res.tempFilesDeleted;
+      stuckJobsFailed += res.stuckJobsFailed;
+      jobsRemoved += res.jobsRemoved;
+    }
+  }
+
+  return {
+    orgsScanned: orgIds.size,
+    artifactsDeleted,
+    tempFilesDeleted,
+    stuckJobsFailed,
+    jobsRemoved,
+  };
+}
+
+let activeExportSweeperTimer: ReturnType<typeof setInterval> | null = null;
+let exportSweepInFlight = false;
+
+/**
+ * Item 4a — Start the hourly cleanup sweeper across all companies (`.unref()`'d
+ * so tests and shutdown exit cleanly). Wired into `apps/dashboard/src/instrumentation.ts`.
+ */
+export function ensureOrgExportCleanupSweeperStarted(
+  env: NodeJS.ProcessEnv = process.env,
+  intervalMs: number = ORG_EXPORT_SWEEP_INTERVAL_MS
+): () => void {
+  if (!activeExportSweeperTimer) {
+    activeExportSweeperTimer = setInterval(
+      () => {
+        if (exportSweepInFlight) return;
+        exportSweepInFlight = true;
+        void runOrgExportSweepOnce({ env })
+          .catch(() => undefined)
+          .finally(() => {
+            exportSweepInFlight = false;
+          });
+      },
+      Math.max(50, intervalMs)
+    );
+    activeExportSweeperTimer.unref?.();
+  }
+  return () => {
+    if (activeExportSweeperTimer) {
+      clearInterval(activeExportSweeperTimer);
+      activeExportSweeperTimer = null;
+    }
+  };
+}
+
+/**
+ * Stream an allow-listed (derived strictly from `COMPANY_DATA_REGISTRY`),
+ * T43-filtered export archive encrypted on disk as `.exports/<exportId>.zip.enc`.
+ *
+ * Fail-closed on read errors (Items #1 & #2), omits undecryptable threads with
+ * opaque IDs in `skippedUnreadable` (Item #3), streams ONE thread at a time with
+ * no duplicate `threads/agent-sessions.json` (Item #7), and updates `lastHeartbeatAt`
+ * while running (Item #4c).
+ */
+async function streamOrgExportToEncryptedDisk(input: {
   readonly orgRoot: string;
   readonly orgId: string;
   readonly orgName: string;
@@ -1339,15 +1806,38 @@ async function streamOrgExportToDisk(input: {
   readonly exportedAt: string;
   readonly expiresAt: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly deps?: OrgExportDeps;
+  readonly onHeartbeat?: () => Promise<void>;
 }): Promise<{
   readonly report: OrgExportReport;
-  readonly sizeBytes: number;
+  readonly plaintextSizeBytes: number;
+  readonly encryptedSizeBytes: number;
   readonly skipped: readonly OrgExportSkippedFile[];
 }> {
-  const { orgRoot, orgId, orgName, exportId, scope, session, artifactAbs, exportedAt, expiresAt, env } =
-    input;
+  const {
+    orgRoot,
+    orgId,
+    orgName,
+    exportId,
+    scope,
+    session,
+    artifactAbs,
+    exportedAt,
+    expiresAt,
+    env,
+    deps,
+    onHeartbeat,
+  } = input;
+
+  const readJson = deps?.readJsonObjectFile ?? readJsonObjectFile;
+  const listPgOrgPaths = deps?.listPostgresJsonStatePathsForOrg ?? listPostgresJsonStatePathsForOrg;
+  const readDocJobs = deps?.readDocumentJobsEffect ?? readDocumentJobsEffect;
+  const loadOrgRecord = deps?.getOrg ?? getOrg;
+  const listAudit = deps?.listManagedAuditEffect ?? listManagedAuditEffect;
+
   const requesterUserId = session.userId.trim();
   const isPostgres = Boolean(stateDatabaseUrl(env));
+  const masterKey = resolveConnectionSecretsKeyMaterial(env);
 
   const stats = { redacted: 0 };
   const omittedPathSet = new Set<string>();
@@ -1374,12 +1864,17 @@ async function streamOrgExportToDisk(input: {
     settings: 0,
     connections: 0,
     billingAndAccess: 0,
+    configAndSources: 0,
+    legacyChats: 0,
     audit: 0,
     totalEntries: 0,
     uncompressedBytes: 0,
   };
 
-  const recordOmitted = (relPath: string, override?: { category: OrgExportOmittedCategory; redactedPattern: string }): void => {
+  const recordOmitted = (
+    relPath: string,
+    override?: { category: OrgExportOmittedCategory; redactedPattern: string }
+  ): void => {
     const classified = override ?? classifyOmittedExportPath(relPath, scope);
     omittedPathSet.add(classified.redactedPattern);
     omittedCategories[classified.category] = (omittedCategories[classified.category] ?? 0) + 1;
@@ -1387,8 +1882,13 @@ async function streamOrgExportToDisk(input: {
 
   const artifactsDir = resolve(artifactAbs, "..");
   await mkdir(artifactsDir, { recursive: true });
-  const tempZipPath = `${artifactAbs}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
-  const archive = new StreamingZipArchive(tempZipPath);
+  const tempEncPath = `${artifactAbs}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+  const archive = new StreamingEncryptedZipArchive({
+    tempEncPath,
+    orgId,
+    exportId,
+    masterKey,
+  });
 
   const trackAdded = (entryName: string, byteLength: number): void => {
     includedFiles.push(entryName);
@@ -1396,12 +1896,31 @@ async function streamOrgExportToDisk(input: {
     includedCounts.uncompressedBytes += byteLength;
   };
 
+  const heartbeatTimer = onHeartbeat
+    ? setInterval(() => {
+        void onHeartbeat().catch(() => undefined);
+      }, ORG_EXPORT_HEARTBEAT_INTERVAL_MS)
+    : null;
+  heartbeatTimer?.unref?.();
+
   try {
-    // 1. Discover files on disk under orgRoot, strictly separating allow-listed candidates from omitted paths.
+    // 1. Discover files on disk under orgRoot, strictly gated by COMPANY_DATA_REGISTRY.
     const noteDiskRels: string[] = [];
-    const originalDiskFiles: Array<{ readonly rel: string; readonly abs: string; readonly sha256: string; readonly ext: string }> = [];
-    const pageImageDiskFiles: Array<{ readonly rel: string; readonly abs: string; readonly sha256: string; readonly page: string }> = [];
+    const originalDiskFiles: Array<{
+      readonly rel: string;
+      readonly abs: string;
+      readonly sha256: string;
+      readonly ext: string;
+    }> = [];
+    const pageImageDiskFiles: Array<{
+      readonly rel: string;
+      readonly abs: string;
+      readonly sha256: string;
+      readonly page: string;
+    }> = [];
     const diskThreadRels: string[] = [];
+    const diskSourceSpecRels: string[] = [];
+    const diskLegacyChatThreadRels: string[] = [];
 
     const walkDisk = async (dir: string): Promise<void> => {
       let entries;
@@ -1438,30 +1957,42 @@ async function streamOrgExportToDisk(input: {
         }
         if (!entry.isFile()) continue;
 
-        const rule = matchOrgExportAllowlist(rel, scope);
-        if (!rule) {
+        const registryEntry = matchOrgExportAllowlist(rel, scope);
+        if (!registryEntry) {
           recordOmitted(rel);
           continue;
         }
 
-        if (rule.category === "notes") {
+        if (registryEntry.id === "fs.memory_notes") {
           noteDiskRels.push(rel);
-        } else if (rule.category === "originals") {
+        } else if (registryEntry.id === "fs.documents_originals") {
           const m = SAFE_ORIGINAL_REL_RE.exec(rel);
           if (m?.[1] && m[2]) {
-            originalDiskFiles.push({ rel, abs, sha256: m[1].toLowerCase(), ext: m[2].toLowerCase() });
+            originalDiskFiles.push({
+              rel,
+              abs,
+              sha256: m[1].toLowerCase(),
+              ext: m[2].toLowerCase(),
+            });
           }
-        } else if (rule.category === "page_images") {
+        } else if (registryEntry.id === "fs.documents_page_images") {
           const m = SAFE_PAGE_IMAGE_REL_RE.exec(rel);
           if (m?.[1] && m[2]) {
             pageImageDiskFiles.push({ rel, abs, sha256: m[1].toLowerCase(), page: m[2] });
           }
-        } else if (rule.category === "threads" && AGENT_SESSION_THREAD_REL_RE.test(rel)) {
+        } else if (
+          registryEntry.id === "state.org.agent_sessions" &&
+          AGENT_SESSION_THREAD_REL_RE.test(rel)
+        ) {
           diskThreadRels.push(rel);
+        } else if (registryEntry.id === "state.org.sources_specs" && SOURCE_SPEC_REL_RE.test(rel)) {
+          diskSourceSpecRels.push(rel);
+        } else if (
+          registryEntry.id === "state.org.legacy_chats" &&
+          LEGACY_CHAT_THREAD_META_REL_RE.test(rel)
+        ) {
+          diskLegacyChatThreadRels.push(rel);
         }
-        // All other allowlisted JSON stores (settings, accounts, api-keys, runners, org-credits,
-        // memory-uploads, document-jobs, agent-sessions.json) are read explicitly below via the
-        // unified Postgres + disk readers so Postgres-mode rows are never missed.
       }
     };
 
@@ -1473,10 +2004,19 @@ async function streamOrgExportToDisk(input: {
       await walkDisk(orgRoot);
     }
 
-    // 2. Discover Postgres `clawql_state` rows for this org and report any non-allowlisted ones!
-    let pgOrgRelPaths: string[] = [];
+    // 2. Discover Postgres `clawql_state` rows — FAIL LOUDLY on error (Item #2)!
+    const pgOrgRelPaths: string[] = [];
     if (isPostgres) {
-      const rawPgPaths = await listPostgresJsonStatePathsForOrg(orgId, env).catch(() => [] as string[]);
+      let rawPgPaths: string[];
+      try {
+        rawPgPaths = await listPgOrgPaths(orgId, env);
+      } catch (cause) {
+        throw new OrgExportError(
+          `Failed to list Postgres state paths for export: ${cause instanceof Error ? cause.message : String(cause)}`,
+          500,
+          "postgres_state_list_failed"
+        );
+      }
       const orgPrefix = `orgs/${orgId}/`;
       for (const fullPath of rawPgPaths) {
         const rel = fullPath.startsWith(orgPrefix) ? fullPath.slice(orgPrefix.length) : fullPath;
@@ -1487,13 +2027,17 @@ async function streamOrgExportToDisk(input: {
       }
     }
 
-    // Pre-read upload metadata so erased notes never unlock original file SHA-256s
+    // Pre-read upload metadata (`state.org.memory_uploads`) — fail loudly on read/parse error (Item #2)
     const uploadsPath = join(orgRoot, "Auth", "memory-uploads.json");
-    let uploadsRaw: Record<string, unknown> | null = null;
+    let uploadsRaw: Record<string, unknown> | null;
     try {
-      uploadsRaw = await readJsonObjectFile(uploadsPath, env);
-    } catch {
-      skippedUnreadable.push({ path: "Auth/memory-uploads.json", reason: "unparseable_json" });
+      uploadsRaw = await readJson(uploadsPath, env);
+    } catch (cause) {
+      throw new OrgExportError(
+        `Failed to read Auth/memory-uploads.json: ${cause instanceof Error ? cause.message : String(cause)}`,
+        500,
+        "export_read_failed"
+      );
     }
     const erasedNotePaths = new Set<string>();
     if (uploadsRaw && Array.isArray(uploadsRaw.uploads)) {
@@ -1506,7 +2050,7 @@ async function streamOrgExportToDisk(input: {
       }
     }
 
-    // 3. Export Notes (`Memory/**/*.md` + redacted `index.md` / `log.md`) and track T43 readability!
+    // 3. Export Notes (`fs.memory_notes`: `Memory/**/*.md` + redacted `index.md` / `log.md`)
     const readableNotePaths = new Set<string>();
     const privateUnreadableNotePaths = new Set<string>();
     const readableDocumentSha256s = new Set<string>();
@@ -1557,20 +2101,21 @@ async function streamOrgExportToDisk(input: {
       if (!norm || erasedNotePaths.has(norm)) return false;
       if (readableNotePaths.has(norm)) return true;
       if (privateUnreadableNotePaths.has(norm)) return false;
+      const abs = join(orgRoot, norm);
+      if (!isPathContainedInOrgHome(orgRoot, abs)) return false;
       try {
-        const abs = join(orgRoot, norm);
-        if (!isPathContainedInOrgHome(orgRoot, abs)) return false;
         const raw = await readFile(abs, "utf8");
         const ok = canReadNoteMarkdown(raw, requesterUserId);
         if (ok) readableNotePaths.add(norm);
         else privateUnreadableNotePaths.add(norm);
         return ok;
-      } catch {
-        return false;
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+        throw cause;
       }
     };
 
-    // 4. Export Document List (`Auth/memory-uploads.json` — Postgres OR disk, T43-filtered & non-erased)
+    // 4. Export Document List (`state.org.memory_uploads`)
     if (uploadsRaw) {
       const rawUploads = Array.isArray(uploadsRaw.uploads) ? uploadsRaw.uploads : [];
       const keptUploads: unknown[] = [];
@@ -1598,9 +2143,6 @@ async function streamOrgExportToDisk(input: {
             privateCounts.documents += 1;
             if (sha) privateDocumentSha256s.add(sha);
           } else if (!isPrivateRow || uploaderId === requesterUserId) {
-            // Upload metadata row exists (e.g. Postgres-only record without a local note file);
-            // keep metadata row, but do NOT add `sha` to `readableDocumentSha256s` without a
-            // real readable non-erased note on disk.
             canRead = true;
           }
         } else if (isPrivateRow && uploaderId !== requesterUserId) {
@@ -1620,35 +2162,72 @@ async function streamOrgExportToDisk(input: {
       includedCounts.documents += keptUploads.length;
     }
 
-    // 5. Export Document Jobs (`clawql_document_jobs` in Postgres OR `Auth/document-jobs/*.json` on disk)
-    const jobsFromStore = isPostgres
-      ? await Effect.runPromise(readDocumentJobsEffect({ orgId, env })).catch(() => [])
-      : await (async () => {
-          const jobsDir = join(orgRoot, "Auth", "document-jobs");
-          const names = await readdir(jobsDir).catch(() => [] as string[]);
-          const loaded: DocumentConversionJob[] = [];
-          for (const name of names) {
-            if (!name.endsWith(".json")) continue;
-            try {
-              const raw = await readJsonObjectFile(join(jobsDir, name), env);
-              if (
-                raw &&
-                typeof raw.id === "string" &&
-                typeof raw.status === "string" &&
-                typeof raw.orgId === "string"
-              ) {
-                loaded.push(raw as unknown as DocumentConversionJob);
-              }
-            } catch {
-              skippedUnreadable.push({
-                path: `Auth/document-jobs/${name}`,
-                reason: "unparseable_json",
-              });
-            }
-          }
-          if (loaded.length > 0) return loaded;
-          return Effect.runPromise(readDocumentJobsEffect({ orgId, env })).catch(() => []);
-        })();
+    // 5. Export Document Jobs (`pg.clawql_document_jobs` & `fs.document_jobs_disk` — `allow_cleaned`)
+    // Fail loudly on ANY read error (Item #2)!
+    let jobsFromStore: DocumentConversionJob[];
+    if (isPostgres) {
+      try {
+        jobsFromStore = await Effect.runPromise(readDocJobs({ orgId, env }));
+      } catch (cause) {
+        throw new OrgExportError(
+          `Failed to read document conversion jobs: ${cause instanceof Error ? cause.message : String(cause)}`,
+          500,
+          "document_jobs_read_failed"
+        );
+      }
+    } else {
+      const jobsDir = join(orgRoot, "Auth", "document-jobs");
+      let names: string[];
+      try {
+        names = await readdir(jobsDir);
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") {
+          names = [];
+        } else {
+          throw new OrgExportError(
+            `Failed to read Auth/document-jobs directory: ${cause instanceof Error ? cause.message : String(cause)}`,
+            500,
+            "document_jobs_read_failed"
+          );
+        }
+      }
+      const loaded: DocumentConversionJob[] = [];
+      for (const name of names) {
+        if (!name.endsWith(".json")) continue;
+        let raw: Record<string, unknown> | null;
+        try {
+          raw = await readJson(join(jobsDir, name), env);
+        } catch (cause) {
+          throw new OrgExportError(
+            `Failed to read Auth/document-jobs/${name}: ${cause instanceof Error ? cause.message : String(cause)}`,
+            500,
+            "document_jobs_read_failed"
+          );
+        }
+        if (
+          raw &&
+          typeof raw.id === "string" &&
+          typeof raw.status === "string" &&
+          typeof raw.orgId === "string"
+        ) {
+          loaded.push(raw as unknown as DocumentConversionJob);
+        }
+      }
+      if (loaded.length > 0) {
+        jobsFromStore = loaded;
+      } else {
+        try {
+          jobsFromStore = await Effect.runPromise(readDocJobs({ orgId, env }));
+        } catch (cause) {
+          throw new OrgExportError(
+            `Failed to read document conversion jobs: ${cause instanceof Error ? cause.message : String(cause)}`,
+            500,
+            "document_jobs_read_failed"
+          );
+        }
+      }
+    }
+
     if (jobsFromStore.length > 0) {
       const keptJobs: PublicDocumentConversionJob[] = [];
       let sawPgStaging = false;
@@ -1663,7 +2242,9 @@ async function streamOrgExportToDisk(input: {
           privateCounts.jobs += 1;
           continue;
         }
-        keptJobs.push(redactSecretFields(sanitizeDocumentJobForApi(job), stats) as PublicDocumentConversionJob);
+        keptJobs.push(
+          redactSecretFields(sanitizeDocumentJobForApi(job), stats) as PublicDocumentConversionJob
+        );
       }
       if (sawPgStaging) {
         recordOmitted("clawql_document_staging", {
@@ -1679,7 +2260,7 @@ async function streamOrgExportToDisk(input: {
       includedCounts.jobs += keptJobs.length;
     }
 
-    // 6. Export Originals (`Documents/<sha256>.<ext>`) — ONLY when requester can read >= 1 non-erased note with that SHA-256!
+    // 6. Export Originals (`fs.documents_originals`) — ONLY when requester can read >=1 non-erased note with that SHA-256
     for (const orig of originalDiskFiles) {
       if (readableDocumentSha256s.has(orig.sha256)) {
         const zipEntry = `documents/originals/${orig.sha256}.${orig.ext}`;
@@ -1696,7 +2277,7 @@ async function streamOrgExportToDisk(input: {
       }
     }
 
-    // 7. Export Scan Page Pictures (`Documents/pages/<sha256>/page-<N>.png`) — ONLY when SHA-256 is readable!
+    // 7. Export Scan Page Pictures (`fs.documents_page_images`) — ONLY when SHA-256 is readable
     for (const pageImg of pageImageDiskFiles) {
       if (readableDocumentSha256s.has(pageImg.sha256)) {
         const zipEntry = `documents/pages/${pageImg.sha256}/page-${pageImg.page}.png`;
@@ -1713,172 +2294,313 @@ async function streamOrgExportToDisk(input: {
       }
     }
 
-    // 8. Export Threads (`Dashboard/agent-sessions.json` & `Dashboard/agent-sessions/<id>.json` — Postgres + Disk, decrypted & T43-filtered)
-    const privateThreadSessionIds = await loadPrivateThreadSessionIds(orgRoot, env);
+    // 8. Export Threads (`state.org.agent_sessions`) — Stream ONE thread at a time (Item #7),
+    //    fail-closed private-thread registry (Item #1), omit undecryptable threads (Item #3),
+    //    and drop duplicate `threads/agent-sessions.json` (Item #7)!
+    const privateThreadSessionIds = await loadPrivateThreadSessionIds(orgRoot, env, readJson);
     const sessionExportFilter = {
       requesterUserId,
       privateThreadSessionIds,
       noteReadable,
     };
 
-    const sessionsById = new Map<string, Record<string, unknown>>();
-    const decryptIfNeeded = (row: Record<string, unknown>): Record<string, unknown> => {
-      if (typeof row.encryptedSecrets === "string") {
+    const seenThreadIds = new Set<string>();
+    const streamOneThread = async (
+      fallbackId: string,
+      rawRow: Record<string, unknown>
+    ): Promise<void> => {
+      if (rawRow.deleted === true && typeof rawRow.encryptedSecrets !== "string") return;
+      const opaqueId =
+        (typeof rawRow.id === "string" && isSafeAgentSessionId(rawRow.id.trim())
+          ? rawRow.id.trim()
+          : fallbackId) || "unknown";
+      if (seenThreadIds.has(opaqueId)) return;
+      seenThreadIds.add(opaqueId);
+
+      // Item #3: If decryption fails, OMIT the thread completely and record opaque ID in skippedUnreadable!
+      let decrypted: Record<string, unknown> = rawRow;
+      if (typeof rawRow.encryptedSecrets === "string") {
         try {
-          return decryptAgentSessionThread(row, orgId, env);
+          decrypted = decryptAgentSessionThread(rawRow, orgId, env);
         } catch {
-          // If encryption key is unavailable, strip ciphertext so we never emit encrypted secrets raw
-          const { encryptedSecrets: _drop, ...rest } = row;
-          void _drop;
-          return rest;
+          skippedUnreadable.push({
+            path: `threads/${opaqueId}`,
+            reason: "undecryptable_thread",
+          });
+          return;
         }
       }
-      return row;
+      if (decrypted.deleted === true || decrypted.deletedAt) return;
+
+      const allowed = await shouldExportAgentChatSession(
+        decrypted as AgentSessionExportRow,
+        sessionExportFilter
+      );
+      if (!allowed) {
+        privateCounts.threads += 1;
+        return;
+      }
+
+      const redacted = redactSecretFields(decrypted, stats) as Record<string, unknown>;
+      const targetId =
+        typeof decrypted.id === "string" && isSafeAgentSessionId(decrypted.id.trim())
+          ? decrypted.id.trim()
+          : opaqueId;
+      if (!isSafeAgentSessionId(targetId)) {
+        skippedUnreadable.push({
+          path: `threads/${opaqueId}`,
+          reason: "invalid_thread_id",
+        });
+        return;
+      }
+      const threadZip = `threads/${targetId}.json`;
+      const written = await archive.addJson(threadZip, redacted);
+      trackAdded(threadZip, written);
+      includedCounts.threads += 1;
     };
 
     const journalPath = join(orgRoot, "Dashboard", "agent-sessions.json");
     const usePgJournal = shouldUsePostgresJsonState(journalPath, env);
 
     if (usePgJournal) {
-      const threadIds: string[] = [];
       for (const rel of pgOrgRelPaths) {
         const m = AGENT_SESSION_THREAD_REL_RE.exec(rel);
-        if (m?.[1] && isSafeAgentSessionId(m[1])) threadIds.push(m[1]);
-      }
-      for (const threadId of threadIds) {
+        if (!m?.[1] || !isSafeAgentSessionId(m[1])) continue;
+        const threadId = m[1];
+        let raw: Record<string, unknown> | null;
         try {
-          const raw = await readJsonObjectFile(
+          raw = await readJson(
             join(orgRoot, "Dashboard", "agent-sessions", `${threadId}.json`),
             env
           );
-          if (!raw) continue;
-          if (raw.deleted === true && typeof raw.encryptedSecrets !== "string") continue;
-          const decrypted = decryptIfNeeded(raw);
-          const id = typeof decrypted.id === "string" && decrypted.id.trim() ? decrypted.id.trim() : threadId;
-          sessionsById.set(id, decrypted);
-        } catch {
-          skippedUnreadable.push({
-            path: `Dashboard/agent-sessions/${threadId}.json`,
-            reason: "unparseable_json",
-          });
+        } catch (cause) {
+          throw new OrgExportError(
+            `Failed to read thread ${threadId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+            500,
+            "thread_read_failed"
+          );
         }
+        if (!raw) continue;
+        await streamOneThread(threadId, raw);
       }
     } else {
-      // Disk mode: read journal file and any standalone thread JSON files
-      try {
-        const journalRaw = await readJsonObjectFile(journalPath, env);
-        if (journalRaw && Array.isArray(journalRaw.sessions)) {
-          for (const item of journalRaw.sessions) {
-            if (!item || typeof item !== "object") continue;
-            const decrypted = decryptIfNeeded(item as Record<string, unknown>);
-            if (decrypted.deleted === true || decrypted.deletedAt) continue;
-            const id = typeof decrypted.id === "string" ? decrypted.id.trim() : "";
-            if (id) sessionsById.set(id, decrypted);
-          }
-        }
-      } catch {
-        skippedUnreadable.push({
-          path: "Dashboard/agent-sessions.json",
-          reason: "unparseable_json",
-        });
-      }
+      // Disk mode: first stream standalone thread files one at a time
       for (const rel of diskThreadRels) {
+        const m = AGENT_SESSION_THREAD_REL_RE.exec(rel);
+        const threadId = m?.[1] && isSafeAgentSessionId(m[1]) ? m[1] : "unknown";
+        let raw: Record<string, unknown> | null;
         try {
-          const raw = await readJsonObjectFile(join(orgRoot, rel), env);
-          if (!raw) continue;
-          if (raw.deleted === true && typeof raw.encryptedSecrets !== "string") continue;
-          const decrypted = decryptIfNeeded(raw);
-          if (decrypted.deleted === true || decrypted.deletedAt) continue;
-          const id = typeof decrypted.id === "string" ? decrypted.id.trim() : "";
-          if (id && !sessionsById.has(id)) {
-            sessionsById.set(id, decrypted);
+          raw = await readJson(join(orgRoot, rel), env);
+        } catch (cause) {
+          const msg = cause instanceof Error ? cause.message : String(cause);
+          if (/corrupt JSON/i.test(msg)) {
+            skippedUnreadable.push({
+              path: `threads/${threadId}`,
+              reason: "unparseable_thread",
+            });
+            continue;
           }
-        } catch {
-          skippedUnreadable.push({ path: rel, reason: "unparseable_json" });
+          throw new OrgExportError(
+            `Failed to read ${rel}: ${msg}`,
+            500,
+            "thread_read_failed"
+          );
+        }
+        if (!raw) continue;
+        await streamOneThread(threadId, raw);
+      }
+
+      // Then stream any additional threads from `Dashboard/agent-sessions.json` one at a time
+      let journalRaw: Record<string, unknown> | null;
+      try {
+        journalRaw = await readJson(journalPath, env);
+      } catch (cause) {
+        throw new OrgExportError(
+          `Failed to read Dashboard/agent-sessions.json: ${cause instanceof Error ? cause.message : String(cause)}`,
+          500,
+          "thread_journal_read_failed"
+        );
+      }
+      if (journalRaw && Array.isArray(journalRaw.sessions)) {
+        for (let i = 0; i < journalRaw.sessions.length; i += 1) {
+          const item = journalRaw.sessions[i];
+          if (!item || typeof item !== "object") continue;
+          const row = item as Record<string, unknown>;
+          const fallbackId =
+            typeof row.id === "string" && isSafeAgentSessionId(row.id.trim())
+              ? row.id.trim()
+              : `row_${i}`;
+          await streamOneThread(fallbackId, row);
         }
       }
     }
 
-    const keptSessions: Record<string, unknown>[] = [];
-    for (const [id, sessionRow] of sessionsById.entries()) {
-      const allowed = await shouldExportAgentChatSession(
-        sessionRow as AgentSessionExportRow,
-        sessionExportFilter
+    // 8b. Export Legacy Local Chats (`state.org.legacy_chats`: `Dashboard/chats/index.json` & `Dashboard/chats/threads/<id>/meta.json`)
+    const legacyThreadMetaRels = new Set<string>(diskLegacyChatThreadRels);
+    for (const rel of pgOrgRelPaths) {
+      if (LEGACY_CHAT_THREAD_META_REL_RE.test(rel)) legacyThreadMetaRels.add(rel);
+    }
+    const legacyIndexRaw = await readJson(join(orgRoot, "Dashboard", "chats", "index.json"), env);
+    if (legacyIndexRaw) {
+      const threads = Array.isArray(legacyIndexRaw.threads) ? legacyIndexRaw.threads : null;
+      const filteredIndex = threads
+        ? {
+            ...legacyIndexRaw,
+            threads: threads.filter((t) => {
+              if (!t || typeof t !== "object") return false;
+              const owner = String(
+                (t as { ownerUserId?: unknown; createdByUserId?: unknown }).ownerUserId ??
+                  (t as { createdByUserId?: unknown }).createdByUserId ??
+                  ""
+              ).trim();
+              return !owner || owner === requesterUserId;
+            }),
+          }
+        : legacyIndexRaw;
+      const written = await archive.addJson(
+        "legacy-chats/index.json",
+        redactSecretFields(filteredIndex, stats)
       );
-      if (!allowed) {
+      trackAdded("legacy-chats/index.json", written);
+      includedCounts.legacyChats += 1;
+    }
+    for (const rel of [...legacyThreadMetaRels].sort()) {
+      const m = LEGACY_CHAT_THREAD_META_REL_RE.exec(rel);
+      if (!m?.[1]) continue;
+      const metaRaw = await readJson(join(orgRoot, rel), env);
+      if (!metaRaw) continue;
+      const owner = String(metaRaw.ownerUserId ?? metaRaw.createdByUserId ?? "").trim();
+      if (owner && owner !== requesterUserId) {
         privateCounts.threads += 1;
         continue;
       }
-      const redacted = redactSecretFields(sessionRow, stats) as Record<string, unknown>;
-      keptSessions.push(redacted);
-      if (isSafeAgentSessionId(id)) {
-        const threadZip = `threads/${id}.json`;
-        const written = await archive.addJson(threadZip, redacted);
-        trackAdded(threadZip, written);
-      }
-    }
-    if (sessionsById.size > 0 || keptSessions.length > 0) {
-      const written = await archive.addJson("threads/agent-sessions.json", {
-        version: 2,
-        sessions: keptSessions,
-      });
-      trackAdded("threads/agent-sessions.json", written);
-      includedCounts.threads = keptSessions.length;
+      const zipPath = `legacy-chats/threads/${m[1]}/meta.json`;
+      const written = await archive.addJson(zipPath, redactSecretFields(metaRaw, stats));
+      trackAdded(zipPath, written);
+      includedCounts.legacyChats += 1;
     }
 
     // 9. Admin-only org-wide stores (NEVER included in `scope === "self"`)
+    // Every `org_admin_only` entry from `COMPANY_DATA_REGISTRY` is exported here!
     let exportedKeyMetadataCount = 0;
     let exportedAuditCount = 0;
 
     if (scope === "org") {
-      // Settings, data policy, usage limits, usage (Postgres OR disk)
+      const readRequiredOrAbsentJson = async (rel: string): Promise<Record<string, unknown> | null> => {
+        try {
+          return await readJson(join(orgRoot, rel), env);
+        } catch (cause) {
+          throw new OrgExportError(
+            `Failed to read ${rel}: ${cause instanceof Error ? cause.message : String(cause)}`,
+            500,
+            "export_read_failed"
+          );
+        }
+      };
+
+      // `state.org.dashboard_settings_and_policy` (all 6 files)
       const settingsTargets: ReadonlyArray<{ readonly rel: string; readonly zipPath: string }> = [
         { rel: "Dashboard/settings.json", zipPath: "settings/settings.json" },
         { rel: "Dashboard/data-policy.json", zipPath: "settings/data-policy.json" },
         { rel: "Dashboard/usage-limits.json", zipPath: "settings/usage-limits.json" },
         { rel: "Dashboard/agent-chat-usage.json", zipPath: "settings/agent-chat-usage.json" },
+        { rel: "Dashboard/agent-models.json", zipPath: "settings/agent-models.json" },
+        { rel: "Dashboard/local-inference.json", zipPath: "settings/local-inference.json" },
       ];
       for (const target of settingsTargets) {
-        try {
-          const parsed = await readJsonObjectFile(join(orgRoot, target.rel), env);
-          if (!parsed) continue;
-          const redacted = redactSecretFields(parsed, stats);
-          const written = await archive.addJson(target.zipPath, redacted);
-          trackAdded(target.zipPath, written);
-          includedCounts.settings += 1;
-        } catch {
-          skippedUnreadable.push({ path: target.rel, reason: "unparseable_json" });
-        }
+        const parsed = await readRequiredOrAbsentJson(target.rel);
+        if (!parsed) continue;
+        const written = await archive.addJson(target.zipPath, redactSecretFields(parsed, stats));
+        trackAdded(target.zipPath, written);
+        includedCounts.settings += 1;
       }
 
-      // Connections metadata (`Connections/accounts.json` — provider/label/scopes/status ONLY, ZERO tokens!)
+      // `state.org.connections_metadata` (`Connections/accounts.json` + `Connections/registry.json`)
+      const accountsRaw = await readRequiredOrAbsentJson("Connections/accounts.json");
+      if (accountsRaw) {
+        const sanitized = sanitizeConnectionAccountsForExport(accountsRaw, stats);
+        const written = await archive.addJson("connections/accounts.json", sanitized);
+        trackAdded("connections/accounts.json", written);
+        includedCounts.connections += 1;
+      }
+      const registryRaw = await readRequiredOrAbsentJson("Connections/registry.json");
+      if (registryRaw) {
+        const written = await archive.addJson(
+          "connections/registry.json",
+          redactSecretFields(registryRaw, stats)
+        );
+        trackAdded("connections/registry.json", written);
+        includedCounts.connections += 1;
+      }
+
+      // `state.org.review_evidence` (`Auth/review-evidence.json`)
+      const reviewEvidenceRaw = await readRequiredOrAbsentJson("Auth/review-evidence.json");
+      if (reviewEvidenceRaw) {
+        const written = await archive.addJson(
+          "organization/review-evidence.json",
+          redactSecretFields(reviewEvidenceRaw, stats)
+        );
+        trackAdded("organization/review-evidence.json", written);
+        includedCounts.billingAndAccess += 1;
+      }
+
+      // `state.org.sources_specs` (`sources/<id>/(spec|introspection|openapi).json`)
+      const sourceSpecRels = new Set<string>(diskSourceSpecRels);
+      for (const rel of pgOrgRelPaths) {
+        if (SOURCE_SPEC_REL_RE.test(rel)) sourceSpecRels.add(rel);
+      }
+      for (const rel of [...sourceSpecRels].sort()) {
+        const parsed = await readRequiredOrAbsentJson(rel);
+        if (!parsed) continue;
+        const written = await archive.addJson(rel, redactSecretFields(parsed, stats));
+        trackAdded(rel, written);
+        includedCounts.configAndSources += 1;
+      }
+
+      // `state.org.gateway_network_sandbox_config` (all 10 files)
+      const configTargets: ReadonlyArray<{ readonly rel: string; readonly zipPath: string }> = [
+        { rel: "ManagedGateway/gateway.json", zipPath: "config/managed-gateway.json" },
+        { rel: "operation-risk.json", zipPath: "config/operation-risk.json" },
+        { rel: "sync.json", zipPath: "config/sync.json" },
+        { rel: "network/network.json", zipPath: "config/network.json" },
+        { rel: "sandbox/config.json", zipPath: "config/sandbox-config.json" },
+        { rel: "sandbox/verify-last.json", zipPath: "config/sandbox-verify-last.json" },
+        { rel: "Inference/pipeline.json", zipPath: "config/inference-pipeline.json" },
+        { rel: "Inference/fallback-chains.json", zipPath: "config/inference-fallback-chains.json" },
+        { rel: "Inference/tier-map.json", zipPath: "config/inference-tier-map.json" },
+        {
+          rel: "Inference/tier-map.adapters.json",
+          zipPath: "config/inference-tier-map-adapters.json",
+        },
+      ];
+      for (const target of configTargets) {
+        const parsed = await readRequiredOrAbsentJson(target.rel);
+        if (!parsed) continue;
+        const written = await archive.addJson(target.zipPath, redactSecretFields(parsed, stats));
+        trackAdded(target.zipPath, written);
+        includedCounts.configAndSources += 1;
+      }
+
+      // `state.org.org_credits` (`allow_cleaned` — purchase tokens/encrypted secrets stripped)
+      const creditsRaw = await readRequiredOrAbsentJson("Payments/org-credits.json");
+      if (creditsRaw) {
+        const sanitized = sanitizeOrgCreditsForExport(creditsRaw, stats);
+        const written = await archive.addJson("organization/org-credits.json", sanitized);
+        trackAdded("organization/org-credits.json", written);
+        includedCounts.billingAndAccess += 1;
+      }
+
+      // Org members & plan — FAIL LOUDLY on error from `getOrg` (Item #2)!
+      let orgRecord: OrgRecord | undefined;
       try {
-        const accountsRaw = await readJsonObjectFile(join(orgRoot, "Connections", "accounts.json"), env);
-        if (accountsRaw) {
-          const sanitized = sanitizeConnectionAccountsForExport(accountsRaw, stats);
-          const written = await archive.addJson("connections/accounts.json", sanitized);
-          trackAdded("connections/accounts.json", written);
-          includedCounts.connections += 1;
-        }
-      } catch {
-        skippedUnreadable.push({ path: "Connections/accounts.json", reason: "unparseable_json" });
+        orgRecord = await loadOrgRecord(orgId, env);
+      } catch (cause) {
+        throw new OrgExportError(
+          `Failed to load organization record: ${cause instanceof Error ? cause.message : String(cause)}`,
+          500,
+          "org_record_read_failed"
+        );
       }
-
-      // Credits (`Payments/org-credits.json` — purchase tokens stripped)
-      try {
-        const creditsRaw = await readJsonObjectFile(join(orgRoot, "Payments", "org-credits.json"), env);
-        if (creditsRaw) {
-          const sanitized = sanitizeOrgCreditsForExport(creditsRaw, stats);
-          const written = await archive.addJson("organization/org-credits.json", sanitized);
-          trackAdded("organization/org-credits.json", written);
-          includedCounts.billingAndAccess += 1;
-        }
-      } catch {
-        skippedUnreadable.push({ path: "Payments/org-credits.json", reason: "unparseable_json" });
-      }
-
-      // Org members & plan (from `clawql-payments` org store, non-secret metadata only)
-      const orgRecord = await getOrg(orgId, env).catch(() => undefined);
       if (orgRecord) {
         const written = await archive.addJson(
           "organization/members-and-plan.json",
@@ -1888,23 +2610,19 @@ async function streamOrgExportToDisk(input: {
         includedCounts.billingAndAccess += 1;
       }
 
-      // API key metadata (`Auth/api-keys.json` — stripped of secret/secretHash/salt)
-      let keyMetadata: Record<string, unknown>[] = [];
-      try {
-        const keysRaw = await readJsonObjectFile(join(orgRoot, "Auth", "api-keys.json"), env);
-        if (keysRaw && Array.isArray(keysRaw.keys)) {
-          keyMetadata = keysRaw.keys
-            .filter((k): k is Record<string, unknown> => Boolean(k && typeof k === "object"))
-            .map((k) => {
-              if ("secret" in k) stats.redacted += 1;
-              if ("secretHash" in k) stats.redacted += 1;
-              if ("salt" in k) stats.redacted += 1;
-              return exportKeyMetadataFields(k);
-            });
-        }
-      } catch {
-        skippedUnreadable.push({ path: "Auth/api-keys.json", reason: "unparseable_json" });
-      }
+      // `state.org.api_keys` (`allow_cleaned` — secret/secretHash/salt stripped)
+      const keysRaw = await readRequiredOrAbsentJson("Auth/api-keys.json");
+      const keyMetadata: Record<string, unknown>[] =
+        keysRaw && Array.isArray(keysRaw.keys)
+          ? keysRaw.keys
+              .filter((k): k is Record<string, unknown> => Boolean(k && typeof k === "object"))
+              .map((k) => {
+                if ("secret" in k) stats.redacted += 1;
+                if ("secretHash" in k) stats.redacted += 1;
+                if ("salt" in k) stats.redacted += 1;
+                return exportKeyMetadataFields(k);
+              })
+          : [];
       exportedKeyMetadataCount = keyMetadata.length;
       const keysWritten = await archive.addJson("metadata/api-keys.json", {
         version: 1,
@@ -1913,21 +2631,35 @@ async function streamOrgExportToDisk(input: {
       trackAdded("metadata/api-keys.json", keysWritten);
       includedCounts.billingAndAccess += 1;
 
-      // Runner labels (`Dashboard/runners.json` — stripped of secretHash/salt/tokenHash/code/pairingCodes)
-      try {
-        const runnersRaw = await readJsonObjectFile(join(orgRoot, "Dashboard", "runners.json"), env);
-        if (runnersRaw) {
-          const sanitized = sanitizeRunnersForExport(runnersRaw, stats);
-          const written = await archive.addJson("organization/runners.json", sanitized);
-          trackAdded("organization/runners.json", written);
-          includedCounts.billingAndAccess += 1;
-        }
-      } catch {
-        skippedUnreadable.push({ path: "Dashboard/runners.json", reason: "unparseable_json" });
+      // `state.org.runners` (`allow_cleaned` — Dashboard/runners.json & Dashboard/agent-chat-runners.json)
+      const runnersRaw = await readRequiredOrAbsentJson("Dashboard/runners.json");
+      if (runnersRaw) {
+        const sanitized = sanitizeRunnersForExport(runnersRaw, stats);
+        const written = await archive.addJson("organization/runners.json", sanitized);
+        trackAdded("organization/runners.json", written);
+        includedCounts.billingAndAccess += 1;
+      }
+      const agentChatRunnersRaw = await readRequiredOrAbsentJson(
+        "Dashboard/agent-chat-runners.json"
+      );
+      if (agentChatRunnersRaw) {
+        const sanitized = sanitizeRunnersForExport(agentChatRunnersRaw, stats);
+        const written = await archive.addJson("organization/agent-chat-runners.json", sanitized);
+        trackAdded("organization/agent-chat-runners.json", written);
+        includedCounts.billingAndAccess += 1;
       }
 
-      // Audit view (`metadata/audit-view.json`)
-      const audit = await Effect.runPromise(listManagedAuditEffect({ orgId, env }));
+      // Console audit view (`metadata/audit-view.json`) — fail loudly on error (Item #2)
+      let audit;
+      try {
+        audit = await Effect.runPromise(listAudit({ orgId, env }));
+      } catch (cause) {
+        throw new OrgExportError(
+          `Failed to load console audit feed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          500,
+          "audit_read_failed"
+        );
+      }
       exportedAuditCount = audit.entries.length;
       const auditWritten = await archive.addJson("metadata/audit-view.json", {
         source: audit.source,
@@ -1951,21 +2683,13 @@ async function streamOrgExportToDisk(input: {
       total: totalPrivateOmitted,
     };
 
-    const allowlistCategories: OrgExportAllowlistCategory[] =
-      scope === "org"
-        ? [
-            "threads",
-            "notes",
-            "originals",
-            "page_images",
-            "documents",
-            "document_jobs",
-            "settings",
-            "connections",
-            "billing_and_access",
-            "audit",
-          ]
-        : ["threads", "notes", "originals", "page_images", "documents", "document_jobs"];
+    const activeRegistryIds = COMPANY_DATA_REGISTRY.filter(
+      (e) =>
+        isCompanyDataExportablePolicy(e.exportPolicy) &&
+        (scope === "org" || EXPORT_SCOPE_BY_REGISTRY_ID[e.id] === "shared_and_self")
+    )
+      .map((e) => e.id)
+      .sort();
 
     const reportDraft: OrgExportReport = {
       version: 2,
@@ -1982,7 +2706,8 @@ async function streamOrgExportToDisk(input: {
         role: session.role,
       },
       storageMode: isPostgres ? "postgres" : "disk",
-      allowlistCategories,
+      encryptedAtRest: true,
+      registryStoreIds: activeRegistryIds,
       includedFiles: [...includedFiles, "export-report.json", "metadata/export-manifest.json"].sort(),
       includedCounts: {
         ...includedCounts,
@@ -1994,13 +2719,13 @@ async function streamOrgExportToDisk(input: {
       omittedOtherMembersPrivateItems,
       skippedUnreadable,
       notes: [
-        "Export uses an explicit allow-list; any file or state row not on the allow-list is omitted and listed under omittedPaths/omittedCategories.",
-        "Secrets, keys, tokens, databases, staging files, partial replies, RPC transport, terminal output, preview state, and workspaces are never exported.",
+        "Export allow-list is derived strictly from COMPANY_DATA_REGISTRY (`allow` and `allow_cleaned`); anything else is omitted and listed under omittedPaths/omittedCategories.",
+        "Secrets, keys, tokens, databases, staging files, partial replies, RPC transport, terminal output, preview state, workspaces, and temporary export archives are never exported.",
         "Private notes, threads, documents, originals, scan page pictures, and conversion jobs belonging to other members are omitted; exact counts appear in omittedOtherMembersPrivateItems.",
         scope === "self"
           ? "Self-export includes your own private items and shared org items you can read, and excludes org-wide billing/admin settings."
           : "Organization export includes org-wide non-secret metadata, shared items, and the exporting admin's own private items; each member can run a self-export for their own private items.",
-        "Download links expire after 24 hours and require a recent sign-in.",
+        "Export archives are encrypted at rest with AES-256-GCM, excluded from backups, expire after 24 hours, and require a recent sign-in to download.",
       ],
     };
 
@@ -2028,18 +2753,21 @@ async function streamOrgExportToDisk(input: {
     };
 
     await archive.finalize();
-    await rename(tempZipPath, artifactAbs);
-    const zipStat = await stat(artifactAbs);
+    await rename(tempEncPath, artifactAbs);
+    const encStat = await stat(artifactAbs);
 
     return {
       report: finalReport,
-      sizeBytes: zipStat.size,
+      plaintextSizeBytes: archive.getPlaintextZipBytes(),
+      encryptedSizeBytes: encStat.size,
       skipped: skippedUnreadable,
     };
   } catch (cause) {
     archive.abort();
-    await rm(tempZipPath, { force: true }).catch(() => undefined);
+    await rm(tempEncPath, { force: true }).catch(() => undefined);
     throw cause;
+  } finally {
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
   }
 }
 
@@ -2052,11 +2780,12 @@ export async function waitForOrgExportJobForTests(exportId: string): Promise<Org
   return pending;
 }
 
-/** Run a queued export job to completion, streaming the zip to disk and updating job state. */
+/** Run a queued export job to completion, streaming an encrypted zip to disk and updating job state. */
 export const runOrgExportJobEffect = (input: {
   readonly job: OrgExportJob;
   readonly session: ManagedSession;
   readonly env?: NodeJS.ProcessEnv;
+  readonly deps?: OrgExportDeps;
 }): Effect.Effect<OrgExportJob, OrgExportError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -2070,14 +2799,16 @@ export const runOrgExportJobEffect = (input: {
     });
 
     const startedAt = new Date().toISOString();
-    const runningJob: OrgExportJob = {
+    let currentRunningJob: OrgExportJob = {
       ...input.job,
       status: "running",
       startedAt,
+      lastHeartbeatAt: startedAt,
       updatedAt: startedAt,
     };
+    const writeJson = input.deps?.writeJsonObjectFileAtomic ?? writeJsonObjectFileAtomic;
     yield* Effect.tryPromise({
-      try: () => writeJobRecord(orgRoot, runningJob, env),
+      try: () => writeJobRecord(orgRoot, currentRunningJob, env, writeJson),
       catch: (cause) =>
         new OrgExportError(
           cause instanceof Error ? cause.message : "failed to persist running export job",
@@ -2088,7 +2819,7 @@ export const runOrgExportJobEffect = (input: {
 
     const streamed = yield* Effect.tryPromise({
       try: () =>
-        streamOrgExportToDisk({
+        streamOrgExportToEncryptedDisk({
           orgRoot,
           orgId,
           orgName: input.job.orgName,
@@ -2099,6 +2830,16 @@ export const runOrgExportJobEffect = (input: {
           exportedAt: startedAt,
           expiresAt: input.job.expiresAt,
           env,
+          deps: input.deps,
+          onHeartbeat: async () => {
+            const hb = new Date().toISOString();
+            currentRunningJob = {
+              ...currentRunningJob,
+              lastHeartbeatAt: hb,
+              updatedAt: hb,
+            };
+            await writeJobRecord(orgRoot, currentRunningJob, env, writeJson);
+          },
         }),
       catch: (cause) =>
         cause instanceof OrgExportError
@@ -2114,7 +2855,7 @@ export const runOrgExportJobEffect = (input: {
       const err = streamed.failure;
       const failedAt = new Date().toISOString();
       const failedJob: OrgExportJob = {
-        ...runningJob,
+        ...currentRunningJob,
         status: "failed",
         updatedAt: failedAt,
         finishedAt: failedAt,
@@ -2122,7 +2863,7 @@ export const runOrgExportJobEffect = (input: {
         errorCode: err.code,
       };
       yield* Effect.tryPromise({
-        try: () => writeJobRecord(orgRoot, failedJob, env),
+        try: () => writeJobRecord(orgRoot, failedJob, env, writeJson),
         catch: () => undefined,
       }).pipe(Effect.ignore);
       return yield* Effect.fail(err);
@@ -2130,15 +2871,17 @@ export const runOrgExportJobEffect = (input: {
 
     const finishedAt = new Date().toISOString();
     const readyJob: OrgExportJob = {
-      ...runningJob,
+      ...currentRunningJob,
       status: "ready",
+      lastHeartbeatAt: finishedAt,
       updatedAt: finishedAt,
       finishedAt,
-      sizeBytes: streamed.success.sizeBytes,
+      sizeBytes: streamed.success.plaintextSizeBytes,
+      encryptedSizeBytes: streamed.success.encryptedSizeBytes,
       report: streamed.success.report,
     };
     yield* Effect.tryPromise({
-      try: () => writeJobRecord(orgRoot, readyJob, env),
+      try: () => writeJobRecord(orgRoot, readyJob, env, writeJson),
       catch: (cause) =>
         new OrgExportError(
           cause instanceof Error ? cause.message : "failed to persist ready export job",
@@ -2169,6 +2912,7 @@ export const startOrgExportJobEffect = (input: {
   readonly nowMs?: number;
   readonly expiryMs?: number;
   readonly runInBackground?: boolean;
+  readonly deps?: OrgExportDeps;
 }): Effect.Effect<OrgExportJob, OrgExportError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -2192,7 +2936,6 @@ export const startOrgExportJobEffect = (input: {
         ? `clawql-self-export-${orgId}-${day}.zip`
         : `clawql-org-export-${orgId}-${day}.zip`;
 
-    // Best-effort cleanup of expired exports for this org
     yield* pruneExpiredOrgExportsEffect({ orgId, nowMs, env }).pipe(Effect.ignore);
 
     const queuedJob: OrgExportJob = {
@@ -2212,8 +2955,9 @@ export const startOrgExportJobEffect = (input: {
       filename,
     };
 
+    const writeJson = input.deps?.writeJsonObjectFileAtomic ?? writeJsonObjectFileAtomic;
     yield* Effect.tryPromise({
-      try: () => writeJobRecord(orgRoot, queuedJob, env),
+      try: () => writeJobRecord(orgRoot, queuedJob, env, writeJson),
       catch: (cause) =>
         new OrgExportError(
           cause instanceof Error ? cause.message : "failed to create export job",
@@ -2223,16 +2967,26 @@ export const startOrgExportJobEffect = (input: {
     });
 
     if (input.runInBackground === false) {
-      return yield* runOrgExportJobEffect({ job: queuedJob, session: input.session, env });
+      return yield* runOrgExportJobEffect({
+        job: queuedJob,
+        session: input.session,
+        env,
+        deps: input.deps,
+      });
     }
 
     const bgPromise = (async (): Promise<OrgExportJob> => {
       try {
         return await Effect.runPromise(
-          runOrgExportJobEffect({ job: queuedJob, session: input.session, env })
+          runOrgExportJobEffect({
+            job: queuedJob,
+            session: input.session,
+            env,
+            deps: input.deps,
+          })
         );
       } catch {
-        const failed = await readJobRecord(orgRoot, exportId, env);
+        const failed = await readJobRecord(orgRoot, exportId, env).catch(() => null);
         return (
           failed ?? {
             ...queuedJob,
@@ -2250,7 +3004,10 @@ export const startOrgExportJobEffect = (input: {
     return queuedJob;
   });
 
-/** Fetch status + report for an export job, enforcing org isolation, requester ownership, and 24-hour expiry. */
+/**
+ * Fetch status + report for an export job, enforcing org isolation, requester
+ * ownership, 24-hour expiry, and stuck-running heartbeat recovery (>=10 min).
+ */
 export const getOrgExportJobEffect = (input: {
   readonly session: ManagedSession;
   readonly exportId: string;
@@ -2275,20 +3032,38 @@ export const getOrgExportJobEffect = (input: {
     }
     if (job.requestedByUserId !== input.session.userId) {
       return yield* Effect.fail(
-        new OrgExportError(
-          "You cannot access another member's export",
-          403,
-          "export_forbidden"
-        )
+        new OrgExportError("You cannot access another member's export", 403, "export_forbidden")
       );
+    }
+
+    // 4c: If running without heartbeat for >= 10 minutes, mark failed and clean temp files
+    if (isRunningJobStuck(job, nowMs)) {
+      const nowIso = new Date(nowMs).toISOString();
+      const failedJob: OrgExportJob = {
+        ...job,
+        status: "failed",
+        updatedAt: nowIso,
+        finishedAt: nowIso,
+        error: "Export job timed out without heartbeat (server may have restarted)",
+        errorCode: "export_stalled",
+      };
+      const artifactsDir = resolveOrgExportArtifactsDir({ orgRoot, orgId, env });
+      yield* Effect.tryPromise({
+        try: async () => {
+          await writeJobRecord(orgRoot, failedJob, env);
+          await removeTempArtifactsForExport(artifactsDir, exportId);
+        },
+        catch: () => undefined,
+      }).pipe(Effect.ignore);
+      return failedJob;
     }
 
     const expMs = Date.parse(job.expiresAt);
     if (job.status === "expired" || (Number.isFinite(expMs) && nowMs >= expMs)) {
-      const zipAbs = exportArtifactPath({ orgRoot, orgId, exportId, env });
+      const encAbs = exportArtifactPath({ orgRoot, orgId, exportId, env });
       yield* Effect.tryPromise({
         try: async () => {
-          await rm(zipAbs, { force: true }).catch(() => undefined);
+          await rm(encAbs, { force: true }).catch(() => undefined);
           if (job.status !== "expired") {
             await writeJobRecord(
               orgRoot,
@@ -2340,7 +3115,7 @@ export const listOrgExportJobsForUserEffect = (input: {
   });
 
 /**
- * Authorize and open a ready export archive for streaming download.
+ * Authorize and open a ready encrypted export archive for on-the-fly streaming decryption.
  * Enforces recent sign-in (`401`), requester ownership (`403`), org isolation (`404`),
  * and 24-hour expiry (`410`).
  */
@@ -2390,16 +3165,20 @@ export const openOrgExportDownloadEffect = (input: {
 
     return {
       job,
+      orgId: job.orgId,
+      exportId: job.exportId,
       artifactPath,
-      sizeBytes: info.size,
+      sizeBytes: job.sizeBytes ?? info.size,
+      encryptedSizeBytes: info.size,
       filename: job.filename,
       contentType: "application/zip" as const,
+      env,
     };
   });
 
 /**
- * Build an allow-listed, T43-filtered export archive using the streaming disk writer and return
- * the resulting bytes + report. Used by direct-download callers and unit/integration tests.
+ * Build an allow-listed, T43-filtered encrypted export archive on disk and return
+ * the decrypted zip bytes + report. Used by tests and direct-build callers.
  */
 export const buildOrgDataExportZipEffect = (input: {
   readonly session: ManagedSession;
@@ -2407,6 +3186,7 @@ export const buildOrgDataExportZipEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly nowMs?: number;
   readonly expiryMs?: number;
+  readonly deps?: OrgExportDeps;
 }): Effect.Effect<OrgExportResult, OrgExportError> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -2417,6 +3197,7 @@ export const buildOrgDataExportZipEffect = (input: {
       nowMs: input.nowMs,
       expiryMs: input.expiryMs,
       runInBackground: false,
+      deps: input.deps,
     });
     const orgRoot = yield* resolveOrgExportRootEffect({ orgId: job.orgId, env });
     const artifactPath = exportArtifactPath({
@@ -2426,13 +3207,21 @@ export const buildOrgDataExportZipEffect = (input: {
       env,
     });
     const bytes = yield* Effect.tryPromise({
-      try: async () => new Uint8Array(await readFile(artifactPath)),
+      try: () =>
+        readDecryptedExportBytes({
+          artifactPath,
+          orgId: job.orgId,
+          exportId: job.exportId,
+          env,
+        }),
       catch: (cause) =>
-        new OrgExportError(
-          cause instanceof Error ? cause.message : "failed to read generated export archive",
-          500,
-          "export_read_failed"
-        ),
+        cause instanceof OrgExportError
+          ? cause
+          : new OrgExportError(
+              cause instanceof Error ? cause.message : "failed to decrypt generated export archive",
+              500,
+              "export_decrypt_failed"
+            ),
     });
     const report = job.report!;
     return {
@@ -2442,6 +3231,7 @@ export const buildOrgDataExportZipEffect = (input: {
       bytes,
       contentType: "application/zip" as const,
       expiresAt: job.expiresAt,
+      artifactPath,
       fileCount: report.includedCounts.totalEntries,
       redactedFieldCount: report.redactedFieldCount,
       skippedFiles: report.skippedUnreadable.length,

@@ -1,8 +1,12 @@
-import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
 
 import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
-import { OrgExportError, type OrgExportDownloadHandle, type OrgExportJob } from "@/lib/managed/live/org-export";
+import {
+  createOrgExportDecryptStream,
+  OrgExportError,
+  type OrgExportDownloadHandle,
+  type OrgExportJob,
+} from "@/lib/managed/live/org-export";
 
 export const NO_STORE_HEADERS = { "cache-control": "no-store" } as const;
 
@@ -28,6 +32,7 @@ export function serializeExportJobForApi(job: OrgExportJob): Record<string, unkn
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
     ...(job.startedAt ? { startedAt: job.startedAt } : {}),
+    ...(job.lastHeartbeatAt ? { lastHeartbeatAt: job.lastHeartbeatAt } : {}),
     ...(job.finishedAt ? { finishedAt: job.finishedAt } : {}),
     expiresAt: job.expiresAt,
     filename: job.filename,
@@ -40,9 +45,10 @@ export function serializeExportJobForApi(job: OrgExportJob): Record<string, unkn
   };
 }
 
+/** Stream-decrypt the at-rest AES-256-GCM `.zip.enc` archive on the fly into the HTTP response. */
 export function streamExportDownloadResponse(handle: OrgExportDownloadHandle): Response {
-  const nodeStream = createReadStream(handle.artifactPath);
-  const webStream = Readable.toWeb(nodeStream) as unknown as ReadableStream<Uint8Array>;
+  const decryptedStream = createOrgExportDecryptStream(handle);
+  const webStream = Readable.toWeb(decryptedStream) as unknown as ReadableStream<Uint8Array>;
   const headers: Record<string, string> = {
     "content-type": handle.contentType,
     "content-disposition": `attachment; filename="${handle.filename}"`,

@@ -115,6 +115,36 @@ describe.skipIf(!dbUrl)("T35-1 Org Export against live Postgres 16", () => {
       { env: process.env }
     );
     await writeJsonObjectFileAtomic(
+      join(orgRoot, "Dashboard", "agent-models.json"),
+      { defaultModel: "gpt-5" },
+      { env: process.env }
+    );
+    await writeJsonObjectFileAtomic(
+      join(orgRoot, "Dashboard", "local-inference.json"),
+      { enabled: false },
+      { env: process.env }
+    );
+    await writeJsonObjectFileAtomic(
+      join(orgRoot, "Auth", "review-evidence.json"),
+      { version: 1, items: [{ id: "pg_ev_1" }] },
+      { env: process.env }
+    );
+    await writeJsonObjectFileAtomic(
+      join(orgRoot, "sources", "stripe", "openapi.json"),
+      { openapi: "3.1.0" },
+      { env: process.env }
+    );
+    await writeJsonObjectFileAtomic(
+      join(orgRoot, "ManagedGateway", "gateway.json"),
+      { enabled: true },
+      { env: process.env }
+    );
+    await writeJsonObjectFileAtomic(
+      join(orgRoot, "Inference", "pipeline.json"),
+      { stages: ["route"] },
+      { env: process.env }
+    );
+    await writeJsonObjectFileAtomic(
       join(orgRoot, "Connections", "accounts.json"),
       {
         version: 1,
@@ -322,6 +352,12 @@ describe.skipIf(!dbUrl)("T35-1 Org Export against live Postgres 16", () => {
     expect(names).toContain("settings/data-policy.json");
     expect(names).toContain("settings/usage-limits.json");
     expect(names).toContain("settings/agent-chat-usage.json");
+    expect(names).toContain("settings/agent-models.json");
+    expect(names).toContain("settings/local-inference.json");
+    expect(names).toContain("organization/review-evidence.json");
+    expect(names).toContain("sources/stripe/openapi.json");
+    expect(names).toContain("config/managed-gateway.json");
+    expect(names).toContain("config/inference-pipeline.json");
     expect(names).toContain("connections/accounts.json");
     expect(names).toContain("organization/org-credits.json");
     expect(names).toContain("organization/runners.json");
@@ -441,7 +477,7 @@ describe.skipIf(!dbUrl)("T35-1 Org Export against live Postgres 16", () => {
     );
     expect(listed.map((row) => row.id)).toContain("acs_pg_private");
 
-    // Admin org export omits user-a's private thread and reports count
+    // Admin org export omits user-a's private thread and reports count (and drops threads/agent-sessions.json)
     const adminSession = {
       ...MOCK_MANAGED_SESSION,
       userId: "user-b",
@@ -453,6 +489,7 @@ describe.skipIf(!dbUrl)("T35-1 Org Export against live Postgres 16", () => {
       buildOrgDataExportZipEffect({ session: adminSession, scope: "org", env: process.env })
     );
     const adminZip = unzipSync(adminResult.bytes);
+    expect(adminZip["threads/agent-sessions.json"]).toBeUndefined();
     expect(adminZip["threads/acs_pg_private.json"]).toBeUndefined();
     const adminText = Object.values(adminZip)
       .map((u8) => strFromU8(u8))
@@ -460,7 +497,7 @@ describe.skipIf(!dbUrl)("T35-1 Org Export against live Postgres 16", () => {
     expect(adminText).not.toContain("DECRYPTED_ALICE_PG_THREAD_MESSAGE");
     expect(adminResult.report.omittedOtherMembersPrivateItems.threads).toBe(1);
 
-    // user-a's own member self-export includes the decrypted private thread!
+    // user-a's own member self-export includes the decrypted private thread individually!
     const aliceSession = {
       ...MOCK_MANAGED_SESSION,
       userId: "user-a",
@@ -472,6 +509,7 @@ describe.skipIf(!dbUrl)("T35-1 Org Export against live Postgres 16", () => {
       buildOrgDataExportZipEffect({ session: aliceSession, scope: "self", env: process.env })
     );
     const aliceZip = unzipSync(aliceResult.bytes);
+    expect(aliceZip["threads/agent-sessions.json"]).toBeUndefined();
     expect(aliceZip["threads/acs_pg_private.json"]).toBeDefined();
     expect(strFromU8(aliceZip["threads/acs_pg_private.json"]!)).toContain(
       "DECRYPTED_ALICE_PG_THREAD_MESSAGE"

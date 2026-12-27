@@ -51,8 +51,13 @@ fi
 log "Dumping full Postgres database (preserving owners, ACLs, RLS, triggers; excluding ephemeral preview frames)..."
 pg_dump --format=plain --exclude-table-data=public.clawql_preview_frames --file="${STAGE}/postgres-db.sql" "${DATABASE_URL}"
 
-log "Archiving CLAWQL_HOME (${HOME_SRC})..."
-tar -C "${HOME_SRC}" -czf "${STAGE}/clawql-home.tar.gz" .
+log "Archiving CLAWQL_HOME (${HOME_SRC}) (excluding temporary .exports)..."
+tar \
+  --exclude='.exports' \
+  --exclude='./.exports' \
+  --exclude='orgs/*/.exports' \
+  --exclude='./orgs/*/.exports' \
+  -C "${HOME_SRC}" -czf "${STAGE}/clawql-home.tar.gz" .
 
 cat >"${STAGE}/manifest.json" <<EOF
 {
