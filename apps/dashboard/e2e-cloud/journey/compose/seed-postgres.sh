@@ -3,15 +3,29 @@
 # Owner creates indexes/triggers so the DML-only app roles can boot.
 set -euo pipefail
 
+# Wait for TCP readiness (-h 127.0.0.1) so we never match postgres's temporary
+# Unix-socket-only initdb server right before docker-entrypoint restarts it.
+pg_ready=0
 for _ in $(seq 1 60); do
-  if docker exec clawql-journey-postgres psql -U clawql_owner -d clawql_journey -Atc "SELECT 1" >/dev/null 2>&1; then
+  if docker exec -e PGPASSWORD=clawql_owner_pw clawql-journey-postgres \
+    pg_isready -h 127.0.0.1 -p 5432 -U clawql_owner -d clawql_journey >/dev/null 2>&1 \
+    && [ "$(docker exec -e PGPASSWORD=clawql_owner_pw clawql-journey-postgres \
+      psql -h 127.0.0.1 -p 5432 -U clawql_owner -d clawql_journey -Atc \
+      "SELECT count(*) FROM pg_roles WHERE rolname IN ('clawql_worm_app', 'clawql_pending_app')" 2>/dev/null || true)" = "2" ]; then
+    pg_ready=1
     break
   fi
   sleep 1
 done
 
-docker exec -i clawql-journey-postgres \
-  psql -U clawql_owner -d clawql_journey -v ON_ERROR_STOP=1 <<'SQL'
+if [ "${pg_ready}" != "1" ]; then
+  echo "seed-postgres.sh: clawql-journey-postgres did not become ready on TCP 127.0.0.1:5432 with init roles" >&2
+  docker logs clawql-journey-postgres >&2 || true
+  exit 1
+fi
+
+docker exec -i -e PGPASSWORD=clawql_owner_pw clawql-journey-postgres \
+  psql -h 127.0.0.1 -p 5432 -U clawql_owner -d clawql_journey -v ON_ERROR_STOP=1 <<'SQL'
 CREATE TABLE IF NOT EXISTS worm_entries (
   id text PRIMARY KEY,
   chain_index bigint UNIQUE NOT NULL,

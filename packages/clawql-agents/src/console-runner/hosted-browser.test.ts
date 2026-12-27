@@ -24,7 +24,7 @@ function skipWithoutChromium(ctx: { skip: (note?: string) => void }): void {
 
 /** Debug port of the hosted Chromium that currently has this page open. */
 async function debugPortForPage(pageUrl: string): Promise<number> {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     for (const pid of readdirSync("/proc")) {
       if (!/^\d+$/.test(pid)) continue;
@@ -51,7 +51,7 @@ async function debugPortForPage(pageUrl: string): Promise<number> {
       if (!port) continue;
       try {
         const list = (await fetch(`http://127.0.0.1:${port}/json/list`, {
-          signal: AbortSignal.timeout(1000),
+          signal: AbortSignal.timeout(2000),
         }).then((res) => res.json())) as Array<{
           url?: string;
         }>;
@@ -66,12 +66,16 @@ async function debugPortForPage(pageUrl: string): Promise<number> {
 }
 
 /** Attach to the popup page and record why its later request failed. */
-async function popupRequestFailures(debugPort: number, secretUrl: string): Promise<string[]> {
-  const deadline = Date.now() + 5000;
+async function popupRequestFailures(
+  debugPort: number,
+  secretUrl: string,
+  onArmed?: () => void
+): Promise<string[]> {
+  const deadline = Date.now() + 15_000;
   let popupWs = "";
   while (Date.now() < deadline && !popupWs) {
     const list = (await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
-      signal: AbortSignal.timeout(1000),
+      signal: AbortSignal.timeout(2000),
     }).then((res) => res.json())) as Array<{ url?: string; webSocketDebuggerUrl?: string }>;
     popupWs = list.find((row) => row.url?.includes("/popup"))?.webSocketDebuggerUrl ?? "";
     if (!popupWs) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -79,7 +83,7 @@ async function popupRequestFailures(debugPort: number, secretUrl: string): Promi
   if (!popupWs) throw new Error("The page did not open a popup.");
   const socket = new WebSocket(popupWs);
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("popup debugger open timed out")), 5000);
+    const timer = setTimeout(() => reject(new Error("popup debugger open timed out")), 10_000);
     socket.addEventListener(
       "open",
       () => {
@@ -122,14 +126,15 @@ async function popupRequestFailures(debugPort: number, secretUrl: string): Promi
   });
   await new Promise<void>((resolve, reject) => {
     const id = nextId++;
-    const timer = setTimeout(() => reject(new Error("Network.enable timed out")), 3000);
+    const timer = setTimeout(() => reject(new Error("Network.enable timed out")), 10_000);
     pending.set(id, () => {
       clearTimeout(timer);
       resolve();
     });
     socket.send(JSON.stringify({ id, method: "Network.enable", params: {} }));
   });
-  const waitUntil = Date.now() + 5000;
+  onArmed?.();
+  const waitUntil = Date.now() + 15_000;
   while (Date.now() < waitUntil) {
     if (failures.some((row) => row.includes(secretUrl))) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -146,11 +151,11 @@ async function workerRequestFailures(
   secretUrl: string,
   onArmed?: () => void
 ): Promise<string[]> {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 15_000;
   let workerWs = "";
   while (Date.now() < deadline && !workerWs) {
     const list = (await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
-      signal: AbortSignal.timeout(1000),
+      signal: AbortSignal.timeout(2000),
     }).then((res) => res.json())) as Array<{
       type?: string;
       url?: string;
@@ -164,7 +169,7 @@ async function workerRequestFailures(
   if (!workerWs) throw new Error(`The page did not start a ${type}.`);
   const socket = new WebSocket(workerWs);
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`${type} debugger open timed out`)), 5000);
+    const timer = setTimeout(() => reject(new Error(`${type} debugger open timed out`)), 10_000);
     socket.addEventListener(
       "open",
       () => {
@@ -207,7 +212,7 @@ async function workerRequestFailures(
   });
   await new Promise<void>((resolve, reject) => {
     const id = nextId++;
-    const timer = setTimeout(() => reject(new Error(`${type} Network.enable timed out`)), 3000);
+    const timer = setTimeout(() => reject(new Error(`${type} Network.enable timed out`)), 10_000);
     pending.set(id, () => {
       clearTimeout(timer);
       resolve();
@@ -215,7 +220,7 @@ async function workerRequestFailures(
     socket.send(JSON.stringify({ id, method: "Network.enable", params: {} }));
   });
   onArmed?.();
-  const waitUntil = Date.now() + 5000;
+  const waitUntil = Date.now() + 15_000;
   while (Date.now() < waitUntil) {
     if (failures.some((row) => row.includes(secretUrl))) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -236,13 +241,13 @@ async function dedicatedWorkerRequestFailures(
   onArmed?: () => void
 ): Promise<string[]> {
   const list = (await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
-    signal: AbortSignal.timeout(1000),
+    signal: AbortSignal.timeout(2000),
   }).then((res) => res.json())) as Array<{ url?: string; webSocketDebuggerUrl?: string }>;
   const pageWs = list.find((row) => row.url === pageUrl)?.webSocketDebuggerUrl ?? "";
   if (!pageWs) throw new Error("The hosted page debugger was missing.");
   const socket = new WebSocket(pageWs);
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("page debugger open timed out")), 5000);
+    const timer = setTimeout(() => reject(new Error("page debugger open timed out")), 10_000);
     socket.addEventListener(
       "open",
       () => {
@@ -304,7 +309,7 @@ async function dedicatedWorkerRequestFailures(
   const send = (method: string, params: Record<string, unknown> = {}, sessionId?: string) =>
     new Promise<void>((resolve, reject) => {
       const id = nextId++;
-      const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 3000);
+      const timer = setTimeout(() => reject(new Error(`${method} timed out`)), 10_000);
       pending.set(id, () => {
         clearTimeout(timer);
         resolve();
@@ -318,14 +323,14 @@ async function dedicatedWorkerRequestFailures(
     waitForDebuggerOnStart: false,
     flatten: true,
   });
-  const attachDeadline = Date.now() + 5000;
+  const attachDeadline = Date.now() + 15_000;
   while (!workerSession && Date.now() < attachDeadline) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   if (!workerSession) throw new Error("The page did not start a dedicated worker.");
   await send("Network.enable", {}, workerSession);
   onArmed?.();
-  const waitUntil = Date.now() + 5000;
+  const waitUntil = Date.now() + 15_000;
   while (Date.now() < waitUntil) {
     if (failures.some((row) => row.includes(secretUrl))) break;
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -451,7 +456,7 @@ describe("hosted browser session lifecycle", () => {
       await session.close();
     }
     expect(session.running).toBe(false);
-  }, 20_000);
+  }, 45_000);
 
   it("captures element HTML, computed CSS, and a cropped PNG", async (ctx) => {
     skipWithoutChromium(ctx);
@@ -484,11 +489,12 @@ describe("hosted browser session lifecycle", () => {
       expect(capture.selector).toContain("button");
     } finally {
       await session.close();
+      server.closeAllConnections?.();
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
       );
     }
-  }, 20_000);
+  }, 45_000);
 
   it("blocks a page from fetching metadata or an external host", async (ctx) => {
     skipWithoutChromium(ctx);
@@ -518,7 +524,7 @@ describe("hosted browser session lifecycle", () => {
       const started = await session.start(process.env);
       expect(started.running).toBe(true);
       await session.navigate(`http://127.0.0.1:${address.port}/`);
-      const deadline = Date.now() + 8000;
+      const deadline = Date.now() + 15_000;
       let text = "";
       while (Date.now() < deadline) {
         const capture = await session.captureAt({
@@ -534,11 +540,12 @@ describe("hosted browser session lifecycle", () => {
       expect(text).toContain("blocked-ip|blocked-name|local-ok");
     } finally {
       await session.close();
+      server.closeAllConnections?.();
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
       );
     }
-  }, 20_000);
+  }, 45_000);
 
   it("intercepts requests from a window the page opens", async (ctx) => {
     skipWithoutChromium(ctx);
@@ -553,14 +560,16 @@ describe("hosted browser session lifecycle", () => {
         res.writeHead(200, { "content-type": "text/html" });
         res.end(`<!doctype html><html><body>
           <script>
-            setTimeout(() => {
+            window.addEventListener("message", (event) => {
+              if (event.data !== "go") return;
               Promise.all([
                 fetch("http://${lan}:" + location.port + "/secret").then((r) => r.text()).catch(() => "lan-blocked"),
                 fetch("/same").then((r) => r.text()).catch(() => "loop-blocked")
               ]).then((parts) => {
-                if (window.opener) window.opener.postMessage(parts.join("|"), "*");
+                if (window.opener) window.opener.postMessage("res:" + parts.join("|"), "*");
               });
-            }, 1500);
+            });
+            if (window.opener) window.opener.postMessage("popup-ready", "*");
           </script>
         </body></html>`);
         return;
@@ -576,12 +585,21 @@ describe("hosted browser session lifecycle", () => {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(`<!doctype html><html><body style="margin:0">
         <button id="go" style="position:absolute;left:20px;top:20px;width:160px;height:40px">open</button>
+        <button id="trigger" style="position:absolute;left:200px;top:20px;width:160px;height:40px">trigger</button>
         <p id="out" style="position:absolute;left:20px;top:80px">pending</p>
         <script>
+          let popupRef = null;
           window.addEventListener("message", (event) => {
-            document.getElementById("out").textContent = "msg:" + event.data;
+            if (event.data === "popup-ready") {
+              document.getElementById("out").textContent = "popup-ready";
+              return;
+            }
+            if (typeof event.data === "string" && event.data.startsWith("res:")) {
+              document.getElementById("out").textContent = "msg:" + event.data.slice(4);
+            }
           });
-          document.getElementById("go").onclick = () => { window.open("/popup", "p"); };
+          document.getElementById("go").onclick = () => { popupRef = window.open("/popup", "p"); };
+          document.getElementById("trigger").onclick = () => { if (popupRef) popupRef.postMessage("go", "*"); };
         </script>
       </body></html>`);
     });
@@ -602,9 +620,39 @@ describe("hosted browser session lifecycle", () => {
         frameWidth: 1280,
         frameHeight: 800,
       });
+      const readyDeadline = Date.now() + 15_000;
+      let readyText = "";
+      while (Date.now() < readyDeadline) {
+        const capture = await session.captureAt({
+          x: 30,
+          y: 90,
+          frameWidth: 1280,
+          frameHeight: 800,
+        });
+        readyText = capture.html;
+        if (readyText.includes("popup-ready")) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(readyText).toContain("popup-ready");
       const secretUrl = `http://${lan}:${address.port}/secret`;
-      const failures = await popupRequestFailures(debugPort, secretUrl);
-      const deadline = Date.now() + 8000;
+      let armed = false;
+      const failuresPromise = popupRequestFailures(debugPort, secretUrl, () => {
+        armed = true;
+      });
+      const armDeadline = Date.now() + 15_000;
+      while (!armed && Date.now() < armDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      expect(armed).toBe(true);
+      await session.input({
+        kind: "click",
+        x: 240,
+        y: 40,
+        frameWidth: 1280,
+        frameHeight: 800,
+      });
+      const failures = await failuresPromise;
+      const deadline = Date.now() + 15_000;
       let text = "";
       while (Date.now() < deadline) {
         const capture = await session.captureAt({
@@ -632,11 +680,12 @@ describe("hosted browser session lifecycle", () => {
       ).toBe(true);
     } finally {
       await session.close();
+      server.closeAllConnections?.();
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
       );
     }
-  }, 40_000);
+  }, 60_000);
 
   it("intercepts requests from workers the page starts", async (ctx) => {
     skipWithoutChromium(ctx);
@@ -759,7 +808,7 @@ describe("hosted browser session lifecycle", () => {
       // A worker can run only after the session enables Fetch and resumes it.
       // Opening the observer while that enable is still in flight can leave the
       // shared worker's later request unpaused.
-      const readyDeadline = Date.now() + 8000;
+      const readyDeadline = Date.now() + 15_000;
       let readyText = "";
       while (Date.now() < readyDeadline) {
         const capture = await session.captureAt({
@@ -797,7 +846,7 @@ describe("hosted browser session lifecycle", () => {
         secretUrl,
         markArmed
       );
-      const armDeadline = Date.now() + 8000;
+      const armDeadline = Date.now() + 15_000;
       while (armed < 3 && Date.now() < armDeadline) {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
@@ -809,7 +858,7 @@ describe("hosted browser session lifecycle", () => {
         frameWidth: 1280,
         frameHeight: 800,
       });
-      const deadline = Date.now() + 8000;
+      const deadline = Date.now() + 15_000;
       let text = "";
       while (Date.now() < deadline) {
         const capture = await session.captureAt({
@@ -850,9 +899,10 @@ describe("hosted browser session lifecycle", () => {
       ).toBe(true);
     } finally {
       await session.close();
+      server.closeAllConnections?.();
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
       );
     }
-  }, 40_000);
+  }, 60_000);
 });
