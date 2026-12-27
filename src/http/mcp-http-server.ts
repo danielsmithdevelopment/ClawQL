@@ -58,6 +58,7 @@ import {
 import { maybeVerifyReleaseManifestAtStartup } from "../host/release-manifest-startup.js";
 import { createWebhookRateLimiter } from "./webhooks/webhook-rate-limit.js";
 import { createMcpOAuthRateLimiter } from "./mcp-oauth-rate-limit.js";
+import rateLimit from "express-rate-limit";
 import {
   resolveAtrClaimsFromHeadersEffect,
   warnIfMcpOAuthAuditDisabled,
@@ -588,7 +589,20 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   }
 
   if (httpMetricsEnabledForHttp()) {
-    app.get("/metrics", async (req, res) => {
+    const metricsRateLimitPerMin = (() => {
+      const parsed = Number.parseInt(process.env.CLAWQL_METRICS_RATE_LIMIT_PER_MIN ?? "120", 10);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 120;
+    })();
+    const metricsRateLimiter = rateLimit({
+      windowMs: 60_000,
+      max: metricsRateLimitPerMin,
+      standardHeaders: true,
+      legacyHeaders: false,
+      handler: (_req, res) => {
+        res.status(429).json({ error: "rate limit exceeded" });
+      },
+    });
+    app.get("/metrics", metricsRateLimiter, async (req, res) => {
       const scrapeAuth = verifyMetricsScrapeAuth(req.headers.authorization, process.env);
       if (!scrapeAuth.ok) {
         res.status(scrapeAuth.status).json({ error: scrapeAuth.error });
