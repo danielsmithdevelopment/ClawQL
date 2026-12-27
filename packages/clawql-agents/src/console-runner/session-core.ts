@@ -28,6 +28,7 @@ import {
   finishRunnerTurnCheckpoint,
   handleRunnerControlInvoke,
   redactRunnerControlSecrets,
+  safeGitErrorToConfigRefusal,
   type PendingTurnCheckpoint,
   type RunnerControlEnvelopeMeta,
   type RunnerControlGitConfigRefusal,
@@ -113,6 +114,7 @@ export type LiveSession = {
   /** Last unaccepted local git config hash already reported to the thread (deduplicates notices across turns). */
   lastNotifiedGitConfigHash: string | null;
   lastCheckpointId: string | null;
+  readonly env: NodeJS.ProcessEnv;
 };
 
 export const RUNNER_CANCEL_FORCE_MS = 10_000;
@@ -686,28 +688,33 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
               pendingCheckpoint = beginRunnerTurnCheckpoint(session, env);
             } catch (error) {
               pendingCheckpoint = null;
-              const reason = redactRunnerControlSecrets(
-                error instanceof Error ? error.message : String(error)
-              );
-              const notice = `Could not create a rewind checkpoint for this turn: ${reason}`;
-              console.error(`[runner] ${notice}`);
-              emitTo(session, {
-                type: "message.append",
-                id: `msg_${session.seq + 1}`,
-                role: "system",
-                text: notice,
-              });
-              emitTo(session, {
-                type: "activity.append",
-                id: `act_${session.seq + 1}`,
-                kind: "status",
-                title: "Checkpoint unavailable",
-                detail: notice,
-                policyDecision: null,
-                taintLabels: null,
-                wormEntryId: null,
-                checkpointRef: null,
-              });
+              const refusal = safeGitErrorToConfigRefusal(error);
+              if (refusal) {
+                emitGitConfigRefusedOnce(session, refusal);
+              } else {
+                const reason = redactRunnerControlSecrets(
+                  error instanceof Error ? error.message : String(error)
+                );
+                const notice = `Could not create a rewind checkpoint for this turn: ${reason}`;
+                console.error(`[runner] ${notice}`);
+                emitTo(session, {
+                  type: "message.append",
+                  id: `msg_${session.seq + 1}`,
+                  role: "system",
+                  text: notice,
+                });
+                emitTo(session, {
+                  type: "activity.append",
+                  id: `act_${session.seq + 1}`,
+                  kind: "status",
+                  title: "Checkpoint unavailable",
+                  detail: notice,
+                  policyDecision: null,
+                  taintLabels: null,
+                  wormEntryId: null,
+                  checkpointRef: null,
+                });
+              }
             }
           }
           yield* acp.prompt({
@@ -880,6 +887,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         cancelForceTimer: null,
         lastNotifiedGitConfigHash: null,
         lastCheckpointId: null,
+        env,
       };
       sessions.set(envelope.sessionId, session);
       emitTo(session, {
@@ -962,6 +970,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
               cancelForceTimer: null,
               lastNotifiedGitConfigHash: null,
               lastCheckpointId: null,
+              env,
             };
             sessions.set(envelope.sessionId, restored);
             const result = await handleRunnerControlInvoke(

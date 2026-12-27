@@ -553,7 +553,8 @@ describe("runner rewind, preview, and diffs controls (T42 PR 2)", () => {
       "org_live"
     );
 
-    // Plant filter.evil.clean so checkpoint creation fails via SafeGitError.
+    // 1. Planting filter.evil.clean routes checkpoint failure through #1947's deduplicated
+    //    git.config_refused event so the owner gets the Accept git config banner once.
     await appendFile(
       join(project, ".git", "config"),
       '\n[filter "evil"]\n\tclean = touch /tmp/should-never-run\n',
@@ -569,13 +570,55 @@ describe("runner rewind, preview, and diffs controls (T42 PR 2)", () => {
     expect(
       seen.some(
         (e) =>
+          e.event.type === "git.config_refused" &&
+          e.event.changedSettings.some((setting) => setting.key === "filter.evil.clean")
+      )
+    ).toBe(true);
+
+    // 2. A non-config checkpoint failure (e.g. corrupt worktree HEAD) surfaces the explicit
+    //    "Could not create a rewind checkpoint" message and "Checkpoint unavailable" activity.
+    const project2 = await setupGitProject();
+    const seenNonConfig: SessionEnvelope[] = [];
+    const coreNonConfig = createConsoleRunnerCore({
+      hostLabel: "rewind-error-nonconfig-test",
+      env,
+      resolveLaunch: () => ({ command: agentPath, args: [] }),
+      workspaceMode: "customer",
+      resolveProjectFolder: () => project2,
+      emit: (e) => seenNonConfig.push(e),
+    });
+    const sessionNonConfig = "acs_ckpt_err_nonconfig";
+    await coreNonConfig.handle(
+      envelope(sessionNonConfig, 1, {
+        type: "session.start",
+        orgId: "org_live",
+        workspaceRoot: "",
+        codingAgent: "claude",
+        modelId: null,
+        projectId: "proj_app",
+        ownerUserId: "user-owner",
+      }),
+      "org_live"
+    );
+    const { loadStoredWorktreeRecord } = await import("./customer-workspace.js");
+    const nonConfigRec = loadStoredWorktreeRecord(sessionNonConfig, env);
+    await writeFile(join(nonConfigRec.workTree, ".git"), "gitdir: /nonexistent/worktree\n", "utf8");
+
+    await coreNonConfig.handle(
+      envelope(sessionNonConfig, 2, { type: "session.prompt", text: "hello" }),
+      "org_live"
+    );
+    expect(seenNonConfig.some((e) => e.event.type === "checkpoint.created")).toBe(false);
+    expect(
+      seenNonConfig.some(
+        (e) =>
           e.event.type === "message.append" &&
           e.event.role === "system" &&
           /Could not create a rewind checkpoint/i.test(e.event.text)
       )
     ).toBe(true);
     expect(
-      seen.some(
+      seenNonConfig.some(
         (e) => e.event.type === "activity.append" && e.event.title === "Checkpoint unavailable"
       )
     ).toBe(true);
