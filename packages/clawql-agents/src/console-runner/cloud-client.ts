@@ -12,6 +12,7 @@ import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
 import { listConsoleRunnerAgentAvailability, resolveConsoleRunnerLaunch } from "./launch-table.js";
 import { projectDisplayName, readSessionWorktreeRecord, runnerHome } from "./customer-workspace.js";
 import {
+  clearRunnerCredentials,
   enqueueOutbox,
   listOutbox,
   quarantineOutboxSession,
@@ -49,6 +50,10 @@ export type CloudClientOptions = {
   readonly terminalIdleTimeoutMs?: number;
   /** Optional sandbox wrapper hook for PTY spawn (T11 / #1901). */
   readonly wrapTerminalCommand?: ConsoleRunnerPtyCommandWrapper;
+  /** Initial command ack cursor (useful for resuming an online runner with prior acked commands). */
+  readonly initialAck?: number;
+  /** Optional hook invoked after local wipe and before sending `wipedCommandId` confirmation (for crash-recovery tests). */
+  readonly onBeforeWipeConfirm?: (commandId: string) => void | Promise<void>;
   readonly resolveLaunch?: (
     codingAgent: string | null,
     orgId?: string | null
@@ -370,7 +375,10 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
         await flushOutbox();
         attempt = 0;
 
-        let ack = 0;
+        let ack =
+          typeof options.initialAck === "number" && Number.isFinite(options.initialAck)
+            ? options.initialAck
+            : 0;
         while (!options.signal?.aborted) {
           await flushOutbox();
           const commands = await request(
@@ -388,33 +396,42 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
           };
           const receivedAtMs = Date.now();
           for (const command of body.commands ?? []) {
-            ack = Math.max(ack, command.seq);
-            if (finished.has(command.commandId)) continue;
             const envelope = decodeSessionEnvelopeSync(command.envelope);
             if (envelope.event.type === "org.purge_local") {
-              await core.handle(envelope, envelope.event.orgId, undefined, { receivedAtMs });
-              // Best-effort ack so the cloud clears the pending wipe record; a 401 is expected once cleared.
+              // Never mark `org.purge_local` in finished-commands.json and keep
+              // credentials.json until the server acknowledges exact `wipedCommandId`,
+              // so a mid-wipe crash retries cleanly on restart!
+              await core.handle(envelope, envelope.event.orgId, undefined, {
+                receivedAtMs,
+                preserveCredentialsOnPurge: true,
+              });
+              if (options.onBeforeWipeConfirm) {
+                await options.onBeforeWipeConfirm(command.commandId);
+              }
               try {
-                await request(
-                  `/api/runner/v1/commands?ack=${command.seq}`,
+                const confirmRes = await request(
+                  `/api/runner/v1/commands?wipedCommandId=${encodeURIComponent(command.commandId)}`,
                   {
                     method: "GET",
                     headers: { authorization: `Bearer ${options.credentials.token}` },
                   },
                   REQUEST_TIMEOUT_MS
                 );
-              } catch (ackErr) {
-                if (!(ackErr instanceof RunnerDisconnectedError)) {
-                  log(
-                    ackErr instanceof Error
-                      ? `Runner wipe ack notice: ${ackErr.message}`
-                      : "Runner wipe ack completed."
-                  );
+                if (!confirmRes.ok) {
+                  throw new Error(`wipe confirm ${confirmRes.status}`);
+                }
+              } catch (confirmErr) {
+                if (!(confirmErr instanceof RunnerDisconnectedError)) {
+                  // Server did not confirm the wipe yet — keep credentials so restart retries.
+                  throw confirmErr;
                 }
               }
+              clearRunnerCredentials(env);
               log(`Organization ${envelope.event.orgId} deleted; wiped local runner copies.`);
               throw new RunnerDisconnectedError();
             }
+            ack = Math.max(ack, command.seq);
+            if (finished.has(command.commandId)) continue;
             const session = core.sessions.get(envelope.sessionId);
             const persistedOrgId =
               session?.orgId ??

@@ -883,9 +883,11 @@ export const removeConnectionAccountEffect = (input: {
       () => import("@/lib/managed/live/connection-oauth")
     );
     const revocation = yield* revokeUpstreamOAuthTokensBestEffortEffect({
+      orgId: input.session.orgId,
       providerId: existing.providerId,
       accountId: existing.id,
       authMethod: existing.authMethod,
+      handle: existing.handle,
       plaintextSecret,
       env,
       fetchImpl: input.fetchImpl,

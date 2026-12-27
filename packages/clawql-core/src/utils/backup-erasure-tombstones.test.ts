@@ -868,11 +868,12 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
         checkDb.close();
         expect(remainingPending).toEqual([{ execution_id: "exec_keep", org_id: "org_keep" }]);
 
-        // Derived DBs on note replay were removed.
+        // Rebuildable derived index caches on note replay were removed, while live
+        // company databases (schedule.db & lab/matters.duckdb) are preserved on single-note replay!
         expect(await exists(join(home, "orgs", "org_keep", "ontology.db"))).toBe(false);
         expect(await exists(join(home, "orgs", "org_keep", "ontology.db-wal"))).toBe(false);
-        expect(await exists(join(home, "orgs", "org_keep", "schedule.db"))).toBe(false);
-        expect(await exists(join(home, "orgs", "org_keep", "lab", "matters.duckdb"))).toBe(false);
+        expect(await exists(join(home, "orgs", "org_keep", "schedule.db"))).toBe(true);
+        expect(await exists(join(home, "orgs", "org_keep", "lab", "matters.duckdb"))).toBe(true);
       } finally {
         await syncStub.close();
       }
@@ -954,6 +955,21 @@ describe("backup erasure tombstones store & file-mode post-restore replay", () =
             env: vaultEnv,
           })
         ).rejects.toThrow(/Vault post-restore destroy failed.*HTTP 500/);
+
+        // Review Fix 5: VAULT_ADDR set with missing token/auth MUST fail closed (never silently skip!).
+        failNextWith500 = false;
+        await expect(
+          applyBackupErasureTombstones({
+            tombstonesPath,
+            targetHome: home,
+            backupCreatedAt: "2026-12-05T00:00:00.000Z",
+            env: {
+              CLAWQL_HOME: home,
+              CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+              VAULT_ADDR: `http://127.0.0.1:${addr.port}`,
+            },
+          })
+        ).rejects.toThrow(/VAULT_TOKEN is missing|refusing to skip Vault secret destruction/i);
       } finally {
         await new Promise<void>((resolve) => vaultServer.close(() => resolve()));
       }

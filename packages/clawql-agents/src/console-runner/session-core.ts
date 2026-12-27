@@ -157,6 +157,8 @@ export const THREAD_TRANSCRIPT_PROMPT_MAX_CHARS = 24_000;
 export type ConsoleRunnerHandleOptions = {
   readonly receivedAtMs?: number;
   readonly nowMs?: number;
+  /** Keep credentials.json until cloud-client confirms `wipedCommandId` (crash-safe wipe). */
+  readonly preserveCredentialsOnPurge?: boolean;
 };
 
 export type ConsoleRunnerCore = {
@@ -827,7 +829,11 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         }
         sessions.delete(id);
       }
-      purgeRunnerLocalOrgCopies({ orgId: targetOrg, env });
+      purgeRunnerLocalOrgCopies({
+        orgId: targetOrg,
+        env,
+        preserveCredentials: handleOptions?.preserveCredentialsOnPurge === true,
+      });
       return;
     }
     if (event.type === "session.start") {

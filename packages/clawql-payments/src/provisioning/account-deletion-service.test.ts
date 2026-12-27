@@ -36,9 +36,11 @@ import {
   AccountDeletionIncompleteError,
   AccountDeletionService,
   accountDeletionLiveLayer,
+  PENDING_ORG_WIPE_TTL_MS,
   purgeNatsOrgEventsBestEffortEffect,
   resolveOrgDataRootEffect,
-} from "./account-deletion-service.js";
+  sweepExpiredPendingOrgWipesEffect,
+} from "./index.js";
 import {
   AccountDeletionJobStoreService,
   accountDeletionJobStoreLiveLayer,
@@ -934,5 +936,184 @@ describe("AccountDeletionService", () => {
     );
     expect(unavailable.status).toBe("unavailable");
     expect(unavailable.warning).toMatch(/7 days/);
+  });
+
+  it("Review Fix 3: failed authorization precheck does NOT wipe computers or revoke OAuth tokens, and a failed runners step stays incomplete and retries", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const { userId, orgId } = await provisionUser();
+    const stranger = await runPaymentsEffect(
+      Effect.gen(function* () {
+        const ids = yield* IdentityStoreService;
+        return yield* ids.getOrCreateFromLinkedIdentity({
+          provider: "supabase",
+          subject: "sub_stranger_fix3",
+          email: "stranger@acme.com",
+        });
+      })
+    );
+
+    // Seed a paired computer and an OAuth connection in the org.
+    const runnersDir = join(home, "orgs", orgId, "Dashboard");
+    const connsDir = join(home, "orgs", orgId, "Connections");
+    const vaultDir = join(home, "orgs", orgId, "vault");
+    await mkdir(runnersDir, { recursive: true });
+    await mkdir(connsDir, { recursive: true });
+    await mkdir(vaultDir, { recursive: true });
+    const runnerId = "rnr_1234567890abcdef";
+    const runnersPath = join(runnersDir, "runners.json");
+    const validRunnersBody = JSON.stringify({
+      runners: [
+        {
+          id: runnerId,
+          ownerUserId: userId,
+          label: "CEO Laptop",
+          platform: "darwin",
+          tokenHash: "a".repeat(64),
+          createdAt: new Date().toISOString(),
+          lastSeenAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+          revokedAt: null,
+          capabilities: null,
+        },
+      ],
+      pairingCodes: [],
+    });
+    await writeFile(runnersPath, validRunnersBody, "utf8");
+    await writeFile(
+      join(connsDir, "accounts.json"),
+      JSON.stringify({
+        version: 1,
+        accounts: [
+          {
+            id: "acc_slack_1",
+            connectionId: "slack",
+            providerId: "slack",
+            handle: "Acme Slack",
+            ownership: "org",
+            authMethod: "oauth_code",
+            lastFour: "9999",
+            status: "connected",
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            createdByUserId: userId,
+          },
+        ],
+      }),
+      "utf8"
+    );
+
+    const upstreamCalls: string[] = [];
+    const trackingFetch: typeof fetch = async (input) => {
+      upstreamCalls.push(String(input));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    // 1. Unauthorized caller fails precheck -> ZERO pending wipes written, runners NOT revoked, ZERO OAuth revoke calls!
+    await expect(
+      runDeletion(
+        Effect.gen(function* () {
+          const del = yield* AccountDeletionService;
+          return yield* del.deleteOrg({
+            clawqlUserId: stranger.userId,
+            orgId,
+            fetchImpl: trackingFetch,
+          });
+        })
+      )
+    ).rejects.toBeInstanceOf(AccountDeletionError);
+
+    expect(upstreamCalls).toHaveLength(0);
+    await expect(
+      readFile(join(home, "Dashboard", "runner-pending-org-wipe", `${runnerId}.json`), "utf8")
+    ).rejects.toThrow();
+    const runnersAfterRefusal = JSON.parse(await readFile(runnersPath, "utf8")) as {
+      runners: Array<{ revokedAt: string | null }>;
+    };
+    expect(runnersAfterRefusal.runners[0]?.revokedAt).toBeNull();
+
+    // 2. Corrupt runners.json -> durable `runners` step FAILS (not swallowed!), job stays incomplete & resumable.
+    await writeFile(runnersPath, "{corrupt-json", "utf8");
+    const incompleteErr = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteOrg({
+          clawqlUserId: userId,
+          orgId,
+          fetchImpl: trackingFetch,
+        });
+      }),
+      stripeDeleteLayer(() => Effect.void)
+    ).then(
+      () => null,
+      (e: unknown) => e
+    );
+    expect(incompleteErr).toBeInstanceOf(AccountDeletionIncompleteError);
+    const failedJob = (incompleteErr as AccountDeletionIncompleteError).job;
+    expect(failedJob.status).toBe("failed");
+    expect(failedJob.steps.runners.status).toBe("failed");
+    expect(failedJob.wormWritten).toBe(false);
+
+    // 3. Fix runners.json and resume -> runners step completes, pending wipe written, computer reported "waiting to connect".
+    await writeFile(runnersPath, validRunnersBody, "utf8");
+    const resumed = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.resumeDeletion(failedJob.jobId);
+      }),
+      stripeDeleteLayer(() => Effect.void)
+    );
+    expect(resumed.status).toBe("completed");
+    expect(resumed.runnersRevoked).toBe(1);
+    expect(resumed.computers).toEqual([
+      { runnerId, label: "CEO Laptop", status: "waiting to connect" },
+    ]);
+    const pendingWipe = JSON.parse(
+      await readFile(join(home, "Dashboard", "runner-pending-org-wipe", `${runnerId}.json`), "utf8")
+    ) as { commandId: string; expiresAt: string };
+    expect(pendingWipe.commandId).toMatch(/^cmd_wipe_/);
+    expect(Date.parse(pendingWipe.expiresAt)).toBeGreaterThan(Date.now() + 300 * 86_400_000);
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+  });
+
+  it("Review Fix 8: sweepExpiredPendingOrgWipesEffect removes pending wipes older than 12 months (365d) and keeps younger ones", async () => {
+    const wipeDir = join(home, "Dashboard", "runner-pending-org-wipe");
+    await mkdir(wipeDir, { recursive: true });
+    const nowMs = Date.parse("2026-12-27T12:00:00.000Z");
+    const oldCreated = new Date(nowMs - PENDING_ORG_WIPE_TTL_MS - 60_000).toISOString();
+    const oldExpires = new Date(nowMs - 60_000).toISOString();
+    const youngCreated = new Date(nowMs - 10 * 86_400_000).toISOString();
+    const youngExpires = new Date(nowMs + 355 * 86_400_000).toISOString();
+
+    await writeFile(
+      join(wipeDir, "rnr_1111111111111111.json"),
+      JSON.stringify({
+        version: 1,
+        runnerId: "rnr_1111111111111111",
+        orgId: "org_old",
+        createdAt: oldCreated,
+        expiresAt: oldExpires,
+      }),
+      "utf8"
+    );
+    await writeFile(
+      join(wipeDir, "rnr_2222222222222222.json"),
+      JSON.stringify({
+        version: 1,
+        runnerId: "rnr_2222222222222222",
+        orgId: "org_young",
+        createdAt: youngCreated,
+        expiresAt: youngExpires,
+      }),
+      "utf8"
+    );
+
+    const swept = await Effect.runPromise(
+      sweepExpiredPendingOrgWipesEffect({ nowMs, env: process.env })
+    );
+    expect(swept.expiredCount).toBe(1);
+    expect(swept.removedRunnerIds).toEqual(["rnr_1111111111111111"]);
+    await expect(readFile(join(wipeDir, "rnr_1111111111111111.json"), "utf8")).rejects.toThrow();
+    expect(await readFile(join(wipeDir, "rnr_2222222222222222.json"), "utf8")).toContain(
+      "org_young"
+    );
   });
 });

@@ -914,6 +914,11 @@ export const ensureDeletedAgentSessionsSweeperStarted = (
     void Effect.runPromise(sweepExpiredDeletedAgentSessionsEffect({ env: activeEnv })).catch(
       () => undefined
     );
+    void import("clawql-payments")
+      .then(({ sweepExpiredPendingOrgWipesEffect }) =>
+        Effect.runPromise(sweepExpiredPendingOrgWipesEffect({ env: activeEnv }))
+      )
+      .catch(() => undefined);
   }, intervalMs);
   deletedSessionsSweepTimer.unref?.();
 };

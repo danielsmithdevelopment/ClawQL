@@ -578,6 +578,13 @@ function AdvancedSection({
   saveError: string | null;
 }) {
   const [message, setMessage] = useState<string | null>(null);
+  const [computerStatuses, setComputerStatuses] = useState<
+    readonly {
+      readonly runnerId: string;
+      readonly label: string;
+      readonly status: "wiped" | "waiting to connect";
+    }[]
+  >([]);
   const [offlineComputers, setOfflineComputers] = useState<
     readonly { readonly runnerId: string; readonly label: string }[]
   >([]);
@@ -717,6 +724,15 @@ function AdvancedSection({
           <span className="font-medium">Settings → Data &amp; privacy → Export my data</span> before
           deleting {orgName}.
         </div>
+        <div
+          className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+          role="note"
+          data-testid="settings-delete-org-computers-warning"
+        >
+          <strong>Connected computers notice:</strong> Deleting {orgName} sends a wipe command to
+          every connected computer. Connected computers will also lose any agent work that was not
+          pushed. Push or export any local changes before deleting the organization.
+        </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <Button
             type="button"
@@ -726,6 +742,7 @@ function AdvancedSection({
             onClick={() => {
               setBusy(true);
               setMessage(null);
+              setComputerStatuses([]);
               setOfflineComputers([]);
               setOauthWarnings([]);
               void (async () => {
@@ -764,6 +781,11 @@ function AdvancedSection({
                     error?: string;
                     message?: string;
                     deletionCertificate?: string;
+                    computers?: readonly {
+                      readonly runnerId: string;
+                      readonly label: string;
+                      readonly status: "wiped" | "waiting to connect";
+                    }[];
                     offlineComputersNotifiedOnReconnect?: readonly {
                       readonly runnerId: string;
                       readonly label: string;
@@ -779,6 +801,7 @@ function AdvancedSection({
                     setMessage(body.error ?? `Delete refused (${res.status})`);
                     return;
                   }
+                  setComputerStatuses(Array.isArray(body.computers) ? body.computers : []);
                   setOfflineComputers(
                     Array.isArray(body.offlineComputersNotifiedOnReconnect)
                       ? body.offlineComputersNotifiedOnReconnect
@@ -810,6 +833,22 @@ function AdvancedSection({
             </p>
           ) : null}
         </div>
+        {computerStatuses.length > 0 ? (
+          <div
+            className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900"
+            role="status"
+            data-testid="settings-delete-org-computers-status"
+          >
+            <p className="font-medium">Connected computer wipe status:</p>
+            <ul className="mt-1 list-disc pl-5">
+              {computerStatuses.map((computer) => (
+                <li key={computer.runnerId}>
+                  <span className="font-medium">{computer.label}</span> — {computer.status}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         {offlineComputers.length > 0 ? (
           <div
             className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"

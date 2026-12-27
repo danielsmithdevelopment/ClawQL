@@ -994,19 +994,20 @@ async function readVaultKubernetesJwt(env: NodeJS.ProcessEnv): Promise<string | 
 }
 
 export function isVaultConfiguredForErasure(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!env.VAULT_ADDR?.trim()) return false;
-  if (env.VAULT_KUBERNETES_ROLE?.trim()) return true;
-  return Boolean(env.VAULT_TOKEN?.trim());
+  return Boolean(env.VAULT_ADDR?.trim());
 }
 
-async function resolveVaultAuthToken(env: NodeJS.ProcessEnv): Promise<string | null> {
+async function resolveVaultAuthToken(env: NodeJS.ProcessEnv): Promise<string> {
   const base = env.VAULT_ADDR!.trim().replace(/\/+$/, "");
   const role = env.VAULT_KUBERNETES_ROLE?.trim();
   if (role) {
     const jwt = await readVaultKubernetesJwt(env);
     if (!jwt) {
       const fallbackToken = env.VAULT_TOKEN?.trim();
-      return fallbackToken || null;
+      if (fallbackToken) return fallbackToken;
+      throw wrapError(
+        "Vault is configured (VAULT_ADDR + VAULT_KUBERNETES_ROLE) but no Kubernetes service-account JWT or VAULT_TOKEN is available; refusing to skip Vault secret destruction"
+      );
     }
     const mount = env.VAULT_KUBERNETES_AUTH_MOUNT?.trim() || "kubernetes";
     const res = await fetch(`${base}/v1/auth/${encodeURIComponent(mount)}/login`, {
@@ -1023,13 +1024,18 @@ async function resolveVaultAuthToken(env: NodeJS.ProcessEnv): Promise<string | n
     return clientToken;
   }
   const token = env.VAULT_TOKEN?.trim();
-  return token || null;
+  if (!token) {
+    throw wrapError(
+      "Vault is configured (VAULT_ADDR is set) but VAULT_TOKEN is missing; refusing to skip Vault secret destruction"
+    );
+  }
+  return token;
 }
 
 /**
  * Destroy HashiCorp Vault KV v2 metadata (and all versions) for an erased org's
- * `connection-secrets`. Treats HTTP 404 as already gone; fails closed on any
- * other non-2xx status or network error (T35 Decision 9).
+ * `connection-secrets`. Fails closed whenever `VAULT_ADDR` is configured and
+ * auth/token is missing or fails; treats HTTP 404 as already gone (T35 Decision 9).
  */
 export function destroyVaultConnectionSecretsForErasedOrgEffect(
   orgId: string,
@@ -1044,7 +1050,6 @@ export function destroyVaultConnectionSecretsForErasedOrgEffect(
       try: async () => {
         const base = env.VAULT_ADDR!.trim().replace(/\/+$/, "");
         const token = await resolveVaultAuthToken(env);
-        if (!token) return false;
         const path = `secret/metadata/clawql/orgs/${encodeURIComponent(safeOrgId)}/connection-secrets`;
         const res = await fetch(`${base}/v1/${path}`, {
           method: "DELETE",
@@ -1597,7 +1602,9 @@ export function applyBackupErasureTombstonesEffect(input?: {
         try: async () => {
           await removeDiskPathIfExists(noteAbs, diskPathsRemoved);
 
-          // Drop rebuildable local SQLite and DuckDB index caches so pre-erasure chunks cannot linger.
+          // Drop rebuildable local SQLite index caches so pre-erasure chunks cannot linger.
+          // NEVER delete schedule.db or lab/matters.duckdb on single-note replay — they hold
+          // live company schedules and matter records and are removed only on full org erasure.
           const indexCandidates = [
             join(vaultRoot, "memory.db"),
             join(vaultRoot, "memory.db-wal"),
@@ -1614,11 +1621,6 @@ export function applyBackupErasureTombstonesEffect(input?: {
             join(vaultRoot, "Memory", "ontology.db"),
             join(vaultRoot, "Memory", "ontology.db-wal"),
             join(vaultRoot, "Memory", "ontology.db-shm"),
-            join(vaultRoot, "schedule.db"),
-            join(vaultRoot, "schedule.db-wal"),
-            join(vaultRoot, "schedule.db-shm"),
-            join(vaultRoot, "lab", "matters.duckdb"),
-            join(vaultRoot, "lab", "matters.duckdb.wal"),
           ];
           for (const candidate of indexCandidates) {
             await removeDiskPathIfExists(candidate, diskPathsRemoved);

@@ -83,6 +83,7 @@ export type CompanyDataRetentionCode =
   | "14d_pitr"
   | "7d_nats_stream"
   | "30d_soft_deleted_thread"
+  | "12m_ttl"
   | "pending_legal_audit_retention"
   | "statutory_financial_retention"
   | "until_backup_window_expires"
@@ -1219,9 +1220,9 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     statePathRegexes: [/^Dashboard\/runner-pending-org-wipe\/[^/]+\.json$/],
     exportPolicy: "never_export",
     privateVisibility: "not_applicable",
-    retention: "until_consumed_or_ttl",
+    retention: "12m_ttl",
     retentionDescription:
-      "Holds one-time org.purge_local wipe command + hashed runner token until an offline paired computer reconnects and acknowledges wiping its local copies (T35 step 4).",
+      "Holds one-time org.purge_local wipe command + hashed runner token until an offline paired computer reconnects and confirms the exact commandId, or expires automatically after 12 months (365 days) via the hourly cleanup sweep (T35 step 4).",
     onOrgDelete: "send_runner_command",
     onMemberRemoval: NOT_APPLICABLE_MEMBER,
     onNoteErasure: NOT_APPLICABLE_NOTE,

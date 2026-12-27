@@ -331,9 +331,11 @@ async function eraseUnderVaultLock(
     state.ontologyErased = false;
   }
 
-  // Drop rebuildable local derived DB caches & WAL/SHM sidecars so pre-erasure
-  // pages cannot linger in ontology.db-wal/shm, catalog.sqlite*, schedule.db*,
-  // or lab/matters.duckdb* (T35 Decision 7).
+  // Drop rebuildable local derived search/catalog caches & WAL/SHM sidecars so
+  // pre-erasure pages cannot linger in ontology.db-wal/shm or catalog.sqlite*.
+  // NEVER unlink schedule.db or lab/matters.duckdb on single-note erase — those
+  // hold live company schedules and matter records and are wiped only on full
+  // organization deletion.
   const derivedCleanupCandidates = [
     join(vault, "ontology.db-wal"),
     join(vault, "ontology.db-shm"),
@@ -342,11 +344,6 @@ async function eraseUnderVaultLock(
     join(vault, "catalog.sqlite"),
     join(vault, "catalog.sqlite-wal"),
     join(vault, "catalog.sqlite-shm"),
-    join(vault, "schedule.db"),
-    join(vault, "schedule.db-wal"),
-    join(vault, "schedule.db-shm"),
-    join(vault, "lab", "matters.duckdb"),
-    join(vault, "lab", "matters.duckdb.wal"),
   ];
   for (const candidate of derivedCleanupCandidates) {
     try {

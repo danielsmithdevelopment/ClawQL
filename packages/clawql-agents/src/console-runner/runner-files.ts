@@ -486,6 +486,8 @@ function clearDirectoryEntries(dirPath: string): number {
 export function purgeRunnerLocalOrgCopies(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** When true, keep `credentials.json` until the caller confirms `wipedCommandId` with the server. */
+  readonly preserveCredentials?: boolean;
 }): RunnerLocalOrgPurgeReport {
   const env = input.env ?? process.env;
   const targetOrg = input.orgId.trim();
@@ -597,10 +599,10 @@ export function purgeRunnerLocalOrgCopies(input: {
     }
   }
 
-  // Clear credentials if they belong to this erased org (or cannot be decoded).
+  // Clear credentials if they belong to this erased org (unless caller defers until server confirms commandId).
   let credentialsCleared = false;
   const credsPath = join(rDir, "credentials.json");
-  if (existsSync(credsPath)) {
+  if (!input.preserveCredentials && existsSync(credsPath)) {
     let shouldClear = purgeWholeRunnerState;
     try {
       const creds = readRunnerCredentials(env);

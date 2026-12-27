@@ -49,6 +49,14 @@ import {
   type AccountDeletionStepState,
 } from "./account-deletion-job-store.js";
 import {
+  resolveOrgComputerWipeStatusesEffect,
+  revokeOrgUpstreamOAuthTokensBestEffortEffect,
+  scheduleAndRevokeOrgRunnersEffect,
+  type OrgComputerWipeStatus,
+  type ScheduledComputerWipe,
+  type UpstreamOAuthRevocationWarning,
+} from "./org-deletion-side-effects.js";
+import {
   transitionAccountDeletionJob,
   transitionAccountDeletionStep,
   type AccountDeletionJobIllegalTransition,
@@ -194,6 +202,8 @@ export type DeleteAccountInput = {
    * the caller explicitly confirmed company deletion (returns `sole_member_company_confirmation_required`).
    */
   readonly requireSoleOrgConfirmation?: boolean;
+  /** Optional fetch implementation override (used by tests for upstream OAuth revocation). */
+  readonly fetchImpl?: typeof fetch;
 };
 
 const mapOrgIdPathError = (err: OrgIdPathError): AccountDeletionError =>
@@ -329,11 +339,31 @@ export type DeleteAccountResult = {
   /** Org home trees erased (formerly `vaultNotesErased`). */
   readonly orgHomesErased: number;
   readonly keysRevoked: number;
+  readonly runnersRevoked: number;
+  /** Per-computer local-copy wipe status (`"wiped"` | `"waiting to connect"`). */
+  readonly computers: readonly OrgComputerWipeStatus[];
+  readonly onlineComputersNotified: readonly {
+    readonly runnerId: string;
+    readonly label: string;
+  }[];
+  readonly offlineComputersNotifiedOnReconnect: readonly {
+    readonly runnerId: string;
+    readonly label: string;
+  }[];
+  readonly upstreamRevocationWarnings: readonly UpstreamOAuthRevocationWarning[];
   readonly steps: AccountDeletionJob["steps"];
   readonly wormWritten: boolean;
   /** Canonical company data store registry coverage recorded for this deletion job (T35-2). */
   readonly registryCoverage: DeleteAccountRegistryCoverage;
 };
+
+const STEP_RUNNERS_STORE_IDS = assertRegisteredCompanyDataStoreIds([
+  "state.org.runners",
+  "runner.customer_computer_files",
+  "state.sys.runner_pending_org_wipe",
+]);
+
+const STEP_OAUTH_STORE_IDS = assertRegisteredCompanyDataStoreIds(["ext.oauth_providers"]);
 
 const STEP_KEYS_STORE_IDS = assertRegisteredCompanyDataStoreIds([
   "state.org.api_keys",
@@ -383,6 +413,8 @@ const STEP_SUPABASE_STORE_IDS = assertRegisteredCompanyDataStoreIds(["ext.supaba
 
 function computeExecutedRegistryStoreIds(job: AccountDeletionJob): readonly string[] {
   const executed: string[] = [];
+  if (job.steps.runners.status === "completed") executed.push(...STEP_RUNNERS_STORE_IDS);
+  if (job.steps.oauth.status === "completed") executed.push(...STEP_OAUTH_STORE_IDS);
   if (job.steps.keys.status === "completed") executed.push(...STEP_KEYS_STORE_IDS);
   if (job.steps.org.status === "completed") executed.push(...STEP_ORG_STORE_IDS);
   if (job.steps.stripe.status === "completed") executed.push(...STEP_STRIPE_STORE_IDS);
@@ -432,10 +464,24 @@ const stepEventForPatch = (
   }
 };
 
-const resultFromJobEffect = (job: AccountDeletionJob): Effect.Effect<DeleteAccountResult> =>
+const resultFromJobEffect = (
+  job: AccountDeletionJob,
+  env?: NodeJS.ProcessEnv
+): Effect.Effect<DeleteAccountResult> =>
   Effect.gen(function* () {
     const deletionRef = yield* deletionRefEffect(job.jobId);
     const orgCoverage = getRegistryCoverageForOrgDelete();
+    const scheduled = job.steps.runners.scheduledComputers ?? [];
+    const computers = yield* resolveOrgComputerWipeStatusesEffect({
+      computers: scheduled,
+      env: env ?? process.env,
+    });
+    const onlineComputersNotified = scheduled
+      .filter((c) => c.online)
+      .map((c) => ({ runnerId: c.runnerId, label: c.label }));
+    const offlineComputersNotifiedOnReconnect = scheduled
+      .filter((c) => !c.online)
+      .map((c) => ({ runnerId: c.runnerId, label: c.label }));
     return {
       jobId: job.jobId,
       status: job.status,
@@ -445,6 +491,11 @@ const resultFromJobEffect = (job: AccountDeletionJob): Effect.Effect<DeleteAccou
       supabaseUserDeleted: job.steps.supabase.supabaseUserDeleted === true,
       orgHomesErased: job.steps.vault.orgHomesErased ?? 0,
       keysRevoked: job.steps.keys.keysRevoked ?? 0,
+      runnersRevoked: job.steps.runners.runnersRevoked ?? 0,
+      computers,
+      onlineComputersNotified,
+      offlineComputersNotifiedOnReconnect,
+      upstreamRevocationWarnings: job.steps.oauth.upstreamRevocationWarnings ?? [],
       steps: job.steps,
       wormWritten: job.wormWritten,
       registryCoverage: {
@@ -593,6 +644,87 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             if (revoked) keysRevoked += 1;
           }
           return keysRevoked;
+        });
+
+      const runRunners = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv) =>
+        Effect.gen(function* () {
+          if (stepDone(job.steps.runners)) return job;
+          if (job.orgIds.length === 0) {
+            const completedAt = yield* nowIsoEffect();
+            return yield* persist(
+              yield* patchStep(job, "runners", {
+                status: "skipped",
+                runnersRevoked: 0,
+                scheduledComputers: [],
+                completedAt,
+              })
+            );
+          }
+          const runnerEnv = env ?? process.env;
+          let runnersRevoked = 0;
+          const scheduledComputers: ScheduledComputerWipe[] = [];
+          for (const orgId of job.orgIds) {
+            const res = yield* Effect.result(
+              scheduleAndRevokeOrgRunnersEffect({ orgId, env: runnerEnv })
+            );
+            if (res._tag === "Failure") {
+              const reason =
+                res.failure instanceof Error ? res.failure.message : String(res.failure);
+              return yield* failStep(job, "runners", reason);
+            }
+            runnersRevoked += res.success.revokedCount;
+            scheduledComputers.push(...res.success.scheduledComputers);
+          }
+          const completedAt = yield* nowIsoEffect();
+          return yield* persist(
+            yield* patchStep(job, "runners", {
+              status: "completed",
+              runnersRevoked,
+              scheduledComputers,
+              completedAt,
+            })
+          );
+        });
+
+      const runOAuth = (
+        job: AccountDeletionJob,
+        env?: NodeJS.ProcessEnv,
+        fetchImpl?: typeof fetch
+      ) =>
+        Effect.gen(function* () {
+          if (stepDone(job.steps.oauth)) return job;
+          if (job.orgIds.length === 0) {
+            const completedAt = yield* nowIsoEffect();
+            return yield* persist(
+              yield* patchStep(job, "oauth", {
+                status: "skipped",
+                oauthTokensRevoked: 0,
+                upstreamRevocationWarnings: [],
+                completedAt,
+              })
+            );
+          }
+          const oauthEnv = env ?? process.env;
+          let oauthTokensRevoked = 0;
+          const warnings: UpstreamOAuthRevocationWarning[] = [];
+          for (const orgId of job.orgIds) {
+            const res = yield* revokeOrgUpstreamOAuthTokensBestEffortEffect({
+              orgId,
+              env: oauthEnv,
+              fetchImpl,
+            });
+            oauthTokensRevoked += res.revokedCount;
+            warnings.push(...res.warnings);
+          }
+          const completedAt = yield* nowIsoEffect();
+          return yield* persist(
+            yield* patchStep(job, "oauth", {
+              status: "completed",
+              oauthTokensRevoked,
+              upstreamRevocationWarnings: warnings,
+              completedAt,
+            })
+          );
         });
 
       const runKeys = (job: AccountDeletionJob) =>
@@ -913,7 +1045,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           );
         });
 
-      const finalize = (job: AccountDeletionJob) =>
+      const finalize = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv) =>
         Effect.gen(function* () {
           const systemsDone = yield* accountDeletionSystemsCompleteEffect(job);
           if (!systemsDone) {
@@ -980,13 +1112,13 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             });
           }
 
-          return yield* resultFromJobEffect(next);
+          return yield* resultFromJobEffect(next, env);
         });
 
-      const runJob = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv) =>
+      const runJob = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv, fetchImpl?: typeof fetch) =>
         Effect.gen(function* () {
           if (job.status === "completed" && job.wormWritten) {
-            return yield* resultFromJobEffect(job);
+            return yield* resultFromJobEffect(job, env);
           }
           let current = job;
           if (job.status !== "completed") {
@@ -1003,13 +1135,15 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             }
           }
           for (const step of ACCOUNT_DELETION_STEPS) {
-            if (step === "keys") current = yield* runKeys(current);
+            if (step === "runners") current = yield* runRunners(current, env);
+            else if (step === "oauth") current = yield* runOAuth(current, env, fetchImpl);
+            else if (step === "keys") current = yield* runKeys(current);
             else if (step === "org") current = yield* runOrg(current);
             else if (step === "stripe") current = yield* runStripe(current);
             else if (step === "vault") current = yield* runVault(current, env);
             else current = yield* runSupabase(current, env);
           }
-          return yield* finalize(current);
+          return yield* finalize(current, env);
         });
 
       const loadUser = (userId: string) =>
@@ -1229,7 +1363,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 new AccountDeletionError({ reason: "unknown deletion job" })
               );
             }
-            return yield* runJob(existing, input.env);
+            return yield* runJob(existing, input.env, input.fetchImpl);
           }
 
           const userId = input.clawqlUserId?.trim();
@@ -1249,7 +1383,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               clawqlUserId: userId,
               scope: input.scope,
             }));
-          return yield* runJob(job, input.env);
+          return yield* runJob(job, input.env, input.fetchImpl);
         });
 
       const deleteAccount = (input: DeleteAccountInput) => {

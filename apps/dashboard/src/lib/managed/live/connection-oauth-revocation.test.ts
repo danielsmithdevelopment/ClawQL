@@ -1,11 +1,16 @@
 /**
- * T35 Decision 11 — best-effort upstream OAuth revocation for Google, GitHub,
- * and Slack on single-connection disconnect and org deletion.
+ * T35 Decision 11 + Review Fix 4 — safe best-effort upstream OAuth revocation:
+ * - ONLY revokes `authMethod === "oauth_code"` (NEVER pasted API keys / bot tokens)
+ * - GitHub calls `DELETE /applications/{client_id}/token` (NEVER `/grant`)
+ * - Google checks all other orgs and skips upstream revoke with a clear warning
+ *   when another org still has the same Google account connected
+ * - Failures NEVER prevent deleting local & Vault copies
  */
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { encryptConnectionSecret } from "clawql-auth";
 import { Effect } from "effect";
 import { ProvisionOrgService, resetOrgCreditsForTests } from "clawql-payments";
 import { runPaymentsEffect } from "clawql-payments/plugin";
@@ -33,13 +38,16 @@ afterEach(async () => {
   }
 });
 
-async function makeAdminSessionAndEnv(orgId: string): Promise<{
+async function makeAdminSessionAndEnv(
+  orgId: string,
+  sharedHome?: string
+): Promise<{
   env: NodeJS.ProcessEnv;
   session: ManagedSession;
   home: string;
 }> {
-  const home = await mkdtemp(join(tmpdir(), "clawql-oauth-revoke-"));
-  tempDirs.push(home);
+  const home = sharedHome ?? (await mkdtemp(join(tmpdir(), "clawql-oauth-revoke-")));
+  if (!sharedHome) tempDirs.push(home);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     CLAWQL_HOME: home,
@@ -54,7 +62,7 @@ async function makeAdminSessionAndEnv(orgId: string): Promise<{
     Effect.gen(function* () {
       const svc = yield* ProvisionOrgService;
       yield* svc.provisionOrg({
-        orgName: "Revoke Co",
+        orgName: `Org ${orgId}`,
         orgId,
         ownerEmail: "admin@revoke.example",
         planId: "internal",
@@ -69,7 +77,7 @@ async function makeAdminSessionAndEnv(orgId: string): Promise<{
   const session: ManagedSession = {
     mode: "mock",
     orgId,
-    orgName: "Revoke Co",
+    orgName: `Org ${orgId}`,
     userId: "usr_admin",
     email: "admin@revoke.example",
     displayName: "Admin",
@@ -79,8 +87,8 @@ async function makeAdminSessionAndEnv(orgId: string): Promise<{
   return { env, session, home };
 }
 
-describe("upstream OAuth token revocation (T35 Decision 11)", () => {
-  it("calls Google, GitHub, and Slack revocation endpoints with the expected methods and headers", async () => {
+describe("upstream OAuth token revocation (T35 Decision 11 + Review Fix 4)", () => {
+  it("calls Google /revoke, GitHub /token (NEVER /grant), and Slack /auth.revoke for oauth_code accounts", async () => {
     const calls: Array<{ url: string; method: string; auth?: string; body?: string }> = [];
     const okFetch: typeof fetch = async (input, init) => {
       const headers = new Headers(init?.headers);
@@ -151,7 +159,9 @@ describe("upstream OAuth token revocation (T35 Decision 11)", () => {
     expect(calls[0]?.method).toBe("POST");
     expect(calls[0]?.body).toContain("token=1%2F%2Frefresh_tok");
 
-    expect(calls[1]?.url).toBe("https://api.github.com/applications/gh_cid/grant");
+    // Review Fix 4: GitHub MUST use `/token`, NEVER `/grant`!
+    expect(calls[1]?.url).toBe("https://api.github.com/applications/gh_cid/token");
+    expect(calls[1]?.url).not.toContain("/grant");
     expect(calls[1]?.method).toBe("DELETE");
     expect(calls[1]?.auth).toMatch(/^Basic /);
 
@@ -160,15 +170,60 @@ describe("upstream OAuth token revocation (T35 Decision 11)", () => {
     expect(calls[2]?.auth).toBe("Bearer xoxb-slack-token");
   });
 
-  it("still deletes local connection secrets cleanly when upstream revocation fails and returns clear warnings", async () => {
-    const { env, session, home } = await makeAdminSessionAndEnv("org_rev_fail");
-
+  it("Review Fix 4: NEVER revokes pasted API keys / bot tokens (authMethod !== oauth_code) on disconnect", async () => {
+    const { env, session, home } = await makeAdminSessionAndEnv("org_pasted_slack");
     const added = await Effect.runPromise(
       addOrRotateConnectionAccountEffect({
         session,
         providerId: "slack",
-        secret: "xoxb-live-secret-9999",
-        handle: "Acme Slack",
+        secret: "xoxb-pasted-bot-token-9999",
+        handle: "Acme Pasted Bot",
+        env,
+      })
+    );
+    expect(added.account.authMethod).toBe("api_key");
+
+    const upstreamCalls: string[] = [];
+    const spyFetch: typeof fetch = async (input) => {
+      upstreamCalls.push(String(input));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const removed = await Effect.runPromise(
+      removeConnectionAccountEffect({
+        session,
+        accountId: added.account.id,
+        env,
+        fetchImpl: spyFetch,
+      })
+    );
+    expect(removed.ok).toBe(true);
+    expect(removed.upstreamRevocationWarnings).toBeUndefined();
+    expect(upstreamCalls).toHaveLength(0);
+
+    // Local copy is still deleted cleanly.
+    expect(
+      await Effect.runPromise(listConnectionAccountsEffect({ orgId: session.orgId, env }))
+    ).toHaveLength(0);
+    const secretsRaw = JSON.parse(
+      await readFile(join(home, "orgs", session.orgId, "vault", "connection-secrets.json"), "utf8")
+    ) as { secrets: Record<string, string> };
+    expect(secretsRaw.secrets[added.account.id]).toBeUndefined();
+  });
+
+  it("still deletes local OAuth connection secrets cleanly when upstream revocation fails and returns clear warnings", async () => {
+    const { env, session, home } = await makeAdminSessionAndEnv("org_rev_fail");
+
+    const added = await Effect.runPromise(
+      upsertOAuthConnectionAccountEffect({
+        session,
+        providerId: "slack",
+        token: {
+          accessToken: "xoxp-oauth-secret-9999",
+          tokenType: "Bearer",
+          obtainedAtMs: Date.now(),
+        },
+        handle: "Acme OAuth Slack",
         env,
       })
     );
@@ -202,44 +257,109 @@ describe("upstream OAuth token revocation (T35 Decision 11)", () => {
     expect(secretsRaw.secrets[added.account.id]).toBeUndefined();
   });
 
-  it("revokes all org OAuth tokens best-effort before org delete and collects per-provider warnings", async () => {
-    const { env, session } = await makeAdminSessionAndEnv("org_rev_bulk");
-    const envWithoutGhCreds: NodeJS.ProcessEnv = {
-      ...env,
-      CLAWQL_OAUTH_GITHUB_CLIENT_ID: "",
-      CLAWQL_OAUTH_GITHUB_CLIENT_SECRET: "",
+  it("Review Fix 4: skips upstream Google revocation with a clear warning when another org still has the same Google account connected", async () => {
+    const orgA = await makeAdminSessionAndEnv("org_google_a");
+    const orgB = await makeAdminSessionAndEnv("org_google_b", orgA.home);
+
+    const seedGoogleOAuthAccount = async (
+      orgId: string,
+      accountId: string,
+      refreshToken: string,
+      env: NodeJS.ProcessEnv
+    ) => {
+      const orgHome = join(orgA.home, "orgs", orgId);
+      await mkdir(join(orgHome, "Connections"), { recursive: true });
+      await mkdir(join(orgHome, "vault"), { recursive: true });
+      const now = new Date().toISOString();
+      await writeFile(
+        join(orgHome, "Connections", "accounts.json"),
+        JSON.stringify({
+          version: 1,
+          accounts: [
+            {
+              id: accountId,
+              connectionId: "google",
+              providerId: "google",
+              handle: "alice@shared.example",
+              ownership: "org",
+              authMethod: "oauth_code",
+              lastFour: "orgA",
+              status: "connected",
+              createdAt: now,
+              updatedAt: now,
+              createdByUserId: "usr_admin",
+            },
+          ],
+        }),
+        "utf8"
+      );
+      const cipher = encryptConnectionSecret(
+        JSON.stringify({
+          kind: "oauth_token",
+          token: {
+            accessToken: `ya29.${orgId}`,
+            refreshToken,
+            tokenType: "Bearer",
+            obtainedAtMs: Date.now(),
+          },
+        }),
+        env,
+        { orgId, accountId }
+      );
+      await writeFile(
+        join(orgHome, "vault", "connection-secrets.json"),
+        JSON.stringify({ version: 1, secrets: { [accountId]: cipher } }),
+        "utf8"
+      );
     };
 
-    await Effect.runPromise(
-      upsertOAuthConnectionAccountEffect({
-        session,
-        providerId: "slack",
-        token: {
-          accessToken: "xoxp-user-token-12345",
-          tokenType: "Bearer",
-          obtainedAtMs: Date.now(),
-        },
-        env: envWithoutGhCreds,
-      })
-    );
-    await Effect.runPromise(
-      addOrRotateConnectionAccountEffect({
-        session,
-        providerId: "github",
-        secret: "gho_org_token_987654321",
-        env: envWithoutGhCreds,
+    await seedGoogleOAuthAccount("org_google_a", "acc_google_a", "1//shared_google_refresh_a", orgA.env);
+    await seedGoogleOAuthAccount("org_google_b", "acc_google_b", "1//shared_google_refresh_b", orgB.env);
+
+    const upstreamCalls: string[] = [];
+    const spyFetch: typeof fetch = async (input) => {
+      upstreamCalls.push(String(input));
+      return new Response(null, { status: 204 });
+    };
+
+    const removedA = await Effect.runPromise(
+      removeConnectionAccountEffect({
+        session: orgA.session,
+        accountId: "acc_google_a",
+        env: orgA.env,
+        fetchImpl: spyFetch,
       })
     );
 
-    const bulk = await Effect.runPromise(
+    expect(removedA.ok).toBe(true);
+    // Upstream Google revoke MUST NOT be called while org B still uses alice@shared.example!
+    expect(upstreamCalls).toHaveLength(0);
+    expect(removedA.upstreamRevocationWarnings).toHaveLength(1);
+    expect(removedA.upstreamRevocationWarnings?.[0]?.providerId).toBe("google");
+    expect(removedA.upstreamRevocationWarnings?.[0]?.reason).toMatch(/another organization/i);
+
+    // Org A's local copy is gone, while Org B's copy remains untouched.
+    expect(
+      await Effect.runPromise(
+        listConnectionAccountsEffect({ orgId: orgA.session.orgId, env: orgA.env })
+      )
+    ).toHaveLength(0);
+    expect(
+      await Effect.runPromise(
+        listConnectionAccountsEffect({ orgId: orgB.session.orgId, env: orgB.env })
+      )
+    ).toHaveLength(1);
+
+    // Now that Org A disconnected, revoking Org B calls Google upstream cleanly!
+    const bulkB = await Effect.runPromise(
       revokeAllOrgUpstreamOAuthTokensBestEffortEffect({
-        orgId: session.orgId,
-        env: envWithoutGhCreds,
-        fetchImpl: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+        orgId: orgB.session.orgId,
+        env: orgB.env,
+        fetchImpl: spyFetch,
       })
     );
-    expect(bulk.revokedCount).toBe(1); // Slack succeeded
-    expect(bulk.warnings).toHaveLength(1); // GitHub lacked OAuth client creds -> clear manual warning
-    expect(bulk.warnings[0]?.providerId).toBe("github");
+    expect(bulkB.revokedCount).toBe(1);
+    expect(bulkB.warnings).toHaveLength(0);
+    expect(upstreamCalls).toEqual(["https://oauth2.googleapis.com/revoke"]);
   });
 });

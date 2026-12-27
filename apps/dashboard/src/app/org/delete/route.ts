@@ -149,6 +149,7 @@ export async function POST(req: Request) {
       resumable: value.resumable,
       message: value.message,
       runnerRevoke: value.runnerRevoke,
+      computers: value.computers,
       onlineComputersNotified: value.onlineComputersNotified,
       offlineComputersNotifiedOnReconnect: value.offlineComputersNotifiedOnReconnect,
       upstreamRevocationWarnings: value.upstreamRevocationWarnings,

@@ -129,8 +129,8 @@ describe("org.purge_local runner local-copy wipe (T35 step 4)", () => {
         return new Response(JSON.stringify({ applied: 1 }), { status: 200 });
       }
       if (url.pathname === "/api/runner/v1/commands") {
-        const ack = Number(url.searchParams.get("ack") ?? "0");
-        if (ack >= 1) {
+        const wipedCommandId = url.searchParams.get("wipedCommandId");
+        if (wipedCommandId === "cmd_wipe_1") {
           return new Response(JSON.stringify({ error: "Pairing failed" }), { status: 401 });
         }
         return new Response(
@@ -158,8 +158,8 @@ describe("org.purge_local runner local-copy wipe (T35 step 4)", () => {
       })
     ).rejects.toBeInstanceOf(RunnerDisconnectedError);
 
-    // Ack was sent back to cloud so server clears the pending wipe record.
-    expect(seenUrls).toContain("/api/runner/v1/commands?ack=1");
+    // Exact commandId confirmation was sent back to cloud so server clears the pending wipe record.
+    expect(seenUrls).toContain("/api/runner/v1/commands?wipedCommandId=cmd_wipe_1");
 
     // All local copies for the org were wiped.
     expect(existsSync(worktree)).toBe(false);

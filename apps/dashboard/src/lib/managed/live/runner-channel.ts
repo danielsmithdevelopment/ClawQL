@@ -56,7 +56,7 @@ import {
   RunnerStoreError,
   type RunnerRecord,
 } from "@/lib/managed/live/runners";
-import { sweepExpiredDeletedAgentSessionsEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
+import { PENDING_ORG_WIPE_TTL_MS } from "clawql-payments";
 import { persistRunnerHostedCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import {
   rememberRunnerControlResultEffect,
@@ -590,9 +590,6 @@ export const ensureRunnerExpirySweeperStarted = (env: NodeJS.ProcessEnv = proces
     void Effect.runPromise(sweepPendingTerminalCleanupsEffect({ env: activeEnv })).catch(
       () => undefined
     );
-    void Effect.runPromise(sweepExpiredDeletedAgentSessionsEffect({ env: activeEnv })).catch(
-      () => undefined
-    );
   }, expireIntervalMs(env));
   expireTimer.unref?.();
 };
@@ -753,11 +750,6 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
         env,
         now,
       }).pipe(Effect.orElseSucceed(() => 0));
-      yield* sweepExpiredDeletedAgentSessionsEffect({
-        orgId: filterOrg ?? undefined,
-        env,
-        now,
-      }).pipe(Effect.orElseSucceed(() => ({ checkedOrgs: 0, hardDeletedSessions: 0, deletedSessionIds: [] })));
       return {
         checked: watched.length,
         expiredRunners,
@@ -792,11 +784,6 @@ export const sweepExpiredRunnerCommandsEffect = (input?: {
       env,
       now,
     }).pipe(Effect.orElseSucceed(() => 0));
-    yield* sweepExpiredDeletedAgentSessionsEffect({
-      orgId: filterOrg ?? undefined,
-      env,
-      now,
-    }).pipe(Effect.orElseSucceed(() => ({ checkedOrgs: 0, hardDeletedSessions: 0, deletedSessionIds: [] })));
     return { checked, expiredRunners, expiredControlResults, cleanedUpTerminals };
   });
 
@@ -1213,6 +1200,7 @@ export type PendingOrgWipeRecord = {
   readonly seq: number;
   readonly commandId: string;
   readonly createdAt: string;
+  readonly expiresAt: string;
   readonly envelope: ConsoleToRunnerEnvelope;
 };
 
@@ -1272,6 +1260,12 @@ function asPendingOrgWipeRecord(raw: Record<string, unknown> | null): PendingOrg
   ) {
     return null;
   }
+  const createdAt = typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString();
+  const createdMs = Date.parse(createdAt);
+  const expiresAt =
+    typeof raw.expiresAt === "string"
+      ? raw.expiresAt
+      : new Date((Number.isFinite(createdMs) ? createdMs : Date.now()) + PENDING_ORG_WIPE_TTL_MS).toISOString();
   return {
     version: 1,
     runnerId: raw.runnerId,
@@ -1280,14 +1274,15 @@ function asPendingOrgWipeRecord(raw: Record<string, unknown> | null): PendingOrg
     tokenHash: raw.tokenHash,
     seq: raw.seq,
     commandId: raw.commandId,
-    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date().toISOString(),
+    createdAt,
+    expiresAt,
     envelope: raw.envelope as ConsoleToRunnerEnvelope,
   };
 }
 
 /**
  * Persist a durable system-scoped pending wipe command (`Dashboard/runner-pending-org-wipe/<runnerId>.json`)
- * so both online and offline computers receive `org.purge_local` even after the org is deleted (T35 step 4).
+ * with 12-month TTL so both online and offline computers receive `org.purge_local` even after the org is deleted (T35 step 4).
  */
 export const recordPendingOrgWipeEffect = (input: {
   readonly orgId: string;
@@ -1301,7 +1296,9 @@ export const recordPendingOrgWipeEffect = (input: {
     if (!runnerIdOk(input.runner.id)) {
       return yield* Effect.fail(new Error(`Invalid runner id: ${input.runner.id}`));
     }
-    const nowIso = (input.now ?? new Date()).toISOString();
+    const nowDate = input.now ?? new Date();
+    const nowIso = nowDate.toISOString();
+    const expiresAt = new Date(nowDate.getTime() + PENDING_ORG_WIPE_TTL_MS).toISOString();
     const seq = 1;
     const envelope: ConsoleToRunnerEnvelope = {
       protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
@@ -1324,6 +1321,7 @@ export const recordPendingOrgWipeEffect = (input: {
       seq,
       commandId: `cmd_wipe_${randomBytes(8).toString("hex")}`,
       createdAt: nowIso,
+      expiresAt,
       envelope,
     };
     const path = pendingOrgWipePath(input.runner.id, env);
@@ -1337,14 +1335,17 @@ export const recordPendingOrgWipeEffect = (input: {
 /**
  * Verify a revoked/deleted-org runner bearer token against its pending wipe
  * record (`Dashboard/runner-pending-org-wipe/<runnerId>.json`). Returns the
- * pending record iff the token hash matches; otherwise `null`.
+ * pending record iff the token hash matches and the 12-month TTL has not expired;
+ * otherwise `null`.
  */
 export const authenticatePendingOrgWipeTokenEffect = (input: {
   readonly token: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly nowMs?: number;
 }): Effect.Effect<PendingOrgWipeRecord | null, never> =>
   Effect.promise(async () => {
     const env = input.env ?? process.env;
+    const nowMs = input.nowMs ?? Date.now();
     const parsed = parseRunnerTokenForWipe(input.token);
     if (!parsed) return null;
     try {
@@ -1353,6 +1354,8 @@ export const authenticatePendingOrgWipeTokenEffect = (input: {
       if (!record) return null;
       if (record.orgId.toLowerCase() !== parsed.orgId.toLowerCase()) return null;
       if (!timingSafeHexEqual(record.tokenHash, parsed.hashHex)) return null;
+      const expMs = Date.parse(record.expiresAt);
+      if (Number.isFinite(expMs) && nowMs >= expMs) return null;
       return record;
     } catch {
       return null;
@@ -1455,6 +1458,8 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 export const waitForRunnerCommandsEffect = (input: {
   readonly token: string;
   readonly ack: number | null;
+  /** Exact `commandId` confirmed by the runner after executing `org.purge_local` (never infer from numeric `ack`). */
+  readonly wipedCommandId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly waitMs?: number;
   /** Test hook: observe each poll interval chosen (50 ms with open terminal vs 300 ms idle). */
@@ -1463,6 +1468,18 @@ export const waitForRunnerCommandsEffect = (input: {
   Effect.tryPromise({
     try: async () => {
       const env = input.env ?? process.env;
+      const wipedCommandId = input.wipedCommandId?.trim() || null;
+      if (wipedCommandId) {
+        const pendingWipe = await Effect.runPromise(
+          authenticatePendingOrgWipeTokenEffect({ token: input.token, env })
+        );
+        if (pendingWipe && pendingWipe.commandId === wipedCommandId) {
+          await Effect.runPromise(
+            clearPendingOrgWipeEffect({ runnerId: pendingWipe.runnerId, env })
+          );
+          throw new RunnerChannelError({ status: 401, body: { error: "Pairing failed" } });
+        }
+      }
       const waitMs =
         input.waitMs ?? Number(env.CLAWQL_RUNNER_COMMAND_WAIT_MS ?? RUNNER_POLL_WAIT_MS);
       const deadline = Date.now() + (Number.isFinite(waitMs) ? waitMs : RUNNER_POLL_WAIT_MS);
@@ -1476,21 +1493,18 @@ export const waitForRunnerCommandsEffect = (input: {
             authenticatePendingOrgWipeTokenEffect({ token: input.token, env })
           );
           if (pendingWipe) {
-            if (ack != null && Number.isFinite(ack) && ack >= pendingWipe.seq) {
-              await Effect.runPromise(
-                clearPendingOrgWipeEffect({ runnerId: pendingWipe.runnerId, env })
-              );
-              throw new RunnerChannelError({ status: 401, body: { error: "Pairing failed" } });
-            }
+            // Review Fix 2: NEVER clear a pending wipe from numeric `ack` (an online runner
+            // may already have ack = 40!). Clear ONLY when exact `wipedCommandId` matches above.
+            const deliveredSeq = Math.max((ack ?? 0) + 1, pendingWipe.seq);
             return [
               {
-                seq: pendingWipe.seq,
+                seq: deliveredSeq,
                 commandId: pendingWipe.commandId,
                 sessionId: pendingWipe.envelope.sessionId,
                 createdAt: pendingWipe.createdAt,
                 expiresAt: "9999-12-31T00:00:00.000Z",
                 persist: true,
-                envelope: pendingWipe.envelope,
+                envelope: { ...pendingWipe.envelope, seq: deliveredSeq },
               },
             ];
           }

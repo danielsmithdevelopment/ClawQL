@@ -68,6 +68,24 @@ export {
   type NatsOrgPurgeResult,
 } from "./account-deletion-service.js";
 export {
+  PENDING_ORG_WIPE_TTL_MS,
+  RUNNER_PENDING_WIPE_PREFIX,
+  isGoogleAccountConnectedInAnotherOrg,
+  pendingOrgWipeFilePath,
+  resolveOrgComputerWipeStatusesEffect,
+  revokeOrgUpstreamOAuthTokensBestEffortEffect,
+  revokeUpstreamOAuthTokenBestEffortEffect,
+  scheduleAndRevokeOrgRunnersEffect,
+  sweepExpiredPendingOrgWipesEffect,
+  type OrgComputerWipeStatus,
+  type OrgComputerWipeStatusValue,
+  type PendingOrgWipeRecord,
+  type ScheduleAndRevokeOrgRunnersResult,
+  type ScheduledComputerWipe,
+  type UpstreamOAuthRevocationResult,
+  type UpstreamOAuthRevocationWarning,
+} from "./org-deletion-side-effects.js";
+export {
   ACCOUNT_DELETION_STEPS,
   AccountDeletionJobStoreError,
   AccountDeletionJobStoreService,

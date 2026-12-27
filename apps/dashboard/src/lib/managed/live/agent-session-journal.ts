@@ -1063,47 +1063,61 @@ export const hardDeleteAgentChatSessionEffect = (input: {
         const threadPath = threadPathFor(path, input.sessionId);
         if (shouldUsePostgresJsonState(path, env)) {
           const deletedRow = await deletePostgresJsonObject(threadPath, env);
-          // Also remove any legacy index entry in `Dashboard/agent-sessions.json` if present.
-          const indexRow = await readJsonObjectFile(path, env);
-          if (indexRow) {
-            let changed = false;
-            const nextIndex: Record<string, unknown> = { ...indexRow };
-            if (Array.isArray(indexRow.sessions)) {
-              const filtered = indexRow.sessions.filter((entry) => {
-                if (!entry || typeof entry !== "object") return true;
-                return (entry as { id?: unknown }).id !== input.sessionId;
-              });
-              if (filtered.length !== indexRow.sessions.length) {
-                nextIndex.sessions = filtered;
-                changed = true;
-              }
-            }
-            if (Array.isArray(indexRow.sessionIds)) {
-              const filtered = indexRow.sessionIds.filter((id) => id !== input.sessionId);
-              if (filtered.length !== indexRow.sessionIds.length) {
-                nextIndex.sessionIds = filtered;
-                changed = true;
-              }
-            }
-            if (changed) {
-              await updateJsonObject(path, () => nextIndex, env);
-            }
+          // Review Fix 7: perform any legacy `Dashboard/agent-sessions.json` index
+          // filtering atomically inside `updateJsonObject` (using the live `current`
+          // row under lock/CAS) so concurrent thread writes are never lost.
+          const existingIndex = await readJsonObjectFile(path, env);
+          if (existingIndex) {
+            await updateJsonObject(
+              path,
+              (current) => {
+                if (!current) return { version: AGENT_CHAT_JOURNAL_VERSION, sessions: [] };
+                const nextIndex: Record<string, unknown> = { ...current };
+                if (Array.isArray(current.sessions)) {
+                  nextIndex.sessions = current.sessions.filter((entry) => {
+                    if (!entry || typeof entry !== "object") return true;
+                    return (entry as { id?: unknown }).id !== input.sessionId;
+                  });
+                }
+                if (Array.isArray(current.sessionIds)) {
+                  nextIndex.sessionIds = current.sessionIds.filter((id) => id !== input.sessionId);
+                }
+                return nextIndex;
+              },
+              env
+            );
           }
           await rm(threadPath, { force: true }).catch(() => undefined);
           return deletedRow;
         }
 
-        return withLock(path, async () => {
-          const journal = await readJournal(path, env);
-          const beforeLen = journal.sessions.length;
-          const remaining = journal.sessions.filter((row) => row.id !== input.sessionId);
-          const existedInIndex = remaining.length !== beforeLen;
-          if (existedInIndex) {
-            await persistJournal(path, remaining, env, journal.sessions);
-          }
-          const deletedThreadFile = await deleteJsonObjectFile(threadPath, env);
-          return existedInIndex || deletedThreadFile;
-        });
+        // File mode: filter `Dashboard/agent-sessions.json` atomically inside `updateJsonObject`.
+        let existedInIndex = false;
+        const existingFileIndex = await readJsonObjectFile(path, env);
+        if (existingFileIndex) {
+          await updateJsonObject(
+            path,
+            (current) => {
+              existedInIndex = false;
+              if (!current || !Array.isArray(current.sessions)) {
+                return current ?? { version: AGENT_CHAT_JOURNAL_VERSION, sessions: [] };
+              }
+              const remaining = current.sessions.filter((entry) => {
+                if (!entry || typeof entry !== "object") return true;
+                return (entry as { id?: unknown }).id !== input.sessionId;
+              });
+              existedInIndex = remaining.length !== current.sessions.length;
+              return {
+                ...current,
+                version: AGENT_CHAT_JOURNAL_VERSION,
+                sessions: remaining,
+              };
+            },
+            env
+          );
+        }
+        const deletedThreadFile = await deleteJsonObjectFile(threadPath, env);
+        return existedInIndex || deletedThreadFile;
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
