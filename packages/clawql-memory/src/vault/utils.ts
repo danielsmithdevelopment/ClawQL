@@ -6,7 +6,8 @@
  */
 
 import { constants } from "node:fs";
-import { open, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { open, mkdir, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { hostname } from "node:os";
 import { dirname, relative, resolve } from "node:path";
 import { uniqueAtomicTmpPath } from "../fs/unique-atomic-tmp.js";
 import { Duration, Effect, Exit } from "effect";
@@ -68,9 +69,104 @@ async function readUtf8NoFollowVerified(
   }
 }
 
-const LOCK_NAME = ".clawql-vault-write.lock";
-const LOCK_POLL_MS = 100;
-const LOCK_MAX_ATTEMPTS = 100;
+export const VAULT_WRITE_LOCK_NAME = ".clawql-vault-write.lock";
+const DEFAULT_LOCK_POLL_MS = 50;
+const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
+const DEFAULT_LOCK_STALE_MS = 30_000;
+const EMPTY_LOCK_GRACE_MS = 500;
+
+export type VaultWriteLockOptions = {
+  /** Maximum time to wait for lock acquisition (default 10s). */
+  readonly timeoutMs?: number;
+  /** Age after which a lock from another host or an empty lock is considered stale (default 30s). */
+  readonly staleMs?: number;
+  /** Retry interval while waiting for lock acquisition (default 50ms). */
+  readonly pollMs?: number;
+  /**
+   * When true, reclaim solely by age (multi-host shared volume).
+   * When false (default), reclaim immediately on dead same-host PID and by age across hosts.
+   */
+  readonly crossHost?: boolean;
+};
+
+function envPositiveMs(raw: string | undefined, fallback: number): number {
+  const n = Number(raw?.trim());
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+function truthyEnv(raw: string | undefined): boolean {
+  const v = raw?.trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e: unknown) {
+    // ESRCH = gone; EPERM (and others) = still alive under another user.
+    return (e as NodeJS.ErrnoException)?.code !== "ESRCH";
+  }
+}
+
+function parseLockMeta(raw: string): { pid: number; host: string | null } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as { pid?: unknown; host?: unknown };
+      const pid = typeof parsed.pid === "number" ? parsed.pid : Number(parsed.pid);
+      const host =
+        typeof parsed.host === "string" && parsed.host.trim() ? parsed.host.trim() : null;
+      if (Number.isInteger(pid) && pid > 0) return { pid, host };
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  const pid = Number(trimmed.split(/\s+/)[0] ?? "");
+  return Number.isInteger(pid) && pid > 0 ? { pid, host: null } : null;
+}
+
+async function tryReclaimStaleVaultLock(
+  lockPath: string,
+  opts: { readonly staleMs: number; readonly crossHost: boolean }
+): Promise<boolean> {
+  try {
+    const st = await stat(lockPath);
+    const ageMs = Date.now() - st.mtimeMs;
+    let raw = "";
+    try {
+      raw = await readFile(lockPath, "utf8");
+    } catch {
+      /* unreadable -> check age below */
+    }
+    const meta = parseLockMeta(raw);
+    const localHost = hostname();
+    let stale = false;
+    if (!meta) {
+      // Allow a brief grace window between open("wx") and writing holder metadata.
+      stale = ageMs >= Math.min(opts.staleMs, EMPTY_LOCK_GRACE_MS);
+    } else if (!opts.crossHost && (!meta.host || meta.host === localHost)) {
+      // Same host: reclaim immediately once the owning process is gone (e.g. SIGKILL).
+      stale = !pidAlive(meta.pid);
+    } else {
+      // Different host on a shared volume: reclaim once heartbeat mtime goes stale.
+      stale = ageMs >= opts.staleMs;
+    }
+    if (!stale) return false;
+
+    // Re-stat before unlink so two waiters cannot both reclaim and unlink each other's lock.
+    const st2 = await stat(lockPath);
+    if (st2.ino !== st.ino || st2.mtimeMs !== st.mtimeMs) return false;
+    await unlink(lockPath);
+    return true;
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return true;
+    return false;
+  }
+}
 
 function assertInsideVault(vaultRoot: string, absolutePath: string): void {
   const root = resolve(vaultRoot);
@@ -107,37 +203,106 @@ function fromPromise<A>(tryFn: () => Promise<A>): Effect.Effect<A, Error> {
 }
 
 /**
- * Exclusive cooperative lock for vault writes (retry with backoff) — Effect primary.
+ * Exclusive cooperative lock for vault writes with stale-lock takeover — Effect primary.
+ *
+ * Writes `{ pid, host, acquiredAt }` into `.clawql-vault-write.lock` and refreshes
+ * mtime while held so live saves are never stolen, while a killed/crashed server's
+ * stale lock is reclaimed cleanly by the next server.
  */
 export function withVaultWriteLockEffect<A, E>(
   vaultRoot: string,
-  fn: () => Effect.Effect<A, E>
+  fn: () => Effect.Effect<A, E>,
+  options?: VaultWriteLockOptions
 ): Effect.Effect<A, E | Error> {
   return Effect.gen(function* () {
-    const lockPath = resolveVaultPath(vaultRoot, LOCK_NAME);
-    let handle: Awaited<ReturnType<typeof open>> | null = null;
-    for (let i = 0; i < LOCK_MAX_ATTEMPTS; i++) {
+    const lockPath = resolveVaultPath(vaultRoot, VAULT_WRITE_LOCK_NAME);
+    const timeoutMs =
+      options?.timeoutMs ??
+      envPositiveMs(process.env.CLAWQL_VAULT_LOCK_TIMEOUT_MS, DEFAULT_LOCK_TIMEOUT_MS);
+    const staleMs =
+      options?.staleMs ??
+      envPositiveMs(process.env.CLAWQL_VAULT_LOCK_STALE_MS, DEFAULT_LOCK_STALE_MS);
+    const pollMs = options?.pollMs ?? DEFAULT_LOCK_POLL_MS;
+    const crossHost = options?.crossHost ?? truthyEnv(process.env.CLAWQL_VAULT_LOCK_CROSS_HOST);
+
+    yield* fromPromise(() => mkdir(dirname(lockPath), { recursive: true }).then(() => undefined));
+
+    const started = Date.now();
+    let handle: Awaited<ReturnType<typeof open>>;
+    for (;;) {
       const openExit = yield* Effect.exit(fromPromise(() => open(lockPath, "wx")));
       if (Exit.isSuccess(openExit)) {
         handle = openExit.value;
         break;
       }
-      yield* Effect.sleep(Duration.millis(LOCK_POLL_MS));
-    }
-    if (!handle) {
-      return yield* Effect.fail(
-        new Error(
-          `Vault write lock timeout after ${LOCK_MAX_ATTEMPTS * LOCK_POLL_MS}ms: ${lockPath}`
-        )
+      const err = openExit.cause;
+      const errCode = (() => {
+        const msg = String(err);
+        if (msg.includes("EEXIST")) return "EEXIST";
+        return "";
+      })();
+      if (errCode !== "EEXIST") {
+        // Re-check by attempting to stat: if the lock doesn't exist, surface the real FS error.
+        const statExit = yield* Effect.exit(fromPromise(() => stat(lockPath)));
+        if (Exit.isFailure(statExit)) {
+          return yield* Effect.fail(
+            new Error(`Failed to open vault write lock ${lockPath}: ${err}`)
+          );
+        }
+      }
+      const reclaimed = yield* fromPromise(() =>
+        tryReclaimStaleVaultLock(lockPath, { staleMs, crossHost })
       );
+      if (reclaimed) continue;
+      if (Date.now() - started >= timeoutMs) {
+        return yield* Effect.fail(
+          new Error(`Vault write lock timeout after ${timeoutMs}ms: ${lockPath}`)
+        );
+      }
+      yield* Effect.sleep(Duration.millis(pollMs));
     }
+
     const h = handle;
+    const owned = yield* fromPromise(async () => {
+      try {
+        await h.writeFile(
+          `${JSON.stringify({ pid: process.pid, host: hostname(), acquiredAt: Date.now() })}\n`,
+          "utf8"
+        );
+        const st = await h.stat();
+        return { ino: st.ino, dev: st.dev };
+      } catch (err) {
+        await h.close().catch(() => undefined);
+        await unlink(lockPath).catch(() => undefined);
+        throw err;
+      }
+    });
+
+    const heartbeatMs = Math.max(100, Math.floor(staleMs / 3));
+    const heartbeat = setInterval(() => {
+      void (async () => {
+        try {
+          const cur = await stat(lockPath);
+          if (cur.ino !== owned.ino || cur.dev !== owned.dev) return;
+          const now = new Date();
+          await utimes(lockPath, now, now);
+        } catch {
+          /* ignore */
+        }
+      })();
+    }, heartbeatMs);
+    heartbeat.unref?.();
+
     return yield* Effect.ensuring(
       fn(),
       fromPromise(async () => {
+        clearInterval(heartbeat);
         await h.close();
         try {
-          await unlink(lockPath);
+          const cur = await stat(lockPath);
+          if (cur.ino === owned.ino && cur.dev === owned.dev) {
+            await unlink(lockPath);
+          }
         } catch {
           /* ignore */
         }
@@ -149,8 +314,12 @@ export function withVaultWriteLockEffect<A, E>(
 /**
  * Promise façade — `fn` may remain Promise-based for erase host edge under lock.
  */
-export async function withVaultWriteLock<T>(vaultRoot: string, fn: () => Promise<T>): Promise<T> {
-  return Effect.runPromise(withVaultWriteLockEffect(vaultRoot, () => fromPromise(fn)));
+export async function withVaultWriteLock<T>(
+  vaultRoot: string,
+  fn: () => Promise<T>,
+  options?: VaultWriteLockOptions
+): Promise<T> {
+  return Effect.runPromise(withVaultWriteLockEffect(vaultRoot, () => fromPromise(fn), options));
 }
 
 /** Read vault file as UTF-8; decrypts crypto-shred envelopes when the note key exists. */
