@@ -43,4 +43,35 @@ describe("gateway hosted startup guards (T32 items 5 & 7)", () => {
       })
     ).rejects.toThrow(/CLAWQL_BACKUP_BUCKET/);
   });
+
+  it("refuses gateway startup when CLAWQL_BACKUPS_ENABLED=1 and bucket, credentials, or encryption key are missing", async () => {
+    const base = {
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_HOME: "/app/.clawql",
+      CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json",
+      CLAWQL_BACKUPS_ENABLED: "1",
+    };
+
+    await expect(assertGatewayHostedStartup(base)).rejects.toThrow(/CLAWQL_BACKUP_BUCKET/);
+    await expect(
+      assertGatewayHostedStartup({ ...base, CLAWQL_BACKUP_BUCKET: "clawql-backups-prod" })
+    ).rejects.toThrow(/Backup bucket credentials/);
+    await expect(
+      assertGatewayHostedStartup({
+        ...base,
+        CLAWQL_BACKUP_BUCKET: "clawql-backups-prod",
+        CLAWQL_BACKUP_ACCESS_KEY_ID: "ak-test",
+        CLAWQL_BACKUP_SECRET_ACCESS_KEY: "sk-test",
+      })
+    ).rejects.toThrow(/CLAWQL_BACKUP_ENCRYPTION_KEY/);
+    await expect(
+      assertGatewayHostedStartup({
+        ...base,
+        CLAWQL_BACKUP_BUCKET: "clawql-backups-prod",
+        CLAWQL_BACKUP_ACCESS_KEY_ID: "ak-test",
+        CLAWQL_BACKUP_SECRET_ACCESS_KEY: "sk-test",
+        CLAWQL_BACKUP_ENCRYPTION_KEY: "enc-key-test",
+      })
+    ).resolves.toBeUndefined();
+  });
 });

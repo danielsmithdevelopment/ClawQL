@@ -359,14 +359,14 @@ dump_postgres() {
   command -v pg_dump >/dev/null 2>&1 || die "pg_dump not found on PATH"
   mkdir -p "$BACKUP_DIR"
 
-  if command -v pg_dumpall >/dev/null 2>&1; then
-    if pg_dumpall --roles-only --file="$PG_ROLES_OUT" --dbname="$DATABASE_URL" 2>/dev/null; then
-      log "dumped cluster roles → $PG_ROLES_OUT"
-    else
-      log "pg_dumpall --roles-only skipped (non-superuser credentials)"
-      rm -f "$PG_ROLES_OUT"
-    fi
+  command -v pg_dumpall >/dev/null 2>&1 || die "pg_dumpall not found on PATH"
+  if ! pg_dumpall --roles-only --no-role-passwords --file="$PG_ROLES_OUT" --dbname="$DATABASE_URL"; then
+    die "pg_dumpall --roles-only --no-role-passwords failed (refusing incomplete Postgres dump without roles)"
   fi
+  if [[ "${CLAWQL_BACKUP_VERIFY_ROLES:-1}" == "1" ]] && psql "$DATABASE_URL" -Atc "SELECT to_regclass('public.clawql_state') IS NOT NULL;" 2>/dev/null | grep -qx t; then
+    node scripts/ops/postgres-roles-dump.mjs verify "$PG_ROLES_OUT"
+  fi
+  log "dumped & verified cluster roles → $PG_ROLES_OUT"
 
   log "dumping Postgres (read-only) from DATABASE_URL → $PG_DUMP_OUT"
   if [[ "$PG_NO_OWNER" -eq 1 ]]; then

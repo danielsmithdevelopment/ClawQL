@@ -39,10 +39,16 @@ CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 STAGE="${WORK_DIR}/stage"
 mkdir -p "${STAGE}"
 
-log "Dumping Postgres roles (best-effort) and full database (preserving owners, ACLs, RLS, triggers)..."
-if command -v pg_dumpall >/dev/null 2>&1; then
-  pg_dumpall --roles-only --file="${STAGE}/postgres-roles.sql" --dbname="${DATABASE_URL}" 2>/dev/null || rm -f "${STAGE}/postgres-roles.sql"
+log "Dumping Postgres roles (--roles-only --no-role-passwords) and verifying required roles..."
+command -v pg_dumpall >/dev/null 2>&1 || die "pg_dumpall not found on PATH"
+if ! pg_dumpall --roles-only --no-role-passwords --file="${STAGE}/postgres-roles.sql" --dbname="${DATABASE_URL}"; then
+  die "pg_dumpall --roles-only --no-role-passwords failed (refusing incomplete backup without roles)"
 fi
+if [[ "${CLAWQL_BACKUP_VERIFY_ROLES:-1}" == "1" ]]; then
+  node scripts/ops/postgres-roles-dump.mjs verify "${STAGE}/postgres-roles.sql"
+fi
+
+log "Dumping full Postgres database (preserving owners, ACLs, RLS, triggers)..."
 pg_dump --format=plain --file="${STAGE}/postgres-db.sql" "${DATABASE_URL}"
 
 log "Archiving CLAWQL_HOME (${HOME_SRC})..."

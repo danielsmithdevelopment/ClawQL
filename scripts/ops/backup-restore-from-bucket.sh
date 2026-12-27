@@ -61,9 +61,32 @@ EXTRACT_DIR="${WORK_DIR}/extracted"
 mkdir -p "${EXTRACT_DIR}"
 tar -xzf "${TAR_LOCAL}" -C "${EXTRACT_DIR}"
 
+[[ -f "${EXTRACT_DIR}/postgres-roles.sql" ]] || die "Backup bundle missing postgres-roles.sql"
 [[ -f "${EXTRACT_DIR}/postgres-db.sql" ]] || die "Backup bundle missing postgres-db.sql"
 [[ -f "${EXTRACT_DIR}/clawql-home.tar.gz" ]] || die "Backup bundle missing clawql-home.tar.gz"
 [[ -f "${EXTRACT_DIR}/manifest.json" ]] || die "Backup bundle missing manifest.json"
+
+log "Restoring passwordless Postgres roles onto target server..."
+TARGET_CURRENT_USER="$(psql "${TARGET_PG_URL}" -Atc "SELECT current_user;" | tr -d '[:space:]')"
+PREPARED_ROLES_SQL="${EXTRACT_DIR}/postgres-roles-prepared.sql"
+node scripts/ops/postgres-roles-dump.mjs prepare-restore \
+  "${EXTRACT_DIR}/postgres-roles.sql" \
+  "${PREPARED_ROLES_SQL}" \
+  --current-user "${TARGET_CURRENT_USER}"
+psql "${TARGET_PG_URL}" -v ON_ERROR_STOP=1 -f "${PREPARED_ROLES_SQL}" >/dev/null
+
+# Optional DR credential provisioning on the brand-new server after passwordless
+# role restore (passwords are never stored in postgres-roles.sql).
+if [[ -n "${CLAWQL_RESTORE_APP_PASSWORD:-}" ]]; then
+  psql "${TARGET_PG_URL}" -v ON_ERROR_STOP=1 -v app_pw="${CLAWQL_RESTORE_APP_PASSWORD}" >/dev/null <<'SQL'
+ALTER ROLE clawql_state_app WITH LOGIN PASSWORD :'app_pw';
+SQL
+fi
+if [[ -n "${CLAWQL_RESTORE_SYSTEM_PASSWORD:-}" ]]; then
+  psql "${TARGET_PG_URL}" -v ON_ERROR_STOP=1 -v sys_pw="${CLAWQL_RESTORE_SYSTEM_PASSWORD}" >/dev/null <<'SQL'
+ALTER ROLE clawql_state_system_login WITH LOGIN PASSWORD :'sys_pw';
+SQL
+fi
 
 log "Restoring Postgres database into target URL..."
 SQL_FILE="${EXTRACT_DIR}/postgres-db.sql"

@@ -96,6 +96,40 @@ export const assertHostedConsoleStartupEffect = (
         );
       }
     }
+
+    if (envTruthy(env.CLAWQL_BACKUPS_ENABLED)) {
+      if (!env.CLAWQL_BACKUP_BUCKET?.trim()) {
+        yield* Effect.fail(
+          new HostedConsoleStartupError({
+            setting: "CLAWQL_BACKUP_BUCKET",
+            message:
+              "CLAWQL_BACKUP_BUCKET is required when CLAWQL_BACKUPS_ENABLED=1 so erasures upload to the backup bucket. Refusing to start.",
+          })
+        );
+      }
+      const accessKey =
+        env.CLAWQL_BACKUP_ACCESS_KEY_ID?.trim() || env.AWS_ACCESS_KEY_ID?.trim() || "";
+      const secretKey =
+        env.CLAWQL_BACKUP_SECRET_ACCESS_KEY?.trim() || env.AWS_SECRET_ACCESS_KEY?.trim() || "";
+      if (!accessKey || !secretKey) {
+        yield* Effect.fail(
+          new HostedConsoleStartupError({
+            setting: "CLAWQL_BACKUP_ACCESS_KEY_ID",
+            message:
+              "Backup bucket credentials (CLAWQL_BACKUP_ACCESS_KEY_ID/CLAWQL_BACKUP_SECRET_ACCESS_KEY or AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY) are required when CLAWQL_BACKUPS_ENABLED=1. Refusing to start.",
+          })
+        );
+      }
+      if (!env.CLAWQL_ERASURE_TOMBSTONES_KEY?.trim() && !env.CLAWQL_BACKUP_ENCRYPTION_KEY?.trim()) {
+        yield* Effect.fail(
+          new HostedConsoleStartupError({
+            setting: "CLAWQL_BACKUP_ENCRYPTION_KEY",
+            message:
+              "CLAWQL_ERASURE_TOMBSTONES_KEY or CLAWQL_BACKUP_ENCRYPTION_KEY is required when CLAWQL_BACKUPS_ENABLED=1 to encrypt tombstones uploaded to the backup bucket. Refusing to start.",
+          })
+        );
+      }
+    }
   });
 
 export function assertHostedConsoleStartup(env: NodeJS.ProcessEnv = process.env): void {

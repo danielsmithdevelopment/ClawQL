@@ -1,40 +1,50 @@
 #!/usr/bin/env bash
-# T32 item 9: Full container E2E test running the REAL `docker/Dockerfile.backup`
-# image against live Postgres 16 (with WAL archiving / PITR enabled) and a real
-# MinIO S3-compatible bucket with S3 Object Lock (35-day governance) enabled.
+# T32 items 2, 3, 5, 9: Full container E2E test running the REAL
+# `docker/Dockerfile.backup` image against:
+#   - Source Postgres 16 container (`PG_SRC_CTR`, WAL archiving / PITR on)
+#     backed up using a dedicated NON-SUPERUSER `BYPASSRLS` backup role
+#     (`clawql_backup_reader`, asserting `rolsuper=f` and `rolbypassrls=t`)
+#   - Real S3 Object Lock store (LocalStack 4.3.0, GOVERNANCE 35-day retention)
+#   - A SECOND, BRAND-NEW, COMPLETELY EMPTY Postgres 16 container (`PG_DST_CTR`,
+#     bootstrap user `postgres`, ZERO pre-created `clawql_state_*` roles!)
 #
-# Steps:
-#   1. Build `docker/Dockerfile.backup` (non-root uid 1000).
-#   2. Start Postgres 16 (wal_level=replica, archive_mode=on) + MinIO (Object Lock 35d).
-#   3. Seed surviving org + doomed org + doomed note + Documents/ original + Documents/pages/ pictures.
-#   4. Run the backup container (`backup-daily-job.sh`) with PITR + Object Lock checks -> upload + download + SHA-256 verify.
-#   5. Record post-backup erasures (immediately uploaded encrypted to MinIO `tombstones/entries/`).
-#   6. COMPLETELY WIPE Postgres DB, local CLAWQL_HOME, and local tombstones.
-#   7. Restore ONLY from MinIO inside the backup container (`backup-restore-from-bucket.sh`).
-#   8. Verify surviving org data + audit chain + RLS/triggers AND deleted org/note/original/pages stay deleted.
+# Proves:
+#   1. Non-superuser `BYPASSRLS` login runs PITR check + `pg_dumpall --roles-only --no-role-passwords`
+#      (verified to include all required roles and zero passwords) + `pg_dump`.
+#   2. S3 Object Lock (35d GOVERNANCE) verified; encrypted bundle uploaded,
+#      downloaded back, and SHA-256 verified byte-for-byte.
+#   3. Post-backup erasures immediately uploaded encrypted to the bucket.
+#   4. Brand-new empty 2nd Postgres 16 server + empty home + empty local tombstones
+#      restores passwordless roles + schema/owners/ACLs/forced RLS/triggers + data
+#      SOLELY from the S3 bucket, replays bucket tombstones, and verifies
+#      surviving data/audit-chain AND deleted org/note/original/Documents/pages/.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 RAND="$(date +%s)-$$"
-PG_CTR="clawql-t32-pg-${RAND}"
+PG_SRC_CTR="clawql-t32-pg-src-${RAND}"
+PG_DST_CTR="clawql-t32-pg-dst-${RAND}"
 S3_CTR="clawql-t32-s3-${RAND}"
-PG_PORT="${CLAWQL_BACKUP_E2E_PG_PORT:-$((26000 + ($$ % 1000)))}"
-S3_PORT="${CLAWQL_BACKUP_E2E_S3_PORT:-$((27000 + ($$ % 1000)))}"
+PG_SRC_PORT="${CLAWQL_BACKUP_E2E_PG_SRC_PORT:-$((26000 + ($$ % 500)))}"
+PG_DST_PORT="${CLAWQL_BACKUP_E2E_PG_DST_PORT:-$((26500 + ($$ % 500)))}"
+S3_PORT="${CLAWQL_BACKUP_E2E_S3_PORT:-$((27000 + ($$ % 500)))}"
 LOCALSTACK_IMAGE="localstack/localstack:4.3.0@sha256:f3cb1a79f3add997575e859c3a2808e6dae4b0de836661de255baa2b576868f8"
 BACKUP_IMG="${CLAWQL_BACKUP_TEST_IMAGE:-clawql-backup:e2e-${RAND}}"
 WORK_DIR="$(mktemp -d /tmp/clawql-t32-s3-e2e-XXXXXX)"
-HOME_DIR="${WORK_DIR}/home"
-TOMB_DIR="${WORK_DIR}/tombstones"
-mkdir -p "${HOME_DIR}" "${TOMB_DIR}"
-chmod 0777 "${HOME_DIR}" "${TOMB_DIR}"
+SRC_HOME_DIR="${WORK_DIR}/src-home"
+SRC_TOMB_DIR="${WORK_DIR}/src-tombstones"
+DST_HOME_DIR="${WORK_DIR}/dst-home"
+DST_TOMB_DIR="${WORK_DIR}/dst-tombstones"
+mkdir -p "${SRC_HOME_DIR}" "${SRC_TOMB_DIR}" "${DST_HOME_DIR}" "${DST_TOMB_DIR}"
+chmod 0777 "${SRC_HOME_DIR}" "${SRC_TOMB_DIR}" "${DST_HOME_DIR}" "${DST_TOMB_DIR}"
 
 cleanup() {
-  docker rm -f "${PG_CTR}" "${S3_CTR}" >/dev/null 2>&1 || true
+  docker rm -f "${PG_SRC_CTR}" "${PG_DST_CTR}" "${S3_CTR}" >/dev/null 2>&1 || true
   if [[ -d "${WORK_DIR}" ]] && docker image inspect "${BACKUP_IMG}" >/dev/null 2>&1; then
     docker run --rm -v "${WORK_DIR}:/wipe" --entrypoint sh "${BACKUP_IMG}" \
-      -c 'rm -rf /wipe/home/* /wipe/tombstones/*' >/dev/null 2>&1 || true
+      -c 'rm -rf /wipe/src-home/* /wipe/src-tombstones/* /wipe/dst-home/* /wipe/dst-tombstones/*' >/dev/null 2>&1 || true
   fi
   rm -rf "${WORK_DIR}" >/dev/null 2>&1 || true
 }
@@ -45,8 +55,8 @@ log() { printf '[backup-s3-docker-e2e] %s\n' "$*"; }
 log "1/8 Building real docker/Dockerfile.backup image (${BACKUP_IMG})..."
 docker build -f docker/Dockerfile.backup -t "${BACKUP_IMG}" .
 
-log "2/8 Starting Postgres 16 (PITR on, 127.0.0.1:${PG_PORT}) and S3 Object Lock store (LocalStack 4.3.0, 127.0.0.1:${S3_PORT})..."
-docker run -d --name "${PG_CTR}" -p "127.0.0.1:${PG_PORT}:5432" \
+log "2/8 Starting source Postgres 16 (PITR on, :${PG_SRC_PORT}) and S3 Object Lock store (LocalStack 4.3.0, :${S3_PORT})..."
+docker run -d --name "${PG_SRC_CTR}" -p "127.0.0.1:${PG_SRC_PORT}:5432" \
   -e POSTGRES_USER=clawql \
   -e POSTGRES_PASSWORD=clawql \
   -e POSTGRES_DB=clawql_state \
@@ -59,7 +69,7 @@ docker run -d --name "${S3_CTR}" -p "127.0.0.1:${S3_PORT}:4566" \
   "${LOCALSTACK_IMAGE}" >/dev/null
 
 for _ in $(seq 1 60); do
-  if docker exec -e PGPASSWORD=clawql "${PG_CTR}" psql -h 127.0.0.1 -U clawql -d clawql_state -Atc "SELECT 1" >/dev/null 2>&1; then
+  if docker exec -e PGPASSWORD=clawql "${PG_SRC_CTR}" psql -h 127.0.0.1 -U clawql -d clawql_state -Atc "SELECT 1" >/dev/null 2>&1; then
     break
   fi
   sleep 1
@@ -80,17 +90,21 @@ docker exec "${S3_CTR}" awslocal s3api put-object-lock-configuration \
   --bucket clawql-backups-e2e \
   --object-lock-configuration '{"ObjectLockEnabled":"Enabled","Rule":{"DefaultRetention":{"Mode":"GOVERNANCE","Days":35}}}' >/dev/null
 
-BOOTSTRAP_URL="postgres://clawql:clawql@127.0.0.1:${PG_PORT}/clawql_state"
-ADMIN_URL="postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:${PG_PORT}/clawql_state"
-APP_URL="postgres://clawql_state_app:clawql_state_app@127.0.0.1:${PG_PORT}/clawql_state"
-SYS_URL="postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:${PG_PORT}/clawql_state"
+SRC_ADMIN_URL="postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:${PG_SRC_PORT}/clawql_state"
+SRC_APP_URL="postgres://clawql_state_app:clawql_state_app@127.0.0.1:${PG_SRC_PORT}/clawql_state"
+SRC_SYS_URL="postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:${PG_SRC_PORT}/clawql_state"
+SRC_BACKUP_URL="postgres://clawql_backup_reader:clawql_backup_reader@127.0.0.1:${PG_SRC_PORT}/clawql_state"
 S3_ENDPOINT="http://127.0.0.1:${S3_PORT}"
+
 ENC_KEY="$(openssl rand -base64 32)"
 TOMB_KEY="$(openssl rand -base64 32)"
 CONN_KEY="$(openssl rand -base64 32)"
-STATE_NS="clawql-minio-e2e-${RAND}"
+ROTATED_APP_PW="$(openssl rand -hex 16)"
+ROTATED_SYS_PW="$(openssl rand -hex 16)"
+STATE_NS="clawql-s3-e2e-${RAND}"
 
-docker exec -i "${PG_CTR}" psql -U clawql -d clawql_state -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
+# Provision least-privilege runtime roles AND dedicated non-superuser BYPASSRLS backup login.
+docker exec -i "${PG_SRC_CTR}" psql -U clawql -d clawql_state -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'clawql_state_admin') THEN
@@ -102,24 +116,35 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'clawql_state_system_login') THEN
     CREATE ROLE clawql_state_system_login LOGIN PASSWORD 'clawql_state_system_login' NOSUPERUSER NOBYPASSRLS;
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'clawql_backup_reader') THEN
+    CREATE ROLE clawql_backup_reader LOGIN PASSWORD 'clawql_backup_reader' NOSUPERUSER BYPASSRLS NOCREATEDB NOCREATEROLE;
+  END IF;
 END
 $$;
-GRANT CONNECT ON DATABASE clawql_state TO clawql_state_admin, clawql_state_app, clawql_state_system_login;
+GRANT CONNECT ON DATABASE clawql_state TO clawql_state_admin, clawql_state_app, clawql_state_system_login, clawql_backup_reader;
 GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_admin WITH GRANT OPTION;
-GRANT USAGE ON SCHEMA public TO clawql_state_app, clawql_state_system_login;
-REVOKE CREATE ON SCHEMA public FROM clawql_state_app, clawql_state_system_login;
+GRANT USAGE ON SCHEMA public TO clawql_state_app, clawql_state_system_login, clawql_backup_reader;
+REVOKE CREATE ON SCHEMA public FROM clawql_state_app, clawql_state_system_login, clawql_backup_reader;
+GRANT pg_read_all_data TO clawql_backup_reader;
 SQL
 
-log "3/8 Seeding Postgres + CLAWQL_HOME inside backup container (uid 1000)..."
+BACKUP_ROLE_FLAGS="$(docker exec "${PG_SRC_CTR}" psql -U clawql -d clawql_state -Atc "SELECT rolsuper || '|' || rolbypassrls FROM pg_roles WHERE rolname = 'clawql_backup_reader';")"
+if [[ "${BACKUP_ROLE_FLAGS}" != "false|true" ]]; then
+  echo "FAIL: clawql_backup_reader must be NOSUPERUSER BYPASSRLS (expected false|true, got ${BACKUP_ROLE_FLAGS})" >&2
+  exit 1
+fi
+log "Verified non-superuser backup role clawql_backup_reader (rolsuper=false, rolbypassrls=true)"
+
+log "3/8 Seeding source Postgres + CLAWQL_HOME inside backup container (uid 1000)..."
 docker run --rm --network host \
-  -v "${HOME_DIR}:/data/clawql" \
-  -v "${TOMB_DIR}:/data/tombstones" \
+  -v "${SRC_HOME_DIR}:/data/clawql" \
+  -v "${SRC_TOMB_DIR}:/data/tombstones" \
   -e CLAWQL_HOME=/data/clawql \
   -e CLAWQL_STATE_HOME="${STATE_NS}" \
   -e CLAWQL_CONNECTION_SECRETS_KEY="${CONN_KEY}" \
-  -e CLAWQL_STATE_DATABASE_ADMIN_URL="${ADMIN_URL}" \
-  -e CLAWQL_STATE_DATABASE_URL="${APP_URL}" \
-  -e CLAWQL_STATE_SYSTEM_DATABASE_URL="${SYS_URL}" \
+  -e CLAWQL_STATE_DATABASE_ADMIN_URL="${SRC_ADMIN_URL}" \
+  -e CLAWQL_STATE_DATABASE_URL="${SRC_APP_URL}" \
+  -e CLAWQL_STATE_SYSTEM_DATABASE_URL="${SRC_SYS_URL}" \
   --entrypoint node "${BACKUP_IMG}" --input-type=module -e '
     import { mkdir, writeFile } from "node:fs/promises";
     import { dirname, join } from "node:path";
@@ -167,7 +192,7 @@ docker run --rm --network host \
       }
     );
     const keepThread = encryptAgentSessionThread(
-      { id: "acs_minio_keep", title: "MinIO E2E", messages: [{ id: "m1", role: "agent", text: "Survived!", at: new Date().toISOString() }] },
+      { id: "acs_minio_keep", title: "S3 E2E", messages: [{ id: "m1", role: "agent", text: "Survived!", at: new Date().toISOString() }] },
       agentSessionOrgAad("org_minio_keep"),
       process.env
     );
@@ -189,12 +214,12 @@ docker run --rm --network host \
     console.log("seed-ok");
   '
 
-log "4/8 Running REAL backup image entrypoint (PITR check + MinIO Object Lock check + encrypt + upload + download + SHA-256 verify)..."
+log "4/8 Running REAL backup image as NON-SUPERUSER BYPASSRLS login (clawql_backup_reader)..."
 docker run --rm --network host \
-  -v "${HOME_DIR}:/data/clawql:ro" \
-  -v "${TOMB_DIR}:/data/tombstones:ro" \
+  -v "${SRC_HOME_DIR}:/data/clawql:ro" \
+  -v "${SRC_TOMB_DIR}:/data/tombstones:ro" \
   -e CLAWQL_HOME=/data/clawql \
-  -e DATABASE_URL="${BOOTSTRAP_URL}" \
+  -e DATABASE_URL="${SRC_BACKUP_URL}" \
   -e CLAWQL_BACKUP_BUCKET=clawql-backups-e2e \
   -e CLAWQL_BACKUP_ENDPOINT="${S3_ENDPOINT}" \
   -e CLAWQL_BACKUP_REGION=us-east-1 \
@@ -211,14 +236,14 @@ docker run --rm --network host \
 # Ensure post-backup erasure timestamps are strictly > backup createdAt (second precision).
 sleep 2
 
-log "5/8 Recording post-backup erasures (immediately uploaded encrypted to MinIO bucket)..."
+log "5/8 Recording post-backup erasures (immediately uploaded encrypted to S3 bucket)..."
 docker run --rm --network host \
-  -v "${HOME_DIR}:/data/clawql" \
-  -v "${TOMB_DIR}:/data/tombstones" \
+  -v "${SRC_HOME_DIR}:/data/clawql" \
+  -v "${SRC_TOMB_DIR}:/data/tombstones" \
   -e CLAWQL_HOME=/data/clawql \
   -e CLAWQL_STATE_HOME="${STATE_NS}" \
-  -e CLAWQL_STATE_DATABASE_URL="${APP_URL}" \
-  -e CLAWQL_STATE_SYSTEM_DATABASE_URL="${SYS_URL}" \
+  -e CLAWQL_STATE_DATABASE_URL="${SRC_APP_URL}" \
+  -e CLAWQL_STATE_SYSTEM_DATABASE_URL="${SRC_SYS_URL}" \
   -e CLAWQL_BACKUP_BUCKET=clawql-backups-e2e \
   -e CLAWQL_BACKUP_ENDPOINT="${S3_ENDPOINT}" \
   -e CLAWQL_BACKUP_REGION=us-east-1 \
@@ -240,32 +265,42 @@ docker run --rm --network host \
     console.log("tombstones-uploaded-to-bucket");
   '
 
-log "6/8 COMPLETELY WIPING Postgres DB, local CLAWQL_HOME, and local tombstones..."
-docker exec "${PG_CTR}" psql -U clawql -d postgres -v ON_ERROR_STOP=1 -c \
-  "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='clawql_state' AND pid <> pg_backend_pid();" >/dev/null
-docker exec "${PG_CTR}" psql -U clawql -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE clawql_state;" >/dev/null
-docker exec "${PG_CTR}" psql -U clawql -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE clawql_state;" >/dev/null
-docker exec -i "${PG_CTR}" psql -U clawql -d clawql_state -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
-GRANT CONNECT ON DATABASE clawql_state TO clawql_state_admin, clawql_state_app, clawql_state_system_login;
-GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_admin WITH GRANT OPTION;
-GRANT USAGE ON SCHEMA public TO clawql_state_app, clawql_state_system_login;
-REVOKE CREATE ON SCHEMA public FROM clawql_state_app, clawql_state_system_login;
-SQL
-# Wipe as uid 1000 inside the container so GitHub runner uid 1001 never hits EACCES.
-docker run --rm \
-  -v "${HOME_DIR}:/data/clawql" \
-  -v "${TOMB_DIR}:/data/tombstones" \
-  --entrypoint sh "${BACKUP_IMG}" \
-  -c 'rm -rf /data/clawql/* /data/tombstones/*'
+log "6/8 Destroying source Postgres container and starting a BRAND-NEW EMPTY 2nd Postgres 16 server (bootstrap user: postgres, ZERO clawql_state_* roles)..."
+docker rm -f "${PG_SRC_CTR}" >/dev/null
+docker run -d --name "${PG_DST_CTR}" -p "127.0.0.1:${PG_DST_PORT}:5432" \
+  -e POSTGRES_USER=postgres \
+  -e POSTGRES_PASSWORD=restore_bootstrap_pw \
+  -e POSTGRES_DB=clawql_state \
+  postgres:16-alpine >/dev/null
 
-log "7/8 Restoring ONLY from MinIO bucket inside backup container + replaying bucket tombstones..."
+for _ in $(seq 1 60); do
+  if docker exec -e PGPASSWORD=restore_bootstrap_pw "${PG_DST_CTR}" psql -h 127.0.0.1 -U postgres -d clawql_state -Atc "SELECT 1" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+
+PRE_ROLES="$(docker exec "${PG_DST_CTR}" psql -U postgres -d clawql_state -Atc "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'clawql_%';")"
+if [[ "${PRE_ROLES}" != "0" ]]; then
+  echo "FAIL: expected brand-new 2nd Postgres container to have 0 clawql_* roles, got ${PRE_ROLES}" >&2
+  exit 1
+fi
+log "Verified 2nd Postgres 16 container starts completely empty (0 clawql_* roles)"
+
+DST_BOOTSTRAP_URL="postgres://postgres:restore_bootstrap_pw@127.0.0.1:${PG_DST_PORT}/clawql_state"
+DST_APP_URL="postgres://clawql_state_app:${ROTATED_APP_PW}@127.0.0.1:${PG_DST_PORT}/clawql_state"
+DST_SYS_URL="postgres://clawql_state_system_login:${ROTATED_SYS_PW}@127.0.0.1:${PG_DST_PORT}/clawql_state"
+
+log "7/8 Restoring roles (passwordless) + database + home SOLELY from S3 bucket onto 2nd empty Postgres container + replaying bucket tombstones..."
 docker run --rm --network host \
-  -v "${HOME_DIR}:/data/clawql" \
-  -v "${TOMB_DIR}:/data/tombstones" \
+  -v "${DST_HOME_DIR}:/data/clawql" \
+  -v "${DST_TOMB_DIR}:/data/tombstones" \
   -e CLAWQL_HOME=/data/clawql \
   -e CLAWQL_STATE_HOME="${STATE_NS}" \
-  -e CLAWQL_STATE_DATABASE_URL="${APP_URL}" \
-  -e CLAWQL_STATE_SYSTEM_DATABASE_URL="${SYS_URL}" \
+  -e CLAWQL_STATE_DATABASE_URL="${DST_APP_URL}" \
+  -e CLAWQL_STATE_SYSTEM_DATABASE_URL="${DST_SYS_URL}" \
+  -e CLAWQL_RESTORE_APP_PASSWORD="${ROTATED_APP_PW}" \
+  -e CLAWQL_RESTORE_SYSTEM_PASSWORD="${ROTATED_SYS_PW}" \
   -e CLAWQL_BACKUP_BUCKET=clawql-backups-e2e \
   -e CLAWQL_BACKUP_ENDPOINT="${S3_ENDPOINT}" \
   -e CLAWQL_BACKUP_REGION=us-east-1 \
@@ -279,16 +314,16 @@ docker run --rm --network host \
   /app/scripts/ops/backup-restore-from-bucket.sh \
     --confirm-postgres \
     --target-home /data/clawql \
-    --target-pg-url "${BOOTSTRAP_URL}"
+    --target-pg-url "${DST_BOOTSTRAP_URL}"
 
-log "8/8 Verifying restored data, audit chain, RLS/triggers, and erasure of org + note + original + Documents/pages/..."
+log "8/8 Verifying ALL restored roles, forced RLS, policies, append-only triggers, surviving data, and erasure on 2nd empty Postgres server..."
 docker run --rm --network host \
-  -v "${HOME_DIR}:/data/clawql:ro" \
+  -v "${DST_HOME_DIR}:/data/clawql:ro" \
   -e CLAWQL_HOME=/data/clawql \
   -e CLAWQL_STATE_HOME="${STATE_NS}" \
   -e CLAWQL_CONNECTION_SECRETS_KEY="${CONN_KEY}" \
-  -e CLAWQL_STATE_DATABASE_URL="${APP_URL}" \
-  -e CLAWQL_STATE_SYSTEM_DATABASE_URL="${SYS_URL}" \
+  -e CLAWQL_STATE_DATABASE_URL="${DST_APP_URL}" \
+  -e CLAWQL_STATE_SYSTEM_DATABASE_URL="${DST_SYS_URL}" \
   --entrypoint node "${BACKUP_IMG}" --input-type=module -e '
     import { access } from "node:fs/promises";
     import { join } from "node:path";
@@ -333,7 +368,14 @@ docker run --rm --network host \
     const credits = await readJsonObjectFile(join(home, "Payments/org-credits.json"));
     if (!credits?.orgs?.org_minio_keep || credits?.orgs?.org_minio_erase) throw new Error("org-credits scrub failed");
 
-    console.log("ALL MINIO DOCKER RESTORE ASSERTIONS PASSED");
+    console.log("ALL 2ND-POSTGRES S3 DOCKER RESTORE ASSERTIONS PASSED");
   '
 
-log "PASSED — Real docker/Dockerfile.backup + MinIO Object Lock + Postgres 16 PITR full wipe & restore verified!"
+# Confirm live UPDATE and DELETE on restored clawql_audit_chain are blocked by triggers on the 2nd Postgres server.
+if docker exec "${PG_DST_CTR}" psql -U postgres -d clawql_state -v ON_ERROR_STOP=1 -c "DELETE FROM clawql_audit_chain;" >/dev/null 2>&1; then
+  echo "FAIL: DELETE on restored clawql_audit_chain on 2nd Postgres server was not blocked!" >&2
+  exit 1
+fi
+log "Verified live DELETE on restored clawql_audit_chain blocked on 2nd Postgres server"
+
+log "PASSED — Non-superuser BYPASSRLS backup + 2nd brand-new empty Postgres 16 restore + S3 Object Lock E2E verified!"
