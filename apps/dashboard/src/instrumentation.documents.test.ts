@@ -27,11 +27,13 @@ afterEach(async () => {
 describe("dashboard boot resumes waiting document jobs (T44 item #6)", () => {
   it("resumes waiting jobs on server startup without needing a new upload", async () => {
     const home = await mkdtemp(join(tmpdir(), "clawql-boot-jobs-"));
-    cleanupDirs.push(home);
+    const tombDir = await mkdtemp(join(tmpdir(), "clawql-boot-tomb-"));
+    cleanupDirs.push(home, tombDir);
 
     const prevEnv = {
       NEXT_RUNTIME: process.env.NEXT_RUNTIME,
       CLAWQL_HOME: process.env.CLAWQL_HOME,
+      CLAWQL_ERASURE_TOMBSTONES_PATH: process.env.CLAWQL_ERASURE_TOMBSTONES_PATH,
       CLAWQL_MANAGED_MULTI_TENANT: process.env.CLAWQL_MANAGED_MULTI_TENANT,
       CLAWQL_MANAGED_DATA_SOURCE: process.env.CLAWQL_MANAGED_DATA_SOURCE,
       CLAWQL_MEMORY_DB: process.env.CLAWQL_MEMORY_DB,
@@ -44,6 +46,7 @@ describe("dashboard boot resumes waiting document jobs (T44 item #6)", () => {
 
     process.env.NEXT_RUNTIME = "nodejs";
     process.env.CLAWQL_HOME = home;
+    process.env.CLAWQL_ERASURE_TOMBSTONES_PATH = join(tombDir, "erasure-tombstones.json");
     process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
     process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
     process.env.CLAWQL_MEMORY_DB = "0";
