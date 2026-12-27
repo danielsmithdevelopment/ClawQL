@@ -1330,7 +1330,16 @@ export function AgentChatPage() {
                   ["preview", "Browser"],
                 ] as const
               )
-                .filter(([id]) => hostExecution || id === "changes")
+                .filter(([id]) => {
+                  if (hostExecution || id === "changes") return true;
+                  const threadRunner = selected?.runnerId
+                    ? (computers.find((row) => row.id === selected.runnerId) ?? null)
+                    : null;
+                  if (!threadRunner?.mine) return false;
+                  if (id === "files") return threadRunner.capabilities?.files === true;
+                  if (id === "terminal") return threadRunner.capabilities?.terminal === true;
+                  return false;
+                })
                 .map(([id, label]) => (
                   <Button
                     key={id}

@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import { sessionIsAdmin } from "@/lib/api-auth";
 import {
   attachAgentChatTerminal,
+  closeAgentChatTerminal,
   createAgentChatTerminal,
   decideAgentChatTerminal,
   readAgentChatTerminalScrollback,
@@ -11,6 +12,7 @@ import {
   resizeAgentChatTerminal,
   writeAgentChatTerminalInput,
 } from "@/lib/managed/live/agent-chat-pty";
+import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
 
 import { authorizeActionSession } from "./session-auth";
 import type { AgentChatActionContext } from "./types";
@@ -73,12 +75,25 @@ export async function handleAgentChatTerminalAction(
       });
       return NextResponse.json({ pty, source: "live" });
     }
+    if (body.action === "pty_close") {
+      const closed = await closeAgentChatTerminal({
+        ...actor,
+        reason: typeof body.reason === "string" ? body.reason : undefined,
+      });
+      return NextResponse.json({ ...closed, source: "live" });
+    }
     const pty = await readAgentChatTerminalScrollback({
       ...actor,
       afterSeq: body.afterSeq,
     });
     return NextResponse.json({ pty, source: "live" });
   } catch (error) {
+    if (error instanceof RunnerControlError) {
+      return NextResponse.json(
+        { error: error.message, ...(error.code ? { code: error.code } : {}) },
+        { status: error.status }
+      );
+    }
     const forbidden =
       error instanceof Error &&
       (error.name === "AgentChatSessionForbiddenError" ||

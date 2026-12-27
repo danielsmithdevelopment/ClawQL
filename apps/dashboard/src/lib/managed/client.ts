@@ -974,7 +974,10 @@ export type ManagedAgentChatTerminalStatus = {
     rows: number;
     alive: boolean;
     scrollback: string;
+    chunks?: readonly { readonly seq: number; readonly data: string }[];
+    incremental?: boolean;
     seq: number;
+    closedReason?: string | null;
   } | null;
   hostLabel: string | null;
 };
@@ -1059,6 +1062,18 @@ export async function readManagedAgentChatTerminal(input: {
   });
   if (!body.pty) throw new Error("Terminal did not return scrollback.");
   return body.pty;
+}
+
+export async function closeManagedAgentChatTerminal(input: {
+  sessionId: string;
+  reason?: string;
+}): Promise<{ closed: boolean; ptyId: string | null }> {
+  const body = await postAgentChatJson<{ closed?: boolean; ptyId?: string | null }>({
+    action: "pty_close",
+    sessionId: input.sessionId,
+    ...(input.reason ? { reason: input.reason } : {}),
+  });
+  return { closed: body.closed === true, ptyId: body.ptyId ?? null };
 }
 
 export async function runManagedAgentChatWorkspaceCommand(input: {
@@ -1148,6 +1163,7 @@ export type ManagedPairedComputer = {
     runnerVersion: string;
     protocolVersion: number;
     files?: boolean;
+    terminal?: boolean;
     rewind?: boolean;
     diffs?: boolean;
     pullRequests?: boolean;

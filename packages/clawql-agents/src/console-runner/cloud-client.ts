@@ -8,6 +8,7 @@ import {
   type SessionEnvelope,
 } from "./session-protocol.js";
 import { createConsoleRunnerCore } from "./session-core.js";
+import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
 import { listConsoleRunnerAgentAvailability, resolveConsoleRunnerLaunch } from "./launch-table.js";
 import { projectDisplayName, readSessionWorktreeRecord, runnerHome } from "./customer-workspace.js";
 import {
@@ -40,6 +41,14 @@ export type CloudClientOptions = {
   readonly log?: (line: string) => void;
   readonly signal?: AbortSignal;
   readonly allowLoopbackHttp?: boolean;
+  /** Advertise `capabilities.terminal` (defaults to true). */
+  readonly terminalEnabled?: boolean;
+  /** T42 terminal output coalescing window (defaults to 50 ms). */
+  readonly terminalFlushMs?: number;
+  /** T42 terminal idle auto-close timeout (defaults to 30 min). */
+  readonly terminalIdleTimeoutMs?: number;
+  /** Optional sandbox wrapper hook for PTY spawn (T11 / #1901). */
+  readonly wrapTerminalCommand?: ConsoleRunnerPtyCommandWrapper;
   readonly resolveLaunch?: (
     codingAgent: string | null,
     orgId?: string | null
@@ -275,11 +284,15 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     }
   };
 
+  const terminalEnabled = options.terminalEnabled !== false;
   const projects = readRunnerProjects(env);
   const core = createConsoleRunnerCore({
     env: { ...env, CLAWQL_HOME: env.CLAWQL_HOME?.trim() || runnerHome(env) },
     hostLabel: options.credentials.label || undefined,
     workspaceMode: "customer",
+    terminalFlushMs: options.terminalFlushMs,
+    terminalIdleTimeoutMs: options.terminalIdleTimeoutMs,
+    wrapTerminalCommand: options.wrapTerminalCommand,
     resolveLaunch: (agent, orgId) =>
       options.resolveLaunch
         ? options.resolveLaunch(agent, orgId)
@@ -326,84 +339,89 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
   writeRunningSessions({}, env);
 
   let attempt = 0;
-  while (!options.signal?.aborted) {
-    try {
-      const agents = await listConsoleRunnerAgentAvailability(env);
-      const hello = await request("/api/runner/v1/hello", {
-        method: "POST",
-        headers: headers(),
-        body: JSON.stringify({
-          capabilities: {
-            agents,
-            projects: projects.map((project) => ({
-              id: project.id,
-              name: projectDisplayName(project.folder),
-            })),
-            sandbox: "none",
-            localModel: null,
-            runnerVersion: options.runnerVersion,
-            protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
-            files: true,
-            rewind: true,
-            diffs: true,
-            pullRequests: true,
-          },
-        }),
-      });
-      if (hello.status === 503) throw new Error("hello unavailable");
-      if (!hello.ok) throw new Error(`hello ${hello.status}`);
-      await flushOutbox();
-      attempt = 0;
-
-      let ack = 0;
-      while (!options.signal?.aborted) {
+  try {
+    while (!options.signal?.aborted) {
+      try {
+        const agents = await listConsoleRunnerAgentAvailability(env);
+        const hello = await request("/api/runner/v1/hello", {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({
+            capabilities: {
+              agents,
+              projects: projects.map((project) => ({
+                id: project.id,
+                name: projectDisplayName(project.folder),
+              })),
+              sandbox: "none",
+              localModel: null,
+              runnerVersion: options.runnerVersion,
+              protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+              files: true,
+              terminal: terminalEnabled,
+              rewind: true,
+              diffs: true,
+              pullRequests: true,
+            },
+          }),
+        });
+        if (hello.status === 503) throw new Error("hello unavailable");
+        if (!hello.ok) throw new Error(`hello ${hello.status}`);
         await flushOutbox();
-        const commands = await request(
-          `/api/runner/v1/commands?ack=${ack}`,
-          {
-            method: "GET",
-            headers: { authorization: `Bearer ${options.credentials.token}` },
-          },
-          POLL_TIMEOUT_MS
-        );
-        if (commands.status === 503) throw new Error("commands unavailable");
-        if (!commands.ok) throw new Error(`commands ${commands.status}`);
-        const body = (await commands.json()) as {
-          commands?: { seq: number; commandId: string; envelope: unknown }[];
-        };
-        const receivedAtMs = Date.now();
-        for (const command of body.commands ?? []) {
-          ack = Math.max(ack, command.seq);
-          if (finished.has(command.commandId)) continue;
-          const envelope = decodeSessionEnvelopeSync(command.envelope);
-          const session = core.sessions.get(envelope.sessionId);
-          const persistedOrgId =
-            session?.orgId ??
-            readSessionWorktreeRecord({ sessionId: envelope.sessionId, env })?.orgId ??
-            "";
-          const orgId =
-            envelope.event.type === "session.start" ? envelope.event.orgId : persistedOrgId;
-          finished.add(command.commandId);
-          writeFinishedCommands([...finished], env);
-          ack = Math.max(ack, command.seq);
-          if (envelope.event.type === "session.prompt") {
-            void core.handle(envelope, orgId).catch((error: unknown) => {
-              log(error instanceof Error ? error.message : "Runner turn failed.");
-            });
-          } else {
-            await core.handle(envelope, orgId, undefined, { receivedAtMs });
-          }
+        attempt = 0;
+
+        let ack = 0;
+        while (!options.signal?.aborted) {
           await flushOutbox();
+          const commands = await request(
+            `/api/runner/v1/commands?ack=${ack}`,
+            {
+              method: "GET",
+              headers: { authorization: `Bearer ${options.credentials.token}` },
+            },
+            POLL_TIMEOUT_MS
+          );
+          if (commands.status === 503) throw new Error("commands unavailable");
+          if (!commands.ok) throw new Error(`commands ${commands.status}`);
+          const body = (await commands.json()) as {
+            commands?: { seq: number; commandId: string; envelope: unknown }[];
+          };
+          const receivedAtMs = Date.now();
+          for (const command of body.commands ?? []) {
+            ack = Math.max(ack, command.seq);
+            if (finished.has(command.commandId)) continue;
+            const envelope = decodeSessionEnvelopeSync(command.envelope);
+            const session = core.sessions.get(envelope.sessionId);
+            const persistedOrgId =
+              session?.orgId ??
+              readSessionWorktreeRecord({ sessionId: envelope.sessionId, env })?.orgId ??
+              "";
+            const orgId =
+              envelope.event.type === "session.start" ? envelope.event.orgId : persistedOrgId;
+            finished.add(command.commandId);
+            writeFinishedCommands([...finished], env);
+            ack = Math.max(ack, command.seq);
+            if (envelope.event.type === "session.prompt") {
+              void core.handle(envelope, orgId).catch((error: unknown) => {
+                log(error instanceof Error ? error.message : "Runner turn failed.");
+              });
+            } else {
+              await core.handle(envelope, orgId, undefined, { receivedAtMs });
+            }
+            await flushOutbox();
+          }
         }
+      } catch (error) {
+        if (error instanceof RunnerDisconnectedError) {
+          log(RUNNER_DISCONNECTED);
+          throw error;
+        }
+        if (options.signal?.aborted) return;
+        await sleep(backoffMs(attempt), options.signal);
+        attempt += 1;
       }
-    } catch (error) {
-      if (error instanceof RunnerDisconnectedError) {
-        log(RUNNER_DISCONNECTED);
-        throw error;
-      }
-      if (options.signal?.aborted) return;
-      await sleep(backoffMs(attempt), options.signal);
-      attempt += 1;
     }
+  } finally {
+    core.closeAllTerminals("Computer disconnected.");
   }
 }

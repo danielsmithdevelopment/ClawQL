@@ -338,6 +338,103 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
       },
     },
   },
+  {
+    name: "console control.invoke terminal.open",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 18,
+      at: "2026-12-18T00:00:18.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_4123456789abcdef",
+        ownerUserId: "user_owner",
+        expiresAt: "2026-12-18T00:01:48.000Z",
+        command: { kind: "terminal.open", cols: 100, rows: 30 },
+      },
+    },
+  },
+  {
+    name: "console control.invoke terminal.input",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 19,
+      at: "2026-12-18T00:00:19.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_5123456789abcdef",
+        ownerUserId: "user_owner",
+        command: { kind: "terminal.input", data: "pwd\n" },
+      },
+    },
+  },
+  {
+    name: "console control.invoke terminal.resize",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 20,
+      at: "2026-12-18T00:00:20.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_6123456789abcdef",
+        ownerUserId: "user_owner",
+        command: { kind: "terminal.resize", cols: 120, rows: 36 },
+      },
+    },
+  },
+  {
+    name: "console control.invoke terminal.close",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 21,
+      at: "2026-12-18T00:00:21.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_7123456789abcdef",
+        ownerUserId: "user_owner",
+        command: { kind: "terminal.close", reason: "closed by user" },
+      },
+    },
+  },
+  {
+    name: "runner terminal.output",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId: "sess_demo",
+      seq: 22,
+      at: "2026-12-18T00:00:22.000Z",
+      event: {
+        type: "terminal.output",
+        ptyId: "pty_0123456789ab",
+        data: "/worktree\r\n",
+        seq: 1,
+      },
+    },
+  },
+  {
+    name: "runner terminal.closed",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId: "sess_demo",
+      seq: 23,
+      at: "2026-12-18T00:00:23.000Z",
+      event: {
+        type: "terminal.closed",
+        ptyId: "pty_0123456789ab",
+        reason: "Terminal closed after 30 minutes of inactivity.",
+        exitCode: null,
+      },
+    },
+  },
 ];
 
 /** Encode → JSON → decode must preserve the fixture envelope. */

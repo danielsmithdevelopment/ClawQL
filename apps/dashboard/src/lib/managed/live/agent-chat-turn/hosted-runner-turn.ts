@@ -542,6 +542,23 @@ export const blockSessionsForRevokedRunnerEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
+    const { closeHostedTerminalsForRunnerEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/agent-chat-terminal-store")
+    );
+    const { clearRunnerActiveTerminalsEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/runner-channel")
+    );
+    yield* closeHostedTerminalsForRunnerEffect({
+      orgId: input.orgId,
+      runnerId: input.runnerId,
+      reason: RUNNER_DISCONNECTED_MESSAGE,
+      env: input.env,
+    }).pipe(Effect.orElseSucceed(() => 0));
+    yield* clearRunnerActiveTerminalsEffect({
+      orgId: input.orgId,
+      runnerId: input.runnerId,
+      env: input.env,
+    }).pipe(Effect.orElseSucceed(() => undefined));
     const { listAgentChatSessionsEffect } = yield* Effect.promise(
       () => import("@/lib/managed/live/agent-session-journal")
     );

@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { createConsoleRunnerServer } from "./http-server.js";
-import { ConsoleRunnerPtyRegistry } from "./pty.js";
+import { ConsoleRunnerPtyRegistry, createPtyUtf8ChunkDecoder } from "./pty.js";
 
 const RUNNER_SECRET = "runner-pty-secret";
 const SIGNING_ENV = {
@@ -140,6 +140,46 @@ describe("console runner PTY", () => {
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
       );
+    }
+  });
+
+  it("decodes multi-byte UTF-8 sequences split across separate Buffer chunks without U+FFFD", async () => {
+    // 1. Direct StringDecoder chunk boundary check across Japanese + accented UTF-8.
+    const expected = "日本語 café résumé 🚀";
+    const full = Buffer.from(expected, "utf8");
+    const decoder = createPtyUtf8ChunkDecoder();
+    // Split directly inside the 3-byte Japanese char (byte 2) and inside the 2-byte é (near end).
+    const part1 = full.subarray(0, 2);
+    const part2 = full.subarray(2, 13);
+    const part3 = full.subarray(13);
+    const decoded =
+      decoder.write(part1) + decoder.write(part2) + decoder.write(part3) + decoder.end();
+    expect(decoded).toBe(expected);
+    expect(decoded).not.toContain("\ufffd");
+
+    // 2. End-to-end real PTY emitting a Japanese + accented string split mid-character across writes.
+    const cwd = await mkdtemp(join(tmpdir(), "clawql-pty-utf8-"));
+    const registry = new ConsoleRunnerPtyRegistry();
+    const received: string[] = [];
+    try {
+      registry.create({
+        sessionId: "acs_pty_utf8",
+        workspaceRoot: cwd,
+        cols: 80,
+        rows: 24,
+        onData: (chunk) => received.push(chunk),
+      });
+      // Write raw UTF-8 bytes of "日本語 café\n" split across two os.write calls with a pause between.
+      registry.input(
+        "acs_pty_utf8",
+        `python3 -c 'import os,time; b="UTF8OK:日本語 café\\n".encode("utf-8"); os.write(1,b[:9]); time.sleep(0.05); os.write(1,b[9:])'\n`
+      );
+      await waitFor(() => received.join("").includes("UTF8OK:日本語 café"));
+      const joined = received.join("");
+      expect(joined).toContain("UTF8OK:日本語 café");
+      expect(joined).not.toContain("\ufffd");
+    } finally {
+      registry.close("acs_pty_utf8");
     }
   });
 });
