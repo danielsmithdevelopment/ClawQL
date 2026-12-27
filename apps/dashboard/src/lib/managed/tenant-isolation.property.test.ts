@@ -316,7 +316,7 @@ const opArb: fc.Arbitrary<Op> = fc.oneof(
   fc.record({
     kind: fc.constant("append_audit" as const),
     actor: actorArb,
-    action: slugArb.map((s) => `audit.${s}`),
+    action: fc.constantFrom("settings.update", "audit.append", "key.issue"),
   }),
   fc.record({ kind: fc.constant("list_audit" as const), actor: actorArb })
 );
@@ -754,8 +754,8 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
       appendManagedAuditRuntimeEffect({
         orgId: ORG_A,
         actor: "a@example.com",
-        action: "support.impersonation.start → victim",
-        outcome: "ticket",
+        action: "support.impersonation.start",
+        outcome: "target=victim; reason=ticket",
         tone: "warn",
       })
     );

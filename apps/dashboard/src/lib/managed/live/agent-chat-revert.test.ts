@@ -16,6 +16,7 @@ import {
   revertAgentChatTurnEffect,
 } from "./agent-chat-revert";
 import { serializeWorkspaceSnapshot, snapshotWorkspace } from "./agent-chat-workspace";
+import { loadManagedAuditChainRecordsEffect } from "./audit-chain";
 import {
   appendAgentChatActivity,
   appendAgentChatMessage,
@@ -150,11 +151,13 @@ describe("Agent Chat turn revert (C3)", () => {
       join(home, "Dashboard", "audit-chain.jsonl"),
       "utf8"
     );
-    const revertEntries = chainRaw
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as { action?: string; outcome?: string })
-      .filter((row) => row.action === "agent_chat.revert_turn");
+    expect(chainRaw).toContain('"cryptoVersion":"v1"');
+    const decryptedChain = await Effect.runPromise(
+      loadManagedAuditChainRecordsEffect({ orgId, env })
+    );
+    const revertEntries = decryptedChain.filter(
+      (row) => row.action === "agent_chat.revert_turn"
+    );
     expect(revertEntries.length).toBe(2);
     expect(revertEntries[0]?.outcome).toMatch(/sealing before workspace restore/);
     expect(revertEntries[1]?.outcome).toMatch(/restored|removed/);

@@ -638,13 +638,23 @@ export const eraseManagedMemorySubjectEffect = (input: {
       notePath,
     };
 
+    const { opaqueNoteIdForVaultPath } = yield* Effect.promise(
+      () => import("clawql-memory/visibility/admin-private")
+    );
+    const noteId = yield* Effect.tryPromise({
+      try: () => opaqueNoteIdForVaultPath({ vault, path: notePath }),
+      catch: () => certificate.pathId,
+    }).pipe(Effect.catch(() => Effect.succeed(certificate.pathId)));
+
     yield* appendManagedAuditRuntimeEffect(
       {
         orgId,
         actor: input.actor?.trim() || orgId,
         action: "memory.erase",
-        outcome: `Erased note pathId=${certificate.pathId}`,
+        outcome: `Erased document (noteId=${noteId}; pathId=${certificate.pathId})`,
         tone: "ok",
+        noteId,
+        details: { noteId, pathId: certificate.pathId },
       },
       env
     );

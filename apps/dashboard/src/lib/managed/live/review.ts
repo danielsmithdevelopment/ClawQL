@@ -291,7 +291,20 @@ export const decideManagedReviewEffect = (input: {
     }).pipe(Effect.mapError(asReviewError));
 
     const allowDecision = input.decision === "approve" || input.decision === "retry_with_key";
-    const auditAction = `review.${input.kind}_${input.decision}`;
+    const auditAction =
+      input.kind === "source"
+        ? input.decision === "approve"
+          ? "review.source_approve"
+          : "review.source_decline"
+        : input.decision === "approve"
+          ? "review.change_approve"
+          : input.decision === "decline"
+            ? "review.change_decline"
+            : input.decision === "mark_applied"
+              ? "review.change_mark_applied"
+              : input.decision === "mark_not_applied"
+                ? "review.change_mark_not_applied"
+                : "review.change_retry_with_key";
     const auditOutcome = `${input.id}:${input.decision}:by=${input.operatorId}`;
     if (allowDecision) {
       yield* Effect.tryPromise({

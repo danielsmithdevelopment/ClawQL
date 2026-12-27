@@ -6,6 +6,7 @@ import { delimiter, join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { loadManagedAuditChainRecordsEffect } from "./audit-chain";
 import {
   listAgentChatRegisteredAcpAgentsEffect,
   parseAcpLaunchCommand,
@@ -122,7 +123,12 @@ describe("agent chat ACP hatch", () => {
       "utf8"
     );
     expect(audit).toMatch(/agent_chat\.acp_agent\.register/);
-    expect(audit).toMatch(/Lab ACP/);
+    expect(audit).toContain('"cryptoVersion":"v1"');
+    expect(audit).not.toMatch(/Lab ACP/);
+    const decryptedAudit = await Effect.runPromise(
+      loadManagedAuditChainRecordsEffect({ orgId: "org_live", env })
+    );
+    expect(decryptedAudit.some((row) => row.outcome.includes("Lab ACP"))).toBe(true);
   });
 
   it("refuses a non-admin registration", async () => {

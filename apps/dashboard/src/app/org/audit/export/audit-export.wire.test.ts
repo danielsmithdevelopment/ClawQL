@@ -1,8 +1,13 @@
 /**
- * Audit chain export — coming soon (501). Auth + rate-limit gates still apply.
+ * Verifiable audit chain export (`GET /org/audit/export`, T35-5).
+ * Verifies auth, billing-admin, fresh sign-in, rate-limit, zip/JSON bundle,
+ * standalone verifier script, and audit event recording.
  */
+import { Effect } from "effect";
+import { unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { appendManagedAuditChainEntryEffect, loadManagedAuditChainRecordsEffect } from "@/lib/managed/live/audit-chain";
 import {
   applyManagedEnv,
   makeClawqlHome,
@@ -63,7 +68,7 @@ describe("GET /org/audit/export wire", () => {
 
   async function registerUser(
     token: string,
-    input: { userId?: string; role?: string; orgId?: string } = {},
+    input: { userId?: string; role?: string; orgId?: string; orgRole?: "billing_admin" | "member" | "org_admin" } = {},
   ): Promise<void> {
     const userId = input.userId ?? "user-audit-admin";
     const orgId = input.orgId ?? ORG;
@@ -82,7 +87,7 @@ describe("GET /org/audit/export wire", () => {
       orgId,
       userId,
       email: "admin@example.com",
-      orgRole: role === "Member" ? "member" : "billing_admin",
+      orgRole: input.orgRole ?? (role === "Member" ? "member" : "billing_admin"),
     });
   }
 
@@ -114,47 +119,98 @@ describe("GET /org/audit/export wire", () => {
     expect(res.headers.get("cache-control")).toBe("no-store");
   });
 
-  it("returns 501 coming_soon with no-store for billing admin (no download body)", async () => {
+  it("refuses stale sign-in (> 5 minutes) with 401 reauthentication_required", async () => {
+    const token = mintAccessTokenJwt({
+      sub: "user-audit-stale",
+      auth_time: Math.floor(Date.now() / 1000) - 600,
+    });
+    await registerUser(token, { userId: "user-audit-stale", role: "Billing admin" });
+    const { GET } = await import("./route");
+    const res = await GET(
+      managedRequest(token, {
+        method: "GET",
+        url: "http://127.0.0.1:3040/org/audit/export",
+        headers: { "x-forwarded-for": "198.51.100.15" },
+      }),
+    );
+    expect(res.status).toBe(401);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const body = (await res.json()) as { code?: string };
+    expect(body.code).toBe("reauthentication_required");
+  });
+
+  it("returns 200 application/zip verifiable audit export bundle and records org.audit_export event", async () => {
     const token = mintAccessTokenJwt({
       sub: "user-audit-admin",
       auth_time: Math.floor(Date.now() / 1000),
     });
     await registerUser(token, { role: "Billing admin" });
+    await Effect.runPromise(
+      appendManagedAuditChainEntryEffect({
+        entry: {
+          id: "aud_wire_1",
+          orgId: ORG,
+          time: "12:00:00",
+          actor: "admin@example.com",
+          action: "settings.update",
+          outcome: "Updated org settings",
+          tone: "ok",
+        },
+      })
+    );
+
     const { GET } = await import("./route");
     const res = await GET(
       managedRequest(token, {
         method: "GET",
+        url: "http://127.0.0.1:3040/org/audit/export",
         headers: { "x-forwarded-for": "198.51.100.20" },
       }),
     );
-    expect(res.status).toBe(501);
+    expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
-    expect(res.headers.get("content-disposition")).toBeNull();
-    const body = (await res.json()) as { error?: string; detail?: string; code?: string };
-    expect(body.error).toBe("coming_soon");
-    expect(body.code).toBe("coming_soon");
-    expect(body.detail).toMatch(/hash and previous hash/i);
-    expect(body.detail?.toLowerCase()).not.toMatch(/download ready|attachment/i);
+    expect(res.headers.get("content-type")).toBe("application/zip");
+    expect(res.headers.get("content-disposition")).toMatch(
+      /^attachment; filename="clawql-audit-export-org_wire_audit_export-\d{4}-\d{2}-\d{2}\.zip"$/
+    );
+
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const files = unzipSync(buf);
+    expect(files["manifest.json"]).toBeTruthy();
+    expect(files["entries-decrypted.json"]).toBeTruthy();
+    expect(files["audit-chain.raw.jsonl"]).toBeTruthy();
+    expect(files["verify-audit-chain.mjs"]).toBeTruthy();
+
+    const manifest = JSON.parse(Buffer.from(files["manifest.json"]!).toString("utf8")) as {
+      chainVerification: { ok: boolean };
+      entryCount: number;
+    };
+    expect(manifest.chainVerification.ok).toBe(true);
+    expect(manifest.entryCount).toBeGreaterThanOrEqual(1);
+
+    const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId: ORG }));
+    expect(records.some((r) => r.action === "org.audit_export")).toBe(true);
   });
 
-  it("rate-limits repeated export probes", async () => {
+  it("rate-limits repeated export requests", async () => {
     const token = mintAccessTokenJwt({
       sub: "user-audit-rate",
       auth_time: Math.floor(Date.now() / 1000),
     });
-    await registerUser(token, { userId: "user-audit-rate", role: "Org admin" });
+    await registerUser(token, { userId: "user-audit-rate", role: "Billing admin" });
     const { GET } = await import("./route");
     const statuses: number[] = [];
     for (let i = 0; i < 4; i += 1) {
       const res = await GET(
         managedRequest(token, {
           method: "GET",
+          url: "http://127.0.0.1:3040/org/audit/export",
           headers: { "x-forwarded-for": "198.51.100.30" },
         }),
       );
       statuses.push(res.status);
     }
-    expect(statuses.slice(0, 2).every((s) => s === 501)).toBe(true);
+    expect(statuses.slice(0, 2).every((s) => s === 200)).toBe(true);
     expect(statuses.some((s) => s === 429)).toBe(true);
   });
 });
