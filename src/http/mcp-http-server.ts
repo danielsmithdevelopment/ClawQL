@@ -1273,6 +1273,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 }
 
 export async function startMcpHttpServer(): Promise<void> {
+  const { assertGatewayHostedStartup } = await import("./gateway-hosted-startup.js");
+  assertGatewayHostedStartup(process.env);
   const { maybeInitOtelTracing } = await import("../observability/otel-tracing.js");
   await maybeInitOtelTracing();
   await maybeVerifyReleaseManifestAtStartup();
