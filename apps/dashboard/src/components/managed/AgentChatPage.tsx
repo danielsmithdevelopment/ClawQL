@@ -110,6 +110,7 @@ import {
 } from "@/lib/managed/agent-chat-diff-view";
 import { defaultSaveMemoryTitle } from "@/lib/managed/agent-chat-sources-view";
 import {
+  acceptManagedAgentChatGitConfig,
   addManagedAgentChatRepository,
   archiveManagedAgentChatSession,
   createManagedAgentChatGuestLink,
@@ -491,6 +492,11 @@ export function AgentChatPage() {
               update.pendingPermission === undefined
                 ? session.pendingPermission
                 : ((update.pendingPermission as typeof session.pendingPermission) ?? null),
+            pendingGitConfigChange:
+              update.pendingGitConfigChange === undefined
+                ? session.pendingGitConfigChange
+                : ((update.pendingGitConfigChange as typeof session.pendingGitConfigChange) ??
+                  null),
             activity,
             messages,
           };
@@ -1020,6 +1026,31 @@ export function AgentChatPage() {
     }
   }
 
+  async function onAcceptGitConfig() {
+    const pending = selected?.pendingGitConfigChange;
+    if (!selected || !pending || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await acceptManagedAgentChatGitConfig({
+        sessionId: selected.id,
+        expectedConfigHash: pending.pendingConfigHash,
+      });
+      setSessions((prev) =>
+        sortAgentChatSessionsByAttention([
+          res.session,
+          ...prev.filter((session) => session.id !== res.session.id),
+        ])
+      );
+      setSelectedId(res.session.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not accept git config change");
+      void reload(selected.id).catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function onRequestPullRequest() {
     if (!selected || busy) return;
     setBusy(true);
@@ -1034,6 +1065,7 @@ export function AgentChatPage() {
       notifyManagedReviewChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not park pull request approval");
+      void reload(selected.id).catch(() => undefined);
     } finally {
       setBusy(false);
     }
@@ -1208,6 +1240,7 @@ export function AgentChatPage() {
     onSend,
     onStop,
     onDecide,
+    onAcceptGitConfig,
     newThreadMemoryEnabled,
     setNewThreadMemoryEnabled,
     onToggleMemory,

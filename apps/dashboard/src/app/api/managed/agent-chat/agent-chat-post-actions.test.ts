@@ -25,6 +25,7 @@ const PREVIOUSLY_ACCEPTED_ACTIONS = [
   "hosted_browser",
   "run_workspace_command",
   "write_workspace_file",
+  "accept_git_config",
   "remove_repository",
   "ensure_repository_base",
   "evict_repository_base",

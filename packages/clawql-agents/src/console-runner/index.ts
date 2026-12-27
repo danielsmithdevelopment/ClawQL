@@ -30,6 +30,8 @@ export {
   WorkspaceFileReadControlCommandSchema,
   WorkspaceFileWriteControlCommandSchema,
   WorkspaceFilesListControlCommandSchema,
+  GitAcceptConfigControlCommandSchema,
+  GitChangedSettingSchema,
   buildConsoleRunnerSessionJsonSchemaDocument,
   decodeSessionEnvelopeEffect,
   decodeSessionEnvelopeSync,
@@ -61,6 +63,8 @@ export type {
   WorkspaceFileWriteControlCommand,
   WorkspaceFilesListControlCommand,
   WorkspaceFilesListResult,
+  GitAcceptConfigControlCommand,
+  GitChangedSetting,
 } from "./session-protocol.js";
 export {
   RUNNER_CONTROL_SECRET_PATTERNS,
@@ -70,9 +74,12 @@ export {
   isSafeControlRequestId,
   newControlRequestId,
   redactRunnerControlSecrets,
+  safeGitErrorToConfigRefusal,
 } from "./runner-session-control.js";
 export type {
+  GitAcceptConfigResult,
   RunnerControlEnvelopeMeta,
+  RunnerControlGitConfigRefusal,
   RunnerControlSessionView,
 } from "./runner-session-control.js";
 
@@ -195,16 +202,21 @@ export {
 } from "./customer-workspace.js";
 export type { SessionWorktreeRecord } from "./customer-workspace.js";
 export {
+  ALWAYS_IGNORED_GIT_CONFIG_EXACT_KEYS,
   EXEC_CAPABLE_GIT_CONFIG_PREFIXES,
+  EXEC_ONLY_IGNORED_CORE_KEYS,
   SafeGitError,
   acceptWorktreeGitConfig,
   agentGitEnv,
   computeGitConfigSnapshotHash,
+  diffGitConfigSettings,
   diffGitConfigSnapshots,
   isExecCapableGitConfigKey,
   isIgnoredGitConfigKey,
   isValidSafeGitConfigSnapshot,
   isWatchedGitConfigKey,
+  maskGitConfigDisplayKey,
+  maskGitConfigDisplayValue,
   readGitPointerFiles,
   readLocalGitConfigSnapshot,
   runGitBeforeAgent,
@@ -212,9 +224,12 @@ export {
   verifyWorktreeGitConfigUnchanged,
 } from "./safe-git.js";
 export type {
+  AcceptWorktreeGitConfigOptions,
   RunSafeGitOptions,
+  SafeGitChangedSetting,
   SafeGitConfigScope,
   SafeGitConfigSnapshot,
+  SafeGitErrorDetails,
   SafeGitRecord,
   SafeGitWorktreePointers,
   VerifyWorktreeGitConfigOptions,

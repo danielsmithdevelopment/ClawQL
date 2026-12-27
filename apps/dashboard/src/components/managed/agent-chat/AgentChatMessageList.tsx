@@ -148,6 +148,7 @@ export function AgentChatMessageList() {
     onSend,
     onStop,
     onDecide,
+    onAcceptGitConfig,
     modelChoices,
     codingAgentSelected,
     needsRepository,
@@ -485,6 +486,48 @@ export function AgentChatMessageList() {
               </Item>
             ))
         : null}
+
+      {selected?.pendingGitConfigChange ? (
+        <Item
+          variant="outline"
+          className="mx-3 mb-2 border-amber-300 bg-amber-50"
+          data-testid="agent-chat-git-config-change"
+        >
+          <ItemMedia>
+            <ShieldIcon />
+          </ItemMedia>
+          <ItemContent>
+            <ItemTitle>Git config changed</ItemTitle>
+            <ItemDescription>
+              Local git config changed since this thread started. Keeping the last known change list
+              until the thread owner accepts the update.
+            </ItemDescription>
+            {selected.pendingGitConfigChange.changedSettings.length > 0 ? (
+              <ul className="mt-1.5 space-y-1 text-xs" data-testid="agent-chat-git-config-settings">
+                {selected.pendingGitConfigChange.changedSettings.map((setting) => (
+                  <li key={setting.key} className="font-mono break-all">
+                    <span className="font-semibold">{setting.key}</span>:{" "}
+                    <span>{setting.before === null ? "(unset)" : setting.before}</span>
+                    {" -> "}
+                    <span>{setting.after === null ? "(removed)" : setting.after}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </ItemContent>
+          <ItemActions>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy}
+              data-testid="agent-chat-accept-git-config"
+              onClick={() => void onAcceptGitConfig()}
+            >
+              Accept git config change
+            </Button>
+          </ItemActions>
+        </Item>
+      ) : null}
 
       {selected?.pendingPermission ? (
         <Item

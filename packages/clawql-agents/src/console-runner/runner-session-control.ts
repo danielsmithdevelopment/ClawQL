@@ -13,6 +13,8 @@ import {
   statContainedExistingPath,
   writeContainedUtf8File,
 } from "./contained-path.js";
+import { acceptSessionWorktreeGitConfig, readSessionStartCommit } from "./customer-workspace.js";
+import { SafeGitError } from "./safe-git.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   RUNNER_CONTROL_ENVELOPE_MAX_BYTES,
@@ -22,16 +24,34 @@ import {
   RUNNER_CONTROL_MAX_FILES,
   type ControlInvokeConsoleEvent,
   type ControlResultRunnerEvent,
+  type GitAcceptConfigControlCommand,
+  type GitChangedSetting,
+  type RunnerControlCommand,
   type WorkspaceFileWriteControlCommand,
   type WorkspaceFilesListControlCommand,
   type WorkspaceFilesListResult,
 } from "./session-protocol.js";
+import { diffSessionWorktree, type RunnerWorktreeChange } from "./worktree-diff.js";
 
 export type RunnerControlSessionView = {
   readonly sessionId: string;
   readonly workspaceRoot: string;
   readonly ownerUserId: string | null;
   readonly turnWorking: boolean;
+  readonly orgId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+};
+
+export type RunnerControlGitConfigRefusal = {
+  readonly reason: string;
+  readonly pendingConfigHash: string;
+  readonly changedSettings: readonly GitChangedSetting[];
+};
+
+export type GitAcceptConfigResult = {
+  readonly acceptedKeys: readonly string[];
+  readonly configHash: string;
+  readonly changes?: readonly RunnerWorktreeChange[];
 };
 
 export type RunnerControlEnvelopeMeta = {
@@ -41,6 +61,14 @@ export type RunnerControlEnvelopeMeta = {
   /** Local runner monotonic/wall timestamp when the command batch was received. */
   readonly receivedAtMs?: number;
   readonly nowMs?: number;
+  /** Invoked when any control command fails with a SafeGitError carrying a pending git config refusal. */
+  readonly onGitConfigRefused?: (refusal: RunnerControlGitConfigRefusal) => void;
+  /** Optional extension hook for control commands (e.g. PR push / checkpoints / tests). */
+  readonly handleAdditionalCommand?: (
+    session: RunnerControlSessionView,
+    command: RunnerControlCommand,
+    ownerUserId: string
+  ) => Promise<unknown>;
 };
 
 export const RUNNER_CONTROL_SECRET_PATTERNS: ReadonlyArray<{
@@ -162,13 +190,42 @@ function safeErrorText(message: string): string {
   return text.slice(0, RUNNER_CONTROL_ERROR_MAX_CHARS);
 }
 
-export function controlErrorResult(requestId: string, message: string): ControlResultRunnerEvent {
+export function safeGitErrorToConfigRefusal(error: unknown): RunnerControlGitConfigRefusal | null {
+  let current: unknown = error;
+  const seen = new Set<unknown>();
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    if (
+      current instanceof SafeGitError &&
+      current.pendingConfigHash &&
+      current.changedSettings.length > 0
+    ) {
+      return {
+        reason: safeErrorText(current.message),
+        pendingConfigHash: current.pendingConfigHash,
+        changedSettings: current.changedSettings.map((item) => ({
+          key: item.key,
+          before: item.before,
+          after: item.after,
+        })),
+      };
+    }
+    current = "cause" in current ? (current as { cause?: unknown }).cause : null;
+  }
+  return null;
+}
+
+export function controlErrorResult(
+  requestId: string,
+  message: string,
+  payload?: Record<string, unknown> | null
+): ControlResultRunnerEvent {
   return {
     type: "control.result",
     requestId,
     ok: false,
     error: safeErrorText(message),
-    payloadJson: null,
+    payloadJson: payload ? JSON.stringify(payload) : null,
   };
 }
 
@@ -287,6 +344,48 @@ async function writeFile(
   return { path, contentHash: sha256Text(command.content) };
 }
 
+function acceptGitConfig(
+  session: RunnerControlSessionView,
+  ownerUserId: string,
+  command: GitAcceptConfigControlCommand,
+  requestId: string,
+  meta: RunnerControlEnvelopeMeta
+): ControlResultRunnerEvent {
+  const expectedConfigHash = command.expectedConfigHash.trim();
+  if (!expectedConfigHash) {
+    throw new Error("expectedConfigHash is required to accept git config changes.");
+  }
+  const env = session.env ?? process.env;
+  const accepted = acceptSessionWorktreeGitConfig({
+    sessionId: session.sessionId,
+    ownerUserId,
+    orgId: session.orgId,
+    expectedConfigHash,
+    env,
+  });
+  const startCommit = readSessionStartCommit({
+    sessionId: session.sessionId,
+    worktree: session.workspaceRoot,
+    env,
+  });
+  const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env, session.sessionId);
+  const fullPayload: GitAcceptConfigResult = {
+    acceptedKeys: accepted.acceptedKeys,
+    configHash: accepted.configHash,
+    ...(diff.refused ? {} : { changes: diff.changes }),
+  };
+  const withChanges = buildSuccessResult(requestId, fullPayload, meta);
+  if (withChanges.ok) return withChanges;
+  return buildSuccessResult(
+    requestId,
+    {
+      acceptedKeys: accepted.acceptedKeys,
+      configHash: accepted.configHash,
+    } satisfies GitAcceptConfigResult,
+    meta
+  );
+}
+
 export async function handleRunnerControlInvoke(
   session: RunnerControlSessionView,
   event: ControlInvokeConsoleEvent,
@@ -312,6 +411,12 @@ export async function handleRunnerControlInvoke(
       }
     }
     assertOwner(session, ownerUserId);
+    if (meta.handleAdditionalCommand) {
+      const custom = await meta.handleAdditionalCommand(session, command, ownerUserId);
+      if (custom !== undefined) {
+        return buildSuccessResult(requestId, custom, meta);
+      }
+    }
     switch (command.kind) {
       case "workspace.files.list":
         return buildSuccessResult(requestId, await listFiles(session, command), meta);
@@ -319,10 +424,19 @@ export async function handleRunnerControlInvoke(
         return buildSuccessResult(requestId, await readFile(session, command.path), meta);
       case "workspace.file.write":
         return buildSuccessResult(requestId, await writeFile(session, command), meta);
+      case "git.accept_config":
+        return acceptGitConfig(session, ownerUserId, command, requestId, meta);
       default:
         return controlErrorResult(requestId, "Unsupported control command.");
     }
   } catch (error) {
+    const refusal = safeGitErrorToConfigRefusal(error);
+    if (refusal) {
+      meta.onGitConfigRefused?.(refusal);
+      return controlErrorResult(requestId, refusal.reason, {
+        gitConfigRefused: refusal,
+      });
+    }
     const message = error instanceof Error ? error.message : String(error);
     return controlErrorResult(requestId, message);
   }

@@ -22,7 +22,12 @@ import {
   removeSessionWorktree,
   readSessionStartCommit,
 } from "./customer-workspace.js";
-import { controlErrorResult, handleRunnerControlInvoke } from "./runner-session-control.js";
+import {
+  controlErrorResult,
+  handleRunnerControlInvoke,
+  type RunnerControlEnvelopeMeta,
+  type RunnerControlGitConfigRefusal,
+} from "./runner-session-control.js";
 import {
   appendThreadTranscript,
   forgetThreadMemory,
@@ -62,6 +67,8 @@ export type ConsoleRunnerCoreOptions = {
   /** Hosted HTTP host still requires the console workspace path. Customer runner chooses the folder. */
   readonly workspaceMode?: "hosted" | "customer";
   readonly resolveProjectFolder?: (projectId: string) => string | null;
+  /** Optional extension hook for control commands forwarded to `handleRunnerControlInvoke`. */
+  readonly handleAdditionalControlCommand?: RunnerControlEnvelopeMeta["handleAdditionalCommand"];
   readonly permissionTimeoutMs?: number;
   readonly deltaFlushMs?: number;
   /** Last seq this computer already used for the thread. Survives reconnect. */
@@ -99,6 +106,8 @@ export type LiveSession = {
   /** Ends the in-flight prompt with idle when Stop cannot reach the agent. */
   promptFinishIdle: ((reason: string | null) => void) | null;
   cancelForceTimer: ReturnType<typeof setTimeout> | null;
+  /** Last unaccepted local git config hash already reported to the thread (deduplicates notices across turns). */
+  lastNotifiedGitConfigHash: string | null;
 };
 
 export const RUNNER_CANCEL_FORCE_MS = 10_000;
@@ -240,6 +249,68 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     return envelope;
   };
 
+  const emitGitConfigRefusedOnce = (
+    session: LiveSession,
+    refusal: {
+      readonly reason: string;
+      readonly pendingConfigHash: string | null;
+      readonly changedSettings: RunnerControlGitConfigRefusal["changedSettings"];
+      readonly changedConfigKeys?: readonly string[];
+    },
+    sink: (envelope: SessionEnvelope) => void = session.sink
+  ): void => {
+    const pendingHash = refusal.pendingConfigHash;
+    if (pendingHash !== null && session.lastNotifiedGitConfigHash === pendingHash) {
+      return;
+    }
+    session.lastNotifiedGitConfigHash = pendingHash;
+    if (pendingHash) {
+      emitTo(
+        session,
+        {
+          type: "git.config_refused",
+          reason: refusal.reason,
+          pendingConfigHash: pendingHash,
+          changedSettings: [...refusal.changedSettings],
+        },
+        sink
+      );
+    }
+    const keys =
+      refusal.changedConfigKeys && refusal.changedConfigKeys.length > 0
+        ? refusal.changedConfigKeys
+        : refusal.changedSettings.map((item) => item.key);
+    const settings = keys.length > 0 ? keys.join(", ") : null;
+    const notice = settings
+      ? `Git action paused: local git config changed (${settings}). Keeping the last known change list until the thread owner accepts the updated git config.`
+      : `Git action paused: ${refusal.reason} Keeping the last known change list until the thread owner accepts the updated git config.`;
+    emitTo(
+      session,
+      {
+        type: "message.append",
+        id: `msg_${session.sessionId}_${randomBytes(6).toString("hex")}`,
+        role: "system",
+        text: notice,
+      },
+      sink
+    );
+    emitTo(
+      session,
+      {
+        type: "activity.append",
+        id: `act_${session.sessionId}_${randomBytes(6).toString("hex")}`,
+        kind: "status",
+        title: "Git config changed",
+        detail: notice,
+        policyDecision: null,
+        taintLabels: null,
+        wormEntryId: null,
+        checkpointRef: null,
+      },
+      sink
+    );
+  };
+
   const resolveWorkspace = (
     event: Extract<ConsoleToRunnerEvent, { type: "session.start" }>,
     sessionId: string,
@@ -346,31 +417,12 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           session.sessionId
         );
         if (diff.refused) {
-          const settings =
-            diff.refused.changedConfigKeys.length > 0
-              ? diff.refused.changedConfigKeys.join(", ")
-              : null;
-          const notice = settings
-            ? `Git diff paused: local git config changed (${settings}). Keeping the last known change list until the thread owner accepts the updated git config.`
-            : `Git diff paused: ${diff.refused.reason} Keeping the last known change list until the thread owner accepts the updated git config.`;
-          emitTo(session, {
-            type: "message.append",
-            id: `msg_${session.sessionId}_${randomBytes(6).toString("hex")}`,
-            role: "system",
-            text: notice,
-          });
-          emitTo(session, {
-            type: "activity.append",
-            id: `act_${session.sessionId}_${randomBytes(6).toString("hex")}`,
-            kind: "status",
-            title: "Git config changed",
-            detail: notice,
-            policyDecision: null,
-            taintLabels: null,
-            wormEntryId: null,
-            checkpointRef: null,
-          });
+          emitGitConfigRefusedOnce(session, diff.refused);
         } else {
+          if (session.lastNotifiedGitConfigHash !== null) {
+            session.lastNotifiedGitConfigHash = null;
+            emitTo(session, { type: "git.config_cleared" });
+          }
           const nextPaths = new Set(diff.changes.map((change) => change.path));
           for (const previous of readThreadChangePaths(session.sessionId, env)) {
             if (!nextPaths.has(previous)) {
@@ -739,6 +791,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         cancelReason: null,
         promptFinishIdle: null,
         cancelForceTimer: null,
+        lastNotifiedGitConfigHash: null,
       };
       sessions.set(envelope.sessionId, session);
       emitTo(session, {
@@ -819,15 +872,21 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
               cancelReason: null,
               promptFinishIdle: null,
               cancelForceTimer: null,
+              lastNotifiedGitConfigHash: null,
             };
             sessions.set(envelope.sessionId, restored);
-            const result = await handleRunnerControlInvoke(restored, event, {
+            const result = await handleRunnerControlInvoke({ ...restored, env }, event, {
               sessionId: restored.sessionId,
               seq: restored.seq + 1,
               at: nowIso(),
               receivedAtMs: handleOptions?.receivedAtMs,
               nowMs: handleOptions?.nowMs,
+              onGitConfigRefused: (refusal) => emitGitConfigRefusedOnce(restored, refusal, sink),
+              handleAdditionalCommand: options.handleAdditionalControlCommand,
             });
+            if (result.ok && event.command.kind === "git.accept_config") {
+              restored.lastNotifiedGitConfigHash = null;
+            }
             emitTo(restored, result, sink);
             return;
           }
@@ -969,13 +1028,18 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
 
     if (event.type === "control.invoke") {
       session.sink = sink;
-      const result = await handleRunnerControlInvoke(session, event, {
+      const result = await handleRunnerControlInvoke({ ...session, env }, event, {
         sessionId: session.sessionId,
         seq: session.seq + 1,
         at: nowIso(),
         receivedAtMs: handleOptions?.receivedAtMs,
         nowMs: handleOptions?.nowMs,
+        onGitConfigRefused: (refusal) => emitGitConfigRefusedOnce(session, refusal, sink),
+        handleAdditionalCommand: options.handleAdditionalControlCommand,
       });
+      if (result.ok && event.command.kind === "git.accept_config") {
+        session.lastNotifiedGitConfigHash = null;
+      }
       emitTo(session, result, sink);
       return;
     }

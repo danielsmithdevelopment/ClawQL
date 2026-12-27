@@ -7,6 +7,7 @@ export type AgentChatStreamUpdate = {
   readonly status?: string | null;
   readonly reason?: string | null;
   readonly pendingPermission?: unknown;
+  readonly pendingGitConfigChange?: unknown;
   readonly activity?: unknown;
   readonly messages?: unknown;
   readonly messagesAppended?: unknown;

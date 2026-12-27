@@ -472,6 +472,16 @@ export type ManagedAgentChatSession = {
     readonly decidedAt?: string | null;
     readonly delivery?: "sent" | "applied" | null;
   } | null;
+  readonly pendingGitConfigChange?: {
+    readonly reason: string;
+    readonly pendingConfigHash: string;
+    readonly changedSettings: readonly {
+      readonly key: string;
+      readonly before: string | null;
+      readonly after: string | null;
+    }[];
+    readonly detectedAt: string;
+  } | null;
   readonly workspaceLabel?: string | null;
   readonly activity?: readonly ManagedAgentChatActivity[];
   readonly changes?: readonly ManagedAgentChatChange[];
@@ -924,6 +934,30 @@ export async function writeManagedAgentChatWorkspaceFile(input: {
   return {
     path: body.file?.path ?? input.path,
     contentHash: body.file?.contentHash ?? "",
+  };
+}
+
+export async function acceptManagedAgentChatGitConfig(input: {
+  sessionId: string;
+  expectedConfigHash: string;
+}): Promise<{
+  readonly session: ManagedAgentChatSession;
+  readonly acceptedKeys: readonly string[];
+  readonly configHash: string;
+}> {
+  const body = (await postAgentChatJson({
+    action: "accept_git_config",
+    sessionId: input.sessionId,
+    expectedConfigHash: input.expectedConfigHash,
+  })) as {
+    session: ManagedAgentChatSession;
+    acceptedKeys?: readonly string[];
+    configHash?: string;
+  };
+  return {
+    session: body.session,
+    acceptedKeys: body.acceptedKeys ?? [],
+    configHash: body.configHash ?? input.expectedConfigHash,
   };
 }
 

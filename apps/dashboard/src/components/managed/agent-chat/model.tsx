@@ -165,6 +165,7 @@ export type AgentChatPageModel = {
     decision: "allow-once" | "reject-once",
     session?: ManagedAgentChatSession
   ) => Promise<void>;
+  readonly onAcceptGitConfig: () => Promise<void>;
   readonly newThreadMemoryEnabled: boolean;
   readonly setNewThreadMemoryEnabled: Dispatch<SetStateAction<boolean>>;
   readonly onToggleMemory: (enabled: boolean) => Promise<void>;
