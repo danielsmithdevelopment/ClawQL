@@ -22,6 +22,7 @@ import { DualAckReplicator } from "./replication/dual-ack.js";
 import {
   encryptWormMetadataForOrgEffect,
   hasSensitiveWormMetadata,
+  isHostedMultiTenantWormMode,
   isHostedProductionWormVaultRequired,
   isWormEntryEncrypted,
   isWormVaultConfigured,
@@ -147,6 +148,18 @@ export const makeWORMAuditTrailLayer = (
 ): Layer.Layer<WORMAuditTrailService, AuditError> =>
   Layer.unwrap(
     Effect.gen(function* () {
+      const cryptoEnv = config.orgCrypto?.env ?? process.env;
+      if (
+        isHostedMultiTenantWormMode(cryptoEnv) &&
+        typeof config.orgCrypto?.hasExistingEncryptedEntries !== "function"
+      ) {
+        return yield* Effect.fail(
+          new AuditError({
+            reason:
+              "Hosted multi-tenant mode (CLAWQL_MANAGED_MULTI_TENANT=1) refuses to start WORM trail without orgCrypto.hasExistingEncryptedEntries cross-store lost-key guard wired",
+          })
+        );
+      }
       const tip = yield* config.local.latestEntry();
       const meta = resolveChainMetadata(config.chainMetadata, tip);
       return makeWORMAuditTrailLayerWithMeta(config, meta).pipe(

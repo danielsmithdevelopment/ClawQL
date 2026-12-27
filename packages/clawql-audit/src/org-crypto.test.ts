@@ -12,6 +12,7 @@ import {
   resetWormOrgCryptoCacheForTests,
   type WormCryptoCriticalAlert,
 } from "./org-crypto.js";
+import { bootProcessWormFromEnvEffect, resetProcessWormForTests } from "./process-worm.js";
 import { MemoryBackend } from "./storage/memory.js";
 import { S3Backend } from "./storage/s3.js";
 import { createWORMAuditTrailEffect } from "./trail.js";
@@ -247,7 +248,10 @@ describe("clawql-audit per-org crypto-shredding (T35-5)", () => {
         remote,
         reconcileIntervalMs: 0,
         writeDialectFixedOnBoot: true,
-        orgCrypto: { env: hostedEnv },
+        orgCrypto: {
+          env: hostedEnv,
+          hasExistingEncryptedEntries: () => false,
+        },
       })
     );
     await expect(
@@ -363,6 +367,156 @@ describe("clawql-audit per-org crypto-shredding (T35-5)", () => {
 
       const checkRes = await fetch(
         `${vault.addr}/v1/secret/data/clawql/orgs/org_worm_corrupt/audit-key`,
+        { headers: { "X-Vault-Token": vault.token } }
+      );
+      expect(checkRes.status).toBe(404);
+    } finally {
+      await vault.close();
+    }
+  });
+
+  it("refuses to start a WORM trail in hosted mode (CLAWQL_MANAGED_MULTI_TENANT=1) without hasExistingEncryptedEntries wired", async () => {
+    const local = new MemoryBackend();
+    const remote = new MemoryBackend();
+    const hostedEnv: NodeJS.ProcessEnv = {
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_WORM_ENABLED: "1",
+      CLAWQL_WORM_LOCAL: "memory",
+      CLAWQL_WORM_REMOTE: "memory",
+    };
+
+    await expect(
+      Effect.runPromise(
+        createWORMAuditTrailEffect({
+          local,
+          remote,
+          reconcileIntervalMs: 0,
+          writeDialectFixedOnBoot: false,
+          orgCrypto: { env: hostedEnv },
+        })
+      )
+    ).rejects.toThrow(/hasExistingEncryptedEntries/i);
+
+    await Effect.runPromise(resetProcessWormForTests());
+    try {
+      await expect(Effect.runPromise(bootProcessWormFromEnvEffect(hostedEnv))).rejects.toThrow(
+        /hasExistingEncryptedEntries/i
+      );
+    } finally {
+      await Effect.runPromise(resetProcessWormForTests());
+    }
+  });
+
+  it("Direction A (cross-store): refuses key creation when WORM store is empty but wired console store has encrypted entries, emits critical alerts, and keeps Vault 404", async () => {
+    const vault = await startVaultStub();
+    const orgId = "org_worm_cross_store_dir_a";
+    const env = {
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    const local = new MemoryBackend();
+    const remote = new MemoryBackend();
+    const alerts: WormCryptoCriticalAlert[] = [];
+    const unregister = registerWormCryptoAlertHook((a) => alerts.push(a));
+    try {
+      const trail = await Effect.runPromise(
+        createWORMAuditTrailEffect({
+          local,
+          remote,
+          reconcileIntervalMs: 0,
+          writeDialectFixedOnBoot: false,
+          orgCrypto: {
+            enabled: true,
+            env,
+            // Simulates console clawql_audit_chain having encrypted entries while WORM has 0 entries.
+            hasExistingEncryptedEntries: async (id) => id === orgId,
+          },
+        })
+      );
+
+      await expect(
+        Effect.runPromise(
+          trail.append({
+            type: "AGENT_ACTION",
+            timestamp: new Date().toISOString(),
+            sessionId: "sess_cross_dir_a",
+            metadata: {
+              orgId,
+              actor: "alice@cross.test",
+              detail: "Must fail rather than orphan console audit entries",
+            },
+          })
+        )
+      ).rejects.toThrow(/already has encrypted WORM entries/i);
+
+      const checkRes = await fetch(
+        `${vault.addr}/v1/secret/data/clawql/orgs/${encodeURIComponent(orgId)}/audit-key`,
+        { headers: { "X-Vault-Token": vault.token } }
+      );
+      expect(checkRes.status).toBe(404);
+      expect(
+        alerts.some(
+          (a) =>
+            a.level === "critical" &&
+            a.event === "audit_key_missing_with_existing_encrypted_entries" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+      expect(
+        alerts.some(
+          (a) =>
+            a.level === "critical" &&
+            a.event === "vault_key_destroyed_without_deletion_record" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+    } finally {
+      unregister();
+      await vault.close();
+    }
+  });
+
+  it("fails closed when cross-store hasExistingEncryptedEntries check throws an error and keeps Vault 404", async () => {
+    const vault = await startVaultStub();
+    const orgId = "org_worm_cross_store_error";
+    const env = {
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    const local = new MemoryBackend();
+    const remote = new MemoryBackend();
+    try {
+      const trail = await Effect.runPromise(
+        createWORMAuditTrailEffect({
+          local,
+          remote,
+          reconcileIntervalMs: 0,
+          writeDialectFixedOnBoot: false,
+          orgCrypto: {
+            enabled: true,
+            env,
+            hasExistingEncryptedEntries: async () => {
+              throw new Error("simulated console audit DB read timeout");
+            },
+          },
+        })
+      );
+
+      await expect(
+        Effect.runPromise(
+          trail.append({
+            type: "AGENT_ACTION",
+            timestamp: new Date().toISOString(),
+            sessionId: "sess_cross_err",
+            metadata: { orgId, actor: "a@b.test", detail: "must fail closed" },
+          })
+        )
+      ).rejects.toThrow(/simulated console audit DB read timeout/i);
+
+      const checkRes = await fetch(
+        `${vault.addr}/v1/secret/data/clawql/orgs/${encodeURIComponent(orgId)}/audit-key`,
         { headers: { "X-Vault-Token": vault.token } }
       );
       expect(checkRes.status).toBe(404);

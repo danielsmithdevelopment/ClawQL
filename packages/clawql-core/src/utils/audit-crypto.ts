@@ -30,9 +30,10 @@
 
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
+import pg from "pg";
 
 import { sealHashChainRecord, type HashChainLink } from "../hash-chain/index.js";
 import { readJsonObjectFile } from "./atomic-json-file.js";
@@ -215,6 +216,27 @@ export type AuditCryptoCriticalAlert = {
 export type AuditCryptoAlertHook = (alert: AuditCryptoCriticalAlert) => void;
 
 const alertHooks = new Set<AuditCryptoAlertHook>();
+
+export type CrossStoreEncryptedEntriesChecker = (
+  orgId: string,
+  env: NodeJS.ProcessEnv
+) => Promise<boolean> | boolean;
+
+const crossStoreCheckers = new Set<CrossStoreEncryptedEntriesChecker>();
+
+/**
+ * Register an additional cross-store checker (for example, an in-process WORM
+ * trail backend) consulted by `getOrCreateOrgAuditKeyEffect` before creating a
+ * Vault audit key. Any thrown error fails closed and refuses key creation.
+ */
+export function registerCrossStoreEncryptedEntriesChecker(
+  checker: CrossStoreEncryptedEntriesChecker
+): () => void {
+  crossStoreCheckers.add(checker);
+  return () => {
+    crossStoreCheckers.delete(checker);
+  };
+}
 
 /** Register an operator alert hook for critical audit-crypto security alerts. */
 export function registerAuditCryptoAlertHook(hook: AuditCryptoAlertHook): () => void {
@@ -706,14 +728,25 @@ export function hasCompanyDeletionRecordEffect(
   });
 }
 
+function isPgUndefinedTableOrDenied(cause: unknown): boolean {
+  const code = (cause as { code?: unknown } | null | undefined)?.code;
+  return code === "42P01" || code === "42501";
+}
+
+function isPgUndefinedTable(cause: unknown): boolean {
+  return (cause as { code?: unknown } | null | undefined)?.code === "42P01";
+}
+
 /**
  * Check whether the organization already has at least one `cryptoVersion: "v1"`
- * encrypted audit record in Postgres `clawql_audit_chain` or local JSONL.
+ * encrypted console audit record in Postgres `clawql_audit_chain` or local JSONL
+ * (`Dashboard/audit-chain.jsonl`, `support-impersonation-audit.jsonl`,
+ * `Dashboard/passkey-enrollments.jsonl`, `Dashboard/local-inference-funnel.jsonl`).
  *
  * FAIL-CLOSED: ONLY `ENOENT` (missing file) means "no". Any DB error, FS read
  * error, or corrupt JSON line throws `AuditCryptoError("existing_entries_check_failed")`.
  */
-async function hasExistingEncryptedAuditEntriesRaw(
+async function hasExistingEncryptedConsoleAuditEntriesRaw(
   orgId: string,
   env: NodeJS.ProcessEnv
 ): Promise<boolean> {
@@ -730,14 +763,36 @@ async function hasExistingEncryptedAuditEntriesRaw(
         cause,
       });
     }
-    return rows.some((row) => isEncryptedAuditChainRecord(row));
+    if (rows.some((row) => isEncryptedAuditChainRecord(row))) {
+      return true;
+    }
   }
   const home = resolveStateHome(env);
   const candidates = [
     join(home, "orgs", orgId, "Dashboard", "audit-chain.jsonl"),
     join(home, "Dashboard", "audit-chain.jsonl"),
+    join(home, "orgs", orgId, "support-impersonation-audit.jsonl"),
+    join(home, "support-impersonation-audit.jsonl"),
+    join(home, "orgs", orgId, "Dashboard", "passkey-enrollments.jsonl"),
+    join(home, "Dashboard", "passkey-enrollments.jsonl"),
+    join(home, "orgs", orgId, "Dashboard", "local-inference-funnel.jsonl"),
+    join(home, "Dashboard", "local-inference-funnel.jsonl"),
   ];
   for (const filePath of candidates) {
+    let info;
+    try {
+      info = await stat(filePath);
+    } catch (cause) {
+      if (isEnoentError(cause)) continue;
+      throw new AuditCryptoError({
+        code: "existing_entries_check_failed",
+        reason: `Failed to stat local audit file (${filePath}) to check existing encrypted entries: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+    if (info.isFIFO()) continue;
     let raw: string;
     try {
       raw = await readFile(filePath, "utf8");
@@ -745,7 +800,7 @@ async function hasExistingEncryptedAuditEntriesRaw(
       if (isEnoentError(cause)) continue;
       throw new AuditCryptoError({
         code: "existing_entries_check_failed",
-        reason: `Failed to read local audit chain (${filePath}) to check existing encrypted entries: ${
+        reason: `Failed to read local audit file (${filePath}) to check existing encrypted entries: ${
           cause instanceof Error ? cause.message : String(cause)
         }`,
         cause,
@@ -760,16 +815,194 @@ async function hasExistingEncryptedAuditEntriesRaw(
       } catch (cause) {
         throw new AuditCryptoError({
           code: "existing_entries_check_failed",
-          reason: `Corrupt JSON in local audit chain (${filePath}); refusing to create replacement audit key`,
+          reason: `Corrupt JSON in local audit file (${filePath}); refusing to create replacement audit key`,
           cause,
         });
       }
-      if (isEncryptedAuditChainRecord(parsed) && parsed.orgId === orgId) {
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        (parsed as Record<string, unknown>).cryptoVersion === AUDIT_CRYPTO_VERSION &&
+        (parsed as Record<string, unknown>).orgId === orgId
+      ) {
         return true;
       }
     }
   }
   return false;
+}
+
+/**
+ * Check whether the organization already has at least one encrypted (`v1`) WORM
+ * entry in Postgres `worm_entries`, local SQLite WORM (`clawql-worm.sqlite`),
+ * or any registered in-process cross-store checker.
+ *
+ * FAIL-CLOSED: ONLY `ENOENT` / missing `worm_entries` table (`42P01`) means "no".
+ * Any DB error, corrupt SQLite file, or checker failure throws
+ * `AuditCryptoError("existing_entries_check_failed")`.
+ */
+async function hasExistingEncryptedWormEntriesForCoreRaw(
+  orgId: string,
+  env: NodeJS.ProcessEnv
+): Promise<boolean> {
+  // 1. Registered in-process cross-store checkers (e.g. memory/custom WORM trails)
+  for (const checker of crossStoreCheckers) {
+    try {
+      if (await checker(orgId, env)) return true;
+    } catch (cause) {
+      throw new AuditCryptoError({
+        code: "existing_entries_check_failed",
+        reason: `Cross-store encrypted entries check failed for org ${orgId}: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+  }
+
+  // 2. Postgres worm_entries (explicit CLAWQL_WORM_POSTGRES_URL fails closed on every non-42P01 error)
+  const explicitWormPgUrl = env.CLAWQL_WORM_POSTGRES_URL?.trim();
+  const fallbackPgUrl = explicitWormPgUrl ? null : stateDatabaseUrl(env);
+  const pgUrl = explicitWormPgUrl || fallbackPgUrl;
+  if (pgUrl) {
+    const client = new pg.Client({ connectionString: pgUrl, connectionTimeoutMillis: 2_000 });
+    try {
+      await client.connect();
+      try {
+        const res = await client.query(
+          `SELECT 1 FROM worm_entries
+           WHERE entry_json->'metadata'->>'orgId' = $1
+             AND entry_json->'metadata'->>'cryptoVersion' = $2
+           LIMIT 1`,
+          [orgId, AUDIT_CRYPTO_VERSION]
+        );
+        if (res.rows.length > 0) return true;
+      } finally {
+        await client.end().catch(() => undefined);
+      }
+    } catch (cause) {
+      const allowedMissing = explicitWormPgUrl
+        ? isPgUndefinedTable(cause)
+        : isPgUndefinedTableOrDenied(cause);
+      if (!allowedMissing) {
+        throw new AuditCryptoError({
+          code: "existing_entries_check_failed",
+          reason: `Failed to check existing encrypted WORM entries in Postgres for org ${orgId}: ${
+            cause instanceof Error ? cause.message : String(cause)
+          }`,
+          cause,
+        });
+      }
+    }
+  }
+
+  // 3. Local SQLite WORM (ONLY ENOENT or missing worm_entries table means no)
+  const sqlitePath =
+    env.CLAWQL_WORM_SQLITE_PATH?.trim() ||
+    join(resolveStateHome(env), "worm", "clawql-worm.sqlite");
+  let sqliteExists = false;
+  try {
+    const info = await stat(sqlitePath);
+    sqliteExists = info.isFile();
+    if (!info.isFile()) {
+      throw new AuditCryptoError({
+        code: "existing_entries_check_failed",
+        reason: `WORM SQLite path is not a regular file (${sqlitePath}); refusing to create replacement audit key`,
+      });
+    }
+  } catch (cause) {
+    if (cause instanceof AuditCryptoError) throw cause;
+    if (!isEnoentError(cause)) {
+      throw new AuditCryptoError({
+        code: "existing_entries_check_failed",
+        reason: `Failed to stat WORM SQLite store (${sqlitePath}): ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+  }
+  if (sqliteExists) {
+    try {
+      const { DatabaseSync } = await import("node:sqlite");
+      const db = new DatabaseSync(sqlitePath, { readOnly: true });
+      try {
+        const table = db
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worm_entries'")
+          .get();
+        if (table) {
+          const rows = db.prepare("SELECT entry_json FROM worm_entries").all() as Array<{
+            entry_json?: unknown;
+          }>;
+          for (const row of rows) {
+            if (typeof row.entry_json !== "string") continue;
+            const parsed = JSON.parse(row.entry_json) as {
+              metadata?: { orgId?: unknown; cryptoVersion?: unknown };
+            };
+            if (
+              parsed?.metadata?.orgId === orgId &&
+              parsed?.metadata?.cryptoVersion === AUDIT_CRYPTO_VERSION
+            ) {
+              return true;
+            }
+          }
+        }
+      } finally {
+        db.close();
+      }
+    } catch (cause) {
+      throw new AuditCryptoError({
+        code: "existing_entries_check_failed",
+        reason: `Failed to inspect WORM SQLite store (${sqlitePath}) for org ${orgId}: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+        cause,
+      });
+    }
+  }
+
+  return false;
+}
+
+/** Check console audit stores (Postgres clawql_audit_chain + local JSONL) for existing v1 encrypted entries. */
+export function hasExistingEncryptedConsoleAuditEntriesEffect(
+  orgIdRaw: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<boolean, AuditCryptoError> {
+  return Effect.tryPromise({
+    try: () => hasExistingEncryptedConsoleAuditEntriesRaw(normalizeOrgId(orgIdRaw), env),
+    catch: (cause) =>
+      cause instanceof AuditCryptoError
+        ? cause
+        : new AuditCryptoError({
+            code: "existing_entries_check_failed",
+            reason: cause instanceof Error ? cause.message : String(cause),
+            cause,
+          }),
+  });
+}
+
+/**
+ * Convenience callback to wire into `clawql-audit`'s `orgCrypto.hasExistingEncryptedEntries`
+ * so WORM trails check console audit stores before creating a Vault key (without adding any
+ * ClawQL dependency to standalone `clawql-audit`).
+ */
+export function createConsoleAuditEncryptedEntriesChecker(
+  env: NodeJS.ProcessEnv = process.env
+): (orgId: string) => Promise<boolean> {
+  return (orgId: string) =>
+    Effect.runPromise(hasExistingEncryptedConsoleAuditEntriesEffect(orgId, env));
+}
+
+async function hasExistingEncryptedAuditEntriesRaw(
+  orgId: string,
+  env: NodeJS.ProcessEnv
+): Promise<boolean> {
+  if (await hasExistingEncryptedConsoleAuditEntriesRaw(orgId, env)) {
+    return true;
+  }
+  return hasExistingEncryptedWormEntriesForCoreRaw(orgId, env);
 }
 
 async function resolveVaultToken(env: NodeJS.ProcessEnv): Promise<string> {
@@ -1026,12 +1259,14 @@ export function getOrCreateOrgAuditKeyEffect(
           });
         }
 
-        // Guard #2: Never create a new key when encrypted v1 entries already exist!
+        // Guard #2: Never create a new key when encrypted v1 entries already exist in EITHER store!
         let hasPriorEncrypted: boolean;
         try {
-          hasPriorEncrypted = options?.hasExistingEncryptedEntries
+          const fromCaller = options?.hasExistingEncryptedEntries
             ? await options.hasExistingEncryptedEntries()
-            : await hasExistingEncryptedAuditEntriesRaw(orgId, env);
+            : await hasExistingEncryptedConsoleAuditEntriesRaw(orgId, env);
+          hasPriorEncrypted =
+            fromCaller || (await hasExistingEncryptedWormEntriesForCoreRaw(orgId, env));
         } catch (cause) {
           if (cause instanceof AuditCryptoError) throw cause;
           throw new AuditCryptoError({

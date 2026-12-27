@@ -187,6 +187,15 @@ export function isWormVaultConfigured(env: NodeJS.ProcessEnv = process.env): boo
 }
 
 /**
+ * True whenever running in hosted multi-tenant mode (`CLAWQL_MANAGED_MULTI_TENANT=1`).
+ * In hosted mode, WORM trails MUST wire `orgCrypto.hasExistingEncryptedEntries` to
+ * inspect the console audit store before creating a Vault audit key.
+ */
+export function isHostedMultiTenantWormMode(env: NodeJS.ProcessEnv = process.env): boolean {
+  return envTruthy(env.CLAWQL_MANAGED_MULTI_TENANT);
+}
+
+/**
  * True when running in hosted multi-tenant mode where plaintext sensitive WORM
  * metadata MUST NOT be written without Vault org-key encryption.
  */
@@ -636,7 +645,18 @@ export function getOrCreateWormOrgAuditKeyEffect(
           });
         }
 
-        // Guard #2: Missing key when org ALREADY has encrypted WORM entries MUST NOT create a new key!
+        // Guard #2: In hosted mode, refuse key creation if cross-store check is not wired.
+        if (
+          isHostedMultiTenantWormMode(env) &&
+          typeof options?.hasExistingEncryptedEntries !== "function"
+        ) {
+          throw new AuditError({
+            reason:
+              "Hosted multi-tenant mode (CLAWQL_MANAGED_MULTI_TENANT=1) refuses to create Vault audit key without hasExistingEncryptedEntries cross-store guard wired",
+          });
+        }
+
+        // Guard #3: Missing key when org ALREADY has encrypted entries (WORM OR console) MUST NOT create a new key!
         if (
           await hasExistingEncryptedWormEntriesRaw(orgId, env, options?.hasExistingEncryptedEntries)
         ) {

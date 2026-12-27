@@ -20,6 +20,7 @@ import {
   readOrgAuditKeyEffect,
   readOrgAuditKeyStatusEffect,
   registerAuditCryptoAlertHook,
+  registerCrossStoreEncryptedEntriesChecker,
   resetOrgAuditKeyCacheForTests,
   sealEncryptedAuditChainRecord,
   setAuditKeyClockForTests,
@@ -569,6 +570,113 @@ describe("audit-crypto (T35-5)", () => {
         Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_db_error", envBadDb))
       ).rejects.toThrow(/clawql_erasure_tombstones/i);
       expect(vault.getSecrets().has("clawql/orgs/org_db_error/audit-key")).toBe(false);
+    } finally {
+      await vault.close();
+    }
+  });
+
+  it("Direction B (cross-store): refuses key creation when console store is empty but WORM SQLite has encrypted entries, emits critical alerts, and keeps Vault 404", async () => {
+    const vault = await startInMemoryVaultKv2();
+    const home = mkdtempSync(join(tmpdir(), "clawql-dir-b-sqlite-"));
+    const wormDbPath = join(home, "worm.sqlite");
+    const orgId = "org_dir_b_worm_only";
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(wormDbPath);
+    db.exec(`CREATE TABLE worm_entries (id TEXT PRIMARY KEY, entry_json TEXT NOT NULL)`);
+    db.prepare(`INSERT INTO worm_entries (id, entry_json) VALUES (?, ?)`).run(
+      "worm_1",
+      JSON.stringify({
+        id: "worm_1",
+        metadata: { orgId, cryptoVersion: "v1", encryptedDetails: { alg: "aes-256-gcm" } },
+      })
+    );
+    db.close();
+
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_WORM_SQLITE_PATH: wormDbPath,
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    const alerts: AuditCryptoCriticalAlert[] = [];
+    const unregister = registerAuditCryptoAlertHook((a) => alerts.push(a));
+    try {
+      await expect(Effect.runPromise(getOrCreateOrgAuditKeyEffect(orgId, env))).rejects.toThrow(
+        /already has encrypted audit entries/i
+      );
+      expect(vault.getSecrets().has(`clawql/orgs/${orgId}/audit-key`)).toBe(false);
+      expect(
+        alerts.some(
+          (a) =>
+            a.level === "critical" &&
+            a.event === "audit_key_missing_with_existing_encrypted_entries" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+      expect(
+        alerts.some(
+          (a) =>
+            a.level === "critical" &&
+            a.event === "vault_key_destroyed_without_deletion_record" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+    } finally {
+      unregister();
+      await vault.close();
+    }
+  });
+
+  it("fails closed when WORM SQLite is corrupt, WORM Postgres is unreachable, or a cross-store checker throws", async () => {
+    const vault = await startInMemoryVaultKv2();
+    const home = mkdtempSync(join(tmpdir(), "clawql-dir-b-failclosed-"));
+    try {
+      // 1. Corrupt WORM SQLite file -> refuse key creation!
+      const corruptSqlitePath = join(home, "corrupt-worm.sqlite");
+      writeFileSync(corruptSqlitePath, "not-a-sqlite-database", "utf8");
+      await expect(
+        Effect.runPromise(
+          getOrCreateOrgAuditKeyEffect("org_corrupt_worm_sqlite", {
+            CLAWQL_HOME: home,
+            CLAWQL_WORM_SQLITE_PATH: corruptSqlitePath,
+            VAULT_ADDR: vault.addr,
+            VAULT_TOKEN: vault.token,
+          })
+        )
+      ).rejects.toThrow(/WORM SQLite/i);
+      expect(vault.getSecrets().has("clawql/orgs/org_corrupt_worm_sqlite/audit-key")).toBe(false);
+
+      // 2. Unreachable WORM Postgres URL -> refuse key creation!
+      await expect(
+        Effect.runPromise(
+          getOrCreateOrgAuditKeyEffect("org_bad_worm_pg", {
+            CLAWQL_HOME: home,
+            CLAWQL_WORM_POSTGRES_URL: "postgres://user:pass@127.0.0.1:1/worm_db",
+            VAULT_ADDR: vault.addr,
+            VAULT_TOKEN: vault.token,
+          })
+        )
+      ).rejects.toThrow(/WORM entries in Postgres/i);
+      expect(vault.getSecrets().has("clawql/orgs/org_bad_worm_pg/audit-key")).toBe(false);
+
+      // 3. Throwing registered cross-store checker -> refuse key creation!
+      const unregister = registerCrossStoreEncryptedEntriesChecker(async () => {
+        throw new Error("simulated cross-store backend outage");
+      });
+      try {
+        await expect(
+          Effect.runPromise(
+            getOrCreateOrgAuditKeyEffect("org_checker_throw", {
+              CLAWQL_HOME: home,
+              VAULT_ADDR: vault.addr,
+              VAULT_TOKEN: vault.token,
+            })
+          )
+        ).rejects.toThrow(/simulated cross-store backend outage/i);
+        expect(vault.getSecrets().has("clawql/orgs/org_checker_throw/audit-key")).toBe(false);
+      } finally {
+        unregister();
+      }
     } finally {
       await vault.close();
     }

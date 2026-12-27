@@ -128,6 +128,7 @@ export {
   defaultWormSqlitePath,
   wormBackendStatusFromConfig,
   wormEnabledFromEnv,
+  type CreateWormTrailConfigOptions,
   type WormBackendKind,
   type WormBackendStatus,
 } from "./env-config.js";
@@ -187,6 +188,7 @@ export {
   encryptWormMetadataForOrgEffect,
   getOrCreateWormOrgAuditKeyEffect,
   hasSensitiveWormMetadata,
+  isHostedMultiTenantWormMode,
   isHostedProductionWormVaultRequired,
   isWormEntryEncrypted,
   isWormVaultConfigured,

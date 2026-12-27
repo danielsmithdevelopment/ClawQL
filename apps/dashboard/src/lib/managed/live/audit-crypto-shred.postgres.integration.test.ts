@@ -17,6 +17,7 @@ import {
   acquireStatePostgresTestLock,
   applyBackupErasureTombstonesEffect,
   bootstrapStateSchemaAsAdmin,
+  createConsoleAuditEncryptedEntriesChecker,
   decryptAuditDetails,
   getOrCreateOrgAuditKeyEffect,
   readOrgAuditKeyEffect,
@@ -27,6 +28,14 @@ import {
   truncateStateTableForTests,
   verifyPostgresAuditChainAppendOnlyInvariantsEffect,
 } from "clawql-core";
+import {
+  createWORMAuditTrailEffect,
+  MemoryBackend,
+  PostgresBackend,
+  registerWormCryptoAlertHook,
+  resetWormOrgCryptoCacheForTests,
+  type WormCryptoCriticalAlert,
+} from "clawql-audit";
 import { IdentityStoreService } from "clawql-auth";
 import {
   AccountDeletionService,
@@ -217,6 +226,7 @@ describe.skipIf(!dbUrl)("T35-5 LIVE Postgres 16 crypto-shredded append-only audi
 
   afterEach(() => {
     resetOrgAuditKeyCacheForTests();
+    resetWormOrgCryptoCacheForTests();
   });
 
   afterAll(async () => {
@@ -525,6 +535,260 @@ describe.skipIf(!dbUrl)("T35-5 LIVE Postgres 16 crypto-shredded append-only audi
         unregister();
       }
     } finally {
+      await vault.close();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it("LIVE PG16: cross-store lost-key guard works in BOTH directions (console->WORM and WORM->console), fails closed unwired in hosted mode, and fails closed on DB error", async () => {
+    const vault = await startVaultKv2();
+    const home = await mkdtemp(join(tmpdir(), "clawql-pg-t35-5-xstore-"));
+    const adminUrl = process.env.CLAWQL_STATE_DATABASE_ADMIN_URL!;
+    const orgDirA = "org_pg_xstore_dir_a";
+    const orgDirB = "org_pg_xstore_dir_b";
+    const orgErr = "org_pg_xstore_err";
+
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_STATE_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_WORM_POSTGRES_URL: adminUrl,
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+
+    const pgWormLocal = new PostgresBackend({ connectionString: adminUrl });
+    const cleanWormTable = async () => {
+      const c = new pg.Client({ connectionString: adminUrl });
+      await c.connect();
+      try {
+        await c.query(`DROP TABLE IF EXISTS worm_outbox, worm_merkle_roots, worm_entries CASCADE`);
+      } finally {
+        await c.end();
+      }
+    };
+
+    try {
+      await cleanWormTable();
+
+      // 0. Hosted-mode unwired guard: creating a trail without hasExistingEncryptedEntries FAILS CLOSED!
+      await expect(
+        Effect.runPromise(
+          createWORMAuditTrailEffect({
+            local: pgWormLocal,
+            remote: new MemoryBackend(),
+            reconcileIntervalMs: 0,
+            writeDialectFixedOnBoot: false,
+            orgCrypto: { enabled: true, env },
+          })
+        )
+      ).rejects.toThrow(/hasExistingEncryptedEntries/i);
+
+      // Wire the real cross-store console checker into the Postgres WORM trail.
+      const wormTrail = await Effect.runPromise(
+        createWORMAuditTrailEffect({
+          local: pgWormLocal,
+          remote: new MemoryBackend(),
+          reconcileIntervalMs: 0,
+          writeDialectFixedOnBoot: false,
+          orgCrypto: {
+            enabled: true,
+            env,
+            hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(env),
+          },
+        })
+      );
+
+      // === DIRECTION A ===
+      // Org has encrypted console `clawql_audit_chain` entries ONLY (0 WORM entries).
+      await Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          env,
+          entry: {
+            id: "aud_pg_dir_a_1",
+            orgId: orgDirA,
+            time: "18:00:00",
+            actor: "alice@dir-a.example",
+            action: "settings.update",
+            outcome: "Console-only encrypted entry",
+            tone: "ok",
+          },
+        })
+      );
+      expect(vault.hasKey(`clawql/orgs/${orgDirA}/audit-key`)).toBe(true);
+
+      // Remove Vault key (404) without a deletion record!
+      vault.deleteKey(`clawql/orgs/${orgDirA}/audit-key`);
+      resetOrgAuditKeyCacheForTests();
+      resetWormOrgCryptoCacheForTests();
+
+      const wormAlerts: WormCryptoCriticalAlert[] = [];
+      const unregWorm = registerWormCryptoAlertHook((a) => wormAlerts.push(a));
+      try {
+        await expect(
+          Effect.runPromise(
+            wormTrail.append({
+              type: "AGENT_ACTION",
+              timestamp: new Date().toISOString(),
+              sessionId: "sess_pg_dir_a",
+              metadata: {
+                orgId: orgDirA,
+                actor: "gateway@dir-a.example",
+                detail: "WORM write MUST be refused when console entries already exist",
+              },
+            })
+          )
+        ).rejects.toThrow(/already has encrypted WORM entries/i);
+
+        // Vault MUST STILL have NO key (404) and critical alerts MUST be emitted!
+        expect(vault.hasKey(`clawql/orgs/${orgDirA}/audit-key`)).toBe(false);
+        expect(
+          wormAlerts.some(
+            (a) =>
+              a.level === "critical" &&
+              a.event === "audit_key_missing_with_existing_encrypted_entries" &&
+              a.orgId === orgDirA
+          )
+        ).toBe(true);
+        expect(
+          wormAlerts.some(
+            (a) =>
+              a.level === "critical" &&
+              a.event === "vault_key_destroyed_without_deletion_record" &&
+              a.orgId === orgDirA
+          )
+        ).toBe(true);
+      } finally {
+        unregWorm();
+      }
+
+      // === DIRECTION B ===
+      // Org has encrypted WORM entries in Postgres `worm_entries` ONLY (0 console `clawql_audit_chain` entries).
+      await Effect.runPromise(
+        wormTrail.append({
+          type: "AGENT_ACTION",
+          timestamp: new Date().toISOString(),
+          sessionId: "sess_pg_dir_b",
+          metadata: {
+            orgId: orgDirB,
+            actor: "bob@dir-b.example",
+            detail: "WORM-only encrypted entry",
+          },
+        })
+      );
+      expect(vault.hasKey(`clawql/orgs/${orgDirB}/audit-key`)).toBe(true);
+      expect(
+        (await Effect.runPromise(loadRawManagedAuditChainRecordsEffect({ orgId: orgDirB, env })))
+          .length
+      ).toBe(0);
+
+      // Remove Vault key (404) without a deletion record!
+      vault.deleteKey(`clawql/orgs/${orgDirB}/audit-key`);
+      resetOrgAuditKeyCacheForTests();
+      resetWormOrgCryptoCacheForTests();
+
+      const coreAlerts: AuditCryptoCriticalAlert[] = [];
+      const unregCore = registerAuditCryptoAlertHook((a) => coreAlerts.push(a));
+      try {
+        await expect(
+          Effect.runPromise(
+            appendManagedAuditChainEntryEffect({
+              env,
+              entry: {
+                id: "aud_pg_dir_b_1",
+                orgId: orgDirB,
+                time: "18:05:00",
+                actor: "bob@dir-b.example",
+                action: "settings.update",
+                outcome: "Console write MUST be refused when WORM entries already exist",
+                tone: "ok",
+              },
+            })
+          )
+        ).rejects.toThrow(/already has encrypted audit entries/i);
+
+        // Vault MUST STILL have NO key (404) and critical alerts MUST be emitted!
+        expect(vault.hasKey(`clawql/orgs/${orgDirB}/audit-key`)).toBe(false);
+        expect(
+          coreAlerts.some(
+            (a) =>
+              a.level === "critical" &&
+              a.event === "audit_key_missing_with_existing_encrypted_entries" &&
+              a.orgId === orgDirB
+          )
+        ).toBe(true);
+        expect(
+          coreAlerts.some(
+            (a) =>
+              a.level === "critical" &&
+              a.event === "vault_key_destroyed_without_deletion_record" &&
+              a.orgId === orgDirB
+          )
+        ).toBe(true);
+      } finally {
+        unregCore();
+      }
+
+      // === ERROR FAIL-CLOSED ===
+      // 1. Unreachable WORM Postgres URL during console key creation -> REFUSED and Vault stays 404!
+      await expect(
+        Effect.runPromise(
+          appendManagedAuditChainEntryEffect({
+            env: {
+              ...env,
+              CLAWQL_WORM_POSTGRES_URL: "postgres://user:pass@127.0.0.1:1/worm_unreachable",
+            },
+            entry: {
+              id: "aud_pg_err_1",
+              orgId: orgErr,
+              time: "18:10:00",
+              actor: "err@dir-err.example",
+              action: "settings.update",
+              outcome: "Must fail closed on WORM DB error",
+              tone: "ok",
+            },
+          })
+        )
+      ).rejects.toThrow(/WORM entries in Postgres/i);
+      expect(vault.hasKey(`clawql/orgs/${orgErr}/audit-key`)).toBe(false);
+
+      // 2. Unreachable console state DB during WORM key creation -> REFUSED and Vault stays 404!
+      const badConsoleEnv: NodeJS.ProcessEnv = {
+        ...env,
+        CLAWQL_STATE_DATABASE_URL: "postgres://user:pass@127.0.0.1:1/state_unreachable",
+      };
+      const wormTrailErr = await Effect.runPromise(
+        createWORMAuditTrailEffect({
+          local: new MemoryBackend(),
+          remote: new MemoryBackend(),
+          reconcileIntervalMs: 0,
+          writeDialectFixedOnBoot: false,
+          orgCrypto: {
+            enabled: true,
+            env: badConsoleEnv,
+            hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(badConsoleEnv),
+          },
+        })
+      );
+      await expect(
+        Effect.runPromise(
+          wormTrailErr.append({
+            type: "AGENT_ACTION",
+            timestamp: new Date().toISOString(),
+            sessionId: "sess_pg_err_worm",
+            metadata: {
+              orgId: orgErr,
+              actor: "err@dir-err.example",
+              detail: "Must fail closed when console Postgres DB is unreachable",
+            },
+          })
+        )
+      ).rejects.toThrow(/Failed to check existing encrypted (WORM|audit) entries/i);
+      expect(vault.hasKey(`clawql/orgs/${orgErr}/audit-key`)).toBe(false);
+    } finally {
+      await Effect.runPromise(pgWormLocal.close().pipe(Effect.catch(() => Effect.void)));
+      await cleanWormTable().catch(() => undefined);
       await vault.close();
       await rm(home, { recursive: true, force: true });
     }
