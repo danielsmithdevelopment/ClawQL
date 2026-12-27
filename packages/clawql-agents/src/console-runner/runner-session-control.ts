@@ -67,6 +67,7 @@ import {
   type WorkspaceFilesListResult,
 } from "./session-protocol.js";
 import { diffSessionWorktree, type RunnerWorktreeChange } from "./worktree-diff.js";
+import type { RunnerPreviewController } from "./runner-preview.js";
 import type { RunnerTerminalController } from "./runner-terminal.js";
 
 export type RunnerControlSessionView = {
@@ -701,6 +702,7 @@ export async function handleRunnerControlInvoke(
   env: NodeJS.ProcessEnv = process.env,
   options?: {
     readonly terminal?: RunnerTerminalController;
+    readonly preview?: RunnerPreviewController;
   }
 ): Promise<ControlResultRunnerEvent> {
   const { requestId, ownerUserId, ttlRemainingMs, command } = event;
@@ -834,6 +836,126 @@ export async function handleRunnerControlInvoke(
         return buildSuccessResult(
           requestId,
           options.terminal.close({
+            sessionId: session.sessionId,
+            reason: command.reason,
+          }),
+          meta
+        );
+      }
+      case "preview.status": {
+        if (!options?.preview) {
+          return controlErrorResult(requestId, "Preview browser is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          await options.preview.status({
+            sessionId: session.sessionId,
+            workspaceRoot: session.workspaceRoot,
+            requestFrame: command.requestFrame,
+          }),
+          meta
+        );
+      }
+      case "preview.start": {
+        if (!options?.preview) {
+          return controlErrorResult(requestId, "Preview browser is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          await options.preview.start({
+            orgId: session.orgId ?? "default",
+            sessionId: session.sessionId,
+            workspaceRoot: session.workspaceRoot,
+            startCommand: command.startCommand,
+            viewportWidth: command.viewportWidth,
+            viewportHeight: command.viewportHeight,
+          }),
+          meta
+        );
+      }
+      case "preview.dev_server.start": {
+        if (!options?.preview) {
+          return controlErrorResult(requestId, "Preview browser is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          await options.preview.startDevServer({
+            orgId: session.orgId ?? "default",
+            sessionId: session.sessionId,
+            workspaceRoot: session.workspaceRoot,
+            command: command.command,
+          }),
+          meta
+        );
+      }
+      case "preview.navigate": {
+        if (!options?.preview) {
+          return controlErrorResult(requestId, "Preview browser is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          await options.preview.navigate({
+            sessionId: session.sessionId,
+            workspaceRoot: session.workspaceRoot,
+            url: command.url,
+            port: command.port,
+          }),
+          meta
+        );
+      }
+      case "preview.input": {
+        if (!options?.preview) {
+          return controlErrorResult(requestId, "Preview browser is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          await options.preview.input({
+            sessionId: session.sessionId,
+            workspaceRoot: session.workspaceRoot,
+            input: command.input,
+          }),
+          meta
+        );
+      }
+      case "preview.resize": {
+        if (!options?.preview) {
+          return controlErrorResult(requestId, "Preview browser is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          await options.preview.resize({
+            sessionId: session.sessionId,
+            workspaceRoot: session.workspaceRoot,
+            width: command.width,
+            height: command.height,
+          }),
+          meta
+        );
+      }
+      case "preview.capture": {
+        if (!options?.preview) {
+          return controlErrorResult(requestId, "Preview browser is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          await options.preview.capture({
+            sessionId: session.sessionId,
+            workspaceRoot: session.workspaceRoot,
+            x: command.x,
+            y: command.y,
+            frameWidth: command.frameWidth,
+            frameHeight: command.frameHeight,
+          }),
+          meta
+        );
+      }
+      case "preview.close": {
+        if (!options?.preview) {
+          return controlErrorResult(requestId, "Preview browser is not enabled on this runner.");
+        }
+        return buildSuccessResult(
+          requestId,
+          await options.preview.close({
             sessionId: session.sessionId,
             reason: command.reason,
           }),

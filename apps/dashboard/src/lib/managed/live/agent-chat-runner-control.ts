@@ -121,7 +121,7 @@ const commandEnvelope = (
 });
 
 function requiredRunnerCapability(command: RunnerControlCommand): {
-  readonly key: "files" | "terminal" | "rewind" | "diffs" | "pullRequests";
+  readonly key: "files" | "terminal" | "preview" | "rewind" | "diffs" | "pullRequests";
   readonly label: string;
 } | null {
   switch (command.kind) {
@@ -138,6 +138,15 @@ function requiredRunnerCapability(command: RunnerControlCommand): {
     case "terminal.resize":
     case "terminal.close":
       return { key: "terminal", label: "the terminal" };
+    case "preview.status":
+    case "preview.start":
+    case "preview.dev_server.start":
+    case "preview.navigate":
+    case "preview.input":
+    case "preview.resize":
+    case "preview.capture":
+    case "preview.close":
+      return { key: "preview", label: "the preview browser" };
     case "workspace.files.list":
     case "workspace.file.read":
     case "workspace.file.write":
@@ -150,7 +159,7 @@ function requiredRunnerCapability(command: RunnerControlCommand): {
 function runnerErrorStatus(message: string): RunnerControlErrorStatus {
   if (/only the thread owner/i.test(message)) return 403;
   if (
-    /changed since|stop the turn|session_not_loaded|no longer exists|command_expired|terminal_closed/i.test(
+    /changed since|stop the turn|session_not_loaded|no longer exists|command_expired|terminal_closed|preview_closed/i.test(
       message
     )
   ) {

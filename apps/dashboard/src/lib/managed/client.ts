@@ -1101,9 +1101,15 @@ export type ManagedAgentChatBrowserPort = {
 export type ManagedAgentChatBrowserStatus = {
   available: boolean;
   running: boolean;
+  approval?: "required" | "allowed" | "rejected";
   url: string | null;
+  title?: string | null;
+  viewport?: { width: number; height: number };
   reason: string | null;
   ports: ManagedAgentChatBrowserPort[];
+  devServerRunning?: boolean;
+  devServerPid?: number | null;
+  frameSeq?: number;
 };
 
 export async function fetchManagedAgentChatBrowserStatus(
@@ -1115,8 +1121,12 @@ export async function fetchManagedAgentChatBrowserStatus(
 export async function postManagedAgentChatBrowser(input: {
   sessionId: string;
   action: string;
+  decision?: "allow-once" | "reject-once";
   url?: string;
   port?: number;
+  width?: number;
+  height?: number;
+  reason?: string;
   input?: Record<string, unknown>;
   x?: number;
   y?: number;
@@ -1126,7 +1136,8 @@ export async function postManagedAgentChatBrowser(input: {
   session?: ManagedAgentChatSession;
   capture?: ManagedAgentChatSession["lastBrowserCapture"];
   draft?: string;
-  status?: unknown;
+  status?: ManagedAgentChatBrowserStatus;
+  closed?: boolean;
   error?: string;
   message?: string;
 }> {
@@ -1134,8 +1145,12 @@ export async function postManagedAgentChatBrowser(input: {
     action: "hosted_browser",
     sessionId: input.sessionId,
     browserAction: input.action,
+    decision: input.decision,
     url: input.url,
     port: input.port,
+    width: input.width,
+    height: input.height,
+    reason: input.reason,
     input: input.input,
     x: input.x,
     y: input.y,
@@ -1163,6 +1178,7 @@ export type ManagedPairedComputer = {
     protocolVersion: number;
     files?: boolean;
     terminal?: boolean;
+    preview?: boolean;
     rewind?: boolean;
     diffs?: boolean;
     pullRequests?: boolean;

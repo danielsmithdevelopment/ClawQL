@@ -48,6 +48,8 @@ export type AgentChatPostBody = {
   input?: Record<string, unknown>;
   x?: number;
   y?: number;
+  width?: number;
+  height?: number;
   frameWidth?: number;
   frameHeight?: number;
   runnerLabel?: string;

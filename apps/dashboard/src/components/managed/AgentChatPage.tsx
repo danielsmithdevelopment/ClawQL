@@ -1328,6 +1328,7 @@ export function AgentChatPage() {
                   if (!threadRunner?.mine) return false;
                   if (id === "files") return threadRunner.capabilities?.files === true;
                   if (id === "terminal") return threadRunner.capabilities?.terminal === true;
+                  if (id === "preview") return threadRunner.capabilities?.preview === true;
                   return false;
                 })
                 .map(([id, label]) => (

@@ -8,7 +8,9 @@ import {
   type SessionEnvelope,
 } from "./session-protocol.js";
 import { createConsoleRunnerCore } from "./session-core.js";
+import type { PreviewBrowserSandboxWrapper } from "./preview-sandbox.js";
 import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
+import type { PreviewBrowserSessionLike } from "./runner-preview.js";
 import { listConsoleRunnerAgentAvailability, resolveConsoleRunnerLaunch } from "./launch-table.js";
 import { projectDisplayName, readSessionWorktreeRecord, runnerHome } from "./customer-workspace.js";
 import {
@@ -49,6 +51,18 @@ export type CloudClientOptions = {
   readonly terminalIdleTimeoutMs?: number;
   /** Optional sandbox wrapper hook for PTY spawn (T11 / #1901). */
   readonly wrapTerminalCommand?: ConsoleRunnerPtyCommandWrapper;
+  /** Advertise `capabilities.preview` (defaults to true). */
+  readonly previewEnabled?: boolean;
+  /** T42d preview frame interval (clamped >= 200 ms, i.e. <= 5 fps). */
+  readonly previewFrameIntervalMs?: number;
+  /** T42d preview idle auto-close timeout (defaults to 30 min). */
+  readonly previewIdleTimeoutMs?: number;
+  /** Optional outer sandbox wrapper for the preview browser. */
+  readonly outerBrowserSandbox?: PreviewBrowserSandboxWrapper | null;
+  /** Optional sandbox wrapper for managed dev server commands. */
+  readonly wrapDevServerCommand?: ConsoleRunnerPtyCommandWrapper;
+  /** Optional test hook to inject a fake preview browser session. */
+  readonly createPreviewBrowserSession?: (sessionId: string) => PreviewBrowserSessionLike;
   readonly resolveLaunch?: (
     codingAgent: string | null,
     orgId?: string | null
@@ -285,6 +299,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
   };
 
   const terminalEnabled = options.terminalEnabled !== false;
+  const previewEnabled = options.previewEnabled !== false;
   const projects = readRunnerProjects(env);
   const core = createConsoleRunnerCore({
     env: { ...env, CLAWQL_HOME: env.CLAWQL_HOME?.trim() || runnerHome(env) },
@@ -293,6 +308,11 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     terminalFlushMs: options.terminalFlushMs,
     terminalIdleTimeoutMs: options.terminalIdleTimeoutMs,
     wrapTerminalCommand: options.wrapTerminalCommand,
+    previewFrameIntervalMs: options.previewFrameIntervalMs,
+    previewIdleTimeoutMs: options.previewIdleTimeoutMs,
+    outerBrowserSandbox: options.outerBrowserSandbox,
+    wrapDevServerCommand: options.wrapDevServerCommand,
+    createPreviewBrowserSession: options.createPreviewBrowserSession,
     resolveLaunch: (agent, orgId) =>
       options.resolveLaunch
         ? options.resolveLaunch(agent, orgId)
@@ -359,6 +379,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
               protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
               files: true,
               terminal: terminalEnabled,
+              preview: previewEnabled,
               rewind: true,
               diffs: true,
               pullRequests: true,
@@ -423,5 +444,6 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     }
   } finally {
     core.closeAllTerminals("Computer disconnected.");
+    await core.closeAllPreviews("Computer disconnected.").catch(() => undefined);
   }
 }

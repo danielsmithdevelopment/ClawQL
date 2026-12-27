@@ -62,6 +62,11 @@ import {
   recordHostedTerminalClosedEffect,
   sweepPendingTerminalCleanupsEffect,
 } from "@/lib/managed/live/agent-chat-terminal-store";
+import {
+  clearEphemeralPreviewFrame,
+  rememberEphemeralPreviewFrame,
+} from "@/lib/managed/live/agent-chat-preview-ephemeral";
+import { recordHostedPreviewClosedEffect } from "@/lib/managed/live/agent-chat-preview-store";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import type { RunnerRecord as RunnerCapabilities } from "@/lib/managed/live/runner-types";
 
@@ -1581,6 +1586,52 @@ const applyOneEventEffect = (input: {
       }).pipe(Effect.orElseSucceed(() => undefined));
       return;
     }
+    if (event.type === "preview.frame") {
+      if (input.session.deletedAt) return;
+      // Ephemeral live delivery ONLY — never written to clawql_state, disk, or journal.
+      rememberEphemeralPreviewFrame({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        runnerId: input.runnerId,
+        ownerUserId: input.session.createdByUserId ?? "",
+        previewId: event.previewId,
+        frameSeq: event.frameSeq,
+        mimeType: event.mimeType,
+        dataBase64: event.dataBase64,
+        sha256: event.sha256,
+        width: event.width,
+        height: event.height,
+        url: event.url,
+        title: event.title,
+      });
+      yield* extendRunnerActiveTerminalIfNeededEffect({
+        orgId: input.orgId,
+        runnerId: input.runnerId,
+        sessionId: `preview:${input.session.id}`,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
+      return;
+    }
+    if (event.type === "preview.closed") {
+      clearEphemeralPreviewFrame({ orgId: input.orgId, sessionId: input.session.id });
+      if (!input.session.deletedAt) {
+        yield* recordHostedPreviewClosedEffect({
+          orgId: input.orgId,
+          sessionId: input.session.id,
+          previewId: event.previewId,
+          reason: event.reason,
+          env: input.env,
+        }).pipe(Effect.orElseSucceed(() => null));
+      }
+      yield* setRunnerActiveTerminalEffect({
+        orgId: input.orgId,
+        runnerId: input.runnerId,
+        sessionId: `preview:${input.session.id}`,
+        active: false,
+        env: input.env,
+      }).pipe(Effect.orElseSucceed(() => undefined));
+      return;
+    }
     if (event.type === "message.delta") {
       yield* noteAgentChatDeltaEffect({
         orgId: input.orgId,
@@ -1709,12 +1760,14 @@ export const parseRunnerCapabilities = (
   };
   const files = optionalBool("files");
   const terminal = optionalBool("terminal");
+  const preview = optionalBool("preview");
   const rewind = optionalBool("rewind");
   const diffs = optionalBool("diffs");
   const pullRequests = optionalBool("pullRequests");
   if (
     files === null ||
     terminal === null ||
+    preview === null ||
     rewind === null ||
     diffs === null ||
     pullRequests === null
@@ -1730,6 +1783,7 @@ export const parseRunnerCapabilities = (
     protocolVersion: row.protocolVersion,
     ...(files !== undefined ? { files } : {}),
     ...(terminal !== undefined ? { terminal } : {}),
+    ...(preview !== undefined ? { preview } : {}),
     ...(rewind !== undefined ? { rewind } : {}),
     ...(diffs !== undefined ? { diffs } : {}),
     ...(pullRequests !== undefined ? { pullRequests } : {}),

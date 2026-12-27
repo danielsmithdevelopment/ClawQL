@@ -260,6 +260,7 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^Dashboard\/agent-chat-terminal-chunks\/[^/]+\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-terminal-cleanup\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-terminal-cleanup-index\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/agent-chat-previews\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-sessions\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/org-credits\.json$/.test(rel)) return true;
   if (/^Payments\/credits-balances\/[^/]+\.json$/.test(rel)) return true;

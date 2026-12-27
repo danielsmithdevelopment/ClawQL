@@ -53,7 +53,8 @@ export function AgentChatWorkspacePane({
     hostExecution || Boolean(runner?.mine && runner.capabilities?.files === true);
   const terminalEnabled =
     hostExecution || Boolean(runner?.mine && runner.capabilities?.terminal === true);
-  const previewEnabled = hostExecution;
+  const previewEnabled =
+    hostExecution || Boolean(runner?.mine && runner.capabilities?.preview === true);
   const visiblePanes: readonly Pane[] = [
     "changes",
     ...(filesEnabled ? (["files"] as const) : []),
@@ -76,10 +77,17 @@ export function AgentChatWorkspacePane({
   const [note, setNote] = useState<string | null>(null);
   const [terminal, setTerminal] = useState<ManagedAgentChatTerminalStatus | null>(null);
   const [browserAvailable, setBrowserAvailable] = useState(false);
+  const [browserRunning, setBrowserRunning] = useState(false);
+  const [browserApproval, setBrowserApproval] = useState<"required" | "allowed" | "rejected">(
+    "required"
+  );
   const [browserReason, setBrowserReason] = useState<string | null>(null);
   const [browserUrl, setBrowserUrl] = useState<string | null>(null);
   const [ports, setPorts] = useState<readonly ManagedAgentChatBrowserPort[]>([]);
   const [frameTick, setFrameTick] = useState(0);
+  const [frameObjectUrl, setFrameObjectUrl] = useState<string | null>(null);
+  const frameEtagRef = useRef<string | null>(null);
+  const frameObjectUrlRef = useRef<string | null>(null);
   const [captureMode, setCaptureMode] = useState(false);
   const [typeDraft, setTypeDraft] = useState("");
   const frameRef = useRef<HTMLImageElement | null>(null);
@@ -156,22 +164,27 @@ export function AgentChatWorkspacePane({
   }, [activePane, canUseTerminal, runnerOffline, session, terminalEnabled]);
 
   useEffect(() => {
-    if (!previewEnabled || !session || activePane !== "preview") return;
+    if (!previewEnabled || runnerOffline || !session || activePane !== "preview") return;
     let cancelled = false;
     const refresh = () => {
       void fetchManagedAgentChatBrowserStatus(session.id)
         .then((status) => {
           if (cancelled) return;
           setBrowserAvailable(status.available);
+          setBrowserRunning(status.running);
+          setBrowserApproval(status.approval ?? (hostExecution ? "allowed" : "required"));
           setBrowserReason(status.reason);
           setBrowserUrl(status.url);
           setPorts(status.ports);
-          if (status.available) setFrameTick((tick) => tick + 1);
+          if (hostExecution && status.available) setFrameTick((tick) => tick + 1);
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (cancelled) return;
           setBrowserAvailable(false);
-          setBrowserReason("The browser is unavailable.");
+          setBrowserRunning(false);
+          setBrowserReason(
+            error instanceof Error ? error.message : "The preview browser is unavailable."
+          );
         });
     };
     refresh();
@@ -180,7 +193,77 @@ export function AgentChatWorkspacePane({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [activePane, previewEnabled, session]);
+  }, [activePane, hostExecution, previewEnabled, runnerOffline, session]);
+
+  useEffect(() => {
+    if (
+      hostExecution ||
+      !previewEnabled ||
+      runnerOffline ||
+      !session ||
+      activePane !== "preview" ||
+      !browserRunning
+    ) {
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    const pollFrame = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const headers: Record<string, string> = {};
+        if (frameEtagRef.current) headers["if-none-match"] = frameEtagRef.current;
+        const res = await fetch(
+          `/api/managed/agent-chat?sessionId=${encodeURIComponent(session.id)}&browserFrame=1`,
+          { headers, cache: "no-store" }
+        );
+        if (cancelled) return;
+        const nextUrl = res.headers.get("x-clawql-browser-url");
+        if (nextUrl) setBrowserUrl(nextUrl);
+        if (res.status === 304) return;
+        if (!res.ok) return;
+        const etag = res.headers.get("etag");
+        if (etag) frameEtagRef.current = etag;
+        const blob = await res.blob();
+        if (cancelled) return;
+        const nextObjectUrl = URL.createObjectURL(blob);
+        const prev = frameObjectUrlRef.current;
+        frameObjectUrlRef.current = nextObjectUrl;
+        setFrameObjectUrl(nextObjectUrl);
+        if (prev) URL.revokeObjectURL(prev);
+      } catch {
+        // Transient poll errors retry on the next tick.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void pollFrame();
+    const timer = window.setInterval(() => {
+      void pollFrame();
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    activePane,
+    browserRunning,
+    frameTick,
+    hostExecution,
+    previewEnabled,
+    runnerOffline,
+    session,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (frameObjectUrlRef.current) {
+        URL.revokeObjectURL(frameObjectUrlRef.current);
+        frameObjectUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const result = session?.lastCommandResult ?? null;
   const effectiveTerminal: ManagedAgentChatTerminalStatus | null = runnerOffline
@@ -543,48 +626,250 @@ export function AgentChatWorkspacePane({
       {previewEnabled && activePane === "preview" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-preview">
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-browser-limits">
-            Headless Chromium runs on the console runner. This pane streams that page and forwards
-            clicks and typing. Discovered local servers for this session are listed below. Starting
-            the org-stored command is an explicit action; a typed URL does not start a server.
+            {hostExecution
+              ? "Headless Chromium runs on the console runner. This pane streams that page and forwards clicks and typing. Discovered local servers for this session are listed below. Starting the org-stored command is an explicit action; a typed URL does not start a server."
+              : "Preview browser runs on your computer with a fresh empty profile and zero cookies from your personal browser. Live frames are never stored on Ontologiql's servers unless you click Capture."}
           </p>
-          {session ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="agent-chat-start-dev-server"
-              onClick={() => {
-                void startManagedAgentChatDevServer({ sessionId: session.id })
-                  .then((started) => {
-                    onSession(started.session);
-                    setPorts(started.ports);
-                    setNote(null);
-                  })
-                  .catch((error: unknown) => {
-                    setNote(
-                      error instanceof Error ? error.message : "Could not start the managed server"
-                    );
-                  });
-              }}
-            >
-              Start stored server
-            </Button>
-          ) : null}
           {!session ? (
             <p className="text-sm text-muted-foreground">
-              Open a thread to use the hosted browser.
+              Open a thread to use the preview browser.
             </p>
           ) : null}
-          {session && !browserAvailable ? (
+          {session && runnerOffline ? (
+            <p className="text-sm text-muted-foreground" data-testid="agent-chat-preview-offline">
+              Your computer is offline. Reconnect your computer to use the preview browser.
+            </p>
+          ) : null}
+          {session && !runnerOffline && !browserAvailable ? (
             <p
               className="text-sm text-muted-foreground"
               data-testid="agent-chat-browser-unavailable"
             >
-              {browserReason || "The browser is unavailable."}
+              {browserReason || "The preview browser is unavailable."}
             </p>
           ) : null}
-          {session && browserAvailable ? (
+          {session &&
+          !runnerOffline &&
+          !hostExecution &&
+          browserAvailable &&
+          !browserRunning &&
+          browserApproval !== "allowed" ? (
+            <div className="flex flex-col gap-2" data-testid="agent-chat-preview-approval">
+              <p className="text-sm text-muted-foreground">
+                Approval is required before starting the preview browser or dev server on your
+                computer. Allow once or reject.
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="agent-chat-preview-allow"
+                  onClick={() => {
+                    void postManagedAgentChatBrowser({
+                      sessionId: session.id,
+                      action: "decide",
+                      decision: "allow-once",
+                    })
+                      .then((res) => {
+                        if (res.status) {
+                          setBrowserAvailable(res.status.available);
+                          setBrowserRunning(res.status.running);
+                          setBrowserApproval(res.status.approval ?? "allowed");
+                          setPorts(res.status.ports);
+                        }
+                        setNote(null);
+                      })
+                      .catch((error: unknown) => {
+                        setNote(error instanceof Error ? error.message : "Could not allow preview");
+                      });
+                  }}
+                >
+                  Allow once
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-chat-preview-reject"
+                  onClick={() => {
+                    void postManagedAgentChatBrowser({
+                      sessionId: session.id,
+                      action: "decide",
+                      decision: "reject-once",
+                    })
+                      .then((res) => {
+                        if (res.status) {
+                          setBrowserAvailable(res.status.available);
+                          setBrowserRunning(res.status.running);
+                          setBrowserApproval(res.status.approval ?? "rejected");
+                        }
+                        setNote(null);
+                      })
+                      .catch((error: unknown) => {
+                        setNote(
+                          error instanceof Error ? error.message : "Could not reject preview"
+                        );
+                      });
+                  }}
+                >
+                  Reject
+                </Button>
+              </div>
+              {browserApproval === "rejected" ? (
+                <p className="text-sm text-muted-foreground">The preview browser was rejected.</p>
+              ) : null}
+            </div>
+          ) : null}
+          {session &&
+          !runnerOffline &&
+          !hostExecution &&
+          browserAvailable &&
+          !browserRunning &&
+          browserApproval === "allowed" ? (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                data-testid="agent-chat-preview-start"
+                onClick={() => {
+                  void postManagedAgentChatBrowser({
+                    sessionId: session.id,
+                    action: "start",
+                  })
+                    .then((res) => {
+                      if (res.status) {
+                        setBrowserRunning(res.status.running);
+                        setBrowserUrl(res.status.url);
+                        setPorts(res.status.ports);
+                      }
+                      frameEtagRef.current = null;
+                      setFrameTick((tick) => tick + 1);
+                      setNote(null);
+                    })
+                    .catch((error: unknown) => {
+                      setNote(
+                        error instanceof Error
+                          ? error.message
+                          : "Could not start the preview browser"
+                      );
+                    });
+                }}
+              >
+                Start preview
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="agent-chat-start-dev-server"
+                onClick={() => {
+                  void startManagedAgentChatDevServer({ sessionId: session.id })
+                    .then((started) => {
+                      onSession(started.session);
+                      setPorts(started.ports);
+                      setNote(null);
+                    })
+                    .catch((error: unknown) => {
+                      setNote(
+                        error instanceof Error ? error.message : "Could not start the stored server"
+                      );
+                    });
+                }}
+              >
+                Start stored server
+              </Button>
+            </div>
+          ) : null}
+          {session && !runnerOffline && browserAvailable && (hostExecution || browserRunning) ? (
             <>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-chat-start-dev-server"
+                  onClick={() => {
+                    void startManagedAgentChatDevServer({ sessionId: session.id })
+                      .then((started) => {
+                        onSession(started.session);
+                        setPorts(started.ports);
+                        setNote(null);
+                      })
+                      .catch((error: unknown) => {
+                        setNote(
+                          error instanceof Error
+                            ? error.message
+                            : "Could not start the stored server"
+                        );
+                      });
+                  }}
+                >
+                  Start stored server
+                </Button>
+                {!hostExecution ? (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="agent-chat-preview-resize-desktop"
+                      onClick={() => {
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "resize",
+                          width: 1280,
+                          height: 800,
+                        }).then(() => setFrameTick((tick) => tick + 1));
+                      }}
+                    >
+                      Desktop
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="agent-chat-preview-resize-mobile"
+                      onClick={() => {
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "resize",
+                          width: 390,
+                          height: 844,
+                        }).then(() => setFrameTick((tick) => tick + 1));
+                      }}
+                    >
+                      Mobile
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="agent-chat-preview-close"
+                      onClick={() => {
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "close",
+                        })
+                          .then(() => {
+                            setBrowserRunning(false);
+                            setBrowserApproval("required");
+                            setBrowserUrl(null);
+                            frameEtagRef.current = null;
+                            setFrameObjectUrl(null);
+                            setNote("Preview closed.");
+                          })
+                          .catch((error: unknown) => {
+                            setNote(
+                              error instanceof Error ? error.message : "Could not close preview"
+                            );
+                          });
+                      }}
+                    >
+                      Close preview
+                    </Button>
+                  </>
+                ) : null}
+              </div>
               <div className="flex flex-wrap gap-2" data-testid="agent-chat-browser-ports">
                 {ports.length === 0 ? (
                   <p className="text-xs text-muted-foreground">
@@ -629,10 +914,30 @@ export function AgentChatWorkspacePane({
               </p>
               <img
                 ref={frameRef}
-                alt="Hosted browser"
+                alt="Preview browser"
                 data-testid="agent-chat-browser-frame"
                 className="min-h-64 flex-1 cursor-crosshair rounded-md border bg-background object-contain"
-                src={`/api/managed/agent-chat?sessionId=${encodeURIComponent(session.id)}&browserFrame=1&t=${frameTick}`}
+                src={
+                  hostExecution
+                    ? `/api/managed/agent-chat?sessionId=${encodeURIComponent(session.id)}&browserFrame=1&t=${frameTick}`
+                    : (frameObjectUrl ?? undefined)
+                }
+                onWheel={(event) => {
+                  if (hostExecution) return;
+                  const image = frameRef.current;
+                  if (!image) return;
+                  const rect = image.getBoundingClientRect();
+                  void postManagedAgentChatBrowser({
+                    sessionId: session.id,
+                    action: "input",
+                    input: {
+                      kind: "scroll",
+                      deltaY: event.deltaY,
+                      x: event.clientX - rect.left,
+                      y: event.clientY - rect.top,
+                    },
+                  });
+                }}
                 onClick={(event) => {
                   const image = frameRef.current;
                   if (!image) return;
@@ -678,7 +983,7 @@ export function AgentChatWorkspacePane({
                   data-testid="agent-chat-browser-capture"
                   onClick={() => setCaptureMode((value) => !value)}
                 >
-                  {captureMode ? "Click an element to capture" : "Visual reply"}
+                  {captureMode ? "Click an element to capture" : "Capture"}
                 </Button>
                 <form
                   className="flex min-w-40 flex-1 gap-2"

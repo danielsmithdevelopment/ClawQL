@@ -5,12 +5,20 @@
  * or another application's credential files.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
 import { Context, Effect, Layer } from "effect";
+
+import {
+  assertPreviewBrowserSandboxInvariant,
+  resolvePreviewBrowserSandboxPlan,
+  type PreviewBrowserSandboxMode,
+  type PreviewBrowserSandboxWrapper,
+} from "./preview-sandbox.js";
 
 export const BROWSER_UNAVAILABLE_MESSAGE = "The browser is unavailable.";
 
@@ -103,6 +111,9 @@ export function hostedBrowserRequestAllowed(raw: string): boolean {
 }
 
 export const HOSTED_BROWSER_VIEWPORT = { width: 1280, height: 800 } as const;
+export const HOSTED_BROWSER_VIEWPORT_MIN = { width: 320, height: 240 } as const;
+export const HOSTED_BROWSER_VIEWPORT_MAX = { width: 1920, height: 1200 } as const;
+export const HOSTED_BROWSER_FRAME_MAX_BYTES = 256 * 1024;
 
 export type HostedBrowserStatus = {
   readonly available: boolean;
@@ -111,14 +122,32 @@ export type HostedBrowserStatus = {
   readonly title: string | null;
   readonly viewport: { readonly width: number; readonly height: number };
   readonly reason: string | null;
+  readonly sandboxMode?: PreviewBrowserSandboxMode;
 };
 
 export type HostedBrowserFrame = {
   readonly mimeType: "image/jpeg";
   readonly bytes: Buffer;
+  readonly sha256: string;
   readonly width: number;
   readonly height: number;
   readonly url: string | null;
+  readonly title: string | null;
+};
+
+export type HostedBrowserStartOptions = {
+  readonly env?: NodeJS.ProcessEnv;
+  /** Parent directory for the fresh empty browser profile (defaults to OS tmpdir). */
+  readonly profileParentDir?: string;
+  /** Optional outer sandbox wrapper (e.g. Seatbelt / container / bwrap). */
+  readonly outerSandbox?: PreviewBrowserSandboxWrapper | null;
+  /** Loopback ports the Seatbelt outer sandbox may connect to (empty => localhost:*). */
+  readonly allowedLoopbackPorts?: readonly number[];
+  /** Override platform / sandbox checks for tests. */
+  readonly platform?: NodeJS.Platform;
+  readonly sandboxExecAvailable?: boolean;
+  readonly browserSandboxAvailable?: boolean;
+  readonly viewport?: { readonly width: number; readonly height: number };
 };
 
 export type HostedBrowserCapture = {
@@ -380,6 +409,16 @@ async function pageWebSocketUrl(browserWs: string): Promise<string> {
   throw new Error(BROWSER_UNAVAILABLE_MESSAGE);
 }
 
+function clampViewportDim(
+  value: number | undefined,
+  min: number,
+  max: number,
+  fallback: number
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.floor(value)));
+}
+
 export class HostedBrowserSession {
   readonly sessionId: string;
   private child: ChildProcess | null = null;
@@ -387,7 +426,13 @@ export class HostedBrowserSession {
   private browserCdp: CdpClient | null = null;
   private profileDir: string | null = null;
   private unavailableReason: string | null = null;
+  private currentSandboxMode: PreviewBrowserSandboxMode = "browser_sandbox";
+  private currentViewport: { width: number; height: number } = {
+    width: HOSTED_BROWSER_VIEWPORT.width,
+    height: HOSTED_BROWSER_VIEWPORT.height,
+  };
   currentUrl: string | null = null;
+  currentTitle: string | null = null;
 
   constructor(sessionId: string) {
     this.sessionId = sessionId;
@@ -397,50 +442,169 @@ export class HostedBrowserSession {
     return Boolean(this.cdp && this.child && this.child.exitCode === null);
   }
 
+  get profileDirPath(): string | null {
+    return this.profileDir;
+  }
+
+  get sandboxMode(): PreviewBrowserSandboxMode {
+    return this.currentSandboxMode;
+  }
+
   status(): HostedBrowserStatus {
     return {
       available: this.unavailableReason === null,
       running: this.running,
       url: this.currentUrl,
-      title: null,
-      viewport: HOSTED_BROWSER_VIEWPORT,
+      title: this.currentTitle,
+      viewport: { width: this.currentViewport.width, height: this.currentViewport.height },
       reason: this.unavailableReason,
+      sandboxMode: this.currentSandboxMode,
     };
   }
 
-  async start(env: NodeJS.ProcessEnv = process.env): Promise<HostedBrowserStatus> {
+  async start(
+    envOrOptions: NodeJS.ProcessEnv | HostedBrowserStartOptions = process.env
+  ): Promise<HostedBrowserStatus> {
     if (this.running) return this.status();
+    const isStartOptions =
+      typeof envOrOptions === "object" &&
+      envOrOptions !== null &&
+      ("env" in envOrOptions ||
+        "profileParentDir" in envOrOptions ||
+        "outerSandbox" in envOrOptions ||
+        "allowedLoopbackPorts" in envOrOptions ||
+        "platform" in envOrOptions ||
+        "sandboxExecAvailable" in envOrOptions ||
+        "browserSandboxAvailable" in envOrOptions ||
+        "viewport" in envOrOptions);
+    const startOpts: HostedBrowserStartOptions = isStartOptions
+      ? (envOrOptions as HostedBrowserStartOptions)
+      : { env: envOrOptions as NodeJS.ProcessEnv };
+    const env = startOpts.env ?? process.env;
+
+    if (startOpts.viewport) {
+      this.currentViewport = {
+        width: clampViewportDim(
+          startOpts.viewport.width,
+          HOSTED_BROWSER_VIEWPORT_MIN.width,
+          HOSTED_BROWSER_VIEWPORT_MAX.width,
+          HOSTED_BROWSER_VIEWPORT.width
+        ),
+        height: clampViewportDim(
+          startOpts.viewport.height,
+          HOSTED_BROWSER_VIEWPORT_MIN.height,
+          HOSTED_BROWSER_VIEWPORT_MAX.height,
+          HOSTED_BROWSER_VIEWPORT.height
+        ),
+      };
+    }
+
     const binary = await resolveHostedChromiumPath(env);
     if (!binary) {
       this.unavailableReason = BROWSER_UNAVAILABLE_MESSAGE;
       return this.status();
     }
-    this.profileDir = await mkdtemp(join(tmpdir(), "clawql-hosted-browser-"));
-    const child = spawn(
-      binary,
-      [
-        "--headless=new",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--disable-dev-shm-usage",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-background-networking",
-        "--disable-sync",
-        "--disable-extensions",
-        "--no-proxy-server",
-        `--host-resolver-rules=${HOSTED_BROWSER_RESOLVER_RULES}`,
-        `--user-data-dir=${this.profileDir}`,
-        "--remote-debugging-port=0",
-        "--remote-debugging-address=127.0.0.1",
-        `--window-size=${HOSTED_BROWSER_VIEWPORT.width},${HOSTED_BROWSER_VIEWPORT.height}`,
-        "about:blank",
-      ],
-      {
-        stdio: ["ignore", "ignore", "pipe"],
-        env: hostedBrowserChildEnv({ ...process.env, ...env }),
-      }
-    );
+
+    const parentDir = startOpts.profileParentDir ?? tmpdir();
+    await mkdir(parentDir, { recursive: true, mode: 0o700 });
+    const profileDir = await mkdtemp(join(parentDir, "clawql-hosted-browser-"));
+    await chmod(profileDir, 0o700).catch(() => undefined);
+    this.profileDir = profileDir;
+
+    const isolatedHome = join(profileDir, "home");
+    const xdgConfig = join(profileDir, "xdg-config");
+    const xdgCache = join(profileDir, "xdg-cache");
+    const xdgData = join(profileDir, "xdg-data");
+    await Promise.all([
+      mkdir(isolatedHome, { recursive: true, mode: 0o700 }),
+      mkdir(xdgConfig, { recursive: true, mode: 0o700 }),
+      mkdir(xdgCache, { recursive: true, mode: 0o700 }),
+      mkdir(xdgData, { recursive: true, mode: 0o700 }),
+    ]);
+
+    const realHome = env.HOME?.trim() || homedir();
+    const sandboxPlan = resolvePreviewBrowserSandboxPlan({
+      profileDir,
+      homeDir: realHome,
+      allowedLoopbackPorts: startOpts.allowedLoopbackPorts,
+      platform: startOpts.platform,
+      sandboxExecAvailable: startOpts.sandboxExecAvailable,
+      outerWrapper: startOpts.outerSandbox ?? null,
+      browserSandboxAvailable: startOpts.browserSandboxAvailable,
+    });
+    this.currentSandboxMode = sandboxPlan.mode;
+    if (!sandboxPlan.allowed) {
+      this.unavailableReason = sandboxPlan.reason;
+      await this.close();
+      this.unavailableReason = sandboxPlan.reason;
+      this.currentSandboxMode = "refused";
+      return this.status();
+    }
+
+    const chromiumArgs: string[] = [
+      "--headless=new",
+      "--disable-gpu",
+      ...(sandboxPlan.browserSandboxOn ? [] : ["--no-sandbox"]),
+      "--disable-dev-shm-usage",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--disable-background-networking",
+      "--disable-sync",
+      "--disable-extensions",
+      "--no-proxy-server",
+      "--password-store=basic",
+      "--use-mock-keychain",
+      `--host-resolver-rules=${HOSTED_BROWSER_RESOLVER_RULES}`,
+      `--user-data-dir=${profileDir}`,
+      "--remote-debugging-port=0",
+      "--remote-debugging-address=127.0.0.1",
+      `--window-size=${this.currentViewport.width},${this.currentViewport.height}`,
+      "about:blank",
+    ];
+
+    // Enforce sandbox invariant right before spawning Chromium (never neither sandbox).
+    assertPreviewBrowserSandboxInvariant({ plan: sandboxPlan, chromiumArgs });
+
+    const baseEnv = hostedBrowserChildEnv({ ...process.env, ...env });
+    // Keep TMPDIR short (OS tmpdir) so Chromium's POSIX SingletonSocket stays < 104 bytes.
+    const shortTmp = tmpdir();
+    const childEnv: NodeJS.ProcessEnv = {
+      ...baseEnv,
+      HOME: isolatedHome,
+      XDG_CONFIG_HOME: xdgConfig,
+      XDG_CACHE_HOME: xdgCache,
+      XDG_DATA_HOME: xdgData,
+      TMPDIR: shortTmp,
+      TMP: shortTmp,
+      TEMP: shortTmp,
+    };
+
+    let spawnCommand = binary;
+    let spawnArgs: readonly string[] = chromiumArgs;
+    let spawnEnv = childEnv;
+
+    if (sandboxPlan.mode === "outer_seatbelt_loopback_only" && sandboxPlan.seatbeltProfile) {
+      const seatbeltPath = join(profileDir, "preview-browser.sb");
+      await writeFile(seatbeltPath, sandboxPlan.seatbeltProfile, { mode: 0o600 });
+      spawnCommand = "/usr/bin/sandbox-exec";
+      spawnArgs = ["-f", seatbeltPath, "--", binary, ...chromiumArgs];
+    } else if (sandboxPlan.mode === "outer_wrapper" && sandboxPlan.wrapper) {
+      const wrapped = sandboxPlan.wrapper.wrap({
+        command: binary,
+        args: chromiumArgs,
+        env: childEnv,
+        profileDir,
+        allowedLoopbackPorts: startOpts.allowedLoopbackPorts,
+      });
+      spawnCommand = wrapped.command;
+      spawnArgs = wrapped.args;
+      spawnEnv = wrapped.env ?? childEnv;
+    }
+
+    const child = spawn(spawnCommand, [...spawnArgs], {
+      stdio: ["ignore", "ignore", "pipe"],
+      env: spawnEnv,
+    });
     this.child = child;
     try {
       const browserWs = await waitForDebuggerUrl(child);
@@ -475,8 +639,8 @@ export class HostedBrowserSession {
         flatten: true,
       });
       await cdp.send("Emulation.setDeviceMetricsOverride", {
-        width: HOSTED_BROWSER_VIEWPORT.width,
-        height: HOSTED_BROWSER_VIEWPORT.height,
+        width: this.currentViewport.width,
+        height: this.currentViewport.height,
         deviceScaleFactor: 1,
         mobile: false,
       });
@@ -484,6 +648,7 @@ export class HostedBrowserSession {
       this.browserCdp = browserCdp;
       this.unavailableReason = null;
       this.currentUrl = "about:blank";
+      this.currentTitle = null;
       return this.status();
     } catch {
       this.unavailableReason = BROWSER_UNAVAILABLE_MESSAGE;
@@ -520,6 +685,30 @@ export class HostedBrowserSession {
     return this.cdp;
   }
 
+  async resize(width: number, height: number): Promise<HostedBrowserStatus> {
+    const cdp = this.requireCdp();
+    const nextWidth = clampViewportDim(
+      width,
+      HOSTED_BROWSER_VIEWPORT_MIN.width,
+      HOSTED_BROWSER_VIEWPORT_MAX.width,
+      this.currentViewport.width
+    );
+    const nextHeight = clampViewportDim(
+      height,
+      HOSTED_BROWSER_VIEWPORT_MIN.height,
+      HOSTED_BROWSER_VIEWPORT_MAX.height,
+      this.currentViewport.height
+    );
+    await cdp.send("Emulation.setDeviceMetricsOverride", {
+      width: nextWidth,
+      height: nextHeight,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    this.currentViewport = { width: nextWidth, height: nextHeight };
+    return this.status();
+  }
+
   async navigate(url: string): Promise<HostedBrowserStatus> {
     const cdp = this.requireCdp();
     const parsed = confineHostedBrowserUrl(url);
@@ -530,9 +719,11 @@ export class HostedBrowserSession {
     } catch (error) {
       await cdp.send("Page.navigate", { url: "about:blank" }).catch(() => undefined);
       this.currentUrl = "about:blank";
+      this.currentTitle = null;
       throw error;
     }
     this.currentUrl = (await this.readLocation()) || parsed.toString();
+    this.currentTitle = await this.readTitle().catch(() => null);
     return this.status();
   }
 
@@ -544,6 +735,16 @@ export class HostedBrowserSession {
     });
     const value = (evaluated.result as { value?: string } | undefined)?.value;
     return typeof value === "string" ? value : "";
+  }
+
+  async readTitle(): Promise<string | null> {
+    const cdp = this.requireCdp();
+    const evaluated = await cdp.send("Runtime.evaluate", {
+      expression: "document.title",
+      returnByValue: true,
+    });
+    const value = (evaluated.result as { value?: string } | undefined)?.value;
+    return typeof value === "string" && value.trim() ? value.trim() : null;
   }
 
   /** Refuse a frame or capture after the page left loopback, including by redirect. */
@@ -576,21 +777,39 @@ export class HostedBrowserSession {
     return cdp.send("Page.captureScreenshot", params);
   }
 
-  async frame(): Promise<HostedBrowserFrame> {
+  async frame(options?: { readonly maxBytes?: number }): Promise<HostedBrowserFrame> {
     await this.assertLoopbackLocation();
     const cdp = this.requireCdp();
-    const shot = await this.capturePrimaryPage(cdp, {
-      format: "jpeg",
-      quality: 55,
-      fromSurface: true,
-    });
-    const data = typeof shot.data === "string" ? shot.data : "";
+    const maxBytes = Math.min(
+      HOSTED_BROWSER_FRAME_MAX_BYTES,
+      Math.max(1024, Math.floor(options?.maxBytes ?? HOSTED_BROWSER_FRAME_MAX_BYTES))
+    );
+    const qualities = [55, 40, 28, 18, 10] as const;
+    let bytes: Buffer = Buffer.alloc(0);
+    for (const quality of qualities) {
+      const shot = await this.capturePrimaryPage(cdp, {
+        format: "jpeg",
+        quality,
+        fromSurface: true,
+      });
+      const data = typeof shot.data === "string" ? shot.data : "";
+      bytes = Buffer.from(data, "base64");
+      if (bytes.byteLength <= maxBytes) break;
+    }
+    if (bytes.byteLength > maxBytes) {
+      throw new Error(`Preview frame exceeds the ${maxBytes}-byte size limit.`);
+    }
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    this.currentUrl = (await this.readLocation().catch(() => "")) || this.currentUrl;
+    this.currentTitle = await this.readTitle().catch(() => this.currentTitle);
     return {
       mimeType: "image/jpeg",
-      bytes: Buffer.from(data, "base64"),
-      width: HOSTED_BROWSER_VIEWPORT.width,
-      height: HOSTED_BROWSER_VIEWPORT.height,
+      bytes,
+      sha256,
+      width: this.currentViewport.width,
+      height: this.currentViewport.height,
       url: this.currentUrl,
+      title: this.currentTitle,
     };
   }
 
@@ -603,11 +822,11 @@ export class HostedBrowserSession {
     x: number;
     y: number;
   } {
-    const width = frameWidth > 0 ? frameWidth : HOSTED_BROWSER_VIEWPORT.width;
-    const height = frameHeight > 0 ? frameHeight : HOSTED_BROWSER_VIEWPORT.height;
+    const width = frameWidth > 0 ? frameWidth : this.currentViewport.width;
+    const height = frameHeight > 0 ? frameHeight : this.currentViewport.height;
     return {
-      x: (x / width) * HOSTED_BROWSER_VIEWPORT.width,
-      y: (y / height) * HOSTED_BROWSER_VIEWPORT.height,
+      x: (x / width) * this.currentViewport.width,
+      y: (y / height) * this.currentViewport.height,
     };
   }
 
@@ -640,8 +859,8 @@ export class HostedBrowserSession {
       await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: event.key });
       return;
     }
-    const x = event.x ?? HOSTED_BROWSER_VIEWPORT.width / 2;
-    const y = event.y ?? HOSTED_BROWSER_VIEWPORT.height / 2;
+    const x = event.x ?? this.currentViewport.width / 2;
+    const y = event.y ?? this.currentViewport.height / 2;
     await cdp.send("Input.dispatchMouseEvent", {
       type: "mouseWheel",
       x,
@@ -649,6 +868,31 @@ export class HostedBrowserSession {
       deltaX: 0,
       deltaY: event.deltaY,
     });
+  }
+
+  async captureFullPage(): Promise<HostedBrowserCapture> {
+    await this.assertLoopbackLocation();
+    const cdp = this.requireCdp();
+    const href = (await this.readLocation()) || this.currentUrl || "about:blank";
+    const shot = await this.capturePrimaryPage(cdp, {
+      format: "png",
+      fromSurface: true,
+    });
+    const pngBase64 = typeof shot.data === "string" ? shot.data : "";
+    const title = (await this.readTitle().catch(() => null)) ?? "Preview page";
+    return {
+      url: href,
+      selector: "document",
+      html: `<title>${title.replaceAll("<", "&lt;").replaceAll(">", "&gt;")}</title>`,
+      css: `width: ${this.currentViewport.width}px; height: ${this.currentViewport.height}px;`,
+      pngBase64,
+      box: {
+        x: 0,
+        y: 0,
+        width: this.currentViewport.width,
+        height: this.currentViewport.height,
+      },
+    };
   }
 
   async captureAt(input: {
@@ -739,6 +983,7 @@ export class HostedBrowserSession {
       this.profileDir = null;
     }
     this.currentUrl = null;
+    this.currentTitle = null;
   }
 }
 
