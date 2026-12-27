@@ -97,7 +97,7 @@ function tokensFromBody(
       refreshToken: body.refresh_token,
       expiresIn: typeof body.expires_in === "number" ? body.expires_in : undefined,
       userId,
-      email: body.user?.email ?? fallbackEmail,
+      email: (body.user?.email ?? fallbackEmail)?.trim().toLowerCase(),
     };
   });
 }
@@ -116,12 +116,13 @@ export const signInWithPasswordEffect = (input: {
         })
       );
     }
+    const email = input.email.trim().toLowerCase();
     const body = yield* authRest({
       cfg,
       path: "/token?grant_type=password",
-      body: { email: input.email.trim(), password: input.password },
+      body: { email, password: input.password },
     });
-    return yield* tokensFromBody(body, input.email.trim());
+    return yield* tokensFromBody(body, email);
   });
 
 export const requestMagicLinkEffect = (input: {
@@ -138,11 +139,12 @@ export const requestMagicLinkEffect = (input: {
         })
       );
     }
+    const email = input.email.trim().toLowerCase();
     yield* authRest({
       cfg,
       path: "/otp",
       body: {
-        email: input.email.trim(),
+        email,
         create_user: false,
         options: { email_redirect_to: input.redirectTo },
       },
@@ -216,10 +218,11 @@ export const requestPasswordResetEffect = (input: {
         })
       );
     }
+    const email = input.email.trim().toLowerCase();
     yield* authRest({
       cfg,
       path: "/recover",
-      body: { email: input.email.trim(), redirect_to: input.redirectTo },
+      body: { email, redirect_to: input.redirectTo },
     });
   });
 
@@ -322,7 +325,8 @@ export const verifyAccessTokenEffect = (input: {
         new SupabaseClientError({ reason: "Supabase user response missing id" })
       );
     }
-    return { userId, email: body.user?.email ?? body.email };
+    const rawEmail = body.user?.email ?? body.email;
+    return { userId, email: rawEmail?.trim().toLowerCase() };
   });
 
 /** Exchange a refresh token for a new access session. */

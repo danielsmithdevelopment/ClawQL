@@ -4,10 +4,12 @@ import Link from 'next/link'
 import { useEffect, useState } from 'react'
 
 import { PRODUCT_CLOUD_ORIGIN } from 'clawql-core/product-identity'
+import { FirstRunChecklist } from '@/components/managed/FirstRunChecklist'
 import { PageChrome } from '@/components/managed/PageChrome'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
 import { type ManagedAuditApiChain } from '@/lib/managed/client'
+import type { OnboardingChecklistState } from '@/lib/managed/live/onboarding-checklist'
 import {
   loadManagedHome,
   peekManagedHomePrefetch,
@@ -119,6 +121,9 @@ export function HomePage() {
   const [endpoints, setEndpoints] = useState<readonly { path: string; description: string }[]>(
     initial?.endpoints ?? [],
   )
+  const [checklist, setChecklist] = useState<OnboardingChecklistState | null>(
+    prefetched?.onboarding ?? null,
+  )
   const [loading, setLoading] = useState(!initial)
 
   useEffect(() => {
@@ -132,6 +137,9 @@ export function HomePage() {
       setSpend(view.spend)
       setChain(view.chain)
       setActivity(view.activity)
+      if (bundle.onboarding !== undefined) {
+        setChecklist(bundle.onboarding ?? null)
+      }
       if (bundle.gateway) {
         setGatewayBase(view.gatewayBase)
         // Live empty + anti-demo mocks must not leave endpoints undefined (`.map` crash).
@@ -164,6 +172,10 @@ export function HomePage() {
         </Link>
       }
     >
+      {!loading && checklist ? (
+        <FirstRunChecklist checklist={checklist} onChange={setChecklist} />
+      ) : null}
+
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <label className="sr-only" htmlFor="cloud-search">
           Search

@@ -60,6 +60,26 @@ export {
   EmailNormalizeService,
   type NormalizeEmailIdentityOptions,
 } from "./email-normalize.js";
+export {
+  DISPOSABLE_EMAIL_DOMAINS,
+  CLAWQL_ABUSE_PROTECTION_TAG,
+  EmailAbuseError,
+  AbuseProtectionService,
+  AbuseProtectionLive,
+  emailDomainOf,
+  isDisposableEmailDomain,
+  canonicalAbuseEmailKey,
+  assertEmailNotDisposableEffect,
+  consumeAbuseWindowEffect,
+  passwordThrottleConfig,
+  checkPasswordThrottleEffect,
+  recordPasswordFailureEffect,
+  clearPasswordFailuresEffect,
+  resetAbuseProtectionStateForTests,
+  type AbuseErrorCode,
+  type ConsumeAbuseWindowInput,
+  type PasswordThrottleConfig,
+} from "./abuse-protection.js";
 export * from "./org-idp-routing.js";
 export * from "./create-auth.js";
 export * from "./auth-layer.js";

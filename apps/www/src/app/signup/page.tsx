@@ -8,6 +8,7 @@ import { IdpStageCard, ToolCard } from '@/components/sections/clawql-marketing'
 import { Feature, FeaturesThreeColumn } from '@/components/sections/features-three-column'
 import { HeroSimpleCentered } from '@/components/sections/hero-simple-centered'
 import { idpPipelineStages, mcpToolTiers } from '@/lib/marketing'
+import { managedConsoleLoginUrl } from '@/lib/managed-console'
 import { hostedFreeTrial } from '@/lib/pricing'
 import { isSignupStripeCheckoutActive } from '@/lib/self-serve-checkout'
 import { pageMetadata } from '@/lib/seo'
@@ -52,7 +53,17 @@ export default function Page() {
             )}
           </p>
         }
-        cta={<SignupCtaForm className="mx-auto" />}
+        cta={
+          <div className="mx-auto flex w-full flex-col items-center gap-3">
+            <SignupCtaForm className="mx-auto" />
+            <p className="text-sm text-mist-700 dark:text-mist-400">
+              Already have an account?{' '}
+              <a href={managedConsoleLoginUrl()} className="font-medium underline">
+                Sign in
+              </a>
+            </p>
+          </div>
+        }
       />
 
       <Section

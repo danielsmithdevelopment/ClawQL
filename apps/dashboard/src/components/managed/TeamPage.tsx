@@ -134,10 +134,13 @@ export function TeamPage() {
         role: inviteRole,
         sendEmail: true,
       });
+      const normalizedEmail = inviteEmail.trim().toLowerCase();
       setInviteNotice(
         res.acceptUrl
-          ? `Invite sent to ${inviteEmail}. They must sign in as that email within 7 days.`
-          : `Invite recorded for ${inviteEmail}.`
+          ? res.emailDryRun
+            ? `Invite created for ${normalizedEmail}. Email delivery is in preview mode — share the invite link directly.`
+            : `Invite email sent to ${normalizedEmail}. They must sign in as that email within 7 days.`
+          : `Invite recorded for ${normalizedEmail}.`
       );
       setInviteEmail("");
       setInviteName("");
@@ -332,7 +335,11 @@ export function TeamPage() {
       ) : null}
 
       {inviteError ? (
-        <p className="mb-3 text-sm text-rose-700" data-testid="team-invite-error">
+        <p
+          className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"
+          role="alert"
+          data-testid="team-invite-error"
+        >
           {inviteError}
         </p>
       ) : null}

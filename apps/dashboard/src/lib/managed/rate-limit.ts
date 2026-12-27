@@ -71,6 +71,10 @@ import { consumePostgresRateLimit, stateDatabaseUrl, stateSystemDatabaseUrl } fr
 import { Data, Effect } from "effect";
 
 export type ManagedRateLimitRoute =
+  | "auth-login"
+  | "auth-magic"
+  | "auth-reset"
+  | "auth-signup"
   | "org-export"
   | "audit-export"
   | "audit-verify"
@@ -120,6 +124,10 @@ type BucketSpec = {
 };
 
 const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
+  "auth-login": 10,
+  "auth-magic": 5,
+  "auth-reset": 5,
+  "auth-signup": 3,
   "org-export": 3,
   "audit-export": 3,
   "audit-verify": 10,

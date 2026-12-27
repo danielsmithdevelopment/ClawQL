@@ -50,9 +50,12 @@ export async function POST(req: Request) {
   }
 
   const origin = new URL(req.url).origin;
+  const rawNext = body.next?.trim() ?? "";
+  const resolvedNext =
+    rawNext === "/auth/reset" ? "/auth/reset" : safeNextPath(rawNext, "/agent-chat", origin);
   const res = NextResponse.json({
     ok: true,
-    next: safeNextPath(body.next, "/agent-chat", origin),
+    next: resolvedNext,
     userId: verified.user.userId,
   });
   applySessionCookies(

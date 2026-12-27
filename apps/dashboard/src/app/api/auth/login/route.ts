@@ -1,3 +1,8 @@
+import {
+  checkPasswordThrottleEffect,
+  clearPasswordFailuresEffect,
+  recordPasswordFailureEffect,
+} from "clawql-auth";
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
@@ -10,6 +15,12 @@ import {
   applyDeviceSessionCookie,
   loadOrInitConsoleSessionsEffect,
 } from "@/lib/managed/live/console-sessions";
+import {
+  clientIpFromRequest,
+  enforceManagedRateLimitAsync,
+  rateLimitedResponse,
+  UNKNOWN_CLIENT_IP,
+} from "@/lib/managed/rate-limit";
 import { signInWithPasswordEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
 import { requireManagedOrgSession } from "@/lib/api-auth";
 
@@ -28,10 +39,36 @@ export async function POST(req: Request) {
     password?: string;
     next?: string;
   };
-  const email = body.email?.trim() ?? "";
+  const email = (body.email?.trim() ?? "").toLowerCase();
   const password = body.password ?? "";
   if (!email || !password) {
     return NextResponse.json({ error: "Email and password are required" }, { status: 400 });
+  }
+
+  const limited = await enforceManagedRateLimitAsync({
+    req,
+    route: "auth-login",
+    userId: `email:${email}`,
+  });
+  if (limited) return limited;
+
+  const ip = clientIpFromRequest(req);
+  const throttleKeys = [`email:${email}`];
+  if (ip !== UNKNOWN_CLIENT_IP) {
+    throttleKeys.push(`ip:${ip}`);
+  }
+  for (const key of throttleKeys) {
+    const throttled = await Effect.runPromise(
+      checkPasswordThrottleEffect({ key }).pipe(
+        Effect.match({
+          onFailure: (e) => e,
+          onSuccess: () => null,
+        })
+      )
+    );
+    if (throttled) {
+      return rateLimitedResponse("auth-login", throttled.retryAfterSec ?? 30);
+    }
   }
 
   const result = await Effect.runPromise(
@@ -44,8 +81,13 @@ export async function POST(req: Request) {
   );
 
   if (!result.ok) {
+    for (const key of throttleKeys) {
+      await Effect.runPromise(recordPasswordFailureEffect({ key }));
+    }
     return NextResponse.json({ error: result.error }, { status: 401 });
   }
+
+  await Effect.runPromise(clearPasswordFailuresEffect(`email:${email}`));
 
   const tokens = result.tokens;
   const lifetime = accessTokenLifetimeFromJwt(tokens.accessToken);

@@ -359,7 +359,21 @@ export const inviteManagedTeamPersonEffect = (
       ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
       emailDryRun = sent.dryRun;
       if (!sent.ok) {
-        return yield* Effect.fail(new Error(sent.error || "invite_email_failed"));
+        yield* revokeTeamInviteEffect(
+          {
+            orgId: orgKey,
+            inviteId: created.invite.inviteId,
+            actorTenantId,
+            actorTenantIds: sessionActor?.aliases,
+            actorEmail,
+          },
+          env
+        ).pipe(Effect.catch(() => Effect.void));
+        return yield* Effect.fail(
+          new Error(
+            `email_send_failed: Could not send invite email to ${email} (${sent.error || "email provider unavailable"}).`
+          )
+        );
       }
     } else {
       // Still attempt dry-run preview delivery so operators see the link in logs/CLI.

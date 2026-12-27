@@ -172,18 +172,22 @@ export function AgentChatMessageList() {
               </EmptyTitle>
               <EmptyDescription>
                 {anyProviderAvailable
-                  ? "Choose a provider and model, then send. Add a model key to chat, or connect a computer to run a coding agent."
+                  ? /admin|owner|billing|manager/i.test(managedSession.role)
+                    ? "Choose a provider and model, then send. Add a model key to chat, or connect a computer to run a coding agent."
+                    : "Your organization already has a model key — type a message below to start chatting right away."
                   : "Add a model key to chat with a cloud model, or connect a computer to run a coding agent."}
               </EmptyDescription>
             </EmptyHeader>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-              <Link
-                href="/connections"
-                className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground"
-                data-testid="agent-chat-add-model-key"
-              >
-                Add a model key
-              </Link>
+              {!anyProviderAvailable || /admin|owner|billing|manager/i.test(managedSession.role) ? (
+                <Link
+                  href="/connections"
+                  className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground"
+                  data-testid="agent-chat-add-model-key"
+                >
+                  Add a model key
+                </Link>
+              ) : null}
               <Link
                 href="/agent-chat/setup"
                 className="inline-flex h-8 items-center rounded-md border px-3 text-sm font-medium"

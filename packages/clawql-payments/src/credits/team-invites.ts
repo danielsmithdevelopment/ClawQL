@@ -7,7 +7,7 @@
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Context, Data, Effect, Layer } from "effect";
-import { normalizeEmailIdentity } from "clawql-auth";
+import { isDisposableEmailDomain, normalizeEmailIdentity } from "clawql-auth";
 import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolveOrgTeamInvitesPath } from "../config/paths.js";
 import {
@@ -23,6 +23,42 @@ import {
 } from "./org.js";
 
 export const TEAM_INVITE_MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const DEFAULT_TEAM_INVITE_MAX_PENDING = 25;
+export const DEFAULT_TEAM_INVITE_ORG_MAX_PER_HOUR = 50;
+
+function parsePositiveLimit(raw: string | undefined, fallback: number): number {
+  if (!raw || !raw.trim()) return fallback;
+  const n = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+export function teamInviteMaxPending(env: NodeJS.ProcessEnv = process.env): number {
+  return parsePositiveLimit(env.CLAWQL_TEAM_INVITE_MAX_PENDING, DEFAULT_TEAM_INVITE_MAX_PENDING);
+}
+
+export function teamInviteOrgMaxPerHour(env: NodeJS.ProcessEnv = process.env): number {
+  return parsePositiveLimit(
+    env.CLAWQL_TEAM_INVITE_ORG_MAX_PER_HOUR,
+    DEFAULT_TEAM_INVITE_ORG_MAX_PER_HOUR
+  );
+}
+
+function countRecentOrgInvites(
+  file: TeamInvitesFile,
+  orgId: string,
+  nowMs: number,
+  windowMs = 60 * 60 * 1000
+): number {
+  const key = orgId.trim().toLowerCase();
+  const cutoff = nowMs - windowMs;
+  let n = 0;
+  for (const inv of Object.values(file.invites)) {
+    if (inv.orgId !== key) continue;
+    const createdMs = Date.parse(inv.createdAt);
+    if (Number.isFinite(createdMs) && createdMs > cutoff) n += 1;
+  }
+  return n;
+}
 
 export type TeamInviteStatus = "pending" | "accepted" | "revoked" | "expired";
 
@@ -341,6 +377,11 @@ async function createTeamInviteImpl(
   const orgId = input.orgId.trim().toLowerCase();
   const email = normalizeTeamInviteEmail(input.email, env);
   if (!email.includes("@")) throw new Error("valid email required");
+  if (isDisposableEmailDomain(email, env)) {
+    throw new Error(
+      "disposable_email_blocked: Disposable or throwaway email addresses cannot be invited."
+    );
+  }
 
   // Resolve origin before the lock so production fails closed early (no Host phishing).
   resolveTeamInviteAcceptOrigin(env, { acceptBaseUrl: input.acceptBaseUrl });
@@ -377,6 +418,19 @@ async function createTeamInviteImpl(
 
     // Seat budget: active members + pending invites.
     const pending = countPendingInvites(file, orgId, nowMs);
+    const maxPending = teamInviteMaxPending(env);
+    if (pending >= maxPending) {
+      throw new Error(
+        `invite_spam_limit: Organization ${orgFresh.orgId} has reached the maximum of ${maxPending} pending invites. Revoke unused invites before sending more.`
+      );
+    }
+    const recentHour = countRecentOrgInvites(file, orgId, nowMs);
+    const maxPerHour = teamInviteOrgMaxPerHour(env);
+    if (recentHour >= maxPerHour) {
+      throw new Error(
+        `invite_spam_limit: Organization ${orgFresh.orgId} has sent too many invites in the last hour (${recentHour}/${maxPerHour}). Wait before inviting more people.`
+      );
+    }
     const used = countActiveSeats(orgFresh) + pending;
     const limit = resolveOrgSeatLimit(orgFresh);
     if (Number.isFinite(limit) && used + 1 > limit) {

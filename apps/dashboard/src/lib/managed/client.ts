@@ -5,6 +5,7 @@ import type { ApprovalPolicyRow, ReviewItem } from "@/lib/managed/fixtures-ops";
 import type { ManagedAutomationsBundle } from "@/lib/managed/live/automations";
 import type { ManagedGatewayBundle } from "@/lib/managed/live/gateway";
 import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
+import type { OnboardingChecklistState } from "@/lib/managed/live/onboarding-checklist";
 import type { ManagedSessionRow } from "@/lib/managed/live/sessions";
 import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
 import type { ManagedSkillsBundle } from "@/lib/managed/live/skills";
@@ -1817,6 +1818,31 @@ export async function fetchManagedGateway(): Promise<
   return getJson("/api/managed/gateway");
 }
 
+export async function fetchManagedOnboardingChecklist(): Promise<{
+  checklist: OnboardingChecklistState;
+}> {
+  return getJson("/api/managed/onboarding");
+}
+
+export async function setManagedOnboardingChecklistDismissed(
+  dismissed: boolean
+): Promise<{ ok: true; dismissed: boolean }> {
+  const res = await fetch("/api/managed/onboarding", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: dismissed ? "dismiss" : "reopen" }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    dismissed?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !body.ok) {
+    throw new Error(body.error || `Could not update checklist (${res.status})`);
+  }
+  return { ok: true, dismissed: body.dismissed === true };
+}
+
 export async function fetchManagedAutomations(): Promise<
   ManagedAutomationsBundle & { source: "live" | "fixture" }
 > {
@@ -2013,7 +2039,7 @@ export async function inviteManagedTeamPerson(input: {
   name?: string;
   role?: string;
   sendEmail?: boolean;
-}): Promise<{ person: unknown; source: string; acceptUrl?: string }> {
+}): Promise<{ person: unknown; source: string; acceptUrl?: string; emailDryRun?: boolean }> {
   const res = await fetch("/api/managed/team", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2028,6 +2054,7 @@ export async function inviteManagedTeamPerson(input: {
     person?: unknown;
     source?: string;
     acceptUrl?: string;
+    emailDryRun?: boolean;
     error?: string;
     detail?: string;
   };
@@ -2038,6 +2065,7 @@ export async function inviteManagedTeamPerson(input: {
     person: body.person,
     source: body.source ?? "fixture",
     acceptUrl: body.acceptUrl,
+    emailDryRun: body.emailDryRun,
   };
 }
 
