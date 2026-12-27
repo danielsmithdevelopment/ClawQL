@@ -193,6 +193,15 @@ must_fail_managed "gateway Vault login missing" \
   --set gatewayVault.kubernetesAuth.enabled=false
 must_fail_managed "gateway Vault login role missing" \
   --set-string gatewayVault.kubernetesAuth.role=""
+must_fail_managed "console Vault login missing" \
+  --set dashboard.vault.kubernetesAuth.enabled=false
+must_fail_managed "console Vault login role missing" \
+  --set-string dashboard.vault.kubernetesAuth.role=""
+must_fail_managed "console and gateway Vault roles must be distinct" \
+  --set-string dashboard.vault.kubernetesAuth.role="clawql-gateway"
+must_fail_managed "console and gateway ServiceAccounts must be distinct" \
+  --set-string serviceAccount.name="shared-sa" \
+  --set-string dashboard.serviceAccount.name="shared-sa"
 must_fail_managed "invalid dashboard image digest" \
   --set-string dashboard.image.digest="sha256:not-a-valid-digest"
 must_fail_managed "invalid gateway image digest" \
@@ -323,10 +332,66 @@ if "http://test-hashicorpvault.clawql.svc.cluster.local:8200" in gateway:
     print("FAIL: managed gateway must use dashboard.managed.vaultAddr, not the in-cluster Vault default", file=sys.stderr)
     sys.exit(1)
 
+# T35-5: Verify console and gateway use distinct dedicated ServiceAccounts and distinct Vault k8s auth roles.
+console_dep = None
+service_accounts = set()
+for doc in text.split("---"):
+    if "kind: ServiceAccount" in doc:
+        for line in doc.splitlines():
+            s = line.strip()
+            if s.startswith("name:"):
+                service_accounts.add(s.split(":", 1)[1].strip().strip('"'))
+                break
+    if "kind: Deployment" in doc and "app.kubernetes.io/component: dashboard" in doc:
+        console_dep = doc
+
+if console_dep is None:
+    print("FAIL: production render missing console Deployment", file=sys.stderr)
+    sys.exit(1)
+
+def extract_sa(dep_yaml):
+    for line in dep_yaml.splitlines():
+        s = line.strip()
+        if s.startswith("serviceAccountName:"):
+            return s.split(":", 1)[1].strip().strip('"')
+    return None
+
+def extract_env(dep_yaml, env_name):
+    lines = dep_yaml.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() == f"- name: {env_name}" and i + 1 < len(lines):
+            nxt = lines[i + 1].strip()
+            if nxt.startswith("value:"):
+                return nxt.split(":", 1)[1].strip().strip('"')
+    return None
+
+console_sa = extract_sa(console_dep)
+gateway_sa = extract_sa(gateway)
+if not console_sa or not gateway_sa or console_sa == "default" or gateway_sa == "default":
+    print(f"FAIL: console ({console_sa!r}) and gateway ({gateway_sa!r}) must use dedicated non-default ServiceAccounts", file=sys.stderr)
+    sys.exit(1)
+if console_sa == gateway_sa:
+    print(f"FAIL: console and gateway share ServiceAccount {console_sa!r}", file=sys.stderr)
+    sys.exit(1)
+if console_sa not in service_accounts or gateway_sa not in service_accounts:
+    print(f"FAIL: rendered ServiceAccounts {sorted(service_accounts)} missing console ({console_sa}) or gateway ({gateway_sa})", file=sys.stderr)
+    sys.exit(1)
+
+console_role = extract_env(console_dep, "VAULT_KUBERNETES_ROLE")
+gateway_role = extract_env(gateway, "VAULT_KUBERNETES_ROLE")
+console_vault_addr = extract_env(console_dep, "VAULT_ADDR")
+if console_role != "clawql-console" or gateway_role != "clawql-gateway":
+    print(f"FAIL: expected Vault roles clawql-console vs clawql-gateway, got {console_role!r} vs {gateway_role!r}", file=sys.stderr)
+    sys.exit(1)
+if console_vault_addr != "http://vault.managed.test:8200":
+    print(f"FAIL: console VAULT_ADDR expected managed vaultAddr, got {console_vault_addr!r}", file=sys.stderr)
+    sys.exit(1)
+
 print("OK: production managed dashboard settings")
 print("OK: production managed console stays at one replica")
 print("OK: production disruption budget stays off")
 print("OK: managed gateway uses the managed Vault address and login")
+print(f"OK: distinct ServiceAccounts ({console_sa} vs {gateway_sa}) and Vault roles ({console_role} vs {gateway_role})")
 PY
 
 # T30b: staging overlay matches production architecture with isolated staging resources.
@@ -382,6 +447,7 @@ required_plain = [
     'name: CLAWQL_DASHBOARD_ALLOW_K8S_SYNC\n              value: "0"',
     'name: CLAWQL_HOSTED_BILLING\n              value: "1"',
     'name: CLAWQL_DASHBOARD_VAULT_ADDR\n              value: "http://vault.staging.test:8200"',
+    'name: VAULT_KUBERNETES_ROLE\n              value: "clawql-console-staging"',
     'value: "tls://nats.staging.example.test:4222"',
     'name: CLAWQL_SUPABASE_URL\n              value: "https://staging-example.supabase.co"',
     "runAsNonRoot: true",

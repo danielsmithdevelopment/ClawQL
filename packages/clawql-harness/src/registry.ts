@@ -4,6 +4,7 @@ import {
   WORMAuditTrailService,
   makeWORMAuditTrailLayer,
 } from "clawql-audit";
+import { createConsoleAuditEncryptedEntriesChecker } from "clawql-core";
 import { Effect } from "effect";
 import {
   capabilityRegisterInterceptEnabled,
@@ -129,11 +130,15 @@ export const buildHarnessContext = (state: HarnessRegistryState): HarnessContext
   },
 });
 
-export const makeHarnessWormLayer = (wormDbPath?: string) => {
+export const makeHarnessWormLayer = (wormDbPath?: string, env: NodeJS.ProcessEnv = process.env) => {
   void wormDbPath;
   return makeWORMAuditTrailLayer({
     local: new MemoryBackend(),
     remote: new MemoryBackend(),
+    orgCrypto: {
+      env,
+      hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(env),
+    },
     retryMaxAttempts: 3,
     retryBackoffMs: 50,
     retryBackoffMultiplier: 2,

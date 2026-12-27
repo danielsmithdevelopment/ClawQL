@@ -934,9 +934,10 @@ export const requestOpenAgentChatPullRequestEffect = (input: {
       {
         orgId: input.orgId,
         actor: input.actor,
-        action: `agent_chat.open_pr_parked:${session.id}:${permissionId}`,
-        outcome: "warn",
+        action: "agent_chat.open_pr_parked",
+        outcome: `session=${session.id}; permission=${permissionId}`,
         tone: "warn",
+        details: { sessionId: session.id, permissionId },
       },
       env
     ).pipe(Effect.catch(() => Effect.void));
@@ -1179,9 +1180,10 @@ export const executeOpenAgentChatPullRequestEffect = (input: {
       {
         orgId: input.orgId,
         actor: input.actor,
-        action: `agent_chat.open_pr:${input.session.id}:${pullRequest.url}`,
-        outcome: "ok",
+        action: "agent_chat.open_pr",
+        outcome: `session=${input.session.id}; url=${pullRequest.url}`,
         tone: "ok",
+        details: { sessionId: input.session.id, pullRequestUrl: pullRequest.url },
       },
       env
     ).pipe(Effect.catch(() => Effect.void));

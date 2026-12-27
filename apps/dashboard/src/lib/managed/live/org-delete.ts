@@ -7,6 +7,7 @@ import {
   COMPANY_DATA_REGISTRY_VERSION,
   assertRegisteredCompanyDataStoreIds,
   deletePostgresOrgStateRows,
+  destroyOrgAuditKeyEffect,
   getKeptOnOrgDeleteDisclosureItems,
   recordErasedOrgTombstoneEffect,
   removeDiskTerminalCleanupIndexForOrg,
@@ -346,25 +347,22 @@ export const runOrgAccountDeletionEffect = (input: {
       }).pipe(
         Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed"))
       );
-      yield* appendManagedAuditRuntimeEffect({
-        orgId: input.session.orgId,
-        actor: input.session.displayName || input.session.email,
-        action: "org.delete",
-        outcome: "Deletion complete",
-        tone: "danger",
-      });
-      // Completion audit recreates the org home. Remove it again so the org tree stays gone.
-      // Also clear any recreated Postgres org rows (`clawql_state`, `clawql_document_jobs`,
-      // `clawql_document_staging`); #1940 post-restore erasure replay invokes the same helper.
+      // T35-5: AccountDeletionService already deleted all org data, appended the
+      // zero-PII `org.delete_complete` audit entry, and destroyed the org's Vault
+      // audit key. Re-confirm key destruction (idempotent on 404) and scrub any
+      // lingering non-audit state before reporting success.
+      yield* destroyOrgAuditKeyEffect(input.session.orgId, env).pipe(
+        Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed"))
+      );
       const orgRoot = yield* resolveOrgDataRootEffect({
         orgId: input.session.orgId,
         env,
       }).pipe(Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed")));
       yield* Effect.tryPromise({
         try: async () => {
-          await rm(orgRoot, { recursive: true, force: true });
           await removeDiskTerminalCleanupIndexForOrg(resolveStateHome(env), input.session.orgId);
           if (stateDatabaseUrl(env)) {
+            await rm(orgRoot, { recursive: true, force: true });
             await deletePostgresOrgStateRows({ orgId: input.session.orgId, env });
             if (stateSystemDatabaseUrl(env)) {
               await scrubPostgresSystemStateForErasedOrg(input.session.orgId, env);

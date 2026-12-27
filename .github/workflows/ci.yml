@@ -1347,7 +1347,8 @@ jobs:
               src/lib/managed/live/agent-session-journal.postgres.integration.test.ts \
               src/lib/managed/live/t44-two-server.postgres.integration.test.ts \
               src/lib/managed/live/two-server.postgres.integration.test.ts \
-              src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts
+              src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts \
+              src/lib/managed/live/audit-crypto-shred.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:

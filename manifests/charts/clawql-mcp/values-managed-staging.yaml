@@ -11,6 +11,16 @@ dashboard:
   enabled: true
   allowSync: false
   replicaCount: 1
+  serviceAccount:
+    create: true
+    automount: true
+    annotations: {}
+    name: ""
+  vault:
+    kubernetesAuth:
+      enabled: true
+      role: clawql-console-staging
+      mount: kubernetes
   home:
     # Dedicated staging CLAWQL_HOME volume (never shared with production).
     # Must be mountable by the console and gateway pods at the same time (RWX).
@@ -82,6 +92,11 @@ securityContext:
 # Hosted staging NATS must be tls:// or wss:// via dashboard.managed.natsUrl.
 # Do not enable the in-cluster nats:// listener for this profile.
 # Gateway Vault login uses the pod ServiceAccount JWT against staging Vault.
+# Dedicated gateway ServiceAccount (distinct from dashboard ServiceAccount) so
+# Vault Kubernetes auth binds `clawql-gateway-staging` ONLY to gateway pods (T35-5).
+serviceAccount:
+  create: true
+  automount: true
 gatewayVault:
   kubernetesAuth:
     enabled: true

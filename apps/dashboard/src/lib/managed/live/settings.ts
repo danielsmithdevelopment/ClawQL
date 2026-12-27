@@ -31,6 +31,8 @@ export type ManagedSettingsBundle = {
   readonly retention: readonly ManagedSettingsRetentionRow[];
   /** Agent Chat: refuse host_env model API keys; require org vault (default off). */
   readonly agentChatRequireOrgVaultCredentials?: boolean;
+  /** Optional audit log retention preference in days (undefined by default; no automatic deletion). */
+  readonly auditLogRetentionDays?: number;
 };
 
 export function liveConsoleAddress(env: NodeJS.ProcessEnv): string {
@@ -91,6 +93,7 @@ function applyStoredOverlay(
     readonly timeZone: string;
     readonly securityContact: string;
     readonly agentChatRequireOrgVaultCredentials?: boolean;
+    readonly auditLogRetentionDays?: number;
   }
 ): ManagedSettingsBundle {
   return {
@@ -105,6 +108,10 @@ function applyStoredOverlay(
       stored.agentChatRequireOrgVaultCredentials === true
         ? true
         : base.agentChatRequireOrgVaultCredentials,
+    auditLogRetentionDays:
+      typeof stored.auditLogRetentionDays === "number"
+        ? stored.auditLogRetentionDays
+        : base.auditLogRetentionDays,
   };
 }
 

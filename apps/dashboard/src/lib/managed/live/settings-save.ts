@@ -17,6 +17,12 @@ export type ManagedSettingsPatch = {
   readonly maxSessionMinutes?: number;
   /** Agent Chat: refuse host_env model credentials; require org vault. */
   readonly agentChatRequireOrgVaultCredentials?: boolean;
+  /**
+   * Optional audit log retention preference in days (NO default — `undefined` by
+   * default; performs NO automatic deletion until legal retention policy is finalized).
+   * Pass `null` to clear an existing value back to `undefined`.
+   */
+  readonly auditLogRetentionDays?: number | null;
 };
 
 export type ManagedSettingsSaved = {
@@ -30,6 +36,7 @@ export type ManagedSettingsSaved = {
   readonly idleTimeoutMinutes?: number;
   readonly maxSessionMinutes?: number;
   readonly agentChatRequireOrgVaultCredentials?: boolean;
+  readonly auditLogRetentionDays?: number;
   readonly source: "live";
 };
 
@@ -41,6 +48,7 @@ export type StoredSettings = {
   idleTimeoutMinutes?: number;
   maxSessionMinutes?: number;
   agentChatRequireOrgVaultCredentials?: boolean;
+  auditLogRetentionDays?: number;
   updatedAt: string;
 };
 
@@ -75,6 +83,7 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredSetti
   const idleTimeoutMinutes = parsed.idleTimeoutMinutes;
   const maxSessionMinutes = parsed.maxSessionMinutes;
   const agentChatRequireOrgVaultCredentials = parsed.agentChatRequireOrgVaultCredentials;
+  const auditLogRetentionDays = parsed.auditLogRetentionDays;
   if (
     idleTimeoutMinutes !== undefined &&
     (typeof idleTimeoutMinutes !== "number" || !Number.isFinite(idleTimeoutMinutes))
@@ -93,6 +102,14 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredSetti
   ) {
     throw new Error(`corrupt settings file (agentChatRequireOrgVaultCredentials): ${path}`);
   }
+  if (
+    auditLogRetentionDays !== undefined &&
+    (typeof auditLogRetentionDays !== "number" ||
+      !Number.isInteger(auditLogRetentionDays) ||
+      auditLogRetentionDays < 1)
+  ) {
+    throw new Error(`corrupt settings file (auditLogRetentionDays): ${path}`);
+  }
   return {
     version: 1,
     name,
@@ -104,6 +121,8 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredSetti
       typeof agentChatRequireOrgVaultCredentials === "boolean"
         ? agentChatRequireOrgVaultCredentials
         : undefined,
+    auditLogRetentionDays:
+      typeof auditLogRetentionDays === "number" ? auditLogRetentionDays : undefined,
     updatedAt,
   };
 }
@@ -137,6 +156,18 @@ export const saveManagedSettingsEffect = (input: {
     const path = yield* resolveSettingsPathEffect({ orgId: input.session.orgId, env });
     // Fail closed: unreadable / corrupt existing file must not be treated as empty.
     const existing = yield* loadStoredSettingsEffect({ orgId: input.session.orgId, env });
+    let resolvedAuditRetentionDays: number | undefined = existing?.auditLogRetentionDays;
+    if (input.patch.auditLogRetentionDays === null) {
+      resolvedAuditRetentionDays = undefined;
+    } else if (input.patch.auditLogRetentionDays !== undefined) {
+      const days = input.patch.auditLogRetentionDays;
+      if (typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 3650) {
+        return yield* Effect.fail(
+          new Error("auditLogRetentionDays must be a whole number between 1 and 3650")
+        );
+      }
+      resolvedAuditRetentionDays = days;
+    }
     const next: StoredSettings = {
       version: 1,
       name:
@@ -158,6 +189,7 @@ export const saveManagedSettingsEffect = (input: {
       agentChatRequireOrgVaultCredentials:
         input.patch.agentChatRequireOrgVaultCredentials ??
         existing?.agentChatRequireOrgVaultCredentials,
+      auditLogRetentionDays: resolvedAuditRetentionDays,
       updatedAt: new Date().toISOString(),
     };
     yield* Effect.tryPromise({
@@ -182,6 +214,7 @@ export const saveManagedSettingsEffect = (input: {
       idleTimeoutMinutes: next.idleTimeoutMinutes,
       maxSessionMinutes: next.maxSessionMinutes,
       agentChatRequireOrgVaultCredentials: next.agentChatRequireOrgVaultCredentials,
+      auditLogRetentionDays: next.auditLogRetentionDays,
       source: "live" as const,
     };
   });

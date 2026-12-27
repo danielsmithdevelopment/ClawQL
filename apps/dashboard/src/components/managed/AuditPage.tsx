@@ -40,6 +40,8 @@ export function AuditPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportMessage, setExportMessage] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -82,6 +84,38 @@ export function AuditPage() {
       setVerifyError(err instanceof Error ? err.message : "Chain verification failed");
     } finally {
       setVerifying(false);
+    }
+  }
+
+  async function onExportAuditChain() {
+    if (exporting || source !== "live") return;
+    setExporting(true);
+    setExportMessage(null);
+    try {
+      const res = await fetch("/org/audit/export", { method: "GET" });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { detail?: string; error?: string };
+        setExportMessage(body.detail ?? body.error ?? `Audit export refused (${res.status})`);
+        return;
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get("content-disposition") ?? "";
+      const match = /filename="([^"]+)"/.exec(disposition);
+      const filename = match?.[1] ?? "clawql-audit-export.zip";
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setExportMessage("Audit export downloaded");
+    } catch (err: unknown) {
+      setExportMessage(err instanceof Error ? err.message : "Audit export failed");
+    } finally {
+      setExporting(false);
     }
   }
 
@@ -247,15 +281,26 @@ export function AuditPage() {
               Verify chain now
             </DisabledAction>
           ) : source === "live" ? (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={verifying}
-              onClick={() => void onVerifyChainNow()}
-              data-testid="audit-verify-chain"
-            >
-              {verifying ? "Verifying…" : "Verify chain now"}
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={exporting}
+                onClick={() => void onExportAuditChain()}
+                data-testid="audit-export-chain"
+              >
+                {exporting ? "Exporting…" : "Export audit log"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={verifying}
+                onClick={() => void onVerifyChainNow()}
+                data-testid="audit-verify-chain"
+              >
+                {verifying ? "Verifying…" : "Verify chain now"}
+              </Button>
+            </>
           ) : null}
         </>
       }
@@ -316,6 +361,12 @@ export function AuditPage() {
       {verifyError ? (
         <p className="mb-4 text-sm text-rose-700" data-testid="audit-verify-error">
           {verifyError}
+        </p>
+      ) : null}
+
+      {exportMessage ? (
+        <p className="mb-4 text-sm text-slate-700" data-testid="audit-export-message">
+          {exportMessage}
         </p>
       ) : null}
 

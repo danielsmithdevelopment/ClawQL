@@ -209,10 +209,11 @@ The Stripe test-clock lifecycle runs only from the manual GitHub Actions job **S
 
 ### Before live
 
-1. Confirm Stripe live account checks, bank details, and tax settings (Part E item 2).
-2. Confirm product names: **Ontologiql**, company **Pragmatic Vectors LLC**, card statement `ONTOLOGIQL`.
-3. After T48 approval, put the approved plans in `packages/clawql-payments/src/plans/stripe-prices.json`. Do not invent prices before that.
-4. Preview catalog:
+1. Start with a fresh database before launch (no legacy unencrypted audit rows).
+2. Confirm Stripe live account checks, bank details, and tax settings (Part E item 2).
+3. Confirm product names: **Ontologiql**, company **Pragmatic Vectors LLC**, card statement `ONTOLOGIQL`.
+4. After T48 approval, put the approved plans in `packages/clawql-payments/src/plans/stripe-prices.json`. Do not invent prices before that.
+5. Preview catalog:
 
 ```bash
 node scripts/ops/stripe-setup.mjs
