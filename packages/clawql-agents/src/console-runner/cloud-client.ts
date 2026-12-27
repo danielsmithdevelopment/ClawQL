@@ -344,6 +344,8 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
             runnerVersion: options.runnerVersion,
             protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
             files: true,
+            rewind: true,
+            diffs: true,
           },
         }),
       });

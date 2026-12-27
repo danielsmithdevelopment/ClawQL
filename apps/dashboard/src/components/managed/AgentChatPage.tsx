@@ -126,6 +126,7 @@ import {
   revokeManagedAgentChatGuestLink,
   requestManagedAgentChatPullRequest,
   watchManagedAgentChatPullRequest,
+  previewRevertManagedAgentChatTurn,
   revertManagedAgentChatTurn,
   saveManagedAgentChatToMemory,
   sendManagedAgentChat,
@@ -154,6 +155,7 @@ import {
   AgentChatPageModelProvider,
   type AgentChatAttachment,
   type AgentChatPageModel,
+  type AgentChatPendingConfirm,
   type AgentChatSavedMemoryNotice,
   type AgentChatSaveMemoryDraft,
 } from "@/components/managed/agent-chat/model";
@@ -241,11 +243,7 @@ export function AgentChatPage() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [sessionQuery, setSessionQuery] = useState("");
-  const [pendingConfirm, setPendingConfirm] = useState<null | {
-    readonly kind: "archive" | "delete" | "revert";
-    readonly sessionId: string;
-    readonly message: string;
-  }>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<AgentChatPendingConfirm>(null);
   const [diffComments, setDiffComments] = useState<Record<string, string>>({});
   const [rerunPrompt, setRerunPrompt] = useState<string | null>(null);
   const [pane, setPane] = useState<"changes" | "files" | "terminal" | "preview">("changes");
@@ -940,34 +938,38 @@ export function AgentChatPage() {
     const checkpointRef =
       checkpointView !== "latest" ? checkpointView : selected.checkpointRef?.trim() || null;
     if (!checkpointRef) {
-      setError("Select a turn checkpoint to revert.");
+      setError("Select a turn checkpoint to rewind.");
       return;
     }
-    const notRestorable = changes.filter(
-      (change) => change.kind === "binary" || change.kind === "too_large"
-    );
-    const preview = notRestorable
-      .slice(0, 5)
-      .map((change) => `• ${change.path} (${change.kind})`)
-      .join("\n");
-    const confirmLines = [
-      "Revert text changes for this turn?",
-      "Only text files at or under 64 KB are restored. Binary and oversized files keep their post-turn contents.",
-    ];
-    if (notRestorable.length > 0) {
-      confirmLines.push(
-        "",
-        `${notRestorable.length} path${notRestorable.length === 1 ? "" : "s"} not restorable:`,
-        preview,
-        notRestorable.length > 5 ? `…and ${notRestorable.length - 5} more` : ""
-      );
-    }
-    if (pendingConfirm?.kind !== "revert" || pendingConfirm.sessionId !== selected.id) {
-      setPendingConfirm({
-        kind: "revert",
-        sessionId: selected.id,
-        message: confirmLines.filter(Boolean).join(" "),
-      });
+    if (
+      pendingConfirm?.kind !== "revert" ||
+      pendingConfirm.sessionId !== selected.id ||
+      pendingConfirm.checkpointRef !== checkpointRef
+    ) {
+      setBusy(true);
+      setError(null);
+      try {
+        const { preview } = await previewRevertManagedAgentChatTurn({
+          sessionId: selected.id,
+          checkpointRef,
+        });
+        const fileSummary =
+          preview.files.length > 0
+            ? `Rewind to checkpoint ${checkpointRef}? This will update ${preview.files.length} file${preview.files.length === 1 ? "" : "s"}:`
+            : `Rewind to checkpoint ${checkpointRef}? No worktree files will change; earlier messages after this point will be removed.`;
+        setPendingConfirm({
+          kind: "revert",
+          sessionId: selected.id,
+          checkpointRef,
+          message: fileSummary,
+          files: preview.files,
+          warning: preview.warning,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not preview rewind");
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     setPendingConfirm(null);
@@ -990,7 +992,7 @@ export function AgentChatPage() {
         .find((message) => message.role === "operator");
       setRerunPrompt(lastUser?.text ?? null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not revert the turn");
+      setError(err instanceof Error ? err.message : "Could not rewind the turn");
     } finally {
       setBusy(false);
     }

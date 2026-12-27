@@ -9,6 +9,7 @@ import type {
   ManagedAgentChatGuestLink,
   ManagedAgentChatProvider,
   ManagedAgentChatRepository,
+  ManagedAgentChatRevertPreviewFile,
   ManagedAgentChatSession,
   ManagedPairedComputer,
 } from "@/lib/managed/client";
@@ -17,6 +18,9 @@ export type AgentChatPendingConfirm = null | {
   readonly kind: "archive" | "delete" | "revert";
   readonly sessionId: string;
   readonly message: string;
+  readonly checkpointRef?: string;
+  readonly files?: readonly ManagedAgentChatRevertPreviewFile[];
+  readonly warning?: string | null;
 };
 
 export type AgentChatSaveMemoryDraft = null | {

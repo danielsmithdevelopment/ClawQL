@@ -156,17 +156,73 @@ export type GitAcceptConfigControlCommand = {
   readonly expectedConfigHash: string;
 };
 
+export const CheckpointPreviewControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("checkpoint.preview"),
+  checkpointId: Schema.String,
+});
+export type CheckpointPreviewControlCommand = {
+  readonly kind: "checkpoint.preview";
+  readonly checkpointId: string;
+};
+
+export const CheckpointRewindControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("checkpoint.rewind"),
+  checkpointId: Schema.String,
+});
+export type CheckpointRewindControlCommand = {
+  readonly kind: "checkpoint.rewind";
+  readonly checkpointId: string;
+};
+
+export const WorkspaceDiffControlCommandSchema = Schema.Struct({
+  kind: Schema.Literal("workspace.diff"),
+  scope: Schema.Literals(["turn", "uncommitted", "branch"]),
+  checkpointId: Schema.optionalKey(Schema.String),
+  hideWhitespace: Schema.optionalKey(Schema.Boolean),
+});
+export type WorkspaceDiffControlCommand = {
+  readonly kind: "workspace.diff";
+  readonly scope: "turn" | "uncommitted" | "branch";
+  readonly checkpointId?: string;
+  readonly hideWhitespace?: boolean;
+};
+
 export const RunnerControlCommandSchema = Schema.Union([
   WorkspaceFilesListControlCommandSchema,
   WorkspaceFileReadControlCommandSchema,
   WorkspaceFileWriteControlCommandSchema,
   GitAcceptConfigControlCommandSchema,
+  CheckpointPreviewControlCommandSchema,
+  CheckpointRewindControlCommandSchema,
+  WorkspaceDiffControlCommandSchema,
 ]);
 export type RunnerControlCommand =
   | WorkspaceFilesListControlCommand
   | WorkspaceFileReadControlCommand
   | WorkspaceFileWriteControlCommand
-  | GitAcceptConfigControlCommand;
+  | GitAcceptConfigControlCommand
+  | CheckpointPreviewControlCommand
+  | CheckpointRewindControlCommand
+  | WorkspaceDiffControlCommand;
+
+export const CheckpointCreatedEventSchema = Schema.Struct({
+  type: Schema.Literal("checkpoint.created"),
+  checkpointId: Schema.String,
+  messageId: Schema.NullOr(Schema.String),
+  changeCount: Schema.Number,
+  changesTruncated: Schema.Boolean,
+  untrackedTruncated: Schema.optionalKey(Schema.Boolean),
+  skippedPaths: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type CheckpointCreatedRunnerEvent = {
+  readonly type: "checkpoint.created";
+  readonly checkpointId: string;
+  readonly messageId: string | null;
+  readonly changeCount: number;
+  readonly changesTruncated: boolean;
+  readonly untrackedTruncated?: boolean;
+  readonly skippedPaths?: readonly string[];
+};
 
 export const ControlInvokeEventSchema = Schema.Struct({
   type: Schema.Literal("control.invoke"),
@@ -325,6 +381,7 @@ export const RunnerToConsoleEventSchema = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("git.config_cleared"),
   }),
+  CheckpointCreatedEventSchema,
   ControlResultEventSchema,
 ]);
 export type RunnerToConsoleEvent = typeof RunnerToConsoleEventSchema.Type;

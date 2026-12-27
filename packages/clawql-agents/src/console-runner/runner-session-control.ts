@@ -1,7 +1,9 @@
 /**
- * T42 runner control handlers for workspace files (list, read, write).
+ * T42 runner control handlers for workspace files (PR 1), rewind + preview,
+ * and diffs (PR 2).
  *
- * Uses T04's `contained-path.ts` inside the session worktree, enforces strict
+ * Uses T04's `contained-path.ts` for files, `#1939`'s `safe-git.ts` via
+ * `git-checkpoint.ts` for rewind/diffs (zero raw git spawns), enforces strict
  * thread-owner checks on the runner, checks returned content for secrets, and
  * enforces strict optimistic concurrency (`ifMatchContentHash`) on saves.
  */
@@ -14,6 +16,32 @@ import {
   writeContainedUtf8File,
 } from "./contained-path.js";
 import { acceptSessionWorktreeGitConfig, readSessionStartCommit } from "./customer-workspace.js";
+import {
+  anchorGitCheckpointRef,
+  applyGitCheckpointCommit,
+  captureGitCheckpointCommit,
+  deleteGitCheckpointRef,
+  diffAgainstGitCheckpoint,
+  diffGitBranch,
+  diffGitUnstaged,
+  previewGitCheckpointRewind,
+  requireStoredWorktreeRecord,
+  resolveStoredWorktreeRecordOrNull,
+  type RunnerGitChange,
+  type RunnerRewindPreviewResult,
+} from "./git-checkpoint.js";
+import {
+  getRunnerCheckpoint,
+  isRunnerCheckpointId,
+  pruneRunnerCheckpointsFrom,
+  rememberRunnerCheckpoint,
+} from "./runner-checkpoint-registry.js";
+import {
+  clearThreadAcpSessionId,
+  readThreadTranscript,
+  rememberThreadChangePaths,
+  truncateThreadTranscript,
+} from "./runner-files.js";
 import { SafeGitError } from "./safe-git.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
@@ -22,11 +50,13 @@ import {
   RUNNER_CONTROL_FILE_MAX_BYTES,
   RUNNER_CONTROL_FILE_MAX_CHARS,
   RUNNER_CONTROL_MAX_FILES,
+  type CheckpointCreatedRunnerEvent,
   type ControlInvokeConsoleEvent,
   type ControlResultRunnerEvent,
   type GitAcceptConfigControlCommand,
   type GitChangedSetting,
   type RunnerControlCommand,
+  type WorkspaceDiffControlCommand,
   type WorkspaceFileWriteControlCommand,
   type WorkspaceFilesListControlCommand,
   type WorkspaceFilesListResult,
@@ -40,6 +70,10 @@ export type RunnerControlSessionView = {
   readonly turnWorking: boolean;
   readonly orgId?: string;
   readonly env?: NodeJS.ProcessEnv;
+  acpSessionId?: string | null;
+  closeAcp?: (() => Promise<void>) | null;
+  cancelAcp?: (() => Promise<void>) | null;
+  lastCheckpointId?: string | null;
 };
 
 export type RunnerControlGitConfigRefusal = {
@@ -157,6 +191,10 @@ export const RUNNER_CONTROL_SECRET_PATTERNS: ReadonlyArray<{
   },
 ];
 
+export function newRunnerCheckpointId(): string {
+  return `ckpt_${randomBytes(6).toString("hex")}`;
+}
+
 export function newControlRequestId(): string {
   return `ctrl_${randomBytes(8).toString("hex")}`;
 }
@@ -267,6 +305,133 @@ function assertOwner(session: RunnerControlSessionView, ownerUserId: string): vo
   }
 }
 
+export type PendingTurnCheckpoint = {
+  readonly checkpointId: string;
+  readonly beforeGitRef: string;
+  readonly beforeHeadSha: string;
+  readonly anchorRef: string;
+  readonly untrackedTruncated: boolean;
+  readonly skippedPaths: readonly string[];
+  readonly preexistingUntrackedPaths: readonly string[];
+  readonly preexistingSymlinkPaths: readonly string[];
+  readonly transcriptLengthBeforeTurn: number;
+};
+
+/**
+ * Capture a real git checkpoint commit (tracked + untracked file contents via a
+ * temporary GIT_INDEX_FILE) before the turn runs. Returns `null` when the thread
+ * has no git repository / stored worktree record — never stores an empty checkpoint.
+ */
+export function beginRunnerTurnCheckpoint(
+  session: RunnerControlSessionView,
+  env: NodeJS.ProcessEnv,
+  options?: { readonly maxUntrackedBytes?: number }
+): PendingTurnCheckpoint | null {
+  const record = resolveStoredWorktreeRecordOrNull({
+    sessionId: session.sessionId,
+    workspaceRoot: session.workspaceRoot,
+    env,
+  });
+  if (!record) return null;
+
+  const checkpointId = newRunnerCheckpointId();
+  const transcriptLengthBeforeTurn = readThreadTranscript(session.sessionId, env).length;
+  const captured = captureGitCheckpointCommit(record, {
+    env,
+    maxUntrackedBytes: options?.maxUntrackedBytes,
+  });
+  // Anchor non-HEAD checkpoint commits immediately; clean HEAD checkpoints are
+  // anchored on turn finish to avoid extra git spawns before acp.prompt.
+  const anchorRef =
+    captured.commitHash !== captured.headSha
+      ? anchorGitCheckpointRef(record, checkpointId, captured.commitHash, env)
+      : "";
+
+  rememberRunnerCheckpoint({
+    sessionId: session.sessionId,
+    checkpointId,
+    beforeGitRef: captured.commitHash,
+    beforeHeadSha: captured.headSha,
+    anchorRef: anchorRef || null,
+    untrackedTruncated: captured.untrackedTruncated,
+    skippedPaths: captured.skippedPaths,
+    preexistingUntrackedPaths: captured.preexistingUntrackedPaths,
+    preexistingSymlinkPaths: captured.preexistingSymlinkPaths,
+    transcriptLengthBeforeTurn,
+    at: new Date().toISOString(),
+    messageId: null,
+    env,
+  });
+
+  return {
+    checkpointId,
+    beforeGitRef: captured.commitHash,
+    beforeHeadSha: captured.headSha,
+    anchorRef,
+    untrackedTruncated: captured.untrackedTruncated,
+    skippedPaths: captured.skippedPaths,
+    preexistingUntrackedPaths: captured.preexistingUntrackedPaths,
+    preexistingSymlinkPaths: captured.preexistingSymlinkPaths,
+    transcriptLengthBeforeTurn,
+  };
+}
+
+export function finishRunnerTurnCheckpoint(input: {
+  readonly session: RunnerControlSessionView;
+  readonly pending: PendingTurnCheckpoint | null;
+  readonly changeCount: number;
+  readonly changesTruncated: boolean;
+  readonly messageId: string | null;
+  readonly env: NodeJS.ProcessEnv;
+}): CheckpointCreatedRunnerEvent | null {
+  if (!input.pending) return null;
+  const pending = input.pending;
+  let anchorRef: string | null = pending.anchorRef || null;
+  if (!anchorRef) {
+    const record = resolveStoredWorktreeRecordOrNull({
+      sessionId: input.session.sessionId,
+      workspaceRoot: input.session.workspaceRoot,
+      env: input.env,
+    });
+    if (record) {
+      anchorRef = anchorGitCheckpointRef(
+        record,
+        pending.checkpointId,
+        pending.beforeGitRef,
+        input.env
+      );
+    }
+  }
+  rememberRunnerCheckpoint({
+    sessionId: input.session.sessionId,
+    checkpointId: pending.checkpointId,
+    beforeGitRef: pending.beforeGitRef,
+    beforeHeadSha: pending.beforeHeadSha,
+    anchorRef,
+    untrackedTruncated: pending.untrackedTruncated,
+    skippedPaths: pending.skippedPaths,
+    preexistingUntrackedPaths: pending.preexistingUntrackedPaths,
+    preexistingSymlinkPaths: pending.preexistingSymlinkPaths,
+    transcriptLengthBeforeTurn: pending.transcriptLengthBeforeTurn,
+    at: new Date().toISOString(),
+    messageId: input.messageId,
+    env: input.env,
+  });
+  return {
+    type: "checkpoint.created",
+    checkpointId: pending.checkpointId,
+    messageId: input.messageId,
+    changeCount: input.changeCount,
+    changesTruncated: input.changesTruncated,
+    ...(pending.untrackedTruncated
+      ? {
+          untrackedTruncated: true,
+          skippedPaths: [...pending.skippedPaths],
+        }
+      : {}),
+  };
+}
+
 async function listFiles(
   session: RunnerControlSessionView,
   command: WorkspaceFilesListControlCommand
@@ -349,13 +514,14 @@ function acceptGitConfig(
   ownerUserId: string,
   command: GitAcceptConfigControlCommand,
   requestId: string,
-  meta: RunnerControlEnvelopeMeta
+  meta: RunnerControlEnvelopeMeta,
+  fallbackEnv: NodeJS.ProcessEnv
 ): ControlResultRunnerEvent {
   const expectedConfigHash = command.expectedConfigHash.trim();
   if (!expectedConfigHash) {
     throw new Error("expectedConfigHash is required to accept git config changes.");
   }
-  const env = session.env ?? process.env;
+  const env = session.env ?? fallbackEnv;
   const accepted = acceptSessionWorktreeGitConfig({
     sessionId: session.sessionId,
     ownerUserId,
@@ -386,6 +552,132 @@ function acceptGitConfig(
   );
 }
 
+function previewCheckpoint(
+  session: RunnerControlSessionView,
+  checkpointId: string,
+  env: NodeJS.ProcessEnv
+): RunnerRewindPreviewResult {
+  if (!isRunnerCheckpointId(checkpointId)) throw new Error("Invalid checkpoint id.");
+  const row = getRunnerCheckpoint(session.sessionId, checkpointId, env);
+  if (!row) throw new Error("Checkpoint not found on this computer.");
+  const record = requireStoredWorktreeRecord({
+    sessionId: session.sessionId,
+    workspaceRoot: session.workspaceRoot,
+    env,
+  });
+  return previewGitCheckpointRewind(record, {
+    checkpointId: row.checkpointId,
+    checkpointCommit: row.beforeGitRef,
+    anchorRef: row.anchorRef,
+    untrackedTruncated: row.untrackedTruncated,
+    skippedPaths: row.skippedPaths,
+    preexistingUntrackedPaths: row.preexistingUntrackedPaths,
+    preexistingSymlinkPaths: row.preexistingSymlinkPaths,
+    env,
+  });
+}
+
+async function rewindCheckpoint(
+  session: RunnerControlSessionView,
+  checkpointId: string,
+  env: NodeJS.ProcessEnv
+): Promise<{
+  readonly paths: readonly string[];
+  readonly sessionReset: true;
+  readonly untrackedTruncated: boolean;
+  readonly skippedPaths: readonly string[];
+}> {
+  if (session.turnWorking) {
+    throw new Error("Stop the turn before rewinding.");
+  }
+  if (!isRunnerCheckpointId(checkpointId)) throw new Error("Invalid checkpoint id.");
+  const row = getRunnerCheckpoint(session.sessionId, checkpointId, env);
+  if (!row) throw new Error("Checkpoint not found on this computer.");
+  const record = requireStoredWorktreeRecord({
+    sessionId: session.sessionId,
+    workspaceRoot: session.workspaceRoot,
+    env,
+  });
+
+  const applied = applyGitCheckpointCommit(record, {
+    checkpointId: row.checkpointId,
+    checkpointCommit: row.beforeGitRef,
+    beforeHeadSha: row.beforeHeadSha,
+    anchorRef: row.anchorRef,
+    skippedPaths: row.skippedPaths,
+    preexistingUntrackedPaths: row.preexistingUntrackedPaths,
+    preexistingSymlinkPaths: row.preexistingSymlinkPaths,
+    env,
+  });
+
+  // Reset live and persisted ACP session so the next turn starts a fresh ACP
+  // session with only the shortened conversation history.
+  if (session.closeAcp) {
+    await session.closeAcp().catch(() => undefined);
+  }
+  session.closeAcp = null;
+  session.cancelAcp = null;
+  session.acpSessionId = null;
+  clearThreadAcpSessionId(session.sessionId, env);
+  truncateThreadTranscript(session.sessionId, row.transcriptLengthBeforeTurn, env);
+
+  const pruned = pruneRunnerCheckpointsFrom(session.sessionId, checkpointId, env);
+  for (const removedId of pruned.removedIds) {
+    deleteGitCheckpointRef(record, removedId, env);
+  }
+  session.lastCheckpointId = pruned.previousCheckpointId;
+
+  const startCommit = readSessionStartCommit({
+    sessionId: session.sessionId,
+    worktree: session.workspaceRoot,
+    env,
+  });
+  const afterDiff = diffSessionWorktree(session.workspaceRoot, startCommit, env, session.sessionId);
+  rememberThreadChangePaths(
+    session.sessionId,
+    afterDiff.changes.map((change) => change.path),
+    env
+  );
+
+  return {
+    paths: applied.paths,
+    sessionReset: true,
+    untrackedTruncated: row.untrackedTruncated,
+    skippedPaths: row.skippedPaths,
+  };
+}
+
+function workspaceDiff(
+  session: RunnerControlSessionView,
+  command: WorkspaceDiffControlCommand,
+  env: NodeJS.ProcessEnv
+): { readonly changes: readonly RunnerGitChange[]; readonly truncated: boolean } {
+  const record = requireStoredWorktreeRecord({
+    sessionId: session.sessionId,
+    workspaceRoot: session.workspaceRoot,
+    env,
+  });
+  const scope = command.scope;
+  const hideWhitespace = command.hideWhitespace === true;
+  if (scope === "uncommitted") {
+    const result = diffGitUnstaged(record, { env, hideWhitespace });
+    return { changes: result.changes, truncated: result.truncated };
+  }
+  if (scope === "branch") {
+    const result = diffGitBranch(record, { sessionId: session.sessionId, env, hideWhitespace });
+    return { changes: result.changes, truncated: result.truncated };
+  }
+  const checkpointId = command.checkpointId?.trim() ?? session.lastCheckpointId?.trim() ?? "";
+  if (!checkpointId) throw new Error("checkpointId is required for turn diff.");
+  const row = getRunnerCheckpoint(session.sessionId, checkpointId, env);
+  if (!row) throw new Error("Checkpoint not found on this computer.");
+  const result = diffAgainstGitCheckpoint(record, row.beforeGitRef, {
+    env,
+    hideWhitespace,
+  });
+  return { changes: result.changes, truncated: result.truncated };
+}
+
 export async function handleRunnerControlInvoke(
   session: RunnerControlSessionView,
   event: ControlInvokeConsoleEvent,
@@ -393,7 +685,8 @@ export async function handleRunnerControlInvoke(
     sessionId: session.sessionId,
     seq: 1,
     at: new Date().toISOString(),
-  }
+  },
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<ControlResultRunnerEvent> {
   const { requestId, ownerUserId, ttlRemainingMs, command } = event;
   try {
@@ -425,7 +718,21 @@ export async function handleRunnerControlInvoke(
       case "workspace.file.write":
         return buildSuccessResult(requestId, await writeFile(session, command), meta);
       case "git.accept_config":
-        return acceptGitConfig(session, ownerUserId, command, requestId, meta);
+        return acceptGitConfig(session, ownerUserId, command, requestId, meta, env);
+      case "checkpoint.preview":
+        return buildSuccessResult(
+          requestId,
+          previewCheckpoint(session, command.checkpointId, env),
+          meta
+        );
+      case "checkpoint.rewind":
+        return buildSuccessResult(
+          requestId,
+          await rewindCheckpoint(session, command.checkpointId, env),
+          meta
+        );
+      case "workspace.diff":
+        return buildSuccessResult(requestId, workspaceDiff(session, command, env), meta);
       default:
         return controlErrorResult(requestId, "Unsupported control command.");
     }

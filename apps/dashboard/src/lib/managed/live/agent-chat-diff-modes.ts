@@ -10,6 +10,11 @@ import { dirname, join } from "node:path";
 import { Effect } from "effect";
 
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
+import { invokeRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-control";
+import {
+  HostedExecutionBlockedError,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
 import {
   captureWorkspaceSnapshot,
   deserializeWorkspaceSnapshot,
@@ -170,15 +175,74 @@ export const listAgentChatDiffEffect = (input: {
   readonly checkpointRef?: string | null;
   readonly hideWhitespace?: boolean;
   readonly personOnly?: boolean;
+  readonly actorUserId?: string | null;
+  readonly runnerTimeoutMs?: number;
+  readonly runnerPollIntervalMs?: number;
 }): Effect.Effect<AgentChatDiffModeResult, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const session = yield* getAgentChatSessionEffect({
       id: input.sessionId,
       orgId: input.orgId,
-      env: input.env,
+      env,
     });
     if (!session) {
+      if (
+        isHostedExecutionBlocked(env) &&
+        (input.scope === "branch" || input.scope === "unstaged")
+      ) {
+        return yield* Effect.fail(
+          new HostedExecutionBlockedError({ operation: "listAgentChatDiff" })
+        );
+      }
       return yield* Effect.fail(new Error("Session not found"));
+    }
+
+    if (isHostedExecutionBlocked(env)) {
+      if (!session.runnerId?.trim()) {
+        if (input.scope === "branch" || input.scope === "unstaged") {
+          return yield* Effect.fail(
+            new HostedExecutionBlockedError({ operation: "listAgentChatDiff" })
+          );
+        }
+      } else {
+        const scope =
+          input.scope === "unstaged"
+            ? ("uncommitted" as const)
+            : input.scope === "branch"
+              ? ("branch" as const)
+              : ("turn" as const);
+        const payload = (yield* invokeRunnerControlEffect({
+          orgId: input.orgId ?? "",
+          session,
+          actorUserId: input.actorUserId?.trim() ?? "",
+          command: {
+            kind: "workspace.diff",
+            scope,
+            ...(input.checkpointRef?.trim() ? { checkpointId: input.checkpointRef.trim() } : {}),
+            ...(input.hideWhitespace ? { hideWhitespace: true } : {}),
+          },
+          env,
+          timeoutMs: input.runnerTimeoutMs,
+          pollIntervalMs: input.runnerPollIntervalMs,
+        })) as { changes?: AgentChatChange[]; truncated?: boolean };
+        const raw = Array.isArray(payload?.changes) ? payload.changes : [];
+        let normalized = raw.map((row) => normalizeAgentChatChange(row));
+        if (input.personOnly) {
+          normalized = normalized.filter((row) => row.authoredBy === "person");
+        }
+        if (input.hideWhitespace) {
+          normalized = normalized.map((row) =>
+            row.kind === "text" ? { ...row, diff: hideWhitespaceInDiff(row.diff) } : row
+          );
+        }
+        return {
+          scope: input.scope,
+          changes: normalized,
+          truncated: payload?.truncated === true,
+          fallbackNote: null,
+        };
+      }
     }
 
     let changes: readonly AgentChatChange[] = [];

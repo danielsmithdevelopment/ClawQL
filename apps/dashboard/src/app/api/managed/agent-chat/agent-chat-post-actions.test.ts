@@ -34,6 +34,7 @@ const PREVIOUSLY_ACCEPTED_ACTIONS = [
   "delete_session",
   "fork_session",
   "delegate_session",
+  "preview_revert_turn",
   "revert_turn",
   "stop_turn",
   "approve_challenge",
