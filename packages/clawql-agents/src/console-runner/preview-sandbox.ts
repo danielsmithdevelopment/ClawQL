@@ -147,19 +147,30 @@ function normalizePorts(ports?: readonly number[]): readonly number[] {
  * - Denies ALL network access except loopback (`localhost`) on this computer.
  *
  * NOTE: macOS Seatbelt network rules are fixed at Chromium launch time and cannot be
- * hot-reloaded when a dev server starts later on a new port. Therefore, the dynamic
- * per-session request filter in `HostedBrowserSession` (`hostedBrowserRequestAllowed`
- * with dynamically updated `allowedLoopbackPorts` across main page, subframes, popups,
- * and workers) is the primary control for per-worktree loopback port isolation.
+ * hot-reloaded when a dev server starts later on a new port. Therefore, the per-preview
+ * local HTTP+CONNECT loopback proxy (`createPreviewLoopbackProxy`) plus WebRTC
+ * non-proxied-UDP disablement (`--webrtc-ip-handling-policy=disable_non_proxied_udp`)
+ * is the primary cross-protocol control (covering HTTP, WebSocket, and WebRTC across
+ * main page, subframes, popups, and Web/Service Workers), backed by the CDP Fetch
+ * request filter and OS/Seatbelt sandbox as defense-in-depth layers.
  */
 export function buildPreviewBrowserSeatbeltProfile(input: {
   readonly profileDir: string;
   readonly homeDir?: string;
   readonly allowedLoopbackPorts?: readonly number[];
+  /** Local loopback preview proxy port to allow alongside `allowedLoopbackPorts`. */
+  readonly proxyPort?: number;
 }): string {
   const profileAbs = canonicalizeSeatbeltPath(input.profileDir);
   const realHome = canonicalizeSeatbeltPath(input.homeDir ?? homedir());
-  const ports = normalizePorts(input.allowedLoopbackPorts);
+  const rawPorts: number[] = [];
+  if (input.allowedLoopbackPorts) {
+    rawPorts.push(...input.allowedLoopbackPorts);
+  }
+  if (input.proxyPort !== undefined) {
+    rawPorts.push(input.proxyPort);
+  }
+  const ports = normalizePorts(rawPorts);
 
   const deniedReads = PREVIEW_SEATBELT_DENIED_HOME_SUBPATHS.map((rel) => {
     const full = escapeSeatbeltLiteral(join(realHome, rel));
@@ -214,6 +225,7 @@ export function resolvePreviewBrowserSandboxPlan(input: {
   readonly profileDir: string;
   readonly homeDir?: string;
   readonly allowedLoopbackPorts?: readonly number[];
+  readonly proxyPort?: number;
   readonly platform?: NodeJS.Platform;
   readonly sandboxExecAvailable?: boolean;
   readonly outerWrapper?: PreviewBrowserSandboxWrapper | null;
@@ -257,6 +269,7 @@ export function resolvePreviewBrowserSandboxPlan(input: {
       profileDir: input.profileDir,
       homeDir: input.homeDir,
       allowedLoopbackPorts: input.allowedLoopbackPorts,
+      proxyPort: input.proxyPort,
     });
     return {
       allowed: true,

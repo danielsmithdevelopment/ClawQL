@@ -183,6 +183,8 @@ export {
   isMacOsSandboxExecAvailable,
   resolvePreviewBrowserSandboxPlan,
 } from "./preview-sandbox.js";
+export { createPreviewLoopbackProxy, parseProxyAuthority } from "./preview-proxy.js";
+export type { PreviewLoopbackProxy, PreviewLoopbackProxyOptions } from "./preview-proxy.js";
 export type {
   PreviewBrowserCommandSpec,
   PreviewBrowserSandboxMode,

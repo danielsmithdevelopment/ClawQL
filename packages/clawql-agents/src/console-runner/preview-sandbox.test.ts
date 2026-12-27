@@ -109,7 +109,29 @@ describe("T42d preview browser sandbox policy and invariant", () => {
     }
   });
 
-  it("Mac check script invokes the real shipped resolveHostedChromiumPath() and buildPreviewBrowserSeatbeltProfile()", () => {
+  it("allows connecting strictly to localhost:<proxyPort> when proxyPort is passed to buildPreviewBrowserSeatbeltProfile", () => {
+    const profile = buildPreviewBrowserSeatbeltProfile({
+      profileDir: "/Users/alice/.ClawQL/runner/preview-profiles/p-proxy",
+      homeDir: "/Users/alice",
+      proxyPort: 49123,
+    });
+    expect(profile).toContain("(deny network*)");
+    expect(profile).toContain('(allow network-outbound (remote tcp "localhost:49123"))');
+    expect(profile).not.toContain('(allow network-outbound (remote ip "localhost:*"))');
+    expect(profile).not.toContain("127.0.0.1");
+
+    const combined = buildPreviewBrowserSeatbeltProfile({
+      profileDir: "/Users/alice/.ClawQL/runner/preview-profiles/p-proxy",
+      homeDir: "/Users/alice",
+      allowedLoopbackPorts: [3000],
+      proxyPort: 49123,
+    });
+    expect(combined).toContain('(allow network-outbound (remote tcp "localhost:3000"))');
+    expect(combined).toContain('(allow network-outbound (remote tcp "localhost:49123"))');
+    expect(combined).not.toContain('(allow network-outbound (remote ip "localhost:*"))');
+  });
+
+  it("Mac check script invokes the real shipped resolveHostedChromiumPath(), buildPreviewBrowserSeatbeltProfile(), and createPreviewLoopbackProxy()", () => {
     const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../../../..");
     const script = readFileSync(
       join(repoRoot, "scripts/ops/ontologiql-preview-mac-check.sh"),
@@ -117,9 +139,12 @@ describe("T42d preview browser sandbox policy and invariant", () => {
     );
     expect(script).toContain("resolveHostedChromiumPath");
     expect(script).toContain("buildPreviewBrowserSeatbeltProfile");
+    expect(script).toContain("createPreviewLoopbackProxy");
     expect(script).toContain("UNLISTED_PORT");
+    expect(script).toContain("PROXY_PORT");
     expect(script).toContain("1.1.1.1");
     expect(script).not.toContain("(deny file-write*)");
+    expect(script).not.toContain("--no-proxy-server");
     expect(script).not.toContain('"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"');
   });
 

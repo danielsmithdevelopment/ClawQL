@@ -14,6 +14,11 @@ import { delimiter, join } from "node:path";
 import { Context, Effect, Layer } from "effect";
 
 import {
+  createPreviewLoopbackProxy,
+  type PreviewLoopbackProxy,
+  type PreviewLoopbackProxyOptions,
+} from "./preview-proxy.js";
+import {
   assertPreviewBrowserSandboxInvariant,
   resolvePreviewBrowserSandboxPlan,
   type PreviewBrowserSandboxMode,
@@ -104,12 +109,15 @@ function normalizeAllowedLoopbackPorts(ports: readonly number[]): Set<number> {
 }
 
 /**
- * Request filter enforced across the main page, subframes, popups, and Web/Service Workers.
+ * Defense-in-depth CDP Fetch request filter enforced across the main page,
+ * subframes, popups, and Web/Service Workers.
  *
- * NOTE: macOS Seatbelt network rules are fixed at Chromium launch time, so this dynamic
- * CDP `Fetch` request filter with per-worktree `allowedLoopbackPorts` is the primary
- * control preventing a preview page (or its popups/workers) from reaching unrelated local
- * ports (databases, Ollama, other projects) on the customer's computer.
+ * NOTE: Because CDP Fetch does not observe WebSocket (`ws://`) or WebRTC STUN
+ * traffic and macOS Seatbelt network rules are fixed at Chromium launch, the
+ * per-preview local HTTP+CONNECT loopback proxy (`createPreviewLoopbackProxy`)
+ * combined with `--webrtc-ip-handling-policy=disable_non_proxied_udp` is the
+ * primary cross-protocol control for per-worktree loopback port isolation,
+ * backed by this CDP Fetch filter and OS/Seatbelt sandbox as defense-in-depth.
  */
 export function hostedBrowserRequestAllowed(
   raw: string,
@@ -177,6 +185,8 @@ export type HostedBrowserStartOptions = {
   readonly sandboxExecAvailable?: boolean;
   readonly browserSandboxAvailable?: boolean;
   readonly viewport?: { readonly width: number; readonly height: number };
+  /** Test hook to override local loopback proxy creation (e.g. simulate bind failure). */
+  readonly createProxy?: (options: PreviewLoopbackProxyOptions) => Promise<PreviewLoopbackProxy>;
 };
 
 export type HostedBrowserCapture = {
@@ -481,6 +491,7 @@ export class HostedBrowserSession {
   private child: ChildProcess | null = null;
   private cdp: CdpClient | null = null;
   private browserCdp: CdpClient | null = null;
+  private proxy: PreviewLoopbackProxy | null = null;
   private profileDir: string | null = null;
   private unavailableReason: string | null = null;
   private currentSandboxMode: PreviewBrowserSandboxMode = "browser_sandbox";
@@ -508,9 +519,18 @@ export class HostedBrowserSession {
     return this.currentSandboxMode;
   }
 
-  /** Dynamically update the allowed loopback ports enforced by the CDP Fetch request filter. */
+  get proxyPort(): number | null {
+    return this.proxy?.port ?? null;
+  }
+
+  /**
+   * Dynamically update the allowed loopback ports enforced by BOTH the per-preview
+   * local HTTP+CONNECT proxy and the CDP Fetch defense-in-depth filter, and
+   * immediately close any open proxied sockets targeting removed ports.
+   */
   setAllowedLoopbackPorts(ports: readonly number[]): void {
     this.allowedLoopbackPorts = normalizeAllowedLoopbackPorts(ports);
+    this.proxy?.pruneDisallowedConnections();
   }
 
   getAllowedLoopbackPorts(): readonly number[] | null {
@@ -543,7 +563,8 @@ export class HostedBrowserSession {
         "platform" in envOrOptions ||
         "sandboxExecAvailable" in envOrOptions ||
         "browserSandboxAvailable" in envOrOptions ||
-        "viewport" in envOrOptions);
+        "viewport" in envOrOptions ||
+        "createProxy" in envOrOptions);
     const startOpts: HostedBrowserStartOptions = isStartOptions
       ? (envOrOptions as HostedBrowserStartOptions)
       : { env: envOrOptions as NodeJS.ProcessEnv };
@@ -594,13 +615,31 @@ export class HostedBrowserSession {
     ]);
 
     const realHome = env.HOME?.trim() || homedir();
+    // Start the per-preview local HTTP+CONNECT loopback proxy BEFORE launching Chromium.
+    // Fail closed if the proxy cannot start so Chromium never launches unproxied!
+    const buildProxy = startOpts.createProxy ?? createPreviewLoopbackProxy;
+    let proxy: PreviewLoopbackProxy;
+    try {
+      proxy = await buildProxy({
+        getAllowedPorts: () => this.allowedLoopbackPorts,
+      });
+    } catch {
+      this.unavailableReason = BROWSER_UNAVAILABLE_MESSAGE;
+      await this.close();
+      this.unavailableReason = BROWSER_UNAVAILABLE_MESSAGE;
+      return this.status();
+    }
+    this.proxy = proxy;
+
     // macOS Seatbelt network rules are fixed at Chromium launch time, so Seatbelt restricts
-    // network egress strictly to loopback (`localhost:*`) while the dynamic CDP Fetch request
-    // filter (`this.allowedLoopbackPorts`) enforces per-worktree loopback port isolation across
-    // the main page, subframes, popups, and Web/Service Workers as dev servers come and go.
+    // network egress strictly to loopback (`localhost:*`) while the per-preview local
+    // HTTP+CONNECT loopback proxy + WebRTC non-proxied-UDP disablement is the primary
+    // cross-protocol control (HTTP, WebSocket, WebRTC across pages, popups, and workers),
+    // backed by the CDP Fetch filter and OS sandbox as defense-in-depth.
     const sandboxPlan = resolvePreviewBrowserSandboxPlan({
       profileDir,
       homeDir: realHome,
+      proxyPort: proxy.port,
       platform: startOpts.platform,
       sandboxExecAvailable: startOpts.sandboxExecAvailable,
       outerWrapper: startOpts.outerSandbox ?? null,
@@ -625,7 +664,10 @@ export class HostedBrowserSession {
       "--disable-background-networking",
       "--disable-sync",
       "--disable-extensions",
-      "--no-proxy-server",
+      `--proxy-server=${proxy.url}`,
+      "--proxy-bypass-list=<-loopback>",
+      "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+      "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       "--password-store=basic",
       "--use-mock-keychain",
       `--host-resolver-rules=${HOSTED_BROWSER_RESOLVER_RULES}`,
@@ -1058,6 +1100,11 @@ export class HostedBrowserSession {
     this.cdp = null;
     this.browserCdp?.close();
     this.browserCdp = null;
+    const proxy = this.proxy;
+    this.proxy = null;
+    if (proxy) {
+      await proxy.close().catch(() => undefined);
+    }
     const child = this.child;
     this.child = null;
     if (child) {
