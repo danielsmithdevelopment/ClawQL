@@ -23,6 +23,11 @@ on:
         required: false
         type: string
         default: ""
+      backup_image_digest:
+        description: "Optional pre-built ghcr.io/danielsmithdevelopment/clawql-backup digest (sha256:...). Leave empty to build from this commit."
+        required: false
+        type: string
+        default: ""
       deploy_target:
         description: "Target: staging (default), staging-and-production (staging then gated production promotion on main), or production-rollback (requires both digests on main)."
         required: false
@@ -43,6 +48,7 @@ permissions:
 env:
   DASHBOARD_IMAGE_NAME: ghcr.io/danielsmithdevelopment/clawql-dashboard
   GATEWAY_IMAGE_NAME: ghcr.io/danielsmithdevelopment/clawql-mcp
+  BACKUP_IMAGE_NAME: ghcr.io/danielsmithdevelopment/clawql-backup
   TRIVY_SCAN_IMAGE: ghcr.io/aquasecurity/trivy:0.59.1
   # Align Cosign verify gate with docker-publish.yml and Kyverno verifyImages.
   COSIGN_VERIFY_CERT_IDENTITY_REGEXP: "^https://github.com/${{ github.repository }}/.*"
@@ -59,12 +65,14 @@ jobs:
       mode: ${{ steps.validate.outputs.mode }}
       console_digest: ${{ steps.validate.outputs.console_digest }}
       gateway_digest: ${{ steps.validate.outputs.gateway_digest }}
+      backup_digest: ${{ steps.validate.outputs.backup_digest }}
     steps:
       - name: Validate workflow inputs
         id: validate
         env:
           IMAGE_DIGEST: ${{ inputs.image_digest }}
           GATEWAY_IMAGE_DIGEST: ${{ inputs.gateway_image_digest }}
+          BACKUP_IMAGE_DIGEST: ${{ inputs.backup_image_digest }}
           DEPLOY_TARGET: ${{ inputs.deploy_target }}
         run: |
           set -euo pipefail
@@ -82,6 +90,10 @@ jobs:
             echo "::error::image_digest and gateway_image_digest must both be set together (or leave both empty to build from this commit)" >&2
             exit 1
           fi
+          if [ -n "${BACKUP_IMAGE_DIGEST}" ] && [[ ! "${BACKUP_IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::backup_image_digest must match ^sha256:[0-9a-f]{64}$" >&2
+            exit 1
+          fi
           if [ -n "${IMAGE_DIGEST}" ]; then
             if [[ ! "${IMAGE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "::error::image_digest must match ^sha256:[0-9a-f]{64}$" >&2
@@ -95,12 +107,14 @@ jobs:
               echo "mode=reuse"
               echo "console_digest=${IMAGE_DIGEST}"
               echo "gateway_digest=${GATEWAY_IMAGE_DIGEST}"
+              echo "backup_digest=${BACKUP_IMAGE_DIGEST}"
             } >> "$GITHUB_OUTPUT"
           else
             {
               echo "mode=build"
               echo "console_digest="
               echo "gateway_digest="
+              echo "backup_digest="
             } >> "$GITHUB_OUTPUT"
           fi
 
@@ -398,9 +412,148 @@ jobs:
             --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
+  build-backup:
+    name: Build, sign, and verify backup image
+    needs: [validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    outputs:
+      digest: ${{ steps.final.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Set up Docker Buildx
+        if: needs.validate.outputs.mode == 'build'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - name: Login to GHCR
+        if: needs.validate.outputs.mode == 'build'
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
+
+      - name: Docker metadata (backup)
+        id: meta
+        if: needs.validate.outputs.mode == 'build'
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
+        with:
+          images: ${{ env.BACKUP_IMAGE_NAME }}
+          tags: |
+            type=sha,prefix=sha-,format=short
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Install skopeo
+        if: needs.validate.outputs.mode == 'build'
+        run: sudo apt-get update && sudo apt-get install -y skopeo
+
+      - name: Build backup OCI layout (single artifact — scanned and pushed)
+        if: needs.validate.outputs.mode == 'build'
+        run: |
+          set -euo pipefail
+          DEST="${RUNNER_TEMP}/clawql-backup-oci"
+          rm -rf "${DEST}"
+          mkdir -p "${DEST}"
+          docker buildx build \
+            --file docker/Dockerfile.backup \
+            --platform linux/amd64,linux/arm64 \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --output "type=oci,tar=false,dest=${DEST}" \
+            --cache-from type=gha,scope=deploy-console-backup \
+            --cache-to type=gha,mode=max,scope=deploy-console-backup \
+            --provenance=mode=max \
+            --sbom=true \
+            .
+
+      - name: Trivy scan backup OCI layout (HIGH / CRITICAL — before registry push)
+        if: needs.validate.outputs.mode == 'build'
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/repo:ro" \
+            -v "${RUNNER_TEMP}/clawql-backup-oci:/work/oci:ro" \
+            "${TRIVY_SCAN_IMAGE}" \
+            image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --ignore-unfixed \
+            --exit-code 1 \
+            --ignorefile /repo/.trivyignore \
+            --input /work/oci
+
+      - name: Push backup OCI layout to GHCR (skopeo — same bytes Trivy scanned)
+        id: oci_push
+        if: needs.validate.outputs.mode == 'build'
+        env:
+          IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          AUTH=(--authfile "${DOCKER_CONFIG:-$HOME/.docker}/config.json")
+          SRC="oci:${RUNNER_TEMP}/clawql-backup-oci"
+          if [ -z "${IMAGE_TAGS//[$'\t\r\n ']}" ]; then
+            echo "No image tags from metadata-action" >&2
+            exit 1
+          fi
+          while IFS= read -r dest; do
+            [ -z "${dest// }" ] && continue
+            bash "${GITHUB_WORKSPACE}/scripts/ci/skopeo-copy-ghcr-retry.sh" "${SRC}" "${dest}"
+          done <<< "${IMAGE_TAGS}"
+          FIRST="$(printf '%s\n' "${IMAGE_TAGS}" | sed '/^[[:space:]]*$/d' | head -n1)"
+          DIGEST="$(skopeo inspect "${AUTH[@]}" "docker://${FIRST}" --format '{{.Digest}}')"
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Unexpected backup digest from skopeo inspect" >&2
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: v2.4.3
+
+      - name: Cosign sign backup image (keyless OIDC, recursive)
+        if: needs.validate.outputs.mode == 'build'
+        env:
+          BUILT_DIGEST: ${{ steps.oci_push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${BUILT_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid built backup digest before cosign sign" >&2
+            exit 1
+          fi
+          cosign sign --yes --recursive "${BACKUP_IMAGE_NAME}@${BUILT_DIGEST}"
+
+      - name: Resolve and verify signed backup digest
+        id: final
+        env:
+          REUSE_DIGEST: ${{ needs.validate.outputs.backup_digest }}
+          BUILT_DIGEST: ${{ steps.oci_push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          DIGEST="${REUSE_DIGEST:-${BUILT_DIGEST}}"
+          if [ -z "${DIGEST}" ]; then
+            echo "digest=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Resolved backup digest must match ^sha256:[0-9a-f]{64}$" >&2
+            exit 1
+          fi
+          cosign verify "${BACKUP_IMAGE_NAME}@${DIGEST}" \
+            --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
+            --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
   build:
     name: Verified release digests
-    needs: [build-console, build-gateway]
+    needs: [build-console, build-gateway, build-backup]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -410,6 +563,7 @@ jobs:
       digest: ${{ steps.summary.outputs.console_digest }}
       console_digest: ${{ steps.summary.outputs.console_digest }}
       gateway_digest: ${{ steps.summary.outputs.gateway_digest }}
+      backup_digest: ${{ steps.summary.outputs.backup_digest }}
       revision: ${{ steps.rev.outputs.revision }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -423,18 +577,20 @@ jobs:
       - name: Install skopeo
         run: sudo apt-get update && sudo apt-get install -y skopeo
 
-      - name: Verify console and gateway digests share the same revision
+      - name: Verify console, gateway, and backup digests share the same revision
         id: rev
         env:
           CONSOLE_DIGEST: ${{ needs.build-console.outputs.digest }}
           GATEWAY_DIGEST: ${{ needs.build-gateway.outputs.digest }}
+          BACKUP_DIGEST: ${{ needs.build-backup.outputs.digest }}
         run: bash "${GITHUB_WORKSPACE}/scripts/deploy/verify-image-revisions.sh"
 
-      - name: Record verified console and gateway digests
+      - name: Record verified console, gateway, and backup digests
         id: summary
         env:
           CONSOLE_DIGEST: ${{ needs.build-console.outputs.digest }}
           GATEWAY_DIGEST: ${{ needs.build-gateway.outputs.digest }}
+          BACKUP_DIGEST: ${{ needs.build-backup.outputs.digest }}
           VERIFIED_REVISION: ${{ steps.rev.outputs.revision }}
         run: |
           set -euo pipefail
@@ -446,9 +602,14 @@ jobs:
             echo "::error::Invalid gateway digest from build-gateway job" >&2
             exit 1
           fi
+          if [ -n "${BACKUP_DIGEST}" ] && [[ ! "${BACKUP_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid backup digest from build-backup job" >&2
+            exit 1
+          fi
           {
             echo "console_digest=${CONSOLE_DIGEST}"
             echo "gateway_digest=${GATEWAY_DIGEST}"
+            echo "backup_digest=${BACKUP_DIGEST}"
           } >> "$GITHUB_OUTPUT"
           {
             echo "### Verified image digests (same commit)"
@@ -456,6 +617,9 @@ jobs:
             echo "- **Revision:** \`${VERIFIED_REVISION}\`"
             echo "- **Console:** \`${DASHBOARD_IMAGE_NAME}@${CONSOLE_DIGEST}\`"
             echo "- **Gateway:** \`${GATEWAY_IMAGE_NAME}@${GATEWAY_DIGEST}\`"
+            if [ -n "${BACKUP_DIGEST}" ]; then
+              echo "- **Backup:** \`${BACKUP_IMAGE_NAME}@${BACKUP_DIGEST}\`"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   staging:
@@ -522,6 +686,7 @@ jobs:
           DEPLOY_ENV: staging
           DEPLOY_DIGEST: ${{ needs.build.outputs.console_digest }}
           GATEWAY_DIGEST: ${{ needs.build.outputs.gateway_digest }}
+          BACKUP_DIGEST: ${{ needs.build.outputs.backup_digest }}
           KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
           HELM_VALUES_YAML: ${{ secrets.HELM_VALUES_YAML }}
           HELM_VALUES_B64: ${{ secrets.HELM_VALUES_B64 }}
@@ -607,6 +772,7 @@ jobs:
           DEPLOY_ENV: production
           DEPLOY_DIGEST: ${{ needs.build.outputs.console_digest }}
           GATEWAY_DIGEST: ${{ needs.build.outputs.gateway_digest }}
+          BACKUP_DIGEST: ${{ needs.build.outputs.backup_digest }}
           KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
           HELM_VALUES_YAML: ${{ secrets.HELM_VALUES_YAML }}
           HELM_VALUES_B64: ${{ secrets.HELM_VALUES_B64 }}

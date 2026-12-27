@@ -6,7 +6,9 @@
  */
 
 import { unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { Cause, Effect, Exit } from "effect";
+import { inferOrgIdFromVaultRoot, recordErasedNoteTombstoneEffect } from "clawql-core";
 import type { Named, PrincipalId, VaultPath } from "clawql-gdp";
 import {
   eraseAuthorizedEffect,
@@ -44,6 +46,8 @@ import { memoryGitBackendEnabled } from "../vault/git-backend.js";
 export type MemoryEraseInput = {
   /** Vault-relative path, e.g. Memory/eng/note.md */
   path: string;
+  /** Optional vault-relative original document path, e.g. Documents/<sha256>.pdf */
+  originalRelPath?: string;
   correlationId?: string;
 };
 
@@ -350,6 +354,28 @@ export function executeMemoryEraseCoreEffect(
     }
     const rel = pathExit.value;
 
+    // T32 step 4: record the durable backup erasure tombstone BEFORE deleting the
+    // note or any derived store. Fail closed if recording fails so the note stays intact.
+    const configuredTombstonesPath = process.env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
+    const resolvedTombstonesPath = configuredTombstonesPath
+      ? undefined
+      : join(vault, ".clawql", "backup-erasure-tombstones.json");
+    const preTombstoneExit = yield* Effect.exit(
+      recordErasedNoteTombstoneEffect({
+        orgId: inferOrgIdFromVaultRoot(vault),
+        notePath: rel,
+        originalRelPath: input.originalRelPath,
+        reason: "memory_erase",
+        tombstonesPath: resolvedTombstonesPath,
+      })
+    );
+    if (Exit.isFailure(preTombstoneExit)) {
+      return {
+        ok: false,
+        error: causeMessage(preTombstoneExit.cause),
+      };
+    }
+
     const state: EraseLockState = {
       vaultErased: false,
       cryptoKeyDestroyed: false,
@@ -399,13 +425,44 @@ export function executeMemoryEraseCoreEffect(
     }
 
     // Audit 4.07: tombstone so home-sync pull deletes the note instead of restoring it.
-    yield* Effect.exit(
+    const syncTombstoneExit = yield* Effect.exit(
       appendErasureTombstoneEffect(vault, {
         path: rel,
         pathId: state.pathId,
         contentHash: state.contentHash,
       })
     );
+    if (Exit.isFailure(syncTombstoneExit)) {
+      return {
+        ok: false,
+        pathId: state.pathId,
+        contentHash: state.contentHash,
+        noteId: state.noteId,
+        error: causeMessage(syncTombstoneExit.cause),
+      };
+    }
+
+    // Enrich the pre-recorded backup erasure tombstone with pathId & contentHash (fail closed).
+    const postTombstoneExit = yield* Effect.exit(
+      recordErasedNoteTombstoneEffect({
+        orgId: inferOrgIdFromVaultRoot(vault),
+        notePath: rel,
+        originalRelPath: input.originalRelPath,
+        pathId: state.pathId,
+        contentHash: state.contentHash,
+        reason: "memory_erase",
+        tombstonesPath: resolvedTombstonesPath,
+      })
+    );
+    if (Exit.isFailure(postTombstoneExit)) {
+      return {
+        ok: false,
+        pathId: state.pathId,
+        contentHash: state.contentHash,
+        noteId: state.noteId,
+        error: causeMessage(postTombstoneExit.cause),
+      };
+    }
 
     // U3: only claim ciphertext-only history when every git blob was an envelope.
     const gitHistoryRetainsCiphertextOnly =
