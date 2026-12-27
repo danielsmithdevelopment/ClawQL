@@ -98,6 +98,23 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
       await mkdir(join(restoredHome, "orgs", "org_gone", "Memory", "uploads"), {
         recursive: true,
       });
+      await mkdir(join(restoredHome, "orgs", "org_gone", "Auth", "document-jobs"), {
+        recursive: true,
+      });
+      await mkdir(join(restoredHome, "orgs", "org_gone", "Documents", ".staging"), {
+        recursive: true,
+      });
+      await mkdir(
+        join(
+          restoredHome,
+          "orgs",
+          "org_gone",
+          "Documents",
+          "pages",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ),
+        { recursive: true }
+      );
 
       await writeFile(
         join(restoredHome, "orgs", "org_keep", "Memory", "uploads", "surviving.md"),
@@ -117,6 +134,40 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
       await writeFile(
         join(restoredHome, "orgs", "org_gone", "Memory", "uploads", "gone-org-note.md"),
         "# Gone Org\n",
+        "utf8"
+      );
+      await writeFile(
+        join(restoredHome, "orgs", "org_gone", "Auth", "document-jobs", "job_gone.json"),
+        '{"id":"job_gone"}\n',
+        "utf8"
+      );
+      await writeFile(
+        join(
+          restoredHome,
+          "orgs",
+          "org_gone",
+          "Documents",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.pdf"
+        ),
+        "%PDF gone\n",
+        "utf8"
+      );
+      await writeFile(
+        join(restoredHome, "orgs", "org_gone", "Documents", ".staging", "staged.bin"),
+        "STAGED_GONE",
+        "utf8"
+      );
+      await writeFile(
+        join(
+          restoredHome,
+          "orgs",
+          "org_gone",
+          "Documents",
+          "pages",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "page-1.png"
+        ),
+        "PNG_GONE_PAGE",
         "utf8"
       );
 
@@ -157,8 +208,74 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
         { version: 2, sessionIds: ["acs_gone_1"] },
         { env }
       );
+      // Terminal output, chunks, and org-scoped cleanup marker for org_gone
+      await writeJsonObjectFileAtomic(
+        join(
+          restoredHome,
+          "orgs",
+          "org_gone",
+          "Dashboard",
+          "agent-chat-terminals",
+          "acs_gone.json"
+        ),
+        { version: 1, sessionId: "acs_gone", status: "open" },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(
+          restoredHome,
+          "orgs",
+          "org_gone",
+          "Dashboard",
+          "agent-chat-terminal-chunks",
+          "acs_gone",
+          "00000001.json"
+        ),
+        { version: 1, seq: 1, data: "secret terminal output" },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(
+          restoredHome,
+          "orgs",
+          "org_gone",
+          "Dashboard",
+          "agent-chat-terminal-cleanup",
+          "acs_gone.json"
+        ),
+        {
+          version: 1,
+          kind: "agent-chat-terminal-cleanup",
+          orgId: "org_gone",
+          sessionId: "acs_gone",
+          deletedAt: new Date().toISOString(),
+        },
+        { env }
+      );
 
-      // System-scoped rows referencing both orgs
+      // System-scoped rows referencing both orgs (including Dashboard/agent-chat-terminal-cleanup-index/* at org_id IS NULL)
+      await writeJsonObjectFileAtomic(
+        join(restoredHome, "Dashboard", "agent-chat-terminal-cleanup-index", "acs_gone.json"),
+        {
+          version: 1,
+          kind: "agent-chat-terminal-cleanup",
+          orgId: "org_gone",
+          sessionId: "acs_gone",
+          deletedAt: new Date().toISOString(),
+        },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(restoredHome, "Dashboard", "agent-chat-terminal-cleanup-index", "acs_keep.json"),
+        {
+          version: 1,
+          kind: "agent-chat-terminal-cleanup",
+          orgId: "org_keep",
+          sessionId: "acs_keep",
+          deletedAt: new Date().toISOString(),
+        },
+        { env }
+      );
       await writeJsonObjectFileAtomic(
         join(restoredHome, "Payments", "org-credits.json"),
         {
@@ -277,6 +394,12 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
         bytes: Buffer.from("GONE_ORG_STAGING_BYTES"),
         env,
       });
+      await writePostgresDocumentStagingBytes({
+        orgId: "org_gone",
+        jobId: "job_gone_org:page:1",
+        bytes: Buffer.from("GONE_ORG_PAGE_1_BYTES"),
+        env,
+      });
 
       // Hash-chained clawql_audit_chain entries for both orgs
       await appendPostgresAuditChainRecord({
@@ -334,18 +457,38 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
       expect(report.postgresEnabled).toBe(true);
       expect(report.auditChainPreserved).toBe(true);
       expect(report.erasedOrgsApplied).toEqual(["org_gone"]);
-      expect(report.postgresOrgRowsDeleted).toBe(2);
+      expect(report.postgresOrgRowsDeleted).toBe(5);
       expect(report.postgresDocumentJobsDeleted).toBe(2);
-      expect(report.postgresDocumentStagingDeleted).toBe(3);
-      expect(report.postgresSystemRowsDeleted).toBe(1);
+      expect(report.postgresDocumentStagingDeleted).toBe(4);
+      expect(report.postgresSystemRowsDeleted).toBe(2);
       expect(report.postgresSystemRowsScrubbed).toBe(3);
 
-      // org_gone must be completely gone from clawql_state, clawql_document_jobs, clawql_document_staging, & disk
+      // org_gone must be completely gone from clawql_state (incl. terminal output/chunks/cleanup),
+      // system-level Dashboard/agent-chat-terminal-cleanup-index/*, clawql_document_jobs, clawql_document_staging, & disk
       expect(await listPostgresJsonStatePathsForOrg("org_gone", env)).toEqual([]);
       expect(await listPostgresDocumentJobs({ orgId: "org_gone", env })).toEqual([]);
       expect(
         await readPostgresDocumentStagingBytes({ orgId: "org_gone", jobId: "job_gone_org", env })
       ).toBeNull();
+      expect(
+        await readPostgresDocumentStagingBytes({
+          orgId: "org_gone",
+          jobId: "job_gone_org:page:1",
+          env,
+        })
+      ).toBeNull();
+      expect(
+        await readJsonObjectFile(
+          join(restoredHome, "Dashboard", "agent-chat-terminal-cleanup-index", "acs_gone.json"),
+          env
+        )
+      ).toBeNull();
+      expect(
+        await readJsonObjectFile(
+          join(restoredHome, "Dashboard", "agent-chat-terminal-cleanup-index", "acs_keep.json"),
+          env
+        )
+      ).not.toBeNull();
       // org_keep keeps its surviving doc job & staging (including :page:1) while its erased-note doc job & staging (including :page:1) are purged
       const keepJobs = await listPostgresDocumentJobs({ orgId: "org_keep", env });
       expect(keepJobs.map((j) => j.id)).toEqual(["job_keep_survive"]);

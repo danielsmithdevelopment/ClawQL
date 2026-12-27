@@ -11,10 +11,13 @@ import {
   OrgIdPathError,
   deletePostgresOrgStateRows,
   recordErasedOrgTombstoneEffect,
+  removeDiskTerminalCleanupIndexForOrg,
   resolveContainedOrgHomeEffect,
   resolveContainedOrgSubpathEffect,
   sanitizeOrgIdEffect,
+  scrubPostgresSystemStateForErasedOrg,
   stateDatabaseUrl,
+  stateSystemDatabaseUrl,
 } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import { SupabaseAuthService } from "clawql-supabase";
@@ -619,11 +622,25 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 }).pipe(Effect.mapError(mapOrgIdPathError));
                 yield* wipePathEffect(networkRoot);
                 yield* destroyOrgVaultConnectionSecretsEffect(orgId, vaultEnv);
-                // Clear Postgres org state rows including `clawql_document_jobs` and
-                // `clawql_document_staging` (T44 item #7; #1940 erasure replay also invokes this).
+                yield* Effect.tryPromise({
+                  try: () => removeDiskTerminalCleanupIndexForOrg(home, orgId),
+                  catch: (cause) =>
+                    new AccountDeletionError({
+                      reason: `failed to remove disk terminal cleanup index for org ${orgId}`,
+                      cause,
+                    }),
+                });
+                // Clear Postgres org state rows (`clawql_state`, `clawql_document_jobs`,
+                // `clawql_document_staging`) plus org-owned system rows such as
+                // `Dashboard/agent-chat-terminal-cleanup-index/*`.
                 if (stateDatabaseUrl(vaultEnv)) {
                   yield* Effect.tryPromise({
-                    try: () => deletePostgresOrgStateRows({ orgId, env: vaultEnv }),
+                    try: async () => {
+                      await deletePostgresOrgStateRows({ orgId, env: vaultEnv });
+                      if (stateSystemDatabaseUrl(vaultEnv)) {
+                        await scrubPostgresSystemStateForErasedOrg(orgId, vaultEnv);
+                      }
+                    },
                     catch: (cause) =>
                       new AccountDeletionError({
                         reason: `failed to delete Postgres state rows for org ${orgId}`,

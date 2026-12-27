@@ -21,7 +21,7 @@
  */
 
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
 
@@ -535,6 +535,46 @@ async function removeDiskPathIfExists(absPath: string, removed: string[]): Promi
   await rm(absPath, { recursive: true, force: true });
   removed.push(absPath);
   return true;
+}
+
+/**
+ * Delete file-mode system-level terminal cleanup index markers under
+ * `$CLAWQL_HOME/Dashboard/agent-chat-terminal-cleanup-index/*.json` whose JSON
+ * `orgId` matches the erased organization.
+ */
+export async function removeDiskTerminalCleanupIndexForOrg(
+  targetHome: string,
+  orgId: string,
+  removed?: string[]
+): Promise<number> {
+  const idLower = orgId.trim().toLowerCase();
+  if (!idLower) return 0;
+  const idxDir = join(targetHome, "Dashboard", "agent-chat-terminal-cleanup-index");
+  let entries: string[];
+  try {
+    entries = await readdir(idxDir);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return 0;
+    throw err;
+  }
+  let count = 0;
+  for (const name of entries) {
+    if (!name.endsWith(".json")) continue;
+    const abs = join(idxDir, name);
+    try {
+      const raw = await readFile(abs, "utf8");
+      const body = JSON.parse(raw) as Record<string, unknown>;
+      const markerOrg = typeof body?.orgId === "string" ? body.orgId.trim().toLowerCase() : "";
+      if (markerOrg === idLower) {
+        await unlink(abs);
+        removed?.push(abs);
+        count += 1;
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT") continue;
+    }
+  }
+  return count;
 }
 
 async function scrubDiskSystemJsonForErasedOrg(targetHome: string, orgId: string): Promise<void> {
@@ -1072,6 +1112,7 @@ export function applyBackupErasureTombstonesEffect(input?: {
             join(targetHome, "Payments", "credits-history", orgId),
             diskPathsRemoved
           );
+          await removeDiskTerminalCleanupIndexForOrg(targetHome, orgId, diskPathsRemoved);
           if (!postgresEnabled) {
             await scrubDiskSystemJsonForErasedOrg(targetHome, orgId);
           }

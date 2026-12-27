@@ -126,6 +126,7 @@ export {
   recordErasedNoteTombstoneEffect,
   recordErasedOrgTombstone,
   recordErasedOrgTombstoneEffect,
+  removeDiskTerminalCleanupIndexForOrg,
   resolveBackupErasureTombstonesPath,
   type BackupErasureTombstoneEntry,
   type BackupErasureTombstoneStoreFile,

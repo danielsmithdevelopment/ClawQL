@@ -184,6 +184,10 @@ docker run --rm --network host \
       [`orgs/org_minio_keep/Documents/${doomedSha}.pdf`, "%PDF doomed SENTINEL_ORIG\n"],
       [`orgs/org_minio_keep/Documents/pages/${doomedSha}/page-1.png`, "PNG_DOOMED_PAGE"],
       [`orgs/org_minio_erase/Memory/uploads/secret.md`, "# Secret SENTINEL_ORG\n"],
+      [`orgs/org_minio_erase/Auth/document-jobs/job_erase_file.json`, "{\"id\":\"job_erase_file\"}\n"],
+      [`orgs/org_minio_erase/Documents/${doomedSha}.pdf`, "%PDF erase org\n"],
+      [`orgs/org_minio_erase/Documents/.staging/stage-erase.bin`, "STAGED_ERASE_ORG"],
+      [`orgs/org_minio_erase/Documents/pages/${doomedSha}/page-1.png`, "PNG_ERASE_ORG_PAGE"],
       [`vault/provider-manifest.json`, "{\"version\":1}\n"],
       [`nats/streams.json`, "{\"streams\":[\"CLAWQL_EVENTS\"]}\n"],
     ];
@@ -211,6 +215,11 @@ docker run --rm --network host \
     await writeJsonObjectFileAtomic(join(home, "orgs/org_minio_keep/Dashboard/agent-sessions/acs_minio_keep.json"), keepThread);
     await writeJsonObjectFileAtomic(join(home, "orgs/org_minio_keep/Dashboard/agent-sessions.json"), agentSessionIndexBody(["acs_minio_keep"]));
     await writeJsonObjectFileAtomic(join(home, "orgs/org_minio_erase/Dashboard/settings.json"), { version: 1, orgId: "org_minio_erase" });
+    await writeJsonObjectFileAtomic(join(home, "orgs/org_minio_erase/Dashboard/agent-chat-terminals/acs_erase.json"), { version: 1, sessionId: "acs_erase" });
+    await writeJsonObjectFileAtomic(join(home, "orgs/org_minio_erase/Dashboard/agent-chat-terminal-chunks/acs_erase/00000001.json"), { version: 1, seq: 1, data: "ERASE_TERM_OUT" });
+    await writeJsonObjectFileAtomic(join(home, "orgs/org_minio_erase/Dashboard/agent-chat-terminal-cleanup/acs_erase.json"), { version: 1, kind: "agent-chat-terminal-cleanup", orgId: "org_minio_erase", sessionId: "acs_erase", deletedAt: new Date().toISOString() });
+    await writeJsonObjectFileAtomic(join(home, "Dashboard/agent-chat-terminal-cleanup-index/acs_erase.json"), { version: 1, kind: "agent-chat-terminal-cleanup", orgId: "org_minio_erase", sessionId: "acs_erase", deletedAt: new Date().toISOString() });
+    await writeJsonObjectFileAtomic(join(home, "Dashboard/agent-chat-terminal-cleanup-index/acs_keep.json"), { version: 1, kind: "agent-chat-terminal-cleanup", orgId: "org_minio_keep", sessionId: "acs_keep", deletedAt: new Date().toISOString() });
     await writeJsonObjectFileAtomic(join(home, "Payments/org-credits.json"), {
       version: 1,
       orgs: { org_minio_keep: { orgId: "org_minio_keep" }, org_minio_erase: { orgId: "org_minio_erase" } },
@@ -293,8 +302,27 @@ docker run --rm --network host \
       jobId: "job_erase_org_1",
       bytes: Buffer.from("ERASE_ORG_STAGING_PAYLOAD"),
     });
+    await writePostgresDocumentStagingBytes({
+      orgId: "org_minio_erase",
+      jobId: "job_erase_org_1:page:1",
+      bytes: Buffer.from("ERASE_ORG_PAGE_1_PAYLOAD"),
+    });
     console.log("seed-ok");
   '
+
+# Verify pg_dump --exclude-table-data=public.clawql_preview_frames succeeds BEFORE the table exists,
+# then create dummy UNLOGGED public.clawql_preview_frames with a sentinel row to assert it is excluded from backups (#1951).
+docker run --rm --network host --entrypoint pg_dump "${BACKUP_IMG}" \
+  --format=plain --exclude-table-data=public.clawql_preview_frames "${SRC_BACKUP_URL}" >/dev/null
+docker exec -i "${PG_SRC_CTR}" psql -U clawql_state_admin -d clawql_state -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
+CREATE UNLOGGED TABLE public.clawql_preview_frames (
+  thread_id text PRIMARY KEY,
+  frame_payload text NOT NULL
+);
+INSERT INTO public.clawql_preview_frames (thread_id, frame_payload)
+VALUES ('acs_preview_1', 'PREVIEW_FRAME_SHOULD_NOT_BE_BACKED_UP');
+SQL
+log "Verified pg_dump --exclude-table-data works without table and seeded ephemeral public.clawql_preview_frames sentinel row"
 
 log "4/8 Running REAL backup image as NON-SUPERUSER BYPASSRLS login (clawql_backup_reader)..."
 docker run --rm --network host \
@@ -451,6 +479,10 @@ docker run --rm --network host \
 
     const credits = await readJsonObjectFile(join(home, "Payments/org-credits.json"));
     if (!credits?.orgs?.org_minio_keep || credits?.orgs?.org_minio_erase) throw new Error("org-credits scrub failed");
+    const erasedCleanupIdx = await readJsonObjectFile(join(home, "Dashboard/agent-chat-terminal-cleanup-index/acs_erase.json"));
+    if (erasedCleanupIdx !== null) throw new Error("Erased org system-level terminal cleanup index marker resurrected after replay");
+    const keepCleanupIdx = await readJsonObjectFile(join(home, "Dashboard/agent-chat-terminal-cleanup-index/acs_keep.json"));
+    if (!keepCleanupIdx) throw new Error("Surviving org system-level terminal cleanup index marker was wrongly deleted");
 
     // #1945 clawql_document_jobs & clawql_document_staging assertions on 2nd restored Postgres server
     const keepJobs = await listPostgresDocumentJobs({ orgId: "org_minio_keep" });
@@ -481,6 +513,10 @@ docker run --rm --network host \
     if (eraseOrgStaging !== null) {
       throw new Error("Erased org still has clawql_document_staging bytes after replay");
     }
+    const eraseOrgPage1Staging = await readPostgresDocumentStagingBytes({ orgId: "org_minio_erase", jobId: "job_erase_org_1:page:1" });
+    if (eraseOrgPage1Staging !== null) {
+      throw new Error("Erased org still has clawql_document_staging :page:1 bytes after replay");
+    }
 
     console.log("ALL 2ND-POSTGRES S3 DOCKER RESTORE ASSERTIONS PASSED");
   '
@@ -491,6 +527,14 @@ if docker exec "${PG_DST_CTR}" psql -U postgres -d clawql_state -v ON_ERROR_STOP
   exit 1
 fi
 log "Verified live DELETE on restored clawql_audit_chain blocked on 2nd Postgres server"
+
+# Confirm ephemeral public.clawql_preview_frames data was EXCLUDED from the backup (#1951).
+PREVIEW_ROWS="$(docker exec "${PG_DST_CTR}" psql -U postgres -d clawql_state -Atc "SELECT count(*) FROM public.clawql_preview_frames;")"
+if [[ "${PREVIEW_ROWS}" != "0" ]]; then
+  echo "FAIL: expected 0 rows in restored public.clawql_preview_frames (--exclude-table-data), got ${PREVIEW_ROWS}" >&2
+  exit 1
+fi
+log "Verified public.clawql_preview_frames data excluded from backup (0 rows on restored 2nd Postgres server)"
 
 # Confirm hosted-provider roles from the source server were NOT recreated on the restored 2nd Postgres server,
 # while all required clawql_* roles WERE restored!

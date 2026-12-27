@@ -2087,6 +2087,17 @@ export async function scrubPostgresSystemStateForErasedOrg(
         rowsDeleted += deletedPrefix.rowCount ?? 0;
       }
 
+      // System-level terminal cleanup index markers (`org_id IS NULL`) carrying `body->>'orgId'`.
+      const deletedTerminalCleanupIndex = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND org_id IS NULL
+           AND path LIKE 'Dashboard/agent-chat-terminal-cleanup-index/%'
+           AND lower(COALESCE(body->>'orgId', '')) = $2`,
+        [homeKey, idLower]
+      );
+      rowsDeleted += deletedTerminalCleanupIndex.rowCount ?? 0;
+
       let rowsScrubbed = 0;
 
       // 1. Payments/org-credits.json

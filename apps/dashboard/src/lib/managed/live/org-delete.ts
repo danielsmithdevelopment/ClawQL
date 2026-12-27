@@ -6,7 +6,11 @@
 import {
   deletePostgresOrgStateRows,
   recordErasedOrgTombstoneEffect,
+  removeDiskTerminalCleanupIndexForOrg,
+  resolveStateHome,
+  scrubPostgresSystemStateForErasedOrg,
   stateDatabaseUrl,
+  stateSystemDatabaseUrl,
 } from "clawql-core";
 import {
   AccountDeletionIncompleteError,
@@ -332,8 +336,12 @@ export const runOrgAccountDeletionEffect = (input: {
       yield* Effect.tryPromise({
         try: async () => {
           await rm(orgRoot, { recursive: true, force: true });
+          await removeDiskTerminalCleanupIndexForOrg(resolveStateHome(env), input.session.orgId);
           if (stateDatabaseUrl(env)) {
             await deletePostgresOrgStateRows({ orgId: input.session.orgId, env });
+            if (stateSystemDatabaseUrl(env)) {
+              await scrubPostgresSystemStateForErasedOrg(input.session.orgId, env);
+            }
           }
         },
         catch: (cause) =>

@@ -370,10 +370,11 @@ dump_postgres() {
 
   log "dumping Postgres (read-only) from DATABASE_URL → $PG_DUMP_OUT"
   if [[ "$PG_NO_OWNER" -eq 1 ]]; then
-    pg_dump --no-owner --no-acl --format=plain --file="$PG_DUMP_OUT" "$DATABASE_URL"
+    pg_dump --no-owner --no-acl --format=plain --exclude-table-data=public.clawql_preview_frames --file="$PG_DUMP_OUT" "$DATABASE_URL"
   else
-    # Preserve owners, ACLs, RLS policies, FORCE ROW LEVEL SECURITY, and append-only triggers.
-    pg_dump --format=plain --file="$PG_DUMP_OUT" "$DATABASE_URL"
+    # Preserve owners, ACLs, RLS policies, FORCE ROW LEVEL SECURITY, and append-only triggers
+    # while excluding ephemeral UNLOGGED preview frames (`public.clawql_preview_frames`).
+    pg_dump --format=plain --exclude-table-data=public.clawql_preview_frames --file="$PG_DUMP_OUT" "$DATABASE_URL"
   fi
   log "wrote postgres dump ($(du -h "$PG_DUMP_OUT" | awk '{print $1}'))"
 
