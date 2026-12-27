@@ -433,6 +433,44 @@ export function SettingsPage() {
   );
 }
 
+type ExportReportSummary = {
+  readonly scope: "org" | "self";
+  readonly exportedAt: string;
+  readonly expiresAt: string;
+  readonly includedCounts: {
+    readonly notes: number;
+    readonly threads: number;
+    readonly documents: number;
+    readonly originals: number;
+    readonly pageImages: number;
+    readonly jobs: number;
+    readonly totalEntries: number;
+  };
+  readonly omittedCategories: Readonly<Record<string, number>>;
+  readonly omittedOtherMembersPrivateItems: {
+    readonly notes: number;
+    readonly threads: number;
+    readonly documents: number;
+    readonly originals: number;
+    readonly pageImages: number;
+    readonly jobs: number;
+    readonly total: number;
+  };
+};
+
+type ExportJobResponse = {
+  readonly exportId: string;
+  readonly scope: "org" | "self";
+  readonly status: "queued" | "running" | "ready" | "failed" | "expired";
+  readonly filename: string;
+  readonly expiresAt: string;
+  readonly sizeBytes?: number;
+  readonly statusUrl: string;
+  readonly downloadUrl: string;
+  readonly report?: ExportReportSummary;
+  readonly error?: string;
+};
+
 function ExportOrgDataSection({
   readOnly = false,
   orgName,
@@ -440,59 +478,100 @@ function ExportOrgDataSection({
   readOnly?: boolean;
   orgName: string;
 }) {
+  const isAdmin = !readOnly;
   const [message, setMessage] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyScope, setBusyScope] = useState<"org" | "self" | null>(null);
+  const [activeJob, setActiveJob] = useState<ExportJobResponse | null>(null);
+
+  const startExport = (scope: "org" | "self") => {
+    setBusyScope(scope);
+    setMessage(null);
+    void (async () => {
+      try {
+        const res = await fetch("/org/export", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope }),
+        });
+        const body = (await res.json().catch(() => ({}))) as Partial<ExportJobResponse> & {
+          error?: string;
+        };
+        if (!res.ok || !body.exportId || !body.statusUrl) {
+          setMessage(body.error ?? `Export refused (${res.status})`);
+          return;
+        }
+        setActiveJob(body as ExportJobResponse);
+        setMessage("Building export in the background…");
+
+        for (let attempt = 0; attempt < 240; attempt += 1) {
+          await new Promise<void>((r) => setTimeout(r, 500));
+          const pollRes = await fetch(body.statusUrl, { method: "GET" });
+          const pollBody = (await pollRes.json().catch(() => ({}))) as Partial<ExportJobResponse> & {
+            error?: string;
+          };
+          if (!pollRes.ok) {
+            setMessage(pollBody.error ?? `Export status error (${pollRes.status})`);
+            return;
+          }
+          if (pollBody.exportId) {
+            setActiveJob(pollBody as ExportJobResponse);
+          }
+          if (pollBody.status === "ready") {
+            setMessage("Export ready. Download link expires in 24 hours.");
+            return;
+          }
+          if (pollBody.status === "failed" || pollBody.status === "expired") {
+            setMessage(pollBody.error ?? `Export ${pollBody.status}`);
+            return;
+          }
+        }
+        setMessage("Export is still running in the background. Check back shortly.");
+      } catch (err) {
+        setMessage(err instanceof Error ? err.message : "Export failed");
+      } finally {
+        setBusyScope(null);
+      }
+    })();
+  };
+
+  const report = activeJob?.report;
+  const omittedPrivate = report?.omittedOtherMembersPrivateItems;
+  const omittedCategoryCount = report
+    ? Object.values(report.omittedCategories).reduce((sum, n) => sum + n, 0)
+    : 0;
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <h2 className="text-sm font-semibold text-slate-900">Export org data</h2>
+      <h2 className="text-sm font-semibold text-slate-900">Export data</h2>
       <p className="mt-1 text-sm text-slate-500">
-        Download a zip of {orgName}&apos;s org home with secrets removed, plus API key metadata (id,
-        prefix, scopes, timestamps — never raw secrets, hashes, or salt) and the console audit log
-        view. Requires a fresh sign-in (within 5 minutes). Caps: 5,000 files and 100 MiB
-        uncompressed; larger orgs need a support-assisted export. Billing admins only. See the
-        public data-handling page for what is and is not included.
+        {isAdmin
+          ? `Export ${orgName}'s allow-listed organization data in the background (Markdown notes, threads, readable originals and scan page pictures, document list, settings, non-secret connection/key/computer metadata, and the console audit feed). Secrets, keys, databases, staging files, terminal output, and workspaces are excluded and reported in export-report.json. Organization exports exclude other members' private items; each member can export their own private items below.`
+          : `Export your own data from ${orgName} in the background (your private notes, private threads, private documents, originals, and scan page pictures, plus shared organization items you can read). Organization-wide billing/admin settings and other members' private items are excluded.`}
+      </p>
+      <p className="mt-1 text-xs text-slate-500">
+        Requires a recent sign-in (within 5 minutes) to start and download. Download links expire
+        after 24 hours.
       </p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
+        {isAdmin ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busyScope !== null}
+            data-testid="settings-export-org"
+            onClick={() => startExport("org")}
+          >
+            {busyScope === "org" ? "Building org export…" : "Export org data"}
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="outline"
-          disabled={readOnly || busy}
-          data-testid="settings-export-org"
-          onClick={() => {
-            setBusy(true);
-            setMessage(null);
-            void (async () => {
-              try {
-                const res = await fetch("/org/export", { method: "GET" });
-                if (!res.ok) {
-                  const body = (await res.json().catch(() => ({}))) as { error?: string };
-                  setMessage(body.error ?? `Export refused (${res.status})`);
-                  return;
-                }
-                const blob = await res.blob();
-                const disposition = res.headers.get("content-disposition") ?? "";
-                const match = /filename="([^"]+)"/.exec(disposition);
-                const filename = match?.[1] ?? "clawql-org-export.zip";
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = url;
-                a.download = filename;
-                a.rel = "noopener";
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                URL.revokeObjectURL(url);
-                setMessage("Export downloaded");
-              } catch (err) {
-                setMessage(err instanceof Error ? err.message : "Export failed");
-              } finally {
-                setBusy(false);
-              }
-            })();
-          }}
+          disabled={busyScope !== null}
+          data-testid="settings-export-self"
+          onClick={() => startExport("self")}
         >
-          {busy ? "Exporting…" : "Export org data"}
+          {busyScope === "self" ? "Building my export…" : "Export my data"}
         </Button>
         {message ? (
           <p className="text-sm text-slate-700" data-testid="settings-export-org-message">
@@ -500,6 +579,56 @@ function ExportOrgDataSection({
           </p>
         ) : null}
       </div>
+      {activeJob?.status === "ready" && report ? (
+        <div
+          className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700"
+          data-testid="settings-export-report"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="font-medium text-slate-900">
+                {activeJob.scope === "org" ? "Organization export ready" : "Personal export ready"}
+              </p>
+              <p className="text-xs text-slate-500">
+                {report.includedCounts.totalEntries} archive entries • Expires{" "}
+                {new Date(activeJob.expiresAt).toLocaleString()}
+              </p>
+            </div>
+            <a
+              href={activeJob.downloadUrl}
+              download={activeJob.filename}
+              className="inline-flex items-center rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-900 shadow-xs hover:bg-slate-100"
+              data-testid="settings-export-download-link"
+            >
+              Download export (.zip)
+            </a>
+          </div>
+          <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-3">
+            <div>
+              <dt className="text-slate-500">Included items</dt>
+              <dd className="font-medium text-slate-800">
+                {report.includedCounts.notes} notes, {report.includedCounts.threads} threads,{" "}
+                {report.includedCounts.originals} originals, {report.includedCounts.pageImages} page
+                pictures, {report.includedCounts.jobs} jobs
+              </dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Excluded by allow-list</dt>
+              <dd className="font-medium text-slate-800">
+                {omittedCategoryCount} non-exportable paths recorded in export-report.json
+              </dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Other members&apos; private items excluded</dt>
+              <dd className="font-medium text-slate-800" data-testid="settings-export-omitted-private">
+                {omittedPrivate
+                  ? `${omittedPrivate.total} total (${omittedPrivate.notes} notes, ${omittedPrivate.threads} threads, ${omittedPrivate.documents} documents, ${omittedPrivate.originals} originals, ${omittedPrivate.pageImages} page pictures, ${omittedPrivate.jobs} jobs)`
+                  : "0"}
+              </dd>
+            </div>
+          </dl>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -648,6 +777,17 @@ function AdvancedSection({
         >
           {ORG_DELETE_AUDIT_RETENTION_NOTICE}
         </p>
+        <div
+          className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+          role="note"
+          data-testid="settings-delete-org-private-warning"
+        >
+          <strong>Private member data notice:</strong> Your organization export excludes other
+          members&apos; private items (private notes, private threads, private documents, originals,
+          and scan page pictures). Ask each member to export their own private items from{" "}
+          <span className="font-medium">Settings → Data &amp; privacy → Export my data</span> before
+          deleting {orgName}.
+        </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <AuditExportButton
             readOnly={readOnly}

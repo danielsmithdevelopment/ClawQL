@@ -1,11 +1,8 @@
 # OpenBench A/B via clawql-inference.
 #
-# OpenRouter-first with a cheap default model. PR/push runs only tasks listed in
-# benchmarks/openbench/ci-matrix.json → pr_active (retired tasks skip CI to save tokens).
-#
-# - workflow_dispatch: pick one task, "all" (= pr_active), or all-including-retired
-# - pull_request / push (path-filtered): pr_active matrix; skip live A/B when no secret
-# - Docs-only changes do NOT trigger this workflow (update the ledger freely)
+# Manual-only (`workflow_dispatch`) — PR and main push triggers removed to avoid
+# unnecessary runner/token burn. Pick one task, "all" (= pr_active), or
+# "all-including-retired" when dispatching.
 
 name: OpenBench A/B (clawql on vs off)
 
@@ -87,25 +84,6 @@ on:
         required: true
         type: string
         default: "8080"
-  pull_request:
-    paths:
-      - "benchmarks/openbench/**"
-      - "packages/clawql-inference/**"
-      - "src/onboarding/inference-cli.ts"
-      - "src/onboarding/harness-cli.ts"
-      - "src/onboarding/cli.ts"
-      - "bin/clawql.mjs"
-      - ".github/workflows/openbench-ab.yml"
-  push:
-    branches: [main]
-    paths:
-      - "benchmarks/openbench/**"
-      - "packages/clawql-inference/**"
-      - "src/onboarding/inference-cli.ts"
-      - "src/onboarding/harness-cli.ts"
-      - "src/onboarding/cli.ts"
-      - "bin/clawql.mjs"
-      - ".github/workflows/openbench-ab.yml"
 
 concurrency:
   group: openbench-ab-${{ github.workflow }}-${{ github.ref }}

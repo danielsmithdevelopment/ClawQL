@@ -9,6 +9,12 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      skip_nightly_gate:
+        description: "Emergency override: skip verifying latest main full CI (schedule/dispatch) passed"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: npm-publish-${{ github.workflow }}-${{ github.ref }}
@@ -55,9 +61,40 @@ jobs:
           path: sbom-cyclonedx-npm-publish.cdx.json
           if-no-files-found: error
 
+  nightly-ci-gate:
+    name: Verify full CI passed on released commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check full CI (schedule/workflow_dispatch) passed on exact commit SHA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_SHA: ${{ github.sha }}
+          SKIP_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_nightly_gate }}
+        run: |
+          set -euo pipefail
+          if [ "${SKIP_GATE}" = "true" ]; then
+            echo "::warning::skip_nightly_gate=true on manual workflow_dispatch — bypassing full CI gate."
+            exit 0
+          fi
+          MATCH_JSON="$(
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${TARGET_SHA}&status=completed&per_page=30" \
+              --jq '[.workflow_runs[] | select(.head_sha == "'"${TARGET_SHA}"'" and .conclusion == "success" and (.event == "schedule" or .event == "workflow_dispatch"))] | .[0] // empty'
+          )"
+          if [ -z "${MATCH_JSON}" ]; then
+            echo "::error::No successful full CI run (schedule or workflow_dispatch) found for exact commit ${TARGET_SHA}. Run 'gh workflow run ci.yml --ref main' on ${TARGET_SHA} and wait for green before releasing."
+            exit 1
+          fi
+          RUN_URL="$(jq -r '.html_url // ""' <<< "${MATCH_JSON}")"
+          EVENT="$(jq -r '.event // ""' <<< "${MATCH_JSON}")"
+          echo "Verified full CI passed on exact release commit ${TARGET_SHA}: event=${EVENT} url=${RUN_URL}"
+
   publish:
     name: Pack, scan, and publish workspace packages + clawql-mcp
-    needs: [repo-supply-chain]
+    needs: [repo-supply-chain, nightly-ci-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:

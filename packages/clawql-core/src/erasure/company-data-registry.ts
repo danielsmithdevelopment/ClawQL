@@ -60,7 +60,12 @@ export type CompanyDataCategory =
   | "ephemeral_processing"
   | "external_providers";
 
-export type CompanyDataExportPolicy = "allow" | "never_export" | "separate_audit_export";
+export type CompanyDataExportPolicy =
+  "allow" | "allow_cleaned" | "never_export" | "separate_audit_export";
+
+export function isCompanyDataExportablePolicy(policy: CompanyDataExportPolicy): boolean {
+  return policy === "allow" || policy === "allow_cleaned";
+}
 
 export type CompanyDataPrivateVisibility =
   "org_shared" | "t43_note_visibility" | "owner_only" | "not_applicable";
@@ -69,6 +74,7 @@ export type CompanyDataRetentionCode =
   | "until_org_delete"
   | "until_note_erasure"
   | "7d_failed_staging"
+  | "24h_ttl"
   | "30s_ttl"
   | "5m_ttl"
   | "short_ttl_rate_limit"
@@ -281,11 +287,12 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     storageKind: "postgres_table",
     location: `public.${CLAWQL_DOCUMENT_JOBS_TABLE}`,
     postgresTables: [CLAWQL_DOCUMENT_JOBS_TABLE],
-    exportPolicy: "never_export",
+    exportAllowedPrefixes: ["Auth/document-jobs/"],
+    exportPolicy: "allow_cleaned",
     privateVisibility: "t43_note_visibility",
     retention: "7d_failed_staging",
     retentionDescription:
-      "Active and completed job metadata kept until deletion; failed-job batchProgress and staging references are pruned after 7 days.",
+      "Active and completed job metadata kept until deletion; failed-job batchProgress and staging references are pruned after 7 days. Exported only via sanitizeDocumentJobForApi (zero batchProgress, staging paths, or lease metadata; T43-filtered).",
     onOrgDelete: "delete",
     onMemberRemoval: {
       action: "delete_or_transfer_private_items",
@@ -718,11 +725,12 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     storageKind: "clawql_state_org",
     location: "orgs/<orgId>/Dashboard/runners.json & Dashboard/agent-chat-runners.json",
     statePaths: ["Dashboard/runners.json", "Dashboard/agent-chat-runners.json"],
-    exportPolicy: "never_export",
+    exportAllowedPrefixes: ["Dashboard/runners.json", "Dashboard/agent-chat-runners.json"],
+    exportPolicy: "allow_cleaned",
     privateVisibility: "org_shared",
     retention: "until_org_delete",
     retentionDescription:
-      "Retained until runner revocation or organization deletion; holds hashed runner tokens and pairing codes.",
+      "Retained until runner revocation or organization deletion; exported only as non-secret computer labels and capabilities with secretHash, salt, tokenHash, code, codeHash, and pairingCodes stripped.",
     onOrgDelete: "delete",
     onMemberRemoval: {
       action: "revoke_member_credentials",
@@ -771,6 +779,28 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     onNoteErasure: NOT_APPLICABLE_NOTE,
     containsDocText: false,
     containsPersonalOrDocText: false,
+  },
+  {
+    id: "state.org.org_exports",
+    name: "Background company and member export job records",
+    category: "settings_and_config",
+    storageKind: "clawql_state_org",
+    location: "orgs/<orgId>/Dashboard/org-exports/<exportId>.json",
+    statePathRegexes: [/^Dashboard\/org-exports\/[^/]+\.json$/],
+    exportPolicy: "never_export",
+    privateVisibility: "owner_only",
+    retention: "24h_ttl",
+    retentionDescription:
+      "Export download links expire after 24 hours (swept hourly across all companies); tombstones pruned automatically and wiped on org deletion.",
+    onOrgDelete: "delete",
+    onMemberRemoval: {
+      action: "revoke_member_credentials",
+      detail:
+        "Removed member can no longer authenticate to download pending exports; expired export jobs are cleaned up automatically.",
+    },
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: false,
+    containsPersonalOrDocText: true,
   },
   {
     id: "state.org.dashboard_settings_and_policy",
@@ -926,11 +956,12 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     storageKind: "clawql_state_org",
     location: "orgs/<orgId>/Auth/api-keys.json",
     statePaths: ["Auth/api-keys.json"],
-    exportPolicy: "never_export",
+    exportAllowedPrefixes: ["Auth/api-keys.json"],
+    exportPolicy: "allow_cleaned",
     privateVisibility: "org_shared",
     retention: "until_org_delete",
     retentionDescription:
-      "Revoked and purged on organization deletion; raw store contains secretHash and salt so it is never exported directly (only sanitized key metadata may be projected separately).",
+      "Revoked and purged on organization deletion; exported only as sanitized key metadata (id, prefix, scopes, timestamps — secret, secretHash, and salt stripped).",
     onOrgDelete: "delete",
     onMemberRemoval: {
       action: "revoke_member_credentials",
@@ -1014,11 +1045,12 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     location:
       "orgs/<orgId>/Payments/org-credits.json (and file-mode root Payments/org-credits.json)",
     statePaths: ["Payments/org-credits.json"],
-    exportPolicy: "never_export",
+    exportAllowedPrefixes: ["Payments/org-credits.json"],
+    exportPolicy: "allow_cleaned",
     privateVisibility: "org_shared",
     retention: "until_org_delete",
     retentionDescription:
-      "Deleted on organization deletion; raw JSON contains encrypted purchase tokens so it is never exported raw.",
+      "Deleted on organization deletion; exported only after stripping purchase tokens, checkout session IDs, and encrypted secret blobs.",
     onOrgDelete: "delete",
     onMemberRemoval: {
       action: "detach_membership",
@@ -1509,12 +1541,13 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     category: "documents_and_memory",
     storageKind: "filesystem",
     location: "$ORG_HOME/Auth/document-jobs/<jobId>.json & .queue.lock",
-    statePathRegexes: [/^Auth\/document-jobs\/.+$/],
-    exportPolicy: "never_export",
+    statePathRegexes: [/^Auth\/document-jobs\/[^/]+\.json$/],
+    exportAllowedPrefixes: ["Auth/document-jobs/"],
+    exportPolicy: "allow_cleaned",
     privateVisibility: "t43_note_visibility",
     retention: "7d_failed_staging",
     retentionDescription:
-      "Failed-job batchProgress and staging references pruned after 7 days; job files deleted on doc/org deletion.",
+      "Failed-job batchProgress and staging references pruned after 7 days; job files deleted on doc/org deletion. Exported only via sanitizeDocumentJobForApi (zero batchProgress, staging paths, or lease metadata; T43-filtered).",
     onOrgDelete: "delete",
     onMemberRemoval: {
       action: "delete_or_transfer_private_items",
@@ -1748,6 +1781,28 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
       action: "delete_or_transfer_private_items",
       detail:
         "Workspace snapshots for removed member's private threads are cleaned up on thread deletion.",
+    },
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: true,
+    containsPersonalOrDocText: true,
+  },
+  {
+    id: "fs.org_export_artifacts",
+    name: "Encrypted temporary company and member export archives",
+    category: "settings_and_config",
+    storageKind: "filesystem",
+    location: "$ORG_HOME/.exports/<exportId>.zip.enc (and *.tmp-*)",
+    statePathRegexes: [/^\.exports\/.+$/],
+    exportPolicy: "never_export",
+    privateVisibility: "owner_only",
+    retention: "24h_ttl",
+    retentionDescription:
+      "AES-256-GCM encrypted archives excluded from backups and deleted automatically after 24 hours (leftover temp files swept after 10 minutes); wiped on org deletion.",
+    onOrgDelete: "delete",
+    onMemberRemoval: {
+      action: "revoke_member_credentials",
+      detail:
+        "Removed member cannot download pending export archives; expired archives are swept automatically.",
     },
     onNoteErasure: NOT_APPLICABLE_NOTE,
     containsDocText: true,
@@ -2255,10 +2310,10 @@ export function findCompanyDataStoreForStatePath(
       return entry;
     }
   }
-  // Check explicit `never_export` regexes before `allow` regexes (fail-closed precedence).
+  // Check explicit `never_export` / `separate_audit_export` regexes before exportable regexes (fail-closed precedence).
   for (const entry of COMPANY_DATA_REGISTRY) {
     if (
-      entry.exportPolicy !== "allow" &&
+      !isCompanyDataExportablePolicy(entry.exportPolicy) &&
       entry.statePathRegexes?.some((re) => re.test(norm) || re.test(stripped))
     ) {
       return entry;
@@ -2274,12 +2329,13 @@ export function findCompanyDataStoreForStatePath(
 
 /**
  * Returns the canonical strict ALLOW-LIST of org-relative state/file prefixes
- * permitted in a customer company export (`GET /org/export`).
+ * permitted in a customer company export (`GET /org/export`), including both
+ * `"allow"` and `"allow_cleaned"` entries.
  */
 export function getExportAllowedStatePrefixes(): readonly string[] {
   const prefixes = new Set<string>();
   for (const entry of COMPANY_DATA_REGISTRY) {
-    if (entry.exportPolicy !== "allow") continue;
+    if (!isCompanyDataExportablePolicy(entry.exportPolicy)) continue;
     for (const prefix of entry.exportAllowedPrefixes ?? entry.statePaths ?? []) {
       prefixes.add(prefix);
     }
@@ -2291,17 +2347,17 @@ export function getExportAllowedStatePrefixes(): readonly string[] {
  * Strict ALLOW-LIST predicate for customer company export (`GET /org/export`).
  *
  * Returns `true` ONLY when `relPath` resolves cleanly (no traversal) to a
- * registered entry whose `exportPolicy === "allow"`. Any secret, key, token,
- * `path-map.json`, push device, DB, staging file, conversion job, partial,
+ * registered entry whose `exportPolicy` is `"allow"` or `"allow_cleaned"`. Any
+ * secret, key, token, `path-map.json`, push device, DB, staging file, partial,
  * runner command, terminal output, preview state, workspace, repo copy,
- * system-scoped file, or unregistered path returns `false`.
+ * export artifact/job, system-scoped file, or unregistered path returns `false`.
  */
 export function isPathAllowedForCompanyExport(relPath: string): boolean {
   const norm = normalizeRelativeStatePath(relPath);
   if (!norm) return false;
   const entry = findCompanyDataStoreForStatePath(norm);
   if (!entry) return false;
-  return entry.exportPolicy === "allow";
+  return isCompanyDataExportablePolicy(entry.exportPolicy);
 }
 
 export type KeptOnOrgDeleteDisclosureItem = {
@@ -2552,6 +2608,7 @@ export function renderCompanyDataInventoryMarkdown(): string {
     "",
     `- Total registered stores: **${orgDelete.totalStores}**`,
     `- Export allowlist entries (\`exportPolicy: "allow"\`): **${COMPANY_DATA_REGISTRY.filter((e) => e.exportPolicy === "allow").length}**`,
+    `- Cleaned export entries (\`exportPolicy: "allow_cleaned"\`): **${COMPANY_DATA_REGISTRY.filter((e) => e.exportPolicy === "allow_cleaned").length}**`,
     `- Separate audit export entries (\`exportPolicy: "separate_audit_export"\`): **${COMPANY_DATA_REGISTRY.filter((e) => e.exportPolicy === "separate_audit_export").length}**`,
     `- Deleted or scrubbed on company deletion: **${orgDelete.deleteIds.length + orgDelete.scrubOrgEntryIds.length + orgDelete.cryptoShredKeyIds.length}**`,
     `- Remote paired-computer cleanup command: **${orgDelete.sendRunnerCommandIds.length}**`,
@@ -2561,7 +2618,7 @@ export function renderCompanyDataInventoryMarkdown(): string {
     "",
     "## Company Export Allowlist",
     "",
-    "Customer company exports (`GET /org/export`) follow a strict allowlist. Secrets, keys, tokens, `path-map.json`, push devices, local databases, staging files, document conversion jobs, streaming partials, runner commands, terminal buffers, preview frames/state, workspaces, and repository copies are never exported.",
+    "Customer company exports (`POST /org/export` / `GET /org/export`) follow this registry as the single strict allowlist (`allow` plus `allow_cleaned` entries that strip secrets/hashes/purchase tokens/batchProgress). Secrets, keys, tokens, `path-map.json`, push devices, local databases, staging files, streaming partials, runner commands, terminal buffers, preview frames/state, workspaces, repository copies, and temporary export archives are never exported.",
     "",
     ...exportAllowlist.map((prefix) => `- \`${prefix}\``),
     "",

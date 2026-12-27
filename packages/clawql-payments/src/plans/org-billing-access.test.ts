@@ -252,6 +252,7 @@ describe("hosted org billing access", () => {
     expect(isReadOnlyWriteAllowed({ path: "/org/delete" })).toBe(true);
     expect(isReadOnlyWriteAllowed({ path: "/api/managed/billing/portal" })).toBe(true);
     expect(isReadOnlyWriteAllowed({ path: "/org/export" })).toBe(true);
+    expect(isReadOnlyWriteAllowed({ path: "/org/export/exp_123" })).toBe(true);
     expect(isReadOnlyWriteAllowed({ path: "/api/managed/memory", action: "upload" })).toBe(false);
     expect(
       isReadOnlyWriteAllowed({

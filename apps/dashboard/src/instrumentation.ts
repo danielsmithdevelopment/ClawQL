@@ -38,6 +38,12 @@ export async function register(): Promise<void> {
     } catch (err) {
       console.error("[dashboard] document job startup recovery failed:", err);
     }
+    try {
+      const { ensureOrgExportCleanupSweeperStarted } = await import("@/lib/managed/live/org-export");
+      ensureOrgExportCleanupSweeperStarted();
+    } catch (err) {
+      console.error("[dashboard] org export cleanup sweeper failed to start:", err);
+    }
   }
 }
 

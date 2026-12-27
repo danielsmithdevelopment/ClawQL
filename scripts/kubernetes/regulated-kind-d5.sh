@@ -350,17 +350,27 @@ EOF
 
   kubectl -n "${NS}" rollout status deployment/clawql-wire-sink --timeout=120s
 
-  # Confirm JWKS serves a real key (empty keys would make every token 401).
-  local jwks_body
-  jwks_body="$(kubectl -n "${NS}" run clawql-jwks-check --rm -i --restart=Never \
-    --image="${CURL_IMAGE}" --labels=clawql-kind-fixture=true -- \
-    curl -sf "http://clawql-jwks.${NS}.svc.cluster.local/.well-known/jwks.json" 2>/dev/null || true)"
-  if ! echo "${jwks_body}" | grep -q '"kid"'; then
-    echo "D5 FAIL: JWKS fixture still empty — positive control would be vacuous" >&2
-    echo "${jwks_body}" >&2
-    return 1
-  fi
-  echo "D5: JWKS serves kid-bearing key"
+  # Confirm JWKS deployment is Ready and serves a real key (empty keys would make every token 401).
+  kubectl -n "${NS}" rollout status deployment/clawql-jwks --timeout=120s
+  local jwks_url="http://clawql-jwks.${NS}.svc.cluster.local/.well-known/jwks.json"
+  local jwks_body=""
+  local _attempt
+  for _attempt in 1 2 3; do
+    kubectl -n "${NS}" delete pod clawql-jwks-check --ignore-not-found >/dev/null 2>&1 || true
+    # shellcheck disable=SC2016
+    jwks_body="$(kubectl -n "${NS}" run clawql-jwks-check --rm -i --restart=Never \
+      --image="${CURL_IMAGE}" --labels=clawql-kind-fixture=true -- \
+      sh -c 'url="$1"; for _ in $(seq 1 30); do body="$(curl -fsS --max-time 5 "$url" 2>/tmp/jwks.err || true)"; if echo "$body" | grep -q "\"kid\""; then echo "$body"; exit 0; fi; sleep 2; done; cat /tmp/jwks.err >&2 || true; echo "$body"; exit 1' _ "${jwks_url}" 2>&1 || true)"
+    if echo "${jwks_body}" | grep -q '"kid"'; then
+      echo "D5: JWKS serves kid-bearing key"
+      return 0
+    fi
+    sleep 2
+  done
+  echo "D5 FAIL: JWKS fixture still empty or unreachable — positive control would be vacuous" >&2
+  echo "${jwks_body}" >&2
+  kubectl -n "${NS}" get pods,endpoints -l app=clawql-jwks -o wide >&2 || true
+  return 1
 }
 
 # Build + kind-load wire-tests image (partial); signed mode also loads locally.

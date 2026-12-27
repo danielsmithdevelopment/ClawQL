@@ -295,13 +295,27 @@ describe("COMPANY_DATA_REGISTRY integrity (T35-2)", () => {
     }
   });
 
-  it("forbids exportPolicy === allow on all secret, DB, staging, terminal, preview, partial, command, and workspace entries", () => {
-    const forbiddenIds = [
+  it("forbids exportPolicy === allow on all secret, DB, staging, terminal, preview, partial, command, export-artifact, and workspace entries", () => {
+    const cleanedIds = [
       "pg.clawql_document_jobs",
-      "pg.clawql_document_staging",
-      "pg.clawql_preview_frames",
+      "fs.document_jobs_disk",
+      "state.org.org_credits",
       "state.org.api_keys",
       "state.org.runners",
+    ];
+    for (const id of cleanedIds) {
+      const entry = getCompanyDataStoreEntry(id);
+      expect(entry, `missing cleaned export entry ${id}`).toBeDefined();
+      expect(entry?.exportPolicy, `${id} must be exportPolicy: allow_cleaned`).toBe(
+        "allow_cleaned"
+      );
+    }
+
+    const forbiddenIds = [
+      "pg.clawql_document_staging",
+      "pg.clawql_preview_frames",
+      "state.org.org_exports",
+      "fs.org_export_artifacts",
       "state.org.agent_chat_terminals",
       "state.org.agent_chat_terminal_chunks",
       "state.org.agent_chat_terminal_cleanup",
@@ -313,7 +327,6 @@ describe("COMPANY_DATA_REGISTRY integrity (T35-2)", () => {
       "state.org.webauthn_and_passkey_recovery",
       "state.org.inference_virtual_keys",
       "fs.documents_staging",
-      "fs.document_jobs_disk",
       "fs.crypto_shred_keys_and_path_map",
       "fs.local_sqlite_and_duckdb",
       "fs.vault_connection_and_provider_secrets",
@@ -328,8 +341,13 @@ describe("COMPANY_DATA_REGISTRY integrity (T35-2)", () => {
     for (const id of forbiddenIds) {
       const entry = getCompanyDataStoreEntry(id);
       expect(entry, `missing expected entry ${id}`).toBeDefined();
-      expect(entry?.exportPolicy, `${id} must never be exportPolicy: allow`).not.toBe("allow");
+      expect(entry?.exportPolicy, `${id} must be never_export`).toBe("never_export");
     }
+
+    expect(getCompanyDataStoreEntry("state.org.org_exports")?.retention).toBe("24h_ttl");
+    expect(getCompanyDataStoreEntry("state.org.org_exports")?.onOrgDelete).toBe("delete");
+    expect(getCompanyDataStoreEntry("fs.org_export_artifacts")?.retention).toBe("24h_ttl");
+    expect(getCompanyDataStoreEntry("fs.org_export_artifacts")?.onOrgDelete).toBe("delete");
 
     // Strict allowlist path checks
     const forbiddenPaths = [
@@ -340,9 +358,8 @@ describe("COMPANY_DATA_REGISTRY integrity (T35-2)", () => {
       "vault/providers.json",
       "vault/secrets-manager.json",
       "Connections/oauth-pending.json",
-      "Auth/api-keys.json",
       "Auth/push-devices.json",
-      "Auth/document-jobs/job_1.json",
+      "Auth/document-jobs/.queue.lock",
       "Documents/.staging/job_1.pdf",
       "Documents/.staging/job_1-pages/page-1.png",
       "memory.db",
@@ -366,7 +383,8 @@ describe("COMPANY_DATA_REGISTRY integrity (T35-2)", () => {
       "Dashboard/console-sessions/user_1.json",
       "Dashboard/approve-challenges/abc.json",
       "Dashboard/agent-chat-automations.json",
-      "Dashboard/runners.json",
+      "Dashboard/org-exports/exp_123.json",
+      ".exports/exp_123.zip.enc",
       "../etc/passwd",
       "unknown-unregistered-file.json",
     ];
@@ -388,11 +406,17 @@ describe("COMPANY_DATA_REGISTRY integrity (T35-2)", () => {
       `Documents/pages/${"b".repeat(64)}/page-1.png`,
       "Auth/memory-uploads.json",
       "Auth/review-evidence.json",
+      "Auth/api-keys.json",
+      "Auth/document-jobs/job_1.json",
+      "Payments/org-credits.json",
+      "Dashboard/runners.json",
       "Dashboard/agent-sessions.json",
       "Dashboard/agent-sessions/acs_123.json",
       "Dashboard/settings.json",
       "Dashboard/data-policy.json",
       "Dashboard/usage-limits.json",
+      "Dashboard/agent-models.json",
+      "Dashboard/local-inference.json",
       "Connections/accounts.json",
       "sources/stripe/openapi.json",
     ];
@@ -410,8 +434,12 @@ describe("COMPANY_DATA_REGISTRY integrity (T35-2)", () => {
     expect(prefixes).toContain("Memory/");
     expect(prefixes).toContain("Documents/");
     expect(prefixes).toContain("Dashboard/agent-sessions/");
-    expect(prefixes).not.toContain("Auth/api-keys.json");
+    expect(prefixes).toContain("Auth/api-keys.json");
+    expect(prefixes).toContain("Payments/org-credits.json");
+    expect(prefixes).toContain("Dashboard/runners.json");
+    expect(prefixes).toContain("Auth/document-jobs/");
     expect(prefixes).not.toContain(".clawql/path-map.json");
+    expect(prefixes).not.toContain("Dashboard/org-exports/");
   });
 
   it("includes all 6 previously missing categories plus #1951 preview stores", () => {

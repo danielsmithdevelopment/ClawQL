@@ -279,8 +279,12 @@ backup_home() {
   if [[ -z "$BACKUP_CREATED_AT" ]]; then
     BACKUP_CREATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   fi
-  log "creating archive from $HOME_SRC (backupCreatedAt=${BACKUP_CREATED_AT})"
-  tar -C "$(dirname "$HOME_SRC")" -czf "$ARCHIVE_OUT" "$(basename "$HOME_SRC")"
+  log "creating archive from $HOME_SRC (backupCreatedAt=${BACKUP_CREATED_AT}, excluding .exports)"
+  tar \
+    --exclude='.exports' \
+    --exclude='*/.exports' \
+    --exclude='*/orgs/*/.exports' \
+    -C "$(dirname "$HOME_SRC")" -czf "$ARCHIVE_OUT" "$(basename "$HOME_SRC")"
   log "wrote $ARCHIVE_OUT ($(du -h "$ARCHIVE_OUT" | awk '{print $1}'))"
 
   if [[ "$ENCRYPT_BACKUP" -eq 1 ]]; then
