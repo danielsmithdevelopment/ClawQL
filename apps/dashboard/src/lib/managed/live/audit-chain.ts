@@ -11,6 +11,7 @@
  * clawql-core `sealHashChainRecord` / verified with `verifyHashChain`.
  * Home and Audit UI may only show integrity verified after a real verify run.
  */
+import { recordAuditChainCheckMetric, recordAuditRecordUnsavedMetric } from "clawql-api";
 import {
   HASH_CHAIN_GENESIS,
   appendPostgresAuditChainRecordEffect,
@@ -363,7 +364,10 @@ export const appendManagedAuditChainEntryEffect = (input: {
             prev.hash
           ) as ManagedAuditChainRecord;
         },
-      }).pipe(Effect.mapError((cause) => new Error(cause.reason, { cause: cause.cause })));
+      }).pipe(
+        Effect.tapError(() => Effect.sync(() => recordAuditRecordUnsavedMetric("console"))),
+        Effect.mapError((cause) => new Error(cause.reason, { cause: cause.cause }))
+      );
     });
   }
   return Effect.suspend(() => {
@@ -443,6 +447,7 @@ export const appendManagedAuditChainEntryEffect = (input: {
         });
         return sealed as ManagedAuditChainRecord;
       }).pipe(
+        Effect.tapError(() => Effect.sync(() => recordAuditRecordUnsavedMetric("console"))),
         Effect.ensuring(
           Effect.sync(() => {
             if (call.finished || !call.settled) return;
@@ -503,6 +508,7 @@ export const verifyManagedAuditChainEffect = (input: {
       { requireGenesis: true }
     );
     if (result.ok) {
+      recordAuditChainCheckMetric({ ok: true, entries: result.records });
       return {
         status: "verified" as const,
         verifiedAt,
@@ -510,6 +516,7 @@ export const verifyManagedAuditChainEffect = (input: {
         latestRoot: shortRoot(result.head_hash),
       };
     }
+    recordAuditChainCheckMetric({ ok: false, entries: result.records });
     const issue = result.issues[0];
     return {
       status: "failed" as const,

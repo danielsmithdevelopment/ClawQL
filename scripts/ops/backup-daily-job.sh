@@ -101,4 +101,14 @@ if [[ -n "${CLAWQL_ERASURE_TOMBSTONES_PATH:-}" && -f "${CLAWQL_ERASURE_TOMBSTONE
   node scripts/ops/backup-object-store.mjs upload-and-verify "${CLAWQL_ERASURE_TOMBSTONES_PATH}" "${TOMB_KEY}" >/dev/null
 fi
 
+STATUS_PATH="${CLAWQL_BACKUP_STATUS_PATH:-${HOME_SRC}/Ops/last-backup-status.json}"
+if mkdir -p "$(dirname "${STATUS_PATH}")" 2>/dev/null; then
+  NOW_EPOCH="$(date -u +%s)"
+  TMP_STATUS="${STATUS_PATH}.tmp.$$"
+  if printf '{"version":1,"ok":true,"lastSuccessTimestampSeconds":%s,"createdAt":"%s","objectKey":"%s"}\n' \
+    "${NOW_EPOCH}" "${CREATED_AT}" "${OBJECT_KEY}" >"${TMP_STATUS}" 2>/dev/null; then
+    mv -f "${TMP_STATUS}" "${STATUS_PATH}" 2>/dev/null || rm -f "${TMP_STATUS}"
+  fi
+fi
+
 log "DAILY BACKUP PASSED (${OBJECT_KEY}, createdAt=${CREATED_AT})"

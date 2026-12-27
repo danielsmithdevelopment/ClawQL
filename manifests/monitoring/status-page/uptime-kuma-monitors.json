@@ -1,0 +1,65 @@
+{
+  "version": "1.0",
+  "description": "T31 Step 4 — Independent Uptime Kuma monitor export template covering Console, Chat, Gateway, Runner Connections, and Billing. Host Uptime Kuma outside the product cluster.",
+  "statusPage": {
+    "slug": "ontologiql",
+    "title": "Ontologiql System Status",
+    "domainNameList": ["status.ontologiql.com"],
+    "showPoweredBy": false
+  },
+  "monitors": [
+    {
+      "id": "console",
+      "name": "Console",
+      "type": "http",
+      "url": "https://cloud.ontologiql.com/api/k8s/health",
+      "interval": 30,
+      "retryInterval": 15,
+      "maxretries": 2,
+      "accepted_statuscodes": ["200-299"]
+    },
+    {
+      "id": "chat",
+      "name": "Chat",
+      "type": "json-query",
+      "url": "https://cloud.ontologiql.com/api/status",
+      "jsonPath": "$.chat",
+      "expectedValue": "true",
+      "interval": 30,
+      "retryInterval": 15,
+      "maxretries": 2
+    },
+    {
+      "id": "gateway",
+      "name": "Gateway",
+      "type": "http",
+      "url": "https://cloud.ontologiql.com/healthz",
+      "interval": 30,
+      "retryInterval": 15,
+      "maxretries": 2,
+      "accepted_statuscodes": ["200-299"]
+    },
+    {
+      "id": "runner_connections",
+      "name": "Runner Connections",
+      "type": "json-query",
+      "url": "https://cloud.ontologiql.com/api/status",
+      "jsonPath": "$.runnerConnections",
+      "expectedValue": "true",
+      "interval": 30,
+      "retryInterval": 15,
+      "maxretries": 2
+    },
+    {
+      "id": "billing",
+      "name": "Billing",
+      "type": "json-query",
+      "url": "https://cloud.ontologiql.com/api/status",
+      "jsonPath": "$.billingWebhooks",
+      "expectedValue": "true",
+      "interval": 60,
+      "retryInterval": 20,
+      "maxretries": 2
+    }
+  ]
+}

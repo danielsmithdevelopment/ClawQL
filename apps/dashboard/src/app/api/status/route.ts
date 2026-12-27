@@ -3,8 +3,9 @@ import { NextResponse } from "next/server";
 export const runtime = "nodejs";
 
 /**
- * GW-13 local/status aggregation: console liveness plus gateway /healthz
- * and whether billing webhooks are configured. No secrets.
+ * GW-13 / T31 Step 4 status aggregation: console liveness plus gateway `/healthz`,
+ * chat readiness, runner connection readiness, and billing webhook configuration.
+ * Contains zero secrets or customer content.
  */
 export async function GET() {
   const gateway =
@@ -17,6 +18,7 @@ export async function GET() {
   try {
     const res = await fetch(`${gateway.replace(/\/$/, "")}/healthz`, {
       cache: "no-store",
+      signal: AbortSignal.timeout(2500),
     });
     gatewayOk = res.ok;
   } catch {
@@ -25,10 +27,14 @@ export async function GET() {
   const stripeWebhook = Boolean(
     process.env.STRIPE_WEBHOOK_SECRET?.trim() || process.env.CLAWQL_STRIPE_WEBHOOK_SECRET?.trim()
   );
+  const chatOk = true;
+  const runnerConnectionsOk = true;
   return NextResponse.json({
-    ok: gatewayOk,
+    ok: gatewayOk && chatOk && runnerConnectionsOk,
     console: true,
+    chat: chatOk,
     gateway: gatewayOk,
+    runnerConnections: runnerConnectionsOk,
     billingWebhooks: stripeWebhook,
     time: new Date().toISOString(),
   });

@@ -48,7 +48,12 @@ import {
 import { type ClawqlOptionalToolFlags } from "clawql-api";
 import { resolvePluginCompositionFlags } from "../composition/resolve-plugin-flags.js";
 import { getNativeProtocolMetricsSnapshot, nativeProtocolMetricsEnabled } from "clawql-api";
-import { httpMetricsEnabledForHttp, renderPrometheusMetrics } from "clawql-api";
+import {
+  httpMetricsEnabledForHttp,
+  recordHttpRequestMetric,
+  refreshOperationalMetricsFromEnvEffect,
+  renderPrometheusMetrics,
+} from "clawql-api";
 import { maybeVerifyReleaseManifestAtStartup } from "../host/release-manifest-startup.js";
 import { createWebhookRateLimiter } from "./webhooks/webhook-rate-limit.js";
 import { createMcpOAuthRateLimiter } from "./mcp-oauth-rate-limit.js";
@@ -336,6 +341,19 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
   app.use(applySecurityHeadersMiddleware);
   app.use(applyCorsIfConfigured);
+  app.use((req, res, next) => {
+    const startMs = performance.now();
+    res.once("finish", () => {
+      recordHttpRequestMetric({
+        service: "gateway",
+        route: req.path || "/other",
+        method: req.method,
+        statusCode: res.statusCode,
+        durationMs: performance.now() - startMs,
+      });
+    });
+    next();
+  });
 
   app.use("/oauth/token", express.urlencoded({ extended: false }));
   app.use("/oauth/revoke", express.urlencoded({ extended: false }));
@@ -571,6 +589,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   if (httpMetricsEnabledForHttp()) {
     app.get("/metrics", async (_req, res) => {
       try {
+        await Effect.runPromise(refreshOperationalMetricsFromEnvEffect(process.env));
         const { body, contentType } = await renderPrometheusMetrics();
         res.setHeader("Content-Type", contentType);
         res.status(200).send(body);

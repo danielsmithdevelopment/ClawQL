@@ -24,7 +24,7 @@ function emptyFile(): WebhookEventFile {
 }
 
 async function loadFile(env: NodeJS.ProcessEnv): Promise<WebhookEventFile> {
-  const parsed = await readJsonObjectFile(stripeWebhookEventStorePath(env));
+  const parsed = await readJsonObjectFile(stripeWebhookEventStorePath(env), env);
   if (!parsed || parsed.version !== 1) return emptyFile();
   const processedEventIds = Array.isArray(parsed.processedEventIds)
     ? parsed.processedEventIds.filter((id): id is string => typeof id === "string")
@@ -57,7 +57,7 @@ export async function markStripeEventProcessed(
         file.processedEventIds = file.processedEventIds.slice(-MAX_EVENT_IDS);
       }
     }
-    await writeJsonObjectFileAtomic(path, file);
+    await writeJsonObjectFileAtomic(path, file, env);
   });
 }
 
@@ -85,6 +85,6 @@ export async function markSubscriptionEventApplied(
     if (eventCreatedUnix >= last) {
       file.subscriptionUpdatedAt[subscriptionId] = eventCreatedUnix;
     }
-    await writeJsonObjectFileAtomic(path, file);
+    await writeJsonObjectFileAtomic(path, file, env);
   });
 }

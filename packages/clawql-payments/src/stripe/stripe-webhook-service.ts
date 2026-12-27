@@ -32,6 +32,7 @@ import {
   priceIdFromSubscription,
 } from "./apply-subscription-billing.js";
 import { applyBillingFromCheckoutSession } from "./checkout-session-apply.js";
+import { recordWebhookMetric } from "clawql-api";
 import { hasProcessedStripeEvent, markStripeEventProcessed } from "./webhook-event-store.js";
 
 export type StripeWebhookVerifyResult =
@@ -537,12 +538,24 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
         env?: NodeJS.ProcessEnv;
       }) =>
         Effect.gen(function* () {
-          const event = yield* verifySignature(input.payload, input.signature, input.secret);
-          return yield* processEvent(event, {
+          const event = yield* verifySignature(input.payload, input.signature, input.secret).pipe(
+            Effect.tapError(() =>
+              Effect.sync(() =>
+                recordWebhookMetric({ provider: "stripe", outcome: "invalid_signature" })
+              )
+            )
+          );
+          const result = yield* processEvent(event, {
             tenantId: input.tenantId,
             correlationId: input.correlationId,
             env: input.env,
-          });
+          }).pipe(
+            Effect.tapError(() =>
+              Effect.sync(() => recordWebhookMetric({ provider: "stripe", outcome: "error" }))
+            )
+          );
+          recordWebhookMetric({ provider: "stripe", outcome: "ok" });
+          return result;
         });
 
       return StripeWebhookService.of({

@@ -1,3 +1,4 @@
+import { recordHttpRequestMetric, recordSignInMetric } from "clawql-api";
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
@@ -16,6 +17,7 @@ import { requireManagedOrgSession } from "@/lib/api-auth";
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
+  const startMs = performance.now();
   if (!isManagedConsole()) {
     return NextResponse.json({ error: "Managed console only" }, { status: 404 });
   }
@@ -31,6 +33,14 @@ export async function POST(req: Request) {
   const email = body.email?.trim() ?? "";
   const password = body.password ?? "";
   if (!email || !password) {
+    recordSignInMetric({ method: "password", outcome: "invalid_credentials" });
+    recordHttpRequestMetric({
+      service: "console",
+      route: "/api/auth/login",
+      method: "POST",
+      statusCode: 400,
+      durationMs: performance.now() - startMs,
+    });
     return NextResponse.json({ error: "Email and password are required" }, { status: 400 });
   }
 
@@ -44,8 +54,29 @@ export async function POST(req: Request) {
   );
 
   if (!result.ok) {
+    const unavailable = /unavailable|timeout|network|50\d|failed to fetch/i.test(result.error);
+    recordSignInMetric({
+      method: "password",
+      outcome: unavailable ? "unavailable" : "invalid_credentials",
+    });
+    recordHttpRequestMetric({
+      service: "console",
+      route: "/api/auth/login",
+      method: "POST",
+      statusCode: unavailable ? 503 : 401,
+      durationMs: performance.now() - startMs,
+    });
     return NextResponse.json({ error: result.error }, { status: 401 });
   }
+
+  recordSignInMetric({ method: "password", outcome: "ok" });
+  recordHttpRequestMetric({
+    service: "console",
+    route: "/api/auth/login",
+    method: "POST",
+    statusCode: 200,
+    durationMs: performance.now() - startMs,
+  });
 
   const tokens = result.tokens;
   const lifetime = accessTokenLifetimeFromJwt(tokens.accessToken);

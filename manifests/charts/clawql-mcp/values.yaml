@@ -115,6 +115,13 @@ metrics:
     labels: {}
     interval: 30s
     scrapeTimeout: 10s
+  # T31 Step 2: monitoring.coreos.com/v1 PrometheusRule for launch SLO, audit,
+  # cross-org isolation, backup age, queue stall, and dependency health alerts.
+  launchAlerts:
+    enabled: false
+    namespace: ""
+    labels: {}
+    runbookBaseUrl: "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks"
 
 # Bundled OpenAPI/GraphQL catalog is **available** in the image but **not loaded** by default.
 # Opt in via `providers.pack` (`default` | `all-providers` | `google` | `aws` | `atlassian` | `none`)
