@@ -33,6 +33,8 @@ import {
   type RunnerControlEnvelopeMeta,
   type RunnerControlGitConfigRefusal,
 } from "./runner-session-control.js";
+import { createRunnerPreviewManager, type PreviewBrowserSessionLike } from "./runner-preview.js";
+import type { PreviewBrowserSandboxWrapper } from "./preview-sandbox.js";
 import { createRunnerTerminalManager } from "./runner-terminal.js";
 import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
 import {
@@ -50,6 +52,7 @@ import { permissionRequestDetails, permissionTimeoutMs } from "./permission-dige
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   type ConsoleToRunnerEvent,
+  type PreviewFramePayload,
   type RunnerToConsoleEvent,
   type ModelSecretRef,
   type SessionEnvelope,
@@ -84,6 +87,25 @@ export type ConsoleRunnerCoreOptions = {
   readonly terminalIdleTimeoutMs?: number;
   /** Optional sandbox wrapper hook for PTY spawn (T11 / #1901). */
   readonly wrapTerminalCommand?: ConsoleRunnerPtyCommandWrapper;
+  /** T42d preview frame interval (clamped >= 200 ms, i.e. <= 5 fps). */
+  readonly previewFrameIntervalMs?: number;
+  /** T42d preview browser idle auto-close timeout (defaults to 30 min). */
+  readonly previewIdleTimeoutMs?: number;
+  /** T42d preview dev server idle auto-stop timeout (defaults to 30 min). */
+  readonly previewDevServerIdleTimeoutMs?: number;
+  /** T42d pause screenshot capture after no watcher polls for this duration (defaults to 10s). */
+  readonly previewWatcherPauseMs?: number;
+  /**
+   * Dedicated in-memory preview frame push callback.
+   * Frames MUST NEVER enter the runner outbox or consume thread `seq`.
+   */
+  readonly onPreviewFrame?: (frame: PreviewFramePayload) => void;
+  /** Optional outer sandbox wrapper for the preview browser. */
+  readonly outerBrowserSandbox?: PreviewBrowserSandboxWrapper | null;
+  /** Optional sandbox wrapper for managed dev server commands. */
+  readonly wrapDevServerCommand?: ConsoleRunnerPtyCommandWrapper;
+  /** Optional test hook to inject a fake preview browser session. */
+  readonly createPreviewBrowserSession?: (sessionId: string) => PreviewBrowserSessionLike;
   /** Last seq this computer already used for the thread. Survives reconnect. */
   readonly readLastSeq?: (sessionId: string) => number;
 };
@@ -171,6 +193,14 @@ export type ConsoleRunnerCore = {
   closeAllTerminals(reason?: string): void;
   /** True when at least one (or the given) session has an active terminal PTY. */
   hasActiveTerminal(sessionId?: string): boolean;
+  /** Close every active preview browser and managed dev server on this runner. */
+  closeAllPreviews(reason?: string): Promise<void>;
+  /** Extend the 10-second watcher heartbeat and resume paused screenshot capture. */
+  touchPreviewWatcher(sessionId: string): void;
+  /** True when at least one (or the given) session has an active preview browser or dev server. */
+  hasActivePreview(sessionId?: string): boolean;
+  hasActivePreviewBrowser(sessionId?: string): boolean;
+  hasActivePreviewDevServer(sessionId?: string): boolean;
 };
 
 function nowIso(): string {
@@ -330,27 +360,42 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     );
   };
 
+  const emitSessionEvent = (sessionId: string, event: RunnerToConsoleEvent): void => {
+    const live = sessions.get(sessionId);
+    if (live) {
+      emitTo(live, event);
+      return;
+    }
+    const remembered = options.readLastSeq?.(sessionId) ?? 0;
+    options.emit({
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId,
+      seq: Math.max(1, remembered + 1),
+      at: nowIso(),
+      event,
+    });
+  };
+
   const terminal = createRunnerTerminalManager({
     env,
     flushMs: options.terminalFlushMs,
     idleTimeoutMs: options.terminalIdleTimeoutMs,
     wrapCommand: options.wrapTerminalCommand,
-    emitEvent: (sessionId, event) => {
-      const live = sessions.get(sessionId);
-      if (live) {
-        emitTo(live, event);
-        return;
-      }
-      const remembered = options.readLastSeq?.(sessionId) ?? 0;
-      options.emit({
-        protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
-        direction: "runner_to_console",
-        sessionId,
-        seq: Math.max(1, remembered + 1),
-        at: nowIso(),
-        event,
-      });
-    },
+    emitEvent: emitSessionEvent,
+  });
+
+  const preview = createRunnerPreviewManager({
+    env,
+    frameIntervalMs: options.previewFrameIntervalMs,
+    idleTimeoutMs: options.previewIdleTimeoutMs,
+    devServerIdleTimeoutMs: options.previewDevServerIdleTimeoutMs,
+    watcherPauseMs: options.previewWatcherPauseMs,
+    outerBrowserSandbox: options.outerBrowserSandbox,
+    wrapDevServerCommand: options.wrapDevServerCommand,
+    createBrowserSession: options.createPreviewBrowserSession,
+    emitEvent: emitSessionEvent,
+    onFrame: options.onPreviewFrame,
   });
 
   const resolveWorkspace = (
@@ -796,6 +841,21 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     hasActiveTerminal(sessionId) {
       return terminal.hasActive(sessionId);
     },
+    closeAllPreviews(reason) {
+      return preview.closeAll(reason);
+    },
+    touchPreviewWatcher(sessionId) {
+      preview.touchWatcher(sessionId);
+    },
+    hasActivePreview(sessionId) {
+      return preview.hasActive(sessionId);
+    },
+    hasActivePreviewBrowser(sessionId) {
+      return preview.hasActiveBrowser(sessionId);
+    },
+    hasActivePreviewDevServer(sessionId) {
+      return preview.hasActiveDevServer(sessionId);
+    },
   };
 
   async function handleNow(
@@ -1027,7 +1087,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
                 handleAdditionalCommand: options.handleAdditionalControlCommand,
               },
               env,
-              { terminal }
+              { terminal, preview }
             );
             if (result.ok && event.command.kind === "git.accept_config") {
               restored.lastNotifiedGitConfigHash = null;
@@ -1051,6 +1111,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       }
       if (event.type === "session.close" && mode === "customer") {
         terminal.close({ sessionId: envelope.sessionId, reason: "Thread closed." });
+        await preview.close({ sessionId: envelope.sessionId, reason: "Thread closed." });
         forgetThreadMemory(envelope.sessionId, env);
         const cleaned = removeSessionWorktree({ sessionId: envelope.sessionId, env });
         const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
@@ -1112,6 +1173,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         session.parked = null;
       }
       terminal.close({ sessionId: session.sessionId, reason: "Thread closed." });
+      await preview.close({ sessionId: session.sessionId, reason: "Thread closed." });
       if (session.closeAcp) await session.closeAcp();
       sessions.delete(session.sessionId);
       forgetThreadMemory(session.sessionId, env);
@@ -1188,7 +1250,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           handleAdditionalCommand: options.handleAdditionalControlCommand,
         },
         env,
-        { terminal }
+        { terminal, preview }
       );
       if (result.ok && event.command.kind === "git.accept_config") {
         session.lastNotifiedGitConfigHash = null;

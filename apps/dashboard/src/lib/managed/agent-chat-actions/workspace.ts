@@ -6,22 +6,42 @@ import {
   acceptAgentChatGitConfig,
   RunnerControlError,
 } from "@/lib/managed/live/agent-chat-runner-control";
+import { startHostedAgentChatDevServer } from "@/lib/managed/live/agent-chat-runner-preview";
 import {
   runAgentChatWorkspaceCommand,
   writeAgentChatWorkspaceFile,
 } from "@/lib/managed/live/agent-chat-workspace-tools";
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 
 import { authorizeActionSession } from "./session-auth";
 import type { AgentChatActionContext } from "./types";
 
 export async function handleStartDevServer(ctx: AgentChatActionContext): Promise<Response> {
-  const { req, auth, body } = ctx;
+  const { auth, body } = ctx;
   if (!body.sessionId?.trim()) {
     return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
   }
   const allowed = await authorizeActionSession({ auth, sessionId: body.sessionId.trim() });
   if (!allowed.ok) return allowed.response;
   try {
+    if (isHostedExecutionBlocked(process.env)) {
+      const started = await startHostedAgentChatDevServer({
+        orgId: auth.session.orgId,
+        sessionId: body.sessionId.trim(),
+        actor: auth.session.email || auth.session.userId,
+        actorUserId: auth.session.userId,
+        isAdmin: sessionIsAdmin(auth.session),
+        url: body.url ?? null,
+        command: body.command ?? null,
+      });
+      return NextResponse.json({
+        session: started.session,
+        ports: started.ports,
+        pid: started.pid,
+        devServer: started.devServer,
+        source: "live",
+      });
+    }
     const { startAgentChatDevServer } = await import("@/lib/managed/live/agent-chat-dev-server");
     const started = await startAgentChatDevServer({
       orgId: auth.session.orgId,
@@ -39,6 +59,12 @@ export async function handleStartDevServer(ctx: AgentChatActionContext): Promise
       source: "live",
     });
   } catch (error) {
+    if (error instanceof RunnerControlError) {
+      return NextResponse.json(
+        { error: error.message, ...(error.code ? { code: error.code } : {}) },
+        { status: error.status }
+      );
+    }
     const code =
       error && typeof error === "object" && "code" in error && typeof error.code === "string"
         ? error.code

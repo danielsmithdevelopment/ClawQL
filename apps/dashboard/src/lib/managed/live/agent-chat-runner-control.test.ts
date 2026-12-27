@@ -64,6 +64,7 @@ describe("agent-chat runner control hardening (T42 review items)", () => {
         ...base,
         files: true,
         terminal: false,
+        preview: true,
         rewind: true,
         diffs: true,
         pullRequests: false,
@@ -71,11 +72,13 @@ describe("agent-chat runner control hardening (T42 review items)", () => {
     ).toMatchObject({
       files: true,
       terminal: false,
+      preview: true,
       rewind: true,
       diffs: true,
       pullRequests: false,
     });
     expect(parseRunnerCapabilities({ ...base, terminal: "yes" })).toBeNull();
+    expect(parseRunnerCapabilities({ ...base, preview: "yes" })).toBeNull();
     expect(parseRunnerCapabilities({ ...base, rewind: "yes" })).toBeNull();
     expect(parseRunnerCapabilities({ ...base, diffs: 1 })).toBeNull();
     expect(parseRunnerCapabilities({ ...base, pullRequests: "true" })).toBeNull();

@@ -67,11 +67,7 @@
  * needed so spoofed IPs cannot grow memory unboundedly. Per-user buckets still apply
  * on signed-in routes when `userId` is passed.
  */
-import {
-  consumePostgresRateLimit,
-  stateDatabaseUrl,
-  stateSystemDatabaseUrl,
-} from "clawql-core";
+import { consumePostgresRateLimit, stateDatabaseUrl, stateSystemDatabaseUrl } from "clawql-core";
 import { Data, Effect } from "effect";
 
 export type ManagedRateLimitRoute =
@@ -90,6 +86,7 @@ export type ManagedRateLimitRoute =
   | "memory"
   | "agent-chat"
   | "agent-chat-terminal"
+  | "agent-chat-preview"
   | "secrets-manager"
   | "account-delete"
   | "passkey-recovery"
@@ -97,6 +94,7 @@ export type ManagedRateLimitRoute =
   | "runner-pair"
   | "runner-commands"
   | "runner-events"
+  | "runner-preview-frame"
   | "runner-hello";
 
 /** Sentinel when no trusted client IP can be derived. */
@@ -137,6 +135,7 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   memory: 10,
   "agent-chat": 30,
   "agent-chat-terminal": 2400,
+  "agent-chat-preview": 1200,
   "secrets-manager": 20,
   "account-delete": 5,
   "passkey-recovery": 10,
@@ -144,6 +143,7 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "runner-pair": 10,
   "runner-commands": 1200,
   "runner-events": 1200,
+  "runner-preview-frame": 600,
   "runner-hello": 30,
 };
 

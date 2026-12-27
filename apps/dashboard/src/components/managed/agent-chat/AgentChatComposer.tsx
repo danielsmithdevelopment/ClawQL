@@ -416,7 +416,11 @@ export function AgentChatComposer() {
             alt="Captured element"
             data-testid="agent-chat-visual-reply"
             className="mb-2 max-h-24 rounded-md border"
-            src={`data:image/png;base64,${visualReplyPng}`}
+            src={
+              visualReplyPng.startsWith("data:")
+                ? visualReplyPng
+                : `data:image/png;base64,${visualReplyPng}`
+            }
           />
         ) : null}
         <label

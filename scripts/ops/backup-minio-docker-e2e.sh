@@ -166,6 +166,7 @@ docker run --rm --network host \
       encryptAgentSessionThread,
       sealHashChainRecord,
       upsertPostgresDocumentJob,
+      upsertPostgresPreviewFrame,
       writeJsonObjectFileAtomic,
       writePostgresDocumentStagingBytes,
     } from "clawql-core";
@@ -307,22 +308,30 @@ docker run --rm --network host \
       jobId: "job_erase_org_1:page:1",
       bytes: Buffer.from("ERASE_ORG_PAGE_1_PAYLOAD"),
     });
+    await upsertPostgresPreviewFrame({
+      orgId: "org_minio_keep",
+      sessionId: "acs_preview_1",
+      runnerId: "rnr_0123456789abcdef",
+      ownerUserId: "user_owner_1",
+      previewId: "prv_backup_sentinel",
+      frameSeq: 1,
+      sha256: "a".repeat(64),
+      width: 1280,
+      height: 800,
+      encryptedPayload: "PREVIEW_FRAME_SHOULD_NOT_BE_BACKED_UP",
+      ttlMs: 30_000,
+    });
     console.log("seed-ok");
   '
 
-# Verify pg_dump --exclude-table-data=public.clawql_preview_frames succeeds BEFORE the table exists,
-# then create dummy UNLOGGED public.clawql_preview_frames with a sentinel row to assert it is excluded from backups (#1951).
-docker run --rm --network host --entrypoint pg_dump "${BACKUP_IMG}" \
-  --format=plain --exclude-table-data=public.clawql_preview_frames "${SRC_BACKUP_URL}" >/dev/null
-docker exec -i "${PG_SRC_CTR}" psql -U clawql_state_admin -d clawql_state -v ON_ERROR_STOP=1 <<'SQL' >/dev/null
-CREATE UNLOGGED TABLE public.clawql_preview_frames (
-  thread_id text PRIMARY KEY,
-  frame_payload text NOT NULL
-);
-INSERT INTO public.clawql_preview_frames (thread_id, frame_payload)
-VALUES ('acs_preview_1', 'PREVIEW_FRAME_SHOULD_NOT_BE_BACKED_UP');
-SQL
-log "Verified pg_dump --exclude-table-data works without table and seeded ephemeral public.clawql_preview_frames sentinel row"
+# Confirm the sentinel row exists in the real UNLOGGED public.clawql_preview_frames table on source
+# so restore can assert pg_dump --exclude-table-data=public.clawql_preview_frames excluded it (#1951).
+SRC_PREVIEW_ROWS="$(docker exec "${PG_SRC_CTR}" psql -U clawql -d clawql_state -Atc "SELECT count(*) FROM public.clawql_preview_frames;")"
+if [[ "${SRC_PREVIEW_ROWS}" != "1" ]]; then
+  echo "FAIL: expected 1 sentinel row in source public.clawql_preview_frames, got ${SRC_PREVIEW_ROWS}" >&2
+  exit 1
+fi
+log "Seeded ephemeral public.clawql_preview_frames sentinel row via tenant RLS (1 row on source Postgres)"
 
 log "4/8 Running REAL backup image as NON-SUPERUSER BYPASSRLS login (clawql_backup_reader)..."
 docker run --rm --network host \
