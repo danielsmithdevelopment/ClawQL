@@ -23,8 +23,9 @@ import { join } from "node:path";
 
 import {
   readSessionIdForWorktree,
+  readThreadLastPushedCommit,
   readThreadOwnedBranches,
-  rememberThreadOwnedBranch,
+  rememberThreadPushedBranch,
 } from "./customer-workspace.js";
 import {
   isSafeGitObjectName,
@@ -270,14 +271,19 @@ function detectRemoteDefaultBranchFromPushUrl(
   }
 }
 
-function assertThreadOwnedRemoteBranch(input: {
+type RemoteBranchOwnershipCheck = {
+  /** Existing remote head SHA when the thread already pushed this branch; null for a brand-new branch. */
+  readonly remoteBranchSha: string | null;
+};
+
+function checkThreadOwnedRemoteBranch(input: {
   readonly record: SafeGitRecord;
   readonly sessionId: string;
   readonly pushUrl: string;
   readonly branch: string;
   readonly baseBranch?: string | null;
   readonly env?: NodeJS.ProcessEnv;
-}): void {
+}): RemoteBranchOwnershipCheck {
   const detectedDefault = detectRemoteDefaultBranchFromPushUrl(
     input.record,
     input.pushUrl,
@@ -296,14 +302,35 @@ function assertThreadOwnedRemoteBranch(input: {
     ["ls-remote", "--heads", "--", input.pushUrl, `refs/heads/${input.branch}`],
     input.env
   ).trim();
-  if (remoteHeads) {
-    const owned = readThreadOwnedBranches(input.sessionId, input.env);
-    if (!owned.includes(input.branch)) {
-      throw new Error(
-        `Branch "${input.branch}" already exists on the remote and was not created by this thread. Choose a new branch name.`
-      );
-    }
+  if (!remoteHeads) {
+    return { remoteBranchSha: null };
   }
+  const firstLine = remoteHeads.split(/\r?\n/).find((line) => line.trim().length > 0) ?? "";
+  const match = /^([0-9a-f]{40}|[0-9a-f]{64})\s+refs\/heads\//i.exec(firstLine.trim());
+  const remoteBranchSha = match?.[1] ?? "";
+
+  const owned = readThreadOwnedBranches(input.sessionId, input.env);
+  if (!owned.includes(input.branch)) {
+    throw new Error(
+      `Branch "${input.branch}" already exists on the remote and was not created by this thread. Choose a new branch name.`
+    );
+  }
+  const lastPushed = readThreadLastPushedCommit(input.sessionId, input.branch, input.env);
+  if (
+    !lastPushed ||
+    !remoteBranchSha ||
+    remoteBranchSha.toLowerCase() !== lastPushed.toLowerCase()
+  ) {
+    throw new Error(
+      `Branch "${input.branch}" on the remote moved to a commit not pushed by this thread. Refusing to overwrite or force-push.`
+    );
+  }
+  runPushSafeGit(
+    input.record,
+    ["fetch", "--no-tags", "--", input.pushUrl, remoteBranchSha],
+    input.env
+  );
+  return { remoteBranchSha };
 }
 
 function splitNul(raw: string): string[] {
@@ -344,6 +371,48 @@ export function resolveRemoteBaseCommitFromPushUrl(
   return remoteBaseSha;
 }
 
+/**
+ * Compute the merge base between the freshly fetched real `remoteBaseSha` and
+ * the worktree's `HEAD`. Using `merge-base(remoteBaseSha, HEAD)` ensures:
+ * - Teammate commits merged to `main` after this thread started are NEVER reverted or deleted.
+ * - Moving local `refs/remotes/origin/main` still cannot hide files because `remoteBaseSha`
+ *   comes strictly from `ls-remote <pushUrl>`.
+ */
+function resolveMergeBaseWithRemoteBase(
+  record: SafeGitRecord,
+  remoteBaseSha: string,
+  env?: NodeJS.ProcessEnv
+): string {
+  const mb = runPushSafeGit(record, ["merge-base", remoteBaseSha, "HEAD"], env).trim();
+  if (!mb || !isSafeGitObjectName(mb)) {
+    throw new Error("Could not compute merge base with the remote base branch.");
+  }
+  return mb;
+}
+
+/** Map of tracked symlink path -> blob SHA in `baseCommit` (mode 120000). */
+function readTrackedSymlinksInCommit(
+  record: SafeGitRecord,
+  baseCommit: string,
+  env?: NodeJS.ProcessEnv
+): Map<string, string> {
+  const raw = runPushSafeGit(record, ["ls-tree", "-r", "-z", baseCommit], env);
+  const out = new Map<string, string>();
+  for (const entry of splitNul(raw)) {
+    // Format: `<mode> <type> <sha>\t<path>`
+    const tab = entry.indexOf("\t");
+    if (tab < 0) continue;
+    const meta = entry.slice(0, tab).split(/\s+/);
+    const mode = meta[0] ?? "";
+    const sha = meta[2] ?? "";
+    const path = entry.slice(tab + 1);
+    if (mode === "120000" && sha && path) {
+      out.set(path, sha);
+    }
+  }
+  return out;
+}
+
 function parseAddedOrChangedSymlinksFromDiffRawZ(raw: string): string[] {
   const tokens = splitNul(raw);
   const symlinks: string[] = [];
@@ -362,7 +431,7 @@ function parseAddedOrChangedSymlinksFromDiffRawZ(raw: string): string[] {
 
 function buildTempPrTree(
   record: SafeGitRecord,
-  remoteBaseSha: string,
+  baseCommit: string,
   env?: NodeJS.ProcessEnv
 ): {
   readonly headSha: string;
@@ -375,6 +444,7 @@ function buildTempPrTree(
     ["rev-parse", "--verify", "HEAD^{commit}"],
     effectiveEnv
   ).trim();
+  const baseSymlinks = readTrackedSymlinksInCommit(record, baseCommit, effectiveEnv);
 
   const tempDir = mkdtempSync(join(tmpdir(), "clawql-pr-idx-"));
   const tempIndex = join(tempDir, "index");
@@ -413,18 +483,30 @@ function buildTempPrTree(
       throw new Error("Could not compute pull request tree hash.");
     }
 
-    // Also catch any newly added or modified tracked symlinks (mode 120000) vs remoteBaseSha:
-    // omit them from the PR tree and report them explicitly in skippedSymlinks.
+    // Handle any newly added or edited tracked symlinks (mode 120000) vs baseCommit:
+    // - Existing tracked symlinks edited by the agent are restored to their baseCommit
+    //   blob/mode so the PR preserves them untouched instead of deleting them!
+    // - Newly added tracked symlinks are removed from the temp index.
+    // Both are reported explicitly in skippedSymlinks.
     const rawDiff = runPushSafeGit(
       record,
-      ["diff-tree", "-r", "--raw", "-z", "--no-renames", remoteBaseSha, treeHash],
+      ["diff-tree", "-r", "--raw", "-z", "--no-renames", baseCommit, treeHash],
       effectiveEnv
     );
     const trackedSymlinks = parseAddedOrChangedSymlinksFromDiffRawZ(rawDiff);
     if (trackedSymlinks.length > 0) {
       for (const symPath of trackedSymlinks) {
         skippedSymlinks.add(symPath);
-        runPushSafeGit(record, ["rm", "--cached", "--ignore-unmatch", "--", symPath], idxEnv);
+        const baseBlobSha = baseSymlinks.get(symPath);
+        if (baseBlobSha) {
+          runPushSafeGit(
+            record,
+            ["update-index", "--cacheinfo", `120000,${baseBlobSha},${symPath}`],
+            idxEnv
+          );
+        } else {
+          runPushSafeGit(record, ["rm", "--cached", "--ignore-unmatch", "--", symPath], idxEnv);
+        }
       }
       treeHash = runPushSafeGit(record, ["write-tree"], idxEnv).trim();
       if (!isSafeGitObjectName(treeHash)) {
@@ -490,18 +572,28 @@ export type PrepareWorktreePullRequestResult = {
   readonly branch: string;
   readonly baseBranch: string;
   readonly remoteBaseCommit: string;
+  readonly mergeBaseCommit: string;
+  readonly parentCommit: string;
   readonly commitHash: string;
   readonly treeHash: string;
+  /** Total PR files changed vs mergeBaseCommit. */
   readonly files: readonly string[];
+  /** Files changed in this push (vs lastPushedCommit on follow-up pushes, or equal to `files` on first push). */
+  readonly newFiles: readonly string[];
+  readonly isFollowUpPush: boolean;
   readonly skippedSymlinks: readonly string[];
 };
 
 /**
  * Prepare ONE single squashed commit (`commitHash` + `treeHash` + non-empty
- * sorted `files` + `skippedSymlinks`) whose sole parent is the fetched remote
- * base commit from `<pushUrl>` — so intermediate agent commits (hidden history)
- * NEVER leave the computer, and moved local `origin/<base>` refs can NEVER hide
- * changed files.
+ * sorted `files` + `newFiles` + `skippedSymlinks`):
+ * - First push: sole parent is `mergeBaseCommit = merge-base(remoteBaseCommit, HEAD)`
+ *   so teammate commits merged to `main` after the thread started are NEVER reverted,
+ *   intermediate agent commits (hidden history) NEVER leave the computer, and moved
+ *   local `origin/<base>` refs can NEVER hide files.
+ * - Follow-up push to the same thread-owned branch: sole parent is this thread's
+ *   `lastPushedCommit` so the second push is a clean fast-forward (never `--force`).
+ * - Tracked symlinks from the base commit are preserved untouched instead of deleted.
  */
 export function prepareWorktreePullRequest(
   input: PrepareWorktreePullRequestInput
@@ -524,7 +616,7 @@ export function prepareWorktreePullRequest(
   const detectedDefault = detectRemoteDefaultBranchFromPushUrl(record, pushUrl, env);
   const effectiveBase = input.baseBranch?.trim() || detectedDefault || "main";
 
-  assertThreadOwnedRemoteBranch({
+  const { remoteBranchSha } = checkThreadOwnedRemoteBranch({
     record,
     sessionId,
     pushUrl,
@@ -533,28 +625,44 @@ export function prepareWorktreePullRequest(
     env,
   });
 
-  // Resolve and fetch the real remote base commit directly from <pushUrl>.
+  // Resolve real remote base directly from <pushUrl>, then compute merge-base with HEAD.
   const remoteBaseCommit = resolveRemoteBaseCommitFromPushUrl(record, pushUrl, effectiveBase, env);
+  const mergeBaseCommit = resolveMergeBaseWithRemoteBase(record, remoteBaseCommit, env);
+  const parentCommit = remoteBranchSha ?? mergeBaseCommit;
+  const isFollowUpPush = Boolean(remoteBranchSha);
 
-  const { treeHash, skippedSymlinks } = buildTempPrTree(record, remoteBaseCommit, env);
-  const diffRaw = runPushSafeGit(
+  const { treeHash, skippedSymlinks } = buildTempPrTree(record, mergeBaseCommit, env);
+
+  const totalDiffRaw = runPushSafeGit(
     record,
-    ["diff-tree", "-r", "--name-only", "-z", remoteBaseCommit, treeHash],
+    ["diff-tree", "-r", "--name-only", "-z", mergeBaseCommit, treeHash],
     env
   );
-  const files = [...new Set(splitNul(diffRaw).filter(Boolean))].sort();
+  const files = [...new Set(splitNul(totalDiffRaw).filter(Boolean))].sort();
   if (files.length === 0) {
     throw new Error("There are no changed files to include in a pull request.");
   }
 
-  // Always build ONE single new commit whose sole parent is remoteBaseCommit,
-  // preventing any intermediate agent commit history (e.g. deleted .env) from
-  // ever leaving the customer's computer.
+  let newFiles: string[];
+  if (isFollowUpPush && remoteBranchSha) {
+    const deltaDiffRaw = runPushSafeGit(
+      record,
+      ["diff-tree", "-r", "--name-only", "-z", remoteBranchSha, treeHash],
+      env
+    );
+    newFiles = [...new Set(splitNul(deltaDiffRaw).filter(Boolean))].sort();
+    if (newFiles.length === 0) {
+      throw new Error("There are no new changes since the last push to this pull request branch.");
+    }
+  } else {
+    newFiles = [...files];
+  }
+
   const commitEnv = ensureCommitIdentityEnv(record, env);
   const message = input.commitMessage.trim() || "Agent Chat changes";
   const commitHash = runPushSafeGit(
     record,
-    ["commit-tree", treeHash, "-p", remoteBaseCommit, "-m", message],
+    ["commit-tree", treeHash, "-p", parentCommit, "-m", message],
     commitEnv
   ).trim();
   if (!isSafeGitObjectName(commitHash)) {
@@ -571,9 +679,13 @@ export function prepareWorktreePullRequest(
     branch,
     baseBranch: effectiveBase,
     remoteBaseCommit,
+    mergeBaseCommit,
+    parentCommit,
     commitHash,
     treeHash,
     files,
+    newFiles,
+    isFollowUpPush,
     skippedSymlinks,
   };
 }
@@ -602,14 +714,7 @@ export type PushWorktreeBranchResult = {
 
 /**
  * Push ONLY the exact approved single-parent `commitHash` to the exact validated
- * `pushUrl` after re-verifying:
- * 1. `expectedFiles` is non-empty,
- * 2. `commitHash^{tree}` matches `treeHash` and its sole parent is the real
- *    remote base commit from `<pushUrl>`,
- * 3. the live worktree tree (and skipped symlinks) STILL match approval,
- * 4. `origin` has a single validated GitHub push URL matching fetch URL & approval,
- * 5. `branch` is not a default/base branch and does not overwrite an existing
- *    remote branch not created by this thread.
+ * `pushUrl` (fast-forward only, never `--force` or `--force-with-lease`).
  */
 export function pushWorktreeBranch(input: PushWorktreeBranchInput): PushWorktreeBranchResult {
   const env = input.env ?? process.env;
@@ -642,7 +747,7 @@ export function pushWorktreeBranch(input: PushWorktreeBranchInput): PushWorktree
   const detectedDefault = detectRemoteDefaultBranchFromPushUrl(record, pushUrl, env);
   const effectiveBase = input.baseBranch?.trim() || detectedDefault || "main";
 
-  assertThreadOwnedRemoteBranch({
+  const { remoteBranchSha } = checkThreadOwnedRemoteBranch({
     record,
     sessionId,
     pushUrl,
@@ -651,11 +756,10 @@ export function pushWorktreeBranch(input: PushWorktreeBranchInput): PushWorktree
     env,
   });
 
-  // Resolve real remote base directly from <pushUrl> (never trust local refs/remotes/origin/*).
   const remoteBaseCommit = resolveRemoteBaseCommitFromPushUrl(record, pushUrl, effectiveBase, env);
+  const mergeBaseCommit = resolveMergeBaseWithRemoteBase(record, remoteBaseCommit, env);
 
-  // Verify the approved commit still exists, its tree equals treeHash, and its
-  // sole parent is the real remote base commit (no hidden intermediate commits).
+  // Verify the approved commit still exists and its tree equals treeHash.
   const commitTree = runPushSafeGit(
     record,
     ["rev-parse", "--verify", `${commitHash}^{tree}`],
@@ -664,24 +768,35 @@ export function pushWorktreeBranch(input: PushWorktreeBranchInput): PushWorktree
   if (commitTree.toLowerCase() !== treeHash.toLowerCase()) {
     throw new Error("Approved commit tree hash no longer matches.");
   }
+
+  // Verify the approved commit has ONE sole parent matching either:
+  // - mergeBaseCommit (first push or idempotent retry of the same commitHash), OR
+  // - remoteBranchSha (follow-up fast-forward push onto this thread's last pushed commit).
   const parentLine = runPushSafeGit(
     record,
     ["rev-list", "--parents", "-n", "1", commitHash],
     env
   ).trim();
   const parentTokens = parentLine.split(/\s+/).filter(Boolean);
+  const soleParent = parentTokens.length === 2 ? (parentTokens[1] ?? "") : "";
+  const isRetryOfAlreadyPushedCommit =
+    Boolean(remoteBranchSha) && remoteBranchSha!.toLowerCase() === commitHash.toLowerCase();
+  const expectedParent = isRetryOfAlreadyPushedCommit
+    ? soleParent // Already verified as remoteBranchSha === commitHash; still require single parent.
+    : (remoteBranchSha ?? mergeBaseCommit);
   if (
     parentTokens.length !== 2 ||
     parentTokens[0]?.toLowerCase() !== commitHash.toLowerCase() ||
-    parentTokens[1]?.toLowerCase() !== remoteBaseCommit.toLowerCase()
+    !soleParent ||
+    soleParent.toLowerCase() !== expectedParent.toLowerCase()
   ) {
     throw new Error(
-      "Approved pull request commit parent no longer matches the remote base branch. Prepare and approve again."
+      "Approved pull request commit parent no longer matches the expected base or last pushed commit. Prepare and approve again."
     );
   }
 
   // Verify the live worktree was NOT edited after approval!
-  const live = buildTempPrTree(record, remoteBaseCommit, env);
+  const live = buildTempPrTree(record, mergeBaseCommit, env);
   if (live.treeHash.toLowerCase() !== treeHash.toLowerCase()) {
     throw new Error(
       "Worktree files changed after pull request approval. Review and approve again."
@@ -701,13 +816,13 @@ export function pushWorktreeBranch(input: PushWorktreeBranchInput): PushWorktree
     }
   }
 
-  // Verify the approved commit's changed file list vs remoteBaseCommit still matches expectedFiles.
+  // Verify total PR files vs mergeBaseCommit still matches expectedFiles.
   const actualFiles = [
     ...new Set(
       splitNul(
         runPushSafeGit(
           record,
-          ["diff-tree", "-r", "--name-only", "-z", remoteBaseCommit, treeHash],
+          ["diff-tree", "-r", "--name-only", "-z", mergeBaseCommit, treeHash],
           env
         )
       ).filter(Boolean)
@@ -727,7 +842,7 @@ export function pushWorktreeBranch(input: PushWorktreeBranchInput): PushWorktree
   runPushSafeGit(record, ["push", "--", pushUrl, `${commitHash}:refs/heads/${branch}`], env);
 
   if (sessionId) {
-    rememberThreadOwnedBranch(sessionId, branch, env);
+    rememberThreadPushedBranch(sessionId, branch, commitHash, env);
   }
 
   return {

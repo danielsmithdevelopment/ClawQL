@@ -71,6 +71,8 @@ export type OpenPullRequestArgs = {
   readonly title: string;
   readonly body: string;
   readonly files: readonly string[];
+  readonly newFiles?: readonly string[];
+  readonly isFollowUpPush?: boolean;
   readonly filesDigest: string;
   readonly commitHash: string;
   readonly treeHash: string;
@@ -83,6 +85,7 @@ export type OpenPullRequestApprovalFields = {
   readonly title: string;
   readonly body: string;
   readonly files: readonly string[];
+  readonly newFiles?: readonly string[];
   readonly commitHash?: string;
   readonly treeHash?: string;
   readonly skippedSymlinks?: readonly string[];
@@ -111,6 +114,8 @@ export function hashPullRequestFiles(files: readonly string[]): string {
  */
 export function openPullRequestApprovalDigest(fields: OpenPullRequestApprovalFields): string {
   const files = normalizePullRequestFiles(fields.files);
+  const newFiles =
+    fields.newFiles !== undefined ? normalizePullRequestFiles(fields.newFiles) : files;
   const filesDigest = hashPullRequestFiles(files);
   const skippedSymlinks = normalizePullRequestFiles(fields.skippedSymlinks ?? []);
   return permissionArgumentDigest({
@@ -120,6 +125,7 @@ export function openPullRequestApprovalDigest(fields: OpenPullRequestApprovalFie
     title: fields.title.trim(),
     body: fields.body,
     files,
+    newFiles,
     filesDigest,
     commitHash: (fields.commitHash ?? "").trim(),
     treeHash: (fields.treeHash ?? "").trim(),
@@ -165,6 +171,7 @@ export function verifyOpenPullRequestApproval(input: {
     title: input.approved.title,
     body: input.approved.body,
     files: normalizedApprovedFiles,
+    newFiles: input.approved.newFiles ?? normalizedApprovedFiles,
     commitHash: input.approved.commitHash,
     treeHash: input.approved.treeHash,
     skippedSymlinks: normalizedSkippedSymlinks,
@@ -288,6 +295,11 @@ export function parseOpenPullRequestArgs(
           parsed.skippedSymlinks.filter((entry): entry is string => typeof entry === "string")
         )
       : [];
+    const newFiles = Array.isArray(parsed.newFiles)
+      ? normalizePullRequestFiles(
+          parsed.newFiles.filter((entry): entry is string => typeof entry === "string")
+        )
+      : undefined;
     return {
       kind: OPEN_PR_ARGS_KIND,
       sessionId: parsed.sessionId.trim(),
@@ -297,6 +309,8 @@ export function parseOpenPullRequestArgs(
       title: parsed.title.trim(),
       body: parsed.body,
       files,
+      ...(newFiles ? { newFiles } : {}),
+      ...(parsed.isFollowUpPush === true ? { isFollowUpPush: true } : {}),
       filesDigest,
       commitHash,
       treeHash,
@@ -649,9 +663,13 @@ type PreparedRunnerPullRequestPayload = {
   readonly branch?: string;
   readonly baseBranch?: string;
   readonly remoteBaseCommit?: string;
+  readonly mergeBaseCommit?: string;
+  readonly parentCommit?: string;
   readonly commitHash?: string;
   readonly treeHash?: string;
   readonly files?: readonly string[];
+  readonly newFiles?: readonly string[];
+  readonly isFollowUpPush?: boolean;
   readonly skippedSymlinks?: readonly string[];
 };
 
@@ -750,6 +768,8 @@ export const requestOpenAgentChatPullRequestEffect = (input: {
     let branch = requestedBranch;
     let base = requestedBase;
     let files: string[];
+    let newFiles: string[] | undefined;
+    let isFollowUpPush = false;
     let commitHash = "";
     let treeHash = "";
     let skippedSymlinks: string[] = [];
@@ -788,6 +808,12 @@ export const requestOpenAgentChatPullRequestEffect = (input: {
           new Error("There are no changed files to include in a pull request.")
         );
       }
+      if (Array.isArray(prepared?.newFiles)) {
+        newFiles = normalizePullRequestFiles(
+          prepared.newFiles.filter((f): f is string => typeof f === "string")
+        );
+      }
+      isFollowUpPush = prepared?.isFollowUpPush === true;
       skippedSymlinks = normalizePullRequestFiles(
         Array.isArray(prepared?.skippedSymlinks)
           ? prepared.skippedSymlinks.filter((f): f is string => typeof f === "string")
@@ -823,6 +849,7 @@ export const requestOpenAgentChatPullRequestEffect = (input: {
       );
     }
 
+    const effectiveNewFiles = newFiles ?? files;
     const filesDigest = hashPullRequestFiles(files);
     const args: OpenPullRequestArgs = {
       kind: OPEN_PR_ARGS_KIND,
@@ -833,6 +860,8 @@ export const requestOpenAgentChatPullRequestEffect = (input: {
       title,
       body,
       files,
+      newFiles: effectiveNewFiles,
+      ...(isFollowUpPush ? { isFollowUpPush: true } : {}),
       filesDigest,
       commitHash,
       treeHash,
@@ -845,17 +874,21 @@ export const requestOpenAgentChatPullRequestEffect = (input: {
       title,
       body,
       files,
+      newFiles: effectiveNewFiles,
       commitHash,
       treeHash,
       skippedSymlinks,
     });
     const permissionId = `perm_pr_${randomBytes(6).toString("hex")}`;
     const createdAt = new Date().toISOString();
+    const formatFileList = (list: readonly string[]): string =>
+      `${list.slice(0, 10).join(", ")}${list.length > 10 ? `, +${list.length - 10} more` : ""}`;
+    const followUpNote = isFollowUpPush
+      ? ` — New changes in this push: ${formatFileList(effectiveNewFiles)}; Total PR files: ${formatFileList(files)}`
+      : "";
     const skippedNote =
-      skippedSymlinks.length > 0
-        ? ` (omitted symlinks: ${skippedSymlinks.slice(0, 10).join(", ")}${skippedSymlinks.length > 10 ? `, +${skippedSymlinks.length - 10} more` : ""})`
-        : "";
-    const prompt = `Push branch ${branch} and open pull request "${title}"${skippedNote}`;
+      skippedSymlinks.length > 0 ? ` (omitted symlinks: ${formatFileList(skippedSymlinks)})` : "";
+    const prompt = `Push branch ${branch} and open pull request "${title}"${followUpNote}${skippedNote}`;
 
     const parked = yield* mutateAgentChatJournalEffect({
       orgId: input.orgId,
@@ -963,6 +996,7 @@ export const executeOpenAgentChatPullRequestEffect = (input: {
             title: input.args.title,
             body: input.args.body,
             files: input.args.files,
+            newFiles: input.args.newFiles,
             commitHash: input.args.commitHash,
             treeHash: input.args.treeHash,
             skippedSymlinks: input.args.skippedSymlinks,
@@ -972,7 +1006,7 @@ export const executeOpenAgentChatPullRequestEffect = (input: {
       ...(input.session.repository?.fullName?.trim()
         ? { repository: input.session.repository.fullName.trim() }
         : {}),
-      ...(input.session.changes.length > 0 && input.args.files.length > 0
+      ...(!runnerHosted && input.session.changes.length > 0 && input.args.files.length > 0
         ? { files: input.session.changes.map((c) => c.path) }
         : {}),
       ...input.candidate,
@@ -1000,7 +1034,11 @@ export const executeOpenAgentChatPullRequestEffect = (input: {
       );
     }
 
-    if (input.session.pullRequest?.url && input.session.pullRequest.branch === validatedBranch) {
+    if (
+      !input.args.isFollowUpPush &&
+      input.session.pullRequest?.url &&
+      input.session.pullRequest.branch === validatedBranch
+    ) {
       return input.session;
     }
 
@@ -1034,47 +1072,55 @@ export const executeOpenAgentChatPullRequestEffect = (input: {
         })
       );
 
-      pullRequest = yield* Effect.tryPromise({
-        try: () =>
-          createPullRequestViaGithubApi({
-            repository: input.args.repository,
-            title: input.args.title,
-            body: input.args.body,
-            base: input.args.base,
-            branch: validatedBranch,
-            orgId: input.orgId,
-            env,
-            fetchImpl: input.fetchImpl,
-          }),
-        catch: (cause) => {
-          const reason = scrubPullRequestErrorSecrets(
-            cause instanceof Error ? cause.message : String(cause)
-          );
-          return new Error(
-            `Branch "${validatedBranch}" was pushed, but creating the GitHub pull request failed: ${reason}. Retry to open the pull request without creating a duplicate.`
-          );
-        },
-      }).pipe(
-        Effect.tapError((err) =>
-          mutateAgentChatJournalEffect({
-            orgId: input.orgId,
-            env,
-            mutate: (sessions) => {
-              const row = sessions.find((item) => item.id === input.session.id) ?? input.session;
-              const noted = appendAgentChatActivity(
-                row,
-                "status",
-                "Branch pushed; pull request creation failed",
-                err.message
-              );
-              return {
-                sessions: replaceAgentChatSession(sessions, noted),
-                result: noted,
-              };
-            },
-          }).pipe(Effect.catch(() => Effect.void))
-        )
-      );
+      if (
+        input.args.isFollowUpPush &&
+        input.session.pullRequest?.url &&
+        input.session.pullRequest.branch === validatedBranch
+      ) {
+        pullRequest = input.session.pullRequest;
+      } else {
+        pullRequest = yield* Effect.tryPromise({
+          try: () =>
+            createPullRequestViaGithubApi({
+              repository: input.args.repository,
+              title: input.args.title,
+              body: input.args.body,
+              base: input.args.base,
+              branch: validatedBranch,
+              orgId: input.orgId,
+              env,
+              fetchImpl: input.fetchImpl,
+            }),
+          catch: (cause) => {
+            const reason = scrubPullRequestErrorSecrets(
+              cause instanceof Error ? cause.message : String(cause)
+            );
+            return new Error(
+              `Branch "${validatedBranch}" was pushed, but creating the GitHub pull request failed: ${reason}. Retry to open the pull request without creating a duplicate.`
+            );
+          },
+        }).pipe(
+          Effect.tapError((err) =>
+            mutateAgentChatJournalEffect({
+              orgId: input.orgId,
+              env,
+              mutate: (sessions) => {
+                const row = sessions.find((item) => item.id === input.session.id) ?? input.session;
+                const noted = appendAgentChatActivity(
+                  row,
+                  "status",
+                  "Branch pushed; pull request creation failed",
+                  err.message
+                );
+                return {
+                  sessions: replaceAgentChatSession(sessions, noted),
+                  result: noted,
+                };
+              },
+            }).pipe(Effect.catch(() => Effect.void))
+          )
+        );
+      }
     } else {
       const workspace = yield* resolveManagedStorePathEffect({
         orgId: input.orgId,

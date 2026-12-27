@@ -666,4 +666,121 @@ describe("T42 PR 3 hosted runner pull requests", () => {
       )
     ).rejects.toBeInstanceOf(HostedExecutionBlockedError);
   });
+
+  it("displays both New changes in this push and Total PR files on follow-up push and pushes without opening a duplicate PR", async () => {
+    const { runnerId, runnerToken } = await pairOwnerRunner();
+    const seeded = await seedRunnerSession(runnerId);
+    const withExistingPr: AgentChatSession = {
+      ...seeded,
+      pullRequest: {
+        url: "https://github.com/acme/widgets/pull/42",
+        number: 42,
+        title: "Ship feature X",
+        branch: "feature-followup",
+        base: "main",
+      },
+      changes: [
+        {
+          path: "src/c.ts",
+          status: "added",
+          diff: "+c",
+          kind: "text",
+          renamedFrom: null,
+          authoredBy: "agent",
+        },
+      ],
+    };
+    await Effect.runPromise(
+      mutateAgentChatJournalEffect({
+        orgId: ORG,
+        env: process.env,
+        mutate: (rows) => ({
+          sessions: replaceAgentChatSession(rows, withExistingPr),
+          result: true,
+        }),
+      })
+    );
+
+    const pending = Effect.runPromise(
+      requestOpenAgentChatPullRequestEffect({
+        sessionId: seeded.id,
+        orgId: ORG,
+        actor: "owner@example.test",
+        actorUserId: "user-owner",
+        branch: "feature-followup",
+        title: "Ship feature X",
+        env: process.env,
+        runnerTimeoutMs: 5_000,
+        runnerPollIntervalMs: 20,
+      })
+    );
+    await answerNextControl({
+      runnerId,
+      runnerToken,
+      sessionId: seeded.id,
+      seq: 1,
+      ok: true,
+      payload: {
+        repository: "acme/widgets",
+        branch: "feature-followup",
+        baseBranch: "main",
+        commitHash: "1".repeat(40),
+        treeHash: "2".repeat(40),
+        files: ["src/a.ts", "src/b.ts", "src/c.ts"],
+        newFiles: ["src/c.ts"],
+        isFollowUpPush: true,
+        skippedSymlinks: [],
+      },
+    });
+    const parked = await pending;
+    expect(parked.pendingPermission?.prompt).toContain("New changes in this push: src/c.ts");
+    expect(parked.pendingPermission?.prompt).toContain(
+      "Total PR files: src/a.ts, src/b.ts, src/c.ts"
+    );
+
+    const parsed = parseOpenPullRequestArgs(parked.pendingPermission!.argumentsJson)!;
+    expect(parsed.isFollowUpPush).toBe(true);
+    expect(parsed.newFiles).toEqual(["src/c.ts"]);
+    expect(parsed.files).toEqual(["src/a.ts", "src/b.ts", "src/c.ts"]);
+
+    let githubCalls = 0;
+    const fetchStub: GithubFetch = async () => {
+      githubCalls += 1;
+      return jsonResp(200, []);
+    };
+
+    const approvePending = Effect.runPromise(
+      decideAgentChatPermissionEffect({
+        permissionId: parked.pendingPermission!.id,
+        decision: "allow-once",
+        orgId: ORG,
+        actor: "owner@example.test",
+        actorUserId: "user-owner",
+        argumentDigest: parked.pendingPermission!.argumentDigest,
+        approvalProofVerified: true,
+        env: process.env,
+        fetchImpl: fetchStub,
+        runnerTimeoutMs: 5_000,
+        runnerPollIntervalMs: 20,
+      })
+    );
+    await answerNextControl({
+      runnerId,
+      runnerToken,
+      sessionId: seeded.id,
+      seq: 2,
+      ok: true,
+      payload: {
+        pushed: true,
+        branch: "feature-followup",
+        commitHash: "1".repeat(40),
+        treeHash: "2".repeat(40),
+      },
+    });
+    const completed = await approvePending;
+    expect(completed.pullRequest?.url).toBe("https://github.com/acme/widgets/pull/42");
+    expect(completed.pullRequest?.number).toBe(42);
+    expect(completed.status).toBe("done");
+    expect(githubCalls).toBe(0);
+  });
 });

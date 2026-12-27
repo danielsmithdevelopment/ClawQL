@@ -568,4 +568,251 @@ describe("runner pull-request prepare & branch push on safe-git (T42 PR 3)", () 
       })
     ).toThrow(/symlinks changed after pull request approval/i);
   });
+
+  it("uses merge-base as commit parent so teammates' commits on remote main are never undone or deleted", async () => {
+    const { bare, project, env } = await setupLocalRemoteAndWorktree({
+      sessionId: "acs_mb_setup",
+    });
+
+    // Seed initial teammate.txt and a.txt in C0 before worktree branches off.
+    const c0 = runGit(bare, ["rev-parse", "refs/heads/main"]);
+    await writeFile(join(project, "teammate.txt"), "teammate-v0\n", "utf8");
+    await writeFile(join(project, "a.txt"), "a-v0\n", "utf8");
+    runGit(project, ["add", "teammate.txt", "a.txt"]);
+    runGit(project, ["commit", "-m", "C0 base files"]);
+    runGit(project, ["push", "origin", "main"]);
+    const baseC0 = runGit(bare, ["rev-parse", "refs/heads/main"]);
+    expect(baseC0).not.toBe(c0);
+
+    // Recreate a fresh thread worktree starting at C0!
+    const threadWorktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_mb_c0",
+      env,
+    });
+    expect(runGit(threadWorktree, ["rev-parse", "HEAD"])).toBe(baseC0);
+
+    // Teammate clones bare remote and pushes C1 modifying teammate.txt and adding teammate-new.txt.
+    const teammateClone = await mkdtemp(join(tmpdir(), "clawql-pr-teammate-"));
+    runGit(teammateClone, ["clone", bare, "."]);
+    runGit(teammateClone, ["config", "user.email", "teammate@example.com"]);
+    runGit(teammateClone, ["config", "user.name", "Teammate"]);
+    await writeFile(join(teammateClone, "teammate.txt"), "teammate-v1-from-main\n", "utf8");
+    await writeFile(join(teammateClone, "teammate-new.txt"), "brand-new-teammate-file\n", "utf8");
+    runGit(teammateClone, ["add", "teammate.txt", "teammate-new.txt"]);
+    runGit(teammateClone, ["commit", "-m", "C1 teammate work on main"]);
+    runGit(teammateClone, ["push", "origin", "main"]);
+    const teammateC1 = runGit(bare, ["rev-parse", "refs/heads/main"]);
+    expect(teammateC1).not.toBe(baseC0);
+
+    // Agent modifies ONLY a.txt in its worktree (which is still based on C0).
+    await writeFile(join(threadWorktree, "a.txt"), "a-v1-from-agent\n", "utf8");
+
+    const prepared = prepareWorktreePullRequest({
+      sessionId: "acs_mb_c0",
+      workspaceRoot: threadWorktree,
+      branch: "feature-only-a",
+      commitMessage: "Update a.txt only",
+      baseBranch: "main",
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+
+    // Approval files list ONLY a.txt (NOT teammate.txt or teammate-new.txt!), and parent is C0 (merge-base)!
+    expect(prepared.remoteBaseCommit).toBe(teammateC1);
+    expect(prepared.mergeBaseCommit).toBe(baseC0);
+    expect(prepared.parentCommit).toBe(baseC0);
+    expect(prepared.files).toEqual(["a.txt"]);
+    expect(prepared.newFiles).toEqual(["a.txt"]);
+    expect(prepared.isFollowUpPush).toBe(false);
+
+    const pushed = pushWorktreeBranch({
+      sessionId: "acs_mb_c0",
+      workspaceRoot: threadWorktree,
+      branch: "feature-only-a",
+      commitHash: prepared.commitHash,
+      treeHash: prepared.treeHash,
+      baseBranch: "main",
+      expectedFiles: prepared.files,
+      expectedSkippedSymlinks: prepared.skippedSymlinks,
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(pushed.pushed).toBe(true);
+
+    // Verify pushed commit parent on bare remote is C0!
+    const pushedParent = runGit(bare, ["rev-parse", "refs/heads/feature-only-a^"]);
+    expect(pushedParent).toBe(baseC0);
+
+    // Simulate GitHub merging feature-only-a into main (C1): teammate's work MUST stay completely intact!
+    runGit(teammateClone, ["fetch", "origin", "feature-only-a"]);
+    runGit(teammateClone, ["merge", "--no-ff", "FETCH_HEAD", "-m", "Merge PR feature-only-a"]);
+    expect(await readFile(join(teammateClone, "a.txt"), "utf8")).toBe("a-v1-from-agent\n");
+    expect(await readFile(join(teammateClone, "teammate.txt"), "utf8")).toBe(
+      "teammate-v1-from-main\n"
+    );
+    expect(await readFile(join(teammateClone, "teammate-new.txt"), "utf8")).toBe(
+      "brand-new-teammate-file\n"
+    );
+  });
+
+  it("fast-forwards a second push to the same thread-owned PR branch without --force and refuses if remote diverged", async () => {
+    const { bare, worktree, env } = await setupLocalRemoteAndWorktree({
+      sessionId: "acs_second_push_ff",
+    });
+
+    // First push: a.txt
+    await writeFile(join(worktree, "a.txt"), "first-push\n", "utf8");
+    const firstPrepared = prepareWorktreePullRequest({
+      sessionId: "acs_second_push_ff",
+      workspaceRoot: worktree,
+      branch: "feature-followup",
+      commitMessage: "First PR commit",
+      baseBranch: "main",
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(firstPrepared.isFollowUpPush).toBe(false);
+    expect(firstPrepared.files).toEqual(["a.txt"]);
+    expect(firstPrepared.newFiles).toEqual(["a.txt"]);
+
+    const firstPush = pushWorktreeBranch({
+      sessionId: "acs_second_push_ff",
+      workspaceRoot: worktree,
+      branch: "feature-followup",
+      commitHash: firstPrepared.commitHash,
+      treeHash: firstPrepared.treeHash,
+      baseBranch: "main",
+      expectedFiles: firstPrepared.files,
+      expectedSkippedSymlinks: firstPrepared.skippedSymlinks,
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(firstPush.pushed).toBe(true);
+    expect(runGit(bare, ["rev-parse", "refs/heads/feature-followup"])).toBe(
+      firstPrepared.commitHash
+    );
+
+    // Follow-up edit in the same thread: b.txt
+    await writeFile(join(worktree, "b.txt"), "second-push\n", "utf8");
+    const secondPrepared = prepareWorktreePullRequest({
+      sessionId: "acs_second_push_ff",
+      workspaceRoot: worktree,
+      branch: "feature-followup",
+      commitMessage: "Follow-up commit adding b.txt",
+      baseBranch: "main",
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(secondPrepared.isFollowUpPush).toBe(true);
+    expect(secondPrepared.parentCommit).toBe(firstPrepared.commitHash);
+    expect(secondPrepared.newFiles).toEqual(["b.txt"]);
+    expect(secondPrepared.files).toEqual(["a.txt", "b.txt"]);
+
+    const secondPush = pushWorktreeBranch({
+      sessionId: "acs_second_push_ff",
+      workspaceRoot: worktree,
+      branch: "feature-followup",
+      commitHash: secondPrepared.commitHash,
+      treeHash: secondPrepared.treeHash,
+      baseBranch: "main",
+      expectedFiles: secondPrepared.files,
+      expectedSkippedSymlinks: secondPrepared.skippedSymlinks,
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(secondPush.pushed).toBe(true);
+    expect(runGit(bare, ["rev-parse", "refs/heads/feature-followup"])).toBe(
+      secondPrepared.commitHash
+    );
+    expect(runGit(bare, ["rev-parse", "refs/heads/feature-followup^"])).toBe(
+      firstPrepared.commitHash
+    );
+
+    // If someone else pushes an external commit to refs/heads/feature-followup, refuse cleanly (NEVER force push!).
+    const externalClone = await mkdtemp(join(tmpdir(), "clawql-pr-external-"));
+    runGit(externalClone, ["clone", "--branch", "feature-followup", bare, "."]);
+    runGit(externalClone, ["config", "user.email", "other@example.com"]);
+    runGit(externalClone, ["config", "user.name", "Other"]);
+    await writeFile(join(externalClone, "external.txt"), "pushed-by-someone-else\n", "utf8");
+    runGit(externalClone, ["add", "external.txt"]);
+    runGit(externalClone, ["commit", "-m", "external push on PR branch"]);
+    runGit(externalClone, ["push", "origin", "feature-followup"]);
+
+    await writeFile(join(worktree, "c.txt"), "third-push\n", "utf8");
+    expect(() =>
+      prepareWorktreePullRequest({
+        sessionId: "acs_second_push_ff",
+        workspaceRoot: worktree,
+        branch: "feature-followup",
+        commitMessage: "Should refuse moved remote branch",
+        baseBranch: "main",
+        env,
+        allowLocalBareRemoteForTests: true,
+      })
+    ).toThrow(/moved to a commit|overwrite or force-push/i);
+  });
+
+  it("preserves base tracked symlinks untouched when edited instead of deleting them in the PR commit", async () => {
+    const { bare, project, env } = await setupLocalRemoteAndWorktree({
+      sessionId: "acs_unused_symlink_setup",
+    });
+    const { symlink: makeSymlink, unlink } = await import("node:fs/promises");
+
+    // Add a tracked symlink docs-link -> README.md on main before the thread starts.
+    await makeSymlink("README.md", join(project, "docs-link"));
+    runGit(project, ["add", "docs-link"]);
+    runGit(project, ["commit", "-m", "Add tracked docs-link symlink"]);
+    runGit(project, ["push", "origin", "main"]);
+
+    const threadWorktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_tracked_symlink_preserve",
+      env,
+    });
+
+    // Agent edits docs-link to point somewhere else AND modifies a regular file a.txt.
+    await unlink(join(threadWorktree, "docs-link"));
+    await makeSymlink("/etc/passwd", join(threadWorktree, "docs-link"));
+    await writeFile(join(threadWorktree, "a.txt"), "regular-change\n", "utf8");
+
+    const prepared = prepareWorktreePullRequest({
+      sessionId: "acs_tracked_symlink_preserve",
+      workspaceRoot: threadWorktree,
+      branch: "feature-tracked-symlink",
+      commitMessage: "Regular change with edited tracked symlink",
+      baseBranch: "main",
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+
+    // docs-link MUST be listed in skippedSymlinks and NOT deleted from files/tree!
+    expect(prepared.skippedSymlinks).toEqual(["docs-link"]);
+    expect(prepared.files).toEqual(["a.txt"]);
+
+    const pushed = pushWorktreeBranch({
+      sessionId: "acs_tracked_symlink_preserve",
+      workspaceRoot: threadWorktree,
+      branch: "feature-tracked-symlink",
+      commitHash: prepared.commitHash,
+      treeHash: prepared.treeHash,
+      baseBranch: "main",
+      expectedFiles: prepared.files,
+      expectedSkippedSymlinks: prepared.skippedSymlinks,
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(pushed.pushed).toBe(true);
+
+    // Inspect the pushed commit tree on bare remote: docs-link MUST STILL EXIST with mode 120000 -> README.md!
+    const treeEntry = runGit(bare, [
+      "ls-tree",
+      "refs/heads/feature-tracked-symlink",
+      "--",
+      "docs-link",
+    ]);
+    expect(treeEntry).toMatch(/^120000 blob [0-9a-f]{40}\tdocs-link$/);
+    const linkTarget = runGit(bare, ["show", "refs/heads/feature-tracked-symlink:docs-link"]);
+    expect(linkTarget).toBe("README.md");
+  });
 });
