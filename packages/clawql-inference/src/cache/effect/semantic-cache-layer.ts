@@ -13,9 +13,10 @@ export function makeSemanticCacheLayer(
   inner: InferenceGateway,
   config: SemanticCacheConfig,
   cache: SemanticCacheStore,
-  embedder: Embedder
+  embedder: Embedder,
+  env?: NodeJS.ProcessEnv
 ): Layer.Layer<SemanticCacheService> {
-  return semanticCacheLiveLayer(config).pipe(
+  return semanticCacheLiveLayer(config, env).pipe(
     Layer.provide(
       Layer.mergeAll(
         inferenceGatewayLiveLayer(inner),
@@ -32,10 +33,11 @@ export async function runSemanticCacheEffect<A>(
   inner: InferenceGateway,
   config: SemanticCacheConfig,
   cache: SemanticCacheStore,
-  embedder: Embedder
+  embedder: Embedder,
+  env?: NodeJS.ProcessEnv
 ): Promise<A> {
   const exit = await Effect.runPromiseExit(
-    program.pipe(Effect.provide(makeSemanticCacheLayer(inner, config, cache, embedder)))
+    program.pipe(Effect.provide(makeSemanticCacheLayer(inner, config, cache, embedder, env)))
   );
   if (Exit.isSuccess(exit)) {
     return exit.value;

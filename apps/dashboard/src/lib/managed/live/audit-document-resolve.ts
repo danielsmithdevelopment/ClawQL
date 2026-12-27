@@ -245,11 +245,12 @@ export function resolveAuditEntryForDisplay(
     | "privateItem"
     | "details"
     | "cryptoShredded"
+    | "temporarilyUnavailable"
   >,
   ctx: AuditDisplayResolutionContext,
   requesterUserId?: string | null
 ): ResolvedAuditDisplayEntry {
-  if (entry.cryptoShredded) {
+  if (entry.cryptoShredded || entry.temporarilyUnavailable) {
     return {
       id: entry.id,
       time: entry.time,

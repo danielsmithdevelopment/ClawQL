@@ -8,7 +8,13 @@
 import { unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { Cause, Effect, Exit } from "effect";
-import { inferOrgIdFromVaultRoot, recordErasedNoteTombstoneEffect } from "clawql-core";
+import {
+  COMPANY_DATA_REGISTRY_VERSION,
+  assertRegisteredCompanyDataStoreIds,
+  getRegistryCoverageForNoteErasure,
+  inferOrgIdFromVaultRoot,
+  recordErasedNoteTombstoneEffect,
+} from "clawql-core";
 import type { Named, PrincipalId, VaultPath } from "clawql-gdp";
 import {
   eraseAuthorizedEffect,
@@ -92,6 +98,10 @@ export type MemoryEraseResult = {
   /** Deny-list path for export jobs. */
   denyListUpdated?: boolean;
   exportNote?: string;
+  /** Canonical company data store registry version applied during note erasure (T35-2). */
+  registryVersion?: string;
+  /** Canonical registry store IDs executed during this note erasure. */
+  executedRegistryStoreIds?: readonly string[];
   error?: string;
 };
 
@@ -560,6 +570,20 @@ export function executeMemoryEraseCoreEffect(
       incompleteReasons.push("ontology: erase or VACUUM failed");
     }
 
+    const noteErasureCoverage = getRegistryCoverageForNoteErasure();
+    const noteErasureAllowed = new Set(noteErasureCoverage.applicableEntryIds);
+    const executedStoreIds = assertRegisteredCompanyDataStoreIds([
+      "pg.clawql_erasure_tombstones",
+      "obj.out_of_band_erasure_tombstones",
+      "state.org.vault_erasure_and_sync_plumbing",
+      "fs.memory_notes",
+      "fs.documents_originals",
+      "fs.crypto_shred_keys_and_path_map",
+      ...(state.memoryDbErased || state.ontologyErased ? ["fs.local_sqlite_and_duckdb"] : []),
+      ...(state.pgvectorErased ? ["pg.memory_pgvector"] : []),
+      "fs.audit_jsonl_and_host_worm",
+    ]).filter((id) => noteErasureAllowed.has(id));
+
     return {
       ok: true,
       incomplete: incompleteReasons.length > 0 ? true : undefined,
@@ -578,6 +602,8 @@ export function executeMemoryEraseCoreEffect(
         indexPage: state.indexPageRebuilt,
       },
       denyListUpdated: Boolean(state.contentHash && state.pathId),
+      registryVersion: COMPANY_DATA_REGISTRY_VERSION,
+      executedRegistryStoreIds: executedStoreIds,
       exportNote:
         "Historical training export files on operator disk are out of band; content hash was added to .clawql/erasure-deny.json so new export jobs skip matching hashes. An erasure tombstone was written locally and the next home-sync push publishes it to the shared manifest and deletes the bucket object. Lineage records show which past exports and fine-tuned models included this content — regenerate those if an erasure request requires it. Note: prior git/bucket revisions of log.md and index.md may still hold titles (crypto-shred covers note bodies only).",
     };

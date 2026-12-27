@@ -114,3 +114,20 @@ Non-technical operators can configure provider tokens in the bundled ClawQL dash
 3. Click **Save & apply** — the dashboard writes **`secret/clawql/providers`**, patches **`Secret/clawql-provider-env`**, and restarts **`clawql-mcp-http`**.
 
 Helm wires the dashboard pod with `CLAWQL_DASHBOARD_VAULT_PATH=clawql/providers` and `dashboard.allowSync: true`. See [`dashboard/README.md`](../../apps/dashboard/README.md) and [`helm.md`](helm.md) § dashboard.
+
+---
+
+## Per-company audit log encryption keys (T35-5)
+
+Each organization has its own random 256-bit AES-GCM audit key stored in Vault KV v2 at `secret/data/clawql/orgs/<orgId>/audit-key` (created lazily with `cas: 0`, destroyed via metadata `DELETE` on organization deletion and post-restore tombstone replay).
+
+Narrow operator-applied HCL policies live under `manifests/vault/policies/`:
+
+- [`manifests/vault/policies/clawql-console.hcl`](../../manifests/vault/policies/clawql-console.hcl): grants `create` + `read` on `secret/data/clawql/orgs/+/audit-key`, `read` + `delete` on `secret/metadata/clawql/orgs/+/audit-key`, `create` + `read` + `update` on `secret/data/clawql/orgs/+/connection-secrets`, and `delete` on `secret/metadata/clawql/orgs/+/connection-secrets` (no wildcard over any other secret name).
+- [`manifests/vault/policies/clawql-gateway.hcl`](../../manifests/vault/policies/clawql-gateway.hcl): grants `create` + `read` on `secret/data/clawql/orgs/+/audit-key` only, with no metadata or delete rights on any secret.
+
+Apply these policies manually as a Vault administrator and verify them against an ephemeral or dev Vault 1.17 instance with:
+
+```bash
+./scripts/ops/check-vault-audit-policies.sh
+```

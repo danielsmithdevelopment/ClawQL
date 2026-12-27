@@ -24,12 +24,15 @@ import {
   orgIdFromStatePath,
   readJsonObjectFile,
   readOrgAuditKeyEffect,
+  readOrgAuditKeyStatusEffect,
   resolveStateHome,
   shouldUsePostgresJsonState,
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
   updateJsonObject,
+  type AuditActionName,
   type EncryptedAuditDetailsEnvelope,
+  type OrgAuditKeyReadResult,
 } from "clawql-core";
 import { Effect, Ref } from "effect";
 
@@ -56,7 +59,7 @@ export type ManagedAuditRuntimeEntry = {
   readonly orgId: string;
   readonly time: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly tone: "ok" | "warn" | "danger";
   readonly noteId?: string;
@@ -71,7 +74,7 @@ type StoredEncryptedRuntimeEntry = {
   readonly entryId: string;
   readonly orgId: string;
   readonly time: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly tone: "ok" | "warn" | "danger";
   readonly cryptoVersion: typeof AUDIT_CRYPTO_VERSION;
   readonly encryptedDetails: EncryptedAuditDetailsEnvelope;
@@ -129,19 +132,23 @@ function isStoredEncryptedRuntimeEntry(value: unknown): value is StoredEncrypted
 
 function hydrateStoredRuntimeEntries(
   raw: Record<string, unknown> | null,
-  key: Buffer | null
+  keyStatus: OrgAuditKeyReadResult
 ): ManagedAuditRuntimeEntry[] {
   if (!Array.isArray(raw?.entries)) return [];
   const out: ManagedAuditRuntimeEntry[] = [];
   for (const item of raw.entries) {
     if (isStoredEncryptedRuntimeEntry(item)) {
-      if (key) {
+      if (keyStatus.status === "available") {
         try {
-          const dec = decryptAuditDetails<Record<string, unknown>>(item.encryptedDetails, key, {
-            entryId: item.entryId || item.id,
-            orgId: item.orgId,
-            action: item.action,
-          });
+          const dec = decryptAuditDetails<Record<string, unknown>>(
+            item.encryptedDetails,
+            keyStatus.key,
+            {
+              entryId: item.entryId || item.id,
+              orgId: item.orgId,
+              action: item.action,
+            }
+          );
           out.push({
             id: item.id,
             orgId: item.orgId,
@@ -165,13 +172,18 @@ function hydrateStoredRuntimeEntries(
           // Key mismatch or tampered row — fall through to redacted view.
         }
       }
+      const isTempUnavailable =
+        keyStatus.status === "vault_unavailable" ||
+        keyStatus.status === "key_missing_unexpected";
       out.push({
         id: item.id,
         orgId: item.orgId,
         time: item.time,
-        actor: "[Unavailable — key destroyed]",
+        actor: isTempUnavailable ? "Temporarily unavailable" : "[Unavailable — key destroyed]",
         action: item.action,
-        outcome: "[Encrypted details permanently unreadable]",
+        outcome: isTempUnavailable
+          ? "Temporarily unavailable"
+          : "Key destroyed (permanently unreadable)",
         tone: item.tone,
       });
     } else if (item && typeof item === "object") {
@@ -233,10 +245,8 @@ export const listSupportAuditRuntimeEffect = (
         try: () => readJsonObjectFile(storePath, env),
         catch: (err) => (err instanceof Error ? err : new Error(String(err))),
       }).pipe(Effect.orElseSucceed(() => null));
-      const auditKey = yield* readOrgAuditKeyEffect(key, env).pipe(
-        Effect.catch(() => Effect.succeed(null as Buffer | null))
-      );
-      return hydrateStoredRuntimeEntries(raw, auditKey).filter((entry) => entry.orgId === key);
+      const keyStatus = yield* readOrgAuditKeyStatusEffect(key, env);
+      return hydrateStoredRuntimeEntries(raw, keyStatus).filter((entry) => entry.orgId === key);
     }
     const map = yield* Ref.get(auditRuntimeByOrgRef);
     return map.get(key) ?? [];

@@ -371,7 +371,9 @@ function transportFromEnv(
     enableClawqlSqlAlias: t(env.CLAWQL_ENABLE_CLAWQL_SQL_ALIAS),
     // (8.0 demotion) CLAWQL_ENABLE_OUROBOROS_TOOLS=1 opts in regardless of instance/tier config —
     // instance/tier ouroboros.enabled: true is OR'd in below as the config-authoritative path.
-    enableOuroborosTools: t(env.CLAWQL_ENABLE_OUROBOROS_TOOLS),
+    // Hosted multi-tenant mode refuses Ouroboros because clawql_ouroboros_events lacks org_id.
+    enableOuroborosTools:
+      !t(env.CLAWQL_MANAGED_MULTI_TENANT) && t(env.CLAWQL_ENABLE_OUROBOROS_TOOLS),
   };
 }
 
@@ -407,12 +409,18 @@ export function resolveCompositionFlagsFromEnv(
 
   // CLAWQL_ENABLE_OUROBOROS_TOOLS=1 is a global opt-in that ORs on top of the resolved
   // instance/tier/legacy flags — it must never turn an instance-enabled flag back off.
+  // In hosted multi-tenant mode, Ouroboros tools stay disabled because clawql_ouroboros_events
+  // is not tenant-isolated.
+  const hostedMultiTenant = ["1", "true", "yes", "on"].includes(
+    (env.CLAWQL_MANAGED_MULTI_TENANT ?? "").trim().toLowerCase()
+  );
   const orInOuroborosToolsOverride = (
     resolved: ClawqlOptionalToolFlags
   ): ClawqlOptionalToolFlags => ({
     ...resolved,
     ...transport,
-    enableOuroborosTools: resolved.enableOuroborosTools || transport.enableOuroborosTools,
+    enableOuroborosTools:
+      !hostedMultiTenant && (resolved.enableOuroborosTools || transport.enableOuroborosTools),
   });
 
   const instance = readInstanceBodyForFlagsFromEnv(env);

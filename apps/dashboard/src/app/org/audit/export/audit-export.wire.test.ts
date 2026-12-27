@@ -3,11 +3,16 @@
  * Verifies auth, billing-admin, fresh sign-in, rate-limit, zip/JSON bundle,
  * standalone verifier script, and audit event recording.
  */
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { Effect } from "effect";
 import { unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { appendManagedAuditChainEntryEffect, loadManagedAuditChainRecordsEffect } from "@/lib/managed/live/audit-chain";
+import {
+  appendManagedAuditChainEntryEffect,
+  loadManagedAuditChainRecordsEffect,
+  resetOrgAuditKeyCacheForTests,
+} from "@/lib/managed/live/audit-chain";
 import {
   applyManagedEnv,
   makeClawqlHome,
@@ -43,6 +48,8 @@ describe("GET /org/audit/export wire", () => {
     "CLAWQL_MANAGED_ORG_ID",
     "CLAWQL_CONSOLE_RATE_LIMIT_AUDIT_EXPORT_PER_MIN",
     "CLAWQL_CONSOLE_RATE_LIMIT_AUDIT_EXPORT_IP_PER_MIN",
+    "VAULT_ADDR",
+    "VAULT_TOKEN",
   ] as const;
 
   beforeEach(async () => {
@@ -212,5 +219,83 @@ describe("GET /org/audit/export wire", () => {
     }
     expect(statuses.slice(0, 2).every((s) => s === 200)).toBe(true);
     expect(statuses.some((s) => s === 429)).toBe(true);
+  });
+
+  it("returns 503 Service Unavailable with no-store when Vault is temporarily unreachable", async () => {
+    let vaultDown = false;
+    const store = new Map<string, Record<string, unknown>>();
+    const vaultServer = createServer((req: IncomingMessage, res: ServerResponse) => {
+      if (vaultDown) {
+        res.writeHead(503, { "content-type": "application/json" });
+        res.end(JSON.stringify({ errors: ["vault unreachable"] }));
+        return;
+      }
+      const m = /^\/v1\/secret\/data\/(.+)$/.exec(req.url ?? "");
+      if (m && req.method === "GET") {
+        const rec = store.get(m[1]!);
+        res.writeHead(rec ? 200 : 404, { "content-type": "application/json" });
+        res.end(JSON.stringify(rec ? { data: { data: rec, metadata: { version: 1 } } } : { errors: [] }));
+        return;
+      }
+      if (m && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        req.on("data", (c) => chunks.push(Buffer.from(c)));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { data: Record<string, unknown> };
+          store.set(m[1]!, body.data);
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: { version: 1 } }));
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => vaultServer.listen(0, "127.0.0.1", r));
+    const addr = vaultServer.address();
+    if (!addr || typeof addr === "string") throw new Error("no port");
+
+    try {
+      process.env.VAULT_ADDR = `http://127.0.0.1:${addr.port}`;
+      process.env.VAULT_TOKEN = "wire-vault-token";
+
+      const token = mintAccessTokenJwt({
+        sub: "user-audit-vault-503",
+        auth_time: Math.floor(Date.now() / 1000),
+      });
+      await registerUser(token, { userId: "user-audit-vault-503", role: "Billing admin" });
+      await Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          entry: {
+            id: "aud_wire_503",
+            orgId: ORG,
+            time: "12:00:00",
+            actor: "admin@example.com",
+            action: "settings.update",
+            outcome: "Encrypted entry",
+            tone: "ok",
+          },
+        })
+      );
+
+      resetOrgAuditKeyCacheForTests();
+      vaultDown = true;
+
+      const { GET } = await import("./route");
+      const res = await GET(
+        managedRequest(token, {
+          method: "GET",
+          url: "http://127.0.0.1:3040/org/audit/export",
+          headers: { "x-forwarded-for": "198.51.100.40" },
+        }),
+      );
+      expect(res.status).toBe(503);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      const body = (await res.json()) as { code?: string };
+      expect(body.code).toBe("vault_unavailable");
+    } finally {
+      resetOrgAuditKeyCacheForTests();
+      await new Promise<void>((r, j) => vaultServer.close((e) => (e ? j(e) : r())));
+    }
   });
 });

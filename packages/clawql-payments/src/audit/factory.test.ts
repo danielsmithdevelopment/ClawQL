@@ -10,4 +10,14 @@ describe("createPaymentAuditStore postgres mode", () => {
       })
     ).toThrow(/CLAWQL_PAYMENTS_DATABASE_URL/);
   });
+
+  it("refuses postgres payment audit store in hosted multi-tenant mode", () => {
+    expect(() =>
+      createPaymentAuditStore({
+        CLAWQL_MANAGED_MULTI_TENANT: "1",
+        CLAWQL_PAYMENTS_AUDIT_STORE: "postgres",
+        CLAWQL_PAYMENTS_DATABASE_URL: "postgres://user:pass@localhost:5432/clawql",
+      })
+    ).toThrow(/CLAWQL_MANAGED_MULTI_TENANT=1/);
+  });
 });

@@ -4,14 +4,18 @@
  * Server verifies WebAuthn; client pinVerified is ignored.
  */
 import {
+  COMPANY_DATA_REGISTRY_VERSION,
+  assertRegisteredCompanyDataStoreIds,
   deletePostgresOrgStateRows,
   destroyOrgAuditKeyEffect,
+  getKeptOnOrgDeleteDisclosureItems,
   recordErasedOrgTombstoneEffect,
   removeDiskTerminalCleanupIndexForOrg,
   resolveStateHome,
   scrubPostgresSystemStateForErasedOrg,
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
+  type KeptOnOrgDeleteDisclosureItem,
 } from "clawql-core";
 import {
   AccountDeletionIncompleteError,
@@ -55,6 +59,19 @@ export type OrgRunnerRevokeResult =
   | { readonly status: "ok"; readonly revoked: number }
   | { readonly status: "failed"; readonly detail: string };
 
+export type OrgDeleteRegistryCoverage = {
+  readonly registryVersion: string;
+  readonly executedStoreIds: readonly string[];
+  readonly keptDisclosureItems: readonly KeptOnOrgDeleteDisclosureItem[];
+};
+
+/**
+ * Generates the pre-deletion "what stays and why" customer disclosure list
+ * directly from the canonical per-company data store registry (T35 step 6).
+ */
+export const getOrgDeleteDisclosureItems = (): readonly KeptOnOrgDeleteDisclosureItem[] =>
+  getKeptOnOrgDeleteDisclosureItems();
+
 export type OrgDeleteCompleteResult = {
   readonly ok: true;
   readonly jobId: string;
@@ -66,6 +83,8 @@ export type OrgDeleteCompleteResult = {
   readonly resumable?: boolean;
   readonly message: string;
   readonly runnerRevoke: OrgRunnerRevokeResult;
+  /** Canonical company data store registry coverage recorded for this org deletion (T35-2). */
+  readonly registryCoverage: OrgDeleteRegistryCoverage;
 };
 
 export class OrgDeleteError extends Error {
@@ -296,6 +315,9 @@ export const runOrgAccountDeletionEffect = (input: {
     });
 
     if ("incomplete" in result && result.incomplete) {
+      const executedIncomplete = assertRegisteredCompanyDataStoreIds([
+        ...(runnerRevoke.status === "ok" ? ["state.org.runners"] : []),
+      ]);
       return {
         ok: true as const,
         jobId: result.job.jobId,
@@ -306,6 +328,11 @@ export const runOrgAccountDeletionEffect = (input: {
         message:
           "Deletion requested — erasure is incomplete and resumable; no completion certificate until every step finishes",
         runnerRevoke,
+        registryCoverage: {
+          registryVersion: COMPANY_DATA_REGISTRY_VERSION,
+          executedStoreIds: executedIncomplete,
+          keptDisclosureItems: getKeptOnOrgDeleteDisclosureItems(),
+        },
       };
     }
 
@@ -351,6 +378,21 @@ export const runOrgAccountDeletionEffect = (input: {
       });
     }
 
+    const executedStoreIds = assertRegisteredCompanyDataStoreIds([
+      ...(completed.registryCoverage?.executedStoreIds ?? []),
+      ...(runnerRevoke.status === "ok" ? ["state.org.runners"] : []),
+      ...(finished
+        ? [
+            "pg.clawql_erasure_tombstones",
+            "obj.out_of_band_erasure_tombstones",
+            "pg.clawql_state",
+            "pg.clawql_document_jobs",
+            "pg.clawql_document_staging",
+            "state.sys.terminal_cleanup_index",
+          ]
+        : []),
+    ]);
+
     return {
       ok: true as const,
       jobId: completed.jobId,
@@ -362,5 +404,10 @@ export const runOrgAccountDeletionEffect = (input: {
         ? "Deletion complete"
         : "Deletion requested — waiting for erasure job to finish before issuing a certificate",
       runnerRevoke,
+      registryCoverage: {
+        registryVersion: COMPANY_DATA_REGISTRY_VERSION,
+        executedStoreIds,
+        keptDisclosureItems: getKeptOnOrgDeleteDisclosureItems(),
+      },
     };
   });

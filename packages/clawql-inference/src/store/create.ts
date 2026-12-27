@@ -5,6 +5,7 @@ import { PostgresInferenceStore } from "./postgres.js";
 import { getInferencePgPool, registerInferencePoolShutdownHooks } from "./postgres-pool.js";
 import type { InferenceStore, InferenceStoreBackend } from "./types.js";
 import { withInferenceLokiPush } from "../observability/loki-store.js";
+import { assertInferencePostgresAllowed } from "../policy/hosted-mode.js";
 
 export type CreateInferenceStoreOptions = {
   env?: NodeJS.ProcessEnv;
@@ -42,6 +43,7 @@ export function createInferenceStore(
   if (backend === "memory") {
     inner = new InMemoryInferenceStore();
   } else if (backend === "postgres") {
+    assertInferencePostgresAllowed(env, "CLAWQL_INFERENCE_STORE=postgres");
     const pool = getInferencePgPool(env);
     if (!pool) {
       throw new Error(

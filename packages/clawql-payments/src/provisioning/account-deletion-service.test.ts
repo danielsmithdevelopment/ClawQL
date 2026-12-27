@@ -757,6 +757,17 @@ describe("AccountDeletionService", () => {
       })
     );
     expect(deletedOrg.status).toBe("completed");
+    expect(deletedOrg.registryCoverage.registryVersion).toBeTruthy();
+    expect(deletedOrg.registryCoverage.executedStoreIds).toContain("state.org.api_keys");
+    expect(deletedOrg.registryCoverage.executedStoreIds).toContain("state.org.org_credits");
+    expect(deletedOrg.registryCoverage.executedStoreIds).toContain("pg.clawql_state");
+    expect(deletedOrg.registryCoverage.executedStoreIds).toContain("fs.memory_notes");
+    expect(deletedOrg.registryCoverage.executedStoreIds).toContain("vault.hashicorp_audit_key");
+    expect(deletedOrg.registryCoverage.executedStoreIds).toContain("pg.clawql_audit_chain");
+    expect(deletedOrg.registryCoverage.keptWithDisclosureIds).toContain("pg.payments_audit_worm");
+    expect(deletedOrg.registryCoverage.immutableTombstoneReplayIds).toContain(
+      "obj.daily_encrypted_backups"
+    );
     expect(await getOrg(setup.orgDeleteId, process.env)).toBeUndefined();
 
     const deletedAccount = await runDeletion(

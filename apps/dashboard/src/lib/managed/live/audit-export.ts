@@ -29,10 +29,11 @@ import { strToU8, zipSync } from "fflate";
 import { accessTokenAuthTimeSec, recentAuthSatisfied } from "@/lib/managed/approve-webauthn";
 import {
   hydrateRawAuditRecord,
-  loadRawManagedAuditChainRecordsEffect,
-  readOrgAuditKeyEffect,
   isEncryptedAuditChainRecord,
+  loadRawManagedAuditChainRecordsEffect,
+  readOrgAuditKeyStatusEffect,
   type ManagedAuditChainRawRecord,
+  type OrgAuditKeyReadResult,
 } from "@/lib/managed/live/audit-chain";
 import {
   loadAuditDisplayResolutionContextEffect,
@@ -311,17 +312,28 @@ export const buildOrgAuditExportEffect = (input: {
     }
 
     const hasEncrypted = rawRecords.some((row) => isEncryptedAuditChainRecord(row));
-    const key = hasEncrypted
-      ? yield* readOrgAuditKeyEffect(orgId, env).pipe(
-          Effect.catch(() => Effect.succeed(null as Buffer | null))
-        )
-      : null;
+    let keyStatus: OrgAuditKeyReadResult = { status: "key_destroyed" };
+    if (hasEncrypted) {
+      keyStatus = yield* readOrgAuditKeyStatusEffect(orgId, env);
+      if (
+        keyStatus.status === "vault_unavailable" ||
+        keyStatus.status === "key_missing_unexpected"
+      ) {
+        return yield* Effect.fail(
+          new AuditExportError(
+            "Audit decryption service is temporarily unavailable. Try again shortly.",
+            503,
+            "vault_unavailable"
+          )
+        );
+      }
+    }
 
     const resolutionCtx = yield* loadAuditDisplayResolutionContextEffect({ orgId, env });
     let privateEntriesRedacted = 0;
 
     const entries: AuditExportDecryptedEntry[] = rawRecords.map((raw) => {
-      const hydrated = hydrateRawAuditRecord(raw, key);
+      const hydrated = hydrateRawAuditRecord(raw, keyStatus);
       const resolved = resolveAuditEntryForDisplay(
         hydrated,
         resolutionCtx,

@@ -9,35 +9,40 @@
  *     (`cas: 0`). When two servers race on first write, the loser receives
  *     Vault's CAS conflict (HTTP 400/409) and reads the winner's key so both
  *     servers use one single key.
+ *   - Destroyed keys NEVER come back: before creating a new key (`cas: 0`),
+ *     verifies the org has NO company deletion record (`clawql_erasure_tombstones`,
+ *     out-of-band tombstones store, or `Auth/account-deletion-jobs.json`).
+ *   - Missing key with existing encrypted entries NEVER creates a new key:
+ *     emits a structured critical alert and fails closed rather than silently
+ *     orphaning prior entries.
  *   - Server RAM cache keeps `{ key, cachedAtMs }` to tolerate brief Vault
  *     outages for up to 10 minutes (`AUDIT_KEY_OUTAGE_CACHE_MAX_MS`). After 10
  *     minutes without Vault reachability (or with no cached key), audit writes
  *     FAIL CLOSED — never falling back to plaintext.
+ *   - Distinguishes temporary Vault outage (`vault_unavailable`) from permanent
+ *     key destruction (`key_destroyed`).
  *   - Company deletion destroys EVERY version and metadata via
  *     `DELETE /v1/secret/metadata/clawql/orgs/<orgId>/audit-key`, confirms
  *     metadata is gone (HTTP 404), and clears the key from server RAM.
- *
- * Entry model (`cryptoVersion: "v1"`):
- *   - Readable fields: `timestamp`, `entryId` (`id`), `orgId`, fixed allowlisted
- *     `action`, `result`/`severity` (`"ok" | "warn" | "danger"`), `time`, `seq`,
- *     `prevHash` (`prev_hash`), `hash`, `cryptoVersion: "v1"`.
- *   - Encrypted payload (`encryptedDetails`): `actor` and ALL free text
- *     (`outcome`, `noteId`, `target`, `details`, URLs, repo names, etc.) sealed
- *     with AES-256-GCM, a fresh random 96-bit IV per entry, and AAD bound to
- *     `(entryId, orgId, seq?, action?)`.
- *   - Chain hash (`sealHashChainRecord`) is computed over the ENCRYPTED entry so
- *     the hash chain remains 100% verifiable after the Vault key is destroyed.
+ *   - Emits a structured critical alert if key metadata is destroyed or missing
+ *     without a matching company deletion record.
  */
 
-import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, scryptSync } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
 
 import { sealHashChainRecord, type HashChainLink } from "../hash-chain/index.js";
+import { readJsonObjectFile } from "./atomic-json-file.js";
 import {
   appendPostgresAuditChainRecordEffect,
+  listPostgresErasureTombstonesEffect,
   loadPostgresAuditChainRecordsEffect,
+  resolveStateHome,
   stateDatabaseUrl,
+  stateSystemDatabaseUrl,
 } from "./postgres-json-state.js";
 
 /** Maximum Vault outage window during which a RAM-cached key may still be used (10 minutes). */
@@ -108,6 +113,8 @@ export const AUDIT_ACTION_NAMES = [
   "agent_chat.turn",
   "agent_chat.turn_failed",
   "agent_chat.turn_stopped",
+  "agent_chat.cloud_turn",
+  "agent_chat.cloud_turn_failed",
   "agent_chat.local_turn",
   "agent_chat.local_turn_failed",
   "agent_chat.unavailable",
@@ -125,6 +132,9 @@ export const AUDIT_ACTION_NAMES = [
   "agent_chat.check",
   "agent_chat.shell",
   "agent_chat.dev_server.start",
+  "agent_chat.dev_server_decision",
+  "agent_chat.preview.start",
+  "agent_chat.preview_decision",
   "agent_chat.terminal",
   "agent_chat.terminal_decision",
   "agent_chat.save_to_memory",
@@ -170,6 +180,8 @@ export class AuditCryptoError extends Data.TaggedError("AuditCryptoError")<{
   readonly code:
     | "invalid_action"
     | "invalid_org_id"
+    | "org_deleted"
+    | "key_missing_for_existing_entries"
     | "vault_not_configured"
     | "vault_key_unavailable"
     | "vault_destroy_failed"
@@ -182,6 +194,56 @@ export class AuditCryptoError extends Data.TaggedError("AuditCryptoError")<{
   override get message(): string {
     return this.reason;
   }
+}
+
+export type AuditCryptoCriticalAlertEvent =
+  | "audit_key_missing_with_existing_encrypted_entries"
+  | "vault_key_destroyed_without_deletion_record";
+
+export type AuditCryptoCriticalAlert = {
+  readonly level: "critical";
+  readonly event: AuditCryptoCriticalAlertEvent;
+  readonly orgId: string;
+  readonly secretKind?: "audit-key" | "connection-secrets";
+  readonly detail: string;
+  readonly timestamp: string;
+};
+
+export type AuditCryptoAlertHook = (alert: AuditCryptoCriticalAlert) => void;
+
+const alertHooks = new Set<AuditCryptoAlertHook>();
+
+/** Register an operator alert hook for critical audit-crypto security alerts. */
+export function registerAuditCryptoAlertHook(hook: AuditCryptoAlertHook): () => void {
+  alertHooks.add(hook);
+  return () => {
+    alertHooks.delete(hook);
+  };
+}
+
+export function emitAuditCryptoCriticalAlert(input: {
+  readonly event: AuditCryptoCriticalAlertEvent;
+  readonly orgId: string;
+  readonly secretKind?: "audit-key" | "connection-secrets";
+  readonly detail: string;
+}): AuditCryptoCriticalAlert {
+  const alert: AuditCryptoCriticalAlert = {
+    level: "critical",
+    event: input.event,
+    orgId: input.orgId,
+    ...(input.secretKind ? { secretKind: input.secretKind } : {}),
+    detail: input.detail,
+    timestamp: new Date(clockNowMs()).toISOString(),
+  };
+  console.error(JSON.stringify(alert));
+  for (const hook of alertHooks) {
+    try {
+      hook(alert);
+    } catch {
+      // Never let an alert listener break fail-closed security logic.
+    }
+  }
+  return alert;
 }
 
 export function assertAuditActionName(action: string): AuditActionName {
@@ -263,8 +325,28 @@ export type AuditKeyCacheEntry = {
   readonly version: number;
 };
 
+export type OrgAuditKeyReadResult =
+  | { readonly status: "available"; readonly key: Buffer }
+  | { readonly status: "key_destroyed" }
+  | { readonly status: "key_missing_unexpected" }
+  | { readonly status: "vault_unavailable"; readonly reason: string };
+
+export type GetOrCreateOrgAuditKeyOptions = {
+  /**
+   * Internal-only override used by `AccountDeletionService.finalize` when
+   * writing the final zero-PII `org.delete_complete` marker right before
+   * destroying the org's Vault audit key (for orgs with zero prior entries).
+   */
+  readonly allowCreateForDeleteComplete?: boolean;
+  /** Optional caller-supplied check for pre-existing `v1` encrypted entries. */
+  readonly hasExistingEncryptedEntries?: () => Promise<boolean> | boolean;
+};
+
 const DEFAULT_K8S_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 const DEFAULT_VAULT_REQUEST_TIMEOUT_MS = 5_000;
+const TOMBSTONE_ENVELOPE_FORMAT = "clawql-tombstones-enc-v1" as const;
+const TOMBSTONE_ENVELOPE_AAD = Buffer.from(TOMBSTONE_ENVELOPE_FORMAT, "utf8");
+const TOMBSTONE_SCRYPT_PARAMS = { N: 16_384, r: 8, p: 1 } as const;
 
 type CachedVaultToken = {
   readonly vaultBase: string;
@@ -336,7 +418,6 @@ export function isHostedProductionAuditVaultRequired(
   env: NodeJS.ProcessEnv = process.env
 ): boolean {
   if (envTruthy(env.CLAWQL_E2E_HARNESS)) return false;
-  if (env.VITEST) return false;
   const node = (env.NODE_ENV ?? "").trim().toLowerCase();
   const claw = (env.CLAWQL_ENV ?? "").trim().toLowerCase();
   const prod = node === "production" || claw === "production" || claw === "prod";
@@ -397,6 +478,179 @@ function vaultTimeoutMs(env: NodeJS.ProcessEnv): number {
     return Math.floor(Number(raw));
   }
   return DEFAULT_VAULT_REQUEST_TIMEOUT_MS;
+}
+
+function decodeTombstoneStoreFile(rawText: string, env: NodeJS.ProcessEnv): unknown {
+  const parsed = JSON.parse(rawText) as Record<string, unknown>;
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    parsed.format === TOMBSTONE_ENVELOPE_FORMAT &&
+    parsed.alg === "aes-256-gcm" &&
+    typeof parsed.salt === "string" &&
+    typeof parsed.iv === "string" &&
+    typeof parsed.tag === "string" &&
+    typeof parsed.ciphertext === "string"
+  ) {
+    const keyMaterial =
+      env.CLAWQL_ERASURE_TOMBSTONES_KEY?.trim() || env.CLAWQL_BACKUP_ENCRYPTION_KEY?.trim();
+    if (!keyMaterial) return null;
+    const salt = Buffer.from(parsed.salt, "base64");
+    const iv = Buffer.from(parsed.iv, "base64");
+    const tag = Buffer.from(parsed.tag, "base64");
+    const ct = Buffer.from(parsed.ciphertext, "base64");
+    const key = scryptSync(keyMaterial, salt, 32, TOMBSTONE_SCRYPT_PARAMS);
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAAD(TOMBSTONE_ENVELOPE_AAD);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
+    return JSON.parse(plain) as unknown;
+  }
+  return parsed;
+}
+
+/**
+ * Check whether an organization has an authoritative deletion record in:
+ *   1. Postgres `clawql_erasure_tombstones` (when Postgres state is active)
+ *   2. Out-of-band erasure tombstones file (`CLAWQL_ERASURE_TOMBSTONES_PATH` or default)
+ *   3. `Auth/account-deletion-jobs.json` (completed / vault-wiped deletion job)
+ *   4. In-process dev destroyed marker (non-Vault local dev)
+ */
+async function hasCompanyDeletionRecordRaw(
+  orgId: string,
+  env: NodeJS.ProcessEnv
+): Promise<boolean> {
+  const targetLower = orgId.trim().toLowerCase();
+  if (!targetLower) return false;
+  if (!isVaultAddressConfigured(env) && devDestroyedOrgs.has(orgId)) {
+    return true;
+  }
+
+  // 1. Postgres clawql_erasure_tombstones
+  if (stateDatabaseUrl(env) && stateSystemDatabaseUrl(env)) {
+    try {
+      const rows = await Effect.runPromise(listPostgresErasureTombstonesEffect(env));
+      if (
+        rows.some(
+          (row) => row.kind === "org" && (row.orgId ?? "").trim().toLowerCase() === targetLower
+        )
+      ) {
+        return true;
+      }
+    } catch {
+      // Fall through to file-based checks if Postgres tombstone lookup is unavailable.
+    }
+  }
+
+  // 2. Out-of-band erasure tombstones file
+  const configuredPath = env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
+  const tombstonesPath = configuredPath
+    ? resolve(configuredPath)
+    : join(resolveStateHome(env), ".clawql", "backup-erasure-tombstones.json");
+  try {
+    const raw = await readFile(tombstonesPath, "utf8");
+    const store = decodeTombstoneStoreFile(raw, env) as { entries?: unknown } | null;
+    if (store && Array.isArray(store.entries)) {
+      for (const item of store.entries) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as { kind?: unknown; orgId?: unknown };
+        if (
+          rec.kind === "org" &&
+          typeof rec.orgId === "string" &&
+          rec.orgId.trim().toLowerCase() === targetLower
+        ) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Missing or unreadable tombstones file -> continue checking deletion jobs.
+  }
+
+  // 3. Auth/account-deletion-jobs.json (Postgres or disk)
+  try {
+    const jobsPath = join(resolveStateHome(env), "Auth", "account-deletion-jobs.json");
+    const jobsDoc = await readJsonObjectFile(jobsPath, env);
+    const jobsList = Array.isArray(jobsDoc?.jobs) ? jobsDoc.jobs : [];
+    for (const item of jobsList) {
+      if (!item || typeof item !== "object") continue;
+      const job = item as {
+        orgIds?: unknown;
+        status?: unknown;
+        wormWritten?: unknown;
+        steps?: { vault?: { status?: unknown } };
+      };
+      const orgIds = Array.isArray(job.orgIds) ? job.orgIds : [];
+      const matchesOrg = orgIds.some(
+        (id) => typeof id === "string" && id.trim().toLowerCase() === targetLower
+      );
+      if (!matchesOrg) continue;
+      if (
+        job.status === "completed" ||
+        job.wormWritten === true ||
+        job.steps?.vault?.status === "completed"
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    // Missing deletion jobs store -> not deleted.
+  }
+
+  return false;
+}
+
+export function hasCompanyDeletionRecordEffect(
+  orgIdRaw: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<boolean> {
+  return Effect.tryPromise({
+    try: () => hasCompanyDeletionRecordRaw(orgIdRaw.trim(), env),
+    catch: () => false,
+  }).pipe(Effect.catch(() => Effect.succeed(false)));
+}
+
+/**
+ * Check whether the organization already has at least one `cryptoVersion: "v1"`
+ * encrypted audit record in Postgres `clawql_audit_chain` or local JSONL.
+ */
+async function hasExistingEncryptedAuditEntriesRaw(
+  orgId: string,
+  env: NodeJS.ProcessEnv
+): Promise<boolean> {
+  if (stateDatabaseUrl(env)) {
+    try {
+      const rows = await Effect.runPromise(loadPostgresAuditChainRecordsEffect({ orgId, env }));
+      return rows.some((row) => isEncryptedAuditChainRecord(row));
+    } catch {
+      return false;
+    }
+  }
+  const home = resolveStateHome(env);
+  const candidates = [
+    join(home, "orgs", orgId, "Dashboard", "audit-chain.jsonl"),
+    join(home, "Dashboard", "audit-chain.jsonl"),
+  ];
+  for (const filePath of candidates) {
+    try {
+      const raw = await readFile(filePath, "utf8");
+      for (const line of raw.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const parsed = JSON.parse(trimmed) as unknown;
+          if (isEncryptedAuditChainRecord(parsed) && parsed.orgId === orgId) {
+            return true;
+          }
+        } catch {
+          // Skip unparseable lines.
+        }
+      }
+    } catch {
+      // File missing -> check next candidate.
+    }
+  }
+  return false;
 }
 
 async function resolveVaultToken(env: NodeJS.ProcessEnv): Promise<string> {
@@ -595,12 +849,16 @@ async function readVaultKeyRaw(
 
 /**
  * Resolve or lazily create the per-company 256-bit AES-GCM audit key in Vault KV v2
- * using `cas: 0`. Tolerates Vault outage for up to 10 minutes using RAM cache;
- * fails closed after 10 minutes (never falls back to plaintext).
+ * using `cas: 0`.
+ * - Refuses key creation if the org has a company deletion record (destroyed key never comes back).
+ * - Refuses key creation and emits a critical alert if the org already has encrypted `v1` audit
+ *   entries while Vault returns `404` (never silently orphans prior entries).
+ * - Tolerates Vault outage for up to 10 minutes using RAM cache; fails closed after 10 minutes.
  */
 export function getOrCreateOrgAuditKeyEffect(
   orgIdRaw: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: GetOrCreateOrgAuditKeyOptions
 ): Effect.Effect<Buffer, AuditCryptoError> {
   return Effect.tryPromise({
     try: async () => {
@@ -611,6 +869,15 @@ export function getOrCreateOrgAuditKeyEffect(
             code: "vault_not_configured",
             reason:
               "VAULT_ADDR is required for per-company audit log encryption in hosted production; refusing plaintext fallback",
+          });
+        }
+        if (
+          !options?.allowCreateForDeleteComplete &&
+          (await hasCompanyDeletionRecordRaw(orgId, env))
+        ) {
+          throw new AuditCryptoError({
+            code: "org_deleted",
+            reason: `Refusing to create or use audit key for deleted organization ${orgId}`,
           });
         }
         const devKey = resolveDevKeyMaterial(orgId, env, true);
@@ -627,6 +894,46 @@ export function getOrCreateOrgAuditKeyEffect(
         const readResult = await readVaultKeyRaw(orgId, env);
         if (readResult.status === "found") {
           return readResult.key;
+        }
+
+        // Guard #1: Never recreate a key after company deletion.
+        if (
+          !options?.allowCreateForDeleteComplete &&
+          (await hasCompanyDeletionRecordRaw(orgId, env))
+        ) {
+          throw new AuditCryptoError({
+            code: "org_deleted",
+            reason: `Refusing to create Vault audit key for deleted organization ${orgId}`,
+          });
+        }
+
+        // Guard #2: Never create a new key when encrypted v1 entries already exist!
+        const hasPriorEncrypted = options?.hasExistingEncryptedEntries
+          ? await options.hasExistingEncryptedEntries()
+          : await hasExistingEncryptedAuditEntriesRaw(orgId, env);
+        if (hasPriorEncrypted) {
+          // Re-check Vault once in case a concurrent first writer created the key
+          // and wrote the first encrypted row right after our initial GET returned 404.
+          const recheck = await readVaultKeyRaw(orgId, env);
+          if (recheck.status === "found") {
+            return recheck.key;
+          }
+          emitAuditCryptoCriticalAlert({
+            event: "audit_key_missing_with_existing_encrypted_entries",
+            orgId,
+            secretKind: "audit-key",
+            detail: `Vault returned 404 for org ${orgId} audit-key even though encrypted v1 audit entries already exist; refusing to create a replacement key`,
+          });
+          emitAuditCryptoCriticalAlert({
+            event: "vault_key_destroyed_without_deletion_record",
+            orgId,
+            secretKind: "audit-key",
+            detail: `Org ${orgId} audit-key is missing from Vault without a company deletion record`,
+          });
+          throw new AuditCryptoError({
+            code: "key_missing_for_existing_entries",
+            reason: `Vault audit key is missing for org ${orgId} which already has encrypted audit entries; refusing to create a new key`,
+          });
         }
 
         // Lazy create with check-and-set (cas: 0) so concurrent first writers converge on one key.
@@ -679,7 +986,12 @@ export function getOrCreateOrgAuditKeyEffect(
             : `Vault audit key create failed HTTP ${createRes.status}`,
         });
       } catch (cause) {
-        if (cause instanceof AuditCryptoError && cause.code === "invalid_key") {
+        if (
+          cause instanceof AuditCryptoError &&
+          (cause.code === "invalid_key" ||
+            cause.code === "org_deleted" ||
+            cause.code === "key_missing_for_existing_entries")
+        ) {
           throw cause;
         }
         // Vault outage tolerance: serve RAM cache for at most 10 minutes, never plaintext.
@@ -711,49 +1023,87 @@ export function getOrCreateOrgAuditKeyEffect(
 }
 
 /**
+ * Read an existing per-company audit key for decryption, explicitly
+ * distinguishing:
+ *   - `available`: key fetched (or within 10-minute RAM outage cache)
+ *   - `key_destroyed`: key is gone (`404`) AND company has a deletion record
+ *   - `key_missing_unexpected`: key is gone (`404`) WITHOUT a deletion record
+ *   - `vault_unavailable`: Vault is unreachable / timed out / 5xx (temporary)
+ */
+export function readOrgAuditKeyStatusEffect(
+  orgIdRaw: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<OrgAuditKeyReadResult> {
+  return Effect.tryPromise({
+    try: async (): Promise<OrgAuditKeyReadResult> => {
+      const orgId = normalizeOrgId(orgIdRaw);
+      if (!isVaultAddressConfigured(env)) {
+        if (isHostedProductionAuditVaultRequired(env)) {
+          return {
+            status: "vault_unavailable",
+            reason: "VAULT_ADDR is not configured in hosted production",
+          };
+        }
+        if (devDestroyedOrgs.has(orgId) || (await hasCompanyDeletionRecordRaw(orgId, env))) {
+          return { status: "key_destroyed" };
+        }
+        const devKey = resolveDevKeyMaterial(orgId, env, false);
+        return devKey ? { status: "available", key: devKey } : { status: "key_missing_unexpected" };
+      }
+      try {
+        const readResult = await readVaultKeyRaw(orgId, env);
+        if (readResult.status === "found") {
+          return { status: "available", key: readResult.key };
+        }
+        const deleted = await hasCompanyDeletionRecordRaw(orgId, env);
+        if (deleted) {
+          return { status: "key_destroyed" };
+        }
+        if (await hasExistingEncryptedAuditEntriesRaw(orgId, env)) {
+          emitAuditCryptoCriticalAlert({
+            event: "vault_key_destroyed_without_deletion_record",
+            orgId,
+            secretKind: "audit-key",
+            detail: `Vault returned 404 for org ${orgId} audit-key while reading existing encrypted audit entries without a company deletion record`,
+          });
+        }
+        return { status: "key_missing_unexpected" };
+      } catch (cause) {
+        const cached = cachedKeyWithinOutageWindow(orgId, env);
+        if (cached) {
+          return { status: "available", key: cached };
+        }
+        return {
+          status: "vault_unavailable",
+          reason: cause instanceof Error ? cause.message : String(cause),
+        };
+      }
+    },
+    catch: (cause) => ({
+      status: "vault_unavailable" as const,
+      reason: cause instanceof Error ? cause.message : String(cause),
+    }),
+  }).pipe(Effect.catch((err) => Effect.succeed(err)));
+}
+
+/**
  * Read an existing per-company audit key for decryption. Never creates a key.
- * Returns `null` when the key does not exist or has been destroyed (evicting RAM cache).
+ * Returns `null` when the key does not exist, was destroyed, or Vault is unreachable.
  */
 export function readOrgAuditKeyEffect(
   orgIdRaw: string,
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<Buffer | null, AuditCryptoError> {
-  return Effect.tryPromise({
-    try: async () => {
-      const orgId = normalizeOrgId(orgIdRaw);
-      if (!isVaultAddressConfigured(env)) {
-        if (isHostedProductionAuditVaultRequired(env)) {
-          return null;
-        }
-        return resolveDevKeyMaterial(orgId, env, false);
-      }
-      try {
-        const readResult = await readVaultKeyRaw(orgId, env);
-        return readResult.status === "found" ? readResult.key : null;
-      } catch (cause) {
-        if (cause instanceof AuditCryptoError && cause.code === "invalid_key") {
-          throw cause;
-        }
-        const cached = cachedKeyWithinOutageWindow(orgId, env);
-        if (cached) return cached;
-        return null;
-      }
-    },
-    catch: (cause) =>
-      cause instanceof AuditCryptoError
-        ? cause
-        : new AuditCryptoError({
-            code: "vault_key_unavailable",
-            reason: cause instanceof Error ? cause.message : String(cause),
-            cause,
-          }),
-  });
+  return readOrgAuditKeyStatusEffect(orgIdRaw, env).pipe(
+    Effect.map((res) => (res.status === "available" ? res.key : null))
+  );
 }
 
 /**
  * Destroy EVERY version and metadata of an organization's Vault audit key
  * (`DELETE /v1/secret/metadata/clawql/orgs/<orgId>/audit-key`), confirm Vault
  * reports the metadata is gone (HTTP 404), and evict the key from server RAM.
+ * Emits a structured critical alert if called WITHOUT a company deletion record.
  * 100% idempotent: HTTP 404 on DELETE counts as confirmed gone.
  */
 export function destroyOrgAuditKeyEffect(
@@ -763,6 +1113,16 @@ export function destroyOrgAuditKeyEffect(
   return Effect.tryPromise({
     try: async () => {
       const orgId = normalizeOrgId(orgIdRaw);
+      const hasDeletionRecord = await hasCompanyDeletionRecordRaw(orgId, env);
+      if (!hasDeletionRecord) {
+        emitAuditCryptoCriticalAlert({
+          event: "vault_key_destroyed_without_deletion_record",
+          orgId,
+          secretKind: "audit-key",
+          detail: `destroyOrgAuditKeyEffect invoked for org ${orgId} without a matching company deletion record`,
+        });
+      }
+
       evictOrgAuditKeyFromCache(orgId, env);
       devEphemeralAuditKeys.delete(orgId);
       devDestroyedOrgs.add(orgId);
@@ -816,6 +1176,7 @@ export function destroyOrgAuditKeyEffect(
 /**
  * Destroy EVERY version and metadata of an organization's Vault connection secrets
  * (`DELETE /v1/secret/metadata/clawql/orgs/<orgId>/connection-secrets`).
+ * Emits a structured critical alert if called WITHOUT a company deletion record.
  * Supports both `VAULT_KUBERNETES_ROLE` and `VAULT_TOKEN`. Idempotent on 404.
  */
 export function destroyOrgConnectionSecretsMetadataEffect(
@@ -825,6 +1186,15 @@ export function destroyOrgConnectionSecretsMetadataEffect(
   return Effect.tryPromise({
     try: async () => {
       const orgId = normalizeOrgId(orgIdRaw);
+      const hasDeletionRecord = await hasCompanyDeletionRecordRaw(orgId, env);
+      if (!hasDeletionRecord) {
+        emitAuditCryptoCriticalAlert({
+          event: "vault_key_destroyed_without_deletion_record",
+          orgId,
+          secretKind: "connection-secrets",
+          detail: `destroyOrgConnectionSecretsMetadataEffect invoked for org ${orgId} without a matching company deletion record`,
+        });
+      }
       if (!isVaultAddressConfigured(env)) {
         return { confirmedGone: true as const };
       }
@@ -981,7 +1351,7 @@ export function sealEncryptedAuditChainRecord(input: {
   readonly id: string;
   readonly orgId: string;
   readonly time: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly tone?: "ok" | "warn" | "danger" | "neutral";
   readonly actor: string;
   readonly outcome: string;
@@ -1088,7 +1458,9 @@ export function appendOrgDeleteCompleteAuditPostgresEffect(input: {
       return existing;
     }
 
-    const key = yield* getOrCreateOrgAuditKeyEffect(orgId, env);
+    const key = yield* getOrCreateOrgAuditKeyEffect(orgId, env, {
+      allowCreateForDeleteComplete: true,
+    });
     const now = new Date();
     const writtenAt = now.toISOString();
     const time = writtenAt.slice(11, 19);
@@ -1131,6 +1503,8 @@ export class AuditCryptoService extends Context.Service<
   {
     readonly getOrCreateKey: typeof getOrCreateOrgAuditKeyEffect;
     readonly readKey: typeof readOrgAuditKeyEffect;
+    readonly readKeyStatus: typeof readOrgAuditKeyStatusEffect;
+    readonly hasDeletionRecord: typeof hasCompanyDeletionRecordEffect;
     readonly destroyKey: typeof destroyOrgAuditKeyEffect;
     readonly destroyConnectionSecretsMetadata: typeof destroyOrgConnectionSecretsMetadataEffect;
     readonly assertActionName: typeof assertAuditActionNameEffect;
@@ -1141,6 +1515,8 @@ export class AuditCryptoService extends Context.Service<
 export const AuditCryptoLive = Layer.succeed(AuditCryptoService, {
   getOrCreateKey: getOrCreateOrgAuditKeyEffect,
   readKey: readOrgAuditKeyEffect,
+  readKeyStatus: readOrgAuditKeyStatusEffect,
+  hasDeletionRecord: hasCompanyDeletionRecordEffect,
   destroyKey: destroyOrgAuditKeyEffect,
   destroyConnectionSecretsMetadata: destroyOrgConnectionSecretsMetadataEffect,
   assertActionName: assertAuditActionNameEffect,

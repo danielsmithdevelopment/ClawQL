@@ -42,7 +42,9 @@ import {
   isEncryptedAuditChainRecord,
   loadManagedAuditChainRecordsEffect,
   loadRawManagedAuditChainRecordsEffect,
+  registerAuditCryptoAlertHook,
   verifyManagedAuditChainEffect,
+  type AuditCryptoCriticalAlert,
 } from "@/lib/managed/live/audit-chain";
 import { uploadManagedMemoryFileEffect } from "@/lib/managed/live/memory-upload";
 import type { ManagedSession } from "@/lib/managed/session";
@@ -138,6 +140,8 @@ async function startVaultKv2() {
     token,
     getCasConflicts: () => casConflicts,
     getCreateCount: (k: string) => createCounts.get(k) ?? 0,
+    hasKey: (k: string) => secrets.has(k),
+    deleteKey: (k: string) => secrets.delete(k),
     snapshot: () =>
       new Map([...secrets.entries()].map(([k, v]) => [k, { version: v.version, data: { ...v.data } }])),
     restore: (snap: Map<string, VaultRecord>) => {
@@ -359,7 +363,27 @@ describe.skipIf(!dbUrl)("T35-5 LIVE Postgres 16 crypto-shredded append-only audi
       expect(verifyAfterDestroy.status).toBe("verified");
       expect(verifyAfterDestroy.entries).toBe(rawRows.length);
 
-      // 4. Simulate restoring Vault backup + running post-restore erasure replay!
+      // 4. Late audit write from a second server AFTER org deletion MUST FAIL and Vault STILL has NO key (404)!
+      resetOrgAuditKeyCacheForTests();
+      await expect(
+        Effect.runPromise(
+          appendManagedAuditChainEntryEffect({
+            env,
+            entry: {
+              id: "aud_pg_late_after_del",
+              orgId,
+              time: "16:10:00",
+              actor: "late@pgshred.example",
+              action: "settings.update",
+              outcome: "Late write after deletion",
+              tone: "ok",
+            },
+          })
+        )
+      ).rejects.toThrow(/deleted organization/i);
+      expect(vault.hasKey(`clawql/orgs/${orgId}/audit-key`)).toBe(false);
+
+      // 5. Simulate restoring Vault backup + running post-restore erasure replay!
       vault.restore(vaultBackup);
       expect(await Effect.runPromise(readOrgAuditKeyEffect(orgId, env))).not.toBeNull();
       const replay = await Effect.runPromise(
@@ -462,6 +486,43 @@ describe.skipIf(!dbUrl)("T35-5 LIVE Postgres 16 crypto-shredded append-only audi
             action: rawB.action,
           })
         ).toThrow();
+      }
+
+      // Item 3 on live Postgres 16: if Vault key disappears (404) for an active org with existing
+      // encrypted Postgres rows, writing a new entry NEVER creates a replacement key and emits critical alert.
+      const alerts: AuditCryptoCriticalAlert[] = [];
+      const unregister = registerAuditCryptoAlertHook((a) => alerts.push(a));
+      try {
+        vault.deleteKey(`clawql/orgs/${orgA}/audit-key`);
+        resetOrgAuditKeyCacheForTests();
+        await expect(
+          Effect.runPromise(
+            appendManagedAuditChainEntryEffect({
+              env,
+              entry: {
+                id: "aud_pg_orphan_must_fail",
+                orgId: orgA,
+                time: "17:05:00",
+                actor: "srv1@alpha.example",
+                action: "settings.update",
+                outcome: "Must fail rather than orphan existing PG rows",
+                tone: "ok",
+              },
+            })
+          )
+        ).rejects.toThrow(/already has encrypted audit entries/i);
+        expect(vault.getCreateCount(`clawql/orgs/${orgA}/audit-key`)).toBe(1);
+        expect(vault.hasKey(`clawql/orgs/${orgA}/audit-key`)).toBe(false);
+        expect(
+          alerts.some(
+            (a) =>
+              a.level === "critical" &&
+              a.event === "audit_key_missing_with_existing_encrypted_entries" &&
+              a.orgId === orgA
+          )
+        ).toBe(true);
+      } finally {
+        unregister();
       }
     } finally {
       await vault.close();

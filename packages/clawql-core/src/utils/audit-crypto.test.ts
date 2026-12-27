@@ -13,13 +13,17 @@ import {
   assertAuditActionName,
   decryptAuditDetails,
   destroyOrgAuditKeyEffect,
+  destroyOrgConnectionSecretsMetadataEffect,
   encryptAuditDetails,
   getOrCreateOrgAuditKeyEffect,
   isAuditActionName,
   readOrgAuditKeyEffect,
+  readOrgAuditKeyStatusEffect,
+  registerAuditCryptoAlertHook,
   resetOrgAuditKeyCacheForTests,
   sealEncryptedAuditChainRecord,
   setAuditKeyClockForTests,
+  type AuditCryptoCriticalAlert,
 } from "./audit-crypto.js";
 import {
   applyBackupErasureTombstonesEffect,
@@ -176,6 +180,11 @@ describe("audit-crypto (T35-5)", () => {
   it("enforces closed AUDIT_ACTION_NAMES allowlist and rejects dynamic suffixes", () => {
     expect(AUDIT_ACTION_NAMES.length).toBeGreaterThan(20);
     expect(isAuditActionName("agent_chat.open_pr")).toBe(true);
+    expect(isAuditActionName("agent_chat.preview_decision")).toBe(true);
+    expect(isAuditActionName("agent_chat.preview.start")).toBe(true);
+    expect(isAuditActionName("agent_chat.dev_server_decision")).toBe(true);
+    expect(isAuditActionName("agent_chat.cloud_turn")).toBe(true);
+    expect(isAuditActionName("agent_chat.cloud_turn_failed")).toBe(true);
     expect(isAuditActionName("org.delete_complete")).toBe(true);
     expect(isAuditActionName("agent_chat.open_pr:sess_1:https://github.com/a/b/pull/1")).toBe(
       false
@@ -369,6 +378,138 @@ describe("audit-crypto (T35-5)", () => {
       expect(await Effect.runPromise(readOrgAuditKeyEffect(orgId, env))).toBeNull();
       expect(verifyHashChain([r1, r2], { requireGenesis: true }).ok).toBe(true);
     } finally {
+      await vault.close();
+    }
+  });
+
+  it("refuses to recreate a Vault key after company deletion (late second-server write leaves Vault 404)", async () => {
+    const vault = await startInMemoryVaultKv2();
+    const home = mkdtempSync(join(tmpdir(), "clawql-no-resurrect-key-"));
+    const tombstonesPath = join(
+      mkdtempSync(join(tmpdir(), "clawql-no-resurrect-oob-")),
+      "tombstones.json"
+    );
+    const orgId = "org_never_resurrect_key";
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    try {
+      await Effect.runPromise(getOrCreateOrgAuditKeyEffect(orgId, env));
+      await Effect.runPromise(recordErasedOrgTombstoneEffect({ orgId, tombstonesPath, env }));
+      await Effect.runPromise(destroyOrgAuditKeyEffect(orgId, env));
+
+      // Simulate a second server with an empty RAM cache trying a late audit write!
+      resetOrgAuditKeyCacheForTests();
+      await expect(Effect.runPromise(getOrCreateOrgAuditKeyEffect(orgId, env))).rejects.toThrow(
+        /deleted organization/i
+      );
+
+      // Vault MUST STILL have NO key (404 / absent from store)!
+      expect(vault.getSecrets().has(`clawql/orgs/${orgId}/audit-key`)).toBe(false);
+      expect(await Effect.runPromise(readOrgAuditKeyStatusEffect(orgId, env))).toEqual({
+        status: "key_destroyed",
+      });
+    } finally {
+      await vault.close();
+    }
+  });
+
+  it("never creates a replacement key when encrypted entries already exist and Vault returns 404, and emits critical alerts", async () => {
+    const vault = await startInMemoryVaultKv2();
+    const home = mkdtempSync(join(tmpdir(), "clawql-missing-key-alert-"));
+    const orgId = "org_missing_key_alert";
+    const env = {
+      CLAWQL_HOME: home,
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    const alerts: AuditCryptoCriticalAlert[] = [];
+    const unregister = registerAuditCryptoAlertHook((a) => alerts.push(a));
+    try {
+      await Effect.runPromise(getOrCreateOrgAuditKeyEffect(orgId, env));
+      expect(vault.getCreateCount(`clawql/orgs/${orgId}/audit-key`)).toBe(1);
+
+      // Unexpectedly wipe the key from Vault WITHOUT any company deletion record.
+      vault.getSecrets().delete(`clawql/orgs/${orgId}/audit-key`);
+      resetOrgAuditKeyCacheForTests();
+
+      await expect(
+        Effect.runPromise(
+          getOrCreateOrgAuditKeyEffect(orgId, env, {
+            hasExistingEncryptedEntries: () => true,
+          })
+        )
+      ).rejects.toThrow(/already has encrypted audit entries/i);
+
+      // Must NOT have created a replacement key!
+      expect(vault.getCreateCount(`clawql/orgs/${orgId}/audit-key`)).toBe(1);
+      expect(vault.getSecrets().has(`clawql/orgs/${orgId}/audit-key`)).toBe(false);
+      expect(
+        alerts.some(
+          (a) =>
+            a.level === "critical" &&
+            a.event === "audit_key_missing_with_existing_encrypted_entries" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+      expect(
+        alerts.some(
+          (a) =>
+            a.level === "critical" &&
+            a.event === "vault_key_destroyed_without_deletion_record" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+    } finally {
+      unregister();
+      await vault.close();
+    }
+  });
+
+  it("distinguishes temporary Vault outage (vault_unavailable) from key destruction, and alerts on unexpected metadata destroy", async () => {
+    const vault = await startInMemoryVaultKv2();
+    const home = mkdtempSync(join(tmpdir(), "clawql-vault-status-"));
+    const orgId = "org_status_check";
+    const env = {
+      CLAWQL_HOME: home,
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    const alerts: AuditCryptoCriticalAlert[] = [];
+    const unregister = registerAuditCryptoAlertHook((a) => alerts.push(a));
+    try {
+      await Effect.runPromise(getOrCreateOrgAuditKeyEffect(orgId, env));
+      resetOrgAuditKeyCacheForTests();
+      vault.setDown(true);
+
+      const statusDown = await Effect.runPromise(readOrgAuditKeyStatusEffect(orgId, env));
+      expect(statusDown.status).toBe("vault_unavailable");
+
+      vault.setDown(false);
+      // Destroying audit-key or connection-secrets WITHOUT a deletion record MUST emit critical alert.
+      await Effect.runPromise(destroyOrgAuditKeyEffect(orgId, env));
+      await Effect.runPromise(destroyOrgConnectionSecretsMetadataEffect(orgId, env));
+      expect(
+        alerts.some(
+          (a) =>
+            a.event === "vault_key_destroyed_without_deletion_record" &&
+            a.secretKind === "audit-key" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+      expect(
+        alerts.some(
+          (a) =>
+            a.event === "vault_key_destroyed_without_deletion_record" &&
+            a.secretKind === "connection-secrets" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+    } finally {
+      unregister();
       await vault.close();
     }
   });

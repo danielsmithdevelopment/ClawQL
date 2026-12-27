@@ -1,17 +1,22 @@
 /**
  * Per-company AES-256-GCM encryption for `worm_entries` and remote S3/R2 WORM
  * objects (T35-5). Uses the exact same HashiCorp Vault KV v2 key path
- * (`secret/data/clawql/orgs/<orgId>/audit-key`), `cas: 0` lazy creation, and
- * 10-minute RAM outage cache so destroying an organization's Vault audit key
- * crypto-shreds sensitive WORM metadata while preserving CBOR/SHA-256 chain
- * verification.
+ * (`secret/data/clawql/orgs/<orgId>/audit-key`), `cas: 0` lazy creation,
+ * deletion-record guard (destroyed keys never come back), hosted-production
+ * fail-closed guard, and 10-minute RAM outage cache so destroying an
+ * organization's Vault audit key crypto-shreds sensitive WORM metadata while
+ * preserving CBOR/SHA-256 chain verification.
  *
- * Kept self-contained (node:crypto + node:fs + effect only) so `clawql-audit`
- * preserves its standalone package dependency boundary (`check:standalone`).
+ * Kept self-contained (node:crypto + node:fs + node:module + effect only) so
+ * `clawql-audit` preserves its standalone package dependency boundary (`check:standalone`).
  */
 
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { Effect } from "effect";
 
 import type { WORMEntry } from "./entry.js";
@@ -62,6 +67,8 @@ export type WormOrgCryptoConfig = {
   readonly defaultOrgId?: string;
   /** Environment variables (VAULT_ADDR, VAULT_TOKEN, VAULT_KUBERNETES_ROLE, ...). */
   readonly env?: NodeJS.ProcessEnv;
+  /** Optional custom org-deletion check (in addition to tombstone/job checks). */
+  readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean;
 };
 
 type CachedKey = {
@@ -71,6 +78,9 @@ type CachedKey = {
 
 const DEFAULT_K8S_TOKEN_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token";
 const DEFAULT_VAULT_TIMEOUT_MS = 5_000;
+const TOMBSTONE_ENVELOPE_FORMAT = "clawql-tombstones-enc-v1" as const;
+const TOMBSTONE_ENVELOPE_AAD = Buffer.from(TOMBSTONE_ENVELOPE_FORMAT, "utf8");
+const TOMBSTONE_SCRYPT_PARAMS = { N: 16_384, r: 8, p: 1 } as const;
 
 const ramCache = new Map<string, CachedKey>();
 let cachedK8sToken:
@@ -93,6 +103,11 @@ export function resetWormOrgCryptoCacheForTests(): void {
   clockNowMs = () => Date.now();
 }
 
+function envTruthy(raw: string | undefined): boolean {
+  const v = (raw ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
 function kubernetesJwt(env: NodeJS.ProcessEnv): string | undefined {
   const inline = env.VAULT_KUBERNETES_JWT?.trim();
   if (inline) return inline;
@@ -109,6 +124,28 @@ export function isWormVaultConfigured(env: NodeJS.ProcessEnv = process.env): boo
   if (!env.VAULT_ADDR?.trim()) return false;
   if (env.VAULT_KUBERNETES_ROLE?.trim() && kubernetesJwt(env)) return true;
   return Boolean(env.VAULT_TOKEN?.trim());
+}
+
+/**
+ * True when running in hosted multi-tenant mode where plaintext sensitive WORM
+ * metadata MUST NOT be written without Vault org-key encryption.
+ */
+export function isHostedProductionWormVaultRequired(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (envTruthy(env.CLAWQL_E2E_HARNESS)) return false;
+  if (!envTruthy(env.CLAWQL_MANAGED_MULTI_TENANT)) return false;
+  const node = (env.NODE_ENV ?? "").trim().toLowerCase();
+  const claw = (env.CLAWQL_ENV ?? "").trim().toLowerCase();
+  return node === "production" || claw === "production" || claw === "prod";
+}
+
+/** True when metadata carries any non-undefined field outside WORM_SAFE_METADATA_KEYS. */
+export function hasSensitiveWormMetadata(metadata: Record<string, unknown> | undefined): boolean {
+  if (!metadata) return false;
+  for (const [k, v] of Object.entries(metadata)) {
+    if (v === undefined) continue;
+    if (!WORM_SAFE_METADATA_KEYS.has(k)) return true;
+  }
+  return false;
 }
 
 function vaultBase(env: NodeJS.ProcessEnv): string {
@@ -129,6 +166,143 @@ function isCasConflict(status: number, bodyText: string): boolean {
   return (
     lower.includes("check-and-set") || lower.includes("cas") || lower.includes("version mismatch")
   );
+}
+
+function resolveStateHomeLocal(env: NodeJS.ProcessEnv): string {
+  const raw = env.CLAWQL_HOME?.trim();
+  if (raw) return resolve(raw);
+  return resolve(homedir(), ".ClawQL");
+}
+
+function decodeTombstoneStoreFile(rawText: string, env: NodeJS.ProcessEnv): unknown {
+  const parsed = JSON.parse(rawText) as Record<string, unknown>;
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    parsed.format === TOMBSTONE_ENVELOPE_FORMAT &&
+    parsed.alg === "aes-256-gcm" &&
+    typeof parsed.salt === "string" &&
+    typeof parsed.iv === "string" &&
+    typeof parsed.tag === "string" &&
+    typeof parsed.ciphertext === "string"
+  ) {
+    const keyMaterial =
+      env.CLAWQL_ERASURE_TOMBSTONES_KEY?.trim() || env.CLAWQL_BACKUP_ENCRYPTION_KEY?.trim();
+    if (!keyMaterial) return null;
+    const salt = Buffer.from(parsed.salt, "base64");
+    const iv = Buffer.from(parsed.iv, "base64");
+    const tag = Buffer.from(parsed.tag, "base64");
+    const ct = Buffer.from(parsed.ciphertext, "base64");
+    const key = scryptSync(keyMaterial, salt, 32, TOMBSTONE_SCRYPT_PARAMS);
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAAD(TOMBSTONE_ENVELOPE_AAD);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
+    return JSON.parse(plain) as unknown;
+  }
+  return parsed;
+}
+
+/**
+ * Check whether an organization has a company deletion record so a late write
+ * after org deletion NEVER creates a brand-new Vault audit key.
+ */
+async function hasOrgDeletionRecordRaw(
+  orgId: string,
+  env: NodeJS.ProcessEnv,
+  customCheck?: (orgId: string) => Promise<boolean> | boolean
+): Promise<boolean> {
+  const targetLower = orgId.trim().toLowerCase();
+  if (!targetLower) return false;
+  if (customCheck && (await customCheck(orgId))) {
+    return true;
+  }
+
+  // 1. Out-of-band erasure tombstones file
+  const configuredPath = env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
+  const tombstonesPath = configuredPath
+    ? resolve(configuredPath)
+    : join(resolveStateHomeLocal(env), ".clawql", "backup-erasure-tombstones.json");
+  try {
+    const raw = await readFile(tombstonesPath, "utf8");
+    const store = decodeTombstoneStoreFile(raw, env) as { entries?: unknown } | null;
+    if (store && Array.isArray(store.entries)) {
+      for (const item of store.entries) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as { kind?: unknown; orgId?: unknown };
+        if (
+          rec.kind === "org" &&
+          typeof rec.orgId === "string" &&
+          rec.orgId.trim().toLowerCase() === targetLower
+        ) {
+          return true;
+        }
+      }
+    }
+  } catch {
+    // Missing or unreadable tombstones file -> continue.
+  }
+
+  // 2. Local Auth/account-deletion-jobs.json
+  try {
+    const jobsPath = join(resolveStateHomeLocal(env), "Auth", "account-deletion-jobs.json");
+    const raw = await readFile(jobsPath, "utf8");
+    const doc = JSON.parse(raw) as { jobs?: unknown };
+    const jobs = Array.isArray(doc?.jobs) ? doc.jobs : [];
+    for (const item of jobs) {
+      if (!item || typeof item !== "object") continue;
+      const job = item as {
+        orgIds?: unknown;
+        status?: unknown;
+        wormWritten?: unknown;
+        steps?: { vault?: { status?: unknown } };
+      };
+      const orgIds = Array.isArray(job.orgIds) ? job.orgIds : [];
+      if (!orgIds.some((id) => typeof id === "string" && id.trim().toLowerCase() === targetLower)) {
+        continue;
+      }
+      if (
+        job.status === "completed" ||
+        job.wormWritten === true ||
+        job.steps?.vault?.status === "completed"
+      ) {
+        return true;
+      }
+    }
+  } catch {
+    // Missing deletion jobs file -> continue.
+  }
+
+  // 3. Postgres clawql_erasure_tombstones (when optional pg + system/admin URL configured)
+  const pgUrl =
+    env.CLAWQL_STATE_SYSTEM_DATABASE_URL?.trim() || env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
+  if (pgUrl) {
+    try {
+      const req = createRequire(import.meta.url);
+      const pg = req("pg") as {
+        Client: new (cfg: { connectionString: string; connectionTimeoutMillis?: number }) => {
+          connect: () => Promise<void>;
+          query: (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
+          end: () => Promise<void>;
+        };
+      };
+      const client = new pg.Client({ connectionString: pgUrl, connectionTimeoutMillis: 2_000 });
+      await client.connect();
+      try {
+        const res = await client.query(
+          `SELECT 1 FROM clawql_erasure_tombstones WHERE kind = 'org' AND lower(org_id) = $1 LIMIT 1`,
+          [targetLower]
+        );
+        if (res.rows.length > 0) return true;
+      } finally {
+        await client.end().catch(() => undefined);
+      }
+    } catch {
+      // Table or optional pg unavailable -> continue.
+    }
+  }
+
+  return false;
 }
 
 async function resolveVaultToken(env: NodeJS.ProcessEnv): Promise<string> {
@@ -229,7 +403,8 @@ async function readVaultKey(orgId: string, env: NodeJS.ProcessEnv): Promise<Buff
 
 export function getOrCreateWormOrgAuditKeyEffect(
   orgId: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  options?: { readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean }
 ): Effect.Effect<Buffer, AuditError> {
   return Effect.tryPromise({
     try: async () => {
@@ -239,6 +414,13 @@ export function getOrCreateWormOrgAuditKeyEffect(
       try {
         const existing = await readVaultKey(orgId, env);
         if (existing) return existing;
+
+        // Destroyed keys MUST NEVER come back: refuse key creation if org has a deletion record.
+        if (await hasOrgDeletionRecordRaw(orgId, env, options?.isOrgDeleted)) {
+          throw new AuditError({
+            reason: `Refusing to create Vault audit key for deleted organization ${orgId}`,
+          });
+        }
 
         const fresh = randomBytes(32);
         const createRes = await vaultFetch(env, vaultDataPath(orgId), {
@@ -268,16 +450,21 @@ export function getOrCreateWormOrgAuditKeyEffect(
             : `Vault audit key create failed HTTP ${createRes.status}`
         );
       } catch (cause) {
+        if (cause instanceof AuditError) {
+          throw cause;
+        }
         const cached = cachedWithinOutageWindow(orgId, env);
         if (cached) return cached;
         throw cause;
       }
     },
     catch: (cause) =>
-      new AuditError({
-        reason: `WORM org audit key unavailable for ${orgId}: ${cause instanceof Error ? cause.message : String(cause)}`,
-        cause,
-      }),
+      cause instanceof AuditError
+        ? cause
+        : new AuditError({
+            reason: `WORM org audit key unavailable for ${orgId}: ${cause instanceof Error ? cause.message : String(cause)}`,
+            cause,
+          }),
   });
 }
 
@@ -291,6 +478,7 @@ export function encryptWormMetadataForOrgEffect(input: {
   readonly type: string;
   readonly metadata: Record<string, unknown>;
   readonly env?: NodeJS.ProcessEnv;
+  readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean;
 }): Effect.Effect<Record<string, unknown>, AuditError> {
   return Effect.gen(function* () {
     const safeMeta: Record<string, unknown> = {};
@@ -310,7 +498,9 @@ export function encryptWormMetadataForOrgEffect(input: {
         cryptoVersion: WORM_CRYPTO_VERSION,
       };
     }
-    const key = yield* getOrCreateWormOrgAuditKeyEffect(input.orgId, input.env ?? process.env);
+    const key = yield* getOrCreateWormOrgAuditKeyEffect(input.orgId, input.env ?? process.env, {
+      isOrgDeleted: input.isOrgDeleted,
+    });
     const envelope = yield* Effect.try({
       try: (): WormEncryptedDetailsEnvelope => {
         const iv = randomBytes(12);

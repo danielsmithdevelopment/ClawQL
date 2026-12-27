@@ -27,6 +27,7 @@ import {
   resetOrgAuditKeyCacheForTests,
   sealHashChainRecord,
   setAuditKeyClockForTests,
+  type AuditActionName,
 } from "clawql-core";
 import { IdentityStoreService } from "clawql-auth";
 import {
@@ -59,16 +60,20 @@ import { listManagedAuditEffect } from "@/lib/managed/live/audit";
 import {
   CRYPTO_SHREDDED_ACTOR_PLACEHOLDER,
   CRYPTO_SHREDDED_OUTCOME_PLACEHOLDER,
+  VAULT_UNAVAILABLE_ACTOR_PLACEHOLDER,
+  VAULT_UNAVAILABLE_OUTCOME_PLACEHOLDER,
   appendManagedAuditChainEntryEffect,
   isEncryptedAuditChainRecord,
   loadManagedAuditChainRecordsEffect,
   loadRawManagedAuditChainRecordsEffect,
+  registerAuditCryptoAlertHook,
   resetManagedAuditChainAppendGatesForTests,
   resolveManagedAuditChainPathEffect,
   verifyManagedAuditChainEffect,
+  type AuditCryptoCriticalAlert,
 } from "@/lib/managed/live/audit-chain";
 import { DELETED_DOCUMENT_LABEL } from "@/lib/managed/live/audit-document-resolve";
-import { buildOrgAuditExportEffect } from "@/lib/managed/live/audit-export";
+import { AuditExportError, buildOrgAuditExportEffect } from "@/lib/managed/live/audit-export";
 import {
   resetImpersonationForTestsEffect,
 } from "@/lib/managed/live/impersonation";
@@ -184,6 +189,8 @@ async function startVaultKv2Stub() {
     getCreateCount: (k: string) => createCounts.get(k) ?? 0,
     snapshot: () =>
       new Map([...secrets.entries()].map(([k, v]) => [k, { version: v.version, data: { ...v.data } }])),
+    deleteKey: (k: string) => secrets.delete(k),
+    hasKey: (k: string) => secrets.has(k),
     restore: (snap: Map<string, VaultRecord>) => {
       secrets.clear();
       for (const [k, v] of snap.entries()) {
@@ -313,7 +320,7 @@ describe("T35-5 Per-Company Crypto-Shredded Append-Only Audit Log", () => {
             orgId: "org_action_reject",
             time: "10:00:00",
             actor: "a@b.test",
-            action: "agent_chat.open_pr:sess_1:https://github.com/org/repo/pull/99",
+            action: "agent_chat.open_pr:sess_1:https://github.com/org/repo/pull/99" as unknown as AuditActionName,
             outcome: "bad",
             tone: "ok",
           },
@@ -1053,6 +1060,231 @@ describe("T35-5 Per-Company Crypto-Shredded Append-Only Audit Log", () => {
         "server-a@acme.test",
         "server-b@acme.test",
       ]);
+    } finally {
+      await new Promise((r) => setTimeout(r, 100));
+      await vault.close();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("REVIEW ITEM 2: Late audit write from a second server AFTER org deletion FAILS and Vault STILL has NO key (404)", async () => {
+    const vault = await startVaultKv2Stub();
+    const home = await mkdtemp(join(tmpdir(), "clawql-t35-5-item2-"));
+    const tombstonesPath = join(
+      await mkdtemp(join(tmpdir(), "clawql-t35-5-item2-oob-")),
+      "tombstones.json"
+    );
+    const orgId = "org_late_write_after_delete";
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    try {
+      const user = await runPaymentsEffect(
+        Effect.gen(function* () {
+          const ids = yield* IdentityStoreService;
+          const created = yield* ids.getOrCreateFromLinkedIdentity({
+            provider: "google",
+            subject: "sub_late_write",
+            email: "late@deleted.test",
+            displayName: "Late Writer",
+          });
+          const prov = yield* ProvisionOrgService;
+          yield* prov.provisionOrg({
+            orgName: "Late Write Co",
+            orgId,
+            ownerEmail: "late@deleted.test",
+            planId: "internal",
+            createdVia: "self_serve",
+            billingMode: "credits_only",
+            ownerMemberTenantId: created.userId,
+            clawqlUserId: created.userId,
+          });
+          return created;
+        }),
+        { ...env, CLAWQL_CREDITS_ENABLED: "1" }
+      );
+
+      await Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          env,
+          entry: {
+            id: "aud_before_del",
+            orgId,
+            time: "10:00:00",
+            actor: "late@deleted.test",
+            action: "settings.update",
+            outcome: "Before delete",
+            tone: "ok",
+          },
+        })
+      );
+
+      await runPaymentsEffect(
+        Effect.gen(function* () {
+          const svc = yield* AccountDeletionService;
+          return yield* svc.deleteOrg({ clawqlUserId: user.userId, orgId, env });
+        }),
+        env
+      );
+
+      // Simulate second server with cold RAM cache attempting a late audit write after deletion.
+      resetOrgAuditKeyCacheForTests();
+      await expect(
+        Effect.runPromise(
+          appendManagedAuditChainEntryEffect({
+            env,
+            entry: {
+              id: "aud_late_second_server",
+              orgId,
+              time: "10:05:00",
+              actor: "late@deleted.test",
+              action: "settings.update",
+              outcome: "Late write after deletion",
+              tone: "ok",
+            },
+          })
+        )
+      ).rejects.toThrow(/deleted organization/i);
+
+      // Vault MUST STILL have NO key (404)!
+      expect(vault.hasKey(`clawql/orgs/${orgId}/audit-key`)).toBe(false);
+    } finally {
+      await new Promise((r) => setTimeout(r, 100));
+      await vault.close();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("REVIEW ITEM 3: Missing Vault key when org already has encrypted entries NEVER creates a replacement key and emits critical alert", async () => {
+    const vault = await startVaultKv2Stub();
+    const home = await mkdtemp(join(tmpdir(), "clawql-t35-5-item3-"));
+    const orgId = "org_existing_encrypted_missing_key";
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    const alerts: AuditCryptoCriticalAlert[] = [];
+    const unregister = registerAuditCryptoAlertHook((a) => alerts.push(a));
+    try {
+      await Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          env,
+          entry: {
+            id: "aud_first_v1",
+            orgId,
+            time: "11:00:00",
+            actor: "admin@existing.test",
+            action: "settings.update",
+            outcome: "First encrypted entry",
+            tone: "ok",
+          },
+        })
+      );
+      expect(vault.getCreateCount(`clawql/orgs/${orgId}/audit-key`)).toBe(1);
+
+      // Simulate accidental/unauthorized Vault key removal with NO deletion record.
+      vault.deleteKey(`clawql/orgs/${orgId}/audit-key`);
+      resetOrgAuditKeyCacheForTests();
+
+      await expect(
+        Effect.runPromise(
+          appendManagedAuditChainEntryEffect({
+            env,
+            entry: {
+              id: "aud_second_must_fail",
+              orgId,
+              time: "11:01:00",
+              actor: "admin@existing.test",
+              action: "settings.update",
+              outcome: "Must fail rather than orphan first entry",
+              tone: "ok",
+            },
+          })
+        )
+      ).rejects.toThrow(/already has encrypted audit entries/i);
+
+      expect(vault.getCreateCount(`clawql/orgs/${orgId}/audit-key`)).toBe(1);
+      expect(vault.hasKey(`clawql/orgs/${orgId}/audit-key`)).toBe(false);
+      expect(
+        alerts.some(
+          (a) =>
+            a.level === "critical" &&
+            a.event === "audit_key_missing_with_existing_encrypted_entries" &&
+            a.orgId === orgId
+        )
+      ).toBe(true);
+    } finally {
+      unregister();
+      await new Promise((r) => setTimeout(r, 100));
+      await vault.close();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+
+  it("REVIEW ITEM 4: Vault temporarily down displays 'Temporarily unavailable' (NOT 'key destroyed') and audit export returns 503", async () => {
+    const vault = await startVaultKv2Stub();
+    const home = await mkdtemp(join(tmpdir(), "clawql-t35-5-item4-"));
+    const orgId = "org_vault_temp_down";
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_MANAGED_DATA_SOURCE: "live",
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    try {
+      await createOrg(
+        {
+          orgId,
+          billingAdminTenantId: "usr_item4_admin",
+          billingAdminEmail: "admin@tempdown.test",
+          planId: "internal",
+        },
+        { ...env, CLAWQL_CREDITS_ENABLED: "1" }
+      );
+      await Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          env,
+          entry: {
+            id: "aud_temp_down_1",
+            orgId,
+            time: "12:00:00",
+            actor: "admin@tempdown.test",
+            action: "settings.update",
+            outcome: "Saved settings",
+            tone: "ok",
+          },
+        })
+      );
+
+      // Simulate Vault unreachable with cold RAM cache (or outage > 10 min) on a non-deleted org.
+      resetOrgAuditKeyCacheForTests();
+      vault.setDown(true);
+
+      const listed = await Effect.runPromise(listManagedAuditEffect({ orgId, env }));
+      expect(listed.entries.length).toBeGreaterThanOrEqual(1);
+      expect(listed.entries[0]?.actor).toBe(VAULT_UNAVAILABLE_ACTOR_PLACEHOLDER);
+      expect(listed.entries[0]?.outcome).toBe(VAULT_UNAVAILABLE_OUTCOME_PLACEHOLDER);
+      expect(listed.entries[0]?.outcome).not.toMatch(/destroyed|permanently unreadable/i);
+
+      const session = makeSession(orgId, "usr_item4_admin", "admin@tempdown.test", "Temp Admin");
+      const exportErr = await Effect.runPromise(
+        buildOrgAuditExportEffect({ session, env }).pipe(Effect.flip)
+      );
+      expect(exportErr).toBeInstanceOf(AuditExportError);
+      expect(exportErr.status).toBe(503);
+      expect(exportErr.code).toBe("vault_unavailable");
     } finally {
       await new Promise((r) => setTimeout(r, 100));
       await vault.close();

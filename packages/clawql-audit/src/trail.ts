@@ -21,6 +21,8 @@ import {
 import { DualAckReplicator } from "./replication/dual-ack.js";
 import {
   encryptWormMetadataForOrgEffect,
+  hasSensitiveWormMetadata,
+  isHostedProductionWormVaultRequired,
   isWormVaultConfigured,
   type WormOrgCryptoConfig,
 } from "./org-crypto.js";
@@ -273,10 +275,26 @@ const makeWORMAuditTrailLayerWithMeta = (
                 typeof baseMetadata.orgId === "string" && baseMetadata.orgId.trim()
                   ? baseMetadata.orgId.trim()
                   : config.orgCrypto?.defaultOrgId?.trim() || "";
+              const isSystemDialectMarker =
+                input.type === WORM_DIALECT_FIXED || input.type === WORM_HASH_DIALECT_REPAIRED;
+              const vaultConfigured = isWormVaultConfigured(cryptoEnv);
+              if (
+                !isSystemDialectMarker &&
+                hasSensitiveWormMetadata(baseMetadata) &&
+                isHostedProductionWormVaultRequired(cryptoEnv) &&
+                (config.orgCrypto?.enabled === false || !vaultConfigured || !orgIdRaw)
+              ) {
+                return yield* Effect.fail(
+                  new AuditError({
+                    reason:
+                      "Hosted production WORM refuses plaintext sensitive metadata without Vault org encryption (VAULT_ADDR and orgId required)",
+                  })
+                );
+              }
               const shouldEncryptOrg =
                 Boolean(orgIdRaw) &&
                 config.orgCrypto?.enabled !== false &&
-                (config.orgCrypto?.enabled === true || isWormVaultConfigured(cryptoEnv));
+                (config.orgCrypto?.enabled === true || vaultConfigured);
               const finalMetadata = shouldEncryptOrg
                 ? yield* encryptWormMetadataForOrgEffect({
                     entryId,
@@ -284,6 +302,7 @@ const makeWORMAuditTrailLayerWithMeta = (
                     type: input.type,
                     metadata: baseMetadata,
                     env: cryptoEnv,
+                    isOrgDeleted: config.orgCrypto?.isOrgDeleted,
                   })
                 : baseMetadata;
               const stampedInput: WORMAppendInput = {

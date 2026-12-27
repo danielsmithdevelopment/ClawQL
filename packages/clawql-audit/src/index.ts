@@ -185,6 +185,8 @@ export {
   decryptWormEntryDetailsEffect,
   encryptWormMetadataForOrgEffect,
   getOrCreateWormOrgAuditKeyEffect,
+  hasSensitiveWormMetadata,
+  isHostedProductionWormVaultRequired,
   isWormEntryEncrypted,
   isWormVaultConfigured,
   resetWormOrgCryptoCacheForTests,

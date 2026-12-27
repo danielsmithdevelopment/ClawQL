@@ -1,4 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -170,5 +173,94 @@ describe("clawql-audit per-org crypto-shredding (T35-5)", () => {
     } finally {
       await vault.close();
     }
+  });
+
+  it("refuses to create a Vault key for a deleted org (tombstone present) and keeps Vault 404", async () => {
+    const vault = await startVaultStub();
+    const tombDir = mkdtempSync(join(tmpdir(), "clawql-worm-deleted-org-"));
+    const tombstonesPath = join(tombDir, "tombstones.json");
+    const orgId = "org_worm_deleted";
+    writeFileSync(
+      tombstonesPath,
+      JSON.stringify({
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        entries: [{ kind: "org", orgId, erasedAt: new Date().toISOString() }],
+      }),
+      "utf8"
+    );
+    const env = {
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+      CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+    };
+    const local = new MemoryBackend();
+    const remote = new MemoryBackend();
+    try {
+      const trail = await Effect.runPromise(
+        createWORMAuditTrailEffect({
+          local,
+          remote,
+          reconcileIntervalMs: 0,
+          writeDialectFixedOnBoot: false,
+          orgCrypto: { enabled: true, env },
+        })
+      );
+      await expect(
+        Effect.runPromise(
+          trail.append({
+            type: "AGENT_ACTION",
+            timestamp: new Date().toISOString(),
+            sessionId: "sess_late",
+            metadata: {
+              orgId,
+              actor: "late@deleted.test",
+              detail: "Late write after org delete",
+            },
+          })
+        )
+      ).rejects.toThrow(/deleted organization/i);
+
+      // Confirm Vault STILL has NO key (404)!
+      const checkRes = await fetch(
+        `${vault.addr}/v1/secret/data/clawql/orgs/${encodeURIComponent(orgId)}/audit-key`,
+        { headers: { "X-Vault-Token": vault.token } }
+      );
+      expect(checkRes.status).toBe(404);
+    } finally {
+      await vault.close();
+    }
+  });
+
+  it("fails closed in hosted production (CLAWQL_MANAGED_MULTI_TENANT=1) when Vault is not configured", async () => {
+    const local = new MemoryBackend();
+    const remote = new MemoryBackend();
+    const hostedEnv: NodeJS.ProcessEnv = {
+      NODE_ENV: "production",
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+    const trail = await Effect.runPromise(
+      createWORMAuditTrailEffect({
+        local,
+        remote,
+        reconcileIntervalMs: 0,
+        writeDialectFixedOnBoot: true,
+        orgCrypto: { env: hostedEnv },
+      })
+    );
+    await expect(
+      Effect.runPromise(
+        trail.append({
+          type: "AGENT_ACTION",
+          timestamp: new Date().toISOString(),
+          sessionId: "sess_hosted_no_vault",
+          metadata: {
+            orgId: "org_hosted_prod",
+            actor: "alice@hosted.example",
+            detail: "Must never be written plaintext in hosted production",
+          },
+        })
+      )
+    ).rejects.toThrow(/Hosted production WORM refuses plaintext/i);
   });
 });

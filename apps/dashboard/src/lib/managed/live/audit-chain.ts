@@ -29,21 +29,27 @@ import {
   decryptAuditDetails,
   destroyOrgAuditKeyEffect,
   getOrCreateOrgAuditKeyEffect,
+  hasCompanyDeletionRecordEffect,
   isAuditActionName,
   isEncryptedAuditChainRecord,
   loadPostgresAuditChainRecordsEffect,
   normalizeAuditSeverity,
   readOrgAuditKeyEffect,
+  readOrgAuditKeyStatusEffect,
   readableErrorText,
+  registerAuditCryptoAlertHook,
   resetOrgAuditKeyCacheForTests,
   sealEncryptedAuditChainRecord,
   setAuditKeyClockForTests,
   stateDatabaseUrl,
   verifyHashChain,
   type AuditActionName,
+  type AuditCryptoAlertHook,
+  type AuditCryptoCriticalAlert,
   type AuditEncryptedPayload,
   type AuditSeverity,
   type EncryptedAuditDetailsEnvelope,
+  type OrgAuditKeyReadResult,
   type SealedEncryptedAuditRecord,
 } from "clawql-core";
 import { Effect, Semaphore } from "effect";
@@ -60,15 +66,21 @@ export {
   assertAuditActionNameEffect,
   destroyOrgAuditKeyEffect,
   getOrCreateOrgAuditKeyEffect,
+  hasCompanyDeletionRecordEffect,
   isAuditActionName,
   isEncryptedAuditChainRecord,
   readOrgAuditKeyEffect,
+  readOrgAuditKeyStatusEffect,
+  registerAuditCryptoAlertHook,
   resetOrgAuditKeyCacheForTests,
   setAuditKeyClockForTests,
   type AuditActionName,
+  type AuditCryptoAlertHook,
+  type AuditCryptoCriticalAlert,
   type AuditEncryptedPayload,
   type AuditSeverity,
   type EncryptedAuditDetailsEnvelope,
+  type OrgAuditKeyReadResult,
   type SealedEncryptedAuditRecord,
 };
 
@@ -84,7 +96,7 @@ export type ManagedAuditChainEntryPayload = {
   readonly orgId: string;
   readonly time: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly tone: "ok" | "warn" | "danger" | "neutral";
   readonly noteId?: string;
@@ -136,8 +148,10 @@ export type ManagedAuditChainRecord = {
   readonly privateOwnerUserId?: string;
   readonly privateItem?: boolean;
   readonly details?: Record<string, unknown>;
-  /** True when this is a `v1` encrypted record whose Vault key is unavailable/destroyed. */
+  /** True when this `v1` entry's org key was permanently destroyed on company deletion. */
   readonly cryptoShredded?: boolean;
+  /** True when Vault is temporarily unreachable (distinct from permanent key destruction). */
+  readonly temporarilyUnavailable?: boolean;
 };
 
 export type ManagedAuditChainStatus = {
@@ -151,7 +165,9 @@ export type ManagedAuditChainStatus = {
 };
 
 export const CRYPTO_SHREDDED_ACTOR_PLACEHOLDER = "[Unavailable — key destroyed]";
-export const CRYPTO_SHREDDED_OUTCOME_PLACEHOLDER = "[Encrypted details permanently unreadable]";
+export const CRYPTO_SHREDDED_OUTCOME_PLACEHOLDER = "Key destroyed (permanently unreadable)";
+export const VAULT_UNAVAILABLE_ACTOR_PLACEHOLDER = "Temporarily unavailable";
+export const VAULT_UNAVAILABLE_OUTCOME_PLACEHOLDER = "Temporarily unavailable";
 
 const CHAIN_SEGMENTS = ["Dashboard", "audit-chain.jsonl"] as const;
 
@@ -239,22 +255,35 @@ const isSealedRecord = (value: unknown): value is ManagedAuditChainRawRecord => 
   );
 };
 
+function normalizeKeyStatus(
+  keyOrStatus: Buffer | OrgAuditKeyReadResult | null
+): OrgAuditKeyReadResult {
+  if (keyOrStatus === null) return { status: "key_destroyed" };
+  if (Buffer.isBuffer(keyOrStatus)) return { status: "available", key: keyOrStatus };
+  return keyOrStatus;
+}
+
 export function hydrateRawAuditRecord(
   raw: ManagedAuditChainRawRecord,
-  key: Buffer | null
+  keyOrStatus: Buffer | OrgAuditKeyReadResult | null
 ): ManagedAuditChainRecord {
   if (isEncryptedAuditChainRecord(raw)) {
     const entryId = raw.entryId || raw.id;
     const timestamp = raw.timestamp || raw.writtenAt;
     const severity = normalizeAuditSeverity(raw.severity ?? raw.result ?? raw.tone);
-    if (key) {
+    const status = normalizeKeyStatus(keyOrStatus);
+    if (status.status === "available") {
       try {
-        const decrypted = decryptAuditDetails<AuditEncryptedPayload>(raw.encryptedDetails, key, {
-          entryId,
-          orgId: raw.orgId,
-          seq: raw.seq,
-          action: raw.action,
-        });
+        const decrypted = decryptAuditDetails<AuditEncryptedPayload>(
+          raw.encryptedDetails,
+          status.key,
+          {
+            entryId,
+            orgId: raw.orgId,
+            seq: raw.seq,
+            action: raw.action,
+          }
+        );
         return {
           id: raw.id,
           entryId,
@@ -287,8 +316,31 @@ export function hydrateRawAuditRecord(
               : undefined,
         };
       } catch {
-        // Key mismatch / tampered ciphertext falls through to shredded representation.
+        // Key mismatch / tampered ciphertext falls through to destroyed/unreadable representation.
       }
+    }
+    if (status.status === "vault_unavailable" || status.status === "key_missing_unexpected") {
+      return {
+        id: raw.id,
+        entryId,
+        orgId: raw.orgId,
+        time: raw.time,
+        timestamp,
+        writtenAt: raw.writtenAt,
+        actor: VAULT_UNAVAILABLE_ACTOR_PLACEHOLDER,
+        action: raw.action,
+        outcome: VAULT_UNAVAILABLE_OUTCOME_PLACEHOLDER,
+        tone: severity,
+        result: severity,
+        severity,
+        seq: raw.seq,
+        prev_hash: raw.prev_hash,
+        prevHash: raw.prevHash || raw.prev_hash,
+        hash: raw.hash,
+        cryptoVersion: raw.cryptoVersion,
+        encryptedDetails: raw.encryptedDetails,
+        temporarilyUnavailable: true,
+      };
     }
     return {
       id: raw.id,
@@ -475,8 +527,8 @@ export const loadRawManagedAuditChainRecordsEffect = (input: {
 
 /**
  * Load durable audit chain records and decrypt `v1` records with the org's
- * Vault audit key when available. When the key has been destroyed, returns
- * readable metadata with `cryptoShredded: true` placeholders.
+ * Vault audit key when available. Distinguishes permanent key destruction
+ * (`cryptoShredded: true`) from temporary Vault outage (`temporarilyUnavailable: true`).
  */
 export const loadManagedAuditChainRecordsEffect = (input: {
   readonly orgId: string;
@@ -487,12 +539,10 @@ export const loadManagedAuditChainRecordsEffect = (input: {
     const rawRecords = yield* loadRawManagedAuditChainRecordsEffect(input);
     if (rawRecords.length === 0) return [] as ManagedAuditChainRecord[];
     const hasEncrypted = rawRecords.some((row) => isEncryptedAuditChainRecord(row));
-    const key = hasEncrypted
-      ? yield* readOrgAuditKeyEffect(input.orgId.trim(), env).pipe(
-          Effect.catch(() => Effect.succeed(null as Buffer | null))
-        )
-      : null;
-    return rawRecords.map((row) => hydrateRawAuditRecord(row, key));
+    const keyStatus: OrgAuditKeyReadResult = hasEncrypted
+      ? yield* readOrgAuditKeyStatusEffect(input.orgId.trim(), env)
+      : { status: "key_destroyed" };
+    return rawRecords.map((row) => hydrateRawAuditRecord(row, keyStatus));
   });
 
 const findManagedAuditChainRecordByIdEffect = (input: {
@@ -534,10 +584,33 @@ const findManagedAuditChainRecordByIdEffect = (input: {
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
+async function fileHasExistingEncryptedEntries(path: string, orgId: string): Promise<boolean> {
+  try {
+    const info = await stat(path);
+    if (!info.isFile()) return false;
+    const raw = await readFile(path, "utf8");
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (isEncryptedAuditChainRecord(parsed) && parsed.orgId === orgId) {
+          return true;
+        }
+      } catch {
+        // Ignore unparseable lines.
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 /**
  * Append one sealed, AES-256-GCM encrypted (`v1`) record.
- * Rejects unlisted action names and fails closed if the org's Vault audit key
- * is unavailable (>10 min outage or missing). Never falls back to plaintext.
+ * Rejects unlisted action names, refuses key creation for deleted orgs or orgs
+ * with existing encrypted entries, and fails closed if Vault is down > 10 min.
  */
 export const appendManagedAuditChainEntryEffect = (input: {
   readonly entry: ManagedAuditChainEntryPayload;
@@ -603,9 +676,9 @@ export const appendManagedAuditChainEntryEffect = (input: {
           orgId,
           env: input.env,
         });
-        const key = yield* getOrCreateOrgAuditKeyEffect(orgId, env).pipe(
-          Effect.mapError((cause) => new Error(cause.reason, { cause }))
-        );
+        const key = yield* getOrCreateOrgAuditKeyEffect(orgId, env, {
+          hasExistingEncryptedEntries: () => fileHasExistingEncryptedEntries(path, orgId),
+        }).pipe(Effect.mapError((cause) => new Error(cause.reason, { cause })));
         if (input.retry) {
           const existing = yield* findManagedAuditChainRecordByIdEffect({
             path,

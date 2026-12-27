@@ -9,13 +9,17 @@ import { appendFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises
 import { dirname, join } from "node:path";
 import { IdentityStoreService, IssuedApiKeyStoreService } from "clawql-auth";
 import {
+  COMPANY_DATA_REGISTRY,
+  COMPANY_DATA_REGISTRY_VERSION,
   HASH_CHAIN_GENESIS,
   OrgIdPathError,
   appendOrgDeleteCompleteAuditPostgresEffect,
+  assertRegisteredCompanyDataStoreIds,
   deletePostgresOrgStateRows,
   destroyOrgAuditKeyEffect,
   destroyOrgConnectionSecretsMetadataEffect,
   getOrCreateOrgAuditKeyEffect,
+  getRegistryCoverageForOrgDelete,
   recordErasedOrgTombstoneEffect,
   removeDiskTerminalCleanupIndexForOrg,
   resolveContainedOrgHomeEffect,
@@ -175,7 +179,9 @@ const appendOrgDeleteCompleteFileAuditEffect = (input: {
       }
     }
 
-    const key = yield* getOrCreateOrgAuditKeyEffect(input.orgId, input.env).pipe(
+    const key = yield* getOrCreateOrgAuditKeyEffect(input.orgId, input.env, {
+      allowCreateForDeleteComplete: true,
+    }).pipe(
       Effect.mapError(
         (cause) =>
           new AccountDeletionError({
@@ -350,6 +356,13 @@ const mayAutoDestroyOrg = (
 
 const jobScope = (job: AccountDeletionJob): AccountDeletionScope => job.scope ?? "account";
 
+export type DeleteAccountRegistryCoverage = {
+  readonly registryVersion: string;
+  readonly executedStoreIds: readonly string[];
+  readonly keptWithDisclosureIds: readonly string[];
+  readonly immutableTombstoneReplayIds: readonly string[];
+};
+
 export type DeleteAccountResult = {
   readonly jobId: string;
   readonly status: AccountDeletionJob["status"];
@@ -363,7 +376,62 @@ export type DeleteAccountResult = {
   readonly keysRevoked: number;
   readonly steps: AccountDeletionJob["steps"];
   readonly wormWritten: boolean;
+  /** Canonical company data store registry coverage recorded for this deletion job (T35-2). */
+  readonly registryCoverage: DeleteAccountRegistryCoverage;
 };
+
+const STEP_KEYS_STORE_IDS = assertRegisteredCompanyDataStoreIds([
+  "state.org.api_keys",
+  "state.sys.issued_api_key_orgs",
+]);
+
+const STEP_ORG_STORE_IDS = assertRegisteredCompanyDataStoreIds([
+  "state.org.org_credits",
+  "state.sys.identities",
+]);
+
+const STEP_STRIPE_STORE_IDS = assertRegisteredCompanyDataStoreIds(["ext.stripe_billing"]);
+
+const STEP_VAULT_STORE_IDS = assertRegisteredCompanyDataStoreIds([
+  "pg.clawql_state",
+  "pg.clawql_document_jobs",
+  "pg.clawql_document_staging",
+  "pg.clawql_erasure_tombstones",
+  "obj.out_of_band_erasure_tombstones",
+  "vault.hashicorp_connection_secrets",
+  "state.sys.org_registries",
+  "state.sys.terminal_cleanup_index",
+  "state.sys.credits_per_org_files",
+  "fs.memory_notes",
+  "fs.documents_originals",
+  "fs.documents_page_images",
+  "fs.documents_staging",
+  "fs.document_jobs_disk",
+  "fs.crypto_shred_keys_and_path_map",
+  "fs.local_sqlite_and_duckdb",
+  "fs.vault_connection_and_provider_secrets",
+  "fs.push_devices",
+  "fs.console_sessions_and_challenges",
+  "fs.automations_and_repos_and_acp",
+  "fs.pending_and_density_bags",
+  "fs.agent_checkpoints_and_workspaces",
+  ...COMPANY_DATA_REGISTRY.filter((e) => e.storageKind === "clawql_state_org").map((e) => e.id),
+]);
+
+const STEP_SUPABASE_STORE_IDS = assertRegisteredCompanyDataStoreIds(["ext.supabase_auth"]);
+
+function computeExecutedRegistryStoreIds(job: AccountDeletionJob): readonly string[] {
+  const executed: string[] = [];
+  if (job.steps.keys.status === "completed") executed.push(...STEP_KEYS_STORE_IDS);
+  if (job.steps.org.status === "completed") executed.push(...STEP_ORG_STORE_IDS);
+  if (job.steps.stripe.status === "completed") executed.push(...STEP_STRIPE_STORE_IDS);
+  if (job.steps.vault.status === "completed") executed.push(...STEP_VAULT_STORE_IDS);
+  if (job.steps.supabase.status === "completed") executed.push(...STEP_SUPABASE_STORE_IDS);
+  if (job.wormWritten) {
+    executed.push("pg.payments_audit_worm", "vault.hashicorp_audit_key", "pg.clawql_audit_chain");
+  }
+  return assertRegisteredCompanyDataStoreIds(executed);
+}
 
 /** Opaque API-facing ref — HMAC of the deletion job id, not of the user id (audit 3.06). */
 const deletionRefEffect = (jobId: string): Effect.Effect<string> =>
@@ -408,6 +476,7 @@ const stepEventForPatch = (
 const resultFromJobEffect = (job: AccountDeletionJob): Effect.Effect<DeleteAccountResult> =>
   Effect.gen(function* () {
     const deletionRef = yield* deletionRefEffect(job.jobId);
+    const orgCoverage = getRegistryCoverageForOrgDelete();
     return {
       jobId: job.jobId,
       status: job.status,
@@ -419,6 +488,12 @@ const resultFromJobEffect = (job: AccountDeletionJob): Effect.Effect<DeleteAccou
       keysRevoked: job.steps.keys.keysRevoked ?? 0,
       steps: job.steps,
       wormWritten: job.wormWritten,
+      registryCoverage: {
+        registryVersion: COMPANY_DATA_REGISTRY_VERSION,
+        executedStoreIds: computeExecutedRegistryStoreIds(job),
+        keptWithDisclosureIds: orgCoverage.keptWithDisclosureIds,
+        immutableTombstoneReplayIds: orgCoverage.immutableTombstoneReplayIds,
+      },
     } satisfies DeleteAccountResult;
   });
 

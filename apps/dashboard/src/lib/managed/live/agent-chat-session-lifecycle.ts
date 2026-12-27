@@ -7,7 +7,10 @@ import { randomBytes } from "node:crypto";
 
 import { Effect } from "effect";
 
-import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import {
+  appendManagedAuditChainEntryEffect,
+  type AuditActionName,
+} from "@/lib/managed/live/audit-chain";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import {
   resolveDashboardManagedHomeEffect,
@@ -326,7 +329,7 @@ function newAuditId(): string {
 const sealLifecycleAuditEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly tone?: "ok" | "warn" | "danger" | "neutral";
   readonly env?: NodeJS.ProcessEnv;
