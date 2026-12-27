@@ -381,4 +381,30 @@ describe("pending_executions org_id tenant isolation", () => {
       await Effect.runPromise(readPendingSqliteEffect("pex_sqlite_aaaaaaa1", dir, "org-a"))
     ).not.toBeNull();
   });
+
+  it("loads parked execution by explicit orgId outside ALS after parking under tenantId context", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-pending-als-org-"));
+    dirs.push(dir);
+    const { loadPendingExecution, parkMandateExecute } =
+      await import("./pending-execution-service.js");
+
+    const parked = await runWithMcpRequestContext(
+      { sessionId: "grpc:sub-1", tenantId: "tenant-g4", sub: "sub-1" },
+      () =>
+        parkMandateExecute({
+          operationId: "patchItem",
+          args: { id: "g4-item" },
+          risk: { level: "HIGH", policy: "mandate", source: "spec-default", reason: "PATCH" },
+          home: dir,
+        })
+    );
+
+    // Out-of-ALS caller passing the tenant orgId sees the parked record.
+    const found = await loadPendingExecution(parked.executionId, dir, "tenant-g4");
+    expect(found?.status).toBe("pending");
+    expect(found?.orgId).toBe("tenant-g4");
+
+    // Different tenant cannot read it.
+    expect(await loadPendingExecution(parked.executionId, dir, "tenant-other")).toBeNull();
+  });
 });
