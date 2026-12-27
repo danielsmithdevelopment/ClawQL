@@ -15,6 +15,7 @@ import {
 import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
 import { fetchManagedSettings, saveManagedSettings } from "@/lib/managed/client";
+import { ORG_DELETE_AUDIT_RETENTION_NOTICE } from "@/lib/managed/live/audit-export-copy";
 import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
 import { PRODUCT_CLOUD_HOST } from "clawql-core/product-identity";
 import { cn } from "@/lib/utils";
@@ -54,6 +55,9 @@ export function SettingsPage() {
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [requireOrgVaultDraft, setRequireOrgVaultDraft] = useState(false);
+  const [auditRetentionDaysDraft, setAuditRetentionDaysDraft] = useState("");
+  const [auditRetentionBusy, setAuditRetentionBusy] = useState(false);
+  const [auditRetentionMessage, setAuditRetentionMessage] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
   const loadSettings = useCallback(() => {
@@ -74,6 +78,11 @@ export function SettingsPage() {
         setTimeZoneDraft(data.org.timeZone);
         setSecurityContactDraft(data.org.securityContact);
         setRequireOrgVaultDraft(data.agentChatRequireOrgVaultCredentials === true);
+        setAuditRetentionDaysDraft(
+          typeof data.auditLogRetentionDays === "number"
+            ? String(data.auditLogRetentionDays)
+            : ""
+        );
       })
       .catch((err: unknown) => {
         if (cancelled) return;
@@ -308,6 +317,72 @@ export function SettingsPage() {
                   </li>
                 ) : null}
               </ul>
+              <div className="mt-4 border-t border-slate-100 pt-4">
+                <label
+                  htmlFor="audit-log-retention-days"
+                  className="block text-sm font-medium text-slate-800"
+                >
+                  Audit log retention preference (days, optional)
+                </label>
+                <p className="mt-1 text-xs text-slate-500">
+                  Leave blank if no retention period is set. Saving a number records your
+                  preference only and does not automatically delete audit records.
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <input
+                    id="audit-log-retention-days"
+                    type="number"
+                    min={1}
+                    max={3650}
+                    step={1}
+                    placeholder="Not set"
+                    disabled={memberReadOnly || auditRetentionBusy}
+                    value={auditRetentionDaysDraft}
+                    onChange={(e) => setAuditRetentionDaysDraft(e.target.value)}
+                    data-testid="settings-audit-retention-days"
+                    className="w-36 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={memberReadOnly || auditRetentionBusy}
+                    data-testid="settings-save-audit-retention"
+                    onClick={() => {
+                      setAuditRetentionBusy(true);
+                      setAuditRetentionMessage(null);
+                      void (async () => {
+                        try {
+                          const trimmed = auditRetentionDaysDraft.trim();
+                          const value = trimmed === "" ? null : Number(trimmed);
+                          if (value !== null && (!Number.isInteger(value) || value < 1 || value > 3650)) {
+                            setAuditRetentionMessage("Enter a whole number between 1 and 3650, or leave blank.");
+                            return;
+                          }
+                          await saveManagedSettings({ auditLogRetentionDays: value });
+                          setAuditRetentionMessage(
+                            value === null
+                              ? "Cleared audit log retention preference."
+                              : `Saved preference (${value} days; no automatic deletion).`
+                          );
+                        } catch (err) {
+                          setAuditRetentionMessage(
+                            err instanceof Error ? err.message : "Could not save retention preference."
+                          );
+                        } finally {
+                          setAuditRetentionBusy(false);
+                        }
+                      })();
+                    }}
+                  >
+                    {auditRetentionBusy ? "Saving…" : "Save preference"}
+                  </Button>
+                  {auditRetentionMessage ? (
+                    <p className="text-xs text-slate-600" data-testid="settings-audit-retention-message">
+                      {auditRetentionMessage}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
             </section>
             <ExportOrgDataSection readOnly={memberReadOnly} orgName={orgName} />
           </div>
@@ -708,6 +783,13 @@ function AdvancedSection({
           minutes — before the key prompt. A completion certificate is issued only after every step
           finishes.
         </p>
+        {/* Pre-deletion audit notice (approved Dec 26; marked for legal review) */}
+        <p
+          className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700"
+          data-testid="settings-delete-org-audit-notice"
+        >
+          {ORG_DELETE_AUDIT_RETENTION_NOTICE}
+        </p>
         <div
           className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
           role="note"
@@ -720,6 +802,11 @@ function AdvancedSection({
           deleting {orgName}.
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
+          <AuditExportButton
+            readOnly={readOnly}
+            testId="settings-export-audit-before-delete"
+            label="Export audit log before deleting"
+          />
           <Button
             type="button"
             variant="outline"
@@ -791,6 +878,72 @@ function AdvancedSection({
           ) : null}
         </div>
       </section>
+    </div>
+  );
+}
+
+function AuditExportButton({
+  readOnly = false,
+  testId,
+  label,
+}: {
+  readOnly?: boolean;
+  testId: string;
+  label: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+
+  return (
+    <div className="inline-flex flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        disabled={readOnly || busy}
+        data-testid={testId}
+        onClick={() => {
+          setBusy(true);
+          setStatus(null);
+          void (async () => {
+            try {
+              const res = await fetch("/org/audit/export", { method: "GET" });
+              if (!res.ok) {
+                const body = (await res.json().catch(() => ({}))) as {
+                  detail?: string;
+                  error?: string;
+                };
+                setStatus(body.detail ?? body.error ?? `Audit export refused (${res.status})`);
+                return;
+              }
+              const blob = await res.blob();
+              const disposition = res.headers.get("content-disposition") ?? "";
+              const match = /filename="([^"]+)"/.exec(disposition);
+              const filename = match?.[1] ?? "clawql-audit-export.zip";
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = filename;
+              a.rel = "noopener";
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              URL.revokeObjectURL(url);
+              setStatus("Audit log exported");
+            } catch (err) {
+              setStatus(err instanceof Error ? err.message : "Audit export failed");
+            } finally {
+              setBusy(false);
+            }
+          })();
+        }}
+      >
+        {busy ? "Exporting…" : label}
+      </Button>
+      {status ? (
+        <span className="text-xs text-slate-600" data-testid={`${testId}-status`}>
+          {status}
+        </span>
+      ) : null}
     </div>
   );
 }

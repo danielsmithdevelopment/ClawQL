@@ -173,7 +173,13 @@ describe("support impersonation", () => {
     const raw = readFileSync(expected, "utf8");
     expect(raw).toContain("SUPPORT_IMPERSONATION_START");
     expect(raw).toContain(MOCK_MANAGED_SESSION.orgId);
-    expect(raw).toContain("priya@acme.example");
+    expect(raw).toContain('"cryptoVersion":"v1"');
+    // T35-5: target email is encrypted on disk, not stored in plaintext.
+    expect(raw).not.toContain("priya@acme.example");
+    const decrypted = await Effect.runPromise(
+      listDurableImpersonationAuditEffect({ orgId: MOCK_MANAGED_SESSION.orgId, env })
+    );
+    expect(decrypted.some((r) => r.targetEmail === "priya@acme.example")).toBe(true);
   });
 
   it("fails closed when durable audit append fails on start (no active session)", async () => {

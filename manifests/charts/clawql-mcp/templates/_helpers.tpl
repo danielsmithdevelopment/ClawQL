@@ -33,6 +33,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
+{{- define "clawql-mcp.dashboardServiceAccountName" -}}
+{{- $sa := (.Values.dashboard.serviceAccount | default dict) -}}
+{{- if ($sa.create | default true) }}
+{{- default (include "clawql-mcp.dashboardName" .) $sa.name }}
+{{- else }}
+{{- default (include "clawql-mcp.dashboardName" .) $sa.name }}
+{{- end }}
+{{- end }}
+
 {{- define "clawql-mcp.workflowNamespaceList" -}}
 {{- if .Values.workflow.namespaceAllowlist -}}
 {{- .Values.workflow.namespaceAllowlist | join "," -}}

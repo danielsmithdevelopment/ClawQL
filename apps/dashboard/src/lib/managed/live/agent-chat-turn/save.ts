@@ -29,7 +29,11 @@ import {
   WORKSPACE_DIFF_MAX_CHANGES,
   type WorkspaceSnapshot,
 } from "@/lib/managed/live/agent-chat-workspace";
-import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import {
+  appendManagedAuditChainEntryEffect,
+  isAuditActionName,
+  type AuditActionName,
+} from "@/lib/managed/live/audit-chain";
 import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import { notifyAgentChatTurnCompleteEffect } from "@/lib/managed/live/agent-chat-push";
@@ -202,7 +206,7 @@ type MissedAuditRecord = {
   readonly id: string;
   readonly orgId: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly tone: "ok" | "warn" | "danger";
   readonly time: string;
@@ -221,7 +225,7 @@ type AuditAttempt = {
 const allocateAuditAttempt = (input: {
   readonly orgId: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly id?: string;
   readonly time?: string;
@@ -252,7 +256,7 @@ function asMissedRecords(raw: Record<string, unknown> | null): MissedAuditRecord
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
     if (typeof row.id !== "string" || typeof row.orgId !== "string") continue;
-    if (typeof row.actor !== "string" || typeof row.action !== "string") continue;
+    if (typeof row.actor !== "string" || !isAuditActionName(row.action)) continue;
     if (typeof row.outcome !== "string" || typeof row.time !== "string") continue;
     const tone =
       row.tone === "ok" || row.tone === "warn" || row.tone === "danger" ? row.tone : "warn";
@@ -272,7 +276,7 @@ function asMissedRecords(raw: Record<string, unknown> | null): MissedAuditRecord
 const appendAuditChainEffect = (input: {
   readonly orgId: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly tone: "ok" | "warn" | "danger";
   readonly env?: NodeJS.ProcessEnv;
@@ -416,7 +420,7 @@ export async function flushMissedAgentChatAudit(input: {
 export async function keepMissedAgentChatAudit(input: {
   readonly orgId: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly tone: "ok" | "warn" | "danger";
   readonly env?: NodeJS.ProcessEnv;
@@ -459,7 +463,7 @@ export async function keepMissedAgentChatAudit(input: {
 export async function audit(
   orgId: string,
   actor: string,
-  action: string,
+  action: AuditActionName,
   outcome: string,
   tone: "ok" | "warn" | "danger",
   env?: NodeJS.ProcessEnv
@@ -499,7 +503,7 @@ export function savedAuditId(
 export async function auditRequired(
   orgId: string,
   actor: string,
-  action: string,
+  action: AuditActionName,
   outcome: string,
   tone: "ok" | "warn" | "danger",
   env?: NodeJS.ProcessEnv
@@ -522,7 +526,7 @@ export async function auditRequired(
 export async function auditOrKeep(input: {
   readonly orgId: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly tone: "ok" | "warn" | "danger";
   readonly env?: NodeJS.ProcessEnv;

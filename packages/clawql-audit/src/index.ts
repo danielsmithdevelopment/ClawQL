@@ -128,6 +128,7 @@ export {
   defaultWormSqlitePath,
   wormBackendStatusFromConfig,
   wormEnabledFromEnv,
+  type CreateWormTrailConfigOptions,
   type WormBackendKind,
   type WormBackendStatus,
 } from "./env-config.js";
@@ -178,3 +179,25 @@ export {
   type PaymentWormEventLike,
   type WebWormEventLike,
 } from "./sinks.js";
+export {
+  WORM_AUDIT_KEY_OUTAGE_CACHE_MAX_MS,
+  WORM_CRYPTO_VERSION,
+  WORM_SAFE_METADATA_KEYS,
+  decryptWormEntryDetailsEffect,
+  emitWormCryptoCriticalAlert,
+  encryptWormMetadataForOrgEffect,
+  getOrCreateWormOrgAuditKeyEffect,
+  hasSensitiveWormMetadata,
+  isHostedMultiTenantWormMode,
+  isHostedProductionWormVaultRequired,
+  isWormEntryEncrypted,
+  isWormVaultConfigured,
+  registerWormCryptoAlertHook,
+  resetWormOrgCryptoCacheForTests,
+  setWormOrgCryptoClockForTests,
+  type WormCryptoAlertHook,
+  type WormCryptoCriticalAlert,
+  type WormCryptoCriticalAlertEvent,
+  type WormEncryptedDetailsEnvelope,
+  type WormOrgCryptoConfig,
+} from "./org-crypto.js";
