@@ -232,13 +232,23 @@ export async function journalHostedBrowserCapture(input: {
   readonly capture: Omit<AgentChatBrowserCapture, "id" | "at">;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<{ readonly session: AgentChatSession; readonly capture: AgentChatBrowserCapture }> {
+  const mimeType: "image/png" | "image/jpeg" =
+    input.capture.mimeType === "image/jpeg" ? "image/jpeg" : "image/png";
+  const imageBase64 = input.capture.pngBase64.slice(0, 400_000);
+  const filename =
+    input.capture.filename?.trim() ||
+    (mimeType === "image/jpeg" ? "preview-capture.jpg" : "preview-capture.png");
+  const dataUrl = `data:${mimeType};base64,${imageBase64}`;
   const recorded: AgentChatBrowserCapture = {
     ...input.capture,
     id: `cap_${Date.now().toString(16)}`,
     at: new Date().toISOString(),
     html: input.capture.html.slice(0, 20_000),
     css: input.capture.css.slice(0, 8_000),
-    pngBase64: input.capture.pngBase64.slice(0, 400_000),
+    mimeType,
+    filename,
+    dataUrl,
+    pngBase64: imageBase64,
   };
   const session = await Effect.runPromise(
     mutateAgentChatJournalEffect({

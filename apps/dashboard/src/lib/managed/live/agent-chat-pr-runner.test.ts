@@ -276,6 +276,18 @@ describe("T42 PR 3 hosted runner pull requests", () => {
     throw new Error("timed out waiting for control.invoke");
   }
 
+  function settleEffect<A, E>(effect: Effect.Effect<A, E>): () => Promise<A> {
+    const settled = Effect.runPromise(effect).then(
+      (value) => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    return async () => {
+      const res = await settled;
+      if (!res.ok) throw res.error;
+      return res.value;
+    };
+  }
+
   async function parkPreparedPr(input: {
     readonly runnerId: string;
     readonly runnerToken: string;
@@ -287,7 +299,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
     readonly files?: readonly string[];
     readonly skippedSymlinks?: readonly string[];
   }): Promise<AgentChatSession> {
-    const pending = Effect.runPromise(
+    const pending = settleEffect(
       requestOpenAgentChatPullRequestEffect({
         sessionId: input.sessionId,
         orgId: ORG,
@@ -317,7 +329,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
         skippedSymlinks: input.skippedSymlinks ?? [],
       },
     });
-    return pending;
+    return pending();
   }
 
   it("refuses 2nd member, non-owner admin, and empty caller on request, decide, and execute PR actions", async () => {
@@ -495,7 +507,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
       return jsonResp(200, []);
     };
 
-    const pending = Effect.runPromise(
+    const pending = settleEffect(
       decideAgentChatPermissionEffect({
         permissionId: parked.pendingPermission!.id,
         decision: "allow-once",
@@ -521,7 +533,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
         "fatal: remote rejected https://user:ghp_secretToken99999999@github.com/acme/widgets.git",
     });
 
-    await expect(pending).rejects.toSatisfy((err: unknown) => {
+    await expect(pending()).rejects.toSatisfy((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
       return msg.includes("remote rejected") && !msg.includes("ghp_secretToken99999999");
     });
@@ -548,7 +560,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
       return jsonResp(500, { message: "GitHub internal error" });
     };
 
-    const firstAttempt = Effect.runPromise(
+    const firstAttempt = settleEffect(
       decideAgentChatPermissionEffect({
         permissionId: permId,
         decision: "allow-once",
@@ -577,7 +589,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
       },
     });
 
-    await expect(firstAttempt).rejects.toThrow(
+    await expect(firstAttempt()).rejects.toThrow(
       /Branch "feature-retry" was pushed, but creating the GitHub pull request failed/i
     );
     expect(postCalls).toBe(1);
@@ -601,7 +613,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
       });
     };
 
-    const retryAttempt = Effect.runPromise(
+    const retryAttempt = settleEffect(
       decideAgentChatPermissionEffect({
         permissionId: permId,
         decision: "allow-once",
@@ -630,7 +642,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
       },
     });
 
-    const completed = await retryAttempt;
+    const completed = await retryAttempt();
     expect(completed.pullRequest?.url).toBe("https://github.com/acme/widgets/pull/99");
     expect(completed.pullRequest?.number).toBe(99);
     expect(completed.status).toBe("done");
@@ -701,7 +713,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
       })
     );
 
-    const pending = Effect.runPromise(
+    const pending = settleEffect(
       requestOpenAgentChatPullRequestEffect({
         sessionId: seeded.id,
         orgId: ORG,
@@ -732,7 +744,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
         skippedSymlinks: [],
       },
     });
-    const parked = await pending;
+    const parked = await pending();
     expect(parked.pendingPermission?.prompt).toContain("New changes in this push: src/c.ts");
     expect(parked.pendingPermission?.prompt).toContain(
       "Total PR files: src/a.ts, src/b.ts, src/c.ts"
@@ -749,7 +761,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
       return jsonResp(200, []);
     };
 
-    const approvePending = Effect.runPromise(
+    const approvePending = settleEffect(
       decideAgentChatPermissionEffect({
         permissionId: parked.pendingPermission!.id,
         decision: "allow-once",
@@ -777,7 +789,7 @@ describe("T42 PR 3 hosted runner pull requests", () => {
         treeHash: "2".repeat(40),
       },
     });
-    const completed = await approvePending;
+    const completed = await approvePending();
     expect(completed.pullRequest?.url).toBe("https://github.com/acme/widgets/pull/42");
     expect(completed.pullRequest?.number).toBe(42);
     expect(completed.status).toBe("done");

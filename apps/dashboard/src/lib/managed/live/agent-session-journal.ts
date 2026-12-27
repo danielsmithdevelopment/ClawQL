@@ -245,6 +245,9 @@ export type AgentChatBrowserCapture = {
   readonly selector: string;
   readonly html: string;
   readonly css: string;
+  readonly mimeType?: "image/png" | "image/jpeg";
+  readonly filename?: string;
+  readonly dataUrl?: string;
   readonly pngBase64: string;
 };
 
@@ -397,6 +400,21 @@ function normalizeBrowserCapture(raw: unknown): AgentChatBrowserCapture | null {
   const row = raw as Record<string, unknown>;
   if (typeof row.id !== "string" || !row.id) return null;
   if (typeof row.html !== "string") return null;
+  const mimeType: "image/png" | "image/jpeg" =
+    row.mimeType === "image/jpeg" ? "image/jpeg" : "image/png";
+  const pngBase64 = typeof row.pngBase64 === "string" ? row.pngBase64 : "";
+  const filename =
+    typeof row.filename === "string" && row.filename.trim()
+      ? row.filename.trim()
+      : mimeType === "image/jpeg"
+        ? "preview-capture.jpg"
+        : "preview-capture.png";
+  const dataUrl =
+    typeof row.dataUrl === "string" && row.dataUrl.startsWith("data:image/")
+      ? row.dataUrl
+      : pngBase64
+        ? `data:${mimeType};base64,${pngBase64}`
+        : undefined;
   return {
     id: row.id,
     at: typeof row.at === "string" && row.at ? row.at : nowIso(),
@@ -404,7 +422,10 @@ function normalizeBrowserCapture(raw: unknown): AgentChatBrowserCapture | null {
     selector: typeof row.selector === "string" ? row.selector : "",
     html: row.html,
     css: typeof row.css === "string" ? row.css : "",
-    pngBase64: typeof row.pngBase64 === "string" ? row.pngBase64 : "",
+    mimeType,
+    filename,
+    ...(dataUrl ? { dataUrl } : {}),
+    pngBase64,
   };
 }
 

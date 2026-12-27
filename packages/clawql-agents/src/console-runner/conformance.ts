@@ -435,6 +435,182 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
       },
     },
   },
+  {
+    name: "console control.invoke preview.status",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 24,
+      at: "2026-12-18T00:00:24.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_8123456789abcdef",
+        ownerUserId: "user_owner",
+        command: { kind: "preview.status", requestFrame: true },
+      },
+    },
+  },
+  {
+    name: "console control.invoke preview.start",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 25,
+      at: "2026-12-18T00:00:25.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_9123456789abcdef",
+        ownerUserId: "user_owner",
+        command: {
+          kind: "preview.start",
+          viewportWidth: 1280,
+          viewportHeight: 800,
+        },
+      },
+    },
+  },
+  {
+    name: "console control.invoke preview.dev_server.start",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 26,
+      at: "2026-12-18T00:00:26.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_a123456789abcdef",
+        ownerUserId: "user_owner",
+        command: {
+          kind: "preview.dev_server.start",
+          command: "npm run dev",
+          expectedCommandHash: "a".repeat(64),
+        },
+      },
+    },
+  },
+  {
+    name: "console control.invoke preview.navigate",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 27,
+      at: "2026-12-18T00:00:27.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_b123456789abcdef",
+        ownerUserId: "user_owner",
+        command: { kind: "preview.navigate", url: "http://127.0.0.1:4173/", port: 4173 },
+      },
+    },
+  },
+  {
+    name: "console control.invoke preview.input",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 28,
+      at: "2026-12-18T00:00:28.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_c123456789abcdef",
+        ownerUserId: "user_owner",
+        command: {
+          kind: "preview.input",
+          input: { kind: "click", x: 100, y: 200, frameWidth: 1280, frameHeight: 800 },
+        },
+      },
+    },
+  },
+  {
+    name: "console control.invoke preview.resize",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 29,
+      at: "2026-12-18T00:00:29.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_d123456789abcdef",
+        ownerUserId: "user_owner",
+        command: { kind: "preview.resize", width: 834, height: 1024 },
+      },
+    },
+  },
+  {
+    name: "console control.invoke preview.capture",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 30,
+      at: "2026-12-18T00:00:30.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_e123456789abcdef",
+        ownerUserId: "user_owner",
+        command: { kind: "preview.capture", x: 50, y: 60, frameWidth: 1280, frameHeight: 800 },
+      },
+    },
+  },
+  {
+    name: "console control.invoke preview.close",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 31,
+      at: "2026-12-18T00:00:31.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_f123456789abcdef",
+        ownerUserId: "user_owner",
+        command: { kind: "preview.close", reason: "closed by user" },
+      },
+    },
+  },
+  {
+    name: "runner preview.frame",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId: "sess_demo",
+      seq: 32,
+      at: "2026-12-18T00:00:32.000Z",
+      event: {
+        type: "preview.frame",
+        previewId: "prv_0123456789ab",
+        frameSeq: 1,
+        mimeType: "image/jpeg",
+        dataBase64: "/9j/4AAQSkZJRgABAQAAAQABAAD/",
+        sha256: "c".repeat(64),
+        width: 1280,
+        height: 800,
+        url: "http://127.0.0.1:4173/",
+        title: "Preview",
+      },
+    },
+  },
+  {
+    name: "runner preview.closed",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId: "sess_demo",
+      seq: 33,
+      at: "2026-12-18T00:00:33.000Z",
+      event: {
+        type: "preview.closed",
+        previewId: "prv_0123456789ab",
+        reason: "Preview closed after 30 minutes of inactivity.",
+      },
+    },
+  },
 ];
 
 /** Encode → JSON → decode must preserve the fixture envelope. */
