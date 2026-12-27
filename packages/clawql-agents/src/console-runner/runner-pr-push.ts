@@ -680,9 +680,30 @@ export function prepareWorktreePullRequest(
     const rawDelta = [...new Set(splitNul(deltaDiffRaw).filter(Boolean))].sort();
     if (needsMergeBaseSecondParent) {
       // Exclude files that only differ from remoteBranchSha because newer commits from
-      // the base branch (mergeBaseCommit) were merged in untouched by the agent.
+      // the base branch (mergeBaseCommit) were merged in untouched by the agent, AND
+      // include any file newly introduced into the total PR diff compared to the last
+      // push's PR total (e.g. merging main and reverting a teammate's file back to the
+      // older content that remoteBranchSha also had).
       const totalSet = new Set(files);
-      newFiles = rawDelta.filter((file) => totalSet.has(file));
+      const changedSinceLastPush = rawDelta.filter((file) => totalSet.has(file));
+      const previousMergeBase = runPushSafeGit(
+        record,
+        ["merge-base", remoteBaseCommit, remoteBranchSha],
+        env
+      ).trim();
+      const previousTotalSet = isSafeGitObjectName(previousMergeBase)
+        ? new Set(
+            splitNul(
+              runPushSafeGit(
+                record,
+                ["diff-tree", "-r", "--name-only", "-z", previousMergeBase, remoteBranchSha],
+                env
+              )
+            ).filter(Boolean)
+          )
+        : new Set<string>();
+      const newlyAddedToPrTotal = files.filter((file) => !previousTotalSet.has(file));
+      newFiles = [...new Set([...changedSinceLastPush, ...newlyAddedToPrTotal])].sort();
     } else {
       newFiles = rawDelta;
       if (newFiles.length === 0) {

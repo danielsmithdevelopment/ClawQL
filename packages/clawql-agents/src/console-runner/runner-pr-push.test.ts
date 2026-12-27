@@ -959,4 +959,114 @@ describe("runner pull-request prepare & branch push on safe-git (T42 PR 3)", () 
     });
     expect(retryP2.pushed).toBe(true);
   });
+
+  it("includes a teammate file in newFiles when agent merges main and reverts that file back to its pre-merge content", async () => {
+    const { bare, project, env } = await setupLocalRemoteAndWorktree({
+      sessionId: "acs_rv_setup",
+    });
+
+    // 1. Thread starts at C0 with team.txt = "v1".
+    await writeFile(join(project, "team.txt"), "v1\n", "utf8");
+    await writeFile(join(project, "a.txt"), "a-v0\n", "utf8");
+    runGit(project, ["add", "team.txt", "a.txt"]);
+    runGit(project, ["commit", "-m", "C0 base with team.txt v1"]);
+    runGit(project, ["push", "origin", "main"]);
+    const baseC0 = runGit(bare, ["rev-parse", "refs/heads/main"]);
+
+    const threadWorktree = ensureProjectWorktree({
+      projectFolder: project,
+      sessionId: "acs_rv_run",
+      env,
+    });
+    expect(runGit(threadWorktree, ["rev-parse", "HEAD"])).toBe(baseC0);
+
+    // Agent edits a.txt and pushes P1.
+    await writeFile(join(threadWorktree, "a.txt"), "a-v1-agent\n", "utf8");
+    runGit(threadWorktree, ["add", "a.txt"]);
+    runGit(threadWorktree, ["commit", "-m", "Agent edits a.txt"]);
+
+    const firstPrepared = prepareWorktreePullRequest({
+      sessionId: "acs_rv_run",
+      workspaceRoot: threadWorktree,
+      branch: "feature-revert-teammate",
+      commitMessage: "Push 1: edit a.txt",
+      baseBranch: "main",
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(firstPrepared.files).toEqual(["a.txt"]);
+    expect(firstPrepared.newFiles).toEqual(["a.txt"]);
+
+    const firstPush = pushWorktreeBranch({
+      sessionId: "acs_rv_run",
+      workspaceRoot: threadWorktree,
+      branch: "feature-revert-teammate",
+      commitHash: firstPrepared.commitHash,
+      treeHash: firstPrepared.treeHash,
+      baseBranch: "main",
+      expectedFiles: firstPrepared.files,
+      expectedSkippedSymlinks: firstPrepared.skippedSymlinks,
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(firstPush.pushed).toBe(true);
+    const p1 = firstPrepared.commitHash;
+
+    // 2. Teammate merges C1 onto remote main changing team.txt = "v2 from teammate".
+    const teammateClone = await mkdtemp(join(tmpdir(), "clawql-pr-revert-tm-"));
+    runGit(teammateClone, ["clone", bare, "."]);
+    runGit(teammateClone, ["config", "user.email", "teammate@example.com"]);
+    runGit(teammateClone, ["config", "user.name", "Teammate"]);
+    await writeFile(join(teammateClone, "team.txt"), "v2 from teammate\n", "utf8");
+    runGit(teammateClone, ["add", "team.txt"]);
+    runGit(teammateClone, ["commit", "-m", "C1 teammate edits team.txt"]);
+    runGit(teammateClone, ["push", "origin", "main"]);
+    const teammateC1 = runGit(bare, ["rev-parse", "refs/heads/main"]);
+
+    // 3. Agent merges origin/main (C1), then overwrites team.txt back to "v1" with NO other edits.
+    runGit(threadWorktree, ["fetch", "origin", "main"]);
+    runGit(threadWorktree, ["merge", "--no-edit", "origin/main"]);
+    await writeFile(join(threadWorktree, "team.txt"), "v1\n", "utf8");
+
+    // 4. Prepare push #2: team.txt MUST appear in newFiles AND files (not empty!).
+    const secondPrepared = prepareWorktreePullRequest({
+      sessionId: "acs_rv_run",
+      workspaceRoot: threadWorktree,
+      branch: "feature-revert-teammate",
+      commitMessage: "Push 2: merge main and overwrite team.txt",
+      baseBranch: "main",
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(secondPrepared.isFollowUpPush).toBe(true);
+    expect(secondPrepared.parentCommits).toEqual([p1, teammateC1]);
+    expect(secondPrepared.newFiles).toEqual(["team.txt"]);
+    expect(secondPrepared.files).toEqual(["a.txt", "team.txt"]);
+
+    const secondPush = pushWorktreeBranch({
+      sessionId: "acs_rv_run",
+      workspaceRoot: threadWorktree,
+      branch: "feature-revert-teammate",
+      commitHash: secondPrepared.commitHash,
+      treeHash: secondPrepared.treeHash,
+      baseBranch: "main",
+      expectedFiles: secondPrepared.files,
+      expectedSkippedSymlinks: secondPrepared.skippedSymlinks,
+      env,
+      allowLocalBareRemoteForTests: true,
+    });
+    expect(secondPush.pushed).toBe(true);
+    const p2 = secondPrepared.commitHash;
+    expect(runGit(bare, ["rev-parse", "refs/heads/feature-revert-teammate"])).toBe(p2);
+    expect(runGit(bare, ["rev-list", "--parents", "-n", "1", p2]).split(/\s+/).slice(1)).toEqual([
+      p1,
+      teammateC1,
+    ]);
+    expect(
+      runGit(bare, ["diff", "--name-only", "refs/heads/main", p2])
+        .split("\n")
+        .filter(Boolean)
+        .sort()
+    ).toEqual(["a.txt", "team.txt"]);
+  });
 });
