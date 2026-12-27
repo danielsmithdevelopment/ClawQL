@@ -1,10 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { notifyManagedReviewChanged } from "@/components/managed/ManagedSidebar";
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { TabBar } from "@/components/managed/TabBar";
 import { Button } from "@/components/ui/button";
@@ -37,15 +42,25 @@ export function ReviewPage() {
   const [policyId, setPolicyId] = useState<string | null>(null);
   const [onlyMine, setOnlyMine] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNote, setActionNote] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const load = useCallback(() => {
+    setSource("loading");
+    setLoadError(null);
+    setReloadTick((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     void fetchManagedReview()
       .then((res) => {
         if (cancelled) return;
-        const visible = res.items.filter((item) => item.kind !== "skill" && item.kind !== "decision");
+        const visible = res.items.filter(
+          (item) => item.kind !== "skill" && item.kind !== "decision"
+        );
         setItems(visible);
         setPolicies(res.policies ?? []);
         setSource(res.source);
@@ -55,16 +70,21 @@ export function ReviewPage() {
         else if (visible[0]) setSelectedId(visible[0].id);
         if (res.policies?.[0]) setPolicyId(res.policies[0].id);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (cancelled) return;
         setItems([]);
         setPolicies([]);
         setSource("live");
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : "Could not load the review queue for this organization."
+        );
       });
     return () => {
       cancelled = true;
     };
-  }, [deepLinkItem]);
+  }, [deepLinkItem, reloadTick]);
 
   const counts = useMemo(() => {
     const byKind = { change: 0, source: 0, decision: 0, skill: 0, permission: 0 };
@@ -157,8 +177,17 @@ export function ReviewPage() {
           ? "…"
           : source === "live"
             ? "Pending executions + org risk rules"
-            : "Demo fixture"}
+            : "Sample data"}
       </p>
+      {loadError ? (
+        <PageErrorState
+          title="Could not load Review"
+          detail={loadError}
+          nextStep="Check your connection and try again, or sign in again if your session expired."
+          onRetry={load}
+          testId="review-load-error"
+        />
+      ) : null}
       <TabBar
         testIdPrefix="review-section"
         value={section}
@@ -192,7 +221,7 @@ export function ReviewPage() {
             ]}
           />
 
-          <label className="mb-4 flex items-center gap-2 text-sm text-slate-600">
+          <label className="mb-4 inline-flex min-h-11 items-center gap-2 text-sm text-slate-600">
             <input
               type="checkbox"
               checked={onlyMine}
@@ -202,12 +231,12 @@ export function ReviewPage() {
           </label>
 
           {actionError ? (
-            <p
-              className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"
-              role="alert"
-            >
-              {actionError}
-            </p>
+            <PageErrorState
+              title="Could not record decision"
+              detail={formatActionableError(actionError)}
+              nextStep="Check your security key or connection and try again."
+              onRetry={() => setActionError(null)}
+            />
           ) : null}
           {actionNote ? (
             <p className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
@@ -215,7 +244,9 @@ export function ReviewPage() {
             </p>
           ) : null}
 
-          {!selected ? (
+          {source === "loading" ? (
+            <PageLoadingState label="Loading review queue…" testId="review-loading" />
+          ) : !selected ? (
             <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
               <p className="text-sm font-medium text-slate-800">Nothing waiting</p>
               <p className="mt-1 text-sm text-slate-500">
@@ -280,7 +311,7 @@ export function ReviewPage() {
               <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm shadow-slate-900/5">
                 <ReviewDetail
                   item={selected}
-                  source={source === "loading" ? "live" : source}
+                  source={source}
                   busy={busyId === selected.id}
                   onDecide={(d) => void decide(d)}
                 />
@@ -316,8 +347,7 @@ function ApprovalPoliciesPanel({
         className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
         data-testid="review-policies-empty"
       >
-        No approval rules for this org yet. Rules come from your operation-risk overrides under
-        CLAWQL_HOME.
+        No approval rules for this organization yet.
       </p>
     );
   }
@@ -540,32 +570,34 @@ function ReviewDetail({
         {source === "fixture" ? (
           <section className="mt-5">
             <h3 className="text-sm font-semibold text-slate-900">The exact change</h3>
-            <table className="mt-2 w-full text-left text-sm">
-              <thead className="text-xs text-slate-500">
-                <tr>
-                  <th className="py-1 font-medium">Field</th>
-                  <th className="py-1 font-medium">Now</th>
-                  <th className="py-1 font-medium">After approval</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                <tr>
-                  <td className="py-2">Contract</td>
-                  <td className="py-2 font-mono text-xs">Northwind MSA ct_4471</td>
-                  <td className="py-2 text-slate-400">—</td>
-                </tr>
-                <tr>
-                  <td className="py-2">Annual value</td>
-                  <td className="py-2">$48,500.00</td>
-                  <td className="py-2 font-semibold text-slate-900">$52,000.00</td>
-                </tr>
-                <tr>
-                  <td className="py-2">Effective</td>
-                  <td className="py-2">Jan 1, 2026</td>
-                  <td className="py-2 font-semibold text-slate-900">Nov 1, 2026</td>
-                </tr>
-              </tbody>
-            </table>
+            <div className="mt-2 overflow-x-auto">
+              <table className="w-full min-w-[20rem] text-left text-sm">
+                <thead className="text-xs text-slate-500">
+                  <tr>
+                    <th className="py-1 font-medium">Field</th>
+                    <th className="py-1 font-medium">Now</th>
+                    <th className="py-1 font-medium">After approval</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  <tr>
+                    <td className="py-2">Contract</td>
+                    <td className="py-2 font-mono text-xs">Northwind MSA ct_4471</td>
+                    <td className="py-2 text-slate-400">—</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2">Annual value</td>
+                    <td className="py-2">$48,500.00</td>
+                    <td className="py-2 font-semibold text-slate-900">$52,000.00</td>
+                  </tr>
+                  <tr>
+                    <td className="py-2">Effective</td>
+                    <td className="py-2">Jan 1, 2026</td>
+                    <td className="py-2 font-semibold text-slate-900">Nov 1, 2026</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
             <p className="mt-2 font-mono text-[11px] text-slate-500">
               adjust_contract_value via crm.contracts · digest 4e7c…91ab
             </p>
@@ -692,8 +724,8 @@ function ReviewDetail({
           <StatusDot tone="ok" className="mt-1.5" /> Spec scanned — no known attack patterns
         </li>
         <li className="flex gap-2">
-          <StatusDot tone="ok" className="mt-1.5" /> Host will be added to allowed outbound hosts on
-          approve
+          <StatusDot tone="ok" className="mt-1.5" /> Domain will be added to allowed outbound domains
+          on approve
         </li>
         <li className="flex gap-2">
           <StatusDot tone="warn" className="mt-1.5" /> Needs a source approver with a security key

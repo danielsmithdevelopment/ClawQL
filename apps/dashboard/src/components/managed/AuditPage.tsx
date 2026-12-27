@@ -1,10 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,6 +45,16 @@ export function AuditPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [actionFilter, setActionFilter] = useState("all");
+  const [actorFilter, setActorFilter] = useState("all");
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const loadAudit = useCallback(() => {
+    setSource("loading");
+    setLoadError(null);
+    setReloadTick((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,12 +78,18 @@ export function AuditPage() {
         setIncident(null);
         setChain(UNVERIFIED_CHAIN);
         setSource("live");
-        setLoadError(err instanceof Error ? err.message : "Failed to load audit feed");
+        setLoadError(
+          formatActionableError(
+            "Failed to load the audit feed.",
+            err,
+            "Check your connection and try again."
+          )
+        );
       });
     return () => {
       cancelled = true;
     };
-  }, [entryFromQuery]);
+  }, [entryFromQuery, reloadTick]);
 
   async function onVerifyChainNow() {
     if (verifying || source !== "live") return;
@@ -85,7 +106,29 @@ export function AuditPage() {
     }
   }
 
-  const selected = entries.find((e) => e.id === selectedId) ?? entries[0] ?? null;
+  const actionOptions = useMemo(
+    () => Array.from(new Set(entries.map((entry) => entry.action.split(" ")[0] || entry.action))),
+    [entries]
+  );
+  const actorOptions = useMemo(
+    () => Array.from(new Set(entries.map((entry) => entry.actor))),
+    [entries]
+  );
+  const visibleEntries = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return entries.filter((entry) => {
+      if (actionFilter !== "all" && !entry.action.startsWith(actionFilter)) return false;
+      if (actorFilter !== "all" && entry.actor !== actorFilter) return false;
+      if (q) {
+        return `${entry.id} ${entry.actor} ${entry.action} ${entry.outcome} ${entry.time}`
+          .toLowerCase()
+          .includes(q);
+      }
+      return true;
+    });
+  }, [actionFilter, actorFilter, entries, query]);
+
+  const selected = visibleEntries.find((e) => e.id === selectedId) ?? visibleEntries[0] ?? null;
 
   // Rich fixture incident UI only when the API says fixture (demo deploy).
   const showFixtureIncidentUi = source === "fixture" && incident != null;
@@ -297,7 +340,7 @@ export function AuditPage() {
             {incident ? (
               <button
                 type="button"
-                className="ml-auto font-medium text-sky-700 hover:underline"
+                className="ml-auto inline-flex min-h-11 items-center font-medium text-sky-700 hover:underline"
                 onClick={() => setView("incident")}
               >
                 {source === "fixture" ? "Open sample incident" : "Open incident"}
@@ -308,90 +351,121 @@ export function AuditPage() {
       })()}
 
       {loadError ? (
-        <p className="mb-4 text-sm text-rose-700" data-testid="audit-load-error">
-          {loadError}
-        </p>
+        <PageErrorState
+          title="Could not load Audit"
+          detail={loadError}
+          nextStep="Check your connection and try again, or sign in again if your session expired."
+          onRetry={loadAudit}
+          testId="audit-load-error"
+        />
       ) : null}
 
       {verifyError ? (
-        <p className="mb-4 text-sm text-rose-700" data-testid="audit-verify-error">
-          {verifyError}
-        </p>
+        <PageErrorState
+          title="Chain verification failed"
+          detail={formatActionableError(verifyError)}
+          nextStep="Check your connection and try verifying again."
+          onRetry={() => void onVerifyChainNow()}
+          testId="audit-verify-error"
+        />
       ) : null}
 
       <div className="mb-4 flex flex-wrap gap-2">
         <input
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
           placeholder="Search actions, actors, entry IDs"
           aria-label="Search audit actions, actors, and entry IDs"
-          className="h-9 min-w-[16rem] flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm"
+          className="min-h-11 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm sm:min-w-[16rem]"
         />
         <select
           aria-label="Filter audit by action"
-          className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700"
+          value={actionFilter}
+          onChange={(event) => setActionFilter(event.target.value)}
+          className="min-h-11 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700"
         >
-          <option>All actions</option>
+          <option value="all">All actions</option>
+          {actionOptions.map((action) => (
+            <option key={action} value={action}>
+              {action}
+            </option>
+          ))}
         </select>
         <select
           aria-label="Filter audit by actor"
-          className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700"
+          value={actorFilter}
+          onChange={(event) => setActorFilter(event.target.value)}
+          className="min-h-11 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700"
         >
-          <option>Anyone</option>
+          <option value="all">Anyone</option>
+          {actorOptions.map((actor) => (
+            <option key={actor} value={actor}>
+              {actor}
+            </option>
+          ))}
         </select>
         <select
           aria-label="Filter audit by time range"
-          className="h-9 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700"
+          className="min-h-11 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700"
         >
           <option>Last 24 hours</option>
         </select>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
-            <tr>
-              <th className="px-4 py-3 font-medium">Time</th>
-              <th className="px-4 py-3 font-medium">Actor</th>
-              <th className="px-4 py-3 font-medium">Action</th>
-              <th className="px-4 py-3 font-medium">Outcome</th>
-              <th className="px-4 py-3 font-medium">Entry</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {entries.length === 0 && source !== "loading" ? (
+      {source === "loading" ? (
+        <PageLoadingState label="Loading audit log…" testId="audit-loading" />
+      ) : (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+          <table className="w-full min-w-[38rem] text-left text-sm">
+            <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
               <tr>
-                <td
-                  colSpan={5}
-                  className="px-4 py-8 text-center text-sm text-slate-500"
-                  data-testid="audit-empty"
+                <th className="px-4 py-3 font-medium">Time</th>
+                <th className="px-4 py-3 font-medium">Actor</th>
+                <th className="px-4 py-3 font-medium">Action</th>
+                <th className="px-4 py-3 font-medium">Outcome</th>
+                <th className="px-4 py-3 font-medium">Entry</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {visibleEntries.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={5}
+                    className="px-4 py-8 text-center text-sm text-slate-500"
+                    data-testid="audit-empty"
+                  >
+                    {entries.length > 0
+                      ? "No audit entries match your search."
+                      : "No audit entries for this organization yet."}
+                  </td>
+                </tr>
+              ) : null}
+              {visibleEntries.map((entry) => (
+                <tr
+                  key={entry.id}
+                  className={cn(
+                    "cursor-pointer hover:bg-slate-50/80",
+                    selected?.id === entry.id && "bg-amber-50/50"
+                  )}
+                  onClick={() => setSelectedId(entry.id)}
                 >
-                  No audit entries for this organization yet.
-                </td>
-              </tr>
-            ) : null}
-            {entries.map((entry) => (
-              <tr
-                key={entry.id}
-                className={cn(
-                  "cursor-pointer hover:bg-slate-50/80",
-                  selected?.id === entry.id && "bg-amber-50/50"
-                )}
-                onClick={() => setSelectedId(entry.id)}
-              >
-                <td className="px-4 py-3 whitespace-nowrap text-slate-600">{entry.time}</td>
-                <td className="px-4 py-3 text-slate-800">{entry.actor}</td>
-                <td className="px-4 py-3 text-slate-700">{entry.action}</td>
-                <td className="px-4 py-3">
-                  <span className="inline-flex items-center gap-1.5">
-                    <StatusDot tone={entry.tone} />
-                    {entry.outcome}
-                  </span>
-                </td>
-                <td className="px-4 py-3 font-mono text-xs text-sky-700">{entry.id}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                  <td className="px-4 py-3 whitespace-nowrap text-slate-600">{entry.time}</td>
+                  <td className="px-4 py-3 text-slate-800">{entry.actor}</td>
+                  <td className="px-4 py-3 text-slate-700">{entry.action}</td>
+                  <td className="px-4 py-3">
+                    <span className="inline-flex items-center gap-1.5">
+                      <StatusDot tone={entry.tone} />
+                      {entry.outcome}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 font-mono text-xs text-sky-700">{entry.id}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {selected ? (
         <div className="mt-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

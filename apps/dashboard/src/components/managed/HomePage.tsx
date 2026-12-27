@@ -1,10 +1,11 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { PRODUCT_CLOUD_ORIGIN } from 'clawql-core/product-identity'
 import { PageChrome } from '@/components/managed/PageChrome'
+import { PageErrorState, PageLoadingState } from '@/components/managed/PageState'
 import { StatusDot } from '@/components/managed/StatusDot'
 import { useManagedSession } from '@/components/managed/ManagedSessionProvider'
 import { type ManagedAuditApiChain } from '@/lib/managed/client'
@@ -120,29 +121,98 @@ export function HomePage() {
     initial?.endpoints ?? [],
   )
   const [loading, setLoading] = useState(!initial)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [copiedTarget, setCopiedTarget] = useState<string | null>(null)
+
+  const reloadHome = useCallback(() => {
+    setLoading(true)
+    setLoadError(null)
+    void loadManagedHome()
+      .then((bundle) => {
+        const view = homeViewFromBundle(bundle, session.orgName)
+        setStatus(view.status)
+        setNeedsYou(view.needsYou)
+        setSpend(view.spend)
+        setChain(view.chain)
+        setActivity(view.activity)
+        if (bundle.gateway) {
+          setGatewayBase(view.gatewayBase)
+          setEndpoints(view.endpoints)
+        }
+        setLoading(false)
+      })
+      .catch((err: unknown) => {
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Could not load organization status from the server.',
+        )
+        setLoading(false)
+      })
+  }, [session.orgName])
 
   useEffect(() => {
     if (readResolvedManagedHome()) return
     let cancelled = false
-    void (peekManagedHomePrefetch() ?? loadManagedHome()).then((bundle) => {
-      if (cancelled) return
-      const view = homeViewFromBundle(bundle, session.orgName)
-      setStatus(view.status)
-      setNeedsYou(view.needsYou)
-      setSpend(view.spend)
-      setChain(view.chain)
-      setActivity(view.activity)
-      if (bundle.gateway) {
-        setGatewayBase(view.gatewayBase)
-        // Live empty + anti-demo mocks must not leave endpoints undefined (`.map` crash).
-        setEndpoints(view.endpoints)
-      }
-      setLoading(false)
-    })
+    void (peekManagedHomePrefetch() ?? loadManagedHome())
+      .then((bundle) => {
+        if (cancelled) return
+        const view = homeViewFromBundle(bundle, session.orgName)
+        setStatus(view.status)
+        setNeedsYou(view.needsYou)
+        setSpend(view.spend)
+        setChain(view.chain)
+        setActivity(view.activity)
+        if (bundle.gateway) {
+          setGatewayBase(view.gatewayBase)
+          // Live empty + anti-demo mocks must not leave endpoints undefined (`.map` crash).
+          setEndpoints(view.endpoints)
+        }
+        setLoadError(null)
+        setLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setLoadError(
+          err instanceof Error
+            ? err.message
+            : 'Could not load organization status from the server.',
+        )
+        setLoading(false)
+      })
     return () => {
       cancelled = true
     }
   }, [session.orgName])
+
+  const normalizedQuery = searchQuery.trim().toLowerCase()
+  const visibleNeedsYou = useMemo(() => {
+    if (!normalizedQuery) return needsYou
+    return needsYou.filter((item) =>
+      `${item.title} ${item.body} ${item.meta} ${item.badge}`.toLowerCase().includes(normalizedQuery),
+    )
+  }, [needsYou, normalizedQuery])
+  const visibleActivity = useMemo(() => {
+    if (!normalizedQuery) return activity
+    return activity.filter((item) =>
+      `${item.kind} ${item.summary}`.toLowerCase().includes(normalizedQuery),
+    )
+  }, [activity, normalizedQuery])
+  const visibleEndpoints = useMemo(() => {
+    if (!normalizedQuery) return endpoints
+    return endpoints.filter((ep) =>
+      `${ep.path} ${ep.description}`.toLowerCase().includes(normalizedQuery),
+    )
+  }, [endpoints, normalizedQuery])
+
+  const handleCopy = (target: string, value: string) => {
+    copyText(value)
+    setCopiedTarget(target)
+    window.setTimeout(() => {
+      setCopiedTarget((current) => (current === target ? null : current))
+    }, 2000)
+  }
 
   const chainCopy = auditChainStatusCopy(chain)
 
@@ -158,12 +228,22 @@ export function HomePage() {
       actions={
         <Link
           href="/connections"
-          className="inline-flex h-8 items-center rounded-lg bg-slate-900 px-3 text-sm font-medium text-white transition-colors hover:bg-slate-800"
+          className="inline-flex min-h-11 items-center rounded-lg bg-slate-900 px-4 text-sm font-medium text-white transition-colors hover:bg-slate-800"
         >
           Add connection
         </Link>
       }
     >
+      {loadError ? (
+        <PageErrorState
+          title="Could not load Home"
+          detail={loadError}
+          nextStep="Check your connection and try again, or sign in again if your session expired."
+          onRetry={reloadHome}
+          testId="home-load-error"
+        />
+      ) : null}
+
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <label className="sr-only" htmlFor="cloud-search">
           Search
@@ -171,8 +251,10 @@ export function HomePage() {
         <input
           id="cloud-search"
           type="search"
+          value={searchQuery}
+          onChange={(event) => setSearchQuery(event.target.value)}
           placeholder="Search review, audit, keys…"
-          className="h-9 w-full max-w-sm rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none ring-slate-300 placeholder:text-slate-400 focus:ring-2"
+          className="min-h-11 w-full max-w-sm rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none ring-slate-300 placeholder:text-slate-400 focus:ring-2"
         />
       </div>
 
@@ -198,16 +280,21 @@ export function HomePage() {
               </div>
             ) : null}
             {card.href && card.linkLabel ? (
-              <Link href={card.href} className="mt-2 inline-block text-xs text-sky-700 hover:underline">
+              <Link
+                href={card.href}
+                className="mt-2 inline-flex min-h-11 items-center text-xs text-sky-700 hover:underline"
+              >
                 {card.linkLabel}
               </Link>
             ) : null}
           </div>
         ))}
         {loading ? (
-          <p className="col-span-full text-sm text-slate-500" data-testid="home-loading">
-            Loading org status…
-          </p>
+          <PageLoadingState
+            label="Loading org status…"
+            testId="home-loading"
+            className="col-span-full"
+          />
         ) : null}
       </section>
 
@@ -244,16 +331,16 @@ export function HomePage() {
               Open Review
             </Link>
           </div>
-          {needsYou.length === 0 ? (
+          {visibleNeedsYou.length === 0 ? (
             <p
               className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-6 text-center text-sm text-slate-500"
               data-testid="home-empty-needs-you"
             >
-              {NEEDS_YOU_EMPTY}
+              {normalizedQuery ? 'No waiting items match your search.' : NEEDS_YOU_EMPTY}
             </p>
           ) : (
             <ul className="space-y-3">
-              {needsYou.map((item) => (
+              {visibleNeedsYou.map((item) => (
                 <li key={item.id} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-sm font-semibold text-slate-900">{item.title}</h3>
@@ -273,7 +360,7 @@ export function HomePage() {
                   <div className="mt-3 flex flex-wrap items-center gap-2">
                     <Link
                       href={item.href}
-                      className="inline-flex h-7 items-center rounded-lg bg-slate-900 px-2.5 text-[0.8rem] font-medium text-white hover:bg-slate-800"
+                      className="inline-flex min-h-11 items-center rounded-lg bg-slate-900 px-3.5 text-sm font-medium text-white hover:bg-slate-800"
                       data-testid={`home-needs-you-${item.id}`}
                     >
                       Open in Review
@@ -304,20 +391,25 @@ export function HomePage() {
                 {chainCopy.label}
               </span>
             </h2>
-            <Link href="/audit" className="text-xs font-medium text-sky-700 hover:underline">
+            <Link
+              href="/audit"
+              className="inline-flex min-h-11 items-center text-xs font-medium text-sky-700 hover:underline"
+            >
               Open audit log
             </Link>
           </div>
-          {activity.length === 0 ? (
+          {visibleActivity.length === 0 ? (
             <p
               className="rounded-lg border border-dashed border-slate-200 bg-slate-50/70 px-3 py-6 text-center text-sm text-slate-500"
               data-testid="home-empty-activity"
             >
-              No audit activity yet for this org.
+              {normalizedQuery
+                ? 'No audit activity matches your search.'
+                : 'No audit activity yet for this org.'}
             </p>
           ) : (
             <ol className="space-y-3 border-l border-slate-200 pl-3">
-              {activity.map((item) => (
+              {visibleActivity.map((item) => (
                 <li key={item.id}>
                   <p className="font-mono text-[11px] text-slate-500">{item.kind}</p>
                   <p className="text-sm text-slate-700">{item.summary}</p>
@@ -333,58 +425,59 @@ export function HomePage() {
         data-testid="home-local-inference"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-sm font-semibold text-slate-900">Local inference</h2>
             <p className="mt-1 text-sm text-slate-600">
-              Register the organization HTTPS endpoint for on-machine models. A joined
-              browser or phone verifies the node; this hosted console does not poll the
-              tailnet.
+              Register the organization HTTPS endpoint for on-machine models. A joined browser or
+              phone verifies the computer; this hosted console does not poll the tailnet.
             </p>
           </div>
-          <Link
-            href="/local-inference"
-            className="text-sm text-sky-700 hover:underline"
-            data-testid="home-local-inference-link"
-          >
-            Open onboarding
-          </Link>
-          <Link
-            href="/devices"
-            className="text-sm text-sky-700 hover:underline"
-            data-testid="home-devices-link"
-          >
-            Devices
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link
+              href="/local-inference"
+              className="inline-flex min-h-11 items-center text-sm text-sky-700 hover:underline"
+              data-testid="home-local-inference-link"
+            >
+              Open onboarding
+            </Link>
+            <Link
+              href="/devices"
+              className="inline-flex min-h-11 items-center text-sm text-sky-700 hover:underline"
+              data-testid="home-devices-link"
+            >
+              Devices
+            </Link>
+          </div>
         </div>
       </section>
 
       <section className="mt-6 rounded-xl border border-slate-200/80 bg-white p-4 shadow-sm shadow-slate-900/5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-slate-900">Your gateway</h2>
-          <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs text-slate-700">
-            {gatewayBase}
+          <div className="flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-xs text-slate-700">
+            <span className="break-all">{gatewayBase}</span>
             <button
               type="button"
-              className="text-sky-700 hover:underline"
-              onClick={() => copyText(gatewayBase)}
+              className="inline-flex min-h-11 items-center px-2 font-sans text-xs font-medium text-sky-700 hover:underline"
+              onClick={() => handleCopy('gateway', gatewayBase)}
             >
-              Copy
+              {copiedTarget === 'gateway' ? 'Copied' : 'Copy'}
             </button>
           </div>
         </div>
         <ul className="mt-4 divide-y divide-slate-100">
-          {endpoints.map((ep) => (
-            <li key={ep.path} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-              <div>
-                <p className="font-mono text-sm font-medium text-slate-900">{ep.path}</p>
+          {visibleEndpoints.map((ep) => (
+            <li key={ep.path} className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <div className="min-w-0">
+                <p className="break-all font-mono text-sm font-medium text-slate-900">{ep.path}</p>
                 <p className="text-xs text-slate-500">{ep.description}</p>
               </div>
               <button
                 type="button"
-                className="text-xs text-sky-700 hover:underline"
-                onClick={() => copyText(`${gatewayBase}${ep.path}`)}
+                className="inline-flex min-h-11 items-center px-2 text-xs font-medium text-sky-700 hover:underline"
+                onClick={() => handleCopy(ep.path, `${gatewayBase}${ep.path}`)}
               >
-                Copy
+                {copiedTarget === ep.path ? 'Copied' : 'Copy'}
               </button>
             </li>
           ))}
