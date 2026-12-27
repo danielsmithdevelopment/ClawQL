@@ -140,6 +140,10 @@ export type CompanyDataStoreEntry = {
   readonly location: string;
   /** Postgres tables represented by this entry (checked by integrity tests). */
   readonly postgresTables?: readonly string[];
+  /** Local SQLite / DuckDB tables represented by this entry (checked by repo-wide table gate). */
+  readonly sqliteTables?: readonly string[];
+  /** Per-org HashiCorp Vault KV v2 secret names under `secret/data/clawql/orgs/<orgId>/<name>`. */
+  readonly vaultSecretNames?: readonly string[];
   /** Exact relative paths (org-relative or home-relative) covered by this entry. */
   readonly statePaths?: readonly string[];
   /** Regex patterns matching relative paths (org-relative or home-relative) covered by this entry. */
@@ -432,6 +436,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     location:
       "public.clawql_memory_chunk_vector, public.clawql_cuckoo_chunk_membership, public.clawql_vault_merkle",
     postgresTables: [
+      "clawql_pg_schema_migrations",
       "clawql_memory_chunk_vector",
       "clawql_cuckoo_chunk_membership",
       "clawql_vault_merkle",
@@ -460,7 +465,11 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     category: "postgres_derived",
     storageKind: "postgres_table",
     location: "public.clawql_inference_calls, public.clawql_inference_semantic_cache",
-    postgresTables: ["clawql_inference_calls", "clawql_inference_semantic_cache"],
+    postgresTables: [
+      "clawql_inference_schema_migrations",
+      "clawql_inference_calls",
+      "clawql_inference_semantic_cache",
+    ],
     exportPolicy: "never_export",
     privateVisibility: "org_shared",
     retention: "until_org_delete",
@@ -1342,6 +1351,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
       "Payments/outbound-operator-approvals.json",
       "Payments/outbound-pending-quotes.json",
       "Payments/p4-fake-stripe-creates.json",
+      "Payments/deduction-outbox.jsonl",
       "stripe-prices.clock.json",
     ],
     statePathRegexes: [/^Payments\/tax-evidence\/[^/]+\/evidence\.json$/],
@@ -1592,6 +1602,33 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     storageKind: "filesystem",
     location:
       "$ORG_HOME/(memory.db*|Memory/memory.db*|ontology.db*|catalog.sqlite*|schedule.db*|lab/matters.duckdb|Layer 3 meta SQLite)",
+    sqliteTables: [
+      "schema_migrations",
+      "vault_document",
+      "vault_chunk",
+      "wikilink_edge",
+      "clawql_cuckoo_chunk_membership",
+      "vault_merkle_snapshot",
+      "matters",
+      "clients",
+      "attorneys",
+      "documents",
+      "matter_related_matters",
+      "field_confidence",
+      "dynamic_entities",
+      "dynamic_records",
+      "meta",
+      "operations",
+      "openapi_docs",
+      "clawql_schedule_jobs",
+      "clawql_schedule_runs",
+      "open_facts",
+      "matter_documents",
+      "field_reliability",
+      "query_patterns",
+      "learned_entities",
+      "failure_patterns",
+    ],
     statePathRegexes: [
       /(^|\/)(memory|ontology|schedule)\.db(-wal|-shm|-journal)?$/i,
       /(^|\/)catalog\.sqlite(-wal|-shm|-journal)?$/i,
@@ -1815,6 +1852,13 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     storageKind: "filesystem",
     location:
       "$ORG_HOME/Dashboard/(audit-chain|passkey-enrollments|local-inference-funnel).jsonl, support-impersonation-audit.jsonl, $CLAWQL_HOME/(auth-worm.sqlite|worm.sqlite|Web/audit.jsonl)",
+    sqliteTables: [
+      "auth_worm_meta",
+      "auth_worm_entries",
+      "worm_entries",
+      "worm_outbox",
+      "worm_merkle_roots",
+    ],
     statePaths: [
       "Dashboard/audit-chain.jsonl",
       "support-impersonation-audit.jsonl",
@@ -1823,6 +1867,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
       "auth-worm.sqlite",
       "worm.sqlite",
       "Web/audit.jsonl",
+      "Payments/audit.jsonl",
     ],
     exportPolicy: "separate_audit_export",
     privateVisibility: "org_shared",
@@ -1848,6 +1893,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     category: "connections_and_secrets",
     storageKind: "filesystem",
     location: "$CLAWQL_HOME/secrets.sqlite & $CLAWQL_HOME/clawql.env",
+    sqliteTables: ["secrets"],
     statePaths: ["secrets.sqlite", "clawql.env"],
     exportPolicy: "never_export",
     privateVisibility: "not_applicable",
@@ -1871,6 +1917,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     storageKind: "vault",
     location:
       "secret/data/clawql/orgs/<orgId>/connection-secrets & secret/metadata/clawql/orgs/<orgId>/connection-secrets",
+    vaultSecretNames: ["connection-secrets"],
     exportPolicy: "never_export",
     privateVisibility: "not_applicable",
     retention: "until_org_delete",
@@ -1889,6 +1936,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     storageKind: "vault",
     location:
       "secret/data/clawql/orgs/<orgId>/audit-key & secret/metadata/clawql/orgs/<orgId>/audit-key",
+    vaultSecretNames: ["audit-key"],
     exportPolicy: "never_export",
     privateVisibility: "not_applicable",
     retention: "until_org_delete",
@@ -2637,6 +2685,65 @@ export function renderCompanyDataInventoryMarkdown(): string {
   return lines.join("\n");
 }
 
+export function isApprovedKeptOrgDeleteAction(action: CompanyDataOrgDeleteAction): boolean {
+  return (
+    action === "kept_with_disclosure" ||
+    action === "crypto_shred_key" ||
+    action === "immutable_tombstone_replay"
+  );
+}
+
+/**
+ * Returns every Postgres, SQLite, and DuckDB table name registered across
+ * `COMPANY_DATA_REGISTRY` (`postgresTables` + `sqliteTables`).
+ */
+export function getRegisteredDatabaseTables(): ReadonlySet<string> {
+  const tables = new Set<string>();
+  for (const entry of COMPANY_DATA_REGISTRY) {
+    for (const tbl of entry.postgresTables ?? []) tables.add(tbl);
+    for (const tbl of entry.sqliteTables ?? []) tables.add(tbl);
+  }
+  return tables;
+}
+
+/**
+ * Returns every per-org HashiCorp Vault KV v2 secret name registered under
+ * `secret/data/clawql/orgs/<orgId>/<name>`.
+ */
+export function getRegisteredVaultOrgSecretNames(): ReadonlySet<string> {
+  const names = new Set<string>();
+  for (const entry of COMPANY_DATA_REGISTRY) {
+    for (const name of entry.vaultSecretNames ?? []) names.add(name);
+  }
+  return names;
+}
+
+/**
+ * Returns Postgres table names explicitly approved in `COMPANY_DATA_REGISTRY`
+ * to retain rows referencing an erased `orgId` (`kept_with_disclosure`,
+ * `crypto_shred_key`, or `immutable_tombstone_replay`).
+ */
+export function getApprovedKeptOrgDeletePostgresTables(): ReadonlySet<string> {
+  const tables = new Set<string>();
+  for (const entry of COMPANY_DATA_REGISTRY) {
+    if (!isApprovedKeptOrgDeleteAction(entry.onOrgDelete)) continue;
+    for (const tbl of entry.postgresTables ?? []) tables.add(tbl);
+  }
+  return tables;
+}
+
+/**
+ * Returns true iff a `clawql_state` or filesystem relative path maps to a
+ * `COMPANY_DATA_REGISTRY` entry explicitly approved to retain an erased `orgId`
+ * after organization deletion (e.g. `Auth/account-deletion-jobs.json`,
+ * `Dashboard/audit-chain.jsonl`, `Payments/audit.meta.json`).
+ */
+export function isOrgIdAllowedInStatePathAfterOrgDelete(relPath: string): boolean {
+  const entry = findCompanyDataStoreForStatePath(relPath);
+  if (!entry) return false;
+  return isApprovedKeptOrgDeleteAction(entry.onOrgDelete);
+}
+
 export class CompanyDataRegistryService extends Context.Service<
   CompanyDataRegistryService,
   {
@@ -2648,6 +2755,10 @@ export class CompanyDataRegistryService extends Context.Service<
     readonly getExportAllowedStatePrefixes: typeof getExportAllowedStatePrefixes;
     readonly isPathAllowedForCompanyExport: typeof isPathAllowedForCompanyExport;
     readonly getKeptOnOrgDeleteDisclosureItems: typeof getKeptOnOrgDeleteDisclosureItems;
+    readonly getRegisteredDatabaseTables: typeof getRegisteredDatabaseTables;
+    readonly getRegisteredVaultOrgSecretNames: typeof getRegisteredVaultOrgSecretNames;
+    readonly getApprovedKeptOrgDeletePostgresTables: typeof getApprovedKeptOrgDeletePostgresTables;
+    readonly isOrgIdAllowedInStatePathAfterOrgDelete: typeof isOrgIdAllowedInStatePathAfterOrgDelete;
     readonly getOrgDeleteCoverage: typeof getRegistryCoverageForOrgDelete;
     readonly getMemberRemovalCoverage: typeof getRegistryCoverageForMemberRemoval;
     readonly getNoteErasureCoverage: typeof getRegistryCoverageForNoteErasure;
@@ -2663,6 +2774,10 @@ export const CompanyDataRegistryLive = Layer.succeed(CompanyDataRegistryService,
   getExportAllowedStatePrefixes,
   isPathAllowedForCompanyExport,
   getKeptOnOrgDeleteDisclosureItems,
+  getRegisteredDatabaseTables,
+  getRegisteredVaultOrgSecretNames,
+  getApprovedKeptOrgDeletePostgresTables,
+  isOrgIdAllowedInStatePathAfterOrgDelete,
   getOrgDeleteCoverage: getRegistryCoverageForOrgDelete,
   getMemberRemovalCoverage: getRegistryCoverageForMemberRemoval,
   getNoteErasureCoverage: getRegistryCoverageForNoteErasure,
