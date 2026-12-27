@@ -71,27 +71,36 @@ async function readUtf8NoFollowVerified(
 
 export const VAULT_WRITE_LOCK_NAME = ".clawql-vault-write.lock";
 const DEFAULT_LOCK_POLL_MS = 50;
-const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
-const DEFAULT_LOCK_STALE_MS = 30_000;
+export const DEFAULT_VAULT_LOCK_STALE_MS = 15_000;
+export const DEFAULT_VAULT_LOCK_TIMEOUT_MS = 25_000;
+const TIMEOUT_BUFFER_ABOVE_STALE_MS = 10_000;
 const EMPTY_LOCK_GRACE_MS = 500;
+const RECLAIM_LOCK_STALE_MS = 5_000;
 
 export type VaultWriteLockOptions = {
-  /** Maximum time to wait for lock acquisition (default 10s). */
+  /** Maximum time to wait for lock acquisition (default 25s, strictly > staleMs). */
   readonly timeoutMs?: number;
-  /** Age after which a lock from another host or an empty lock is considered stale (default 30s). */
+  /** Age after which a lock without a fresh heartbeat is dead regardless of PID (default 15s). */
   readonly staleMs?: number;
   /** Retry interval while waiting for lock acquisition (default 50ms). */
   readonly pollMs?: number;
   /**
-   * When true, reclaim solely by age (multi-host shared volume).
-   * When false (default), reclaim immediately on dead same-host PID and by age across hosts.
+   * When true, reclaim solely by heartbeat mtime age (multi-host shared volume).
+   * When false (default), also reclaim immediately if the same-host PID is dead.
    */
   readonly crossHost?: boolean;
 };
 
-function envPositiveMs(raw: string | undefined, fallback: number): number {
-  const n = Number(raw?.trim());
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+type OwnedVaultLock = {
+  readonly fh: Awaited<ReturnType<typeof open>>;
+  readonly ino: number | bigint;
+  readonly dev: number | bigint;
+};
+
+function envNonNegativeMs(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const n = Number(raw.trim());
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
 }
 
 function truthyEnv(raw: string | undefined): boolean {
@@ -129,42 +138,156 @@ function parseLockMeta(raw: string): { pid: number; host: string | null } | null
   return Number.isInteger(pid) && pid > 0 ? { pid, host: null } : null;
 }
 
-async function tryReclaimStaleVaultLock(
+async function isVaultLockStale(
   lockPath: string,
+  st: { readonly mtimeMs: number },
   opts: { readonly staleMs: number; readonly crossHost: boolean }
 ): Promise<boolean> {
-  try {
-    const st = await stat(lockPath);
-    const ageMs = Date.now() - st.mtimeMs;
-    let raw = "";
-    try {
-      raw = await readFile(lockPath, "utf8");
-    } catch {
-      /* unreadable -> check age below */
-    }
-    const meta = parseLockMeta(raw);
-    const localHost = hostname();
-    let stale = false;
-    if (!meta) {
-      // Allow a brief grace window between open("wx") and writing holder metadata.
-      stale = ageMs >= Math.min(opts.staleMs, EMPTY_LOCK_GRACE_MS);
-    } else if (!opts.crossHost && (!meta.host || meta.host === localHost)) {
-      // Same host: reclaim immediately once the owning process is gone (e.g. SIGKILL).
-      stale = !pidAlive(meta.pid);
-    } else {
-      // Different host on a shared volume: reclaim once heartbeat mtime goes stale.
-      stale = ageMs >= opts.staleMs;
-    }
-    if (!stale) return false;
+  const ageMs = Date.now() - st.mtimeMs;
+  // Heartbeat mtime expiry always wins regardless of PID/hostname (handles PID 1 container restarts).
+  if (ageMs >= opts.staleMs) return true;
 
-    // Re-stat before unlink so two waiters cannot both reclaim and unlink each other's lock.
-    const st2 = await stat(lockPath);
-    if (st2.ino !== st.ino || st2.mtimeMs !== st.mtimeMs) return false;
-    await unlink(lockPath);
-    return true;
+  let raw = "";
+  try {
+    raw = await readFile(lockPath, "utf8");
+  } catch {
+    /* unreadable -> treat via empty-lock grace below */
+  }
+  const meta = parseLockMeta(raw);
+  if (!meta) {
+    return ageMs >= Math.min(opts.staleMs, EMPTY_LOCK_GRACE_MS);
+  }
+  if (!opts.crossHost && (!meta.host || meta.host === hostname())) {
+    return !pidAlive(meta.pid);
+  }
+  return false;
+}
+
+async function stampOwnedVaultLock(
+  lockPath: string,
+  fh: Awaited<ReturnType<typeof open>>
+): Promise<OwnedVaultLock> {
+  try {
+    await fh.writeFile(
+      `${JSON.stringify({ pid: process.pid, host: hostname(), acquiredAt: Date.now() })}\n`,
+      "utf8"
+    );
+    const st = await fh.stat();
+    return { fh, ino: st.ino, dev: st.dev };
+  } catch (err) {
+    await fh.close().catch(() => undefined);
+    await unlink(lockPath).catch(() => undefined);
+    throw err;
+  }
+}
+
+async function tryCleanAbandonedVaultReclaimLock(
+  reclaimPath: string,
+  staleMs: number
+): Promise<void> {
+  try {
+    const st = await stat(reclaimPath);
+    const threshold = Math.max(50, Math.min(RECLAIM_LOCK_STALE_MS, Math.max(staleMs, 50)));
+    const ageMs = Date.now() - st.mtimeMs;
+    let stale = ageMs >= threshold;
+    if (!stale) {
+      let raw = "";
+      try {
+        raw = await readFile(reclaimPath, "utf8");
+      } catch {
+        /* ignore */
+      }
+      const meta = parseLockMeta(raw);
+      if (meta && (!meta.host || meta.host === hostname()) && !pidAlive(meta.pid)) {
+        stale = true;
+      }
+    }
+    if (!stale) return;
+    const st2 = await stat(reclaimPath);
+    if (st2.ino !== st.ino || st2.mtimeMs !== st.mtimeMs) return;
+    await unlink(reclaimPath);
+  } catch {
+    /* ENOENT or race */
+  }
+}
+
+/**
+ * Atomically reclaim a stale `.clawql-vault-write.lock` and immediately claim
+ * the replacement lock while holding an exclusive `.clawql-vault-write.lock.reclaim.lock`
+ * (`O_EXCL`), so two racing waiters can never unlink each other's new lock.
+ */
+async function tryAtomicReclaimAndAcquireVaultLock(
+  lockPath: string,
+  opts: { readonly staleMs: number; readonly crossHost: boolean }
+): Promise<OwnedVaultLock | null> {
+  try {
+    const preSt = await stat(lockPath);
+    if (!(await isVaultLockStale(lockPath, preSt, opts))) return null;
+  } catch {
+    return null;
+  }
+
+  const reclaimPath = `${lockPath}.reclaim.lock`;
+  let reclaimFh: Awaited<ReturnType<typeof open>>;
+  try {
+    reclaimFh = await open(reclaimPath, "wx");
   } catch (e: unknown) {
-    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return true;
-    return false;
+    if ((e as NodeJS.ErrnoException)?.code === "EEXIST") {
+      await tryCleanAbandonedVaultReclaimLock(reclaimPath, opts.staleMs);
+    }
+    return null;
+  }
+
+  let reclaimOwned: { ino: number | bigint; dev: number | bigint } | null = null;
+  try {
+    await reclaimFh.writeFile(
+      `${JSON.stringify({ pid: process.pid, host: hostname(), acquiredAt: Date.now() })}\n`,
+      "utf8"
+    );
+    const rst = await reclaimFh.stat();
+    reclaimOwned = { ino: rst.ino, dev: rst.dev };
+
+    let needUnlink = false;
+    try {
+      const curSt = await stat(lockPath);
+      if (!(await isVaultLockStale(lockPath, curSt, opts))) {
+        return null;
+      }
+      needUnlink = true;
+    } catch (e: unknown) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") return null;
+    }
+
+    if (needUnlink) {
+      try {
+        await unlink(lockPath);
+      } catch (e: unknown) {
+        if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") return null;
+      }
+    }
+
+    let fh: Awaited<ReturnType<typeof open>>;
+    try {
+      fh = await open(lockPath, "wx");
+    } catch (e: unknown) {
+      if ((e as NodeJS.ErrnoException)?.code === "EEXIST") return null;
+      throw e;
+    }
+    return await stampOwnedVaultLock(lockPath, fh);
+  } finally {
+    await reclaimFh.close().catch(() => undefined);
+    try {
+      if (reclaimOwned) {
+        const cur = await stat(reclaimPath);
+        if (cur.ino === reclaimOwned.ino && cur.dev === reclaimOwned.dev) {
+          await unlink(reclaimPath);
+        }
+      } else {
+        await unlink(reclaimPath);
+      }
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -203,11 +326,12 @@ function fromPromise<A>(tryFn: () => Promise<A>): Effect.Effect<A, Error> {
 }
 
 /**
- * Exclusive cooperative lock for vault writes with stale-lock takeover — Effect primary.
+ * Exclusive cooperative lock for vault writes with atomic stale-lock takeover — Effect primary.
  *
  * Writes `{ pid, host, acquiredAt }` into `.clawql-vault-write.lock` and refreshes
- * mtime while held so live saves are never stolen, while a killed/crashed server's
- * stale lock is reclaimed cleanly by the next server.
+ * mtime while held so live saves are never stolen, while any lock whose heartbeat
+ * exceeds `staleMs` (regardless of PID/host, including container restarts with PID 1)
+ * is atomically reclaimed without racing peers.
  */
 export function withVaultWriteLockEffect<A, E>(
   vaultRoot: string,
@@ -216,23 +340,27 @@ export function withVaultWriteLockEffect<A, E>(
 ): Effect.Effect<A, E | Error> {
   return Effect.gen(function* () {
     const lockPath = resolveVaultPath(vaultRoot, VAULT_WRITE_LOCK_NAME);
-    const timeoutMs =
-      options?.timeoutMs ??
-      envPositiveMs(process.env.CLAWQL_VAULT_LOCK_TIMEOUT_MS, DEFAULT_LOCK_TIMEOUT_MS);
     const staleMs =
       options?.staleMs ??
-      envPositiveMs(process.env.CLAWQL_VAULT_LOCK_STALE_MS, DEFAULT_LOCK_STALE_MS);
+      envNonNegativeMs(process.env.CLAWQL_VAULT_LOCK_STALE_MS, DEFAULT_VAULT_LOCK_STALE_MS);
+    const envTimeoutMs = envNonNegativeMs(
+      process.env.CLAWQL_VAULT_LOCK_TIMEOUT_MS,
+      DEFAULT_VAULT_LOCK_TIMEOUT_MS
+    );
+    // Default wait budget must exceed staleMs so a waiter can outlive and reclaim a crashed lock.
+    const timeoutMs =
+      options?.timeoutMs ?? Math.max(envTimeoutMs, staleMs + TIMEOUT_BUFFER_ABOVE_STALE_MS);
     const pollMs = options?.pollMs ?? DEFAULT_LOCK_POLL_MS;
     const crossHost = options?.crossHost ?? truthyEnv(process.env.CLAWQL_VAULT_LOCK_CROSS_HOST);
 
     yield* fromPromise(() => mkdir(dirname(lockPath), { recursive: true }).then(() => undefined));
 
     const started = Date.now();
-    let handle: Awaited<ReturnType<typeof open>>;
+    let owned: OwnedVaultLock;
     for (;;) {
       const openExit = yield* Effect.exit(fromPromise(() => open(lockPath, "wx")));
       if (Exit.isSuccess(openExit)) {
-        handle = openExit.value;
+        owned = yield* fromPromise(() => stampOwnedVaultLock(lockPath, openExit.value));
         break;
       }
       const err = openExit.cause;
@@ -251,9 +379,12 @@ export function withVaultWriteLockEffect<A, E>(
         }
       }
       const reclaimed = yield* fromPromise(() =>
-        tryReclaimStaleVaultLock(lockPath, { staleMs, crossHost })
+        tryAtomicReclaimAndAcquireVaultLock(lockPath, { staleMs, crossHost })
       );
-      if (reclaimed) continue;
+      if (reclaimed) {
+        owned = reclaimed;
+        break;
+      }
       if (Date.now() - started >= timeoutMs) {
         return yield* Effect.fail(
           new Error(`Vault write lock timeout after ${timeoutMs}ms: ${lockPath}`)
@@ -262,23 +393,7 @@ export function withVaultWriteLockEffect<A, E>(
       yield* Effect.sleep(Duration.millis(pollMs));
     }
 
-    const h = handle;
-    const owned = yield* fromPromise(async () => {
-      try {
-        await h.writeFile(
-          `${JSON.stringify({ pid: process.pid, host: hostname(), acquiredAt: Date.now() })}\n`,
-          "utf8"
-        );
-        const st = await h.stat();
-        return { ino: st.ino, dev: st.dev };
-      } catch (err) {
-        await h.close().catch(() => undefined);
-        await unlink(lockPath).catch(() => undefined);
-        throw err;
-      }
-    });
-
-    const heartbeatMs = Math.max(100, Math.floor(staleMs / 3));
+    const heartbeatMs = Math.max(25, Math.floor(staleMs / 3));
     const heartbeat = setInterval(() => {
       void (async () => {
         try {
@@ -297,7 +412,7 @@ export function withVaultWriteLockEffect<A, E>(
       fn(),
       fromPromise(async () => {
         clearInterval(heartbeat);
-        await h.close();
+        await owned.fh.close().catch(() => undefined);
         try {
           const cur = await stat(lockPath);
           if (cur.ino === owned.ino && cur.dev === owned.dev) {

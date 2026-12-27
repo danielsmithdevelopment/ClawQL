@@ -1,10 +1,15 @@
 import { spawn } from "node:child_process";
 import { access, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { VAULT_WRITE_LOCK_NAME, withVaultWriteLock } from "./utils.js";
+import {
+  DEFAULT_VAULT_LOCK_STALE_MS,
+  DEFAULT_VAULT_LOCK_TIMEOUT_MS,
+  VAULT_WRITE_LOCK_NAME,
+  withVaultWriteLock,
+} from "./utils.js";
 
 const utilsUrl = pathToFileURL(fileURLToPath(new URL("./utils.ts", import.meta.url))).href;
 const ingestUrl = pathToFileURL(
@@ -25,6 +30,10 @@ describe("vault write lock two-process stale takeover (T29 step 10)", () => {
     dirs.push(dir);
     return dir;
   }
+
+  it("default wait timeout is strictly longer than default stale threshold", () => {
+    expect(DEFAULT_VAULT_LOCK_TIMEOUT_MS).toBeGreaterThan(DEFAULT_VAULT_LOCK_STALE_MS);
+  });
 
   it("reclaims .clawql-vault-write.lock when Server 1 is SIGKILLed mid-save so Server 2 saves cleanly", async () => {
     const vault = await freshVault();
@@ -129,6 +138,77 @@ describe("vault write lock two-process stale takeover (T29 step 10)", () => {
     await expect(stat(join(vault, "memory.db"))).resolves.toBeTruthy();
     await expect(access(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
   }, 30_000);
+
+  it("reclaims an old lock with the SAME hostname and SAME live PID (container restart PID-reuse deadlock)", async () => {
+    const vault = await freshVault();
+    const lockPath = join(vault, VAULT_WRITE_LOCK_NAME);
+    const oneHourAgo = Date.now() - 60 * 60 * 1000;
+
+    await writeFile(
+      lockPath,
+      `${JSON.stringify({ pid: process.pid, host: hostname(), acquiredAt: oneHourAgo })}\n`,
+      "utf8"
+    );
+    const oldTime = new Date(oneHourAgo);
+    await utimes(lockPath, oldTime, oldTime);
+
+    let entered = false;
+    await withVaultWriteLock(
+      vault,
+      async () => {
+        entered = true;
+      },
+      { staleMs: 200, timeoutMs: 3_000, pollMs: 20 }
+    );
+
+    expect(entered).toBe(true);
+    await expect(access(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("concurrent waiters racing to reclaim a stale lock never delete each other's newly acquired lock", async () => {
+    const vault = await freshVault();
+    const lockPath = join(vault, VAULT_WRITE_LOCK_NAME);
+    const oneHourAgo = Date.now() - 60 * 60 * 1000;
+
+    await writeFile(
+      lockPath,
+      `${JSON.stringify({ pid: process.pid, host: hostname(), acquiredAt: oneHourAgo })}\n`,
+      "utf8"
+    );
+    const oldTime = new Date(oneHourAgo);
+    await utimes(lockPath, oldTime, oldTime);
+
+    let active = 0;
+    let maxActive = 0;
+    let completed = 0;
+    let lockVanishedWhileHeld = false;
+
+    const waiters = Array.from({ length: 6 }, () =>
+      withVaultWriteLock(
+        vault,
+        async () => {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          const before = await stat(lockPath).catch(() => null);
+          await new Promise((r) => setTimeout(r, 40));
+          const after = await stat(lockPath).catch(() => null);
+          if (!before || !after || before.ino !== after.ino) {
+            lockVanishedWhileHeld = true;
+          }
+          completed += 1;
+          active -= 1;
+        },
+        { staleMs: 200, timeoutMs: 5_000, pollMs: 10 }
+      )
+    );
+
+    await Promise.all(waiters);
+    expect(completed).toBe(6);
+    expect(maxActive).toBe(1);
+    expect(lockVanishedWhileHeld).toBe(false);
+    await expect(access(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(access(`${lockPath}.reclaim.lock`)).rejects.toMatchObject({ code: "ENOENT" });
+  });
 
   it("reclaims a stale lock left by a different host on a shared volume once staleMs elapses", async () => {
     const vault = await freshVault();
