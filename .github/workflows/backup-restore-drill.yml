@@ -19,6 +19,8 @@ on:
       - "scripts/ops/backup-restore-from-bucket.sh"
       - "scripts/ops/backup-minio-docker-e2e.sh"
       - "scripts/ops/check-postgres-pitr.sh"
+      - "scripts/ops/postgres-roles-dump.mjs"
+      - "scripts/ops/postgres-roles-dump.test.mjs"
       - "scripts/ops/verify-backup-bucket-lock.mjs"
       - "scripts/ops/apply-erasure-tombstones.ts"
       - "scripts/ops/apply-erasure-tombstones.mjs"
@@ -120,7 +122,7 @@ jobs:
 
       - name: Run backup crypto and tombstone unit tests
         run: |
-          node --test scripts/ops/backup-bundle-crypto.test.mjs
+          node --test scripts/ops/backup-bundle-crypto.test.mjs scripts/ops/postgres-roles-dump.test.mjs
           npx vitest run \
             packages/clawql-core/src/utils/backup-erasure-tombstones.test.ts \
             packages/clawql-core/src/utils/backup-object-store.test.ts \

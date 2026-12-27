@@ -15,7 +15,11 @@
 {{- end -}}
 {{- $pgSecret := $backups.postgresDumpUrlExistingSecret | default dict -}}
 {{- if not (trim ($pgSecret.name | default "")) -}}
-{{- fail "backups.enabled=true requires backups.postgresDumpUrlExistingSecret.name (read-only backup Postgres URL via secretKeyRef)" -}}
+{{- fail "backups.enabled=true requires backups.postgresDumpUrlExistingSecret.name (non-superuser BYPASSRLS backup Postgres URL via secretKeyRef)" -}}
+{{- end -}}
+{{- $destCredsSecret := trim ($backups.destinationCredentialsExistingSecret | default "") -}}
+{{- if not $destCredsSecret -}}
+{{- fail "backups.enabled=true requires backups.destinationCredentialsExistingSecret (S3/R2 bucket credentials Secret loaded on console, gateway, and backup CronJob)" -}}
 {{- end -}}
 {{- $managed := (.Values.dashboard | default dict).managed | default dict -}}
 {{- $homeMount := trim (((.Values.dashboard | default dict).home | default dict).mountPath | default "/app/.clawql") | trimSuffix "/" -}}
@@ -30,6 +34,10 @@
 {{- $tombClaim := trim ($backups.erasureTombstonesExistingClaim | default ($managed.erasureTombstonesExistingClaim | default "")) -}}
 {{- if not $tombClaim -}}
 {{- fail "backups.enabled=true requires a permanent volume for erasure tombstones (set backups.erasureTombstonesExistingClaim or dashboard.managed.erasureTombstonesExistingClaim)" -}}
+{{- end -}}
+{{- $tombAccessMode := trim ($backups.erasureTombstonesClaimAccessMode | default ($managed.erasureTombstonesClaimAccessMode | default "ReadWriteMany")) -}}
+{{- if ne $tombAccessMode "ReadWriteMany" -}}
+{{- fail (printf "backups.enabled=true requires erasureTombstonesClaimAccessMode=ReadWriteMany (RWX) because console, gateway, and backup CronJob share this PVC across nodes (got %q)" $tombAccessMode) -}}
 {{- end -}}
 {{- $retentionDays := int ($backups.retentionDays | default 35) -}}
 {{- if lt $retentionDays 1 -}}

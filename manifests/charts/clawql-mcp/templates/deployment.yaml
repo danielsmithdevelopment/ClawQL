@@ -530,6 +530,34 @@ spec:
             {{- $gwTombPath := trim ($dashManaged.erasureTombstonesPath | default ((.Values.backups | default dict).erasureTombstonesPath | default "")) }}
             - name: CLAWQL_ERASURE_TOMBSTONES_PATH
               value: {{ $gwTombPath | quote }}
+            {{- $gwBackups := .Values.backups | default dict }}
+            {{- if ($gwBackups.enabled | default false) }}
+            {{- $gwBackupBucket := trim ($gwBackups.bucket | default "") }}
+            {{- $gwBackupDest := trim ($gwBackups.destination | default "") }}
+            {{- if and (not $gwBackupBucket) $gwBackupDest }}
+            {{- $gwBackupBucket = index (splitList "/" (trimPrefix "s3://" (trimPrefix "r2://" $gwBackupDest))) 0 }}
+            {{- end }}
+            {{- $gwBackupEncSecret := $gwBackups.encryptionKeyExistingSecret | default dict }}
+            - name: CLAWQL_BACKUPS_ENABLED
+              value: "1"
+            - name: CLAWQL_BACKUP_BUCKET
+              value: {{ $gwBackupBucket | quote }}
+            {{- if trim ($gwBackups.endpoint | default "") }}
+            - name: CLAWQL_BACKUP_ENDPOINT
+              value: {{ $gwBackups.endpoint | quote }}
+            {{- end }}
+            - name: CLAWQL_BACKUP_REGION
+              value: {{ ($gwBackups.region | default "us-east-1") | quote }}
+            - name: CLAWQL_BACKUP_PREFIX
+              value: {{ ($gwBackups.prefix | default "clawql-backups") | quote }}
+            - name: CLAWQL_BACKUP_LOCK_PROVIDER
+              value: {{ ($gwBackups.lockProvider | default "auto") | quote }}
+            - name: CLAWQL_BACKUP_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $gwBackupEncSecret.name | quote }}
+                  key: {{ ($gwBackupEncSecret.key | default "backupEncryptionKey") | quote }}
+            {{- end }}
             - name: CLAWQL_HOSTED_BILLING
               value: "1"
             {{- $gwNatsUrl := trim ($dashManaged.natsUrl | default "") }}
@@ -590,7 +618,9 @@ spec:
           {{- if and .Values.secretSourcing.requireVaultBackedSecrets (not .Values.envFromSecret) (eq (len .Values.envFromSecrets) 0) (not $chartDocPipelineAuthSecret) (not $idpSecretManaged) }}
           {{- fail "secretSourcing.requireVaultBackedSecrets=true requires envFromSecret or envFromSecrets (Vault-synced Kubernetes Secret names)." }}
           {{- end }}
-          {{- if or $chartDocPipelineAuthSecret $idpSecretManaged .Values.envFromSecret (gt (len .Values.envFromSecrets) 0) }}
+          {{- $gwBackupsCreds := trim (((.Values.backups | default dict).destinationCredentialsExistingSecret) | default "") }}
+          {{- $gwBackupsOn := ((.Values.backups | default dict).enabled | default false) }}
+          {{- if or $chartDocPipelineAuthSecret $idpSecretManaged .Values.envFromSecret (gt (len .Values.envFromSecrets) 0) (and $gwBackupsOn (ne $gwBackupsCreds "")) }}
           envFrom:
             {{- if $chartDocPipelineAuthSecret }}
             - secretRef:
@@ -607,6 +637,10 @@ spec:
             {{- range .Values.envFromSecrets }}
             - secretRef:
                 name: {{ . | quote }}
+            {{- end }}
+            {{- if and $gwBackupsOn (ne $gwBackupsCreds "") }}
+            - secretRef:
+                name: {{ $gwBackupsCreds | quote }}
             {{- end }}
           {{- end }}
           startupProbe:

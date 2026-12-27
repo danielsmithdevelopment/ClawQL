@@ -148,6 +148,8 @@ must_fail_managed "CLAWQL_ERASURE_TOMBSTONES_PATH inside CLAWQL_HOME" \
   --set dashboard.managed.erasureTombstonesPath="/app/.clawql/.clawql/erasure-tombstones.json"
 must_fail_managed "missing erasureTombstonesExistingClaim" \
   --set dashboard.managed.erasureTombstonesExistingClaim=""
+must_fail_managed "erasureTombstonesClaimAccessMode is ReadWriteOnce (must be ReadWriteMany)" \
+  --set dashboard.managed.erasureTombstonesClaimAccessMode=ReadWriteOnce
 must_fail_managed "extraEnv overrides CLAWQL_ERASURE_TOMBSTONES_PATH" \
   --set "dashboard.extraEnv[0].name=CLAWQL_ERASURE_TOMBSTONES_PATH" \
   --set "dashboard.extraEnv[0].value=/app/.clawql/bad.json"

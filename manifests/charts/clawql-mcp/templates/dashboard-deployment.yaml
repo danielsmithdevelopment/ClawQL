@@ -86,14 +86,18 @@
 {{- if not $tombClaimCheck -}}
 {{- fail "dashboard managed profile refuses to start: erasure tombstones must use a permanent volume (set dashboard.managed.erasureTombstonesExistingClaim)" -}}
 {{- end -}}
+{{- $tombAccessMode := trim ($managed.erasureTombstonesClaimAccessMode | default ((.Values.backups | default dict).erasureTombstonesClaimAccessMode | default "ReadWriteMany")) -}}
+{{- if ne $tombAccessMode "ReadWriteMany" -}}
+{{- fail (printf "dashboard managed profile refuses to start: erasure tombstones PVC must use ReadWriteMany (RWX) because console, gateway, and backup CronJob mount it across nodes (got %q)" $tombAccessMode) -}}
+{{- end -}}
 {{- $vaultAddr := include "clawql-mcp.dashboardManagedVaultAddr" . -}}
 {{- $vaultParsed := urlParse $vaultAddr -}}
 {{- $vaultHost := $vaultParsed.hostname | default "" | lower -}}
 {{- if or (not $vaultHost) (eq $vaultHost "127.0.0.1") (eq $vaultHost "localhost") (eq $vaultHost "::1") -}}
 {{- fail "dashboard managed profile refuses to start: Vault address must not be empty or loopback" -}}
 {{- end -}}
-{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" -}}
-{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" "CLAWQL_ERASURE_TOMBSTONES_PATH" -}}
+{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" "CLAWQL_BACKUP_ENCRYPTION_KEY" "CLAWQL_BACKUP_SECRET_ACCESS_KEY" -}}
+{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" "CLAWQL_ERASURE_TOMBSTONES_PATH" "CLAWQL_BACKUPS_ENABLED" "CLAWQL_BACKUP_BUCKET" -}}
 {{- range (.Values.dashboard.extraEnv | default list) -}}
 {{- if has .name $secretEnvNames -}}
 {{- fail (printf "dashboard managed profile refuses plaintext extraEnv %s; use secretKeyRef" .name) -}}
@@ -271,6 +275,34 @@ spec:
             {{- $tombstonesEnvPath := trim ($managed.erasureTombstonesPath | default ((.Values.backups | default dict).erasureTombstonesPath | default "")) }}
             - name: CLAWQL_ERASURE_TOMBSTONES_PATH
               value: {{ $tombstonesEnvPath | quote }}
+            {{- $dashBackups := .Values.backups | default dict }}
+            {{- if ($dashBackups.enabled | default false) }}
+            {{- $dashBackupBucket := trim ($dashBackups.bucket | default "") }}
+            {{- $dashBackupDest := trim ($dashBackups.destination | default "") }}
+            {{- if and (not $dashBackupBucket) $dashBackupDest }}
+            {{- $dashBackupBucket = index (splitList "/" (trimPrefix "s3://" (trimPrefix "r2://" $dashBackupDest))) 0 }}
+            {{- end }}
+            {{- $dashBackupEncSecret := $dashBackups.encryptionKeyExistingSecret | default dict }}
+            - name: CLAWQL_BACKUPS_ENABLED
+              value: "1"
+            - name: CLAWQL_BACKUP_BUCKET
+              value: {{ $dashBackupBucket | quote }}
+            {{- if trim ($dashBackups.endpoint | default "") }}
+            - name: CLAWQL_BACKUP_ENDPOINT
+              value: {{ $dashBackups.endpoint | quote }}
+            {{- end }}
+            - name: CLAWQL_BACKUP_REGION
+              value: {{ ($dashBackups.region | default "us-east-1") | quote }}
+            - name: CLAWQL_BACKUP_PREFIX
+              value: {{ ($dashBackups.prefix | default "clawql-backups") | quote }}
+            - name: CLAWQL_BACKUP_LOCK_PROVIDER
+              value: {{ ($dashBackups.lockProvider | default "auto") | quote }}
+            - name: CLAWQL_BACKUP_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dashBackupEncSecret.name | quote }}
+                  key: {{ ($dashBackupEncSecret.key | default "backupEncryptionKey") | quote }}
+            {{- end }}
             {{- $managedGw := trim ($managed.managedGatewayUrl | default "") }}
             {{- if not $managedGw }}
             {{- if .Values.managedGateway.enabled }}
@@ -381,6 +413,12 @@ spec:
             {{- with .Values.dashboard.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- $dashBackupsEnvFrom := .Values.backups | default dict }}
+          {{- if and ($dashBackupsEnvFrom.enabled | default false) (trim ($dashBackupsEnvFrom.destinationCredentialsExistingSecret | default "")) }}
+          envFrom:
+            - secretRef:
+                name: {{ $dashBackupsEnvFrom.destinationCredentialsExistingSecret | quote }}
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.dashboard.service.targetPort | int }}

@@ -57,9 +57,12 @@ dashboard:
       privateKey: privateKey
       subjectKey: subject
     # T32: out-of-band erasure tombstones store (must live outside CLAWQL_HOME).
+    # Console, gateway, and the daily backup CronJob all mount this PVC, so the
+    # cluster PVC MUST use ReadWriteMany (RWX, e.g. EFS/Filestore/Azure Files/CephFS).
     erasureTombstonesPath: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json"
     erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
     erasureTombstonesExistingClaim: ""
+    erasureTombstonesClaimAccessMode: "ReadWriteMany"
 # Console image runs as 1000. Managed mode requires the gateway to use the
 # same runAsUser, runAsGroup, and fsGroup so 0600 CLAWQL_HOME files are shared.
 # Do not loosen those file modes.

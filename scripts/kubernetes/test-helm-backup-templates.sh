@@ -68,6 +68,7 @@ must_fail_backup() {
       --set backups.bucket=clawql-backups-test \
       --set backups.encryptionKeyExistingSecret.name=clawql-backup-secrets \
       --set backups.postgresDumpUrlExistingSecret.name=clawql-backup-secrets \
+      --set backups.destinationCredentialsExistingSecret=clawql-backup-s3-creds \
       "$@" 2>&1
   )"; then
     echo "FAIL: expected backup render to fail (${desc})" >&2
@@ -84,6 +85,8 @@ must_fail_backup "missing encryptionKeyExistingSecret.name" \
   --set backups.encryptionKeyExistingSecret.name=""
 must_fail_backup "missing postgresDumpUrlExistingSecret.name" \
   --set backups.postgresDumpUrlExistingSecret.name=""
+must_fail_backup "missing destinationCredentialsExistingSecret" \
+  --set backups.destinationCredentialsExistingSecret=""
 must_fail_backup "missing erasureTombstonesPath" \
   --set dashboard.managed.erasureTombstonesPath="" \
   --set backups.erasureTombstonesPath=""
@@ -92,6 +95,9 @@ must_fail_backup "erasureTombstonesPath inside CLAWQL_HOME" \
 must_fail_backup "missing erasureTombstonesExistingClaim" \
   --set dashboard.managed.erasureTombstonesExistingClaim="" \
   --set backups.erasureTombstonesExistingClaim=""
+must_fail_backup "erasureTombstonesClaimAccessMode is ReadWriteOnce (must be ReadWriteMany)" \
+  --set dashboard.managed.erasureTombstonesClaimAccessMode=ReadWriteOnce \
+  --set backups.erasureTombstonesClaimAccessMode=ReadWriteOnce
 must_fail_backup "invalid backups.image.digest" \
   --set-string backups.image.digest="sha256:not-a-valid-digest"
 
@@ -152,7 +158,26 @@ vols = {v["name"]: v for v in pod_spec["volumes"]}
 assert vols["erasure-tombstones"]["persistentVolumeClaim"]["claimName"] == "clawql-erasure-tombstones"
 assert c["securityContext"]["runAsNonRoot"] is True
 assert c["securityContext"]["allowPrivilegeEscalation"] is False
-print("OK: daily backup CronJob digest image, permanent tombstones PVC, bucket env, PITR/immutable guards, and securityContext verified")
+
+# Verify BOTH console AND gateway Deployments receive CLAWQL_BACKUPS_ENABLED=1,
+# CLAWQL_BACKUP_BUCKET, CLAWQL_BACKUP_ENCRYPTION_KEY (secretKeyRef), and bucket credentials envFrom!
+deployments = [d for d in docs if d.get("kind") == "Deployment"]
+console_deps = [d for d in deployments if d["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "dashboard"]
+gateway_deps = [d for d in deployments if d["metadata"]["name"] == "clawql-mcp-http"]
+assert len(console_deps) == 1, f"expected 1 console Deployment, got {len(console_deps)}"
+assert len(gateway_deps) == 1, f"expected 1 gateway Deployment, got {len(gateway_deps)}"
+
+for label, dep in [("console", console_deps[0]), ("gateway", gateway_deps[0])]:
+    ctr = dep["spec"]["template"]["spec"]["containers"][0]
+    d_env = {e["name"]: e for e in ctr["env"]}
+    assert d_env["CLAWQL_BACKUPS_ENABLED"]["value"] == "1", f"{label} missing CLAWQL_BACKUPS_ENABLED=1"
+    assert d_env["CLAWQL_BACKUP_BUCKET"]["value"] == "clawql-backups-prod", f"{label} missing CLAWQL_BACKUP_BUCKET"
+    assert d_env["CLAWQL_BACKUP_PREFIX"]["value"] == "clawql-backups", f"{label} missing CLAWQL_BACKUP_PREFIX"
+    assert "secretKeyRef" in d_env["CLAWQL_BACKUP_ENCRYPTION_KEY"]["valueFrom"], f"{label} missing CLAWQL_BACKUP_ENCRYPTION_KEY secretKeyRef"
+    env_from_names = [ef["secretRef"]["name"] for ef in ctr.get("envFrom", []) if "secretRef" in ef]
+    assert "clawql-backup-s3-creds" in env_from_names, f"{label} missing bucket credentials secretRef in envFrom: {env_from_names}"
+
+print("OK: daily backup CronJob + console & gateway bucket env/secrets + RWX tombstones PVC verified")
 PY
 
 echo "helm-backup-template-tests OK"
