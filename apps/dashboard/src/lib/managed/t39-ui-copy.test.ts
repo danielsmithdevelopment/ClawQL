@@ -108,7 +108,7 @@ function isNonCustomerLiteralContext(stripped: string, quoteStart: number, text:
   if (/process\.env\[?\s*$/.test(before)) return true;
   if (/(?:===|!==|case)\s*$/.test(before)) return true;
   if (/^\/[a-z0-9/_-]*$/i.test(text.trim())) return true;
-  if (/^[a-z0-9-]+(?:-[a-z0-9-]+)+$/.test(text.trim())) return true;
+  if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(text.trim())) return true;
   return false;
 }
 
