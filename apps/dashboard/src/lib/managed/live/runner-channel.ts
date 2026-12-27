@@ -45,6 +45,7 @@ import {
   RunnerStoreError,
   type RunnerRecord,
 } from "@/lib/managed/live/runners";
+import { persistRunnerHostedCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import {
   rememberRunnerControlResultEffect,
   sweepExpiredControlResultsEffect,
@@ -1173,6 +1174,27 @@ const applyOneEventEffect = (input: {
       );
       ensureRunnerExpirySweeperStarted(input.env ?? process.env);
       return;
+    }
+    if (event.type === "checkpoint.created") {
+      yield* persistRunnerHostedCheckpointEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        checkpointId: event.checkpointId,
+        messageId: event.messageId,
+        changesTruncated: event.changesTruncated,
+        untrackedTruncated: event.untrackedTruncated,
+        skippedPaths: event.skippedPaths,
+        at: input.envelope.at,
+        env: input.env,
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            })
+        )
+      );
     }
     if (event.type === "message.delta") {
       yield* noteAgentChatDeltaEffect({

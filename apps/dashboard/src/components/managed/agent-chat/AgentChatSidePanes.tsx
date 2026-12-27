@@ -328,7 +328,8 @@ export function AgentChatSidePanes() {
                   />
                   Person edits only
                 </label>
-                {(checkpointView !== "latest" || selected?.checkpointRef) && !selectedRunning ? (
+                {(checkpointView !== "latest" || Boolean(selected?.checkpointRef?.trim())) &&
+                !selectedRunning ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -337,7 +338,7 @@ export function AgentChatSidePanes() {
                     disabled={busy}
                     onClick={() => void onRevertTurn()}
                   >
-                    Revert text changes
+                    Rewind to here
                   </Button>
                 ) : null}
               </div>

@@ -50,6 +50,7 @@ import {
 } from "@/lib/managed/agent-chat-actions";
 import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 import {
+  HostedExecutionBlockedError,
   hostedExecutionBlockedBody,
   isHostedExecutionBlocked,
 } from "@/lib/managed/live/hosted-execution-guard";
@@ -134,10 +135,7 @@ export async function GET(req: Request) {
   const includeArchived = url.searchParams.get("includeArchived") === "1";
   const guestLinks = url.searchParams.get("guestLinks") === "1";
   const hostedBlocked = isHostedExecutionBlocked(process.env);
-  if (
-    hostedBlocked &&
-    (browser || browserFrame || diffScopeRaw === "branch" || diffScopeRaw === "unstaged")
-  ) {
+  if (hostedBlocked && (browser || browserFrame)) {
     return hostedExecutionBlockedResponse();
   }
   await ensureDefaultAgentChatRunner(process.env);
@@ -298,9 +296,20 @@ export async function GET(req: Request) {
         hideWhitespace,
         personOnly,
         orgId: auth.session.orgId,
+        actorUserId: auth.session.userId,
       })
     );
     if (exit._tag === "Failure") {
+      const first = firstEffectFailureError(exit.cause);
+      if (first instanceof HostedExecutionBlockedError) {
+        return hostedExecutionBlockedResponse();
+      }
+      if (first instanceof RunnerControlError) {
+        return NextResponse.json(
+          { error: first.message, ...(first.code ? { code: first.code } : {}) },
+          { status: first.status }
+        );
+      }
       return NextResponse.json(
         { error: "Could not load diff", detail: effectExitFailureMessage(exit) },
         { status: 500 }

@@ -473,6 +473,16 @@ export type ManagedAgentChatSession = {
     readonly decidedAt?: string | null;
     readonly delivery?: "sent" | "applied" | null;
   } | null;
+  readonly pendingGitConfigChange?: {
+    readonly reason: string;
+    readonly pendingConfigHash: string;
+    readonly changedSettings: readonly {
+      readonly key: string;
+      readonly before: string | null;
+      readonly after: string | null;
+    }[];
+    readonly detectedAt: string;
+  } | null;
   readonly workspaceLabel?: string | null;
   readonly activity?: readonly ManagedAgentChatActivity[];
   readonly changes?: readonly ManagedAgentChatChange[];
@@ -925,6 +935,30 @@ export async function writeManagedAgentChatWorkspaceFile(input: {
   return {
     path: body.file?.path ?? input.path,
     contentHash: body.file?.contentHash ?? "",
+  };
+}
+
+export async function acceptManagedAgentChatGitConfig(input: {
+  sessionId: string;
+  expectedConfigHash: string;
+}): Promise<{
+  readonly session: ManagedAgentChatSession;
+  readonly acceptedKeys: readonly string[];
+  readonly configHash: string;
+}> {
+  const body = (await postAgentChatJson({
+    action: "accept_git_config",
+    sessionId: input.sessionId,
+    expectedConfigHash: input.expectedConfigHash,
+  })) as {
+    session: ManagedAgentChatSession;
+    acceptedKeys?: readonly string[];
+    configHash?: string;
+  };
+  return {
+    session: body.session,
+    acceptedKeys: body.acceptedKeys ?? [],
+    configHash: body.configHash ?? input.expectedConfigHash,
   };
 }
 
@@ -1524,6 +1558,42 @@ export async function recordManagedAgentChatLocalFailure(input: {
     throw new Error(body.error || `Could not record the local failure (${res.status})`);
   }
   return { session: body.session, source: "live" };
+}
+
+export type ManagedAgentChatRevertPreviewFile = {
+  readonly path: string;
+  readonly action: "restore" | "delete";
+};
+
+export type ManagedAgentChatRevertPreview = {
+  readonly checkpointId: string;
+  readonly files: readonly ManagedAgentChatRevertPreviewFile[];
+  readonly truncated: boolean;
+  readonly untrackedTruncated: boolean;
+  readonly skippedPaths: readonly string[];
+  readonly warning: string | null;
+};
+
+export async function previewRevertManagedAgentChatTurn(input: {
+  sessionId: string;
+  checkpointRef: string;
+}): Promise<{
+  preview: ManagedAgentChatRevertPreview;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "preview_revert_turn", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    preview?: ManagedAgentChatRevertPreview;
+    error?: string;
+  };
+  if (!res.ok || !body.preview) {
+    throw new Error(body.error || `Could not preview rewind (${res.status})`);
+  }
+  return { preview: body.preview, source: "live" };
 }
 
 export async function revertManagedAgentChatTurn(input: {

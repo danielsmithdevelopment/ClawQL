@@ -1,7 +1,7 @@
 /** Agent Chat GET queries and POST actions that hosted servers refuse. */
 export const HOSTED_EXECUTION_BLOCKED_ROUTE_ACTIONS = {
   getQueries: ["browser", "browserFrame"] as const,
-  getDiffScopes: ["branch", "unstaged"] as const,
+  getDiffScopes: [] as const,
   postActions: [
     "pty_status",
     "pty_decide",
@@ -16,7 +16,5 @@ export const HOSTED_EXECUTION_BLOCKED_ROUTE_ACTIONS = {
     "run_workspace_command",
     "ensure_repository_base",
     "evict_repository_base",
-    "revert_turn",
-    "open_pull_request",
   ] as const,
 } as const;

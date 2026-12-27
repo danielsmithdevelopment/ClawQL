@@ -26,6 +26,7 @@ type ThreadSnapshot = {
   readonly status: string | null;
   readonly reason: string | null;
   readonly pendingPermission: unknown;
+  readonly pendingGitConfigChange: unknown;
   readonly activity: readonly AgentChatActivity[];
   readonly messages: readonly AgentChatMessage[];
   readonly partial: string | null;
@@ -142,6 +143,7 @@ export async function GET(req: Request) {
           status: session.status ?? null,
           reason: session.reason ?? null,
           pendingPermission: session.pendingPermission ?? null,
+          pendingGitConfigChange: session.pendingGitConfigChange ?? null,
           activity: session.activity ?? [],
           messages: session.messages ?? [],
           partial: partial?.text ?? null,
@@ -176,6 +178,12 @@ export async function GET(req: Request) {
           JSON.stringify(current.pendingPermission) !== JSON.stringify(previous.pendingPermission)
         ) {
           delta.pendingPermission = current.pendingPermission;
+        }
+        if (
+          JSON.stringify(current.pendingGitConfigChange) !==
+          JSON.stringify(previous.pendingGitConfigChange)
+        ) {
+          delta.pendingGitConfigChange = current.pendingGitConfigChange;
         }
         if (current.partial !== previous.partial) delta.partial = current.partial;
         if (messages.appended.length > 0) delta.messagesAppended = messages.appended;

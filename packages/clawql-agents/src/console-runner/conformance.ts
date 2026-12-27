@@ -290,6 +290,54 @@ export const CONFORMANCE_FIXTURES: readonly ConformanceFixture[] = [
       },
     },
   },
+  {
+    name: "console control.invoke git.accept_config",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "console_to_runner",
+      sessionId: "sess_demo",
+      seq: 15,
+      at: "2026-12-18T00:00:15.000Z",
+      event: {
+        type: "control.invoke",
+        requestId: "ctrl_3123456789abcdef",
+        ownerUserId: "user_owner",
+        command: {
+          kind: "git.accept_config",
+          expectedConfigHash: "b".repeat(64),
+        },
+      },
+    },
+  },
+  {
+    name: "runner git.config_refused",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId: "sess_demo",
+      seq: 16,
+      at: "2026-12-18T00:00:16.000Z",
+      event: {
+        type: "git.config_refused",
+        reason: "Refused git outside the sandbox: local git config changed (core.askpass).",
+        pendingConfigHash: "b".repeat(64),
+        changedSettings: [{ key: "core.askpass", before: null, after: "/tmp/askpass.sh" }],
+      },
+    },
+  },
+  {
+    name: "runner git.config_cleared",
+    envelope: {
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId: "sess_demo",
+      seq: 17,
+      at: "2026-12-18T00:00:17.000Z",
+      event: {
+        type: "git.config_cleared",
+      },
+    },
+  },
 ];
 
 /** Encode → JSON → decode must preserve the fixture envelope. */

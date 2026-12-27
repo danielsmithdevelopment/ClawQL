@@ -225,6 +225,19 @@ export type AgentChatPendingPermission = {
   readonly delivery?: "sent" | "applied" | null;
 };
 
+export type AgentChatPendingGitConfigSetting = {
+  readonly key: string;
+  readonly before: string | null;
+  readonly after: string | null;
+};
+
+export type AgentChatPendingGitConfigChange = {
+  readonly reason: string;
+  readonly pendingConfigHash: string;
+  readonly changedSettings: readonly AgentChatPendingGitConfigSetting[];
+  readonly detectedAt: string;
+};
+
 export type AgentChatBrowserCapture = {
   readonly id: string;
   readonly at: string;
@@ -310,6 +323,8 @@ export type AgentChatSession = {
   readonly turnStopRequestedAt?: string | null;
   /** T15 step 5: sources for an in-flight async turn (mesh local handoff or remote runner) until the reply lands. */
   readonly pendingTurnSources?: readonly TurnSource[] | null;
+  /** T11 safe-git: pending local git config change awaiting explicit thread-owner acceptance. */
+  readonly pendingGitConfigChange?: AgentChatPendingGitConfigChange | null;
 };
 
 type JournalFile = {
@@ -589,6 +604,35 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     keySource: row.keySource === "org" ? "org" : null,
     turnStopRequestedAt: normalizeOptionalString(row.turnStopRequestedAt),
     pendingTurnSources: normalizeTurnSources(row.pendingTurnSources) ?? null,
+    pendingGitConfigChange: normalizePendingGitConfigChange(row.pendingGitConfigChange),
+  };
+}
+
+function normalizePendingGitConfigChange(raw: unknown): AgentChatPendingGitConfigChange | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  const pendingConfigHash =
+    typeof row.pendingConfigHash === "string" ? row.pendingConfigHash.trim() : "";
+  if (!pendingConfigHash) return null;
+  const changedSettings: AgentChatPendingGitConfigSetting[] = [];
+  if (Array.isArray(row.changedSettings)) {
+    for (const item of row.changedSettings) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const entry = item as Record<string, unknown>;
+      if (typeof entry.key !== "string" || !entry.key.trim()) continue;
+      changedSettings.push({
+        key: entry.key.trim(),
+        before: typeof entry.before === "string" ? entry.before : null,
+        after: typeof entry.after === "string" ? entry.after : null,
+      });
+    }
+  }
+  return {
+    reason: typeof row.reason === "string" ? row.reason : "Local git config changed.",
+    pendingConfigHash,
+    changedSettings,
+    detectedAt:
+      typeof row.detectedAt === "string" && row.detectedAt.trim() ? row.detectedAt : nowIso(),
   };
 }
 

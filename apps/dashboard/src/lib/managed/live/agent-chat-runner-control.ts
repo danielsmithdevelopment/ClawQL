@@ -15,13 +15,19 @@ import {
   newControlRequestId,
   type ConsoleToRunnerEnvelope,
   type ConsoleToRunnerEvent,
+  type GitAcceptConfigResult,
   type RunnerControlCommand,
+  type RunnerControlGitConfigRefusal,
 } from "clawql-agents";
 import { Effect } from "effect";
 
 import { takeRunnerControlResultEffect } from "@/lib/managed/live/agent-chat-runner-control-store";
 import {
+  appendAgentChatActivity,
   getAgentChatSessionEffect,
+  mutateAgentChatJournalEffect,
+  normalizeAgentChatChange,
+  replaceAgentChatSession,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import {
@@ -37,11 +43,49 @@ export type RunnerControlErrorStatus = 400 | 403 | 404 | 409 | 503;
 export class RunnerControlError extends Error {
   readonly status: RunnerControlErrorStatus;
   readonly code?: string;
-  constructor(status: RunnerControlErrorStatus, message: string, code?: string) {
+  readonly gitConfigRefused?: RunnerControlGitConfigRefusal;
+  constructor(
+    status: RunnerControlErrorStatus,
+    message: string,
+    code?: string,
+    gitConfigRefused?: RunnerControlGitConfigRefusal
+  ) {
     super(message);
     this.name = "RunnerControlError";
     this.status = status;
     this.code = code;
+    this.gitConfigRefused = gitConfigRefused;
+  }
+}
+
+function parseGitConfigRefusalFromControlPayload(
+  payloadJson: string | null | undefined
+): RunnerControlGitConfigRefusal | null {
+  if (!payloadJson) return null;
+  try {
+    const parsed = JSON.parse(payloadJson) as { gitConfigRefused?: unknown };
+    const raw = parsed?.gitConfigRefused;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const row = raw as Record<string, unknown>;
+    const pendingConfigHash =
+      typeof row.pendingConfigHash === "string" ? row.pendingConfigHash.trim() : "";
+    if (!pendingConfigHash || !Array.isArray(row.changedSettings)) return null;
+    const changedSettings = row.changedSettings
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object")
+      .filter((item) => typeof item.key === "string" && item.key.trim() !== "")
+      .map((item) => ({
+        key: (item.key as string).trim(),
+        before: typeof item.before === "string" ? item.before : null,
+        after: typeof item.after === "string" ? item.after : null,
+      }));
+    if (changedSettings.length === 0) return null;
+    return {
+      reason: typeof row.reason === "string" ? row.reason : "Local git config changed.",
+      pendingConfigHash,
+      changedSettings,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -75,6 +119,28 @@ const commandEnvelope = (
   at: new Date().toISOString(),
   event,
 });
+
+function requiredRunnerCapability(command: RunnerControlCommand): {
+  readonly key: "files" | "rewind" | "diffs" | "pullRequests";
+  readonly label: string;
+} | null {
+  switch (command.kind) {
+    case "checkpoint.preview":
+    case "checkpoint.rewind":
+      return { key: "rewind", label: "rewind" };
+    case "workspace.diff":
+      return { key: "diffs", label: "workspace diffs" };
+    case "pull_request.prepare":
+    case "pull_request.push":
+      return { key: "pullRequests", label: "pull requests" };
+    case "workspace.files.list":
+    case "workspace.file.read":
+    case "workspace.file.write":
+      return { key: "files", label: "workspace files" };
+    case "git.accept_config":
+      return null;
+  }
+}
 
 function runnerErrorStatus(message: string): RunnerControlErrorStatus {
   if (/only the thread owner/i.test(message)) return 403;
@@ -154,9 +220,10 @@ export const invokeRunnerControlEffect = (input: {
     if (runner.revokedAt || !isRunnerOnline(runner, new Date())) {
       return yield* Effect.fail(new RunnerControlError(409, "Your computer is offline."));
     }
-    if (runner.capabilities?.files !== true) {
+    const cap = requiredRunnerCapability(input.command);
+    if (cap && runner.capabilities?.[cap.key] !== true) {
       return yield* Effect.fail(
-        new RunnerControlError(409, "Update the runner on your computer to use workspace files.")
+        new RunnerControlError(409, `Update the runner on your computer to use ${cap.label}.`)
       );
     }
     const timeoutMs = input.timeoutMs ?? CONTROL_WAIT_TIMEOUT_MS;
@@ -201,6 +268,34 @@ export const invokeRunnerControlEffect = (input: {
       if (row) {
         if (!row.ok) {
           const message = row.error ?? "Control failed on your computer.";
+          const gitConfigRefused = parseGitConfigRefusalFromControlPayload(row.payloadJson);
+          if (gitConfigRefused) {
+            yield* mutateAgentChatJournalEffect({
+              orgId: input.orgId,
+              env,
+              mutate: (sessions) => {
+                const current = sessions.find((s) => s.id === session.id);
+                if (!current) return { sessions, result: null };
+                const next: AgentChatSession = {
+                  ...current,
+                  pendingGitConfigChange: {
+                    reason: gitConfigRefused.reason,
+                    pendingConfigHash: gitConfigRefused.pendingConfigHash,
+                    changedSettings: gitConfigRefused.changedSettings,
+                    detectedAt: new Date().toISOString(),
+                  },
+                  updatedAt: new Date().toISOString(),
+                };
+                return {
+                  sessions: replaceAgentChatSession(sessions, next),
+                  result: next,
+                };
+              },
+            }).pipe(Effect.orElseSucceed(() => null));
+            return yield* Effect.fail(
+              new RunnerControlError(409, message, "git_config_refused", gitConfigRefused)
+            );
+          }
           return yield* Effect.fail(new RunnerControlError(runnerErrorStatus(message), message));
         }
         if (row.payloadJson) {
@@ -230,3 +325,115 @@ export const loadSessionForRunnerControlEffect = (input: {
     orgId: input.orgId,
     env: input.env,
   });
+
+export const acceptAgentChatGitConfigEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly actorUserId: string;
+  readonly expectedConfigHash: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly timeoutMs?: number;
+  readonly pollIntervalMs?: number;
+}): Effect.Effect<
+  {
+    readonly session: AgentChatSession;
+    readonly acceptedKeys: readonly string[];
+    readonly configHash: string;
+  },
+  RunnerControlError
+> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const expectedConfigHash = input.expectedConfigHash.trim();
+    if (!expectedConfigHash) {
+      return yield* Effect.fail(
+        new RunnerControlError(400, "expectedConfigHash is required to accept git config changes.")
+      );
+    }
+    const session = yield* loadSessionForRunnerControlEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env,
+    }).pipe(Effect.mapError((err) => new RunnerControlError(503, err.message)));
+
+    const raw = (yield* invokeRunnerControlEffect({
+      orgId: input.orgId,
+      session,
+      actorUserId: input.actorUserId,
+      command: {
+        kind: "git.accept_config",
+        expectedConfigHash,
+      },
+      env,
+      timeoutMs: input.timeoutMs,
+      pollIntervalMs: input.pollIntervalMs,
+    })) as Partial<GitAcceptConfigResult> | null;
+
+    const acceptedKeys = Array.isArray(raw?.acceptedKeys)
+      ? raw.acceptedKeys.filter((item): item is string => typeof item === "string" && Boolean(item))
+      : [];
+    const configHash =
+      typeof raw?.configHash === "string" && raw.configHash.trim()
+        ? raw.configHash.trim()
+        : expectedConfigHash;
+    const refreshedChanges = Array.isArray(raw?.changes)
+      ? raw.changes.map((row) =>
+          normalizeAgentChatChange({
+            path: row.path,
+            status: row.status,
+            diff: row.diff,
+            authoredBy: "agent",
+          })
+        )
+      : null;
+
+    const updated = yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env,
+      mutate: (sessions) => {
+        const current = sessions.find((row) => row.id === input.sessionId);
+        if (!current) return { sessions, result: null };
+        const detail =
+          acceptedKeys.length > 0
+            ? `Thread owner accepted local git config changes (${acceptedKeys.join(", ")}).`
+            : "Thread owner accepted the updated local git config.";
+        const withActivity = appendAgentChatActivity(
+          current,
+          "status",
+          "Git config change accepted",
+          detail
+        );
+        const next: AgentChatSession = {
+          ...withActivity,
+          pendingGitConfigChange: null,
+          ...(refreshedChanges !== null ? { changes: refreshedChanges } : {}),
+          updatedAt: new Date().toISOString(),
+        };
+        return {
+          sessions: replaceAgentChatSession(sessions, next),
+          result: next,
+        };
+      },
+    }).pipe(Effect.mapError((err) => new RunnerControlError(503, err.message)));
+
+    if (!updated) {
+      return yield* Effect.fail(new RunnerControlError(404, "Session not found"));
+    }
+    return { session: updated, acceptedKeys, configHash };
+  });
+
+export async function acceptAgentChatGitConfig(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly actorUserId: string;
+  readonly expectedConfigHash: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly timeoutMs?: number;
+  readonly pollIntervalMs?: number;
+}): Promise<{
+  readonly session: AgentChatSession;
+  readonly acceptedKeys: readonly string[];
+  readonly configHash: string;
+}> {
+  return Effect.runPromise(acceptAgentChatGitConfigEffect(input));
+}

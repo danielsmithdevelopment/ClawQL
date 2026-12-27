@@ -15,7 +15,10 @@ import { getRunnerRecordEffect } from "@/lib/managed/live/runners";
 import {
   executeOpenAgentChatPullRequestEffect,
   parseOpenPullRequestArgs,
+  verifyOpenPullRequestApproval,
 } from "@/lib/managed/live/agent-chat-pr";
+import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
+import type { GithubFetch } from "@/lib/managed/live/agent-chat-github-api";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
 import {
   assertCanAccessAgentChatSessionEffect,
@@ -70,6 +73,9 @@ export const decideAgentChatPermissionEffect = (input: {
   readonly approvalProof?: { readonly method: "webauthn"; readonly response: unknown } | null;
   /** Set by the API route after WebAuthn / e2e proof verify (Track B3). */
   readonly approvalProofVerified?: boolean;
+  readonly fetchImpl?: GithubFetch;
+  readonly runnerTimeoutMs?: number;
+  readonly runnerPollIntervalMs?: number;
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
@@ -100,9 +106,15 @@ export const decideAgentChatPermissionEffect = (input: {
         env,
       }).pipe(Effect.mapError((err) => new Error(err.message)));
       const actorUserId = input.actorUserId?.trim() || "";
-      if (!runner || !actorUserId || runner.ownerUserId !== actorUserId) {
+      const threadOwner = current.createdByUserId?.trim() || "";
+      if (
+        !runner ||
+        !actorUserId ||
+        runner.ownerUserId !== actorUserId ||
+        (threadOwner && threadOwner !== actorUserId)
+      ) {
         return yield* Effect.fail(
-          new Error("Only the owner can approve an action on this computer")
+          new RunnerControlError(403, "Only the owner can approve an action on this computer")
         );
       }
     }
@@ -218,6 +230,110 @@ export const decideAgentChatPermissionEffect = (input: {
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       }).pipe(Effect.tapError(() => unclaim));
       wormEntryId = audited;
+    }
+
+    const openPrArgs = parseOpenPullRequestArgs(pending.argumentsJson);
+    const runnerPrHosted = isHostedExecutionBlocked(env) && Boolean(current.runnerId);
+    if (input.decision === "allow-once" && openPrArgs) {
+      yield* Effect.try({
+        try: () =>
+          verifyOpenPullRequestApproval({
+            approved: openPrArgs,
+            approvedDigest: pending.argumentDigest,
+            requireCommitPin: runnerPrHosted,
+            requireNonEmptyFiles: runnerPrHosted,
+          }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      }).pipe(Effect.tapError(() => unclaim));
+    }
+
+    if (runnerPrHosted && openPrArgs) {
+      const decidedAt = new Date().toISOString();
+      if (input.decision === "reject-once") {
+        void auditOrKeep({
+          orgId: input.orgId,
+          actor: input.actor,
+          action: "agent_chat.permission_decided",
+          outcome: auditOutcome,
+          tone: "warn",
+          env,
+        });
+        const decisionText =
+          `A person (${input.actor}) rejected this action` +
+          (pending.argumentDigest ? ` against ${pending.argumentDigest}.` : ".");
+        return yield* mutateAgentChatJournalEffect({
+          orgId: input.orgId,
+          env,
+          mutate: (rows) => {
+            const row = rows.find((session) => session.id === current.id) ?? current;
+            const next = appendAgentChatActivity(
+              appendAgentChatMessage(
+                {
+                  ...row,
+                  status: "idle" as const,
+                  reason: row.reason ?? "A person rejected this permission.",
+                  pendingPermission: null,
+                  lastPermissionDecision: {
+                    id: input.permissionId,
+                    decision: "reject-once",
+                    decidedBy: input.actor,
+                    decidedAt,
+                    argumentDigest: pending.argumentDigest,
+                  },
+                  updatedAt: decidedAt,
+                },
+                "system",
+                decisionText
+              ),
+              "status",
+              "Permission rejected",
+              decisionText,
+              {
+                policyDecision: {
+                  outcome: "blocked",
+                  ruleId: AGENT_CHAT_RULE.permissionReject,
+                },
+                wormEntryId,
+              }
+            );
+            return { sessions: replaceAgentChatSession(rows, next), result: next };
+          },
+        });
+      }
+
+      const executed = yield* executeOpenAgentChatPullRequestEffect({
+        session: current,
+        args: openPrArgs,
+        approvedDigest: pending.argumentDigest,
+        orgId: input.orgId,
+        actor: input.actor,
+        actorUserId: input.actorUserId,
+        env,
+        fetchImpl: input.fetchImpl,
+        runnerTimeoutMs: input.runnerTimeoutMs,
+        runnerPollIntervalMs: input.runnerPollIntervalMs,
+      }).pipe(Effect.tapError(() => unclaim));
+
+      return yield* mutateAgentChatJournalEffect({
+        orgId: input.orgId,
+        env,
+        mutate: (rows) => {
+          const row = rows.find((session) => session.id === executed.id) ?? executed;
+          const next: AgentChatSession = {
+            ...row,
+            pendingPermission: null,
+            lastPermissionDecision: {
+              id: input.permissionId,
+              decision: "allow-once",
+              decidedBy: input.actor,
+              decidedAt,
+              argumentDigest: pending.argumentDigest,
+            },
+            updatedAt: decidedAt,
+          };
+          return { sessions: replaceAgentChatSession(rows, next), result: next };
+        },
+      });
     }
 
     if (isHostedExecutionBlocked(env) && current.runnerId) {
@@ -425,9 +541,12 @@ export const decideAgentChatPermissionEffect = (input: {
         return executeOpenAgentChatPullRequestEffect({
           session: decided,
           args: openPrArgs,
+          approvedDigest: pending.argumentDigest,
           orgId: input.orgId,
           actor: input.actor,
+          actorUserId: input.actorUserId,
           env,
+          fetchImpl: input.fetchImpl,
         });
       }),
       Effect.tap(() => {
