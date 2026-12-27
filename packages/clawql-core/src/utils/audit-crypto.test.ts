@@ -1,0 +1,375 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { Effect } from "effect";
+import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  AUDIT_ACTION_NAMES,
+  AUDIT_KEY_OUTAGE_CACHE_MAX_MS,
+  AuditCryptoError,
+  assertAuditActionName,
+  decryptAuditDetails,
+  destroyOrgAuditKeyEffect,
+  encryptAuditDetails,
+  getOrCreateOrgAuditKeyEffect,
+  isAuditActionName,
+  readOrgAuditKeyEffect,
+  resetOrgAuditKeyCacheForTests,
+  sealEncryptedAuditChainRecord,
+  setAuditKeyClockForTests,
+} from "./audit-crypto.js";
+import {
+  applyBackupErasureTombstonesEffect,
+  recordErasedOrgTombstoneEffect,
+} from "./backup-erasure-tombstones.js";
+import { HASH_CHAIN_GENESIS, verifyHashChain } from "../hash-chain/index.js";
+
+type VaultRecord = {
+  version: number;
+  data: Record<string, unknown>;
+};
+
+async function startInMemoryVaultKv2(): Promise<{
+  addr: string;
+  token: string;
+  setDown: (down: boolean) => void;
+  getSecrets: () => Map<string, VaultRecord>;
+  getCasConflicts: () => number;
+  getCreateCount: (path: string) => number;
+  restoreSnapshot: (snapshot: Map<string, VaultRecord>) => void;
+  snapshot: () => Map<string, VaultRecord>;
+  close: () => Promise<void>;
+}> {
+  const token = "test-vault-root-token";
+  let down = false;
+  let casConflicts = 0;
+  const createCounts = new Map<string, number>();
+  const secrets = new Map<string, VaultRecord>();
+
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    if (down) {
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ errors: ["vault sealed or unreachable"] }));
+      return;
+    }
+    if (req.headers["x-vault-token"] !== token) {
+      res.writeHead(403, { "content-type": "application/json" });
+      res.end(JSON.stringify({ errors: ["permission denied"] }));
+      return;
+    }
+    const url = req.url ?? "";
+    const dataMatch = /^\/v1\/secret\/data\/(.+)$/.exec(url);
+    const metaMatch = /^\/v1\/secret\/metadata\/(.+)$/.exec(url);
+
+    if (metaMatch) {
+      const key = metaMatch[1]!;
+      if (req.method === "DELETE") {
+        const existed = secrets.delete(key);
+        res.writeHead(existed ? 204 : 404);
+        res.end();
+        return;
+      }
+      if (req.method === "GET") {
+        const rec = secrets.get(key);
+        if (!rec) {
+          res.writeHead(404, { "content-type": "application/json" });
+          res.end(JSON.stringify({ errors: [] }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ data: { current_version: rec.version } }));
+        return;
+      }
+    }
+
+    if (dataMatch) {
+      const key = dataMatch[1]!;
+      if (req.method === "GET") {
+        const rec = secrets.get(key);
+        if (!rec) {
+          res.writeHead(404, { "content-type": "application/json" });
+          res.end(JSON.stringify({ errors: [] }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            data: {
+              data: rec.data,
+              metadata: { version: rec.version, destroyed: false },
+            },
+          })
+        );
+        return;
+      }
+      if (req.method === "POST") {
+        const chunks: Buffer[] = [];
+        req.on("data", (c) => chunks.push(Buffer.from(c)));
+        req.on("end", () => {
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+            options?: { cas?: number };
+            data?: Record<string, unknown>;
+          };
+          const current = secrets.get(key);
+          const currentVer = current?.version ?? 0;
+          if (body.options?.cas !== undefined && body.options.cas !== currentVer) {
+            casConflicts += 1;
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(
+              JSON.stringify({
+                errors: [
+                  `check-and-set parameter did not match the current version (${currentVer})`,
+                ],
+              })
+            );
+            return;
+          }
+          const nextVer = currentVer + 1;
+          secrets.set(key, { version: nextVer, data: body.data ?? {} });
+          createCounts.set(key, (createCounts.get(key) ?? 0) + 1);
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ data: { version: nextVer } }));
+        });
+        return;
+      }
+    }
+
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addrObj = server.address();
+  if (!addrObj || typeof addrObj === "string") throw new Error("no vault port");
+  return {
+    addr: `http://127.0.0.1:${addrObj.port}`,
+    token,
+    setDown: (v) => {
+      down = v;
+    },
+    getSecrets: () => secrets,
+    getCasConflicts: () => casConflicts,
+    getCreateCount: (p) => createCounts.get(p) ?? 0,
+    snapshot: () =>
+      new Map(
+        [...secrets.entries()].map(([k, v]) => [k, { version: v.version, data: { ...v.data } }])
+      ),
+    restoreSnapshot: (snap) => {
+      secrets.clear();
+      for (const [k, v] of snap.entries()) {
+        secrets.set(k, { version: v.version, data: { ...v.data } });
+      }
+    },
+    close: () =>
+      new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve()))),
+  };
+}
+
+describe("audit-crypto (T35-5)", () => {
+  afterEach(() => {
+    resetOrgAuditKeyCacheForTests();
+  });
+
+  it("enforces closed AUDIT_ACTION_NAMES allowlist and rejects dynamic suffixes", () => {
+    expect(AUDIT_ACTION_NAMES.length).toBeGreaterThan(20);
+    expect(isAuditActionName("agent_chat.open_pr")).toBe(true);
+    expect(isAuditActionName("org.delete_complete")).toBe(true);
+    expect(isAuditActionName("agent_chat.open_pr:sess_1:https://github.com/a/b/pull/1")).toBe(
+      false
+    );
+    expect(isAuditActionName("support.impersonation.start → victim@example.com")).toBe(false);
+    expect(() => assertAuditActionName("unlisted.dynamic:foo")).toThrow(AuditCryptoError);
+  });
+
+  it("resolves concurrent cas:0 race so two servers converge on one identical 256-bit key", async () => {
+    const vault = await startInMemoryVaultKv2();
+    const env = { VAULT_ADDR: vault.addr, VAULT_TOKEN: vault.token };
+    try {
+      const keys = await Promise.all([
+        Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_race_cas", env)),
+        Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_race_cas", env)),
+        Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_race_cas", env)),
+      ]);
+      expect(keys[0]!.length).toBe(32);
+      expect(keys[0]!.equals(keys[1]!)).toBe(true);
+      expect(keys[0]!.equals(keys[2]!)).toBe(true);
+      expect(vault.getCreateCount("clawql/orgs/org_race_cas/audit-key")).toBe(1);
+      expect(vault.getCasConflicts()).toBeGreaterThanOrEqual(1);
+    } finally {
+      await vault.close();
+    }
+  });
+
+  it("serves RAM-cached key for up to 10 minutes during Vault outage and fails closed after 10 minutes", async () => {
+    const vault = await startInMemoryVaultKv2();
+    const env = { VAULT_ADDR: vault.addr, VAULT_TOKEN: vault.token };
+    let now = 1_700_000_000_000;
+    setAuditKeyClockForTests(() => now);
+    try {
+      const initial = await Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_outage", env));
+      vault.setDown(true);
+
+      // 9 minutes later: cached key still works.
+      now += AUDIT_KEY_OUTAGE_CACHE_MAX_MS - 60_000;
+      const cached = await Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_outage", env));
+      expect(cached.equals(initial)).toBe(true);
+
+      // 10 minutes + 1 ms after initial cache: MUST FAIL CLOSED (never plaintext!).
+      now += 60_001;
+      await expect(
+        Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_outage", env))
+      ).rejects.toThrow(/Vault audit key/i);
+
+      // Brand-new org with no cache fails immediately while Vault is down.
+      await expect(
+        Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_never_cached", env))
+      ).rejects.toThrow(/Vault audit key/i);
+    } finally {
+      await vault.close();
+    }
+  });
+
+  it("binds AAD to (entryId, orgId, seq, action) and isolates Company A from Company B", async () => {
+    const vault = await startInMemoryVaultKv2();
+    const env = { VAULT_ADDR: vault.addr, VAULT_TOKEN: vault.token };
+    try {
+      const keyA = await Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_company_a", env));
+      const keyB = await Effect.runPromise(getOrCreateOrgAuditKeyEffect("org_company_b", env));
+      expect(keyA.equals(keyB)).toBe(false);
+
+      const envB = encryptAuditDetails(
+        { actor: "bob@companyb.test", outcome: "Uploaded secret-b.pdf" },
+        keyB,
+        { entryId: "aud_b1", orgId: "org_company_b", seq: 1, action: "memory.upload" }
+      );
+
+      // Wrong key (Company A) fails.
+      expect(() =>
+        decryptAuditDetails(envB, keyA, {
+          entryId: "aud_b1",
+          orgId: "org_company_b",
+          seq: 1,
+          action: "memory.upload",
+        })
+      ).toThrow();
+
+      // Right key, wrong orgId AAD fails.
+      expect(() =>
+        decryptAuditDetails(envB, keyB, {
+          entryId: "aud_b1",
+          orgId: "org_company_a",
+          seq: 1,
+          action: "memory.upload",
+        })
+      ).toThrow();
+
+      // Right key, wrong entryId AAD fails.
+      expect(() =>
+        decryptAuditDetails(envB, keyB, {
+          entryId: "aud_other",
+          orgId: "org_company_b",
+          seq: 1,
+          action: "memory.upload",
+        })
+      ).toThrow();
+
+      // Right key + right AAD succeeds.
+      const dec = decryptAuditDetails(envB, keyB, {
+        entryId: "aud_b1",
+        orgId: "org_company_b",
+        seq: 1,
+        action: "memory.upload",
+      });
+      expect(dec.actor).toBe("bob@companyb.test");
+    } finally {
+      await vault.close();
+    }
+  });
+
+  it("keeps hash chain verifiable after Vault key destruction, detects tampering, and re-destroys key on restore replay", async () => {
+    const vault = await startInMemoryVaultKv2();
+    const home = mkdtempSync(join(tmpdir(), "clawql-tombstone-vault-"));
+    const tombstonesPath = join(
+      mkdtempSync(join(tmpdir(), "clawql-tombstone-oob-")),
+      "tombstones.json"
+    );
+    const env = {
+      CLAWQL_HOME: home,
+      CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    try {
+      const orgId = "org_shred_restore";
+      const key = await Effect.runPromise(getOrCreateOrgAuditKeyEffect(orgId, env));
+      const r1 = sealEncryptedAuditChainRecord({
+        id: "aud_1",
+        orgId,
+        time: "10:00:00",
+        action: "settings.update",
+        tone: "ok",
+        actor: "Alice Rivera <alice@shred.test>",
+        outcome: "Changed settings for ConfidentialContract.pdf",
+        seq: 1,
+        prevHash: HASH_CHAIN_GENESIS,
+        key,
+      });
+      const r2 = sealEncryptedAuditChainRecord({
+        id: "aud_2",
+        orgId,
+        time: "10:01:00",
+        action: "org.delete_complete",
+        tone: "danger",
+        actor: "",
+        outcome: "",
+        seq: 2,
+        prevHash: r1.hash,
+        key,
+      });
+
+      // Snapshot Vault BEFORE deletion (simulates restoring an older Vault backup!).
+      const vaultBackup = vault.snapshot();
+
+      // Record org tombstone and destroy key.
+      await Effect.runPromise(recordErasedOrgTombstoneEffect({ orgId, tombstonesPath, env }));
+      const destroyed = await Effect.runPromise(destroyOrgAuditKeyEffect(orgId, env));
+      expect(destroyed.confirmedGone).toBe(true);
+      // Idempotent second destroy also succeeds.
+      expect((await Effect.runPromise(destroyOrgAuditKeyEffect(orgId, env))).confirmedGone).toBe(
+        true
+      );
+      expect(await Effect.runPromise(readOrgAuditKeyEffect(orgId, env))).toBeNull();
+
+      // Hash chain STILL verifies without the key!
+      expect(verifyHashChain([r1, r2], { requireGenesis: true }).ok).toBe(true);
+
+      // Tampering with ciphertext breaks verification!
+      const tampered = {
+        ...r1,
+        encryptedDetails: { ...r1.encryptedDetails, ciphertext: "dGFtcGVy" },
+      };
+      expect(verifyHashChain([tampered, r2], { requireGenesis: true }).ok).toBe(false);
+
+      // Simulate restoring old Vault snapshot + replaying erasure tombstones on startup.
+      vault.restoreSnapshot(vaultBackup);
+      expect(await Effect.runPromise(readOrgAuditKeyEffect(orgId, env))).not.toBeNull();
+
+      const report = await Effect.runPromise(
+        applyBackupErasureTombstonesEffect({
+          tombstonesPath,
+          targetHome: home,
+          env,
+        })
+      );
+      expect(report.vaultAuditKeysDestroyed).toContain(orgId);
+      expect(report.vaultConnectionSecretsDestroyed).toContain(orgId);
+      expect(await Effect.runPromise(readOrgAuditKeyEffect(orgId, env))).toBeNull();
+      expect(verifyHashChain([r1, r2], { requireGenesis: true }).ok).toBe(true);
+    } finally {
+      await vault.close();
+    }
+  });
+});

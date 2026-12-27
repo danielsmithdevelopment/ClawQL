@@ -178,3 +178,17 @@ export {
   type PaymentWormEventLike,
   type WebWormEventLike,
 } from "./sinks.js";
+export {
+  WORM_AUDIT_KEY_OUTAGE_CACHE_MAX_MS,
+  WORM_CRYPTO_VERSION,
+  WORM_SAFE_METADATA_KEYS,
+  decryptWormEntryDetailsEffect,
+  encryptWormMetadataForOrgEffect,
+  getOrCreateWormOrgAuditKeyEffect,
+  isWormEntryEncrypted,
+  isWormVaultConfigured,
+  resetWormOrgCryptoCacheForTests,
+  setWormOrgCryptoClockForTests,
+  type WormEncryptedDetailsEnvelope,
+  type WormOrgCryptoConfig,
+} from "./org-crypto.js";
