@@ -1338,6 +1338,143 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
       });
       expect(indexAfterSweep.rows).toHaveLength(0);
 
+      // Follow-up to #1944: if marking the thread deleted fails after saving the cleanup marker,
+      // the live thread keeps recording new output and the sweep removes the stale orphan marker
+      // after 5 minutes WITHOUT deleting that thread's terminal output!
+      const liveSession = await serverA.call<{ id: string }>({
+        op: "createChatSession",
+        orgId,
+        title: "Live terminal after failed delete save",
+        createdByUserId: ownerId,
+      });
+      await serverA.call({
+        op: "bindSessionToRunner",
+        orgId,
+        sessionId: liveSession.id,
+        runnerId: paired.runnerId,
+      });
+      await serverA.call({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: [
+          runnerEnvelope(liveSession.id, 1, {
+            type: "terminal.output",
+            ptyId: "pty_pg_failed_save",
+            data: "PG_BEFORE_FAILED_SAVE\n",
+            seq: 1,
+          }),
+        ],
+      });
+
+      await serverB.call({ op: "failNextDeleteSessionJournalSave", count: 1 });
+      await expect(
+        serverB.call({
+          op: "deleteChatSession",
+          orgId,
+          sessionId: liveSession.id,
+          actorUserId: ownerId,
+          hostedMode: true,
+        })
+      ).rejects.toThrow(/Simulated thread delete journal save failure/);
+
+      // Both orphan marker and index row exist in Postgres while thread is still alive.
+      const orphanOrgMarker = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${liveSession.id}.json`,
+        ],
+      });
+      expect(orphanOrgMarker.rows).toHaveLength(1);
+      const orphanIdxMarker = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [clusterKey, `Dashboard/agent-chat-terminal-cleanup-index/${liveSession.id}.json`],
+      });
+      expect(orphanIdxMarker.rows).toHaveLength(1);
+
+      // New terminal output arriving on Server A is NOT dropped!
+      await serverA.call({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: [
+          runnerEnvelope(liveSession.id, 2, {
+            type: "terminal.output",
+            ptyId: "pty_pg_failed_save",
+            data: "PG_AFTER_FAILED_SAVE\n",
+            seq: 2,
+          }),
+        ],
+      });
+      const liveChunks = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: liveSession.id,
+        afterSeq: 0,
+      });
+      expect(liveChunks?.chunks).toEqual([
+        { seq: 1, data: "PG_BEFORE_FAILED_SAVE\n" },
+        { seq: 2, data: "PG_AFTER_FAILED_SAVE\n" },
+      ]);
+
+      // Sweep before 5 minutes: does NOT delete terminal output and leaves marker in place.
+      const earlyLiveSweep = await serverA.call<{ cleanedUpTerminals: number }>({
+        op: "sweepExpiredRunnerCommands",
+        nowIso: new Date(Date.now() + 2 * 60_000).toISOString(),
+      });
+      expect(earlyLiveSweep.cleanedUpTerminals).toBe(0);
+      const orphanStillThere = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${liveSession.id}.json`,
+        ],
+      });
+      expect(orphanStillThere.rows).toHaveLength(1);
+
+      // Sweep after 5 minutes: removes stale orphan marker + index row, preserving ALL terminal chunks!
+      const lateLiveSweep = await serverA.call<{ cleanedUpTerminals: number }>({
+        op: "sweepExpiredRunnerCommands",
+        nowIso: new Date(Date.now() + 6 * 60_000).toISOString(),
+      });
+      expect(lateLiveSweep.cleanedUpTerminals).toBe(0);
+
+      const orphanRemoved = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${liveSession.id}.json`,
+        ],
+      });
+      expect(orphanRemoved.rows).toHaveLength(0);
+      const orphanIdxRemoved = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [clusterKey, `Dashboard/agent-chat-terminal-cleanup-index/${liveSession.id}.json`],
+      });
+      expect(orphanIdxRemoved.rows).toHaveLength(0);
+
+      const preservedChunks = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: liveSession.id,
+        afterSeq: 0,
+      });
+      expect(preservedChunks?.chunks).toEqual([
+        { seq: 1, data: "PG_BEFORE_FAILED_SAVE\n" },
+        { seq: 2, data: "PG_AFTER_FAILED_SAVE\n" },
+      ]);
+
       // Neither server writes terminal metadata, chunks, or commands to disk.
       expect(
         (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))

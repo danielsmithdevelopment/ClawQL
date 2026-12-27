@@ -39,11 +39,15 @@ import {
 } from "@/lib/managed/live/hosted-execution-guard";
 import { resetAgentChatTerminalApprovals } from "@/lib/managed/live/agent-chat-pty";
 import {
+  HOSTED_TERMINAL_CLEANUP_ORPHAN_TTL_MS,
   appendHostedTerminalOutputEffect,
   failNextHostedTerminalDeleteForTests,
+  readHostedTerminalChunksAfterEffect,
   readHostedTerminalStateEffect,
   setBeforeTerminalOutputWriteHookForTests,
+  sweepPendingTerminalCleanupsEffect,
 } from "@/lib/managed/live/agent-chat-terminal-store";
+import { failNextDeleteSessionJournalSaveForTests } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import {
   applyTerminalSeqSnapshot,
   createTerminalSeqStreamState,
@@ -1492,5 +1496,113 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
     await expect(readdir(retryChunksDir)).rejects.toThrow();
     await expect(readFile(retryMetaPath, "utf8")).rejects.toThrow();
     await expect(readFile(cleanupMarkerPath, "utf8")).rejects.toThrow();
+  });
+
+  it("ignores an orphan cleanup marker on a live thread after a failed delete save and drops only the stale marker after 5 minutes", async () => {
+    const { POST } = await import("./route");
+    const { runner } = await pairOwnerRunner({ terminal: true });
+    const aliveSession = await createSession({ ownerUserId: OWNER_ID, runnerId: runner.id });
+
+    await Effect.runPromise(
+      appendHostedTerminalOutputEffect({
+        orgId: ORG,
+        sessionId: aliveSession,
+        runnerId: runner.id,
+        ownerUserId: OWNER_ID,
+        ptyId: "pty_failed_save",
+        data: "chunk-before-failed-delete\n",
+        seq: 1,
+        env: process.env,
+      })
+    );
+
+    const markerPath = join(
+      home,
+      "orgs",
+      ORG,
+      "Dashboard",
+      "agent-chat-terminal-cleanup",
+      `${aliveSession}.json`
+    );
+
+    // Simulate thread journal save failing right after the cleanup marker is written.
+    failNextDeleteSessionJournalSaveForTests(1);
+    const failedDelete = await POST(
+      makeReq("tok-owner", { action: "delete_session", sessionId: aliveSession })
+    );
+    expect(failedDelete.ok).toBe(false);
+
+    // Orphan cleanup marker exists, while the thread itself stayed alive.
+    expect(await readFile(markerPath, "utf8")).toContain(aliveSession);
+
+    // New terminal output MUST NOT be dropped just because the orphan marker exists!
+    const appended = await Effect.runPromise(
+      appendHostedTerminalOutputEffect({
+        orgId: ORG,
+        sessionId: aliveSession,
+        runnerId: runner.id,
+        ownerUserId: OWNER_ID,
+        ptyId: "pty_failed_save",
+        data: "chunk-after-failed-delete\n",
+        seq: 2,
+        env: process.env,
+      })
+    );
+    expect(appended).not.toBeNull();
+    expect(appended?.seq).toBe(2);
+
+    const readAfterAppend = await Effect.runPromise(
+      readHostedTerminalChunksAfterEffect({
+        orgId: ORG,
+        sessionId: aliveSession,
+        afterSeq: 0,
+        env: process.env,
+      })
+    );
+    expect(readAfterAppend?.chunks).toEqual([
+      { seq: 1, data: "chunk-before-failed-delete\n" },
+      { seq: 2, data: "chunk-after-failed-delete\n" },
+    ]);
+
+    // Sweep before 5 minutes: leaves marker alone and does NOT delete the live thread's output.
+    const earlySweep = await Effect.runPromise(
+      sweepPendingTerminalCleanupsEffect({
+        env: process.env,
+        now: new Date(Date.now() + 2 * 60_000),
+      })
+    );
+    expect(earlySweep).toBe(0);
+    expect(await readFile(markerPath, "utf8")).toContain(aliveSession);
+    const stillIntactEarly = await Effect.runPromise(
+      readHostedTerminalChunksAfterEffect({
+        orgId: ORG,
+        sessionId: aliveSession,
+        afterSeq: 0,
+        env: process.env,
+      })
+    );
+    expect(stillIntactEarly?.chunks).toHaveLength(2);
+
+    // Sweep after 5 minutes: removes the stale orphan marker while preserving 100% of terminal output!
+    const lateSweep = await Effect.runPromise(
+      sweepPendingTerminalCleanupsEffect({
+        env: process.env,
+        now: new Date(Date.now() + HOSTED_TERMINAL_CLEANUP_ORPHAN_TTL_MS + 1_000),
+      })
+    );
+    expect(lateSweep).toBe(0);
+    await expect(readFile(markerPath, "utf8")).rejects.toThrow();
+    const stillIntactLate = await Effect.runPromise(
+      readHostedTerminalChunksAfterEffect({
+        orgId: ORG,
+        sessionId: aliveSession,
+        afterSeq: 0,
+        env: process.env,
+      })
+    );
+    expect(stillIntactLate?.chunks).toEqual([
+      { seq: 1, data: "chunk-before-failed-delete\n" },
+      { seq: 2, data: "chunk-after-failed-delete\n" },
+    ]);
   });
 });
