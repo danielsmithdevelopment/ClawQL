@@ -39,6 +39,8 @@ import {
   readDocumentJobsEffect,
   recoverInterruptedDocumentJobsEffect,
   retryDocumentJobEffect,
+  sanitizeDocumentJobForApi,
+  updateDocumentJobProgressCasEffect,
   type DocumentConversionJob,
 } from "@/lib/managed/live/document-jobs";
 import {
@@ -1276,6 +1278,12 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
         error: "boom",
         updatedAt: eightDaysAgo,
         finishedAt: eightDaysAgo,
+        batchProgress: {
+          pagesProcessed: 1,
+          totalPages: 2,
+          completedPages: [{ page: 1, text: "STALE_FAILED_PAGE_TEXT", fromScan: true }],
+          unreadablePages: [],
+        },
       }),
       "utf8"
     );
@@ -1288,6 +1296,160 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
       getDocumentJobEffect({ orgId: pruneAlice.orgId, jobId: oldFailed.id, env: pruneEnv })
     );
     expect(afterPrune?.stagingRelPath).toBeUndefined();
+    expect(afterPrune?.batchProgress).toBeUndefined();
     await expect(access(join(pruneVault, oldFailed.stagingRelPath!))).rejects.toThrow();
   }, 30_000);
+
+  it("strips batchProgress from API DTOs, enforces leaseOwner CAS on progress writes, and preserves batch page pictures across mid-job server restart", async () => {
+    const { home, env, alice } = await setupOrg("org_t44_review3");
+    const doclingEnv = { ...env, DOCLING_BASE_URL: "http://127.0.0.1:5001" };
+
+    // 1. Mid-job restart preserves page pictures from Batch 1 AND Batch 2 (Item #4)!
+    const twoPageScan = await makePdfBytes(["", ""]);
+    const restartJob = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "restart-page-images.pdf",
+        bytes: twoPageScan,
+        contentType: "application/pdf",
+        env: doclingEnv,
+      })
+    );
+
+    let batch2CrashOnce = true;
+    const restartDoclingFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const doOcr = String(form.get("do_ocr")) === "true";
+      const range = form.getAll("page_range").map((v) => Number.parseInt(String(v), 10));
+      const p = range[0] ?? 1;
+      if (!doOcr) {
+        return new Response(
+          JSON.stringify({ document: { json_content: { pages: { [String(p)]: { page_no: p } }, texts: [] } } }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (p === 2 && batch2CrashOnce) {
+        batch2CrashOnce = false;
+        throw new Error("simulated_server_crash_before_batch_2");
+      }
+      return new Response(
+        JSON.stringify({
+          document: {
+            json_content: {
+              pages: {
+                [String(p)]: {
+                  page_no: p,
+                  image: { uri: `data:image/png;base64,${TINY_PNG_B64}` },
+                },
+              },
+              texts: [{ text: `Restartable scan page ${p} RESTART_PIC_${p}.`, prov: [{ page_no: p }] }],
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    // Server 1 finishes Batch 1 (saves page 1 picture + batchProgress), then crashes on Batch 2.
+    const afterCrash = await Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId: alice.orgId,
+        env: doclingEnv,
+        leaseOwner: "server-1",
+        doclingBatchSize: 1,
+        doclingFetchImpl: restartDoclingFetch,
+      })
+    );
+    expect(afterCrash?.status).toBe("waiting");
+    expect(afterCrash?.pagesProcessed).toBe(1);
+    expect(afterCrash?.batchProgress?.savedPageImageNumbers).toEqual([1]);
+
+    // Verify sanitizeDocumentJobForApi strips batchProgress completely (Item #1a).
+    const sanitized = sanitizeDocumentJobForApi(afterCrash!);
+    expect("batchProgress" in sanitized).toBe(false);
+    expect(JSON.stringify(sanitized)).not.toContain("RESTART_PIC_1");
+
+    // Server 2 resumes from Batch 2 and completes the job.
+    const afterResume = await Effect.runPromise(
+      processNextDocumentJobEffect({
+        orgId: alice.orgId,
+        env: doclingEnv,
+        leaseOwner: "server-2",
+        doclingBatchSize: 1,
+        doclingFetchImpl: restartDoclingFetch,
+      })
+    );
+    expect(afterResume?.status).toBe("ready");
+    expect(afterResume?.batchProgress).toBeUndefined();
+    expect(afterResume?.notePath).toBeTruthy();
+
+    // BOTH Batch 1's page-1.png AND Batch 2's page-2.png must be present in Documents/pages/<sha256>/!
+    const pic1 = await Effect.runPromise(
+      resolveReadableScanPageImageEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        notePath: afterResume!.notePath!,
+        page: 1,
+        env: doclingEnv,
+      })
+    );
+    const pic2 = await Effect.runPromise(
+      resolveReadableScanPageImageEffect({
+        orgId: alice.orgId,
+        requesterUserId: alice.userId,
+        notePath: afterResume!.notePath!,
+        page: 2,
+        env: doclingEnv,
+      })
+    );
+    expect(pic1?.bytes.byteLength).toBeGreaterThan(20);
+    expect(pic2?.bytes.byteLength).toBeGreaterThan(20);
+
+    // 2. Stale leaseOwner CAS check (Item #3): Server A cannot overwrite Server B's progress!
+    const casJob = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: alice,
+        filename: "cas-lease.txt",
+        bytes: Buffer.from("Lease CAS test"),
+        env,
+      })
+    );
+    const casPath = join(home, "orgs", alice.orgId, "Auth", "document-jobs", `${casJob.id}.json`);
+    const casRaw = JSON.parse(await readFile(casPath, "utf8")) as DocumentConversionJob;
+    await writeFile(
+      casPath,
+      JSON.stringify({
+        ...casRaw,
+        status: "reading",
+        leaseOwner: "server-b",
+        leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        pagesProcessed: 20,
+        totalPages: 50,
+      }),
+      "utf8"
+    );
+
+    const staleWriteOk = await Effect.runPromise(
+      updateDocumentJobProgressCasEffect({
+        orgId: alice.orgId,
+        jobId: casJob.id,
+        leaseOwner: "server-a-stale",
+        progress: {
+          pagesProcessed: 10,
+          totalPages: 50,
+          completedPages: [{ page: 1, text: "STALE_OVERWRITE", fromScan: false }],
+          unreadablePages: [],
+        },
+        env,
+      })
+    );
+    expect(staleWriteOk).toBe(false);
+
+    const verifiedCas = await Effect.runPromise(
+      getDocumentJobEffect({ orgId: alice.orgId, jobId: casJob.id, env })
+    );
+    expect(verifiedCas?.leaseOwner).toBe("server-b");
+    expect(verifiedCas?.pagesProcessed).toBe(20);
+    expect(verifiedCas?.batchProgress).toBeUndefined();
+  }, 20_000);
 });

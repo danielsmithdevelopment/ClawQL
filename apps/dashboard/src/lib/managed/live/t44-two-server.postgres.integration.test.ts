@@ -38,6 +38,7 @@ import {
   readDocumentJobsEffect,
   recoverInterruptedDocumentJobsEffect,
   runDocumentJobSweepOnce,
+  updateDocumentJobProgressCasEffect,
 } from "@/lib/managed/live/document-jobs";
 import type { ManagedSession } from "@/lib/managed/session";
 
@@ -313,6 +314,12 @@ describe.skipIf(!dbUrl)("T44 two-server Postgres 16 document jobs & shared stagi
           status: "failed",
           updatedAt: eightDaysAgoIso,
           finishedAt: eightDaysAgoIso,
+          batchProgress: {
+            pagesProcessed: 2,
+            totalPages: 5,
+            completedPages: [{ page: 1, text: "STALE_PG_BATCH_TEXT", fromScan: true }],
+            unreadablePages: [],
+          },
         },
       },
     });
@@ -323,6 +330,81 @@ describe.skipIf(!dbUrl)("T44 two-server Postgres 16 document jobs & shared stagi
     expect(
       await readPostgresDocumentStagingBytes({ orgId: orgA, jobId: oldFailedPg.id, env: envB })
     ).toBeNull();
+    const prunedJobRow = await Effect.runPromise(
+      getDocumentJobEffect({ orgId: orgA, jobId: oldFailedPg.id, env: envB })
+    );
+    expect(prunedJobRow?.batchProgress).toBeUndefined();
+    expect(prunedJobRow?.stagingRelPath).toBeUndefined();
+
+    // Item #3 live Postgres 16 test: stale server with old leaseOwner CANNOT overwrite Server B's progress!
+    const casPgJob = await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: aliceA,
+        filename: "pg-cas-lease.txt",
+        bytes: Buffer.from("Postgres CAS lease check"),
+        env: envA,
+      })
+    );
+    const activeLeaseIso = new Date(Date.now() + 60_000).toISOString();
+    const nowIso = new Date().toISOString();
+    await upsertPostgresDocumentJob({
+      orgId: orgA,
+      env: envB,
+      row: {
+        jobId: casPgJob.id,
+        uploaderUserId: aliceA.userId,
+        status: "reading",
+        leaseOwner: "server-b",
+        leaseExpiresAt: activeLeaseIso,
+        startedAt: nowIso,
+        createdAt: casPgJob.createdAt,
+        updatedAt: nowIso,
+        payload: {
+          ...casPgJob,
+          status: "reading",
+          leaseOwner: "server-b",
+          leaseExpiresAt: activeLeaseIso,
+          pagesProcessed: 30,
+          totalPages: 100,
+        },
+      },
+    });
+    const stalePgCas = await Effect.runPromise(
+      updateDocumentJobProgressCasEffect({
+        orgId: orgA,
+        jobId: casPgJob.id,
+        leaseOwner: "server-a-stale",
+        progress: {
+          pagesProcessed: 10,
+          totalPages: 100,
+          completedPages: [{ page: 1, text: "STALE_PG_WRITE", fromScan: false }],
+          unreadablePages: [],
+        },
+        env: envA,
+      })
+    );
+    expect(stalePgCas).toBe(false);
+    const livePgCas = await Effect.runPromise(
+      updateDocumentJobProgressCasEffect({
+        orgId: orgA,
+        jobId: casPgJob.id,
+        leaseOwner: "server-b",
+        progress: {
+          pagesProcessed: 40,
+          totalPages: 100,
+          completedPages: [{ page: 1, text: "SERVER_B_VALID", fromScan: false }],
+          unreadablePages: [],
+        },
+        env: envB,
+      })
+    );
+    expect(livePgCas).toBe(true);
+    const afterPgCas = await Effect.runPromise(
+      getDocumentJobEffect({ orgId: orgA, jobId: casPgJob.id, env: envA })
+    );
+    expect(afterPgCas?.leaseOwner).toBe("server-b");
+    expect(afterPgCas?.pagesProcessed).toBe(40);
+    expect(afterPgCas?.batchProgress?.completedPages[0]?.text).toBe("SERVER_B_VALID");
 
     const sweepRes = await runDocumentJobSweepOnce({ env: envB });
     expect(sweepRes.orgsResumed).toContain(orgA);

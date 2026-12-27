@@ -55,6 +55,7 @@ import {
 } from "@/lib/managed/document-upload-types";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { CLAWQL_TAINTED_TAG } from "@/lib/managed/live/memory-vault";
+import { inspectPdfPageCountIsolated } from "@/lib/managed/live/pdf-page-count-worker";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import {
   resolveDashboardManagedHomeEffect,
@@ -418,6 +419,8 @@ export type PdfBatchProgress = {
     readonly fromScan: boolean;
   }>;
   readonly unreadablePages: readonly number[];
+  /** 1-based page numbers whose page pictures were durably persisted for this job. */
+  readonly savedPageImageNumbers?: readonly number[];
 };
 
 export function getPdfDoclingBatchSize(env: NodeJS.ProcessEnv = process.env): number {
@@ -425,28 +428,6 @@ export function getPdfDoclingBatchSize(env: NodeJS.ProcessEnv = process.env): nu
   if (!raw) return PDF_DOCLING_BATCH_SIZE_DEFAULT;
   const n = Number.parseInt(raw, 10);
   return Number.isFinite(n) && n >= 1 && n <= 100 ? n : PDF_DOCLING_BATCH_SIZE_DEFAULT;
-}
-
-/** Lightweight PDF page-count inspection (header/xref only, never renders pages). */
-async function inspectPdfPageCount(bytes: Uint8Array): Promise<number | null> {
-  if (bytes.byteLength < 8) return null;
-  // Quick `%PDF-` signature check so non-PDF mock bytes don't throw.
-  const head = new TextDecoder("ascii").decode(bytes.subarray(0, 16));
-  if (!head.includes("%PDF-")) return null;
-  let pdf: Awaited<ReturnType<typeof getDocument>["promise"]> | null = null;
-  try {
-    pdf = await getDocument({
-      data: new Uint8Array(bytes),
-      useSystemFonts: true,
-      isEvalSupported: false,
-      disableFontFace: true,
-    }).promise;
-    return pdf.numPages > 0 ? pdf.numPages : null;
-  } catch {
-    return null;
-  } finally {
-    if (pdf) await pdf.destroy().catch(() => undefined);
-  }
 }
 
 function groupContiguousPageRanges(pages: readonly number[]): Array<readonly [number, number]> {
@@ -485,8 +466,15 @@ export async function bytesToIngestDetails(input: {
   readonly doclingBatchSize?: number;
   /** Optional saved batch progress when resuming an interrupted long-PDF job. */
   readonly resumeProgress?: PdfBatchProgress;
-  /** Called after every PDF batch so durable jobs persist progress & renew their lease. */
-  readonly onBatchProgress?: (progress: PdfBatchProgress) => Promise<void> | void;
+  /** Called after every PDF batch so durable jobs persist progress, page pictures, & renew lease. */
+  readonly onBatchProgress?: (
+    progress: PdfBatchProgress,
+    batchPageImages: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>
+  ) => Promise<void> | void;
+  /** Optional loader restoring page pictures saved by earlier batches before a restart. */
+  readonly loadRestoredPageImages?: () => Promise<
+    ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>
+  >;
 }): Promise<BytesToIngestResult> {
   const env = input.env ?? process.env;
   const doclingUrl = resolveConfiguredDoclingBaseUrl(env);
@@ -747,7 +735,7 @@ export async function bytesToIngestDetails(input: {
     if (doclingUrl) {
       const pageLimit = input.maxPages ?? MEMORY_CONSOLE_PDF_MAX_PAGES_DEFAULT;
       const batchSize = Math.max(1, input.doclingBatchSize ?? getPdfDoclingBatchSize(env));
-      const detectedPages = await inspectPdfPageCount(input.bytes);
+      const detectedPages = await inspectPdfPageCountIsolated(input.bytes);
       const totalPagesKnown = detectedPages ?? input.resumeProgress?.totalPages ?? null;
       const pagesToProcess = totalPagesKnown !== null ? Math.min(totalPagesKnown, pageLimit) : null;
 
@@ -756,7 +744,10 @@ export async function bytesToIngestDetails(input: {
         { readonly page: number; readonly text: string; readonly fromScan: boolean }
       >();
       const unreadableSet = new Set<number>();
-      const pageImages: Array<{ readonly page: number; readonly pngBytes: Uint8Array }> = [];
+      const pageImagesByPage = new Map<number, Uint8Array>();
+      const savedPageImageNumbers = new Set<number>(
+        input.resumeProgress?.savedPageImageNumbers ?? []
+      );
 
       if (input.resumeProgress) {
         for (const p of input.resumeProgress.completedPages) {
@@ -769,7 +760,11 @@ export async function bytesToIngestDetails(input: {
 
       const processOneBatch = async (
         range?: readonly [number, number]
-      ): Promise<{ readonly totalPagesFromDocling: number }> => {
+      ): Promise<{
+        readonly totalPagesFromDocling: number;
+        readonly batchImages: Array<{ readonly page: number; readonly pngBytes: Uint8Array }>;
+      }> => {
+        const batchImages: Array<{ readonly page: number; readonly pngBytes: Uint8Array }> = [];
         // Pass 1: fast native PDF text extraction (`doOcr: false`).
         const pass1 = await Effect.runPromise(
           convertViaDoclingEffect({
@@ -832,19 +827,18 @@ export async function bytesToIngestDetails(input: {
               completedByPage.set(p, { page: p, text: ocr.text, fromScan: true });
               unreadableSet.delete(p);
               if (ocr.imagePngBase64) {
-                pageImages.push({
-                  page: p,
-                  pngBytes: new Uint8Array(Buffer.from(ocr.imagePngBase64, "base64")),
-                });
+                const pngBytes = new Uint8Array(Buffer.from(ocr.imagePngBase64, "base64"));
+                pageImagesByPage.set(p, pngBytes);
+                savedPageImageNumbers.add(p);
+                batchImages.push({ page: p, pngBytes });
               }
             } else {
-              // Keep any tiny partial text from pass1 only as unreadable marker; never fabricate!
               unreadableSet.add(p);
             }
           }
         }
 
-        return { totalPagesFromDocling: pass1.totalPages };
+        return { totalPagesFromDocling: pass1.totalPages, batchImages };
       };
 
       let observedTotalPages = totalPagesKnown ?? 0;
@@ -861,18 +855,35 @@ export async function bytesToIngestDetails(input: {
             observedTotalPages = batchMeta.totalPagesFromDocling;
           }
           if (input.onBatchProgress) {
-            await input.onBatchProgress({
-              pagesProcessed: end,
-              totalPages: observedTotalPages || pagesToProcess,
-              completedPages: [...completedByPage.values()].sort((a, b) => a.page - b.page),
-              unreadablePages: [...unreadableSet].sort((a, b) => a - b),
-            });
+            await input.onBatchProgress(
+              {
+                pagesProcessed: end,
+                totalPages: observedTotalPages || pagesToProcess,
+                completedPages: [...completedByPage.values()].sort((a, b) => a.page - b.page),
+                unreadablePages: [...unreadableSet].sort((a, b) => a - b),
+                savedPageImageNumbers: [...savedPageImageNumbers].sort((a, b) => a - b),
+              },
+              batchMeta.batchImages
+            );
           }
         }
       } else {
         const batchMeta = await processOneBatch(undefined);
         observedTotalPages = Math.max(observedTotalPages, batchMeta.totalPagesFromDocling);
       }
+
+      // Merge any durably saved page pictures from earlier batches (e.g. before a server restart).
+      if (input.loadRestoredPageImages) {
+        const restored = await input.loadRestoredPageImages();
+        for (const img of restored) {
+          if (!pageImagesByPage.has(img.page)) {
+            pageImagesByPage.set(img.page, img.pngBytes);
+          }
+        }
+      }
+      const pageImages = [...pageImagesByPage.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([page, pngBytes]) => ({ page, pngBytes }));
 
       const finalTotalPages =
         observedTotalPages ||
@@ -1312,8 +1323,15 @@ export type UploadManagedMemoryFileInput = {
   readonly doclingBatchSize?: number;
   /** Optional saved batch progress when resuming an interrupted long-PDF job. */
   readonly resumeProgress?: PdfBatchProgress;
-  /** Optional per-batch progress callback (saves progress & renews lease). */
-  readonly onBatchProgress?: (progress: PdfBatchProgress) => Promise<void> | void;
+  /** Optional per-batch progress callback (saves progress, page pictures, & renews lease). */
+  readonly onBatchProgress?: (
+    progress: PdfBatchProgress,
+    batchPageImages: ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>
+  ) => Promise<void> | void;
+  /** Optional loader restoring page pictures saved by earlier batches before a restart. */
+  readonly loadRestoredPageImages?: () => Promise<
+    ReadonlyArray<{ readonly page: number; readonly pngBytes: Uint8Array }>
+  >;
   /** Optional ingest implementation override (tests). */
   readonly ingestImpl?: typeof executeMemoryIngestCore;
 };
@@ -1391,6 +1409,7 @@ export const uploadManagedMemoryFileEffect = (
           doclingBatchSize: input.doclingBatchSize,
           resumeProgress: input.resumeProgress,
           onBatchProgress: input.onBatchProgress,
+          loadRestoredPageImages: input.loadRestoredPageImages,
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });

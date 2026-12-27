@@ -778,8 +778,10 @@ AS $$
   FROM ${CLAWQL_DOCUMENT_JOBS_TABLE} j
   WHERE j.home = p_home
     AND j.status = 'failed'
-    AND (j.payload->>'stagingRelPath') IS NOT NULL
-    AND (j.payload->>'stagingRelPath') <> ''
+    AND (
+      ((j.payload->>'stagingRelPath') IS NOT NULL AND (j.payload->>'stagingRelPath') <> '')
+      OR (j.payload ? 'batchProgress')
+    )
     AND j.updated_at < p_cutoff
   ORDER BY j.org_id;
 $$;
@@ -2605,8 +2607,9 @@ export async function listPostgresOrgsWithExpiredFailedDocumentStaging(input: {
 }
 
 /**
- * Remove staged bytes for `failed` jobs older than `olderThanIso` (default 7 days)
- * and clear `stagingRelPath` from the job payload so the UI no longer offers retry.
+ * Remove staged bytes (including partial batch page pictures) AND `batchProgress`
+ * for `failed` jobs older than `olderThanIso` (default 7 days), clearing
+ * `stagingRelPath` and `batchProgress` from the job payload.
  */
 export async function pruneExpiredFailedPostgresDocumentStaging(input: {
   readonly orgId: string;
@@ -2624,8 +2627,10 @@ export async function pruneExpiredFailedPostgresDocumentStaging(input: {
          WHERE home = $1
            AND org_id = $2
            AND status = 'failed'
-           AND (payload->>'stagingRelPath') IS NOT NULL
-           AND (payload->>'stagingRelPath') <> ''
+           AND (
+             ((payload->>'stagingRelPath') IS NOT NULL AND (payload->>'stagingRelPath') <> '')
+             OR (payload ? 'batchProgress')
+           )
            AND updated_at < $3::timestamptz
          FOR UPDATE SKIP LOCKED`,
         [home, input.orgId, input.olderThanIso]
@@ -2634,16 +2639,121 @@ export async function pruneExpiredFailedPostgresDocumentStaging(input: {
       const ids = stale.rows.map((r) => r.job_id);
       await client.query(
         `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
-         WHERE home = $1 AND org_id = $2 AND job_id = ANY($3::text[])`,
+         WHERE home = $1
+           AND org_id = $2
+           AND split_part(job_id, ':page:', 1) = ANY($3::text[])`,
         [home, input.orgId, ids]
       );
       await client.query(
         `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
-         SET payload = payload - 'stagingRelPath'
+         SET payload = payload - 'stagingRelPath' - 'batchProgress'
          WHERE home = $1 AND org_id = $2 AND job_id = ANY($3::text[])`,
         [home, input.orgId, ids]
       );
       return ids.length;
+    })
+  );
+}
+
+/**
+ * CAS progress + lease update: strictly requires `status = 'reading' AND lease_owner = $leaseOwner`.
+ * Returns `false` if another replica took over the lease or the job was cancelled.
+ */
+export async function updatePostgresDocumentJobProgressCas(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly leaseOwner: string;
+  readonly leaseTtlMs: number;
+  readonly pagesProcessed: number;
+  readonly totalPages: number;
+  readonly batchProgress: Record<string, unknown>;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const nowMs = input.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const leaseExpiresIso = new Date(nowMs + Math.max(1_000, input.leaseTtlMs)).toISOString();
+  const patch = {
+    pagesProcessed: input.pagesProcessed,
+    totalPages: input.totalPages,
+    batchProgress: input.batchProgress,
+    leaseExpiresAt: leaseExpiresIso,
+    updatedAt: nowIso,
+  };
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query(
+        `UPDATE ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         SET lease_expires_at = $5::timestamptz,
+             updated_at = $6::timestamptz,
+             payload = payload || $7::jsonb
+         WHERE home = $1
+           AND org_id = $2
+           AND job_id = $3
+           AND status = 'reading'
+           AND lease_owner = $4`,
+        [
+          home,
+          input.orgId,
+          input.jobId,
+          input.leaseOwner,
+          leaseExpiresIso,
+          nowIso,
+          JSON.stringify(patch),
+        ]
+      );
+      return (res.rowCount ?? 0) > 0;
+    })
+  );
+}
+
+/** Delete both the main staged file and all per-batch staged page pictures (`<jobId>:page:<N>`). */
+export async function deletePostgresDocumentStagingForJob(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  await runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      await client.query(
+        `DELETE FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND (job_id = $3 OR split_part(job_id, ':page:', 1) = $3)`,
+        [home, input.orgId, input.jobId]
+      );
+    })
+  );
+}
+
+/** List 1-based page numbers of staged page pictures saved for `jobId`. */
+export async function listPostgresDocumentStagingPageNumbers(input: {
+  readonly orgId: string;
+  readonly jobId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<number[]> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  const prefix = `${input.jobId}:page:`;
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query<{ job_id: string }>(
+        `SELECT job_id
+         FROM ${CLAWQL_DOCUMENT_STAGING_TABLE}
+         WHERE home = $1
+           AND org_id = $2
+           AND split_part(job_id, ':page:', 1) = $3
+           AND job_id <> $3`,
+        [home, input.orgId, input.jobId]
+      );
+      return res.rows
+        .map((r) => Number.parseInt(r.job_id.slice(prefix.length), 10))
+        .filter((n) => Number.isFinite(n) && n >= 1)
+        .sort((a, b) => a - b);
     })
   );
 }

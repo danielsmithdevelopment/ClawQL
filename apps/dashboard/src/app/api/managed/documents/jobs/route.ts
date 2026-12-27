@@ -10,6 +10,7 @@ import {
   cancelDocumentJobEffect,
   readDocumentJobsEffect,
   retryDocumentJobEffect,
+  sanitizeDocumentJobForApi,
   scheduleDocumentJobDrain,
 } from "@/lib/managed/live/document-jobs";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
@@ -34,9 +35,9 @@ export async function GET(req: Request) {
     readDocumentJobsEffect({ orgId: auth.session.orgId })
   ).catch(() => []);
 
-  const visible = jobs.filter(
-    (j) => j.visibility !== "private" || j.uploaderUserId === auth.session.userId
-  );
+  const visible = jobs
+    .filter((j) => j.visibility !== "private" || j.uploaderUserId === auth.session.userId)
+    .map(sanitizeDocumentJobForApi);
   return NextResponse.json({ jobs: visible, source: "live" });
 }
 
@@ -78,7 +79,7 @@ export async function POST(req: Request) {
       })
     );
     if (!job) return NextResponse.json({ error: "job_not_found" }, { status: 404 });
-    return NextResponse.json({ ok: true, job });
+    return NextResponse.json({ ok: true, job: sanitizeDocumentJobForApi(job) });
   }
 
   if (body.action === "retry" && body.jobId?.trim()) {
@@ -92,7 +93,7 @@ export async function POST(req: Request) {
     );
     if (!job) return NextResponse.json({ error: "job_not_retryable" }, { status: 404 });
     scheduleDocumentJobDrain({ orgId: auth.session.orgId });
-    return NextResponse.json({ ok: true, job });
+    return NextResponse.json({ ok: true, job: sanitizeDocumentJobForApi(job) });
   }
 
   if (body.action === "retry_all") {
@@ -109,7 +110,7 @@ export async function POST(req: Request) {
           isAdmin,
         })
       );
-      if (next) retried.push(next);
+      if (next) retried.push(sanitizeDocumentJobForApi(next));
     }
     if (retried.length > 0) {
       scheduleDocumentJobDrain({ orgId: auth.session.orgId });

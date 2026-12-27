@@ -13,6 +13,7 @@ import { requireManagedOrgSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import {
   enqueueDocumentConversionJobEffect,
+  sanitizeDocumentJobForApi,
   scheduleDocumentJobDrain,
   type DocumentConversionJob,
 } from "@/lib/managed/live/document-jobs";
@@ -141,7 +142,10 @@ export async function POST(req: Request) {
     }
 
     const status = jobs.length === 0 && rejected.length > 0 ? 400 : 202;
-    return NextResponse.json({ ok: jobs.length > 0, jobs, rejected, maxBytes }, { status });
+    return NextResponse.json(
+      { ok: jobs.length > 0, jobs: jobs.map(sanitizeDocumentJobForApi), rejected, maxBytes },
+      { status }
+    );
   } catch (cause: unknown) {
     const msg = cause instanceof Error ? cause.message : String(cause);
     return NextResponse.json({ error: msg }, { status: 400 });

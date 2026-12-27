@@ -29,13 +29,14 @@ services:
     tmpfs:
       - /tmp:size=512m
       - /home/docling/.cache:size=1g
-    mem_limit: 4g
+    mem_limit: 6g
     cpus: "2.0"
     environment:
       DOCLING_SERVE_MAX_FILE_SIZE: "52428800"
       DOCLING_SERVE_MAX_NUM_PAGES: "500"
       DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "120"
       DOCLING_SERVE_ENABLE_REMOTE_SERVICES: "false"
+      DOCLING_SERVE_OPTIONS_CACHE_SIZE: "1"
     networks:
       - docling_isolated
     healthcheck:
