@@ -1,0 +1,176 @@
+# T32: Weekly automated end-to-end backup & restore drill against Postgres 16.
+# Verifies encrypted backup, full restore (`clawql_state` + `clawql_audit_chain`
+# with RLS/roles/append-only triggers, notes/documents, Vault/NATS/settings),
+# out-of-band erasure tombstone replay, and `verifyManagedAuditChainEffect`.
+name: Backup & restore drill (T32)
+
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Every Monday 06:00 UTC
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/ops/backup-restore-drill.sh"
+      - "scripts/ops/backup-restore-e2e.ts"
+      - "scripts/ops/backup-bundle-crypto.mjs"
+      - "scripts/ops/backup-bundle-crypto.test.mjs"
+      - "scripts/ops/backup-object-store.mjs"
+      - "scripts/ops/backup-daily-job.sh"
+      - "scripts/ops/backup-restore-from-bucket.sh"
+      - "scripts/ops/backup-minio-docker-e2e.sh"
+      - "scripts/ops/check-postgres-pitr.sh"
+      - "scripts/ops/postgres-roles-dump.mjs"
+      - "scripts/ops/postgres-roles-dump.test.mjs"
+      - "scripts/ops/verify-backup-bucket-lock.mjs"
+      - "scripts/ops/apply-erasure-tombstones.ts"
+      - "scripts/ops/apply-erasure-tombstones.mjs"
+      - "docker/Dockerfile.backup"
+      - "packages/clawql-core/src/utils/postgres-json-state.ts"
+      - "packages/clawql-core/src/utils/backup-erasure-tombstones*"
+      - "packages/clawql-core/src/utils/backup-object-store*"
+      - "packages/clawql-payments/src/provisioning/account-deletion-service.ts"
+      - "packages/clawql-memory/src/erase/erase.ts"
+      - "apps/dashboard/src/lib/managed/live/org-delete.ts"
+      - "apps/dashboard/src/lib/managed/live/memory.ts"
+      - "apps/dashboard/test-utils/backup-restore-probe*"
+      - "docs/deployment/restore-drill.md"
+      - ".github/workflows/backup-restore-drill.yml"
+  push:
+    branches: [main]
+    paths:
+      - "scripts/ops/backup-restore-drill.sh"
+      - "scripts/ops/backup-restore-e2e.ts"
+      - "scripts/ops/backup-bundle-crypto.mjs"
+      - "scripts/ops/apply-erasure-tombstones.ts"
+      - "packages/clawql-core/src/utils/postgres-json-state.ts"
+      - "packages/clawql-core/src/utils/backup-erasure-tombstones*"
+      - ".github/workflows/backup-restore-drill.yml"
+
+concurrency:
+  group: backup-restore-drill-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  backup-restore-drill:
+    name: E2E encrypted backup, restore & tombstone replay (Postgres 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: clawql
+          POSTGRES_PASSWORD: clawql
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clawql -d postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      CLAWQL_DRILL_PG_BOOTSTRAP_URL: postgres://clawql:clawql@127.0.0.1:5432/postgres
+      CLAWQL_DRILL_SCRATCH: /tmp/clawql-t32-ci-drill
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Install postgresql-client-16
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-16 || sudo apt-get install -y -qq postgresql-client
+          if [[ -d /usr/lib/postgresql/16/bin ]]; then
+            echo "/usr/lib/postgresql/16/bin" >> "${GITHUB_PATH}"
+            export PATH="/usr/lib/postgresql/16/bin:${PATH}"
+          fi
+          pg_dump --version
+          psql --version
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build packages required by restore drill
+        run: |
+          npm run build -w clawql-merkle &&
+          npm run build -w clawql-providers &&
+          npm run build -w clawql-gdp &&
+          npm run build -w clawql-core &&
+          npm run build -w clawql-audit &&
+          npm run build -w clawql-auth &&
+          npm run build -w clawql-analytics &&
+          npm run build -w clawql-tee &&
+          npm run build -w clawql-network &&
+          npm run build -w clawql-agents &&
+          npm run build -w clawql-api &&
+          npm run build -w clawql-observability &&
+          NODE_OPTIONS='--max-old-space-size=8192' npm run build -w clawql-memory &&
+          npm run build -w clawql-mcp-events &&
+          npm run build -w clawql-supabase &&
+          npm run build -w clawql-payments &&
+          npm run build -w clawql-inference
+
+      - name: Install dashboard dependencies
+        run: npm ci --prefix apps/dashboard
+
+      - name: Run backup crypto and tombstone unit tests
+        run: |
+          node --test scripts/ops/backup-bundle-crypto.test.mjs scripts/ops/postgres-roles-dump.test.mjs
+          npx vitest run \
+            packages/clawql-core/src/utils/backup-erasure-tombstones.test.ts \
+            packages/clawql-core/src/utils/backup-object-store.test.ts \
+            src/http/gateway-hosted-startup.test.ts
+
+      - name: Run full E2E encrypted backup-restore drill (Postgres 16)
+        run: |
+          bash scripts/ops/backup-restore-drill.sh --e2e --confirm-postgres
+          cat "${CLAWQL_DRILL_SCRATCH}/drill-report.txt"
+
+      - name: Upload drill report artifact (no secrets)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: t32-backup-restore-drill-report
+          path: |
+            /tmp/clawql-t32-ci-drill/drill-report.txt
+            /tmp/clawql-t32-ci-drill/drill-report.json
+          if-no-files-found: warn
+          retention-days: 35
+
+      - name: Notify incident webhook on failure (when configured)
+        if: failure()
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.BACKUP_DRILL_ALERT_WEBHOOK_URL }}
+          GITHUB_REPO: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          echo "::error::T32 backup & restore drill FAILED — investigate immediately before next backup window."
+          if [[ -z "${ALERT_WEBHOOK_URL}" ]]; then
+            echo "BACKUP_DRILL_ALERT_WEBHOOK_URL secret not set — failing workflow loudly via GitHub Actions status."
+            exit 0
+          fi
+          PAYLOAD="$(node -e '
+            console.log(JSON.stringify({
+              text: "ClawQL T32 backup & restore drill FAILED (" + process.env.GITHUB_EVENT + ") in " + process.env.GITHUB_REPO + ": https://github.com/" + process.env.GITHUB_REPO + "/actions/runs/" + process.env.GITHUB_RUN_ID
+            }));
+          ')"
+          curl -fsS -X POST -H 'Content-Type: application/json' -d "${PAYLOAD}" "${ALERT_WEBHOOK_URL}"
+
+  backup-image-minio-e2e:
+    name: Backup Docker image + S3 Object Lock + Postgres 16 PITR full wipe & restore
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Run full S3 Object Lock + Postgres 16 PITR backup/wipe/restore drill in docker/Dockerfile.backup
+        run: bash scripts/ops/backup-minio-docker-e2e.sh

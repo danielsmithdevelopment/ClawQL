@@ -13,6 +13,8 @@ DASHBOARD_IMAGE_NAME="${DASHBOARD_IMAGE_NAME:-ghcr.io/danielsmithdevelopment/cla
 DEPLOY_DIGEST="${DEPLOY_DIGEST:-${CONSOLE_DIGEST:-}}"
 GATEWAY_IMAGE_NAME="${GATEWAY_IMAGE_NAME:-ghcr.io/danielsmithdevelopment/clawql-mcp}"
 GATEWAY_DIGEST="${GATEWAY_DIGEST:-}"
+BACKUP_IMAGE_NAME="${BACKUP_IMAGE_NAME:-ghcr.io/danielsmithdevelopment/clawql-backup}"
+BACKUP_DIGEST="${BACKUP_DIGEST:-}"
 HELM_RELEASE="${HELM_RELEASE:-clawql}"
 KUBE_NAMESPACE="${KUBE_NAMESPACE:-clawql}"
 DASHBOARD_DEPLOYMENT="${DASHBOARD_DEPLOYMENT:-}"
@@ -52,6 +54,16 @@ fi
 
 if [[ ! "${GATEWAY_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "::error::GATEWAY_DIGEST must match ^sha256:[0-9a-f]{64}$" >&2
+  exit 1
+fi
+
+if [[ -n "${BACKUP_DIGEST}" && ! "${BACKUP_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo "::error::BACKUP_DIGEST must match ^sha256:[0-9a-f]{64}$" >&2
+  exit 1
+fi
+
+if [[ ! "${BACKUP_IMAGE_NAME}" =~ ^[a-z0-9./_-]+$ ]]; then
+  echo "::error::BACKUP_IMAGE_NAME contains invalid characters" >&2
   exit 1
 fi
 
@@ -219,6 +231,12 @@ HELM_ARGS+=(
   --wait
   --timeout "${ROLLOUT_TIMEOUT}"
 )
+if [[ -n "${BACKUP_DIGEST}" ]]; then
+  HELM_ARGS+=(
+    --set-string "backups.image.repository=${BACKUP_IMAGE_NAME}"
+    --set-string "backups.image.digest=${BACKUP_DIGEST}"
+  )
+fi
 
 if ! helm "${HELM_ARGS[@]}"; then
   rollback_release "helm upgrade failed"

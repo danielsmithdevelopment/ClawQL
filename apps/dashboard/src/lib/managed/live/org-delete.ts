@@ -3,7 +3,15 @@
  * to clawql-payments AccountDeletionService (keys → org → Stripe → vault → Supabase).
  * Server verifies WebAuthn; client pinVerified is ignored.
  */
-import { deletePostgresOrgStateRows, stateDatabaseUrl } from "clawql-core";
+import {
+  deletePostgresOrgStateRows,
+  recordErasedOrgTombstoneEffect,
+  removeDiskTerminalCleanupIndexForOrg,
+  resolveStateHome,
+  scrubPostgresSystemStateForErasedOrg,
+  stateDatabaseUrl,
+  stateSystemDatabaseUrl,
+} from "clawql-core";
 import {
   AccountDeletionIncompleteError,
   AccountDeletionService,
@@ -303,6 +311,14 @@ export const runOrgAccountDeletionEffect = (input: {
     const completed = result as DeleteAccountResult;
     const finished = completed.status === "completed" && completed.wormWritten;
     if (finished) {
+      yield* recordErasedOrgTombstoneEffect({
+        orgId: input.session.orgId,
+        deletionRef: completed.deletionRef,
+        reason: "org_delete",
+        env,
+      }).pipe(
+        Effect.mapError((cause) => new OrgDeleteError(cause.reason, 500, "deletion_failed"))
+      );
       yield* appendManagedAuditRuntimeEffect({
         orgId: input.session.orgId,
         actor: input.session.displayName || input.session.email,
@@ -320,8 +336,12 @@ export const runOrgAccountDeletionEffect = (input: {
       yield* Effect.tryPromise({
         try: async () => {
           await rm(orgRoot, { recursive: true, force: true });
+          await removeDiskTerminalCleanupIndexForOrg(resolveStateHome(env), input.session.orgId);
           if (stateDatabaseUrl(env)) {
             await deletePostgresOrgStateRows({ orgId: input.session.orgId, env });
+            if (stateSystemDatabaseUrl(env)) {
+              await scrubPostgresSystemStateForErasedOrg(input.session.orgId, env);
+            }
           }
         },
         catch: (cause) =>

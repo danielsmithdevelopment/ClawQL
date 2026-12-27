@@ -1300,6 +1300,8 @@ export async function startMcpHttpServer(): Promise<void> {
   await Effect.runPromise(
     assertMcpHttpAuthBindPolicyEffect({ listenHost, authMode, env: process.env })
   );
+  const { assertGatewayHostedStartupEffect } = await import("./gateway-hosted-startup.js");
+  await Effect.runPromise(assertGatewayHostedStartupEffect(process.env));
 
   const app = await createMcpHttpApp({ host: listenHost });
   const { logStartupSummary } = await import("../host/startup-summary.js");

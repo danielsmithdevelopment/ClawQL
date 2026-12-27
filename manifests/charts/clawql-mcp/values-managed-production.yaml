@@ -56,6 +56,13 @@ dashboard:
       publicKey: publicKey
       privateKey: privateKey
       subjectKey: subject
+    # T32: out-of-band erasure tombstones store (must live outside CLAWQL_HOME).
+    # Console, gateway, and the daily backup CronJob all mount this PVC, so the
+    # cluster PVC MUST use ReadWriteMany (RWX, e.g. EFS/Filestore/Azure Files/CephFS).
+    erasureTombstonesPath: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json"
+    erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
+    erasureTombstonesExistingClaim: ""
+    erasureTombstonesClaimAccessMode: "ReadWriteMany"
 # Console image runs as 1000. Managed mode requires the gateway to use the
 # same runAsUser, runAsGroup, and fsGroup so 0600 CLAWQL_HOME files are shared.
 # Do not loosen those file modes.
@@ -75,3 +82,16 @@ gatewayVault:
     enabled: true
     role: clawql-gateway
     mount: kubernetes
+# Operator backup & disaster recovery policy (T32 — provisioned outside Helm;
+# see docs/deployment/restore-drill.md for full runbook and verification):
+#   - Postgres (clawql_state + clawql_audit_chain): continuous 14-day PITR +
+#     35-day daily backups; logical dumps must preserve owners, ACLs, forced
+#     RLS policies, and clawql_audit_chain append-only triggers.
+#   - Notes/documents (orgs/<id>/Memory, Documents), Vault Raft snapshots,
+#     NATS JetStream config/store, and settings: daily encrypted copies
+#     (AES-256-GCM) replicated to a separate cloud account/region with S3/R2
+#     Object Lock (35-day minimum retention).
+#   - Out-of-band erasure tombstones: mount CLAWQL_ERASURE_TOMBSTONES_PATH on
+#     a dedicated replicated store outside the restored CLAWQL_HOME/DB, with
+#     CLAWQL_ERASURE_TOMBSTONES_KEY injected from Vault/ESO, and replay via
+#     scripts/ops/apply-erasure-tombstones.ts after any restore.
