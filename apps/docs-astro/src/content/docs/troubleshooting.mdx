@@ -32,7 +32,7 @@ Use this when `http://clawql.localhost` is failing, dashboard sync appears stuck
 1. Check dashboard HTTP health:
 
 ```bash
-curl -sS http://clawql.localhost/api/k8s/health
+curl -sS http://clawql.localhost/api/healthz
 ```
 
 2. Check dashboard workload objects:

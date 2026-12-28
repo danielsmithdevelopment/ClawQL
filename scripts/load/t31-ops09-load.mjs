@@ -232,6 +232,7 @@ async function runOps09LoadTest(opts) {
     CLAWQL_STATE_SYSTEM_DATABASE_URL: systemDbUrl,
     CLAWQL_STATE_PG_POOL_MAX: String(gatewayPgPoolMax),
     CLAWQL_CONNECTION_SECRETS_KEY: encKey,
+    CLAWQL_RATE_LIMIT_HMAC_SECRET: randomBytes(32).toString("hex"),
     CLAWQL_SUPABASE_JWT_SECRET: jwtSecret,
     CLAWQL_CONSOLE_SURFACE: "managed",
     CLAWQL_MANAGED_DATA_SOURCE: "live",
@@ -416,7 +417,7 @@ async function runOps09LoadTest(opts) {
   };
 
   try {
-    await waitForHttpReady(`${consoleUrl}/api/k8s/health`, 30_000);
+    await waitForHttpReady(`${consoleUrl}/api/healthz`, 30_000);
     await waitForHttpReady(`${gatewayUrl}/healthz`, 10_000);
 
     const consoleAuthHeaders = {

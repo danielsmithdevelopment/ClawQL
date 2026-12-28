@@ -2,11 +2,21 @@ import { NextResponse } from 'next/server'
 
 import { loadChatMessages, saveChatMessages, updateChatThread } from '@/lib/chat-vault-store.server'
 import type { ChatMessage } from '@/components/dashboard/types'
+import { isManagedConsole } from '@/lib/console-surface'
 import { requireManagedApiSession } from "@/lib/api-auth";
 
 type RouteContext = { params: Promise<{ threadId: string }> }
 
+function refuseManaged(): NextResponse | null {
+  if (isManagedConsole()) {
+    return NextResponse.json({ error: 'Not available in managed console' }, { status: 404 })
+  }
+  return null
+}
+
 export async function GET(req: Request, context: RouteContext) {
+  const denied = refuseManaged()
+  if (denied) return denied
   const auth = await requireManagedApiSession(req);
   if (!auth.ok) return auth.response;
 
@@ -22,6 +32,8 @@ export async function GET(req: Request, context: RouteContext) {
 }
 
 export async function PUT(req: Request, context: RouteContext) {
+  const denied = refuseManaged()
+  if (denied) return denied
   const auth = await requireManagedApiSession(req);
   if (!auth.ok) return auth.response;
 
@@ -41,6 +53,8 @@ export async function PUT(req: Request, context: RouteContext) {
 }
 
 export async function PATCH(req: Request, context: RouteContext) {
+  const denied = refuseManaged()
+  if (denied) return denied
   const auth = await requireManagedApiSession(req);
   if (!auth.ok) return auth.response;
 

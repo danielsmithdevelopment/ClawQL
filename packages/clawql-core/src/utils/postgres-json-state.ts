@@ -9,7 +9,7 @@
  * system role. A query made for an org never returns those rows.
  */
 
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { access } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -2857,7 +2857,7 @@ function isHostedRateLimitEnv(env: NodeJS.ProcessEnv): boolean {
 
 /**
  * Resolve the dedicated server HMAC secret (`CLAWQL_RATE_LIMIT_HMAC_SECRET`) used
- * to hash sensitive rate-limit bucket keys (emails, IPs, and `(email, IP)` pairs)
+ * to hash rate-limit bucket keys (emails, IPs, user ids, runner tokens, and pairs)
  * before storage in `clawql_rate_limits`.
  *
  * In hosted mode (`CLAWQL_MANAGED_MULTI_TENANT=1` or hosted production), ONLY
@@ -2902,6 +2902,18 @@ export function hashRateLimitBucketKey(
   const secret = resolveRateLimitHmacSecret(env);
   const digest = createHmac("sha256", secret).update(normalized, "utf8").digest("hex");
   return `hmac_v1:${digest}`;
+}
+
+let inProcessRateLimitKeySecret: Buffer | undefined;
+
+/**
+ * Hash a limiter key that only ever lives in this process's memory. The key is
+ * random per process, so the digest cannot be recomputed anywhere else. Use
+ * {@link hashRateLimitBucketKey} for anything shared between replicas or stored.
+ */
+export function hashInProcessRateLimitKey(rawKey: string): string {
+  inProcessRateLimitKeySecret ??= randomBytes(32);
+  return createHmac("sha256", inProcessRateLimitKeySecret).update(rawKey, "utf8").digest("hex");
 }
 
 /**
