@@ -653,7 +653,8 @@ const clearSupabaseOrgMembershipEffect = (input: {
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
-function memberTenantIdFromPersonId(personId: string): string {
+/** Team page rows are named `member_<id>`; the API accepts either form. */
+export function memberTenantIdFromPersonId(personId: string): string {
   const raw = personId.trim();
   if (raw.startsWith("member_")) return raw.slice("member_".length);
   return raw;
@@ -786,12 +787,13 @@ export const removeManagedTeamMemberEffect = (input: {
       () => import("@/lib/managed/live/memory-vault")
     );
     const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env });
+    // Items carry the id the person signs in with, which is not always the id on the org record.
+    const owner = yield* resolveOrgMemberAliasesEffect(memberTenantId, env);
     const privateItems = yield* Effect.tryPromise({
-      try: () =>
-        listPrivateNoteMetaForAdmin({
-          memoryRoot,
-          ownerUserId: memberTenantId,
-        }),
+      try: async () =>
+        (await listPrivateNoteMetaForAdmin({ memoryRoot })).filter(
+          (item) => item.ownerUserId !== null && owner.aliases.includes(item.ownerUserId)
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (
@@ -802,7 +804,7 @@ export const removeManagedTeamMemberEffect = (input: {
       return yield* Effect.fail(new Error("private_items_choice_required"));
     }
     if (input.privateItems === "transfer") {
-      const to = input.transferToUserId?.trim() || "";
+      const to = memberTenantIdFromPersonId(input.transferToUserId ?? "");
       if (!to) return yield* Effect.fail(new Error("transfer_target_required"));
       if (to === memberTenantId) {
         return yield* Effect.fail(new Error("transfer_target_invalid"));
@@ -820,6 +822,11 @@ export const removeManagedTeamMemberEffect = (input: {
       env
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
 
+    const { aliases: memberAliases, supabaseUserId } = yield* resolveOrgMemberAliasesEffect(
+      memberTenantId,
+      env
+    );
+
     if (
       privateItems.length > 0 ||
       input.privateItems === "delete" ||
@@ -828,13 +835,15 @@ export const removeManagedTeamMemberEffect = (input: {
       const { applyRemovedMemberPrivateItemsEffect } = yield* Effect.promise(
         () => import("@/lib/managed/live/memory-visibility")
       );
-      yield* applyRemovedMemberPrivateItemsEffect({
-        orgId: input.orgId,
-        memberUserId: memberTenantId,
-        disposition: input.privateItems === "transfer" ? "transfer" : "delete",
-        transferToUserId: input.transferToUserId,
-        env,
-      });
+      for (const aliasId of memberAliases) {
+        yield* applyRemovedMemberPrivateItemsEffect({
+          orgId: input.orgId,
+          memberUserId: aliasId,
+          disposition: input.privateItems === "transfer" ? "transfer" : "delete",
+          transferToUserId: input.transferToUserId,
+          env,
+        });
+      }
     }
 
     const keysPath = yield* resolveManagedStorePathEffect({
@@ -844,18 +853,28 @@ export const removeManagedTeamMemberEffect = (input: {
       env,
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
     const store = createIssuedApiKeyStore({ path: keysPath });
-    const offboard = yield* offboardSubjectEffect(store, {
-      orgId: input.orgId,
-      subjectId: memberTenantId,
-    }).pipe(Effect.mapError((e) => new Error(e.reason ?? "key_revoke_failed")));
+    const revokedKeyIdSet = new Set<string>();
+    for (const aliasId of memberAliases) {
+      const res = yield* offboardSubjectEffect(store, {
+        orgId: input.orgId,
+        subjectId: aliasId,
+      }).pipe(Effect.mapError((e) => new Error(e.reason ?? "key_revoke_failed")));
+      for (const id of res.revokedKeyIds) revokedKeyIdSet.add(id);
+    }
+    const offboard = { revokedKeyIds: [...revokedKeyIdSet] };
 
-    const sessions = yield* endAllConsoleSessionsForUserEffect({
-      orgId: input.orgId,
-      userId: memberTenantId,
-      actorLabel: input.session.displayName || input.session.email,
-      env,
-      audit: false,
-    }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
+    let endedSessionCount = 0;
+    for (const aliasId of memberAliases) {
+      const res = yield* endAllConsoleSessionsForUserEffect({
+        orgId: input.orgId,
+        userId: aliasId,
+        actorLabel: input.session.displayName || input.session.email,
+        env,
+        audit: false,
+      }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
+      endedSessionCount += res.ended;
+    }
+    const sessions = { ended: endedSessionCount };
 
     const runnerRevoke: RunnerRevokeResult = yield* revokeRunnersForUserEffect({
       orgId: input.orgId,
@@ -877,7 +896,7 @@ export const removeManagedTeamMemberEffect = (input: {
 
     // Fail-open for remove after local key/session revoke: surface IdP failures in result + audit.
     const idpSessionRevoke: IdpSessionRevokeResult = yield* clearSupabaseOrgMembershipEffect({
-      userId: memberTenantId,
+      userId: supabaseUserId ?? memberTenantId,
       env,
     }).pipe(
       Effect.catch((cause): Effect.Effect<IdpSessionRevokeResult> => {

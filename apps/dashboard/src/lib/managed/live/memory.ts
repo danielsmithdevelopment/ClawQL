@@ -604,6 +604,11 @@ export const eraseManagedMemorySubjectEffect = (input: {
       env,
     }).pipe(Effect.mapError((cause) => new Error(cause.reason)));
 
+    const wasPrivate = yield* Effect.tryPromise(() => readVaultTextFile(vault, notePath)).pipe(
+      Effect.map((raw) => !canReadNoteMarkdown(raw, null)),
+      Effect.catch(() => Effect.succeed(true))
+    );
+
     const eraseResult = yield* Effect.tryPromise({
       try: async () => {
         return await runWithVaultRoot(vault, () =>
@@ -660,7 +665,8 @@ export const eraseManagedMemorySubjectEffect = (input: {
     }
 
     const scope = { orgId, env };
-    yield* appendErasedSubjectEffect(notePath, scope);
+    // This list goes to every member, and a file name can say what a private item was about.
+    yield* appendErasedSubjectEffect(wasPrivate ? eraseResult.pathId : notePath, scope);
     yield* markManagedMemoryUploadErasedEffect({
       orgId,
       notePath,

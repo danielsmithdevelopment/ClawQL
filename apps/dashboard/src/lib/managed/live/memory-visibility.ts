@@ -15,9 +15,19 @@ import { runWithVaultRoot } from "clawql-memory/vault/config";
 import { readVaultTextFile, writeVaultTextFileAtomic } from "clawql-memory/vault/utils";
 import { getOrg } from "clawql-payments";
 
+import { hasActiveDocumentJobForHashEffect } from "@/lib/managed/live/document-job-hash-guard";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
-import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
+import {
+  assertSessionBillingAdminEffect,
+  memberTenantIdFromPersonId,
+} from "@/lib/managed/live/team";
+import {
+  markManagedMemoryUploadErasedEffect,
+  readManagedMemoryUploadRecordsEffect,
+  syncUploadRecordAccessEffect,
+} from "@/lib/managed/live/memory-upload";
 import { resolveOrgMemoryRootEffect } from "@/lib/managed/live/memory-vault";
+import { resolveOrgMemberAliasesEffect } from "@/lib/managed/org-actor";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
@@ -38,6 +48,50 @@ async function sessionIsBillingAdmin(input: {
     return false;
   }
 }
+
+/** Erase a private note with everything kept for it: upload row, stored original, job. */
+const erasePrivateNoteEffect = (input: {
+  readonly orgId: string;
+  readonly home: string;
+  readonly path: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const { orgId, env } = input;
+    const uploads = yield* readManagedMemoryUploadRecordsEffect({ orgId, env });
+    const upload = uploads.find((u) => u.notePath === input.path && !u.erased);
+    const erased = yield* Effect.tryPromise({
+      try: () =>
+        runWithVaultRoot(input.home, () =>
+          executeMemoryEraseCore({
+            path: input.path,
+            originalRelPath: upload?.originalPath,
+            // The same file uploaded by someone else is stored once.
+            isDocumentOriginalStillInUse: (original, sha256) =>
+              uploads.some(
+                (u) =>
+                  !u.erased &&
+                  u.notePath !== input.path &&
+                  (u.originalPath?.toLowerCase() === original.toLowerCase() || u.sha256 === sha256)
+              ) || Effect.runPromise(hasActiveDocumentJobForHashEffect({ orgId, sha256, env })),
+          })
+        ),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    if (!erased.ok) return yield* Effect.fail(new Error("erase_failed"));
+    if (!upload) return;
+    yield* markManagedMemoryUploadErasedEffect({ orgId, notePath: input.path, env });
+    const { deleteDocumentJobRecordsEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/document-jobs")
+    );
+    yield* deleteDocumentJobRecordsEffect({
+      orgId,
+      notePath: input.path,
+      jobId: upload.jobId,
+      uploadId: upload.id,
+      env,
+    });
+  });
 
 export const changeManagedNoteVisibilityEffect = (input: {
   readonly session: ManagedSession;
@@ -61,6 +115,14 @@ export const changeManagedNoteVisibilityEffect = (input: {
       visibility: input.visibility,
       requesterIsAdmin,
     });
+    // Only the owner gets this far, or an admin adopting a note that had none.
+    yield* syncUploadRecordAccessEffect({
+      orgId: input.session.orgId,
+      notePath: input.path,
+      visibility: input.visibility,
+      ownerUserId: input.session.userId,
+      env,
+    });
     const noteId = yield* Effect.tryPromise({
       try: () => opaqueNoteIdForVaultPath({ vault: home, path: input.path }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -73,8 +135,7 @@ export const changeManagedNoteVisibilityEffect = (input: {
         outcome: `id=${noteId}; visibility=${input.visibility}`,
         tone: "ok",
         noteId,
-        privateOwnerUserId:
-          input.visibility === "private" ? input.session.userId : undefined,
+        privateOwnerUserId: input.visibility === "private" ? input.session.userId : undefined,
         privateItem: input.visibility === "private" ? true : undefined,
         details: {
           noteId,
@@ -166,41 +227,48 @@ export const applyRemovedMemberPrivateItemsEffect = (input: {
     const home = yield* resolveDashboardManagedHomeEffect({ orgId: input.orgId, env }).pipe(
       Effect.mapError((e) => new Error(e.detail ?? e.reason))
     );
+    const owner = yield* resolveOrgMemberAliasesEffect(input.memberUserId, env);
     const items = yield* Effect.tryPromise({
-      try: () =>
-        listPrivateNoteRecordsForAdmin({
-          memoryRoot,
-          ownerUserId: input.memberUserId,
-        }),
+      try: async () =>
+        (await listPrivateNoteRecordsForAdmin({ memoryRoot })).filter(
+          (item) => item.ownerUserId !== null && owner.aliases.includes(item.ownerUserId)
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (input.disposition === "transfer") {
-      const to = input.transferToUserId?.trim() || "";
+      const to = memberTenantIdFromPersonId(input.transferToUserId ?? "");
       if (!to) return yield* Effect.fail(new Error("transfer_target_required"));
-      if (to === input.memberUserId) {
+      if (owner.aliases.includes(to)) {
         return yield* Effect.fail(new Error("transfer_target_invalid"));
       }
       yield* Effect.tryPromise({
         try: () => assertTransferTargetIsMember({ orgId: input.orgId, transferToUserId: to, env }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
+      // Reading a private item compares its owner with the id the person signs in with.
+      const recipient = yield* resolveOrgMemberAliasesEffect(to, env);
+      const newOwnerId = recipient.supabaseUserId ?? to;
       for (const item of items) {
         const raw = yield* Effect.tryPromise({
           try: () => readVaultTextFile(home, item.path),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
         yield* Effect.tryPromise({
-          try: () => writeVaultTextFileAtomic(home, item.path, rewriteOwner(raw, to)),
+          try: () => writeVaultTextFileAtomic(home, item.path, rewriteOwner(raw, newOwnerId)),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+        yield* syncUploadRecordAccessEffect({
+          orgId: input.orgId,
+          notePath: item.path,
+          visibility: "private",
+          ownerUserId: newOwnerId,
+          env,
         });
       }
       return { deleted: 0, transferred: items.length };
     }
     for (const item of items) {
-      yield* Effect.tryPromise({
-        try: () => runWithVaultRoot(home, () => executeMemoryEraseCore({ path: item.path })),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
+      yield* erasePrivateNoteEffect({ orgId: input.orgId, home, path: item.path, env });
     }
     return { deleted: items.length, transferred: 0 };
   });
@@ -227,10 +295,7 @@ export const eraseAdminPrivateNoteEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (!path) return yield* Effect.fail(new Error("not_found"));
-    yield* Effect.tryPromise({
-      try: () => runWithVaultRoot(home, () => executeMemoryEraseCore({ path })),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
+    yield* erasePrivateNoteEffect({ orgId: input.session.orgId, home, path, env });
     yield* appendManagedAuditRuntimeEffect(
       {
         orgId: input.session.orgId,
