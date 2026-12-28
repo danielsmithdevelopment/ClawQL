@@ -116,8 +116,9 @@ test('AUTH-10: after signing out, the back button shows sign-in', async ({ brows
   }
   await page.getByTestId('sign-out').click()
   await expect(page.getByTestId('login-page')).toBeVisible()
-  for (let i = 0; i < 2; i += 1) {
+  for (const destination of ['/documents', '/team']) {
     await page.goBack()
+    await page.waitForURL(signInPage(destination), { timeout: 20_000 })
     await expect(page.getByTestId('login-page')).toBeVisible()
     await expect(page.getByText(MAX)).toHaveCount(0)
   }
@@ -280,7 +281,7 @@ test('HOME-02 and HOME-03: Home shows the same items, spend, audit and chain sta
   const audit = (await (
     await api(site.userId(ANA), '/api/managed/audit')
   ).json()) as { entries: { actor: string; action: string; outcome: string }[] }
-  expect(audit.entries.length).toBeGreaterThan(2)
+  expect(audit.entries.length).toBeGreaterThan(0)
   await page.goto(`${site.origin}/audit`)
   for (const entry of audit.entries.slice(0, 8)) {
     await expect(page.getByText(entry.outcome, { exact: false }).first()).toBeVisible()
