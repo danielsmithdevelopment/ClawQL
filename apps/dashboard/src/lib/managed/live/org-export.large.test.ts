@@ -8,7 +8,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, readFileSync } from "node:fs";
+import { createReadStream, createWriteStream, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -64,6 +64,8 @@ const EXTRACTORS: Readonly<Record<string, (zip: string, dir: string) => readonly
 
 async function sha256File(path: string): Promise<string> {
   const hash = createHash("sha256");
+  // A stream per file is slow when there are 66,000 small ones.
+  if (statSync(path).size <= MIB) return hash.update(readFileSync(path)).digest("hex");
   for await (const chunk of createReadStream(path, { highWaterMark: MIB })) hash.update(chunk);
   return hash.digest("hex");
 }
@@ -248,7 +250,7 @@ describe("large company exports", () => {
     const end = await readEndRecords(zipPath);
     expect(end).toMatchObject({ entries: 0xffff, zip64Entries: includedFiles.length });
     await expectCompleteInEveryReader(zipPath, includedFiles, expected);
-  }, 180_000);
+  }, 600_000);
 
   it("keeps small exports free of ZIP64 records so any tool can open them", async () => {
     const expected: Hashes = new Map();
