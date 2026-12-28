@@ -2222,7 +2222,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     category: "customer_computer",
     storageKind: "customer_computer",
     location:
-      "~/.ClawQL/runner/ (credentials.json, projects.json, thread-memory.json, running-sessions.json, checkpoints/*, outbox/*, outbox-aside/*, worktrees/*)",
+      "~/.ClawQL/runner/ (credentials.json, projects.json, thread-memory.json, running-sessions.json, checkpoints/*, checkpoint-stores/*, outbox/*, outbox-aside/*, worktrees/*)",
     exportPolicy: "never_export",
     privateVisibility: "owner_only",
     retention: "customer_device_managed",

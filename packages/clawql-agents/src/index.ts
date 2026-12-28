@@ -485,6 +485,7 @@ export {
   parseGithubRepoFromRemoteUrl,
   scrubGitSecrets,
   validatePushBranchName,
+  clearRunnerCheckpoints,
   clearRunnerCredentials,
   newProjectId,
   readRunnerCredentials,
