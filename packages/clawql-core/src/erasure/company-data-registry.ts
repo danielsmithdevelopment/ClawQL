@@ -258,7 +258,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     containsDocText: false,
     containsPersonalOrDocText: true,
     personalDataNote:
-      "Auth and failed sign-in bucket keys (auth-login, auth-magic, auth-reset, auth:pw-fail:*) store keyed HMAC-SHA256 digests only (zero plaintext email or IP); other signed-in console routes may briefly hold opaque userId or ip keys until TTL expiry.",
+      "Every console, webhook, and failed sign-in bucket key is a keyed HMAC-SHA256 digest. No plaintext email, IP address, user id, or runner token is stored.",
   },
   {
     id: "pg.clawql_erasure_tombstones",

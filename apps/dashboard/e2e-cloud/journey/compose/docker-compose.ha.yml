@@ -28,6 +28,7 @@ services:
       CLAWQL_API_KEY: journey-gateway-root-key
       CLAWQL_CONSOLE_SURFACE: managed
       CLAWQL_MANAGED_MULTI_TENANT: "1"
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
       CLAWQL_STATE_HOME: /data/clawql

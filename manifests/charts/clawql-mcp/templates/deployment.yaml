@@ -608,6 +608,13 @@ spec:
                   key: {{ $gwNatsSecret.tokenKey | quote }}
             {{- end }}
             {{- end }}
+            {{- /* The webhook limiter hashes client IPs before storing them; hosted startup refuses without this. */}}
+            {{- $gwRateLimitHmacSecret := $dashManaged.rateLimitHmacSecretExistingSecret | default dict }}
+            - name: CLAWQL_RATE_LIMIT_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $gwRateLimitHmacSecret.name | quote }}
+                  key: {{ $gwRateLimitHmacSecret.key | default "rateLimitHmacSecret" | quote }}
             {{- $gwStateSecret := $dashManaged.stateDatabaseUrlExistingSecret | default dict }}
             {{- if trim ($gwStateSecret.name | default "") }}
             - name: CLAWQL_STATE_DATABASE_URL
