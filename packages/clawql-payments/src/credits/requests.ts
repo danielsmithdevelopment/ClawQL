@@ -404,7 +404,7 @@ async function updateAsPayer(
     }
     if (!req.payerTenantId) {
       throw new Error(
-        "Payer has not joined yet — claim the invite first: clawql payments credits request claim-invite …"
+        "Payer has not joined yet — claim the invite first: ontologiql payments credits request claim-invite …"
       );
     }
     if (req.payerTenantId !== payerTenantId.trim()) {
@@ -450,7 +450,7 @@ async function markMoneyRequestAcceptedImpl(
     }
     if (!req.payerTenantId) {
       throw new Error(
-        "Payer has not joined yet — claim the invite first: clawql payments credits request claim-invite …"
+        "Payer has not joined yet — claim the invite first: ontologiql payments credits request claim-invite …"
       );
     }
     if (req.payerTenantId !== input.payerTenantId.trim()) {

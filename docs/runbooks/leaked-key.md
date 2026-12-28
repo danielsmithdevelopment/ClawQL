@@ -9,7 +9,7 @@
 
 Covers compromise or suspected exposure of ANY of the following:
 
-- Customer-issued ClawQL API keys (`Auth/api-keys.json` in `clawql_state`)
+- Customer-issued Ontologiql API keys (`Auth/api-keys.json` in `clawql_state`)
 - Customer provider secrets / OAuth tokens (HashiCorp Vault KV v2)
 - Runner pairing tokens (`runners.json`)
 - Platform signing / encryption secrets (`CLAWQL_CONNECTION_SECRETS_KEY`, `CLAWQL_SUPABASE_JWT_SECRET`, `STRIPE_WEBHOOK_SECRET`, `CLAWQL_BACKUP_ENCRYPTION_KEY`, `CLAWQL_ERASURE_TOMBSTONES_KEY`, `CLAWQL_METRICS_SCRAPE_TOKEN`)
