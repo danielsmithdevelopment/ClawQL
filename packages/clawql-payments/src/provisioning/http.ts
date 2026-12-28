@@ -471,7 +471,12 @@ export function attachProvisioningRoutes(
             );
           }
         } else {
-          session = await createStripeCheckoutSession({ ...checkout, env });
+          // Nobody is signed in here, so nobody has shown that they belong to a company.
+          session = await createStripeCheckoutSession({
+            ...checkout,
+            existingOrgId: undefined,
+            env,
+          });
         }
         res.status(201).json(session);
       } catch (err) {
