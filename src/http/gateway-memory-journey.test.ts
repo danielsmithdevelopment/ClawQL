@@ -225,11 +225,14 @@ describe("memory through a real gateway", { timeout: 60_000 }, () => {
   });
 
   it("MEM-06: says nothing was found, and returns no text, when no note matches", async () => {
-    for (const query of ["wifi password", "zyxwvut qqqpppooo"]) {
-      const found = await recall(keyA, query);
-      expect(found.ok).toBe(true);
-      expect(found.results, query).toEqual([]);
-      expect(found.message).toMatch(/^Nothing in memory matches this\./);
+    // Org B has never saved a note, like a new customer.
+    for (const key of [keyA, keyB]) {
+      for (const query of ["wifi password", "zyxwvut qqqpppooo"]) {
+        const found = await recall(key, query);
+        expect(found.ok, JSON.stringify(found)).toBe(true);
+        expect(found.results, query).toEqual([]);
+        expect(found.message).toMatch(/^Nothing in memory matches this\./);
+      }
     }
   });
 

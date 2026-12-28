@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
 import { Cause, Effect, Exit } from "effect";
 import { readVaultTextFile } from "../vault/utils.js";
 import { slugifyTitle } from "../ingest/slug.js";
@@ -269,7 +272,11 @@ export function executeMemoryRecallCoreEffect(
         truncated = true;
       } else {
         const scanExit = yield* Effect.exit(
-          memoryFromPromise(() => listVaultMarkdownRelPaths(vault, scanRoot, maxFiles))
+          memoryFromPromise(async () => {
+            // A new org has no Memory folder until its first note. That is empty, not a failure.
+            if (existsSync(vault) && !existsSync(join(vault, scanRoot))) return [];
+            return listVaultMarkdownRelPaths(vault, scanRoot, maxFiles);
+          })
         );
         if (Exit.isFailure(scanExit)) {
           const reason = Cause.squash(scanExit.cause);
