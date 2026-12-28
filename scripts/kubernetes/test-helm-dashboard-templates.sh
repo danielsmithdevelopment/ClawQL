@@ -126,6 +126,19 @@ must_fail_managed() {
   echo "OK: managed render refused (${desc})"
 }
 
+# Like must_fail_managed, but the error must also contain the expected text.
+must_refuse_managed() {
+  local expected="$1" desc="$2" out
+  shift 2
+  if out="$(helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "${CI_PROD}" \
+    --set kyverno.imageSignaturePolicy.enabled=false "$@" 2>&1)" || ! grep -qF "${expected}" <<<"${out}"; then
+    echo "FAIL: expected a render error with \"${expected}\" (${desc}); got:" >&2
+    tail -20 <<<"${out}" >&2
+    exit 1
+  fi
+  echo "OK: managed render refused (${desc})"
+}
+
 must_fail_managed "missing CLAWQL_CONSOLE_ORIGIN" \
   --set dashboard.managed.consoleOrigin=""
 must_fail_managed "missing CLAWQL_PASSKEY_RP_ID" \
@@ -135,6 +148,29 @@ must_fail_managed "missing CLAWQL_RATE_LIMIT_HMAC_SECRET secretKeyRef" \
 must_fail_managed "plaintext CLAWQL_RATE_LIMIT_HMAC_SECRET via extraEnv" \
   --set "dashboard.extraEnv[0].name=CLAWQL_RATE_LIMIT_HMAC_SECRET" \
   --set "dashboard.extraEnv[0].value=plaintext-secret-value-0123456789abcdef"
+must_refuse_managed "CLAWQL_SUPABASE_SERVICE_ROLE_KEY secretKeyRef is missing" "missing CLAWQL_SUPABASE_SERVICE_ROLE_KEY secretKeyRef" \
+  --set dashboard.managed.supabaseServiceRoleKeyExistingSecret.name=""
+must_refuse_managed "refuses plaintext dashboard.managed.supabaseServiceRoleKey" "plaintext Supabase service role key" \
+  --set-string dashboard.managed.supabaseServiceRoleKey=plaintext
+must_refuse_managed "one Secret key as both" "one Secret key for both the public anon key and the service role key" \
+  --set dashboard.managed.supabaseServiceRoleKeyExistingSecret.key=supabaseAnonKey
+# Only the console may have the service role key, and only through its own setting.
+for list in dashboard.extraEnv extraEnv extraEnvAppend inference.extraEnv mcpProxy.custom.extraEnv \
+  goose.extraEnv openclaw.extraEnv onyx.api.extraEnv flink.extraEnv; do
+  must_refuse_managed "in any extraEnv" "service role key in ${list}" \
+    --set "${list}[0].name=CLAWQL_SUPABASE_SERVICE_ROLE_KEY" \
+    --set "${list}[0].valueFrom.secretKeyRef.name=other" \
+    --set "${list}[0].valueFrom.secretKeyRef.key=key"
+done
+must_refuse_managed "in any extraEnv" "service role key under a browser-visible name" \
+  --set "dashboard.extraEnv[0].name=NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY" \
+  --set "dashboard.extraEnv[0].value=plaintext"
+must_refuse_managed "other pods load every key" "service role key in the Secret that the gateway loads" \
+  --set envFromSecret=clawql-dashboard-hosted
+must_refuse_managed "other pods load every key" "service role key in a Secret from envFromSecrets" \
+  --set "envFromSecrets[0]=clawql-dashboard-hosted"
+must_refuse_managed "other pods load every key" "service role key in the backup credentials Secret" \
+  --set backups.destinationCredentialsExistingSecret=clawql-dashboard-hosted
 must_fail_managed "missing CLAWQL_CONNECTION_SECRETS_KEY secretKeyRef" \
   --set dashboard.managed.connectionSecretsKeyExistingSecret.name=""
 must_fail_managed "CLAWQL_CONNECTION_SECRETS_KEY set on the gateway only" \
@@ -294,6 +330,7 @@ if grep -q '0 resource found' <<<"${KUBE_PROD}"; then
 fi
 
 python3 - "${TMP_PROD}" <<'PY'
+import re
 import sys
 
 text = open(sys.argv[1], encoding="utf-8").read()
@@ -481,6 +518,14 @@ if gw_worm_pg != ("clawql-dashboard-hosted", "wormPostgresUrl") or console_worm_
         f"FAIL: CLAWQL_WORM_POSTGRES_URL must render identically on gateway ({gw_worm_pg!r}) and console ({console_worm_pg!r})",
         file=sys.stderr,
     )
+    sys.exit(1)
+
+if extract_secret_ref(console_dep, "CLAWQL_SUPABASE_SERVICE_ROLE_KEY") != ("clawql-dashboard-hosted", "supabaseServiceRoleKey"):
+    print("FAIL: the console must get CLAWQL_SUPABASE_SERVICE_ROLE_KEY from its Secret", file=sys.stderr)
+    sys.exit(1)
+others = [d for d in text.split("---") if d != console_dep and re.search("service_?role_?key", d, re.I)]
+if others:
+    print("FAIL: only the console may refer to the Supabase service role key, found:\n" + others[0], file=sys.stderr)
     sys.exit(1)
 
 gw_conn_key = extract_secret_ref(gateway, "CLAWQL_CONNECTION_SECRETS_KEY")

@@ -45,6 +45,9 @@ dashboard:
     supabaseAnonKeyExistingSecret:
       name: clawql-dashboard-staging-hosted
       key: supabaseAnonKey
+    supabaseServiceRoleKeyExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: supabaseServiceRoleKey
     rateLimitHmacSecretExistingSecret:
       name: clawql-dashboard-staging-hosted
       key: rateLimitHmacSecret

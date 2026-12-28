@@ -68,6 +68,10 @@ dashboard:
     supabaseAnonKeyExistingSecret:
       name: ""
       key: supabaseAnonKey
+    # Very powerful: it can read and change every account. Console only. Use a Secret that no other pod loads.
+    supabaseServiceRoleKeyExistingSecret:
+      name: ""
+      key: supabaseServiceRoleKey
     supabaseJwtSecretExistingSecret:
       name: ""
       key: supabaseJwtSecret

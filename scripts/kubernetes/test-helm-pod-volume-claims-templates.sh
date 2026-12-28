@@ -27,7 +27,7 @@ FILLED=(
   --set wormPostgresUrlExistingSecret.name=hosted
 )
 for secret in pendingDatabaseUrl stateDatabaseUrl stateSystemDatabaseUrl supabaseAnonKey \
-  rateLimitHmacSecret connectionSecretsKey nats; do
+  supabaseServiceRoleKey rateLimitHmacSecret connectionSecretsKey nats; do
   FILLED+=(--set "dashboard.managed.${secret}ExistingSecret.name=hosted")
 done
 
@@ -37,7 +37,7 @@ OPTIONAL=(
   --set backups.bucket=backups
   --set backups.encryptionKeyExistingSecret.name=hosted
   --set backups.postgresDumpUrlExistingSecret.name=hosted
-  --set backups.destinationCredentialsExistingSecret=hosted
+  --set backups.destinationCredentialsExistingSecret=backup-bucket
   --set-string "backups.image.digest=sha256:$(printf '0%.0s' {1..64})"
   --set persistence.enabled=true
   --set inference.enabled=true

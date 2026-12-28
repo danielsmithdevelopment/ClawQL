@@ -50,6 +50,24 @@
 {{- if not (trim ($anonSecret.name | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase anon key secretKeyRef is missing" -}}
 {{- end -}}
+{{- /* The Supabase service role key can read and change every account. Console only. */ -}}
+{{- if trim ($managed.supabaseServiceRoleKey | default "") -}}
+{{- fail "dashboard managed profile refuses plaintext dashboard.managed.supabaseServiceRoleKey; use supabaseServiceRoleKeyExistingSecret (secretKeyRef)" -}}
+{{- end -}}
+{{- $serviceRoleSecret := $managed.supabaseServiceRoleKeyExistingSecret | default dict -}}
+{{- if not (trim ($serviceRoleSecret.name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_SUPABASE_SERVICE_ROLE_KEY secretKeyRef is missing (set dashboard.managed.supabaseServiceRoleKeyExistingSecret.name)" -}}
+{{- end -}}
+{{- if contains "SUPABASE_SERVICE_ROLE_KEY" (toJson .Values) -}}
+{{- fail "dashboard managed profile refuses SUPABASE_SERVICE_ROLE_KEY in any extraEnv: only the console may have it, through dashboard.managed.supabaseServiceRoleKeyExistingSecret" -}}
+{{- end -}}
+{{- $sharedEnvSecrets := concat (list (.Values.envFromSecret | default "") ((.Values.backups | default dict).destinationCredentialsExistingSecret | default "")) (.Values.envFromSecrets | default list) -}}
+{{- if has $serviceRoleSecret.name $sharedEnvSecrets -}}
+{{- fail (printf "dashboard managed profile refuses supabaseServiceRoleKeyExistingSecret.name=%q: other pods load every key of that Secret (envFromSecret, envFromSecrets or backups.destinationCredentialsExistingSecret). Use another Secret" $serviceRoleSecret.name) -}}
+{{- end -}}
+{{- if and (eq $serviceRoleSecret.name $anonSecret.name) (eq ($serviceRoleSecret.key | default "supabaseServiceRoleKey") ($anonSecret.key | default "supabaseAnonKey")) -}}
+{{- fail "dashboard managed profile refuses to use one Secret key as both the Supabase anon key, which is public, and the service role key" -}}
+{{- end -}}
 {{- if trim ($managed.rateLimitHmacSecret | default "") -}}
 {{- fail "dashboard managed profile refuses plaintext dashboard.managed.rateLimitHmacSecret; use rateLimitHmacSecretExistingSecret (secretKeyRef)" -}}
 {{- end -}}
@@ -419,6 +437,12 @@ spec:
                 secretKeyRef:
                   name: {{ $anonSecret.name | quote }}
                   key: {{ $anonSecret.key | default "supabaseAnonKey" | quote }}
+            {{- $serviceRoleSecret := $managed.supabaseServiceRoleKeyExistingSecret | default dict }}
+            - name: CLAWQL_SUPABASE_SERVICE_ROLE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $serviceRoleSecret.name | quote }}
+                  key: {{ $serviceRoleSecret.key | default "supabaseServiceRoleKey" | quote }}
             {{- $jwtSecret := $managed.supabaseJwtSecretExistingSecret | default dict }}
             {{- if trim ($jwtSecret.name | default "") }}
             - name: CLAWQL_SUPABASE_JWT_SECRET
