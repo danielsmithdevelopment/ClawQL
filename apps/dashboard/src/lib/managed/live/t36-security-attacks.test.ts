@@ -10,10 +10,10 @@
  * 6. Prompt injection via uploaded documents & connected tools (delimiter escape, T24/T43 exfil, T45 tool gate, citation/XSS spoofing)
  */
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { connect as netConnect } from "node:net";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
 
 import {
@@ -74,10 +74,7 @@ import {
   mutateAgentChatJournalEffect,
   replaceAgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
-import {
-  listManagedPushDevicesEffect,
-  toPublicPushDevice,
-} from "@/lib/managed/live/devices-push";
+import { listManagedPushDevicesEffect, toPublicPushDevice } from "@/lib/managed/live/devices-push";
 import {
   cancelDocumentJobEffect,
   enqueueDocumentConversionJobEffect,
@@ -322,57 +319,33 @@ describe("T36 — Security Attack Review (all 6 surfaces)", () => {
   // Area 1: Cross-company & cross-user data access across console routes
   // ---------------------------------------------------------------------------
   describe("Area 1 — Cross-company & cross-user data access", () => {
-    it("enumerates every dashboard route.ts and confirms no unguarded non-public route", async () => {
-      const appRoot = join(process.cwd(), "src/app");
-      const found: string[] = [];
-      async function walk(dir: string): Promise<void> {
-        const entries = await readdir(dir, { withFileTypes: true });
-        for (const ent of entries) {
-          const full = join(dir, ent.name);
-          if (ent.isDirectory()) await walk(full);
-          else if (ent.name === "route.ts") found.push(relative(appRoot, full).replace(/\\/g, "/"));
-        }
-      }
-      await walk(appRoot);
-      expect(found.length).toBeGreaterThanOrEqual(100);
+    // The sign-in check on every route.ts is covered by `src/route-sign-in-inventory.test.ts`.
 
-      const intentionallyPublicOrOwnAuth = new Set([
-        "api/auth/login/route.ts",
-        "api/auth/logout/route.ts",
-        "api/auth/magic/route.ts",
-        "api/auth/password/route.ts",
-        "api/auth/reset/route.ts",
-        "api/auth/session/route.ts",
-        "api/auth/sso/route.ts",
-        "auth/callback/route.ts",
-        "logout/route.ts",
-        "api/managed/auth/sign-out/route.ts",
-        "api/managed/team/accept/route.ts",
-        "api/managed/agent-chat/guest/route.ts",
-        "api/agent-chat/hooks/[automationId]/route.ts",
-        "api/webhooks/github/agent-chat/route.ts",
-        "api/runner/v1/pair/route.ts",
-        "api/runner/v1/hello/route.ts",
-        "api/runner/v1/commands/route.ts",
-        "api/runner/v1/events/route.ts",
-        "api/runner/v1/preview-frame/route.ts",
-        "api/k8s/health/route.ts",
-        "api/runtime/dashboard/route.ts",
-        "api/status/route.ts",
-        "events/inbound/stripe/route.ts",
-      ]);
+    it("closes the two self-hosted diagnostic routes in hosted mode without running anything", async () => {
+      process.env.PATH_BEFORE_T36 = process.env.PATH;
+      const bin = join(home, "bin");
+      const marker = join(home, "kubectl-was-run");
+      await mkdir(bin, { recursive: true });
+      await writeFile(join(bin, "kubectl"), `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o755 });
+      process.env.PATH = `${bin}:${process.env.PATH_BEFORE_T36 ?? ""}`;
+      try {
+        const health = await import("@/app/api/k8s/health/route");
+        const runtime = await import("@/app/api/runtime/dashboard/route");
+        const healthRes = await health.GET();
+        const runtimeRes = runtime.GET();
+        expect([healthRes.status, runtimeRes.status]).toEqual([404, 404]);
+        expect(await runtimeRes.text()).not.toContain(home);
+        expect(await readdir(home)).not.toContain("kubectl-was-run");
 
-      const unguarded: string[] = [];
-      for (const rel of found) {
-        if (rel.startsWith("api/e2e/") || intentionallyPublicOrOwnAuth.has(rel)) continue;
-        const src = await readFile(join(appRoot, rel), "utf8");
-        const hasGuard =
-          /\b(requireManagedOrgSession|requireManagedAdminSession|requireDesktopApiAuth|k8sSyncAuthOk|validateAgentChatTurnTokenEffect|verifyMetricsScrapeAuth|runHarnessOrGatewayProxy|runHarnessOrLive|refuseManaged|isManagedConsole)\b/.test(
-            src
-          );
-        if (!hasGuard) unguarded.push(rel);
+        // Self-hosted keeps both, which also proves the fake kubectl would have been noticed.
+        process.env.CLAWQL_CONSOLE_SURFACE = "self-hosted";
+        expect((await health.GET()).status).toBe(200);
+        expect(runtime.GET().status).toBe(200);
+        expect(await readdir(home)).toContain("kubectl-was-run");
+      } finally {
+        process.env.PATH = process.env.PATH_BEFORE_T36;
+        delete process.env.PATH_BEFORE_T36;
       }
-      expect(unguarded).toEqual([]);
     });
 
     it("F-01: blocks all 5 legacy /api/agent/* routes in managed multi-tenant console mode (404)", async () => {

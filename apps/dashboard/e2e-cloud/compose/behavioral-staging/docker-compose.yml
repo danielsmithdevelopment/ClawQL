@@ -119,7 +119,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "wget -qO- http://127.0.0.1:3040/api/k8s/health >/dev/null || wget -qO- http://127.0.0.1:3040/ >/dev/null || exit 1",
+          "wget -qO- http://127.0.0.1:3040/api/healthz >/dev/null || wget -qO- http://127.0.0.1:3040/ >/dev/null || exit 1",
         ]
       interval: 10s
       timeout: 5s
@@ -144,6 +144,7 @@ services:
       MCP_PATH: /mcp
       CLAWQL_CONSOLE_SURFACE: managed
       CLAWQL_MANAGED_MULTI_TENANT: "1"
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-b8e7d6c5a4f39281706e5d4c3b2a1908b8e7d6c5a4f39281706e5d4c3b2a1908}
       CLAWQL_HOSTED_BILLING: "1"
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-staging-gateway-erasure-tombstones.json

@@ -136,11 +136,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/":
             self.send_response(200)
             self.end_headers()
-        elif self.path == "/api/k8s/health":
+        elif self.path == "/api/healthz":
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(b'{"ok":true,"syncAllowed":false}')
+        elif self.path in ("/api/k8s/health", "/api/runtime/dashboard"):
+            self.send_response(404)
+            self.end_headers()
+        elif self.path == "/api/k8s/secret-env":
+            self.send_response(403)
+            self.end_headers()
         elif self.path == "/api/status":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

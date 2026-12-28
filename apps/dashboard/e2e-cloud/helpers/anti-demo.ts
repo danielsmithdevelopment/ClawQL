@@ -31,7 +31,7 @@ const antiDemoBase = () => process.env.CLAWQL_CLOUD_E2E_BASE_URL ?? 'http://127.
 async function waitForAntiDemoServer(timeoutMs = 120_000): Promise<void> {
   const start = Date.now()
   let lastErr: unknown
-  const url = `${antiDemoBase()}/api/k8s/health`
+  const url = `${antiDemoBase()}/api/healthz`
   while (Date.now() - start < timeoutMs) {
     try {
       const res = await fetch(url)
