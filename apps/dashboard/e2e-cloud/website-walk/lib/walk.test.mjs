@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 
 import { INTERNAL_PLAN_ID } from "../../../../../scripts/ops/create-test-internal-org.mjs";
@@ -7,7 +9,12 @@ import { answerFromMessages, NOT_IN_NOTES } from "../fakes/model-provider.mjs";
 import { assertStandInIsLocal, finishedCheckout } from "./checkout-stand-in.mjs";
 import { ANSWER_PAGE, newAnswerWord, pdfPages, QUESTION } from "./customer-pdf.mjs";
 import { headersForPath, parseHeadersFile } from "./static-site.mjs";
-import { openSignup, openSignupEnv, shippedSourceRefusesSignup } from "./website-build.mjs";
+import {
+  applySignupBrowserFixes,
+  openSignup,
+  openSignupEnv,
+  shippedSourceRefusesSignup,
+} from "./website-build.mjs";
 
 const repo = new URL("../../../../../", import.meta.url);
 const read = (path) => readFile(new URL(path, repo), "utf8");
@@ -38,6 +45,37 @@ describe("hosted sign-up stays closed", () => {
   it("the price file still sells nothing", async () => {
     const prices = JSON.parse(await read("packages/clawql-payments/src/plans/stripe-prices.json"));
     assert.deepEqual(prices.plans, []);
+  });
+
+  it("applies the website sign-up fixes only in a temporary copy", async () => {
+    const scratch = await mkdtemp(join(tmpdir(), "walk-www-fixes-"));
+    try {
+      const www = join(scratch, "apps/www");
+      await mkdir(join(www, "src/lib"), { recursive: true });
+      await mkdir(join(www, "scripts"), { recursive: true });
+      for (const path of [
+        "apps/www/src/lib/managed-console.ts",
+        "apps/www/src/lib/self-serve-checkout.ts",
+        "apps/www/src/lib/signup-guard.ts",
+        "apps/www/src/lib/supabase-auth.ts",
+        "apps/www/scripts/generate-agent-assets.mjs",
+      ]) {
+        const dest = join(scratch, path);
+        await writeFile(dest, await read(path));
+      }
+      const before = await read("apps/www/src/lib/supabase-auth.ts");
+      const result = await applySignupBrowserFixes(scratch, www);
+      assert.equal(result, before.includes("public-env") ? "already-present" : "applied");
+      const patched = await readFile(join(www, "src/lib/supabase-auth.ts"), "utf8");
+      assert.match(patched, /publicEnv/);
+      assert.equal(await read("apps/www/src/lib/supabase-auth.ts"), before);
+      if (result === "applied") {
+        assert.equal(before.includes("public-env"), false);
+        await readFile(join(www, "src/lib/public-env.ts"), "utf8");
+      }
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 });
 

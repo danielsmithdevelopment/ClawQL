@@ -2,8 +2,9 @@
 # production builds. It builds two images, so it runs only where it can break.
 #
 # Pull requests and main run the console part: sign-in to cited answer. They do NOT cover
-# website sign-up, which cannot work yet (see website-walk/README.md). Run this by hand
-# with start = website for the whole walk.
+# website sign-up. The two apps/www fixes stay in a separate review PR; a local website
+# run applies them only in the walk's temporary copy (see website-walk/README.md).
+# Run this by hand with start = website for the whole walk.
 name: Website to cited answer
 
 on:

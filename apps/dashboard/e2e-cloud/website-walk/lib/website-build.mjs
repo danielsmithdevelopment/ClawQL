@@ -4,18 +4,23 @@
  *   shipped  the source as it is, with the settings the public site is built with
  *   open     the same source with one constant changed, so the sign-up form shows
  *
+ * The two website sign-up fixes are applied only in that temporary copy. The
+ * checked-in apps/www tree is left alone.
+ *
  * There is no setting that opens hosted sign-up, on purpose. The open build edits its
  * own copy of `pricing.ts`, so nothing in the repository or a deploy can turn it on.
  */
 import { spawnSync } from "node:child_process";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../../../..");
+const here = dirname(fileURLToPath(import.meta.url));
+const repo = resolve(here, "../../../../..");
 const site = join(repo, "apps/www");
 const CLOSED = "export const hostedSelfServeCheckoutOpen = false";
+const SIGNUP_FIXES = join(here, "../patches/www-signup-browser-fixes.patch");
 
 export function openSignup(pricingSource) {
   if (pricingSource.split(CLOSED).length !== 2) {
@@ -43,6 +48,30 @@ function cleanEnv(extra) {
     Object.entries(process.env).filter(([name]) => !name.startsWith("NEXT_PUBLIC_"))
   );
   return { ...env, NEXT_TELEMETRY_DISABLED: "1", ...extra };
+}
+
+async function exists(path) {
+  return access(path).then(
+    () => true,
+    () => false
+  );
+}
+
+/**
+ * The two website sign-up fixes from the review PR, applied only to this walk's
+ * temporary copy. The checked-in `apps/www` tree stays as it is on this branch.
+ * After those fixes land on the website, the copy already has them and this is a no-op.
+ */
+export async function applySignupBrowserFixes(scratch, www) {
+  if (await exists(join(www, "src/lib/public-env.ts"))) return "already-present";
+  const run = spawnSync("git", ["apply", SIGNUP_FIXES], {
+    cwd: scratch,
+    encoding: "utf8",
+  });
+  if (run.status !== 0) {
+    throw new Error(`Could not apply the website sign-up fixes in the test copy:\n${run.stderr}`);
+  }
+  return "applied";
 }
 
 /** The real build guard must refuse the walk's settings on the unchanged source. */
@@ -75,6 +104,7 @@ export async function buildWebsites({ workDir, env }) {
   const modules = [join(site, "node_modules"), join(www, "node_modules")];
   const copied = ["-al", "-a"].some((how) => spawnSync("cp", [how, ...modules]).status === 0);
   if (!copied) throw new Error("Run `npm ci` in apps/www first.");
+  await applySignupBrowserFixes(scratch, www);
 
   const build = async (name, extraEnv) => {
     const out = join(workDir, name);

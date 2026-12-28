@@ -2,9 +2,10 @@
 /**
  * T34: a new person goes from the website to a cited answer about their own PDF.
  *
- *   run.mjs            the whole walk, from the website's home page
+ *   run.mjs            the whole walk, from the website's home page. The two website
+ *                      sign-up fixes are applied only in the temporary site copy.
  *   run.mjs --console  the console part only. The account is made without the website,
- *                      so a pass says nothing about website sign-up.
+ *                      so a pass says nothing about website sign-up. CI runs this.
  *
  * One browser, production builds, on-screen controls only. See README.md.
  */

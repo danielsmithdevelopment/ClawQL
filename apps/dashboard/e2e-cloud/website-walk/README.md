@@ -13,16 +13,30 @@ would. It uses production builds and on-screen controls only.
 
 The answer word is new on every run.
 
-## Status: the website part does not pass yet
+## What CI covers
 
-`run.mjs` starts at the website and fails at step 1. Even with sign-up open and every
-setting present, visitors get the request form, because the site's sign-up settings never
-reach the browser. Behind that, the site's Content-Security-Policy blocks the form's calls to
-sign-in and checkout. Both need changes in `apps/www`.
+Pull requests and `main` run `run.mjs --console`. That is console sign-in through the
+first-run checklist to a cited answer. It makes the account with the same requests the
+sign-up form would send. A pass says nothing about website sign-up.
 
-`run.mjs --console` skips step 1. It makes the account with the same requests the
-sign-up form would send, then does steps 2 to 7 in the browser. A pass says nothing about
-website sign-up. Pull requests and `main` run this part.
+CI does **not** cover:
+
+- the website home page or the sign-up form
+- the two `apps/www` fixes in the separate draft review PR (this branch does not check
+  those files in)
+- plan choice and Stripe checkout
+- email confirmation, Google sign-in, sign-in links and company single sign-on
+
+## Website part, local only
+
+`run.mjs` with no flag starts at the website. The two sign-up bugs are still in this
+branch's `apps/www`. The walk copies the website to a temporary folder and applies
+`patches/www-signup-browser-fixes.patch` there, so the checked-in website stays unchanged.
+That patch is the same change as the website review PR. After those fixes land, the copy
+already has them and the patch is skipped.
+
+A local website pass is evidence for this test environment. It is not evidence that the
+public site on this branch can sign someone up.
 
 ## What is real
 
