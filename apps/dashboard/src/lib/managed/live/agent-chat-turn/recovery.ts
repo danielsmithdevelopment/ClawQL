@@ -15,6 +15,10 @@ import {
   evaluateSessionContinuityEffect,
 } from "@/lib/managed/live/agent-chat-continuity";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
+import {
+  gatewayTaintLabelsFromText,
+  policyDecisionForAcpToolActivity,
+} from "@/lib/managed/live/agent-chat-mcp-inject";
 import { setCloudTurnStopRequestedEffect } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import { hasLiveTurn, requestLiveStop } from "@/lib/managed/live/agent-chat-runtime";
 import {
@@ -40,6 +44,26 @@ export function withRunnerHost(
     ...session,
     runnerKind: host.runnerKind,
     hostLabel: host.hostLabel,
+  };
+}
+
+/**
+ * A computer cannot say that a rule allowed or refused something, or that an
+ * audit record exists. Only what the gateway wrote in the tool result counts.
+ */
+function gatewayGovernanceForRunnerRow(
+  session: AgentChatSession,
+  event: { readonly kind: string; readonly detail: string }
+): Pick<AgentChatSession["activity"][number], "policyDecision" | "taintLabels" | "wormEntryId"> {
+  const attached = session.activity.findLast((row) =>
+    /^Ontologiql (tools|MCP) (attached|not attached|skipped)$/.test(row.title)
+  );
+  const mcpAttached =
+    event.kind === "tool" && /^Ontologiql (tools|MCP) attached$/.test(attached?.title ?? "");
+  return {
+    policyDecision: policyDecisionForAcpToolActivity({ mcpAttached, detail: event.detail }),
+    taintLabels: mcpAttached ? gatewayTaintLabelsFromText(event.detail) : null,
+    wormEntryId: null,
   };
 }
 
@@ -98,9 +122,7 @@ export function applyRunnerEnvelopeToSession(
     case "activity.append":
       return {
         ...appendAgentChatActivity(session, event.kind, event.title, event.detail, {
-          policyDecision: event.policyDecision,
-          taintLabels: event.taintLabels,
-          wormEntryId: event.wormEntryId,
+          ...gatewayGovernanceForRunnerRow(session, event),
           checkpointRef: event.checkpointRef,
         }),
         updatedAt: envelope.at,

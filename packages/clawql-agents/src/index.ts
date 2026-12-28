@@ -207,6 +207,7 @@ export {
   ACP_PROTOCOL_VERSION,
   ACP_AGENT_DEFAULT_MODEL,
   applyAcpSessionModelEffect,
+  gatewayRefusalText,
   requestedAcpModelId,
 } from "./acp/index.js";
 export type {

@@ -4,6 +4,7 @@
 import {
   AgentClientProtocol,
   applyAcpSessionModelEffect,
+  gatewayRefusalText,
   makeAgentClientProtocolLayer,
 } from "clawql-agents";
 import { recordAgentTurnMetric } from "clawql-api";
@@ -194,7 +195,7 @@ export const runCodingAgentTurnEffect = (input: {
           getAgentChatSessionEffect({ id: sessionIdForPermission, orgId: input.orgId, env })
         );
         if (!current) return;
-        const detail = text || title;
+        const detail = gatewayRefusalText(update) ?? (text || title);
         const wormEntryId = savedAuditId(
           await audit(
             input.orgId,

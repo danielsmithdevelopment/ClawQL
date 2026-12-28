@@ -6,6 +6,7 @@ export {
   prepareBuildChildEnv,
 } from "./child-env.js";
 export { AcpError } from "./errors.js";
+export { gatewayRefusalText } from "./gateway-refusal.js";
 export {
   AgentClientProtocol,
   makeAgentClientProtocolDuplexLayer,
