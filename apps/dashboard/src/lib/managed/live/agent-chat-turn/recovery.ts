@@ -239,6 +239,19 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
         fetchImpl: input.fetchImpl,
       });
       if (!continuity.needed || !continuity.reason) continue;
+      // The turn may have finished since this row was read. Its result wins.
+      const saveIfUnchanged = (next: AgentChatSession) =>
+        Effect.tryPromise({
+          try: () =>
+            saveSession(input.orgId, env, next, false, undefined, (current) =>
+              current.status === session.status &&
+              current.updatedAt === session.updatedAt &&
+              !hasLiveTurn(session.id)
+                ? next
+                : current
+            ),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
       if (continuity.keepWorking) {
         if (continuityJournalAlreadyRecorded(session, continuity.reason)) continue;
         let next = appendAgentChatMessage(session, "system", continuity.reason);
@@ -254,10 +267,7 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
             reason: next.status === "waiting_approval" ? next.reason : null,
           };
         }
-        yield* Effect.tryPromise({
-          try: () => saveSession(input.orgId, env, next),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        });
+        yield* saveIfUnchanged(next);
         continue;
       }
       const already = continuityJournalAlreadyRecorded(session, continuity.reason);
@@ -270,10 +280,7 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
         reason: session.reason ?? continuity.reason,
         updatedAt: new Date().toISOString(),
       };
-      yield* Effect.tryPromise({
-        try: () => saveSession(input.orgId, env, next),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
+      yield* saveIfUnchanged(next);
     }
   });
 

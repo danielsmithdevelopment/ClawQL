@@ -430,7 +430,6 @@ export const runCodingAgentTurnEffect = (input: {
     const changes = diff.changes;
     const changesTruncated = diff.truncated;
     const stopped = liveTurnStopped(session.id);
-    endLiveTurn(session.id);
 
     const latest =
       (yield* getAgentChatSessionEffect({
@@ -567,4 +566,6 @@ export const runCodingAgentTurnEffect = (input: {
       env,
     });
     return { session: metered, drain: true };
-  });
+    // The turn stays live until its result is saved. A list refresh in between
+    // would otherwise report it as lost in a console restart.
+  }).pipe(Effect.ensuring(Effect.sync(() => endLiveTurn(input.session.id))));
