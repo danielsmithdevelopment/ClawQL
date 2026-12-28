@@ -40,7 +40,9 @@ describe("POST /api/auth/magic origin", () => {
 
   it("sends the magic-link redirect from CLAWQL_CONSOLE_ORIGIN when the request host is forged", async () => {
     const bodies: unknown[] = [];
-    globalThis.fetch = vi.fn(async (_url, init) => {
+    const urls: URL[] = [];
+    globalThis.fetch = vi.fn(async (url, init) => {
+      urls.push(new URL(String(url)));
       bodies.push(JSON.parse(String(init?.body ?? "{}")));
       return new Response("{}", { status: 200 });
     }) as unknown as typeof fetch;
@@ -59,6 +61,10 @@ describe("POST /api/auth/magic origin", () => {
     );
     expect(res.status).toBe(200);
     expect(bodies).toHaveLength(1);
+    // Supabase Auth reads the return address from the query string, not the body.
+    expect(urls[0]?.searchParams.get("redirect_to")).toBe(
+      "https://console.example.test/auth/callback?next=%2Fmemory"
+    );
     expect(bodies[0]).toMatchObject({
       email: "member@example.com",
       options: {
