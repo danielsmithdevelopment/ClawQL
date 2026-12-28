@@ -131,6 +131,8 @@
 
 /* Managed cloud.ontologiql.com — light console over navy sidebar tokens */
 .managed {
+  --cloud-sidebar: #12182b;
+  --cloud-canvas: #eef0f4;
   --background: #eef0f4;
   --foreground: #0f172a;
   --card: #ffffff;
@@ -142,12 +144,12 @@
   --secondary: #e2e8f0;
   --secondary-foreground: #0f172a;
   --muted: #e8ebf0;
-  --muted-foreground: #64748b;
+  --muted-foreground: #475569;
   --accent: #e8ebf0;
   --accent-foreground: #0f172a;
   --border: #d8dee8;
-  --input: #d8dee8;
-  --ring: #94a3b8;
+  --input: #cbd5e1;
+  --ring: #2563eb;
   --sidebar: #12182b;
   --sidebar-foreground: #e2e8f0;
   --sidebar-primary: #f8fafc;
@@ -155,7 +157,62 @@
   --sidebar-accent: #1c2438;
   --sidebar-accent-foreground: #f8fafc;
   --sidebar-border: rgb(255 255 255 / 10%);
-  --sidebar-ring: #94a3b8;
+  --sidebar-ring: #93c5fd;
+}
+
+/* Dark mode for managed console: explicit .dark class or system prefers-color-scheme: dark */
+html.managed.dark {
+  color-scheme: dark;
+  --cloud-sidebar: #0b1020;
+  --cloud-canvas: #0f172a;
+  --background: #0f172a;
+  --foreground: #f1f5f9;
+  --card: #162033;
+  --card-foreground: #f1f5f9;
+  --popover: #162033;
+  --popover-foreground: #f1f5f9;
+  --primary: #f8fafc;
+  --primary-foreground: #0f172a;
+  --secondary: #1e293b;
+  --secondary-foreground: #f1f5f9;
+  --muted: #1e293b;
+  --muted-foreground: #cbd5e1;
+  --accent: #1e293b;
+  --accent-foreground: #f1f5f9;
+  --border: #334155;
+  --input: #334155;
+  --ring: #60a5fa;
+  --sidebar: #0b1020;
+  --sidebar-foreground: #e2e8f0;
+  --sidebar-border: rgb(255 255 255 / 12%);
+}
+
+@media (prefers-color-scheme: dark) {
+  html.managed:not(.light) {
+    color-scheme: dark;
+    --cloud-sidebar: #0b1020;
+    --cloud-canvas: #0f172a;
+    --background: #0f172a;
+    --foreground: #f1f5f9;
+    --card: #162033;
+    --card-foreground: #f1f5f9;
+    --popover: #162033;
+    --popover-foreground: #f1f5f9;
+    --primary: #f8fafc;
+    --primary-foreground: #0f172a;
+    --secondary: #1e293b;
+    --secondary-foreground: #f1f5f9;
+    --muted: #1e293b;
+    --muted-foreground: #cbd5e1;
+    --accent: #1e293b;
+    --accent-foreground: #f1f5f9;
+    --border: #334155;
+    --input: #334155;
+    --ring: #60a5fa;
+    --sidebar: #0b1020;
+    --sidebar-foreground: #e2e8f0;
+    --sidebar-border: rgb(255 255 255 / 12%);
+  }
 }
 
 /* Managed console muted text must stay at WCAG AA on the light canvas.
@@ -176,6 +233,285 @@ html.managed [data-testid="review-nav-badge"] {
   color: #ffffff;
 }
 
+/* Managed dark-mode surface and WCAG AA text mappings for slate/semantic utilities */
+html.managed.dark .bg-white,
+html.managed.dark .bg-white\/80,
+html.managed.dark .bg-white\/60 {
+  background-color: #162033;
+}
+html.managed.dark .bg-slate-50,
+html.managed.dark .bg-slate-50\/80,
+html.managed.dark .bg-slate-50\/70,
+html.managed.dark .bg-slate-50\/50,
+html.managed.dark .bg-slate-100 {
+  background-color: #1e293b;
+}
+html.managed.dark .bg-slate-200 {
+  background-color: #334155;
+}
+html.managed.dark .bg-slate-900 {
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+html.managed.dark .bg-slate-900.text-white {
+  color: #0f172a;
+}
+html.managed.dark .text-slate-900,
+html.managed.dark .text-slate-800 {
+  color: #f1f5f9;
+}
+html.managed.dark .text-slate-700,
+html.managed.dark .text-slate-600 {
+  color: #cbd5e1;
+}
+html.managed.dark .text-slate-500,
+html.managed.dark .text-slate-400 {
+  color: #94a3b8;
+}
+html.managed.dark .border-slate-200,
+html.managed.dark .border-slate-200\/80,
+html.managed.dark .border-slate-300,
+html.managed.dark .border-slate-100,
+html.managed.dark .divide-slate-100 > * + * {
+  border-color: #334155;
+}
+html.managed.dark .text-sky-700,
+html.managed.dark .text-sky-800,
+html.managed.dark .text-sky-900 {
+  color: #7dd3fc;
+}
+html.managed.dark .bg-sky-50,
+html.managed.dark .bg-sky-50\/70,
+html.managed.dark .bg-sky-100 {
+  background-color: #0c2d48;
+  color: #e0f2fe;
+}
+html.managed.dark .border-sky-200 {
+  border-color: #0369a1;
+}
+html.managed.dark .bg-amber-50,
+html.managed.dark .bg-amber-50\/80,
+html.managed.dark .bg-amber-50\/70,
+html.managed.dark .bg-amber-50\/60,
+html.managed.dark .bg-amber-50\/50,
+html.managed.dark .bg-amber-100 {
+  background-color: #3b2806;
+  color: #fef3c7;
+}
+html.managed.dark .border-amber-200,
+html.managed.dark .border-amber-300 {
+  border-color: #92400e;
+}
+html.managed.dark .text-amber-800,
+html.managed.dark .text-amber-900,
+html.managed.dark .text-amber-950 {
+  color: #fde68a;
+}
+html.managed.dark .bg-emerald-50,
+html.managed.dark .bg-emerald-50\/80,
+html.managed.dark .bg-emerald-50\/70,
+html.managed.dark .bg-emerald-50\/60,
+html.managed.dark .bg-emerald-100 {
+  background-color: #063527;
+  color: #d1fae5;
+}
+html.managed.dark .border-emerald-200,
+html.managed.dark .border-emerald-300 {
+  border-color: #047857;
+}
+html.managed.dark .text-emerald-700,
+html.managed.dark .text-emerald-800,
+html.managed.dark .text-emerald-900,
+html.managed.dark .text-emerald-950 {
+  color: #6ee7b7;
+}
+html.managed.dark .bg-rose-50,
+html.managed.dark .bg-rose-50\/80,
+html.managed.dark .bg-rose-50\/70,
+html.managed.dark .bg-rose-50\/60,
+html.managed.dark .bg-rose-100 {
+  background-color: #3f0e1c;
+  color: #ffe4e6;
+}
+html.managed.dark .border-rose-200 {
+  border-color: #9f1239;
+}
+html.managed.dark .text-rose-600,
+html.managed.dark .text-rose-700,
+html.managed.dark .text-rose-800,
+html.managed.dark .text-rose-900,
+html.managed.dark .text-rose-950,
+html.managed.dark .text-red-600 {
+  color: #fda4af;
+}
+html.managed.dark .bg-violet-100 {
+  background-color: #2e1065;
+  color: #ede9fe;
+}
+html.managed.dark .text-violet-800 {
+  color: #ddd6fe;
+}
+html.managed.dark input,
+html.managed.dark select,
+html.managed.dark textarea {
+  background-color: #0f172a;
+  color: #f1f5f9;
+  border-color: #475569;
+}
+html.managed.dark input::placeholder,
+html.managed.dark textarea::placeholder {
+  color: #94a3b8;
+}
+
+@media (prefers-color-scheme: dark) {
+  html.managed:not(.light) .bg-white,
+  html.managed:not(.light) .bg-white\/80,
+  html.managed:not(.light) .bg-white\/60 {
+    background-color: #162033;
+  }
+  html.managed:not(.light) .bg-slate-50,
+  html.managed:not(.light) .bg-slate-50\/80,
+  html.managed:not(.light) .bg-slate-50\/70,
+  html.managed:not(.light) .bg-slate-50\/50,
+  html.managed:not(.light) .bg-slate-100 {
+    background-color: #1e293b;
+  }
+  html.managed:not(.light) .bg-slate-200 {
+    background-color: #334155;
+  }
+  html.managed:not(.light) .bg-slate-900 {
+    background-color: #f8fafc;
+    color: #0f172a;
+  }
+  html.managed:not(.light) .bg-slate-900.text-white {
+    color: #0f172a;
+  }
+  html.managed:not(.light) .text-slate-900,
+  html.managed:not(.light) .text-slate-800 {
+    color: #f1f5f9;
+  }
+  html.managed:not(.light) .text-slate-700,
+  html.managed:not(.light) .text-slate-600 {
+    color: #cbd5e1;
+  }
+  html.managed:not(.light) .text-slate-500,
+  html.managed:not(.light) .text-slate-400 {
+    color: #94a3b8;
+  }
+  html.managed:not(.light) .border-slate-200,
+  html.managed:not(.light) .border-slate-200\/80,
+  html.managed:not(.light) .border-slate-300,
+  html.managed:not(.light) .border-slate-100,
+  html.managed:not(.light) .divide-slate-100 > * + * {
+    border-color: #334155;
+  }
+  html.managed:not(.light) .text-sky-700,
+  html.managed:not(.light) .text-sky-800,
+  html.managed:not(.light) .text-sky-900 {
+    color: #7dd3fc;
+  }
+  html.managed:not(.light) .bg-sky-50,
+  html.managed:not(.light) .bg-sky-50\/70,
+  html.managed:not(.light) .bg-sky-100 {
+    background-color: #0c2d48;
+    color: #e0f2fe;
+  }
+  html.managed:not(.light) .border-sky-200 {
+    border-color: #0369a1;
+  }
+  html.managed:not(.light) .bg-amber-50,
+  html.managed:not(.light) .bg-amber-50\/80,
+  html.managed:not(.light) .bg-amber-50\/70,
+  html.managed:not(.light) .bg-amber-50\/60,
+  html.managed:not(.light) .bg-amber-50\/50,
+  html.managed:not(.light) .bg-amber-100 {
+    background-color: #3b2806;
+    color: #fef3c7;
+  }
+  html.managed:not(.light) .border-amber-200,
+  html.managed:not(.light) .border-amber-300 {
+    border-color: #92400e;
+  }
+  html.managed:not(.light) .text-amber-800,
+  html.managed:not(.light) .text-amber-900,
+  html.managed:not(.light) .text-amber-950 {
+    color: #fde68a;
+  }
+  html.managed:not(.light) .bg-emerald-50,
+  html.managed:not(.light) .bg-emerald-50\/80,
+  html.managed:not(.light) .bg-emerald-50\/70,
+  html.managed:not(.light) .bg-emerald-50\/60,
+  html.managed:not(.light) .bg-emerald-100 {
+    background-color: #063527;
+    color: #d1fae5;
+  }
+  html.managed:not(.light) .border-emerald-200,
+  html.managed:not(.light) .border-emerald-300 {
+    border-color: #047857;
+  }
+  html.managed:not(.light) .text-emerald-700,
+  html.managed:not(.light) .text-emerald-800,
+  html.managed:not(.light) .text-emerald-900,
+  html.managed:not(.light) .text-emerald-950 {
+    color: #6ee7b7;
+  }
+  html.managed:not(.light) .bg-rose-50,
+  html.managed:not(.light) .bg-rose-50\/80,
+  html.managed:not(.light) .bg-rose-50\/70,
+  html.managed:not(.light) .bg-rose-50\/60,
+  html.managed:not(.light) .bg-rose-100 {
+    background-color: #3f0e1c;
+    color: #ffe4e6;
+  }
+  html.managed:not(.light) .border-rose-200 {
+    border-color: #9f1239;
+  }
+  html.managed:not(.light) .text-rose-600,
+  html.managed:not(.light) .text-rose-700,
+  html.managed:not(.light) .text-rose-800,
+  html.managed:not(.light) .text-rose-900,
+  html.managed:not(.light) .text-rose-950,
+  html.managed:not(.light) .text-red-600 {
+    color: #fda4af;
+  }
+  html.managed:not(.light) .bg-violet-100 {
+    background-color: #2e1065;
+    color: #ede9fe;
+  }
+  html.managed:not(.light) .text-violet-800 {
+    color: #ddd6fe;
+  }
+  html.managed:not(.light) input,
+  html.managed:not(.light) select,
+  html.managed:not(.light) textarea {
+    background-color: #0f172a;
+    color: #f1f5f9;
+    border-color: #475569;
+  }
+  html.managed:not(.light) input::placeholder,
+  html.managed:not(.light) textarea::placeholder {
+    color: #94a3b8;
+  }
+}
+
+html.managed .managed-wordmark-dark {
+  display: none;
+}
+html.managed.dark .managed-wordmark-light {
+  display: none;
+}
+html.managed.dark .managed-wordmark-dark {
+  display: block;
+}
+@media (prefers-color-scheme: dark) {
+  html.managed:not(.light) .managed-wordmark-light {
+    display: none;
+  }
+  html.managed:not(.light) .managed-wordmark-dark {
+    display: block;
+  }
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -185,5 +521,9 @@ html.managed [data-testid="review-nav-badge"] {
   }
   html {
     @apply font-sans;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 }

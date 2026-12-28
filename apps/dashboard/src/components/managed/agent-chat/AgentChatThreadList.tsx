@@ -214,9 +214,9 @@ export function AgentChatThreadList() {
                 <ul>
                   {rows.map((session) => (
                     <li key={session.id}>
-                      <button
+                        <button
                         type="button"
-                        className="w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted"
+                        className="min-h-11 w-full rounded-md px-2 py-2 text-left text-sm hover:bg-muted"
                         onClick={() => {
                           setSelectedId(session.id);
                           setComposingNew(false);
@@ -331,7 +331,7 @@ export function AgentChatThreadList() {
                           setPhoneThreadOpen(true);
                           setPhoneSurface("chat");
                         }}
-                        className="min-w-0 flex-1 px-2.5 py-2 text-left"
+                        className="min-h-11 min-w-0 flex-1 px-2.5 py-2 text-left"
                         title={threadPromptText(session)}
                       >
                         <p className="truncate text-sm font-medium">
@@ -444,7 +444,7 @@ export function AgentChatThreadList() {
         )}
       </div>
       <p className="border-t px-3 py-2 text-xs text-muted-foreground">
-        Runners, schedules, and repository commands are on{" "}
+        Computers, schedules, and repository commands are on{" "}
         <Link href="/agent-chat/setup" className="text-sky-700 hover:underline">
           Agent Chat setup
         </Link>

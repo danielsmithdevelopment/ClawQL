@@ -13,7 +13,7 @@ export function formatAgentChatHostBadge(input: {
     return `Local fallback · ${label}`;
   }
   if (input.runnerKind === "remote") {
-    return `Runner · ${label}`;
+    return `Computer · ${label}`;
   }
   return label;
 }

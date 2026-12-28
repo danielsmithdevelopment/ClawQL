@@ -2,9 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { Button } from "@/components/ui/button";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import {
@@ -52,14 +57,24 @@ export function ProfilePage() {
   const session = useManagedSession();
   const router = useRouter();
   const [keys, setKeys] = useState<ProfileKey[]>([]);
+  const [keysLoading, setKeysLoading] = useState(true);
+  const [keysLoadError, setKeysLoadError] = useState<string | null>(null);
   const [signedIn, setSignedIn] = useState(true);
   const [returnPath, setReturnPath] = useState("/home");
   const [sessions, setSessions] = useState<ProfileSession[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
   const [endOthersBusy, setEndOthersBusy] = useState(false);
   const [addKeyBusy, setAddKeyBusy] = useState(false);
   const [addKeyError, setAddKeyError] = useState<string | null>(null);
   const [revokeBusyId, setRevokeBusyId] = useState<string | null>(null);
   const [revokeError, setRevokeError] = useState<string | null>(null);
+  const [keysReloadTick, setKeysReloadTick] = useState(0);
+
+  const loadKeys = useCallback(() => {
+    setKeysLoading(true);
+    setKeysLoadError(null);
+    setKeysReloadTick((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -78,14 +93,25 @@ export function ProfilePage() {
             }))
           );
         }
-      } catch {
-        if (!cancelled) setKeys([]);
+      } catch (err) {
+        if (!cancelled) {
+          setKeys([]);
+          setKeysLoadError(
+            formatActionableError(
+              "Could not load your security keys.",
+              err,
+              "Check your connection and try again."
+            )
+          );
+        }
+      } finally {
+        if (!cancelled) setKeysLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [session.displayName]);
+  }, [keysReloadTick, session.displayName]);
 
   useEffect(() => {
     let cancelled = false;
@@ -114,6 +140,8 @@ export function ProfilePage() {
         if (body.sessions) setSessions(body.sessions);
       } catch {
         /* leave defaults */
+      } finally {
+        if (!cancelled) setSessionsLoading(false);
       }
     })();
     return () => {
@@ -211,13 +239,27 @@ export function ProfilePage() {
                 {addKeyBusy ? "Waiting for key…" : "Add a key"}
               </Button>
             </div>
+            {keysLoadError ? (
+              <PageErrorState
+                title="Could not load security keys"
+                detail={keysLoadError}
+                nextStep="Check your connection and try again."
+                onRetry={loadKeys}
+                testId="profile-keys-error"
+                className="mt-3"
+              />
+            ) : null}
             {addKeyError ? (
               <p
                 className="mt-2 text-sm text-red-600"
                 data-testid="profile-add-key-error"
                 role="alert"
               >
-                {addKeyError}
+                {formatActionableError(
+                  "Could not add security key.",
+                  addKeyError,
+                  "Sign in again if your session is older than 5 minutes, then try again."
+                )}
               </p>
             ) : null}
             {revokeError ? (
@@ -226,7 +268,11 @@ export function ProfilePage() {
                 data-testid="profile-revoke-key-error"
                 role="alert"
               >
-                {revokeError}
+                {formatActionableError(
+                  "Could not remove security key.",
+                  revokeError,
+                  "Confirm with a different passkey or fresh sign-in and try again."
+                )}
               </p>
             ) : null}
             <p className="mt-1 text-sm text-slate-500">
@@ -234,7 +280,13 @@ export function ProfilePage() {
                 ? "You meet the org rule: two keys that can approve."
                 : "Add two passkeys that can approve before removing a key."}
             </p>
-            {keys.length === 0 ? (
+            {keysLoading ? (
+              <PageLoadingState
+                label="Loading security keys…"
+                testId="profile-keys-loading"
+                className="mt-3"
+              />
+            ) : keys.length === 0 ? (
               <p className="mt-3 text-sm text-slate-600" data-testid="profile-keys-empty">
                 No passkeys yet. Add a key after a fresh sign-in.
               </p>
@@ -267,7 +319,7 @@ export function ProfilePage() {
                       {key.id ? (
                         <button
                           type="button"
-                          className="text-sky-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400"
+                          className="inline-flex min-h-11 items-center text-sky-700 hover:underline disabled:cursor-not-allowed disabled:text-slate-400"
                           data-testid="profile-revoke-key"
                           disabled={revokeBusyId !== null}
                           onClick={() => {
@@ -309,7 +361,11 @@ export function ProfilePage() {
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">Where you&apos;re signed in</h2>
             <ul className="mt-3 space-y-2 text-sm" data-testid="profile-sessions">
-              {sessions.length === 0 ? (
+              {sessionsLoading ? (
+                <li className="text-slate-500" data-testid="profile-sessions-loading">
+                  Loading signed-in devices…
+                </li>
+              ) : sessions.length === 0 ? (
                 <li className="text-slate-500" data-testid="profile-sessions-empty">
                   No signed-in devices yet.
                 </li>
