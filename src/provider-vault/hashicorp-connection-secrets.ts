@@ -136,6 +136,29 @@ async function loginKubernetes(env: NodeJS.ProcessEnv): Promise<string> {
   return token;
 }
 
+/**
+ * Boot check for hosts that keep customer credentials in Vault. Throws when Vault
+ * is unreachable, sealed, or refuses this pod's login.
+ */
+export async function assertVaultReady(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const addr = vaultAddr(env);
+  if (!addr) throw new Error("VAULT_ADDR is not set");
+  // A standby answers through the active node, so it is healthy for our purposes.
+  const res = await fetch(`${addr}/v1/sys/health?standbyok=true&perfstandbyok=true`, {
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) {
+    throw new Error(
+      res.status === 503
+        ? "Vault is sealed"
+        : res.status === 501
+          ? "Vault is not initialized"
+          : `Vault health check returned HTTP ${res.status}`
+    );
+  }
+  await resolveVaultToken(env);
+}
+
 async function resolveVaultToken(env: NodeJS.ProcessEnv): Promise<string> {
   if (kubernetesRole(env)) {
     if (!loggedAuthMode) {

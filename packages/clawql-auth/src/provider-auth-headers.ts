@@ -37,7 +37,11 @@ import {
 } from "./connection-secrets-env-lookup.js";
 
 export {
+  connectionCredentialRefusal,
+  reportConnectionUpstreamStatus,
+  setConnectionCredentialHooks,
   setConnectionSecretsEnvLookup,
+  type ConnectionCredentialHooks,
   type ConnectionSecretsEnvLookup,
 } from "./connection-secrets-env-lookup.js";
 

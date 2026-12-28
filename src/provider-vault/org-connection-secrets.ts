@@ -13,7 +13,12 @@ import { join } from "node:path";
 import {
   decryptConnectionSecret,
   encryptConnectionSecret,
+  GOOGLE_OAUTH_CONFIG,
+  isGoogleDiscoverySpecLabelEffect,
+  MICROSOFT_OAUTH_CONFIG,
+  setConnectionCredentialHooks,
   setConnectionSecretsEnvLookup,
+  SLACK_CONFIG,
   type StoredOAuthToken,
 } from "clawql-auth";
 import { execFileSync } from "node:child_process";
@@ -30,6 +35,7 @@ import {
   readJsonObjectFile,
   resolveContainedOrgHomeEffect,
   shouldUsePostgresJsonState,
+  updateJsonObject,
 } from "clawql-core";
 import { Effect } from "effect";
 import { getClawqlHome } from "../onboarding/paths.js";
@@ -40,16 +46,21 @@ export const CONNECTION_SECRETS_GENERATION_REL = "vault/connection-secrets.gener
 
 const DEFAULT_TTL_MS = 15_000;
 
+type AccountRow = {
+  readonly id: string;
+  readonly ownership?: string;
+  readonly status?: string;
+  readonly authMethod?: string;
+  readonly vaultProperty?: string;
+  readonly providerId?: string;
+  readonly updatedAt?: string;
+  /** Set when the provider last answered 401 to this credential. */
+  readonly upstreamRejectedAt?: string;
+};
+
 type AccountsFile = {
   readonly version?: number;
-  readonly accounts?: readonly {
-    readonly id: string;
-    readonly ownership?: string;
-    readonly status?: string;
-    readonly authMethod?: string;
-    readonly vaultProperty?: string;
-    readonly providerId?: string;
-  }[];
+  readonly accounts?: readonly AccountRow[];
 };
 
 type SecretsFile = {
@@ -234,21 +245,79 @@ async function readAccountsFileAsync(
   return readJsonSilent<AccountsFile>(accountsPath);
 }
 
-function oauthTokenUrl(providerId: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
-  const id = (providerId ?? "").toLowerCase();
-  if (id.includes("slack")) return env.CLAWQL_OAUTH_SLACK_TOKEN_URL?.trim();
-  return env.CLAWQL_OAUTH_GOOGLE_TOKEN_URL?.trim() || env.CLAWQL_OAUTH_SLACK_TOKEN_URL?.trim();
+type OAuthRefreshClient = {
+  readonly tokenUrl: string;
+  readonly clientId?: string;
+  readonly clientSecret?: string;
+};
+
+/**
+ * Token endpoint and client for one provider. A refresh token must only ever go
+ * to the provider that issued it, so an unknown provider has no endpoint.
+ */
+function oauthRefreshClient(
+  providerId: string | undefined,
+  env: NodeJS.ProcessEnv
+): OAuthRefreshClient | undefined {
+  const byProvider: Record<string, readonly [prefix: string, defaultTokenUrl: string]> = {
+    google: ["CLAWQL_OAUTH_GOOGLE", GOOGLE_OAUTH_CONFIG.tokenEndpoint],
+    microsoft: ["CLAWQL_OAUTH_MICROSOFT", MICROSOFT_OAUTH_CONFIG.tokenEndpoint],
+    slack: ["CLAWQL_OAUTH_SLACK", SLACK_CONFIG.oauth.tokenEndpoint],
+    slack_user: ["CLAWQL_OAUTH_SLACK", SLACK_CONFIG.oauth.tokenEndpoint],
+  };
+  const entry = byProvider[(providerId ?? "").trim().toLowerCase()];
+  if (!entry) return undefined;
+  const [prefix, defaultTokenUrl] = entry;
+  const configuredUrl = env[`${prefix}_TOKEN_URL`]?.trim();
+  const clientId = env[`${prefix}_CLIENT_ID`]?.trim() || undefined;
+  if (!configuredUrl && !clientId) {
+    console.error(
+      `[clawql-mcp] ${providerId} access token expired and ${prefix}_CLIENT_ID is not set on the gateway; it cannot be refreshed`
+    );
+    return undefined;
+  }
+  return {
+    tokenUrl: configuredUrl || defaultTokenUrl,
+    clientId,
+    clientSecret: env[`${prefix}_CLIENT_SECRET`]?.trim() || undefined,
+  };
+}
+
+function refreshRequestBody(refreshToken: string, client: OAuthRefreshClient): string {
+  return new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
+    ...(client.clientId ? { client_id: client.clientId } : {}),
+    ...(client.clientSecret ? { client_secret: client.clientSecret } : {}),
+  }).toString();
+}
+
+type RefreshedToken = {
+  readonly accessToken: string;
+  readonly refreshToken?: string;
+  readonly expiresAtMs: number;
+};
+
+function parseRefreshResponse(raw: unknown): RefreshedToken | null {
+  const parsed = raw as {
+    access_token?: string;
+    refresh_token?: string;
+    expires_in?: number;
+  };
+  if (!parsed.access_token) return null;
+  const expiresIn = typeof parsed.expires_in === "number" ? parsed.expires_in : 3600;
+  return {
+    accessToken: parsed.access_token,
+    refreshToken: parsed.refresh_token,
+    expiresAtMs: Date.now() + expiresIn * 1000,
+  };
 }
 
 function refreshOAuthAccessToken(
   refreshToken: string,
-  tokenUrl: string
-): { accessToken: string; refreshToken?: string; expiresAtMs: number } | null {
+  client: OAuthRefreshClient
+): RefreshedToken | null {
   try {
-    const body = new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-    }).toString();
     const out = execFileSync(
       "curl",
       [
@@ -257,24 +326,14 @@ function refreshOAuthAccessToken(
         "POST",
         "-H",
         "content-type: application/x-www-form-urlencoded",
-        "--data",
-        body,
-        tokenUrl,
+        // Read the body from stdin so the tokens never appear in the process list.
+        "--data-binary",
+        "@-",
+        client.tokenUrl,
       ],
-      { encoding: "utf8", timeout: 8000 }
+      { encoding: "utf8", timeout: 8000, input: refreshRequestBody(refreshToken, client) }
     );
-    const parsed = JSON.parse(out) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-    };
-    if (!parsed.access_token) return null;
-    const expiresIn = typeof parsed.expires_in === "number" ? parsed.expires_in : 3600;
-    return {
-      accessToken: parsed.access_token,
-      refreshToken: parsed.refresh_token,
-      expiresAtMs: Date.now() + expiresIn * 1000,
-    };
+    return parseRefreshResponse(JSON.parse(out));
   } catch {
     return null;
   }
@@ -282,33 +341,24 @@ function refreshOAuthAccessToken(
 
 async function refreshOAuthAccessTokenAsync(
   refreshToken: string,
-  tokenUrl: string
-): Promise<{ accessToken: string; refreshToken?: string; expiresAtMs: number } | null> {
+  client: OAuthRefreshClient
+): Promise<RefreshedToken | null> {
   try {
-    const body = new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-    });
-    const res = await fetch(tokenUrl, {
+    const res = await fetch(client.tokenUrl, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body,
+      body: refreshRequestBody(refreshToken, client),
       signal: AbortSignal.timeout(8000),
     });
-    if (!res.ok) return null;
-    const parsed = (await res.json()) as {
-      access_token?: string;
-      refresh_token?: string;
-      expires_in?: number;
-    };
-    if (!parsed.access_token) return null;
-    const expiresIn = typeof parsed.expires_in === "number" ? parsed.expires_in : 3600;
-    return {
-      accessToken: parsed.access_token,
-      refreshToken: parsed.refresh_token,
-      expiresAtMs: Date.now() + expiresIn * 1000,
-    };
-  } catch {
+    if (!res.ok) {
+      console.error(`[clawql-mcp] OAuth refresh refused by the provider HTTP ${res.status}`);
+      return null;
+    }
+    return parseRefreshResponse(await res.json());
+  } catch (cause) {
+    console.error(
+      `[clawql-mcp] OAuth refresh failed: ${cause instanceof Error ? cause.message : String(cause)}`
+    );
     return null;
   }
 }
@@ -389,8 +439,8 @@ export function materializeOrgConnectionSecrets(
           expiresAt > 0 &&
           expiresAt <= Date.now() + 5_000
         ) {
-          const tokenUrl = oauthTokenUrl((account as { providerId?: string }).providerId, env);
-          const refreshed = tokenUrl ? refreshOAuthAccessToken(refresh, tokenUrl) : null;
+          const client = oauthRefreshClient(account.providerId, env);
+          const refreshed = client ? refreshOAuthAccessToken(refresh, client) : null;
           if (refreshed) {
             access = refreshed.accessToken;
             const nextToken = {
@@ -460,8 +510,8 @@ async function refreshVaultOAuthSecrets(
       const expiresAt = parsed.token?.expiresAtMs ?? 0;
       const refresh = parsed.token?.refreshToken?.trim();
       if (!refresh || expiresAt <= 0 || expiresAt > Date.now() + 5_000) continue;
-      const tokenUrl = oauthTokenUrl(account.providerId, env);
-      const refreshed = tokenUrl ? await refreshOAuthAccessTokenAsync(refresh, tokenUrl) : null;
+      const client = oauthRefreshClient(account.providerId, env);
+      const refreshed = client ? await refreshOAuthAccessTokenAsync(refresh, client) : null;
       if (!refreshed) continue;
       const nextToken = {
         ...parsed.token,
@@ -619,11 +669,9 @@ export async function prefetchOrgConnectionSecrets(
         } catch (e: unknown) {
           const reason = e instanceof Error ? e.message : "vault_unavailable";
           console.error(`[clawql-mcp] Vault prefetch failed (org=${aadOrgId}): ${reason}`);
-          vaultSecrets.set(aadOrgId, {
-            secrets: { version: 1, secrets: {} },
-            accounts,
-            generation: currentGen,
-          });
+          // No bundle: materialize reports the org's credentials as unreadable
+          // instead of absent, so calls are refused rather than sent without one.
+          vaultSecrets.delete(aadOrgId);
         }
       }
 
@@ -690,10 +738,9 @@ export async function prefetchOrgConnectionSecrets(
     } catch (e: unknown) {
       const reason = e instanceof Error ? e.message : "vault_unavailable";
       console.error(`[clawql-mcp] Vault prefetch failed (org=${aadOrgId}): ${reason}`);
-      vaultSecrets.set(aadOrgId, {
-        secrets: { version: 1, secrets: {} },
-        generation: readGeneration(orgHome),
-      });
+      vaultSecrets.delete(aadOrgId);
+      cache.delete(key);
+      resolveOrgConnectionProviderEnv(effectiveOrgId, stateEnv, opts);
     }
   })();
   prefetchInflight.set(aadOrgId, task);
@@ -790,17 +837,21 @@ export function resolveOrgConnectionBundledProviders(
   return registry?.providers?.filter((p) => p.trim()) ?? [];
 }
 
-function lookupConnectionEnvKey(envKey: string): string | undefined {
-  const ctx = getMcpRequestContext();
+/** Org whose saved connections apply to the current call, or null outside one. */
+function currentConnectionOrgId(): string | null {
   // Managed API keys set ATR `tenantId` to the **org** id (`toAtrClaims` → `record.orgId`).
   // Using the member's user id here would miss `orgs/<orgId>/vault/` and every connection
   // would quietly fail (VLT-04). Prefer request context over deploy binding.
-  const requestOrg = ctx?.tenantId?.trim() || null;
-  const deployOrg =
+  return (
+    getMcpRequestContext()?.tenantId?.trim() ||
     process.env.CLAWQL_MANAGED_ORG_ID?.trim() ||
     process.env.NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID?.trim() ||
-    null;
-  const orgId = requestOrg || deployOrg;
+    null
+  );
+}
+
+function lookupConnectionEnvKey(envKey: string): string | undefined {
+  const orgId = currentConnectionOrgId();
   // Shared multi-tenant gateway: require the authenticated request tenant (or
   // a single-org deploy binding). Never invent a default tenant.
   if (isMultiTenant(process.env) && !orgId) return undefined;
@@ -808,7 +859,99 @@ function lookupConnectionEnvKey(envKey: string): string | undefined {
   return map[envKey];
 }
 
+const ATLASSIAN_PROVIDERS = ["atlassian", "jira", "bitbucket"];
+
+function connectionProvidersForLabel(label: string): readonly string[] {
+  if (Effect.runSync(isGoogleDiscoverySpecLabelEffect(label))) return ["google"];
+  if (ATLASSIAN_PROVIDERS.includes(label)) return ATLASSIAN_PROVIDERS;
+  if (label === "slack") return ["slack", "slack_user"];
+  return [label];
+}
+
+type SavedConnection = {
+  readonly orgHome: string;
+  readonly cacheKey: string;
+  /** The account whose credential is sent for this provider (the last one wins). */
+  readonly account: AccountRow;
+  readonly usable: boolean;
+};
+
+function savedConnectionForLabel(label: string): SavedConnection | null {
+  const env = process.env;
+  const orgId = currentConnectionOrgId();
+  if (!isMultiTenant(env) || !orgId) return null;
+  const orgHome = resolveOrgConnectionHome(orgId, env);
+  if (!orgHome) return null;
+  resolveOrgConnectionProviderEnv(orgId, env);
+  const cacheKey = cacheKeyFor(orgId, true);
+  const hit = cache.get(cacheKey);
+  const accounts =
+    hit?.accounts ??
+    readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json")) ??
+    undefined;
+  const providers = connectionProvidersForLabel(label);
+  const matching = (accounts?.accounts ?? []).filter(
+    (a) =>
+      (a.ownership ?? "org") === "org" &&
+      (a.status ?? "connected") === "connected" &&
+      providers.includes((a.providerId ?? "").toLowerCase())
+  );
+  const readable = matching.filter((a) => {
+    const property = a.vaultProperty ?? (a.providerId === "google" ? "googleAccessToken" : "");
+    return Boolean(property && hit?.vault[property]);
+  });
+  const account = readable.at(-1) ?? matching.at(-1);
+  if (!account) return null;
+  return { orgHome, cacheKey, account, usable: readable.length > 0 };
+}
+
+async function recordConnectionUpstreamAuth(
+  label: string,
+  outcome: "accepted" | "rejected"
+): Promise<void> {
+  const saved = savedConnectionForLabel(label);
+  if (!saved?.usable) return;
+  const { account } = saved;
+  // Runs after every successful call, so write only when there is a flag to clear.
+  if (outcome === "accepted" && !account.upstreamRejectedAt) return;
+  if (outcome === "rejected" && account.upstreamRejectedAt) return;
+  const upstreamRejectedAt = outcome === "rejected" ? new Date().toISOString() : undefined;
+  const mark = (rows: readonly AccountRow[]): AccountRow[] =>
+    rows.map((row) => {
+      // `updatedAt` changes on rotate: never flag a credential we did not send.
+      if (row.id !== account.id || row.updatedAt !== account.updatedAt) return row;
+      const { upstreamRejectedAt: _cleared, ...rest } = row;
+      return upstreamRejectedAt ? { ...rest, upstreamRejectedAt } : rest;
+    });
+  await updateJsonObject(
+    join(saved.orgHome, "Connections", "accounts.json"),
+    (current) => ({
+      ...(current ?? { version: 1 }),
+      accounts: mark((current?.accounts as readonly AccountRow[] | undefined) ?? []),
+    }),
+    process.env
+  );
+  const hit = cache.get(saved.cacheKey);
+  if (hit?.accounts?.accounts) {
+    cache.set(saved.cacheKey, {
+      ...hit,
+      accounts: { ...hit.accounts, accounts: mark(hit.accounts.accounts) },
+    });
+  }
+}
+
 /** Register the execute-path lookup (idempotent). Call once from host boot. */
 export function registerOrgConnectionSecretsEnvLookup(): void {
   setConnectionSecretsEnvLookup(lookupConnectionEnvKey);
+  setConnectionCredentialHooks({
+    refusal: (label) => {
+      const saved = savedConnectionForLabel(label);
+      if (!saved || saved.usable) return undefined;
+      return (
+        `The saved ${label} credential could not be read, so nothing was sent to ${label}. ` +
+        "Try again in a minute. If it keeps failing, reconnect it in Connections."
+      );
+    },
+    onUpstreamAuth: recordConnectionUpstreamAuth,
+  });
 }

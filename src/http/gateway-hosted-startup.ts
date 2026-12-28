@@ -8,6 +8,9 @@
  *     (`CLAWQL_VECTOR_BACKEND=postgres`, `CLAWQL_MEMORY_PG_URL`,
  *     `CLAWQL_VECTOR_DATABASE_URL`, Ouroboros, Postgres inference store, or
  *     Postgres payments audit store) are configured.
+ *   - `CLAWQL_MANAGED_MULTI_TENANT=1` with `VAULT_ADDR` or `VAULT_KUBERNETES_ROLE` set
+ *     (customer credentials live in Vault) and Vault is unreachable, sealed, or
+ *     refuses the pod's login.
  *   - `CLAWQL_BACKUPS_ENABLED=1` and bucket, credentials, or encryption key are missing.
  *   - `CLAWQL_BACKUP_REQUIRE_IMMUTABLE=1` and S3 Object Lock / Cloudflare R2
  *     bucket lock verification fails.
@@ -18,6 +21,8 @@ import {
   verifyBackupBucketLockEffect,
 } from "clawql-core";
 import { Data, Effect } from "effect";
+
+import { assertVaultReady } from "../provider-vault/hashicorp-connection-secrets.js";
 
 export class GatewayHostedStartupError extends Data.TaggedError("GatewayHostedStartupError")<{
   readonly setting: string;
@@ -143,6 +148,21 @@ export function assertGatewayHostedStartupEffect(
               "is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 (tables lack org_id isolation). Refusing to start.",
           })
         );
+      }
+
+      if (env.VAULT_ADDR?.trim() || env.VAULT_KUBERNETES_ROLE?.trim()) {
+        yield* Effect.tryPromise({
+          try: () => assertVaultReady(env),
+          catch: (cause) =>
+            new GatewayHostedStartupError({
+              setting: "VAULT_ADDR",
+              reason:
+                "Customer credentials are stored in Vault, and Vault is not usable: " +
+                `${cause instanceof Error ? cause.message : String(cause)}. ` +
+                "Check VAULT_ADDR and VAULT_KUBERNETES_ROLE. Refusing to start.",
+              cause,
+            }),
+        });
       }
     }
 
