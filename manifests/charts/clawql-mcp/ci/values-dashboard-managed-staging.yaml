@@ -1,0 +1,75 @@
+# CI overlay for staging helm template + kubeconform validation (T30b).
+# Not for live staging deploys; Secret and PVC names are stubs for schema checks.
+dashboard:
+  enabled: true
+  allowSync: false
+  replicaCount: 1
+  serviceAccount:
+    create: true
+    automount: true
+    annotations: {}
+    name: ""
+  vault:
+    kubernetesAuth:
+      enabled: true
+      role: clawql-console-staging
+      mount: kubernetes
+  home:
+    # Shared staging CLAWQL_HOME volume. It must be mountable by the console and
+    # gateway pods at the same time.
+    existingClaim: clawql-dashboard-home-staging
+  networkPolicy:
+    enabled: true
+  podDisruptionBudget:
+    enabled: false
+  managed:
+    enabled: true
+    multiTenant: true
+    consoleOrigin: "https://staging.ontologiql.com"
+    passkeyRpId: "staging.ontologiql.com"
+    managedGatewayUrl: "http://clawql-mcp-http.clawql-staging.svc.cluster.local:80"
+    publicGatewayUrl: "https://staging.ontologiql.com"
+    clientIpSource: cloudflare
+    supabaseUrl: "https://staging-example.supabase.co"
+    natsUrl: "tls://nats.staging.example.test:4222"
+    vaultAddr: "http://vault.staging.test:8200"
+    pendingDatabaseUrlExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: pendingDatabaseUrl
+    stateDatabaseUrlExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: stateDatabaseUrl
+    stateSystemDatabaseUrlExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: stateSystemDatabaseUrl
+    supabaseAnonKeyExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: supabaseAnonKey
+    natsExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      userKey: natsUser
+      passKey: natsPass
+      tokenKey: ""
+    erasureTombstonesPath: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json"
+    erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
+    erasureTombstonesExistingClaim: clawql-erasure-tombstones-staging
+    erasureTombstonesClaimAccessMode: ReadWriteMany
+wormPostgresUrlExistingSecret:
+  name: clawql-staging-worm-postgres-url
+  key: wormPostgresUrl
+# Same identity as the console so 0600 CLAWQL_HOME files stay readable.
+podSecurityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+serviceAccount:
+  create: true
+  automount: true
+gatewayVault:
+  kubernetesAuth:
+    enabled: true
+    role: clawql-gateway-staging
+    mount: kubernetes

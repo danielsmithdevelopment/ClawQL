@@ -41,6 +41,26 @@ helm-lint:
 		--set goose.replicaCount=1 \
 		--set-string goose.openaiApiKey=helm-lint-test \
 		--set kyverno.imageSignaturePolicy.enabled=false >/dev/null
+	@helm lint manifests/charts/clawql-mcp \
+		-f manifests/charts/clawql-mcp/values-lint.yaml \
+		-f manifests/charts/clawql-mcp/values-managed-staging.yaml \
+		-f manifests/charts/clawql-mcp/ci/values-dashboard-managed-staging.yaml \
+		--set kyverno.imageSignaturePolicy.enabled=false
+	@helm template test manifests/charts/clawql-mcp --namespace clawql-staging \
+		-f manifests/charts/clawql-mcp/values-lint.yaml \
+		-f manifests/charts/clawql-mcp/values-managed-staging.yaml \
+		-f manifests/charts/clawql-mcp/ci/values-dashboard-managed-staging.yaml \
+		--set kyverno.imageSignaturePolicy.enabled=false >/dev/null
+	@helm lint manifests/charts/clawql-mcp \
+		-f manifests/charts/clawql-mcp/values-lint.yaml \
+		-f manifests/charts/clawql-mcp/values-managed-production.yaml \
+		-f manifests/charts/clawql-mcp/ci/values-dashboard-managed.yaml \
+		--set kyverno.imageSignaturePolicy.enabled=false
+	@helm template test manifests/charts/clawql-mcp --namespace clawql \
+		-f manifests/charts/clawql-mcp/values-lint.yaml \
+		-f manifests/charts/clawql-mcp/values-managed-production.yaml \
+		-f manifests/charts/clawql-mcp/ci/values-dashboard-managed.yaml \
+		--set kyverno.imageSignaturePolicy.enabled=false >/dev/null
 	@echo "helm-lint OK"
 
 # After applying docs/deployment/vault-istio-authorizationpolicy*.yaml to a live cluster
