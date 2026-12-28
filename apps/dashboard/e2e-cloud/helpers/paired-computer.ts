@@ -756,3 +756,77 @@ export function openSockets(pids: readonly number[]): OpenSocket[] {
   }
   return rows;
 }
+
+export type SelfHostedRunner = {
+  readonly binDir: string;
+  readonly userHome: string;
+  installAgent(...binaries: string[]): void;
+  agentLog(): AgentLogRow[];
+  readonly pid: number;
+  close(): Promise<void>;
+};
+
+async function freePort(): Promise<number> {
+  const server = createTcpServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  if (!address || typeof address === "string") throw new Error("No free port.");
+  return address.port;
+}
+
+/**
+ * The self-hosted build starts its own runner beside the console. This starts
+ * the same program and points the console at it.
+ */
+export async function startSelfHostedRunner(console: TestConsole): Promise<SelfHostedRunner> {
+  const binDir = mkdtempSync(join(tmpdir(), "clawql-t40-agents-"));
+  const port = await freePort();
+  Object.assign(process.env, {
+    PATH: [binDir, process.env.PATH].join(delimiter),
+    CLAWQL_AGENT_CHAT_RUNNER_TOKEN: "r".repeat(64),
+    CLAWQL_AGENT_CHAT_RUNNER_PORT: String(port),
+    CLAWQL_MCP_OAUTH_SIGNING_SECRET: "t40-self-hosted-signing-secret-32b!!",
+  });
+  const userHome = join(binDir, "home");
+  mkdirSync(userHome);
+  const child = spawn(process.execPath, ["scripts/agent-chat-runner-host.mjs"], {
+    // Its own home folder, so this machine's git settings and logins stay out.
+    env: { ...process.env, CLAWQL_HOME: console.home, HOME: userHome },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let errors = "";
+  child.stderr.on("data", (chunk: Buffer) => (errors += chunk.toString("utf8")));
+  const url = `http://127.0.0.1:${port}`;
+  await waitFor("the self-hosted runner", async () => {
+    if (child.exitCode !== null) throw new Error(`The runner stopped: ${errors}`);
+    return (await fetch(`${url}/health`).catch(() => null))?.ok;
+  });
+  process.env.CLAWQL_AGENT_CHAT_RUNNER_URL = url;
+  const logPath = join(binDir, "agent-log.jsonl");
+  return {
+    binDir,
+    userHome,
+    pid: child.pid!,
+    installAgent(...binaries) {
+      for (const name of binaries) {
+        writeFileSync(join(binDir, name), FAKE_AGENT);
+        chmodSync(join(binDir, name), 0o755);
+      }
+    },
+    agentLog: () =>
+      existsSync(logPath)
+        ? readFileSync(logPath, "utf8")
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => JSON.parse(line) as AgentLogRow)
+        : [],
+    async close() {
+      const left = [child.pid!, ...descendantPids(child.pid!)];
+      for (const pid of left) {
+        if (pidAlive(pid)) process.kill(pid, "SIGKILL");
+      }
+      await rm(binDir, { recursive: true, force: true });
+    },
+  };
+}
