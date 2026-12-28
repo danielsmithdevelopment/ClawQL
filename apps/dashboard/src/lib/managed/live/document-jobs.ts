@@ -175,6 +175,7 @@ export function sanitizeDocumentJobForApi(job: DocumentConversionJob): PublicDoc
 
 const activeControllers = new Map<string, AbortController>();
 const activeDrains = new Map<string, Promise<void>>();
+const drainAgain = new Set<string>();
 
 function isPostgresJobsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(stateDatabaseUrl(env));
@@ -1233,9 +1234,7 @@ export const processNextDocumentJobEffect = (
               updatedAt: now,
             };
           }
-          recordDocumentJobFailureMetric(
-            cur.ext === ".pdf" ? "ocr" : "office"
-          );
+          recordDocumentJobFailureMetric(cur.ext === ".pdf" ? "ocr" : "office");
           return {
             ...cur,
             status: "failed",
@@ -1606,7 +1605,12 @@ export function scheduleDocumentJobDrain(input: {
   readonly leaseOwner?: string;
 }): void {
   const key = input.orgId.trim();
-  if (!key || activeDrains.has(key)) return;
+  if (!key) return;
+  if (activeDrains.has(key)) {
+    // The running drain may have just seen an empty queue, so it looks once more when it ends.
+    drainAgain.add(key);
+    return;
+  }
 
   const task = (async () => {
     try {
@@ -1632,6 +1636,7 @@ export function scheduleDocumentJobDrain(input: {
       await Promise.all(workers);
     } finally {
       activeDrains.delete(key);
+      if (drainAgain.delete(key)) scheduleDocumentJobDrain(input);
     }
   })();
 

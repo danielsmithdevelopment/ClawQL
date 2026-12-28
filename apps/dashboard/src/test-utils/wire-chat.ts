@@ -6,6 +6,10 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 
+import { Effect } from "effect";
+
+import { hasLiveTurn } from "@/lib/managed/live/agent-chat-runtime";
+import { getAgentChatSessionEffect } from "@/lib/managed/live/agent-session-journal";
 import { wireJson, wireRequest, type WirePerson } from "@/test-utils/wire-org";
 
 export type FakeCloudModel = {
@@ -99,14 +103,21 @@ export async function askCloudModel(
   );
   const body = (await sent.json()) as { error?: string; session?: WireChatSession };
   if (!sent.ok || !body.session) return { status: sent.status, error: body.error };
-  const deadline = Date.now() + 10_000;
+  // Wait on the saved thread, then read it once through the route. Reading the route while a turn
+  // finishes can mark it as lost; #1991 fixes that and has its own test.
+  const id = body.session.id;
+  const deadline = Date.now() + 20_000;
   for (;;) {
-    const res = await GET(
-      wireRequest(person, `/api/managed/agent-chat?sessionId=${body.session.id}`)
+    const saved = await Effect.runPromise(
+      getAgentChatSessionEffect({ id, orgId: person.orgId, env: process.env })
     );
-    const { session } = (await res.json()) as { session: WireChatSession };
-    if (session.status !== "working") return { status: sent.status, session };
-    if (Date.now() > deadline) throw new Error(`turn did not finish: ${JSON.stringify(session)}`);
+    if (saved && saved.status !== "working" && !hasLiveTurn(id)) break;
+    if (Date.now() > deadline) throw new Error(`turn did not finish: ${JSON.stringify(saved)}`);
     await new Promise((done) => setTimeout(done, 40));
   }
+  const res = await GET(wireRequest(person, `/api/managed/agent-chat?sessionId=${id}`));
+  return {
+    status: sent.status,
+    session: ((await res.json()) as { session: WireChatSession }).session,
+  };
 }

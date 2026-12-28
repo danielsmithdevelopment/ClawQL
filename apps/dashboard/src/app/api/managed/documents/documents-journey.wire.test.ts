@@ -78,10 +78,13 @@ describe("documents journey wire", () => {
     return ((await res.json()) as { jobs: Job[] }).jobs;
   }
 
-  async function until(check: () => Promise<boolean>, what: string, ms = 60_000): Promise<void> {
-    const deadline = Date.now() + ms;
+  async function until(check: () => Promise<boolean>, what: string): Promise<void> {
+    const deadline = Date.now() + 45_000;
     while (!(await check())) {
-      if (Date.now() > deadline) throw new Error(`timed out waiting: ${what}`);
+      if (Date.now() > deadline) {
+        const states = (await jobs(max)).map((job) => `${job.filename} ${job.status}`);
+        throw new Error(`timed out waiting for ${what}: ${states.slice(0, 5).join(", ")}`);
+      }
       await new Promise((done) => setTimeout(done, 50));
     }
   }

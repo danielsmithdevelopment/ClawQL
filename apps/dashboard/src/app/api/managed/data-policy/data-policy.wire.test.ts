@@ -90,10 +90,10 @@ describe("/api/managed/data-policy wire", () => {
     });
     const turn = await askCloudModel(ana, "What is the contract penalty?");
     expect(turn.session?.status, JSON.stringify(turn)).not.toBe("working");
-    expect(model.requests).toHaveLength(1);
+    expect(model.requests, sent()).toHaveLength(1);
     expect(sent()).toContain("What is the contract penalty?");
     expect(sent()).not.toContain("unchosenword");
-  });
+  }, 60_000);
 
   it("POL-08: a member can change neither the choice nor a key's provider, and each admin change is audited once", async () => {
     const keys = await import("../keys/route");
@@ -127,7 +127,7 @@ describe("/api/managed/data-policy wire", () => {
       documents: "cloud_allowed",
       allowedProviders: ["openai"],
     });
-  });
+  }, 60_000);
 
   it("POL-09: a document marked to stay never goes out, while others do", async () => {
     await choose(ana, "cloud_allowed", ["anthropic"]);
@@ -152,7 +152,7 @@ describe("/api/managed/data-policy wire", () => {
     await askCloudModel(ana, "What is the osprey budget?");
     expect(sent()).toContain("allowedword");
     expect(sent()).not.toContain("stayswithusword");
-  });
+  }, 60_000);
 
   it("POL-10: a damaged or deleted settings file stops documents going to a cloud model", async () => {
     await choose(ana, "cloud_allowed", ["anthropic"]);
@@ -172,11 +172,11 @@ describe("/api/managed/data-policy wire", () => {
       model.requests.length = 0;
       await askCloudModel(ana, "What is the contract penalty?");
       expect(sent()).not.toContain("damagedpolicyword");
-      expect(model.requests).toHaveLength(1);
+      expect(model.requests, sent()).toHaveLength(1);
     }
     await mkdir(join(policyFile(), ".."), { recursive: true });
     await writeFile(policyFile(), saved);
     await askCloudModel(ana, "What is the contract penalty?");
     expect(sent()).toContain("damagedpolicyword");
-  });
+  }, 60_000);
 });

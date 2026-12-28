@@ -183,14 +183,20 @@ export async function readTree(
   dir: string
 ): Promise<readonly { readonly path: string; readonly bytes: Buffer }[]> {
   const entries = await readdir(dir, { withFileTypes: true, recursive: true }).catch(() => []);
-  return Promise.all(
+  const files = await Promise.all(
     entries
       .filter((entry) => entry.isFile())
       .map(async (entry) => {
         const path = join(entry.parentPath, entry.name);
-        return { path, bytes: await readFile(path) };
+        // A lock file can go between the listing and the read. Any other error is a failure.
+        const bytes = await readFile(path).catch((cause: NodeJS.ErrnoException) => {
+          if (cause.code === "ENOENT") return null;
+          throw cause;
+        });
+        return bytes ? { path, bytes } : null;
       })
   );
+  return files.filter((file) => file !== null);
 }
 
 /** Paths under `dir` whose name or bytes hold the text. */
