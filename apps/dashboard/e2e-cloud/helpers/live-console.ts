@@ -25,6 +25,12 @@ export type LivePerson = {
   readonly token: string;
 };
 
+/** `isScan`: the text only comes back when text recognition is on. */
+export type DocumentReading = {
+  readonly content: Record<string, unknown>;
+  readonly isScan?: boolean;
+};
+
 export type LiveConsole = {
   readonly origin: string;
   readonly home: string;
@@ -32,8 +38,10 @@ export type LiveConsole = {
   readonly orgId: string;
   /** Request bodies the fake model provider received. */
   readonly modelRequests: string[];
-  /** The next answers the fake model gives. It answers `ok` when the list is empty. */
-  readonly modelAnswers: string[];
+  /** Writes the fake model's answer from the request it got. It says `ok` by default. */
+  answerWith: (answer: (requestBody: string) => string) => void;
+  /** What the fake document reader returns for a file name. Other files fail to read. */
+  readonly readings: Map<string, DocumentReading>;
   readonly env: NodeJS.ProcessEnv;
   readonly addPerson: (input: {
     readonly userId: string;
@@ -84,7 +92,27 @@ function accessToken(issuer: string, userId: string, email: string): string {
   return `${signed}.${createHmac("sha256", JWT_SECRET).update(signed).digest("base64url")}`;
 }
 
-function startModelProvider(requests: string[], answers: string[]): Server {
+/** Stands in for the Docling container that reads PDFs, Office files and pictures. */
+function startDocumentReader(readings: Map<string, DocumentReading>): Server {
+  return createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const form = Buffer.concat(chunks).toString("latin1");
+      const name = /filename="([^"]+)"/.exec(form)?.[1] ?? "";
+      const reading = readings.get(name);
+      const recognizing = !/name="do_ocr"\s+false/.test(form);
+      const content =
+        reading && reading.isScan && !recognizing
+          ? { ...reading.content, texts: [] }
+          : reading?.content;
+      res.writeHead(content ? 200 : 422, { "content-type": "application/json" });
+      res.end(JSON.stringify(content ? { document: { json_content: content } } : {}));
+    });
+  });
+}
+
+function startModelProvider(requests: string[], answer: (body: string) => string): Server {
   return createServer((req, res) => {
     let body = "";
     req.on("data", (chunk) => (body += chunk));
@@ -95,7 +123,7 @@ function startModelProvider(requests: string[], answers: string[]): Server {
       };
       if (req.method === "GET") return send({ data: [{ id: "fake-model", object: "model" }] });
       requests.push(body);
-      const text = answers.shift() ?? "ok";
+      const text = answer(body);
       const streamed = /"stream"\s*:\s*true/.test(body);
       if (!streamed) {
         return send({
@@ -126,7 +154,7 @@ function startModelProvider(requests: string[], answers: string[]): Server {
 
 export async function startLiveConsole(orgId: string): Promise<LiveConsole> {
   const home = await mkdtemp(path.join(tmpdir(), "clawql-live-console-"));
-  const users = new Map<string, unknown>();
+  const users = new Map<string, DocumentReading>();
   const signIn = createServer((req, res) => {
     const token = (req.headers.authorization ?? "").replace(/^bearer /i, "");
     const user = req.url?.startsWith("/auth/v1/user") ? users.get(token) : undefined;
@@ -134,10 +162,13 @@ export async function startLiveConsole(orgId: string): Promise<LiveConsole> {
     res.end(JSON.stringify(user ?? { msg: "invalid claim" }));
   });
   const modelRequests: string[] = [];
-  const modelAnswers: string[] = [];
-  const model = startModelProvider(modelRequests, modelAnswers);
+  let answer: (body: string) => string = () => "ok";
+  const model = startModelProvider(modelRequests, (body) => answer(body));
+  const readings = new Map<string, DocumentReading>();
+  const reader = startDocumentReader(readings);
   const signInUrl = `http://127.0.0.1:${await listen(signIn)}`;
   const modelUrl = `http://127.0.0.1:${await listen(model)}`;
+  const readerUrl = `http://127.0.0.1:${await listen(reader)}`;
   const port = await freePort();
   const origin = `http://localhost:${port}`;
 
@@ -163,6 +194,7 @@ export async function startLiveConsole(orgId: string): Promise<LiveConsole> {
     CLAWQL_CONNECTION_SECRETS_KEY: "d".repeat(64),
     CLAWQL_ANTHROPIC_BASE_URL: `${modelUrl}/v1`,
     CLAWQL_OPENAI_BASE_URL: `${modelUrl}/v1`,
+    DOCLING_BASE_URL: readerUrl,
     CLAWQL_PENDING_STORE: "sqlite",
     CLAWQL_WORM_ENABLED: "1",
     CLAWQL_WORM_LOCAL: "memory",
@@ -219,7 +251,10 @@ export async function startLiveConsole(orgId: string): Promise<LiveConsole> {
     orgHome: path.join(home, "orgs", orgId),
     orgId,
     modelRequests,
-    modelAnswers,
+    answerWith: (next) => {
+      answer = next;
+    },
+    readings,
     env,
     addPerson: async ({ userId, name, role }) => {
       const email = `${userId}@live.example`;
@@ -246,7 +281,10 @@ export async function startLiveConsole(orgId: string): Promise<LiveConsole> {
       return { userId, name, email, token };
     },
     open: async (browser, person, options) => {
-      const context = await browser.newContext({ baseURL: origin });
+      const context = await browser.newContext({
+        baseURL: origin,
+        viewport: { width: 1600, height: 1000 },
+      });
       await context.addCookies([
         {
           name: "clawql-supabase-access-token",
@@ -278,10 +316,13 @@ export async function startLiveConsole(orgId: string): Promise<LiveConsole> {
     log: () => output,
     close: async () => {
       const exited = new Promise((resolve) => server.once("exit", resolve));
-      server.kill("SIGTERM");
+      // Not SIGTERM: the console waits for open streams, which a failed spec leaves behind.
+      server.kill("SIGKILL");
       await exited;
       signIn.closeAllConnections();
       model.closeAllConnections();
+      reader.closeAllConnections();
+      reader.close();
       signIn.close();
       model.close();
       await rm(home, { recursive: true, force: true });
