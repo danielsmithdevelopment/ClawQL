@@ -7,6 +7,7 @@
  */
 
 import { trace, SpanStatusCode, type Span } from "@opentelemetry/api";
+import { sanitizeErrorForTelemetry } from "clawql-api";
 import { Effect } from "effect";
 
 function envTruthy(v: string | undefined): boolean {
@@ -113,13 +114,13 @@ export function wrapMcpToolHandler<TArgs extends unknown[], TResult>(
       try {
         return await handler(...args);
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        span.setStatus({ code: SpanStatusCode.ERROR, message: msg });
-        if (err instanceof Error) {
-          span.recordException(err);
-        } else {
-          span.recordException(new Error(msg));
-        }
+        // Never attach raw exception message or stack to spans: tool errors may
+        // embed customer prompts, notes, document text, or tool output (T31 Step 3).
+        const safe = sanitizeErrorForTelemetry(err);
+        span.setAttribute("error.type", safe.errorName);
+        span.setAttribute("error.code", safe.errorCode);
+        span.setStatus({ code: SpanStatusCode.ERROR, message: safe.errorName });
+        span.recordException({ name: safe.errorName, message: safe.errorCode });
         throw err;
       } finally {
         span.end();

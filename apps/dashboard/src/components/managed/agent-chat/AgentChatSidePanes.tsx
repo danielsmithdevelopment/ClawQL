@@ -132,8 +132,13 @@ export function AgentChatSidePanes() {
     needsRepository,
     repositoryReady,
     threadLocked,
+    computers,
     onRequestPullRequest,
   } = useAgentChatPageModel();
+  const selectedRunner =
+    !hostExecution && selected?.runnerId
+      ? (computers.find((row) => row.id === selected.runnerId) ?? null)
+      : null;
   return (
     <aside
       className={cn(
@@ -146,7 +151,8 @@ export function AgentChatSidePanes() {
         session={selected}
         canRunShell={canRunShell}
         hostExecution={hostExecution}
-        pane={hostExecution ? pane : "changes"}
+        runner={selectedRunner}
+        pane={pane}
         onPane={setPane}
         onSession={(session) => {
           setSessions((prev) =>
@@ -328,7 +334,8 @@ export function AgentChatSidePanes() {
                   />
                   Person edits only
                 </label>
-                {(checkpointView !== "latest" || selected?.checkpointRef) && !selectedRunning ? (
+                {(checkpointView !== "latest" || Boolean(selected?.checkpointRef?.trim())) &&
+                !selectedRunning ? (
                   <Button
                     type="button"
                     variant="outline"
@@ -337,7 +344,7 @@ export function AgentChatSidePanes() {
                     disabled={busy}
                     onClick={() => void onRevertTurn()}
                   >
-                    Revert text changes
+                    Rewind to here
                   </Button>
                 ) : null}
               </div>

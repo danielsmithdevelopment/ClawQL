@@ -17,14 +17,16 @@ export CLAWQL_JOURNEY_CONSOLE_IMAGE="${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dash
 export CLAWQL_JOURNEY_GATEWAY_IMAGE="${CLAWQL_JOURNEY_GATEWAY_IMAGE:-clawql-mcp:journey}"
 export CLAWQL_JOURNEY_RUNNER_IMAGE="${CLAWQL_JOURNEY_RUNNER_IMAGE:-clawql-runner:journey}"
 export CLAWQL_JOURNEY_FAKE_LOG_DIR="${CLAWQL_JOURNEY_FAKE_LOG_DIR:-${JOURNEY}/results/fakes}"
+export CLAWQL_RATE_LIMIT_HMAC_SECRET="${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}"
 mkdir -p "${CLAWQL_JOURNEY_FAKE_LOG_DIR}" "${JOURNEY}/compose/tls"
 
-if [[ ! -f "${JOURNEY}/compose/tls/cert.pem" || ! -f "${JOURNEY}/compose/tls/key.pem" ]]; then
+if [[ ! -f "${JOURNEY}/compose/tls/cert.pem" || ! -f "${JOURNEY}/compose/tls/key.pem" ]] \
+  || ! openssl x509 -in "${JOURNEY}/compose/tls/cert.pem" -noout -text 2>/dev/null | grep -q 'DNS:console-tls-ha'; then
   openssl req -x509 -newkey rsa:2048 -sha256 -days 2 -nodes \
     -keyout "${JOURNEY}/compose/tls/key.pem" \
     -out "${JOURNEY}/compose/tls/cert.pem" \
     -subj "/CN=console-tls" \
-    -addext "subjectAltName=DNS:console-tls,DNS:localhost"
+    -addext "subjectAltName=DNS:console-tls,DNS:console-tls-ha,DNS:localhost"
 fi
 
 if [[ "${CLAWQL_JOURNEY_SKIP_BUILD:-}" != "1" ]]; then
@@ -35,6 +37,23 @@ fi
 
 "${COMPOSE[@]}" up -d postgres nats vault model github google push
 bash "${JOURNEY}/compose/seed-postgres.sh"
+
+# Bootstrap Postgres JSON state schema (`clawql_state`, `clawql_audit_chain`,
+# `clawql_document_jobs`, `clawql_document_staging`, `clawql_erasure_tombstones`,
+# `clawql_rate_limits`, `clawql_preview_frames`) using the production image's
+# `clawql-core` admin helper so two-console + two-gateway mode (step 20) and
+# fail-closed audit injection (step 14) run against the canonical schema.
+docker run --rm \
+  --network clawql-launch-journey_default \
+  -e CLAWQL_STATE_DATABASE_ADMIN_URL="postgresql://clawql_state_admin:clawql_state_admin_pw@postgres:5432/clawql_journey" \
+  "${CLAWQL_JOURNEY_CONSOLE_IMAGE}" \
+  node --input-type=module -e 'import { bootstrapStateSchemaAsAdmin } from "/packages/clawql-core/dist/index.js"; await bootstrapStateSchemaAsAdmin();'
+
+if [[ "${CLAWQL_JOURNEY_DOCLING:-}" == "1" ]]; then
+  export DOCLING_BASE_URL="${DOCLING_BASE_URL:-http://docling:5001}"
+  "${COMPOSE[@]}" --profile docling up -d docling
+fi
+
 "${COMPOSE[@]}" up -d gateway console console-tls
 
 echo "waiting for gateway ${CLAWQL_JOURNEY_GATEWAY_URL}"

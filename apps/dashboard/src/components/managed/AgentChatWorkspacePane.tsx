@@ -3,13 +3,19 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { AgentChatTerminal } from "@/components/managed/AgentChatTerminal";
+import {
+  FILE_SEARCH_DEBOUNCE_MS,
+  createFileSearchDebouncer,
+  type FileSearchDebouncer,
+} from "@/lib/managed/file-search-debounce";
 import { Button } from "@/components/ui/button";
 import {
+  closeManagedAgentChatTerminal,
   decideManagedAgentChatTerminal,
   fetchManagedAgentChatBrowserStatus,
   fetchManagedAgentChatTerminal,
-  fetchManagedAgentChatWorkspaceFile,
-  fetchManagedAgentChatWorkspaceFiles,
+  fetchManagedAgentChatWorkspaceFileEntry,
+  fetchManagedAgentChatWorkspaceListing,
   postManagedAgentChatBrowser,
   runManagedAgentChatWorkspaceCommand,
   startManagedAgentChatDevServer,
@@ -17,6 +23,7 @@ import {
   type ManagedAgentChatBrowserPort,
   type ManagedAgentChatSession,
   type ManagedAgentChatTerminalStatus,
+  type ManagedPairedComputer,
 } from "@/lib/managed/client";
 
 type Pane = "changes" | "files" | "terminal" | "preview";
@@ -30,6 +37,7 @@ export function AgentChatWorkspacePane({
   changes,
   canRunShell,
   hostExecution = true,
+  runner = null,
 }: {
   readonly session: ManagedAgentChatSession | null;
   readonly pane: Pane;
@@ -39,27 +47,83 @@ export function AgentChatWorkspacePane({
   readonly changes: ReactNode;
   readonly canRunShell: boolean;
   readonly hostExecution?: boolean;
+  readonly runner?: ManagedPairedComputer | null;
 }) {
+  const filesEnabled =
+    hostExecution || Boolean(runner?.mine && runner.capabilities?.files === true);
+  const terminalEnabled =
+    hostExecution || Boolean(runner?.mine && runner.capabilities?.terminal === true);
+  const previewEnabled =
+    hostExecution || Boolean(runner?.mine && runner.capabilities?.preview === true);
+  const visiblePanes: readonly Pane[] = [
+    "changes",
+    ...(filesEnabled ? (["files"] as const) : []),
+    ...(terminalEnabled ? (["terminal"] as const) : []),
+    ...(previewEnabled ? (["preview"] as const) : []),
+  ];
+  const activePane: Pane = visiblePanes.includes(pane) ? pane : "changes";
+  const canUseTerminal = hostExecution ? canRunShell : Boolean(runner?.mine);
+  const runnerOffline = !hostExecution && Boolean(runner && (!runner.online || runner.revokedAt));
   const [files, setFiles] = useState<readonly string[]>([]);
+  const [directories, setDirectories] = useState<readonly string[]>([]);
+  const [currentDir, setCurrentDir] = useState("");
+  const [fileQueryInput, setFileQueryInput] = useState("");
+  const [committedFileQuery, setCommittedFileQuery] = useState("");
+  const [filesTruncated, setFilesTruncated] = useState(false);
+  const [filesTotalSeen, setFilesTotalSeen] = useState(0);
   const [openPath, setOpenPath] = useState<string | null>(null);
+  const [openHash, setOpenHash] = useState("");
   const [editor, setEditor] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [terminal, setTerminal] = useState<ManagedAgentChatTerminalStatus | null>(null);
   const [browserAvailable, setBrowserAvailable] = useState(false);
+  const [browserRunning, setBrowserRunning] = useState(false);
+  const [browserApproval, setBrowserApproval] = useState<"required" | "allowed" | "rejected">(
+    "required"
+  );
+  const [devServerApproval, setDevServerApproval] = useState<"required" | "allowed" | "rejected">(
+    "required"
+  );
+  const [devServerRunning, setDevServerRunning] = useState(false);
+  const [storedStartCommand, setStoredStartCommand] = useState<string | null>(null);
+  const [storedStartCommandHash, setStoredStartCommandHash] = useState<string | null>(null);
   const [browserReason, setBrowserReason] = useState<string | null>(null);
   const [browserUrl, setBrowserUrl] = useState<string | null>(null);
   const [ports, setPorts] = useState<readonly ManagedAgentChatBrowserPort[]>([]);
   const [frameTick, setFrameTick] = useState(0);
+  const [frameObjectUrl, setFrameObjectUrl] = useState<string | null>(null);
+  const frameEtagRef = useRef<string | null>(null);
+  const frameObjectUrlRef = useRef<string | null>(null);
   const [captureMode, setCaptureMode] = useState(false);
   const [typeDraft, setTypeDraft] = useState("");
   const frameRef = useRef<HTMLImageElement | null>(null);
+  const searchDebouncerRef = useRef<FileSearchDebouncer | null>(null);
 
   useEffect(() => {
-    if (!hostExecution || !session || pane !== "files") return;
+    const debouncer = createFileSearchDebouncer(
+      (next) => setCommittedFileQuery(next),
+      FILE_SEARCH_DEBOUNCE_MS
+    );
+    searchDebouncerRef.current = debouncer;
+    return () => {
+      debouncer.cancel();
+      searchDebouncerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!filesEnabled || runnerOffline || !session || activePane !== "files") return;
     let cancelled = false;
-    void fetchManagedAgentChatWorkspaceFiles(session.id)
+    void fetchManagedAgentChatWorkspaceListing(session.id, {
+      dir: currentDir || undefined,
+      query: committedFileQuery.trim() || undefined,
+    })
       .then((listed) => {
-        if (!cancelled) setFiles(listed);
+        if (cancelled) return;
+        setFiles(listed.files);
+        setDirectories(listed.directories);
+        setFilesTruncated(listed.truncated);
+        setFilesTotalSeen(listed.totalSeen);
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -69,10 +133,18 @@ export function AgentChatWorkspacePane({
     return () => {
       cancelled = true;
     };
-  }, [hostExecution, pane, session]);
+  }, [activePane, committedFileQuery, currentDir, filesEnabled, runnerOffline, session]);
 
   useEffect(() => {
-    if (!hostExecution || !session || pane !== "terminal" || !canRunShell) return;
+    if (
+      !terminalEnabled ||
+      runnerOffline ||
+      !session ||
+      activePane !== "terminal" ||
+      !canUseTerminal
+    ) {
+      return;
+    }
     let cancelled = false;
     void fetchManagedAgentChatTerminal(session.id)
       .then((status) => {
@@ -85,7 +157,7 @@ export function AgentChatWorkspacePane({
             reason:
               error instanceof Error
                 ? error.message
-                : "The terminal is unavailable because the console runner is not reachable.",
+                : "The terminal is unavailable because the connected computer is not reachable. Check that it is online and try again.",
             approval: "required",
             pty: null,
             hostLabel: null,
@@ -95,25 +167,38 @@ export function AgentChatWorkspacePane({
     return () => {
       cancelled = true;
     };
-  }, [canRunShell, hostExecution, pane, session]);
+  }, [activePane, canUseTerminal, runnerOffline, session, terminalEnabled]);
 
   useEffect(() => {
-    if (!hostExecution || !session || pane !== "preview") return;
+    if (!previewEnabled || runnerOffline || !session || activePane !== "preview") return;
     let cancelled = false;
     const refresh = () => {
       void fetchManagedAgentChatBrowserStatus(session.id)
         .then((status) => {
           if (cancelled) return;
           setBrowserAvailable(status.available);
+          setBrowserRunning(status.running);
+          setBrowserApproval(
+            status.browserApproval ?? status.approval ?? (hostExecution ? "allowed" : "required")
+          );
+          setDevServerApproval(
+            status.devServerApproval ?? (hostExecution ? "allowed" : "required")
+          );
+          setDevServerRunning(Boolean(status.devServerRunning));
+          setStoredStartCommand(status.storedStartCommand ?? null);
+          setStoredStartCommandHash(status.storedStartCommandHash ?? null);
           setBrowserReason(status.reason);
           setBrowserUrl(status.url);
           setPorts(status.ports);
-          if (status.available) setFrameTick((tick) => tick + 1);
+          if (hostExecution && status.available) setFrameTick((tick) => tick + 1);
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if (cancelled) return;
           setBrowserAvailable(false);
-          setBrowserReason("The browser is unavailable.");
+          setBrowserRunning(false);
+          setBrowserReason(
+            error instanceof Error ? error.message : "The preview browser is unavailable."
+          );
         });
     };
     refresh();
@@ -122,23 +207,98 @@ export function AgentChatWorkspacePane({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [hostExecution, pane, session]);
+  }, [activePane, hostExecution, previewEnabled, runnerOffline, session]);
+
+  useEffect(() => {
+    if (
+      hostExecution ||
+      !previewEnabled ||
+      runnerOffline ||
+      !session ||
+      activePane !== "preview" ||
+      !browserRunning
+    ) {
+      return;
+    }
+    let cancelled = false;
+    let inFlight = false;
+    const pollFrame = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const headers: Record<string, string> = {};
+        if (frameEtagRef.current) headers["if-none-match"] = frameEtagRef.current;
+        const res = await fetch(
+          `/api/managed/agent-chat?sessionId=${encodeURIComponent(session.id)}&browserFrame=1`,
+          { headers, cache: "no-store" }
+        );
+        if (cancelled) return;
+        const nextUrl = res.headers.get("x-clawql-browser-url");
+        if (nextUrl) setBrowserUrl(nextUrl);
+        if (res.status === 304) return;
+        if (!res.ok) return;
+        const etag = res.headers.get("etag");
+        if (etag) frameEtagRef.current = etag;
+        const blob = await res.blob();
+        if (cancelled) return;
+        const nextObjectUrl = URL.createObjectURL(blob);
+        const prev = frameObjectUrlRef.current;
+        frameObjectUrlRef.current = nextObjectUrl;
+        setFrameObjectUrl(nextObjectUrl);
+        if (prev) URL.revokeObjectURL(prev);
+      } catch {
+        // Transient poll errors retry on the next tick.
+      } finally {
+        inFlight = false;
+      }
+    };
+    void pollFrame();
+    const timer = window.setInterval(() => {
+      void pollFrame();
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    activePane,
+    browserRunning,
+    frameTick,
+    hostExecution,
+    previewEnabled,
+    runnerOffline,
+    session,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (frameObjectUrlRef.current) {
+        URL.revokeObjectURL(frameObjectUrlRef.current);
+        frameObjectUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const result = session?.lastCommandResult ?? null;
+  const effectiveTerminal: ManagedAgentChatTerminalStatus | null = runnerOffline
+    ? {
+        available: false,
+        reason: "Your computer is offline. Reconnect your computer to use the terminal.",
+        approval: "required",
+        pty: null,
+        hostLabel: runner?.label ?? null,
+      }
+    : terminal;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap gap-1 border-b px-2 py-2 max-md:hidden">
-        {(
-          hostExecution
-            ? (["changes", "files", "terminal", "preview"] as const)
-            : (["changes"] as const)
-        ).map((item) => (
+        {visiblePanes.map((item) => (
           <Button
             key={item}
             type="button"
             size="sm"
-            variant={pane === item ? "default" : "ghost"}
+            variant={activePane === item ? "default" : "ghost"}
             data-testid={`agent-chat-pane-${item}`}
             onClick={() => onPane(item)}
           >
@@ -152,15 +312,83 @@ export function AgentChatWorkspacePane({
           </Button>
         ))}
       </div>
-      {pane === "changes" ? (
+      {activePane === "changes" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{changes}</div>
       ) : null}
-      {hostExecution && pane === "files" ? (
+      {filesEnabled && activePane === "files" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-files">
           {!session ? (
             <p className="text-sm text-muted-foreground">Open a thread to edit its files.</p>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                data-testid="agent-chat-files-search"
+                className="h-8 min-w-36 flex-1 rounded-md border bg-background px-2 text-xs"
+                value={fileQueryInput}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setFileQueryInput(next);
+                  searchDebouncerRef.current?.schedule(next);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    searchDebouncerRef.current?.flush(fileQueryInput);
+                  }
+                }}
+                placeholder="Search files..."
+              />
+              {currentDir ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-chat-files-up"
+                  onClick={() => {
+                    const parts = currentDir.split("/").filter(Boolean);
+                    parts.pop();
+                    setCurrentDir(parts.join("/"));
+                  }}
+                >
+                  Up
+                </Button>
+              ) : null}
+            </div>
+          )}
+          {session && currentDir ? (
+            <p className="text-xs text-muted-foreground" data-testid="agent-chat-files-dir">
+              Folder: {currentDir}
+            </p>
           ) : null}
-          {session && files.length === 0 ? (
+          {session && filesTruncated ? (
+            <p className="text-xs text-muted-foreground" data-testid="agent-chat-files-truncated">
+              {committedFileQuery.trim()
+                ? `Showing ${files.length} of ${filesTotalSeen} matching files. Narrow your search to see more.`
+                : `Showing ${files.length + directories.length} of ${filesTotalSeen} items. Open a folder or search to narrow results.`}
+            </p>
+          ) : null}
+          {session && directories.length > 0 ? (
+            <div className="flex flex-wrap gap-1" data-testid="agent-chat-files-dirs">
+              {directories.map((dir) => (
+                <Button
+                  key={dir}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setCurrentDir(dir)}
+                >
+                  {dir}/
+                </Button>
+              ))}
+            </div>
+          ) : null}
+          {session && runnerOffline ? (
+            <p className="text-sm text-muted-foreground" data-testid="agent-chat-files-offline">
+              Your computer is offline. Reconnect your computer to browse workspace files.
+            </p>
+          ) : null}
+          {session && !runnerOffline && files.length === 0 && directories.length === 0 ? (
             <p className="text-sm text-muted-foreground">No files in this workspace yet.</p>
           ) : null}
           <ul className="max-h-40 overflow-y-auto text-sm">
@@ -168,11 +396,19 @@ export function AgentChatWorkspacePane({
               <li key={path}>
                 <button
                   type="button"
-                  className="truncate text-left underline-offset-2 hover:underline"
+                  className="inline-flex min-h-11 max-w-full items-center truncate text-left underline-offset-2 hover:underline"
                   onClick={() => {
                     if (!session) return;
                     setOpenPath(path);
-                    void fetchManagedAgentChatWorkspaceFile(session.id, path).then(setEditor);
+                    setOpenHash("");
+                    void fetchManagedAgentChatWorkspaceFileEntry(session.id, path)
+                      .then((entry) => {
+                        setEditor(entry.content);
+                        setOpenHash(entry.contentHash);
+                      })
+                      .catch((error: unknown) => {
+                        setNote(error instanceof Error ? error.message : "Could not open file");
+                      });
                   }}
                 >
                   {path}
@@ -198,8 +434,12 @@ export function AgentChatWorkspacePane({
                     sessionId: session.id,
                     path: openPath,
                     content: editor,
+                    ifMatchContentHash: openHash,
                   })
-                    .then(() => setNote(`Saved ${openPath}`))
+                    .then((saved) => {
+                      setOpenHash(saved.contentHash);
+                      setNote(`Saved ${openPath}`);
+                    })
                     .catch((error: unknown) => {
                       setNote(error instanceof Error ? error.message : "Could not save");
                     });
@@ -211,28 +451,34 @@ export function AgentChatWorkspacePane({
           ) : null}
         </div>
       ) : null}
-      {hostExecution && pane === "terminal" ? (
+      {terminalEnabled && activePane === "terminal" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-terminal">
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-command-limits">
-            Interactive terminal on the console runner. The working directory is this session
-            workspace. Run setup and Run checks still record that command&apos;s exit status.
+            {hostExecution
+              ? "Interactive terminal on this computer. The working directory is this session workspace. Run setup and Run checks still record that command's exit status."
+              : "Interactive terminal on your paired computer inside this thread's worktree. Only you can use it, and it closes automatically after 30 minutes of inactivity."}
           </p>
-          {canRunShell ? null : (
+          {canUseTerminal ? null : (
             <p className="text-sm text-muted-foreground" data-testid="agent-chat-shell-admin">
-              The terminal is limited to org admins. It runs on the runner, outside the gateway, and
-              opening it still requires approval.
+              {hostExecution
+                ? "The terminal is limited to org admins. It runs on this computer, outside the gateway, and opening it still requires approval."
+                : "Only the thread owner can open the terminal on their own computer."}
             </p>
           )}
-          {canRunShell && terminal && !terminal.available ? (
+          {canUseTerminal && effectiveTerminal && !effectiveTerminal.available ? (
             <p
               className="text-sm text-muted-foreground"
               data-testid="agent-chat-terminal-unavailable"
             >
-              {terminal.reason ??
-                "The terminal is unavailable because the console runner is not reachable."}
+              {effectiveTerminal.reason ??
+                (hostExecution
+                  ? "The terminal is unavailable because this computer is not reachable. Check that it is online and try again."
+                  : "Your computer is offline. Reconnect your computer to use the terminal.")}
             </p>
           ) : null}
-          {canRunShell && terminal?.available && terminal.approval !== "allowed" ? (
+          {canUseTerminal &&
+          effectiveTerminal?.available &&
+          effectiveTerminal.approval !== "allowed" ? (
             <div className="flex flex-col gap-2" data-testid="agent-chat-terminal-approval">
               <p className="text-sm text-muted-foreground">
                 Approval is required before the terminal starts. Allow once or reject.
@@ -242,7 +488,7 @@ export function AgentChatWorkspacePane({
                   type="button"
                   size="sm"
                   data-testid="agent-chat-terminal-allow"
-                  disabled={!session || terminal.approval === "rejected"}
+                  disabled={!session || effectiveTerminal.approval === "rejected"}
                   onClick={() => {
                     if (!session) return;
                     void decideManagedAgentChatTerminal({
@@ -282,114 +528,499 @@ export function AgentChatWorkspacePane({
                   Reject
                 </Button>
               </div>
-              {terminal.approval === "rejected" ? (
+              {effectiveTerminal.approval === "rejected" ? (
                 <p className="text-sm text-muted-foreground">The terminal was rejected.</p>
               ) : null}
             </div>
           ) : null}
-          {canRunShell && terminal?.available && terminal.approval === "allowed" && session ? (
-            <AgentChatTerminal sessionId={session.id} />
+          {canUseTerminal &&
+          effectiveTerminal?.available &&
+          effectiveTerminal.approval === "allowed" &&
+          session ? (
+            <>
+              <AgentChatTerminal
+                sessionId={session.id}
+                onClosed={(reason) => {
+                  setNote(reason || "Terminal closed.");
+                  void fetchManagedAgentChatTerminal(session.id)
+                    .then(setTerminal)
+                    .catch(() => undefined);
+                }}
+              />
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-chat-terminal-close"
+                  onClick={() => {
+                    void closeManagedAgentChatTerminal({ sessionId: session.id })
+                      .then(() => fetchManagedAgentChatTerminal(session.id))
+                      .then(setTerminal)
+                      .catch((error: unknown) => {
+                        setNote(
+                          error instanceof Error ? error.message : "Could not close terminal"
+                        );
+                      });
+                  }}
+                >
+                  Close terminal
+                </Button>
+              </div>
+            </>
           ) : null}
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="agent-chat-run-setup"
-              disabled={!session}
-              onClick={() => {
-                if (!session) return;
-                void runManagedAgentChatWorkspaceCommand({ sessionId: session.id, kind: "setup" })
-                  .then(onSession)
-                  .catch((error: unknown) => {
-                    setNote(error instanceof Error ? error.message : "Setup failed");
-                  });
-              }}
-            >
-              Run setup
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="agent-chat-run-checks"
-              disabled={!session}
-              onClick={() => {
-                if (!session) return;
-                void runManagedAgentChatWorkspaceCommand({ sessionId: session.id, kind: "check" })
-                  .then(onSession)
-                  .catch((error: unknown) => {
-                    setNote(error instanceof Error ? error.message : "Checks failed");
-                  });
-              }}
-            >
-              Run checks
-            </Button>
-          </div>
-          {result ? (
-            <p className="text-xs text-muted-foreground" data-testid="agent-chat-command-result">
-              {result.kind} `{result.command}`{" "}
-              {result.passed
-                ? "passed with exit 0"
-                : `did not pass (exit ${result.exitCode ?? "none"}${result.signal ? `, ${result.signal}` : ""})`}
-            </p>
-          ) : (
-            <p className="text-xs text-muted-foreground">
-              A check passes only when that command exits 0. A finished turn is not a pass.
-            </p>
-          )}
-          {result?.output ? (
-            <pre className="max-h-32 overflow-auto rounded-md bg-muted p-2 text-xs">
-              {result.output}
-            </pre>
+          {hostExecution ? (
+            <>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-chat-run-setup"
+                  disabled={!session}
+                  onClick={() => {
+                    if (!session) return;
+                    void runManagedAgentChatWorkspaceCommand({
+                      sessionId: session.id,
+                      kind: "setup",
+                    })
+                      .then(onSession)
+                      .catch((error: unknown) => {
+                        setNote(error instanceof Error ? error.message : "Setup failed");
+                      });
+                  }}
+                >
+                  Run setup
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-chat-run-checks"
+                  disabled={!session}
+                  onClick={() => {
+                    if (!session) return;
+                    void runManagedAgentChatWorkspaceCommand({
+                      sessionId: session.id,
+                      kind: "check",
+                    })
+                      .then(onSession)
+                      .catch((error: unknown) => {
+                        setNote(error instanceof Error ? error.message : "Checks failed");
+                      });
+                  }}
+                >
+                  Run checks
+                </Button>
+              </div>
+              {result ? (
+                <p
+                  className="text-xs text-muted-foreground"
+                  data-testid="agent-chat-command-result"
+                >
+                  {result.kind} `{result.command}`{" "}
+                  {result.passed
+                    ? "passed with exit 0"
+                    : `did not pass (exit ${result.exitCode ?? "none"}${result.signal ? `, ${result.signal}` : ""})`}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  A check passes only when that command exits 0. A finished turn is not a pass.
+                </p>
+              )}
+              {result?.output ? (
+                <pre className="max-h-32 overflow-auto rounded-md bg-muted p-2 text-xs">
+                  {result.output}
+                </pre>
+              ) : null}
+            </>
           ) : null}
         </div>
       ) : null}
-      {hostExecution && pane === "preview" ? (
+      {previewEnabled && activePane === "preview" ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-preview">
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-browser-limits">
-            Headless Chromium runs on the console runner. This pane streams that page and forwards
-            clicks and typing. Discovered local servers for this session are listed below. Starting
-            the org-stored command is an explicit action; a typed URL does not start a server.
+            {hostExecution
+              ? "Headless Chromium runs on this computer. This pane streams that page and forwards clicks and typing. Discovered local servers for this session are listed below. Starting the org-stored command is an explicit action; a typed URL does not start a server."
+              : "Preview browser runs on your computer with a fresh empty profile and zero cookies from your personal browser. Live frames are never stored on Ontologiql's servers unless you click Capture."}
           </p>
-          {session ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="agent-chat-start-dev-server"
-              onClick={() => {
-                void startManagedAgentChatDevServer({ sessionId: session.id })
-                  .then((started) => {
-                    onSession(started.session);
-                    setPorts(started.ports);
-                    setNote(null);
-                  })
-                  .catch((error: unknown) => {
-                    setNote(
-                      error instanceof Error ? error.message : "Could not start the managed server"
-                    );
-                  });
-              }}
-            >
-              Start stored server
-            </Button>
-          ) : null}
           {!session ? (
             <p className="text-sm text-muted-foreground">
-              Open a thread to use the hosted browser.
+              Open a thread to use the preview browser.
             </p>
           ) : null}
-          {session && !browserAvailable ? (
+          {session && runnerOffline ? (
+            <p className="text-sm text-muted-foreground" data-testid="agent-chat-preview-offline">
+              Your computer is offline. Reconnect your computer to use the preview browser.
+            </p>
+          ) : null}
+          {session && !runnerOffline && !browserAvailable ? (
             <p
               className="text-sm text-muted-foreground"
               data-testid="agent-chat-browser-unavailable"
             >
-              {browserReason || "The browser is unavailable."}
+              {browserReason || "The preview browser is unavailable."}
             </p>
           ) : null}
-          {session && browserAvailable ? (
+          {session && !runnerOffline && !hostExecution && browserAvailable && storedStartCommand ? (
+            <div
+              className="flex flex-col gap-2 rounded-md border p-2"
+              data-testid="agent-chat-dev-server-section"
+            >
+              <p className="text-xs font-medium">Stored dev server</p>
+              <code
+                className="block overflow-x-auto rounded bg-muted px-2 py-1 font-mono text-xs"
+                data-testid="agent-chat-dev-server-command"
+              >
+                {storedStartCommand}
+              </code>
+              {devServerRunning ? (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    Dev server is running on your computer.
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="agent-chat-stop-dev-server"
+                    onClick={() => {
+                      void postManagedAgentChatBrowser({
+                        sessionId: session.id,
+                        action: "close",
+                        target: "dev_server",
+                      })
+                        .then(() => {
+                          setDevServerRunning(false);
+                          setDevServerApproval("required");
+                          setNote("Dev server stopped.");
+                        })
+                        .catch((error: unknown) => {
+                          setNote(
+                            error instanceof Error ? error.message : "Could not stop the server"
+                          );
+                        });
+                    }}
+                  >
+                    Stop server
+                  </Button>
+                </div>
+              ) : devServerApproval !== "allowed" ? (
+                <div className="flex flex-col gap-1.5" data-testid="agent-chat-dev-server-approval">
+                  <p className="text-xs text-muted-foreground">
+                    Review the exact command above and approve once before starting it on your
+                    computer.
+                  </p>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      data-testid="agent-chat-dev-server-allow"
+                      disabled={!storedStartCommandHash}
+                      onClick={() => {
+                        if (!storedStartCommandHash) return;
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "decide",
+                          target: "dev_server",
+                          decision: "allow-once",
+                          expectedCommandHash: storedStartCommandHash,
+                        })
+                          .then((res) => {
+                            if (res.status) {
+                              setDevServerApproval(res.status.devServerApproval ?? "allowed");
+                              setStoredStartCommand(
+                                res.status.storedStartCommand ?? storedStartCommand
+                              );
+                              setStoredStartCommandHash(
+                                res.status.storedStartCommandHash ?? storedStartCommandHash
+                              );
+                            }
+                            setNote(null);
+                          })
+                          .catch((error: unknown) => {
+                            setNote(
+                              error instanceof Error
+                                ? error.message
+                                : "Could not allow stored server"
+                            );
+                          });
+                      }}
+                    >
+                      Allow dev server once
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="agent-chat-dev-server-reject"
+                      onClick={() => {
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "decide",
+                          target: "dev_server",
+                          decision: "reject-once",
+                          expectedCommandHash: storedStartCommandHash ?? undefined,
+                        })
+                          .then((res) => {
+                            if (res.status) {
+                              setDevServerApproval(res.status.devServerApproval ?? "rejected");
+                            }
+                            setNote(null);
+                          })
+                          .catch((error: unknown) => {
+                            setNote(
+                              error instanceof Error
+                                ? error.message
+                                : "Could not reject stored server"
+                            );
+                          });
+                      }}
+                    >
+                      Reject
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="agent-chat-start-dev-server"
+                    onClick={() => {
+                      void startManagedAgentChatDevServer({ sessionId: session.id })
+                        .then((started) => {
+                          onSession(started.session);
+                          setPorts(started.ports);
+                          setDevServerRunning(true);
+                          setDevServerApproval("required");
+                          setNote(null);
+                        })
+                        .catch((error: unknown) => {
+                          setNote(
+                            error instanceof Error
+                              ? error.message
+                              : "Could not start the stored server"
+                          );
+                        });
+                    }}
+                  >
+                    Start stored server
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : null}
+          {session &&
+          !runnerOffline &&
+          !hostExecution &&
+          browserAvailable &&
+          !browserRunning &&
+          browserApproval !== "allowed" ? (
+            <div className="flex flex-col gap-2" data-testid="agent-chat-preview-approval">
+              <p className="text-sm text-muted-foreground">
+                Approval is required before starting the preview browser on your computer. Allow
+                once or reject.
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="agent-chat-preview-allow"
+                  onClick={() => {
+                    void postManagedAgentChatBrowser({
+                      sessionId: session.id,
+                      action: "decide",
+                      target: "browser",
+                      decision: "allow-once",
+                    })
+                      .then((res) => {
+                        if (res.status) {
+                          setBrowserAvailable(res.status.available);
+                          setBrowserRunning(res.status.running);
+                          setBrowserApproval(
+                            res.status.browserApproval ?? res.status.approval ?? "allowed"
+                          );
+                          setPorts(res.status.ports);
+                        }
+                        setNote(null);
+                      })
+                      .catch((error: unknown) => {
+                        setNote(error instanceof Error ? error.message : "Could not allow preview");
+                      });
+                  }}
+                >
+                  Allow preview once
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="agent-chat-preview-reject"
+                  onClick={() => {
+                    void postManagedAgentChatBrowser({
+                      sessionId: session.id,
+                      action: "decide",
+                      target: "browser",
+                      decision: "reject-once",
+                    })
+                      .then((res) => {
+                        if (res.status) {
+                          setBrowserAvailable(res.status.available);
+                          setBrowserRunning(res.status.running);
+                          setBrowserApproval(
+                            res.status.browserApproval ?? res.status.approval ?? "rejected"
+                          );
+                        }
+                        setNote(null);
+                      })
+                      .catch((error: unknown) => {
+                        setNote(
+                          error instanceof Error ? error.message : "Could not reject preview"
+                        );
+                      });
+                  }}
+                >
+                  Reject
+                </Button>
+              </div>
+              {browserApproval === "rejected" ? (
+                <p className="text-sm text-muted-foreground">The preview browser was rejected.</p>
+              ) : null}
+            </div>
+          ) : null}
+          {session &&
+          !runnerOffline &&
+          !hostExecution &&
+          browserAvailable &&
+          !browserRunning &&
+          browserApproval === "allowed" ? (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                data-testid="agent-chat-preview-start"
+                onClick={() => {
+                  void postManagedAgentChatBrowser({
+                    sessionId: session.id,
+                    action: "start",
+                  })
+                    .then((res) => {
+                      if (res.status) {
+                        setBrowserRunning(res.status.running);
+                        setBrowserUrl(res.status.url);
+                        setPorts(res.status.ports);
+                      }
+                      frameEtagRef.current = null;
+                      setFrameTick((tick) => tick + 1);
+                      setNote(null);
+                    })
+                    .catch((error: unknown) => {
+                      setNote(
+                        error instanceof Error
+                          ? error.message
+                          : "Could not start the preview browser"
+                      );
+                    });
+                }}
+              >
+                Start preview
+              </Button>
+            </div>
+          ) : null}
+          {session && !runnerOffline && browserAvailable && (hostExecution || browserRunning) ? (
             <>
+              <div className="flex flex-wrap gap-2">
+                {hostExecution ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="agent-chat-start-dev-server"
+                    onClick={() => {
+                      void startManagedAgentChatDevServer({ sessionId: session.id })
+                        .then((started) => {
+                          onSession(started.session);
+                          setPorts(started.ports);
+                          setNote(null);
+                        })
+                        .catch((error: unknown) => {
+                          setNote(
+                            error instanceof Error
+                              ? error.message
+                              : "Could not start the stored server"
+                          );
+                        });
+                    }}
+                  >
+                    Start stored server
+                  </Button>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="agent-chat-preview-resize-desktop"
+                      onClick={() => {
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "resize",
+                          width: 1280,
+                          height: 800,
+                        }).then(() => setFrameTick((tick) => tick + 1));
+                      }}
+                    >
+                      Desktop
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="agent-chat-preview-resize-mobile"
+                      onClick={() => {
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "resize",
+                          width: 390,
+                          height: 844,
+                        }).then(() => setFrameTick((tick) => tick + 1));
+                      }}
+                    >
+                      Mobile
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="agent-chat-preview-close"
+                      onClick={() => {
+                        void postManagedAgentChatBrowser({
+                          sessionId: session.id,
+                          action: "close",
+                          target: "browser",
+                        })
+                          .then(() => {
+                            setBrowserRunning(false);
+                            setBrowserApproval("required");
+                            setBrowserUrl(null);
+                            frameEtagRef.current = null;
+                            setFrameObjectUrl(null);
+                            setNote("Preview closed.");
+                          })
+                          .catch((error: unknown) => {
+                            setNote(
+                              error instanceof Error ? error.message : "Could not close preview"
+                            );
+                          });
+                      }}
+                    >
+                      Close preview
+                    </Button>
+                  </>
+                )}
+              </div>
               <div className="flex flex-wrap gap-2" data-testid="agent-chat-browser-ports">
                 {ports.length === 0 ? (
                   <p className="text-xs text-muted-foreground">
@@ -434,10 +1065,30 @@ export function AgentChatWorkspacePane({
               </p>
               <img
                 ref={frameRef}
-                alt="Hosted browser"
+                alt="Preview browser"
                 data-testid="agent-chat-browser-frame"
                 className="min-h-64 flex-1 cursor-crosshair rounded-md border bg-background object-contain"
-                src={`/api/managed/agent-chat?sessionId=${encodeURIComponent(session.id)}&browserFrame=1&t=${frameTick}`}
+                src={
+                  hostExecution
+                    ? `/api/managed/agent-chat?sessionId=${encodeURIComponent(session.id)}&browserFrame=1&t=${frameTick}`
+                    : (frameObjectUrl ?? undefined)
+                }
+                onWheel={(event) => {
+                  if (hostExecution) return;
+                  const image = frameRef.current;
+                  if (!image) return;
+                  const rect = image.getBoundingClientRect();
+                  void postManagedAgentChatBrowser({
+                    sessionId: session.id,
+                    action: "input",
+                    input: {
+                      kind: "scroll",
+                      deltaY: event.deltaY,
+                      x: event.clientX - rect.left,
+                      y: event.clientY - rect.top,
+                    },
+                  });
+                }}
                 onClick={(event) => {
                   const image = frameRef.current;
                   if (!image) return;
@@ -457,8 +1108,11 @@ export function AgentChatWorkspacePane({
                     })
                       .then((body) => {
                         if (body.session) onSession(body.session);
-                        if (body.draft && body.capture?.pngBase64) {
-                          onVisualReply?.(body.draft, body.capture.pngBase64);
+                        if (body.draft && (body.capture?.dataUrl || body.capture?.pngBase64)) {
+                          onVisualReply?.(
+                            body.draft,
+                            body.capture.dataUrl || body.capture.pngBase64
+                          );
                         }
                         setCaptureMode(false);
                         setNote("Captured the element for the next turn.");
@@ -483,7 +1137,7 @@ export function AgentChatWorkspacePane({
                   data-testid="agent-chat-browser-capture"
                   onClick={() => setCaptureMode((value) => !value)}
                 >
-                  {captureMode ? "Click an element to capture" : "Visual reply"}
+                  {captureMode ? "Click an element to capture" : "Capture"}
                 </Button>
                 <form
                   className="flex min-w-40 flex-1 gap-2"

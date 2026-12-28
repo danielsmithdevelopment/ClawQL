@@ -5,7 +5,14 @@
  */
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { HASH_CHAIN_GENESIS, sealHashChainRecord } from "clawql-core";
+import {
+  HASH_CHAIN_GENESIS,
+  appendPostgresAuditChainRecord,
+  getOrCreateOrgAuditKeyEffect,
+  sealEncryptedAuditChainRecord,
+  stateDatabaseUrl,
+} from "clawql-core";
+import { Effect } from "effect";
 
 const ORG_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
@@ -52,25 +59,54 @@ export async function appendPolicyDenyAudit(input: {
   const env = input.env ?? process.env;
   const orgId = input.orgId?.trim().toLowerCase() ?? "";
   if (!ORG_ID.test(orgId)) return;
+  if (stateDatabaseUrl(env)) {
+    const key = await Effect.runPromise(getOrCreateOrgAuditKeyEffect(orgId, env));
+    const now = new Date();
+    const recordId = `aud_policy_${now.getTime().toString(16)}`;
+    const writtenAt = now.toISOString();
+    await appendPostgresAuditChainRecord({
+      orgId,
+      recordId,
+      env,
+      seal: (tip) =>
+        sealEncryptedAuditChainRecord({
+          id: recordId,
+          orgId,
+          time: writtenAt.slice(11, 19),
+          actor: "gateway",
+          action: "policy.deny",
+          outcome: input.reason,
+          tone: "warn",
+          details: { toolName: input.toolName },
+          writtenAt,
+          seq: tip.seq + 1,
+          prevHash: tip.hash,
+          key,
+        }),
+    });
+    return;
+  }
   const path = chainPath(orgId, env);
   if (!path) return;
+  const key = await Effect.runPromise(getOrCreateOrgAuditKeyEffect(orgId, env));
   const tip = await readTip(path);
   const now = new Date();
-  const sealed = sealHashChainRecord(
-    {
-      id: `aud_policy_${now.getTime().toString(16)}`,
-      orgId,
-      time: now.toISOString().slice(11, 19),
-      actor: "gateway",
-      action: "policy.deny",
-      outcome: input.reason,
-      tone: "warn",
-      writtenAt: now.toISOString(),
-      toolName: input.toolName,
-    },
-    tip.seq + 1,
-    tip.hash
-  );
+  const recordId = `aud_policy_${now.getTime().toString(16)}`;
+  const writtenAt = now.toISOString();
+  const sealed = sealEncryptedAuditChainRecord({
+    id: recordId,
+    orgId,
+    time: writtenAt.slice(11, 19),
+    actor: "gateway",
+    action: "policy.deny",
+    outcome: input.reason,
+    tone: "warn",
+    details: { toolName: input.toolName },
+    writtenAt,
+    seq: tip.seq + 1,
+    prevHash: tip.hash,
+    key,
+  });
   await mkdir(dirname(path), { recursive: true });
   await appendFile(path, `${JSON.stringify(sealed)}\n`, { encoding: "utf8", flag: "a" });
 }

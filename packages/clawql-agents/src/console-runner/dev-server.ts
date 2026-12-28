@@ -12,6 +12,7 @@ import { Context, Effect, Layer } from "effect";
 
 import { buildNpmCacheDir, buildScratchHome, prepareBuildChildEnv } from "../acp/child-env.js";
 import { discoverSessionListenPorts, type DiscoveredListenPort } from "./port-discovery.js";
+import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
 
 export const DEV_SERVER_URL_REFUSED = "dev_server_url_refused";
 export const DEV_SERVER_COMMAND_REQUIRED = "dev_server_command_required";
@@ -148,6 +149,8 @@ export async function startManagedDevServer(input: {
   readonly workspaceRoot: string;
   readonly command: string;
   readonly url?: string | null;
+  readonly wrapCommand?: ConsoleRunnerPtyCommandWrapper;
+  readonly env?: NodeJS.ProcessEnv;
 }): Promise<{
   readonly record: ManagedDevServerRecord;
   readonly ports: readonly DiscoveredListenPort[];
@@ -182,13 +185,29 @@ export async function startManagedDevServer(input: {
   if (existing) input.registry.delete(input.sessionId);
 
   const cwd = resolve(workspaceRoot);
-  const env = await prepareBuildChildEnv({
+  const sourceEnv = input.env ?? process.env;
+  const baseEnv = await prepareBuildChildEnv({
     scratchHome: buildScratchHome(cwd, input.sessionId),
-    cacheDir: buildNpmCacheDir(input.orgId, process.env),
+    cacheDir: buildNpmCacheDir(input.orgId, sourceEnv),
+    source: sourceEnv,
   });
-  const child = spawn("bash", ["-c", command], {
+  // Bind common dev servers strictly to loopback on the customer's computer.
+  const childEnv: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    HOST: "127.0.0.1",
+    HOSTNAME: "127.0.0.1",
+    BIND_ADDRESS: "127.0.0.1",
+  };
+  const baseSpec = {
+    command: "bash",
+    args: ["-c", command] as readonly string[],
     cwd,
-    env,
+    env: childEnv,
+  };
+  const wrapped = input.wrapCommand ? input.wrapCommand(baseSpec) : baseSpec;
+  const child = spawn(wrapped.command, [...wrapped.args], {
+    cwd,
+    env: wrapped.env ?? childEnv,
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });

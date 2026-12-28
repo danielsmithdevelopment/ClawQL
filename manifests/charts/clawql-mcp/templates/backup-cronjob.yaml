@@ -1,0 +1,200 @@
+{{- $backups := .Values.backups | default dict -}}
+{{- if ($backups.enabled | default false) -}}
+{{- $bucket := trim ($backups.bucket | default "") -}}
+{{- $dest := trim ($backups.destination | default "") -}}
+{{- if and (not $bucket) (not $dest) -}}
+{{- fail "backups.enabled=true requires backups.bucket (or backups.destination URI, e.g. s3://bucket/prefix)" -}}
+{{- end -}}
+{{- if and (not $bucket) $dest -}}
+{{- $stripped := trimPrefix "s3://" (trimPrefix "r2://" $dest) -}}
+{{- $bucket = index (splitList "/" $stripped) 0 -}}
+{{- end -}}
+{{- $encSecret := $backups.encryptionKeyExistingSecret | default dict -}}
+{{- if not (trim ($encSecret.name | default "")) -}}
+{{- fail "backups.enabled=true requires backups.encryptionKeyExistingSecret.name (AES-256-GCM key via secretKeyRef)" -}}
+{{- end -}}
+{{- $pgSecret := $backups.postgresDumpUrlExistingSecret | default dict -}}
+{{- if not (trim ($pgSecret.name | default "")) -}}
+{{- fail "backups.enabled=true requires backups.postgresDumpUrlExistingSecret.name (non-superuser BYPASSRLS backup Postgres URL via secretKeyRef)" -}}
+{{- end -}}
+{{- $destCredsSecret := trim ($backups.destinationCredentialsExistingSecret | default "") -}}
+{{- if not $destCredsSecret -}}
+{{- fail "backups.enabled=true requires backups.destinationCredentialsExistingSecret (S3/R2 bucket credentials Secret loaded on console, gateway, and backup CronJob)" -}}
+{{- end -}}
+{{- $managed := (.Values.dashboard | default dict).managed | default dict -}}
+{{- $homeMount := trim (((.Values.dashboard | default dict).home | default dict).mountPath | default "/app/.clawql") | trimSuffix "/" -}}
+{{- $tombstonesPath := trim ($backups.erasureTombstonesPath | default ($managed.erasureTombstonesPath | default "")) -}}
+{{- if not $tombstonesPath -}}
+{{- fail "backups.enabled=true requires backups.erasureTombstonesPath (or dashboard.managed.erasureTombstonesPath) outside CLAWQL_HOME" -}}
+{{- end -}}
+{{- $cleanTombPath := clean $tombstonesPath -}}
+{{- if or (eq $cleanTombPath $homeMount) (hasPrefix (printf "%s/" $homeMount) $cleanTombPath) -}}
+{{- fail (printf "backups.enabled=true refuses erasureTombstonesPath (%s) inside CLAWQL_HOME (%s)" $cleanTombPath $homeMount) -}}
+{{- end -}}
+{{- $tombClaim := trim ($backups.erasureTombstonesExistingClaim | default ($managed.erasureTombstonesExistingClaim | default "")) -}}
+{{- if not $tombClaim -}}
+{{- fail "backups.enabled=true requires a permanent volume for erasure tombstones (set backups.erasureTombstonesExistingClaim or dashboard.managed.erasureTombstonesExistingClaim)" -}}
+{{- end -}}
+{{- $tombAccessMode := trim ($backups.erasureTombstonesClaimAccessMode | default ($managed.erasureTombstonesClaimAccessMode | default "ReadWriteMany")) -}}
+{{- if ne $tombAccessMode "ReadWriteMany" -}}
+{{- fail (printf "backups.enabled=true requires erasureTombstonesClaimAccessMode=ReadWriteMany (RWX) because console, gateway, and backup CronJob share this PVC across nodes (got %q)" $tombAccessMode) -}}
+{{- end -}}
+{{- $retentionDays := int ($backups.retentionDays | default 35) -}}
+{{- if lt $retentionDays 1 -}}
+{{- fail "backups.retentionDays must be >= 1" -}}
+{{- end -}}
+{{- $pitrDays := int ($backups.pitrDays | default 14) -}}
+{{- if lt $pitrDays 1 -}}
+{{- fail "backups.pitrDays must be >= 1" -}}
+{{- end -}}
+{{- $img := $backups.image | default dict -}}
+{{- $imgRepo := $img.repository | default "ghcr.io/danielsmithdevelopment/clawql-backup" -}}
+{{- $imgTag := $img.tag | default .Chart.AppVersion -}}
+{{- $imgDigest := trim ($img.digest | default "") -}}
+{{- if and $imgDigest (not (regexMatch "^sha256:[0-9a-f]{64}$" $imgDigest)) -}}
+{{- fail (printf "backups.image.digest must match ^sha256:[0-9a-f]{64}$ (got %q)" $imgDigest) -}}
+{{- end -}}
+{{- $tombMount := $backups.erasureTombstonesMountPath | default ($managed.erasureTombstonesMountPath | default "/var/lib/clawql-tombstones") -}}
+{{- $homeClaim := trim (((.Values.dashboard | default dict).home | default dict).existingClaim | default "") -}}
+{{- $requirePitr := true -}}
+{{- if hasKey $backups "requirePitr" -}}
+{{- $requirePitr = $backups.requirePitr -}}
+{{- end -}}
+{{- $requireImmutable := true -}}
+{{- if hasKey $backups "requireImmutable" -}}
+{{- $requireImmutable = $backups.requireImmutable -}}
+{{- end -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "clawql-mcp.fullname" . }}-backup-daily
+  labels:
+    {{- include "clawql-mcp.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+spec:
+  schedule: {{ ($backups.schedule | default "0 3 * * *") | quote }}
+  {{- if trim ($backups.timeZone | default "") }}
+  timeZone: {{ $backups.timeZone | quote }}
+  {{- end }}
+  concurrencyPolicy: {{ ($backups.concurrencyPolicy | default "Forbid") | quote }}
+  successfulJobsHistoryLimit: {{ int ($backups.successfulJobsHistoryLimit | default 7) }}
+  failedJobsHistoryLimit: {{ int ($backups.failedJobsHistoryLimit | default 7) }}
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: {{ int ($backups.activeDeadlineSeconds | default 3600) }}
+      backoffLimit: 1
+      template:
+        metadata:
+          labels:
+            {{- include "clawql-mcp.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: backup
+        spec:
+          restartPolicy: OnFailure
+          serviceAccountName: {{ include "clawql-mcp.serviceAccountName" . }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: daily-backup
+              {{- if $imgDigest }}
+              image: "{{ $imgRepo }}@{{ $imgDigest }}"
+              {{- else }}
+              image: "{{ $imgRepo }}:{{ $imgTag }}"
+              {{- end }}
+              imagePullPolicy: {{ $img.pullPolicy | default "IfNotPresent" }}
+              securityContext:
+                runAsNonRoot: true
+                runAsUser: 1000
+                runAsGroup: 1000
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop:
+                    - ALL
+              command:
+                - bash
+                - /app/scripts/ops/backup-daily-job.sh
+              env:
+                - name: CLAWQL_HOME
+                  value: {{ $homeMount | quote }}
+                - name: CLAWQL_BACKUP_BUCKET
+                  value: {{ $bucket | quote }}
+                {{- if trim ($backups.endpoint | default "") }}
+                - name: CLAWQL_BACKUP_ENDPOINT
+                  value: {{ $backups.endpoint | quote }}
+                {{- end }}
+                - name: CLAWQL_BACKUP_REGION
+                  value: {{ ($backups.region | default "us-east-1") | quote }}
+                - name: CLAWQL_BACKUP_PREFIX
+                  value: {{ ($backups.prefix | default "clawql-backups") | quote }}
+                {{- if $dest }}
+                - name: CLAWQL_BACKUP_DESTINATION
+                  value: {{ $dest | quote }}
+                {{- end }}
+                - name: CLAWQL_BACKUP_RETENTION_DAYS
+                  value: {{ $retentionDays | quote }}
+                - name: CLAWQL_BACKUP_PITR_DAYS
+                  value: {{ $pitrDays | quote }}
+                - name: CLAWQL_BACKUP_OBJECT_LOCK_MODE
+                  value: {{ ($backups.objectLockMode | default "GOVERNANCE") | quote }}
+                - name: CLAWQL_BACKUP_LOCK_PROVIDER
+                  value: {{ ($backups.lockProvider | default "auto") | quote }}
+                - name: CLAWQL_BACKUP_REQUIRE_PITR
+                  value: {{ ternary "1" "0" $requirePitr | quote }}
+                - name: CLAWQL_BACKUP_REQUIRE_IMMUTABLE
+                  value: {{ ternary "1" "0" $requireImmutable | quote }}
+                - name: CLAWQL_ERASURE_TOMBSTONES_PATH
+                  value: {{ $tombstonesPath | quote }}
+                - name: CLAWQL_BACKUP_STATUS_PATH
+                  value: "/var/lib/clawql-backup-status/last-backup-status.json"
+                - name: CLAWQL_BACKUP_ENCRYPTION_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $encSecret.name | quote }}
+                      key: {{ ($encSecret.key | default "backupEncryptionKey") | quote }}
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ $pgSecret.name | quote }}
+                      key: {{ ($pgSecret.key | default "backupDatabaseUrl") | quote }}
+              {{- if trim ($backups.destinationCredentialsExistingSecret | default "") }}
+              envFrom:
+                - secretRef:
+                    name: {{ $backups.destinationCredentialsExistingSecret | quote }}
+              {{- end }}
+              resources:
+                {{- toYaml ($backups.resources | default (dict "requests" (dict "cpu" "100m" "memory" "256Mi") "limits" (dict "cpu" "1000m" "memory" "1Gi"))) | nindent 16 }}
+              volumeMounts:
+                - name: dashboard-home
+                  mountPath: {{ $homeMount | quote }}
+                  readOnly: true
+                - name: erasure-tombstones
+                  mountPath: {{ $tombMount | quote }}
+                  readOnly: true
+                - name: backup-status
+                  mountPath: "/var/lib/clawql-backup-status"
+                  subPath: backup-status
+                  readOnly: false
+                - name: backup-tmp
+                  mountPath: /tmp
+          volumes:
+            - name: dashboard-home
+              {{- if $homeClaim }}
+              persistentVolumeClaim:
+                claimName: {{ $homeClaim | quote }}
+              {{- else }}
+              emptyDir: {}
+              {{- end }}
+            - name: erasure-tombstones
+              persistentVolumeClaim:
+                claimName: {{ $tombClaim | quote }}
+            - name: backup-status
+              persistentVolumeClaim:
+                claimName: {{ $tombClaim | quote }}
+            - name: backup-tmp
+              emptyDir: {}
+{{- end }}

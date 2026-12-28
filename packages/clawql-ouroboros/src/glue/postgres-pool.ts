@@ -40,9 +40,23 @@ function resolveOuroborosPoolConfig(env: NodeJS.ProcessEnv = process.env): Ourob
   };
 }
 
-export function getOuroborosPgPool(): pg.Pool | null {
-  const config = resolveOuroborosPoolConfig();
+function envTruthy(raw: string | undefined): boolean {
+  const v = (raw ?? "").trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+export function assertOuroborosAllowedInHostedMode(env: NodeJS.ProcessEnv = process.env): void {
+  if (!envTruthy(env.CLAWQL_MANAGED_MULTI_TENANT)) return;
+  throw new Error(
+    "Ouroboros / Postgres clawql_ouroboros_events is refused in hosted multi-tenant mode " +
+      "(CLAWQL_MANAGED_MULTI_TENANT=1): clawql_ouroboros_events has no org_id isolation."
+  );
+}
+
+export function getOuroborosPgPool(env: NodeJS.ProcessEnv = process.env): pg.Pool | null {
+  const config = resolveOuroborosPoolConfig(env);
   if (!config) return null;
+  assertOuroborosAllowedInHostedMode(env);
   if (!pool) {
     pool =
       typeof config === "string"
@@ -55,6 +69,7 @@ export function getOuroborosPgPool(): pg.Pool | null {
 async function ensureOuroborosSchemaImpl(): Promise<void> {
   const p = getOuroborosPgPool();
   if (!p || migrationsDone) return;
+  assertOuroborosAllowedInHostedMode();
   const client = await p.connect();
   try {
     await runOuroborosPostgresMigrations(client);

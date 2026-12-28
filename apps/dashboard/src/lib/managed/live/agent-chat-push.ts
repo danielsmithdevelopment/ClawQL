@@ -7,6 +7,7 @@ import type { DocumentDataPolicy } from "clawql-core/data-policy";
 import { Effect } from "effect";
 
 import { resolvePublicAppOrigin } from "@/lib/managed/console-origin";
+import { agentChatSessionUsesPrivateNotesEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { getAgentChatSessionEffect } from "@/lib/managed/live/agent-session-journal";
 import { loadManagedDocumentDataPolicyEffect } from "@/lib/managed/live/data-policy";
 import { redactTextForExternalShare } from "@/lib/managed/live/document-external-share";
@@ -74,8 +75,7 @@ export function buildAgentChatParkPushMessages(input: {
     input.policy,
     input.threadLocalOnly === true
   );
-  const body =
-    safePrompt.trim().slice(0, 140) || "A coding-agent turn is waiting on you.";
+  const body = safePrompt.trim().slice(0, 140) || "A coding-agent turn is waiting on you.";
   return input.tokens
     .map((token) => token.trim())
     .filter(Boolean)
@@ -182,14 +182,21 @@ export const notifyAgentChatParkedEffect = (input: {
       orgId: input.orgId,
       env,
     }).pipe(Effect.catch(() => Effect.succeed(null)));
+    const usesPrivateNotes = session
+      ? yield* agentChatSessionUsesPrivateNotesEffect({
+          session,
+          orgId: input.orgId,
+          env,
+        })
+      : false;
     const messages = buildAgentChatParkPushMessages({
       tokens,
       sessionId: input.sessionId,
       permissionId: input.permissionId,
-      prompt: input.prompt,
+      prompt: usesPrivateNotes ? "" : input.prompt,
       apiBase: pushApiBase(env),
       policy,
-      threadLocalOnly: session?.localOnly === true,
+      threadLocalOnly: session?.localOnly === true || usesPrivateNotes,
     });
     if (messages.length === 0) {
       return { attempted: 0, skipped: "no_messages" as const };

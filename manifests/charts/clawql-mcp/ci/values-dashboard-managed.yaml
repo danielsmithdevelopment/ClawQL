@@ -4,6 +4,16 @@ dashboard:
   enabled: true
   allowSync: false
   replicaCount: 1
+  serviceAccount:
+    create: true
+    automount: true
+    annotations: {}
+    name: ""
+  vault:
+    kubernetesAuth:
+      enabled: true
+      role: clawql-console
+      mount: kubernetes
   home:
     # Shared CLAWQL_HOME volume. It must be mountable by the console and
     # gateway pods at the same time.
@@ -35,11 +45,21 @@ dashboard:
     supabaseAnonKeyExistingSecret:
       name: clawql-dashboard-hosted
       key: supabaseAnonKey
+    rateLimitHmacSecretExistingSecret:
+      name: clawql-dashboard-hosted
+      key: rateLimitHmacSecret
     natsExistingSecret:
       name: clawql-dashboard-hosted
       userKey: natsUser
       passKey: natsPass
       tokenKey: ""
+    erasureTombstonesPath: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json"
+    erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
+    erasureTombstonesExistingClaim: clawql-erasure-tombstones
+    erasureTombstonesClaimAccessMode: ReadWriteMany
+wormPostgresUrlExistingSecret:
+  name: clawql-dashboard-hosted
+  key: wormPostgresUrl
 # Same identity as the console so 0600 CLAWQL_HOME files stay readable.
 podSecurityContext:
   runAsUser: 1000
@@ -48,6 +68,9 @@ podSecurityContext:
 securityContext:
   runAsUser: 1000
   runAsGroup: 1000
+serviceAccount:
+  create: true
+  automount: true
 gatewayVault:
   kubernetesAuth:
     enabled: true

@@ -5,6 +5,7 @@ import {
   handleRecordLocalFailure,
   handleRecordLocalReply,
 } from "./local-replies";
+import { handleSaveToMemory, handleSetMemoryEnabled } from "./memory";
 import {
   handleApproveChallenge,
   handleDecidePermission,
@@ -26,13 +27,18 @@ import {
   handleDelegateSession,
   handleDeleteSession,
   handleForkSession,
+  handlePreviewRevertTurn,
   handleRenameSession,
   handleRevertTurn,
   handleStopTurn,
 } from "./sessions";
 import { handleAgentChatTerminalAction } from "./terminal";
 import type { AgentChatActionHandler } from "./types";
-import { handleStartDevServer, handleWorkspaceCommandOrWrite } from "./workspace";
+import {
+  handleAcceptGitConfig,
+  handleStartDevServer,
+  handleWorkspaceCommandOrWrite,
+} from "./workspace";
 
 export const AGENT_CHAT_POST_ACTIONS = [
   "register_acp_agent",
@@ -49,10 +55,12 @@ export const AGENT_CHAT_POST_ACTIONS = [
   "pty_input",
   "pty_resize",
   "pty_read",
+  "pty_close",
   "start_dev_server",
   "hosted_browser",
   "run_workspace_command",
   "write_workspace_file",
+  "accept_git_config",
   "remove_repository",
   "ensure_repository_base",
   "evict_repository_base",
@@ -61,6 +69,7 @@ export const AGENT_CHAT_POST_ACTIONS = [
   "delete_session",
   "fork_session",
   "delegate_session",
+  "preview_revert_turn",
   "revert_turn",
   "stop_turn",
   "approve_challenge",
@@ -70,6 +79,8 @@ export const AGENT_CHAT_POST_ACTIONS = [
   "record_local_reply",
   "record_local_failure",
   "claim_local_complete",
+  "set_memory_enabled",
+  "save_to_memory",
 ] as const;
 
 export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = {
@@ -87,10 +98,12 @@ export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = 
   pty_input: handleAgentChatTerminalAction,
   pty_resize: handleAgentChatTerminalAction,
   pty_read: handleAgentChatTerminalAction,
+  pty_close: handleAgentChatTerminalAction,
   start_dev_server: handleStartDevServer,
   hosted_browser: handleHostedBrowser,
   run_workspace_command: handleWorkspaceCommandOrWrite,
   write_workspace_file: handleWorkspaceCommandOrWrite,
+  accept_git_config: handleAcceptGitConfig,
   remove_repository: handleRemoveRepository,
   ensure_repository_base: handleEnsureRepositoryBase,
   evict_repository_base: handleEvictRepositoryBase,
@@ -99,6 +112,7 @@ export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = 
   delete_session: handleDeleteSession,
   fork_session: handleForkSession,
   delegate_session: handleDelegateSession,
+  preview_revert_turn: handlePreviewRevertTurn,
   revert_turn: handleRevertTurn,
   stop_turn: handleStopTurn,
   approve_challenge: handleApproveChallenge,
@@ -108,6 +122,8 @@ export const AGENT_CHAT_POST_HANDLERS: Record<string, AgentChatActionHandler> = 
   record_local_reply: handleRecordLocalReply,
   record_local_failure: handleRecordLocalFailure,
   claim_local_complete: handleClaimLocalComplete,
+  set_memory_enabled: handleSetMemoryEnabled,
+  save_to_memory: handleSaveToMemory,
 };
 
 export { resolveAgentChatPostHandler } from "./resolve-post-handler";

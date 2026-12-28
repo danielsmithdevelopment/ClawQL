@@ -23,6 +23,7 @@ import {
 import { isStripeMeterReportingActive } from "clawql-payments";
 import { buildInferenceRecord, type InferenceStore } from "../store/types.js";
 import { maybeEnrichMessages } from "../memory/enrichment.js";
+import { messagesContainPrivateOrLocalOnlyContent } from "../cache/signature.js";
 
 type OpenAiChatCompletionRequest = {
   model?: string;
@@ -498,6 +499,21 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
       if (memoryIds?.length) {
         res.setHeader("x-clawql-memory-ids", memoryIds.join(","));
       }
+      const userId =
+        keyOrg?.ownerUserId ??
+        existingCtx?.ownerUserId ??
+        existingCtx?.sub ??
+        body.user?.trim() ??
+        undefined;
+      const bypassCacheHeader = req.header("x-clawql-bypass-cache")?.trim().toLowerCase();
+      const cacheControlHeader = req.header("cache-control")?.trim().toLowerCase() ?? "";
+      const bypassCache =
+        bypassCacheHeader === "1" ||
+        bypassCacheHeader === "true" ||
+        cacheControlHeader.includes("no-store") ||
+        cacheControlHeader.includes("no-cache");
+      const containsPrivateOrLocalOnlyContent =
+        messagesContainPrivateOrLocalOnlyContent(effectiveMessages);
 
       if (resolved && registry && requestUsesToolCalling(body)) {
         const adapter = getProviderAdapter(registry, resolved.provider);
@@ -562,6 +578,7 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
             aiProvider: resolvedProvider ?? undefined,
             orgId,
             tenantId: existingCtx?.tenantId,
+            ownerUserId: keyOrg?.ownerUserId,
           },
           () =>
             options.gateway.complete({
@@ -569,9 +586,13 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
               messages: effectiveMessages,
               correlationId,
               team: keyContext?.team,
+              orgId,
+              userId,
               virtualKeyId: keyContext?.id,
               maxTokens: body.max_tokens,
               cacheIntent,
+              containsPrivateOrLocalOnlyContent,
+              bypassCache,
             })
         );
         await streamBufferedCompletion(res, {
@@ -595,9 +616,13 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
             messages: effectiveMessages,
             correlationId,
             team: keyContext?.team,
+            orgId,
+            userId,
             virtualKeyId: keyContext?.id,
             maxTokens: body.max_tokens,
             cacheIntent,
+            containsPrivateOrLocalOnlyContent,
+            bypassCache,
           })
       );
 

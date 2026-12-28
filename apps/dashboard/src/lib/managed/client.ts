@@ -5,6 +5,7 @@ import type { ApprovalPolicyRow, ReviewItem } from "@/lib/managed/fixtures-ops";
 import type { ManagedAutomationsBundle } from "@/lib/managed/live/automations";
 import type { ManagedGatewayBundle } from "@/lib/managed/live/gateway";
 import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
+import type { OnboardingChecklistState } from "@/lib/managed/live/onboarding-checklist";
 import type { ManagedSessionRow } from "@/lib/managed/live/sessions";
 import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
 import type { ManagedSkillsBundle } from "@/lib/managed/live/skills";
@@ -295,6 +296,10 @@ export async function uploadManagedMemoryFile(
   source: "live";
   upload: ManagedMemoryUpload;
   notePath: string;
+  originalPath?: string;
+  needsTextRecognition?: boolean;
+  truncated?: boolean;
+  notice?: string;
 }> {
   const form = new FormData();
   form.append("file", file);
@@ -308,6 +313,10 @@ export async function uploadManagedMemoryFile(
     source?: "live";
     upload?: ManagedMemoryUpload;
     notePath?: string;
+    originalPath?: string;
+    needsTextRecognition?: boolean;
+    truncated?: boolean;
+    notice?: string;
     error?: string;
     maxBytes?: number;
   };
@@ -323,6 +332,12 @@ export async function uploadManagedMemoryFile(
     source: body.source ?? "live",
     upload: body.upload,
     notePath: body.notePath,
+    ...(body.originalPath ? { originalPath: body.originalPath } : {}),
+    ...(typeof body.needsTextRecognition === "boolean"
+      ? { needsTextRecognition: body.needsTextRecognition }
+      : {}),
+    ...(typeof body.truncated === "boolean" ? { truncated: body.truncated } : {}),
+    ...(body.notice ? { notice: body.notice } : {}),
   };
 }
 
@@ -392,6 +407,7 @@ export type ManagedAgentChatTurnSource = {
   readonly notePath: string;
   readonly title: string;
   readonly page: number | null;
+  readonly location?: string | null;
   readonly snippet: string;
 };
 
@@ -458,6 +474,16 @@ export type ManagedAgentChatSession = {
     readonly decidedAt?: string | null;
     readonly delivery?: "sent" | "applied" | null;
   } | null;
+  readonly pendingGitConfigChange?: {
+    readonly reason: string;
+    readonly pendingConfigHash: string;
+    readonly changedSettings: readonly {
+      readonly key: string;
+      readonly before: string | null;
+      readonly after: string | null;
+    }[];
+    readonly detectedAt: string;
+  } | null;
   readonly workspaceLabel?: string | null;
   readonly activity?: readonly ManagedAgentChatActivity[];
   readonly changes?: readonly ManagedAgentChatChange[];
@@ -474,8 +500,12 @@ export type ManagedAgentChatSession = {
   readonly runnerKind?: "remote" | "local_fallback" | null;
   /** Track D2: host label shown in the thread header. */
   readonly hostLabel?: string | null;
+  /** T24: thread used local-only document text. */
+  readonly localOnly?: boolean;
   /** T43: thread used a private note. Guest links are refused. */
   readonly usedPrivateNote?: boolean;
+  /** T15: whether Ontologiql memory is searched on turns in this thread (defaults to true). */
+  readonly memoryEnabled?: boolean;
   /** Track C4: pull request opened from this thread. */
   readonly pullRequest?: {
     readonly url: string;
@@ -533,6 +563,9 @@ export type ManagedAgentChatSession = {
     readonly selector: string;
     readonly html: string;
     readonly css: string;
+    readonly mimeType?: "image/png" | "image/jpeg";
+    readonly filename?: string;
+    readonly dataUrl?: string;
     readonly pngBase64: string;
   } | null;
   readonly handoffFromSessionId?: string | null;
@@ -818,36 +851,119 @@ export async function startManagedAgentChatDevServer(input: { sessionId: string 
   return { session: body.session, ports: body.ports ?? [], pid: body.pid ?? null };
 }
 
+export type ManagedAgentChatWorkspaceListing = {
+  readonly files: readonly string[];
+  readonly directories: readonly string[];
+  readonly dir: string;
+  readonly query: string;
+  readonly truncated: boolean;
+  readonly totalSeen: number;
+};
+
+export async function fetchManagedAgentChatWorkspaceListing(
+  sessionId: string,
+  options?: { readonly dir?: string; readonly query?: string }
+): Promise<ManagedAgentChatWorkspaceListing> {
+  const params = new URLSearchParams({
+    sessionId,
+    workspaceFiles: "1",
+  });
+  if (options?.dir?.trim()) params.set("dir", options.dir.trim());
+  if (options?.query?.trim()) params.set("query", options.query.trim());
+  const body = await getJson<{
+    files?: string[];
+    directories?: string[];
+    dir?: string;
+    query?: string;
+    truncated?: boolean;
+    totalSeen?: number;
+  }>(`/api/managed/agent-chat?${params.toString()}`);
+  const files = body.files ?? [];
+  return {
+    files,
+    directories: body.directories ?? [],
+    dir: body.dir ?? options?.dir?.trim() ?? "",
+    query: body.query ?? options?.query?.trim() ?? "",
+    truncated: body.truncated === true,
+    totalSeen: typeof body.totalSeen === "number" ? body.totalSeen : files.length,
+  };
+}
+
 export async function fetchManagedAgentChatWorkspaceFiles(
-  sessionId: string
+  sessionId: string,
+  options?: { readonly dir?: string; readonly query?: string }
 ): Promise<readonly string[]> {
-  const body = await getJson<{ files?: string[] }>(
-    `/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}&workspaceFiles=1`
-  );
-  return body.files ?? [];
+  const listing = await fetchManagedAgentChatWorkspaceListing(sessionId, options);
+  return listing.files;
 }
 
 export async function fetchManagedAgentChatWorkspaceFile(
   sessionId: string,
   path: string
 ): Promise<string> {
-  const body = await getJson<{ file?: { content?: string } }>(
+  const entry = await fetchManagedAgentChatWorkspaceFileEntry(sessionId, path);
+  return entry.content;
+}
+
+export async function fetchManagedAgentChatWorkspaceFileEntry(
+  sessionId: string,
+  path: string
+): Promise<{ readonly path: string; readonly content: string; readonly contentHash: string }> {
+  const body = await getJson<{
+    file?: { path?: string; content?: string; contentHash?: string };
+  }>(
     `/api/managed/agent-chat?sessionId=${encodeURIComponent(sessionId)}&workspaceFile=${encodeURIComponent(path)}`
   );
-  return body.file?.content ?? "";
+  return {
+    path: body.file?.path ?? path,
+    content: body.file?.content ?? "",
+    contentHash: body.file?.contentHash ?? "",
+  };
 }
 
 export async function writeManagedAgentChatWorkspaceFile(input: {
   sessionId: string;
   path: string;
   content: string;
-}): Promise<void> {
-  await postAgentChatJson({
+  ifMatchContentHash?: string;
+}): Promise<{ readonly path: string; readonly contentHash: string }> {
+  const body = (await postAgentChatJson({
     action: "write_workspace_file",
     sessionId: input.sessionId,
     path: input.path,
     content: input.content,
-  });
+    ...(input.ifMatchContentHash !== undefined
+      ? { ifMatchContentHash: input.ifMatchContentHash }
+      : {}),
+  })) as { file?: { path?: string; contentHash?: string } };
+  return {
+    path: body.file?.path ?? input.path,
+    contentHash: body.file?.contentHash ?? "",
+  };
+}
+
+export async function acceptManagedAgentChatGitConfig(input: {
+  sessionId: string;
+  expectedConfigHash: string;
+}): Promise<{
+  readonly session: ManagedAgentChatSession;
+  readonly acceptedKeys: readonly string[];
+  readonly configHash: string;
+}> {
+  const body = (await postAgentChatJson({
+    action: "accept_git_config",
+    sessionId: input.sessionId,
+    expectedConfigHash: input.expectedConfigHash,
+  })) as {
+    session: ManagedAgentChatSession;
+    acceptedKeys?: readonly string[];
+    configHash?: string;
+  };
+  return {
+    session: body.session,
+    acceptedKeys: body.acceptedKeys ?? [],
+    configHash: body.configHash ?? input.expectedConfigHash,
+  };
 }
 
 export type ManagedAgentChatTerminalStatus = {
@@ -862,7 +978,10 @@ export type ManagedAgentChatTerminalStatus = {
     rows: number;
     alive: boolean;
     scrollback: string;
+    chunks?: readonly { readonly seq: number; readonly data: string }[];
+    incremental?: boolean;
     seq: number;
+    closedReason?: string | null;
   } | null;
   hostLabel: string | null;
 };
@@ -949,6 +1068,18 @@ export async function readManagedAgentChatTerminal(input: {
   return body.pty;
 }
 
+export async function closeManagedAgentChatTerminal(input: {
+  sessionId: string;
+  reason?: string;
+}): Promise<{ closed: boolean; ptyId: string | null }> {
+  const body = await postAgentChatJson<{ closed?: boolean; ptyId?: string | null }>({
+    action: "pty_close",
+    sessionId: input.sessionId,
+    ...(input.reason ? { reason: input.reason } : {}),
+  });
+  return { closed: body.closed === true, ptyId: body.ptyId ?? null };
+}
+
 export async function runManagedAgentChatWorkspaceCommand(input: {
   sessionId: string;
   command?: string;
@@ -975,9 +1106,19 @@ export type ManagedAgentChatBrowserPort = {
 export type ManagedAgentChatBrowserStatus = {
   available: boolean;
   running: boolean;
+  approval?: "required" | "allowed" | "rejected";
+  browserApproval?: "required" | "allowed" | "rejected";
+  devServerApproval?: "required" | "allowed" | "rejected";
+  storedStartCommand?: string | null;
+  storedStartCommandHash?: string | null;
   url: string | null;
+  title?: string | null;
+  viewport?: { width: number; height: number };
   reason: string | null;
   ports: ManagedAgentChatBrowserPort[];
+  devServerRunning?: boolean;
+  devServerPid?: number | null;
+  frameSeq?: number;
 };
 
 export async function fetchManagedAgentChatBrowserStatus(
@@ -989,8 +1130,14 @@ export async function fetchManagedAgentChatBrowserStatus(
 export async function postManagedAgentChatBrowser(input: {
   sessionId: string;
   action: string;
+  target?: "browser" | "dev_server" | "all";
+  decision?: "allow-once" | "reject-once";
+  expectedCommandHash?: string;
   url?: string;
   port?: number;
+  width?: number;
+  height?: number;
+  reason?: string;
   input?: Record<string, unknown>;
   x?: number;
   y?: number;
@@ -1000,7 +1147,8 @@ export async function postManagedAgentChatBrowser(input: {
   session?: ManagedAgentChatSession;
   capture?: ManagedAgentChatSession["lastBrowserCapture"];
   draft?: string;
-  status?: unknown;
+  status?: ManagedAgentChatBrowserStatus;
+  closed?: boolean;
   error?: string;
   message?: string;
 }> {
@@ -1008,8 +1156,14 @@ export async function postManagedAgentChatBrowser(input: {
     action: "hosted_browser",
     sessionId: input.sessionId,
     browserAction: input.action,
+    target: input.target,
+    decision: input.decision,
+    expectedCommandHash: input.expectedCommandHash,
     url: input.url,
     port: input.port,
+    width: input.width,
+    height: input.height,
+    reason: input.reason,
     input: input.input,
     x: input.x,
     y: input.y,
@@ -1035,6 +1189,12 @@ export type ManagedPairedComputer = {
     localModel: { httpsUrl: string; modelId: string; ready: boolean } | null;
     runnerVersion: string;
     protocolVersion: number;
+    files?: boolean;
+    terminal?: boolean;
+    preview?: boolean;
+    rewind?: boolean;
+    diffs?: boolean;
+    pullRequests?: boolean;
   } | null;
 };
 
@@ -1272,6 +1432,8 @@ export async function sendManagedAgentChat(input: {
   repositoryId?: string | null;
   runnerId?: string | null;
   projectId?: string | null;
+  memoryEnabled?: boolean;
+  attachedNotePaths?: readonly string[];
 }): Promise<{
   session: ManagedAgentChatSession;
   source: "live";
@@ -1303,6 +1465,74 @@ export async function sendManagedAgentChat(input: {
     session: body.session,
     source: "live",
     browserComplete: body.browserComplete ?? null,
+  };
+}
+
+export async function setManagedAgentChatMemoryEnabled(input: {
+  sessionId: string;
+  memoryEnabled: boolean;
+}): Promise<{ session: ManagedAgentChatSession; source: "live" }> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "set_memory_enabled",
+      sessionId: input.sessionId,
+      memoryEnabled: input.memoryEnabled,
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    session?: ManagedAgentChatSession;
+    error?: string;
+  };
+  if (!res.ok || !body.session) {
+    throw new Error(body.error || `Could not update memory setting (${res.status})`);
+  }
+  return { session: body.session, source: "live" };
+}
+
+export async function saveManagedAgentChatToMemory(input: {
+  sessionId: string;
+  title: string;
+  content: string;
+  visibility?: "private" | "org";
+}): Promise<{
+  ok: true;
+  path: string;
+  title: string;
+  visibility: "private" | "org";
+  localOnly: boolean;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action: "save_to_memory",
+      sessionId: input.sessionId,
+      title: input.title,
+      content: input.content,
+      visibility: input.visibility ?? "private",
+    }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    path?: string;
+    title?: string;
+    visibility?: "private" | "org";
+    localOnly?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !body.ok || !body.path) {
+    throw new Error(body.error || `Could not save note to memory (${res.status})`);
+  }
+  return {
+    ok: true,
+    path: body.path,
+    title: body.title ?? input.title,
+    visibility: body.visibility === "org" ? "org" : "private",
+    localOnly: body.localOnly === true,
+    source: "live",
   };
 }
 
@@ -1372,6 +1602,42 @@ export async function recordManagedAgentChatLocalFailure(input: {
     throw new Error(body.error || `Could not record the local failure (${res.status})`);
   }
   return { session: body.session, source: "live" };
+}
+
+export type ManagedAgentChatRevertPreviewFile = {
+  readonly path: string;
+  readonly action: "restore" | "delete";
+};
+
+export type ManagedAgentChatRevertPreview = {
+  readonly checkpointId: string;
+  readonly files: readonly ManagedAgentChatRevertPreviewFile[];
+  readonly truncated: boolean;
+  readonly untrackedTruncated: boolean;
+  readonly skippedPaths: readonly string[];
+  readonly warning: string | null;
+};
+
+export async function previewRevertManagedAgentChatTurn(input: {
+  sessionId: string;
+  checkpointRef: string;
+}): Promise<{
+  preview: ManagedAgentChatRevertPreview;
+  source: "live";
+}> {
+  const res = await fetch("/api/managed/agent-chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "preview_revert_turn", ...input }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    preview?: ManagedAgentChatRevertPreview;
+    error?: string;
+  };
+  if (!res.ok || !body.preview) {
+    throw new Error(body.error || `Could not preview rewind (${res.status})`);
+  }
+  return { preview: body.preview, source: "live" };
 }
 
 export async function revertManagedAgentChatTurn(input: {
@@ -1552,6 +1818,31 @@ export async function fetchManagedGateway(): Promise<
   return getJson("/api/managed/gateway");
 }
 
+export async function fetchManagedOnboardingChecklist(): Promise<{
+  checklist: OnboardingChecklistState;
+}> {
+  return getJson("/api/managed/onboarding");
+}
+
+export async function setManagedOnboardingChecklistDismissed(
+  dismissed: boolean
+): Promise<{ ok: true; dismissed: boolean }> {
+  const res = await fetch("/api/managed/onboarding", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: dismissed ? "dismiss" : "reopen" }),
+  });
+  const body = (await res.json().catch(() => ({}))) as {
+    ok?: boolean;
+    dismissed?: boolean;
+    error?: string;
+  };
+  if (!res.ok || !body.ok) {
+    throw new Error(body.error || `Could not update checklist (${res.status})`);
+  }
+  return { ok: true, dismissed: body.dismissed === true };
+}
+
 export async function fetchManagedAutomations(): Promise<
   ManagedAutomationsBundle & { source: "live" | "fixture" }
 > {
@@ -1708,6 +1999,7 @@ export async function saveManagedSettings(input: {
   timeZone?: string;
   securityContact?: string;
   agentChatRequireOrgVaultCredentials?: boolean;
+  auditLogRetentionDays?: number | null;
 }): Promise<{ ok?: boolean; source?: string }> {
   const res = await fetch("/api/managed/settings", {
     method: "POST",
@@ -1748,7 +2040,7 @@ export async function inviteManagedTeamPerson(input: {
   name?: string;
   role?: string;
   sendEmail?: boolean;
-}): Promise<{ person: unknown; source: string; acceptUrl?: string }> {
+}): Promise<{ person: unknown; source: string; acceptUrl?: string; emailDryRun?: boolean }> {
   const res = await fetch("/api/managed/team", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1763,6 +2055,7 @@ export async function inviteManagedTeamPerson(input: {
     person?: unknown;
     source?: string;
     acceptUrl?: string;
+    emailDryRun?: boolean;
     error?: string;
     detail?: string;
   };
@@ -1773,6 +2066,7 @@ export async function inviteManagedTeamPerson(input: {
     person: body.person,
     source: body.source ?? "fixture",
     acceptUrl: body.acceptUrl,
+    emailDryRun: body.emailDryRun,
   };
 }
 

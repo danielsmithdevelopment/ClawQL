@@ -33,6 +33,15 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 {{- end }}
 
+{{- define "clawql-mcp.dashboardServiceAccountName" -}}
+{{- $sa := (.Values.dashboard.serviceAccount | default dict) -}}
+{{- if ($sa.create | default true) }}
+{{- default (include "clawql-mcp.dashboardName" .) $sa.name }}
+{{- else }}
+{{- default (include "clawql-mcp.dashboardName" .) $sa.name }}
+{{- end }}
+{{- end }}
+
 {{- define "clawql-mcp.workflowNamespaceList" -}}
 {{- if .Values.workflow.namespaceAllowlist -}}
 {{- .Values.workflow.namespaceAllowlist | join "," -}}
@@ -594,6 +603,23 @@ app.kubernetes.io/component: uptime-kuma
 {{- define "clawql-mcp.uptimeKumaSelectorLabels" -}}
 {{ include "clawql-mcp.selectorLabels" . }}
 app.kubernetes.io/component: uptime-kuma
+{{- end }}
+
+{{/*
+Shared CLAWQL_WORM_POSTGRES_URL env fragment (T35-5 follow-up).
+Injected identically into BOTH gateway (deployment.yaml) and console (dashboard-deployment.yaml)
+from the single top-level Values.wormPostgresUrlExistingSecret so the console lost-key check
+always sees the exact same Postgres worm_entries store as the gateway.
+*/}}
+{{- define "clawql-mcp.wormPostgresUrlEnv" -}}
+{{- $wormPgSecret := .Values.wormPostgresUrlExistingSecret | default dict -}}
+{{- if trim ($wormPgSecret.name | default "") -}}
+- name: CLAWQL_WORM_POSTGRES_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ $wormPgSecret.name | quote }}
+      key: {{ $wormPgSecret.key | default "wormPostgresUrl" | quote }}
+{{- end -}}
 {{- end }}
 
 {{/* Hosted console Vault address. Empty managed.vaultAddr uses the in-cluster Vault service. */}}

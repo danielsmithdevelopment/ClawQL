@@ -1,4 +1,5 @@
 import type { InferenceGateway, InferenceRequest, InferenceResponse } from "../gateway.js";
+import { isHostedInferenceMode } from "../policy/hosted-mode.js";
 import { createEmbedder, resolveInferenceEmbeddingConfig, type Embedder } from "./embedding.js";
 import {
   completeWithSemanticCacheProgram,
@@ -17,7 +18,8 @@ export class SemanticCachedGateway implements InferenceGateway {
     private readonly inner: InferenceGateway,
     cache: SemanticCacheStore,
     private readonly config: SemanticCacheConfig,
-    private readonly embedder: Embedder
+    private readonly embedder: Embedder,
+    private readonly env?: NodeJS.ProcessEnv
   ) {
     this.cacheStore = cache;
   }
@@ -28,7 +30,8 @@ export class SemanticCachedGateway implements InferenceGateway {
       this.inner,
       this.config,
       this.cacheStore,
-      this.embedder
+      this.embedder,
+      this.env
     );
   }
 }
@@ -45,6 +48,9 @@ export function withSemanticCache(
   options: WithSemanticCacheOptions = {}
 ): InferenceGateway {
   const env = options.env ?? process.env;
+  // Hosted mode: HARD-OFF unconditionally regardless of config/env flags.
+  if (isHostedInferenceMode(env)) return gateway;
+
   const config = options.config ?? loadSemanticCacheConfig(env);
   if (!config.enabled) return gateway;
 
@@ -59,7 +65,7 @@ export function withSemanticCache(
   }
 
   const embedder = options.embedder ?? createEmbedder(embeddingConfig!);
-  return new SemanticCachedGateway(gateway, options.cache, config, embedder);
+  return new SemanticCachedGateway(gateway, options.cache, config, embedder, env);
 }
 
 export function isSemanticCachedGateway(

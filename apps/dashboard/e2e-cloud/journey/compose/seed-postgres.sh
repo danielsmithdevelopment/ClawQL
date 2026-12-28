@@ -1,17 +1,49 @@
 #!/usr/bin/env bash
-# Create WORM + pending tables for the launch journey Postgres.
+# Create WORM, pending, and Postgres JSON state roles/tables for the launch journey Postgres.
 # Owner creates indexes/triggers so the DML-only app roles can boot.
 set -euo pipefail
 
+# Wait for TCP readiness (-h 127.0.0.1) so we never match postgres's temporary
+# Unix-socket-only initdb server right before docker-entrypoint restarts it.
+pg_ready=0
 for _ in $(seq 1 60); do
-  if docker exec clawql-journey-postgres pg_isready -U clawql_owner -d clawql_journey >/dev/null 2>&1; then
+  if docker exec -e PGPASSWORD=clawql_owner_pw clawql-journey-postgres \
+    pg_isready -h 127.0.0.1 -p 5432 -U clawql_owner -d clawql_journey >/dev/null 2>&1 \
+    && [ "$(docker exec -e PGPASSWORD=clawql_owner_pw clawql-journey-postgres \
+      psql -h 127.0.0.1 -p 5432 -U clawql_owner -d clawql_journey -Atc \
+      "SELECT count(*) FROM pg_roles WHERE rolname IN ('clawql_worm_app', 'clawql_pending_app')" 2>/dev/null || true)" = "2" ]; then
+    pg_ready=1
     break
   fi
   sleep 1
 done
 
-docker exec -i clawql-journey-postgres \
-  psql -U clawql_owner -d clawql_journey -v ON_ERROR_STOP=1 <<'SQL'
+if [ "${pg_ready}" != "1" ]; then
+  echo "seed-postgres.sh: clawql-journey-postgres did not become ready on TCP 127.0.0.1:5432 with init roles" >&2
+  docker logs clawql-journey-postgres >&2 || true
+  exit 1
+fi
+
+docker exec -i -e PGPASSWORD=clawql_owner_pw clawql-journey-postgres \
+  psql -h 127.0.0.1 -p 5432 -U clawql_owner -d clawql_journey -v ON_ERROR_STOP=1 <<'SQL'
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'clawql_state_admin') THEN
+    CREATE ROLE clawql_state_admin LOGIN PASSWORD 'clawql_state_admin_pw' NOSUPERUSER NOBYPASSRLS CREATEROLE;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'clawql_state_app') THEN
+    CREATE ROLE clawql_state_app LOGIN PASSWORD 'clawql_state_app_pw' NOSUPERUSER NOBYPASSRLS;
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'clawql_state_system_login') THEN
+    CREATE ROLE clawql_state_system_login LOGIN PASSWORD 'clawql_state_system_pw' NOSUPERUSER NOBYPASSRLS;
+  END IF;
+END
+$$;
+GRANT CONNECT ON DATABASE clawql_journey TO clawql_state_admin, clawql_state_app, clawql_state_system_login;
+GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_admin WITH GRANT OPTION;
+GRANT USAGE ON SCHEMA public TO clawql_state_app, clawql_state_system_login;
+REVOKE CREATE ON SCHEMA public FROM clawql_state_app, clawql_state_system_login;
+
 CREATE TABLE IF NOT EXISTS worm_entries (
   id text PRIMARY KEY,
   chain_index bigint UNIQUE NOT NULL,
@@ -57,6 +89,7 @@ CREATE OR REPLACE TRIGGER worm_entries_abort_delete
 DROP TABLE IF EXISTS pending_executions;
 CREATE TABLE pending_executions (
   execution_id text PRIMARY KEY,
+  org_id text NOT NULL DEFAULT '',
   payload_json jsonb NOT NULL,
   status text NOT NULL,
   args_hash text NOT NULL,
@@ -67,6 +100,7 @@ CREATE TABLE pending_executions (
   updated_at timestamptz NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_pending_exec_status ON pending_executions(status);
+CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org_id, status);
 GRANT SELECT, INSERT ON worm_entries TO clawql_worm_app;
 GRANT SELECT, INSERT, DELETE ON worm_outbox TO clawql_worm_app;
 GRANT SELECT, INSERT, UPDATE ON worm_merkle_roots TO clawql_worm_app;

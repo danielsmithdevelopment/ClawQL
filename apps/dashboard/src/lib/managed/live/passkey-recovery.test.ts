@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import {
   cancelPasskeyRecoveryEffect,
   completePasskeyRecoveryEffect,
+  listPasskeyRecoveryEffect,
   requestPasskeyRecoveryEffect,
 } from "./passkey-recovery";
 
@@ -104,6 +105,7 @@ describe("passkey recovery hold", () => {
       })
     );
     expect(done.removed).toBe(1);
+    expect(done.request.status).toBe("completed");
     const store = JSON.parse(
       await readFile(
         join(env.CLAWQL_HOME!, "orgs", "org-recover", "Dashboard", "webauthn-credentials.json"),
@@ -111,5 +113,96 @@ describe("passkey recovery hold", () => {
       )
     ) as { credentials: Array<{ subjectId: string }> };
     expect(store.credentials.map((row) => row.subjectId)).toEqual(["user_other"]);
+  });
+
+  it("resumes cleanly from 'completing' after a crash before old passkeys were removed", async () => {
+    const { env } = await seedHome();
+    const credsPath = join(
+      env.CLAWQL_HOME!,
+      "orgs",
+      "org-recover",
+      "Dashboard",
+      "webauthn-credentials.json"
+    );
+    const requested = await Effect.runPromise(
+      requestPasskeyRecoveryEffect({
+        orgId: "org-recover",
+        subjectId: "user_recover",
+        subjectEmail: "recover@example.test",
+        requestedBy: "recover@example.test",
+        reason: "lost both approval keys",
+        env,
+        nowMs: 10_000,
+      })
+    );
+
+    // Simulate a process crash right after persisting "completing" and before removing old passkeys.
+    const crashed = await Effect.runPromiseExit(
+      completePasskeyRecoveryEffect({
+        orgId: "org-recover",
+        requestId: requested.id,
+        supportToken: "support-recovery-test",
+        env,
+        nowMs: 10_100,
+        beforeClearCredentialsForTests: () => {
+          throw new Error("simulated crash before clearing old passkeys");
+        },
+      })
+    );
+    expect(crashed._tag).toBe("Failure");
+
+    // Request is persisted in "completing" (never "completed"), and old passkeys are still present.
+    const midFlight = await Effect.runPromise(
+      listPasskeyRecoveryEffect({ orgId: "org-recover", env })
+    );
+    expect(midFlight.find((r) => r.id === requested.id)?.status).toBe("completing");
+    expect(midFlight.find((r) => r.id === requested.id)?.completedAt).toBeUndefined();
+    const beforeRetry = JSON.parse(await readFile(credsPath, "utf8")) as {
+      credentials: Array<{ subjectId: string }>;
+    };
+    expect(beforeRetry.credentials.some((row) => row.subjectId === "user_recover")).toBe(true);
+
+    // Cannot cancel once completion has entered "completing".
+    const cancelAttempt = await Effect.runPromiseExit(
+      cancelPasskeyRecoveryEffect({
+        orgId: "org-recover",
+        requestId: requested.id,
+        cancelledBy: "admin@example.test",
+        env,
+        nowMs: 10_105,
+      })
+    );
+    expect(cancelAttempt._tag).toBe("Failure");
+
+    // Retry resumes from "completing", removes old passkeys, and reaches "completed".
+    const resumed = await Effect.runPromise(
+      completePasskeyRecoveryEffect({
+        orgId: "org-recover",
+        requestId: requested.id,
+        supportToken: "support-recovery-test",
+        env,
+        nowMs: 10_200,
+      })
+    );
+    expect(resumed.removed).toBe(1);
+    expect(resumed.request.status).toBe("completed");
+    expect(resumed.request.completedAt).toBeTruthy();
+
+    const afterRetry = JSON.parse(await readFile(credsPath, "utf8")) as {
+      credentials: Array<{ subjectId: string }>;
+    };
+    expect(afterRetry.credentials.map((row) => row.subjectId)).toEqual(["user_other"]);
+
+    // Subsequent completion attempt after "completed" is refused.
+    const duplicate = await Effect.runPromiseExit(
+      completePasskeyRecoveryEffect({
+        orgId: "org-recover",
+        requestId: requested.id,
+        supportToken: "support-recovery-test",
+        env,
+        nowMs: 10_300,
+      })
+    );
+    expect(duplicate._tag).toBe("Failure");
   });
 });

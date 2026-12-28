@@ -45,7 +45,7 @@ export type SupabaseUserClaims = {
 export function claimsFromSupabaseUserBody(body: SupabaseUserBody): SupabaseUserClaims | null {
   const userId = body.id?.trim();
   if (!userId) return null;
-  const email = body.email?.trim() || "unknown@example.com";
+  const email = body.email?.trim().toLowerCase() || "unknown@example.com";
   // Display name may come from user_metadata (user-editable). Role and org MUST
   // come only from app_metadata (service-role writable) — never user_metadata
   // (audit AA1: users can forge role/org via updateUser).

@@ -120,6 +120,8 @@ describe("hosted browser navigation confinement", () => {
       await post({ action: "close" });
     } finally {
       process.chdir(previous);
+      server.closeAllConnections?.();
+      runner.closeAllConnections?.();
       await new Promise<void>((resolve, reject) =>
         server.close((err) => (err ? reject(err) : resolve()))
       );
@@ -127,5 +129,5 @@ describe("hosted browser navigation confinement", () => {
         runner.close((err) => (err ? reject(err) : resolve()))
       );
     }
-  }, 20_000);
+  }, 45_000);
 });

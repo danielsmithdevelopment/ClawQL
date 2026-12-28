@@ -16,6 +16,8 @@ export const OUTCOME_UNKNOWN_ATTENTION_MS = 60_000;
 export type PendingExecutionRecord = {
   readonly version: 1;
   readonly executionId: string;
+  /** Tenant org_id that owns this parked execution (`null` in unscoped single-tenant). */
+  readonly orgId?: string | null;
   readonly operationId: string;
   readonly args: Record<string, unknown>;
   readonly fields: readonly string[] | null;

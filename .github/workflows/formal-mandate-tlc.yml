@@ -3,6 +3,7 @@ name: Formal mandate TLC
 
 on:
   push:
+    branches: [main]
     paths:
       - "formal/**"
       - "scripts/formal/**"
@@ -11,6 +12,7 @@ on:
       - "packages/clawql-api/src/execute/resume-core.ts"
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "formal/**"
       - "scripts/formal/**"
@@ -38,6 +40,7 @@ permissions:
 jobs:
   tlc:
     name: Mandate TLC (atomic pass + weak counterexample)
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

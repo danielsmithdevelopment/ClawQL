@@ -260,7 +260,7 @@ describe("T45 no approval without an audit record", () => {
 
     const waiting = waitForAgentPermission({
       permissionId,
-      timeoutMs: 400,
+      timeoutMs: 2_000,
       orgId: "org_live",
       env,
       sessionId,

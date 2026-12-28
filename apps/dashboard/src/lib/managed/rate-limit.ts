@@ -22,8 +22,8 @@
  * | secrets-manager  | 20 / min | 40 / min |
  * | runners          | 30 / min | 60 / min |
  * | runner-pair      | 10 / min | 20 / min |
- * | runner-commands  | 120 / min | 240 / min |
- * | runner-events    | 600 / min | 1200 / min |
+ * | runner-commands  | 1200 / min | 2400 / min |
+ * | runner-events    | 1200 / min | 2400 / min |
  * | runner-hello     | 30 / min | 60 / min |
  *
  * Override any row with `CLAWQL_CONSOLE_RATE_LIMIT_<ROUTE>_PER_MIN` (user budget);
@@ -67,9 +67,45 @@
  * needed so spoofed IPs cannot grow memory unboundedly. Per-user buckets still apply
  * on signed-in routes when `userId` is passed.
  */
+import {
+  consumePostgresRateLimit,
+  hashRateLimitBucketKey,
+  stateDatabaseUrl,
+  stateSystemDatabaseUrl,
+} from "clawql-core";
 import { Data, Effect } from "effect";
 
+const HMAC_HASHED_AUTH_ROUTES: ReadonlySet<ManagedRateLimitRoute> = new Set([
+  "auth-login",
+  "auth-magic",
+  "auth-reset",
+  "auth-signup",
+]);
+
+export function isHmacHashedRateLimitRoute(route: ManagedRateLimitRoute): boolean {
+  return HMAC_HASHED_AUTH_ROUTES.has(route);
+}
+
+/**
+ * Auth routes (`auth-login`, `auth-magic`, `auth-reset`, `auth-signup`) store
+ * keyed HMAC-SHA256 digests so plaintext emails and IPs never enter `clawql_rate_limits`.
+ */
+export function rateLimitBucketKeyForRoute(
+  route: ManagedRateLimitRoute,
+  rawKey: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  if (HMAC_HASHED_AUTH_ROUTES.has(route)) {
+    return hashRateLimitBucketKey(rawKey, env);
+  }
+  return rawKey;
+}
+
 export type ManagedRateLimitRoute =
+  | "auth-login"
+  | "auth-magic"
+  | "auth-reset"
+  | "auth-signup"
   | "org-export"
   | "audit-export"
   | "audit-verify"
@@ -85,6 +121,7 @@ export type ManagedRateLimitRoute =
   | "memory"
   | "agent-chat"
   | "agent-chat-terminal"
+  | "agent-chat-preview"
   | "secrets-manager"
   | "account-delete"
   | "passkey-recovery"
@@ -92,6 +129,7 @@ export type ManagedRateLimitRoute =
   | "runner-pair"
   | "runner-commands"
   | "runner-events"
+  | "runner-preview-frame"
   | "runner-hello";
 
 /** Sentinel when no trusted client IP can be derived. */
@@ -117,6 +155,10 @@ type BucketSpec = {
 };
 
 const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
+  "auth-login": 15,
+  "auth-magic": 5,
+  "auth-reset": 5,
+  "auth-signup": 3,
   "org-export": 3,
   "audit-export": 3,
   "audit-verify": 10,
@@ -132,13 +174,15 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   memory: 10,
   "agent-chat": 30,
   "agent-chat-terminal": 2400,
+  "agent-chat-preview": 1200,
   "secrets-manager": 20,
   "account-delete": 5,
   "passkey-recovery": 10,
   runners: 30,
   "runner-pair": 10,
-  "runner-commands": 120,
-  "runner-events": 600,
+  "runner-commands": 1200,
+  "runner-events": 1200,
+  "runner-preview-frame": 600,
   "runner-hello": 30,
 };
 
@@ -194,6 +238,11 @@ export function managedRateLimitMaxBuckets(env: NodeJS.ProcessEnv = process.env)
   );
 }
 
+const DEFAULT_IP_PER_MIN_OVERRIDES: Partial<Record<ManagedRateLimitRoute, number>> = {
+  // High per-IP request budget so shared office NATs are never blocked by normal sign-ins.
+  "auth-login": 120,
+};
+
 /** Resolve per-minute budgets for a route (user + IP). */
 export function managedRateLimitBudgets(
   route: ManagedRateLimitRoute,
@@ -208,6 +257,10 @@ export function managedRateLimitBudgets(
   if (ipExplicit !== undefined && ipExplicit.trim() !== "") {
     // Explicit IP budget is absolute (not multiplied again).
     return { userPerMin, ipPerMin: Math.max(1, parsePositiveInt(ipExplicit, userPerMin * 2)) };
+  }
+  const baseIp = DEFAULT_IP_PER_MIN_OVERRIDES[route];
+  if (baseIp !== undefined) {
+    return { userPerMin, ipPerMin: Math.max(1, Math.floor(baseIp * mult)) };
   }
   return { userPerMin, ipPerMin: Math.max(1, userPerMin * 2) };
 }
@@ -376,8 +429,9 @@ export function enforceManagedRateLimit(input: EnforceManagedRateLimitInput): Re
   const ip = clientIpFromRequest(input.req, env);
 
   if (ip !== UNKNOWN_CLIENT_IP) {
+    const ipBucketKey = rateLimitBucketKeyForRoute(input.route, `ip:${ip}`, env);
     const ipResult = takeTokenBucket(
-      `${input.route}:ip:${ip}`,
+      `${input.route}:ip:${ipBucketKey}`,
       perMinuteToSpec(budgets.ipPerMin),
       now,
       env
@@ -388,8 +442,9 @@ export function enforceManagedRateLimit(input: EnforceManagedRateLimitInput): Re
   }
 
   if (input.userId?.trim()) {
+    const userBucketKey = rateLimitBucketKeyForRoute(input.route, input.userId.trim(), env);
     const userResult = takeTokenBucket(
-      `${input.route}:user:${input.userId.trim()}`,
+      `${input.route}:user:${userBucketKey}`,
       perMinuteToSpec(budgets.userPerMin),
       now,
       env
@@ -420,11 +475,85 @@ export function rateLimitedResponse(route: ManagedRateLimitRoute, retryAfterSec:
   );
 }
 
+const RATE_LIMIT_WINDOW_MS = 60_000;
+
+function shouldUseSharedPostgresRateLimit(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(stateDatabaseUrl(env) && stateSystemDatabaseUrl(env));
+}
+
+/**
+ * Shared async rate-limit check. Uses atomic per-key upserts in Postgres
+ * `clawql_rate_limits` when `CLAWQL_STATE_DATABASE_URL` (+ system URL) is
+ * configured so multiple console replicas enforce ONE shared quota with no
+ * cross-customer row contention; falls back to in-process buckets otherwise
+ * or on transient database errors.
+ */
+export async function enforceManagedRateLimitAsync(
+  input: EnforceManagedRateLimitInput
+): Promise<Response | null> {
+  const env = input.env ?? process.env;
+  if (!shouldUseSharedPostgresRateLimit(env)) {
+    return enforceManagedRateLimit(input);
+  }
+  const budgets = managedRateLimitBudgets(input.route, env);
+  const now = input.nowMs ?? Date.now();
+  const ip = clientIpFromRequest(input.req, env);
+  const userId = input.userId?.trim() || null;
+  if (ip === UNKNOWN_CLIENT_IP && !userId) return null;
+
+  // Compute keyed HMAC bucket keys before DB IO so missing HMAC secret in hosted
+  // production fails closed instead of silently writing plaintext to Postgres.
+  const ipBucketKey =
+    ip !== UNKNOWN_CLIENT_IP
+      ? rateLimitBucketKeyForRoute(input.route, `ip:${ip}`, env)
+      : null;
+  const userBucketKey = userId ? rateLimitBucketKeyForRoute(input.route, userId, env) : null;
+
+  try {
+    if (ipBucketKey) {
+      const ipRes = await consumePostgresRateLimit({
+        scope: `console:${input.route}:ip`,
+        bucketKey: ipBucketKey,
+        windowMs: RATE_LIMIT_WINDOW_MS,
+        limit: budgets.ipPerMin,
+        nowMs: now,
+        env,
+      });
+      if (!ipRes.allowed) {
+        return rateLimitedResponse(input.route, ipRes.retryAfterSec);
+      }
+    }
+
+    if (userBucketKey) {
+      const userRes = await consumePostgresRateLimit({
+        scope: `console:${input.route}:user`,
+        bucketKey: userBucketKey,
+        windowMs: RATE_LIMIT_WINDOW_MS,
+        limit: budgets.userPerMin,
+        nowMs: now,
+        env,
+      });
+      if (!userRes.allowed) {
+        return rateLimitedResponse(input.route, userRes.retryAfterSec);
+      }
+    }
+
+    return null;
+  } catch (err) {
+    console.error(
+      `[managed-rate-limit] Postgres bucket update failed for ${input.route}; falling back to local bucket: ${
+        err instanceof Error ? err.message : String(err)
+      }`
+    );
+    return enforceManagedRateLimit(input);
+  }
+}
+
 /** Effect form — fails with ManagedRateLimitError when limited. */
 export const enforceManagedRateLimitEffect = (
   input: EnforceManagedRateLimitInput
 ): Effect.Effect<void, ManagedRateLimitError> =>
-  Effect.sync(() => enforceManagedRateLimit(input)).pipe(
+  Effect.promise(() => enforceManagedRateLimitAsync(input)).pipe(
     Effect.flatMap((res) => {
       if (!res) return Effect.void;
       return Effect.fail(
@@ -445,4 +574,9 @@ export function resetManagedRateLimitBucketsForTests(): void {
 /** @internal test helper — current distinct bucket key count. */
 export function managedRateLimitBucketCountForTests(): number {
   return buckets.size;
+}
+
+/** @internal test helper — current bucket keys in memory. */
+export function managedRateLimitBucketKeysForTests(): string[] {
+  return [...buckets.keys()];
 }

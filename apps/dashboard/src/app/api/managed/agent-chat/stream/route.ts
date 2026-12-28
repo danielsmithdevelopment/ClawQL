@@ -2,6 +2,7 @@ import { Effect } from "effect";
 
 import { requireManagedOrgSession, sessionIsAdmin } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
+import { assertCanAccessAgentChatSessionEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { expireRunnerCommandsForSessionEffect } from "@/lib/managed/live/runner-channel";
 import { readAgentChatPartialEffect } from "@/lib/managed/live/runner-channel-partials";
 import {
@@ -25,6 +26,7 @@ type ThreadSnapshot = {
   readonly status: string | null;
   readonly reason: string | null;
   readonly pendingPermission: unknown;
+  readonly pendingGitConfigChange: unknown;
   readonly activity: readonly AgentChatActivity[];
   readonly messages: readonly AgentChatMessage[];
   readonly partial: string | null;
@@ -69,9 +71,18 @@ export async function GET(req: Request) {
   const loaded = await Effect.runPromise(
     getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId })
   );
-  if (!loaded) return Response.json({ error: "Session not found" }, { status: 404 });
-  const owner = loaded.createdByUserId?.trim() || "";
-  if (!sessionIsAdmin(auth.session) && owner !== auth.session.userId) {
+  if (!loaded || loaded.deletedAt) {
+    return Response.json({ error: "Session not found" }, { status: 404 });
+  }
+  const initialAccess = await Effect.runPromiseExit(
+    assertCanAccessAgentChatSessionEffect({
+      session: loaded,
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
+    })
+  );
+  if (initialAccess._tag === "Failure") {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
 
@@ -105,27 +116,45 @@ export async function GET(req: Request) {
         controller.enqueue(encoder.encode(chunk));
       };
       let previous: ThreadSnapshot | null = null;
-      const readSnapshot = async (): Promise<ThreadSnapshot> => {
-        const loadedSession = await Effect.runPromise(
-          getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId })
-        );
-        const session = loadedSession
-          ? await Effect.runPromise(
-              expireRunnerCommandsForSessionEffect({
-                orgId: auth.session.orgId,
-                session: loadedSession,
-              })
-            ).catch(() => loadedSession)
-          : null;
-        const partial = await Effect.runPromise(
-          readAgentChatPartialEffect({ orgId: auth.session.orgId, sessionId })
-        );
+      let initialSession: typeof loaded | null = loaded;
+      const readSnapshot = async (): Promise<ThreadSnapshot | null> => {
+        let loadedSession = initialSession;
+        initialSession = null;
+        if (!loadedSession) {
+          loadedSession = await Effect.runPromise(
+            getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId })
+          );
+          if (!loadedSession || loadedSession.deletedAt) return null;
+          const access = await Effect.runPromiseExit(
+            assertCanAccessAgentChatSessionEffect({
+              session: loadedSession,
+              orgId: auth.session.orgId,
+              actorUserId: auth.session.userId,
+              isAdmin: sessionIsAdmin(auth.session),
+            })
+          );
+          if (access._tag === "Failure") return null;
+        }
+        const isActiveTurn =
+          loadedSession.status === "working" || loadedSession.status === "waiting_approval";
+        const [session, partial] = await Promise.all([
+          isActiveTurn
+            ? Effect.runPromise(
+                expireRunnerCommandsForSessionEffect({
+                  orgId: auth.session.orgId,
+                  session: loadedSession,
+                })
+              ).catch(() => loadedSession!)
+            : Promise.resolve(loadedSession),
+          Effect.runPromise(readAgentChatPartialEffect({ orgId: auth.session.orgId, sessionId })),
+        ]);
         return {
-          status: session?.status ?? null,
-          reason: session?.reason ?? null,
-          pendingPermission: session?.pendingPermission ?? null,
-          activity: session?.activity ?? [],
-          messages: session?.messages ?? [],
+          status: session.status ?? null,
+          reason: session.reason ?? null,
+          pendingPermission: session.pendingPermission ?? null,
+          pendingGitConfigChange: session.pendingGitConfigChange ?? null,
+          activity: session.activity ?? [],
+          messages: session.messages ?? [],
           partial: partial?.text ?? null,
         };
       };
@@ -135,6 +164,10 @@ export async function GET(req: Request) {
           return;
         }
         const current = await readSnapshot();
+        if (!current) {
+          close();
+          return;
+        }
         if (!previous) {
           previous = current;
           send(`data: ${JSON.stringify({ kind: "snapshot", ...current })}\n\n`);
@@ -154,6 +187,12 @@ export async function GET(req: Request) {
           JSON.stringify(current.pendingPermission) !== JSON.stringify(previous.pendingPermission)
         ) {
           delta.pendingPermission = current.pendingPermission;
+        }
+        if (
+          JSON.stringify(current.pendingGitConfigChange) !==
+          JSON.stringify(previous.pendingGitConfigChange)
+        ) {
+          delta.pendingGitConfigChange = current.pendingGitConfigChange;
         }
         if (current.partial !== previous.partial) delta.partial = current.partial;
         if (messages.appended.length > 0) delta.messagesAppended = messages.appended;
@@ -195,10 +234,19 @@ export async function GET(req: Request) {
             const session = await Effect.runPromise(
               getAgentChatSessionEffect({ id: sessionId, orgId: again.session.orgId })
             );
-            const stillOwner =
-              session &&
-              (sessionIsAdmin(again.session) || session.createdByUserId === again.session.userId);
-            if (!stillOwner) close();
+            if (!session || session.deletedAt) {
+              close();
+              return;
+            }
+            const access = await Effect.runPromiseExit(
+              assertCanAccessAgentChatSessionEffect({
+                session,
+                orgId: again.session.orgId,
+                actorUserId: again.session.userId,
+                isAdmin: sessionIsAdmin(again.session),
+              })
+            );
+            if (access._tag === "Failure") close();
           })
           .catch(() => close());
       }, recheckMs);

@@ -110,4 +110,42 @@ describe("executeMemoryIngestCoreEffect", () => {
     const body = await readFile(join(home, "Memory", "service-native.md"), "utf8");
     expect(body).toContain("[[Related Note]]");
   });
+
+  it("creates unique files when createNew is true and writes ifcLabels atomically in initial frontmatter", async () => {
+    const layer = memoryServicesLiveLayer();
+    const first = await Effect.runPromise(
+      executeMemoryIngestCoreEffect(home, {
+        title: "Summary",
+        insights: "First company summary",
+        visibility: "org",
+        append: false,
+        createNew: true,
+        ifcLabels: ["data:local-only"],
+        rebuild: { embeddings: false },
+      }).pipe(Effect.provide(layer))
+    );
+    const second = await Effect.runPromise(
+      executeMemoryIngestCoreEffect(home, {
+        title: "Summary",
+        insights: "Second company summary",
+        visibility: "org",
+        append: false,
+        createNew: true,
+        ifcLabels: ["data:local-only"],
+        rebuild: { embeddings: false },
+      }).pipe(Effect.provide(layer))
+    );
+
+    expect(first.ok).toBe(true);
+    expect(second.ok).toBe(true);
+    expect(first.path).toBe("Memory/summary.md");
+    expect(second.path).toBe("Memory/summary-2.md");
+
+    const firstRaw = await readFile(join(home, first.path!), "utf8");
+    const secondRaw = await readFile(join(home, second.path!), "utf8");
+    expect(firstRaw).toContain("First company summary");
+    expect(firstRaw).toContain('ifc_labels: ["data:local-only"]');
+    expect(secondRaw).toContain("Second company summary");
+    expect(secondRaw).toContain('ifc_labels: ["data:local-only"]');
+  });
 });

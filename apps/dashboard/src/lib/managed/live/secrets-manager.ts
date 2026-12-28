@@ -8,7 +8,7 @@
  * Does not read 1Password app data, keychains, or host credential files.
  * Does not fall back to host env when the manager is unreachable.
  */
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 import { randomBytes } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -19,7 +19,10 @@ import { checkServerIdentity } from "node:tls";
 import { Agent, fetch as undiciFetch } from "undici";
 
 import { AGENT_CHAT_MODEL_VAULT_BY_ENV } from "@/lib/managed/live/agent-chat-model-secrets";
-import { appendManagedAuditChainEntryEffect } from "@/lib/managed/live/audit-chain";
+import {
+  appendManagedAuditChainEntryEffect,
+  type AuditActionName,
+} from "@/lib/managed/live/audit-chain";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
@@ -256,7 +259,7 @@ function hostHeader(url: URL): string {
 async function sealSecretsManagerAudit(input: {
   readonly orgId: string;
   readonly actor: string;
-  readonly action: string;
+  readonly action: AuditActionName;
   readonly outcome: string;
   readonly env: NodeJS.ProcessEnv;
 }): Promise<void> {
@@ -598,7 +601,7 @@ export const configureSecretsManagerEffect = (input: {
         outcome: `Configured ${input.mode} secrets manager`,
         env,
       });
-      await writeJsonObjectFileAtomic(configPath(home), stored, { mode: 0o600 });
+      await writeJsonObjectFileAtomic(configPath(home), stored, { mode: 0o600, env });
       await chmod(configPath(home), 0o600);
       return Effect.runPromise(getSecretsManagerStatusEffect({ orgId: input.session.orgId, env }));
     },
@@ -773,8 +776,6 @@ export const importSecretsManagerFieldEffect = (input: {
         throw new SecretsManagerError("Selected field has no importable value", 400, "field_empty");
       }
       const path = providersPath(home);
-      const current = await readProviders(path);
-      const next = { ...current, [vaultProperty]: value.trim() };
       await mkdir(join(home, "vault"), { recursive: true });
       await sealSecretsManagerAudit({
         orgId: input.session.orgId,
@@ -783,7 +784,11 @@ export const importSecretsManagerFieldEffect = (input: {
         outcome: `Imported ${vaultProperty} into org vault`,
         env,
       });
-      await writeJsonObjectFileAtomic(path, next, { mode: 0o600 });
+      await updateJsonObject(
+        path,
+        (current) => ({ ...(current ?? {}), [vaultProperty]: value.trim() }),
+        env
+      );
       await chmod(path, 0o600);
       return { imported: true as const, vaultProperty, configured: true as const };
     },

@@ -1,4 +1,10 @@
 import { createHash } from "node:crypto";
+import {
+  readJsonObjectFile,
+  recordErasedNoteTombstoneEffect,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { name, PrincipalId, VaultPath } from "clawql-gdp";
 import {
   eraseAuthorizedEffect,
@@ -8,8 +14,7 @@ import { runWithVaultRoot } from "clawql-memory/vault/config";
 import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
 import { readVaultTextFile } from "clawql-memory/vault/utils";
 import { Effect } from "effect";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir } from "node:fs/promises";
 
 import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
 import {
@@ -19,6 +24,7 @@ import {
   MEMORY_UPLOADS,
 } from "@/lib/managed/fixtures-ops";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { hasActiveDocumentJobForHashEffect } from "@/lib/managed/live/document-job-hash-guard";
 import {
   assertConsoleMemoryEraseAuthorizedEffect,
   markManagedMemoryUploadErasedEffect,
@@ -48,6 +54,12 @@ export type ManagedMemoryResult = {
   readonly badgeTone: "neutral" | "ok" | "warn";
   /** Visible IFC / taint labels (org members keep read access; labels must not be stripped). */
   readonly labels: readonly string[];
+  /** T16 / T44: present when the note has a stored original document under Documents/. */
+  readonly originalAvailable?: boolean;
+  readonly originalExt?: string | null;
+  readonly originalFilename?: string | null;
+  readonly fromScan?: boolean;
+  readonly pageImageCount?: number;
 };
 export type ManagedMemoryField = (typeof MEMORY_FIELDS)[number];
 export type ManagedMemoryUpload = ManagedMemoryUploadRecord | (typeof MEMORY_UPLOADS)[number];
@@ -107,23 +119,46 @@ const resolveErasePathEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
+function parseErasedSubjects(parsed: Record<string, unknown> | null): string[] {
+  if (!parsed) return [];
+  const raw = parsed as { subjects?: string[] };
+  return Array.isArray(raw.subjects) ? [...raw.subjects] : [];
+}
+
 const readErasedSubjectsEffect = (input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<string[], Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* resolveErasePathEffect(input);
     return yield* Effect.tryPromise({
-      try: async () => {
-        try {
-          const raw = await readFile(path, "utf8");
-          const parsed = JSON.parse(raw) as { subjects?: string[] };
-          return Array.isArray(parsed.subjects) ? parsed.subjects : [];
-        } catch (e: unknown) {
-          if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-          throw e;
-        }
-      },
+      try: async () => parseErasedSubjects(await readJsonObjectFile(path, env)),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+const appendErasedSubjectEffect = (
+  subject: string,
+  input: {
+    readonly orgId?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+  }
+): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const path = yield* resolveErasePathEffect(input);
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (parsed) => {
+            const existing = parseErasedSubjects(parsed);
+            const subjects = existing.includes(subject) ? existing : [...existing, subject];
+            return { version: 1, subjects, updatedAt: new Date().toISOString() };
+          },
+          env
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });
@@ -136,16 +171,15 @@ const writeErasedSubjectsEffect = (
   }
 ): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* resolveErasePathEffect(input);
     yield* Effect.tryPromise({
-      try: async () => {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(
+      try: () =>
+        writeJsonObjectFileAtomic(
           path,
-          `${JSON.stringify({ version: 1, subjects, updatedAt: new Date().toISOString() }, null, 2)}\n`,
-          "utf8"
-        );
-      },
+          { version: 1, subjects, updatedAt: new Date().toISOString() },
+          { mode: 0o600, env }
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });
@@ -190,15 +224,56 @@ const listLiveVaultResultsEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
   readonly requesterUserId?: string | null;
 }): Effect.Effect<LiveMemoryBundle> =>
-  listOrgVaultNotesEffect({
-    orgId: input.orgId,
-    env: input.env,
-    requesterUserId: input.requesterUserId,
-  }).pipe(
-    Effect.map((listed) => ({
-      results: filterVaultNotes(listed.notes, input).map(vaultToResult),
+  Effect.gen(function* () {
+    const listed = yield* listOrgVaultNotesEffect({
+      orgId: input.orgId,
+      env: input.env,
+      requesterUserId: input.requesterUserId,
+    });
+    const uploadsByNotePath = new Map<
+      string,
+      {
+        readonly originalExt: string | null;
+        readonly originalFilename: string;
+        readonly fromScan: boolean;
+        readonly pageImageCount: number;
+      }
+    >();
+    if (input.orgId?.trim()) {
+      const uploads = yield* readManagedMemoryUploadRecordsEffect({
+        orgId: input.orgId,
+        env: input.env,
+      }).pipe(Effect.catch(() => Effect.succeed([])));
+      for (const row of uploads) {
+        if (row.erased || !row.notePath || !row.originalPath) continue;
+        if (uploadsByNotePath.has(row.notePath)) continue;
+        const dot = row.originalPath.lastIndexOf(".");
+        uploadsByNotePath.set(row.notePath, {
+          originalExt: dot >= 0 ? row.originalPath.slice(dot).toLowerCase() : null,
+          originalFilename: row.file,
+          fromScan: Boolean(row.fromScan || row.needsTextRecognition),
+          pageImageCount: row.pageImageCount ?? 0,
+        });
+      }
+    }
+    return {
+      results: filterVaultNotes(listed.notes, input).map((note) => {
+        const base = vaultToResult(note);
+        const orig = uploadsByNotePath.get(base.id);
+        return orig
+          ? {
+              ...base,
+              originalAvailable: true,
+              originalExt: orig.originalExt,
+              originalFilename: orig.originalFilename,
+              ...(orig.fromScan ? { fromScan: true } : {}),
+              ...(orig.pageImageCount > 0 ? { pageImageCount: orig.pageImageCount } : {}),
+            }
+          : base;
+      }),
       capped: listed.capped,
-    })),
+    } satisfies LiveMemoryBundle;
+  }).pipe(
     // Missing / unreadable Memory/ → honest empty live list (not fixture bleed).
     Effect.catch(() => Effect.succeed({ results: [] as ManagedMemoryResult[], capped: false }))
   );
@@ -259,16 +334,51 @@ export const getManagedMemoryEffect = (
     result: fixtureResult,
     fields: fixtureResult ? MEMORY_FIELDS : [],
   };
-  const liveDetail: Effect.Effect<Detail> = getOrgVaultNoteEffect(id, {
-    orgId: input.orgId,
-    env,
-    requesterUserId: input.requesterUserId,
-  }).pipe(
-    Effect.map((note): Detail =>
-      note ? { result: vaultToResult(note), fields: [] } : { result: null, fields: [] }
-    ),
-    Effect.catch(() => Effect.succeed({ result: null, fields: [] } satisfies Detail))
-  );
+  const liveDetail: Effect.Effect<Detail> = Effect.gen(function* () {
+    const note = yield* getOrgVaultNoteEffect(id, {
+      orgId: input.orgId,
+      env,
+      requesterUserId: input.requesterUserId,
+    });
+    if (!note) return { result: null, fields: [] } satisfies Detail;
+    let originalAvailable = false;
+    let originalExt: string | null = null;
+    let originalFilename: string | null = null;
+    let fromScan = false;
+    let pageImageCount = 0;
+    if (input.orgId?.trim()) {
+      const uploads = yield* readManagedMemoryUploadRecordsEffect({
+        orgId: input.orgId,
+        env,
+      }).pipe(Effect.catch(() => Effect.succeed([])));
+      const matched = uploads.find(
+        (row) => !row.erased && row.notePath === note.id && Boolean(row.originalPath)
+      );
+      if (matched?.originalPath) {
+        originalAvailable = true;
+        const dot = matched.originalPath.lastIndexOf(".");
+        originalExt = dot >= 0 ? matched.originalPath.slice(dot).toLowerCase() : null;
+        originalFilename = matched.file;
+        fromScan = Boolean(matched.fromScan || matched.needsTextRecognition);
+        pageImageCount = matched.pageImageCount ?? 0;
+      }
+    }
+    return {
+      result: {
+        ...vaultToResult(note),
+        ...(originalAvailable
+          ? {
+              originalAvailable: true,
+              originalExt,
+              originalFilename,
+              ...(fromScan ? { fromScan: true } : {}),
+              ...(pageImageCount > 0 ? { pageImageCount } : {}),
+            }
+          : {}),
+      },
+      fields: [],
+    } satisfies Detail;
+  }).pipe(Effect.catch(() => Effect.succeed({ result: null, fields: [] } satisfies Detail)));
   return resolveWithFallbackEffect({
     source: readManagedDataSource(env),
     fixture: fixtureDetail,
@@ -316,7 +426,7 @@ export const listManagedMemoryUploadsEffect = (
       );
       const vault = yield* resolveDashboardManagedHomeEffect({ orgId, env }).pipe(
         Effect.mapError((e) => new Error(e.detail ?? e.reason)),
-        Effect.catch(() => Effect.succeed("")),
+        Effect.catch(() => Effect.succeed(""))
       );
       const visible: ManagedMemoryUploadRecord[] = [];
       for (const row of uploads.filter((u) => !u.erased)) {
@@ -419,9 +529,7 @@ export const eraseManagedMemorySubjectEffect = (input: {
     // durable erased-subjects tombstone + opaque certificate.
     if (dataSource === "fixture" || !isVaultNote) {
       const scope = { orgId: input.orgId, env };
-      const existing = yield* readErasedSubjectsEffect(scope);
-      const next = existing.includes(subjectRaw) ? existing : [...existing, subjectRaw];
-      yield* writeErasedSubjectsEffect(next, scope);
+      yield* appendErasedSubjectEffect(subjectRaw, scope);
       const subjectHash = createHash("sha256").update(subjectRaw, "utf8").digest("hex");
       return {
         ok: true as const,
@@ -471,6 +579,31 @@ export const eraseManagedMemorySubjectEffect = (input: {
 
     const principalId = (input.actor?.trim() || orgId).slice(0, 200);
 
+    // Inspect upload metadata for any stored original file under Documents/ so
+    // post-restore tombstone replay can also remove unreferenced originals.
+    const uploadRecords = yield* readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
+      Effect.catch(() => Effect.succeed([]))
+    );
+    const matchingUpload = uploadRecords.find(
+      (u) => u.notePath === notePath || u.id === notePath
+    ) as (Record<string, unknown> & { notePath?: string }) | undefined;
+    const originalRelPath =
+      typeof matchingUpload?.originalRelPath === "string" && matchingUpload.originalRelPath.trim()
+        ? matchingUpload.originalRelPath.trim()
+        : typeof matchingUpload?.originalPath === "string" && matchingUpload.originalPath.trim()
+          ? matchingUpload.originalPath.trim()
+          : undefined;
+
+    // T32 step 4: record the durable backup erasure tombstone BEFORE erasing the note.
+    // Fail closed if recording fails so the note stays intact.
+    yield* recordErasedNoteTombstoneEffect({
+      orgId,
+      notePath,
+      originalRelPath,
+      reason: "console_memory_erase",
+      env,
+    }).pipe(Effect.mapError((cause) => new Error(cause.reason)));
+
     const eraseResult = yield* Effect.tryPromise({
       try: async () => {
         return await runWithVaultRoot(vault, () =>
@@ -488,7 +621,31 @@ export const eraseManagedMemorySubjectEffect = (input: {
                 }
                 return yield* executeMemoryEraseAuthorizedEffect(namedPrincipal, namedPath, proof, {
                   path: notePath,
+                  originalRelPath,
                   correlationId: jobId,
+                  isDocumentOriginalStillInUse: async (originalRel, sha256) => {
+                    if (sha256) {
+                      const activeJob = await Effect.runPromise(
+                        hasActiveDocumentJobForHashEffect({ orgId, sha256, env }).pipe(
+                          Effect.catch(() => Effect.succeed(true))
+                        )
+                      );
+                      if (activeJob) return true;
+                    }
+                    const uploads = await Effect.runPromise(
+                      readManagedMemoryUploadRecordsEffect({ orgId, env }).pipe(
+                        Effect.catch(() => Effect.succeed([] as ManagedMemoryUploadRecord[]))
+                      )
+                    );
+                    return uploads.some(
+                      (u) =>
+                        !u.erased &&
+                        u.notePath !== notePath &&
+                        (u.originalPath?.toLowerCase() === originalRel.toLowerCase() ||
+                          (Boolean(sha256) &&
+                            u.sha256?.trim().toLowerCase() === sha256.toLowerCase()))
+                    );
+                  },
                 });
               })
             )
@@ -503,14 +660,21 @@ export const eraseManagedMemorySubjectEffect = (input: {
     }
 
     const scope = { orgId, env };
-    const existing = yield* readErasedSubjectsEffect(scope);
-    const next = existing.includes(notePath) ? existing : [...existing, notePath];
-    yield* writeErasedSubjectsEffect(next, scope);
+    yield* appendErasedSubjectEffect(notePath, scope);
     yield* markManagedMemoryUploadErasedEffect({
       orgId,
       notePath,
       env,
     }).pipe(Effect.catch(() => Effect.void));
+    yield* recordErasedNoteTombstoneEffect({
+      orgId,
+      notePath,
+      originalRelPath,
+      pathId: eraseResult.pathId,
+      contentHash: eraseResult.contentHash,
+      reason: "console_memory_erase",
+      env,
+    }).pipe(Effect.mapError((cause) => new Error(cause.reason)));
 
     const certificate: ManagedMemoryEraseCertificate = {
       jobId,
@@ -520,13 +684,23 @@ export const eraseManagedMemorySubjectEffect = (input: {
       notePath,
     };
 
+    const { opaqueNoteIdForVaultPath } = yield* Effect.promise(
+      () => import("clawql-memory/visibility/admin-private")
+    );
+    const noteId = yield* Effect.tryPromise({
+      try: () => opaqueNoteIdForVaultPath({ vault, path: notePath }),
+      catch: () => certificate.pathId,
+    }).pipe(Effect.catch(() => Effect.succeed(certificate.pathId)));
+
     yield* appendManagedAuditRuntimeEffect(
       {
         orgId,
         actor: input.actor?.trim() || orgId,
         action: "memory.erase",
-        outcome: `Erased note pathId=${certificate.pathId}`,
+        outcome: `Erased document (noteId=${noteId}; pathId=${certificate.pathId})`,
         tone: "ok",
+        noteId,
+        details: { noteId, pathId: certificate.pathId },
       },
       env
     );

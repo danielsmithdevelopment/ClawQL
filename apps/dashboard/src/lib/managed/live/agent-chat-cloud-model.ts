@@ -3,6 +3,7 @@
  * Each org uses its own vault key. The key is passed into the adapter config
  * and is never written to process.env, the journal, logs, or error text.
  */
+import { recordAgentTurnMetric } from "clawql-api";
 import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import {
   createAnthropicAdapter,
@@ -12,6 +13,7 @@ import {
 } from "clawql-inference/plugin";
 import { Effect } from "effect";
 
+import { applyTurnContextToMessages } from "@/lib/managed/live/agent-chat-context";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
 import type { AgentChatProvider } from "@/lib/managed/live/agent-chat-local";
@@ -41,6 +43,7 @@ import {
   appendAgentChatMessage,
   getAgentChatSessionEffect,
   type AgentChatSession,
+  type TurnSource,
 } from "@/lib/managed/live/agent-session-journal";
 
 import {
@@ -762,6 +765,8 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
   readonly session: AgentChatSession;
   readonly provider: AgentChatProvider;
   readonly modelId: string;
+  readonly turnContextText?: string | null;
+  readonly turnSources?: readonly TurnSource[];
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const spec = specFor(input.provider.id);
@@ -818,10 +823,11 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       env: input.env,
     });
 
-    const secretMessages = historyForCloudModel(session, limits).messages;
-    const secretBlock = inferenceSecretPolicyBlock(
-      secretMessages.map((row) => ({ role: row.role, content: row.content }))
+    const secretMessages = applyTurnContextToMessages(
+      historyForCloudModel(session, limits).messages,
+      input.turnContextText
     );
+    const secretBlock = inferenceSecretPolicyBlock(secretMessages);
     if (secretBlock) {
       endLiveTurn(session.id);
       const blocked = {
@@ -879,10 +885,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
           });
         }
       }
-      const chatMessages = history.messages.map((row) => ({
-        role: row.role,
-        content: row.content,
-      }));
+      const chatMessages = applyTurnContextToMessages(history.messages, input.turnContextText);
       const streamMaxTokens = cloudStreamMaxTokensForModel({
         providerId: spec.id,
         modelId: input.modelId,
@@ -1159,6 +1162,10 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
           secrets: [orgKey.key],
           timedOut: idle.idleTimedOut(),
         });
+        recordAgentTurnMetric({
+          turnType: "cloud_model",
+          outcome: idle.idleTimedOut() ? "timeout" : "error",
+        });
         const blocked = {
           ...appendAgentChatActivity(
             appendAgentChatMessage(current, "system", reason),
@@ -1189,10 +1196,13 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
     }).pipe(Effect.orElseSucceed(() => undefined));
 
     if (userStopped) {
+      recordAgentTurnMetric({ turnType: "cloud_model", outcome: "cancelled" });
       const stoppedSession = {
         ...appendAgentChatActivity(
           appendAgentChatMessage(
-            reply ? appendAgentChatMessage(current, "agent", reply) : current,
+            reply
+              ? appendAgentChatMessage(current, "agent", reply, { sources: input.turnSources })
+              : current,
             "system",
             "Stopped"
           ),
@@ -1203,6 +1213,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         status: "idle" as const,
         reason: null,
         pendingPermission: null,
+        pendingTurnSources: null,
         keySource: "org" as const,
         turnStopRequestedAt: null,
         updatedAt: new Date().toISOString(),
@@ -1220,6 +1231,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
     }
 
     if (!reply) {
+      recordAgentTurnMetric({ turnType: "cloud_model", outcome: "error" });
       endLiveTurn(session.id);
       yield* clearCloudTurnSignalEffect({
         orgId: input.orgId,
@@ -1242,7 +1254,10 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       return yield* Effect.fail(new Error(reason));
     }
 
-    let withReply = appendAgentChatMessage(current, "agent", reply);
+    let withReply = appendAgentChatMessage(current, "agent", reply, {
+      sources: input.turnSources,
+    });
+    withReply = { ...withReply, pendingTurnSources: null };
     if (cutOff) {
       if (streamErrorReason && streamFinish.reason === "error") {
         withReply = appendAgentChatMessage(withReply, "system", streamErrorReason);
@@ -1293,6 +1308,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       try: () => saveSession(input.orgId, input.env, finished),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    recordAgentTurnMetric({ turnType: "cloud_model", outcome: "ok" });
     return yield* Effect.promise(() =>
       recordAgentChatUsageOrNote({
         orgId: input.orgId,

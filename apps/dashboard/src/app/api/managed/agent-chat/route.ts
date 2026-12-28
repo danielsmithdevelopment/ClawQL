@@ -1,9 +1,14 @@
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
-import { requireManagedOrgSession } from "@/lib/api-auth";
+import { requireManagedOrgSession, sessionIsAdmin } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
-import { effectExitFailureMessage } from "@/lib/effect-exit-message";
+import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
+import {
+  filterAgentChatSessionsForActorEffect,
+  isAgentChatSessionForbiddenError,
+  loadAuthorizedAgentChatSessionEffect,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
 import { listAgentChatGuestLinksEffect } from "@/lib/managed/live/agent-chat-guest-links";
 import { listAgentChatDiffEffect } from "@/lib/managed/live/agent-chat-diff-modes";
@@ -14,14 +19,22 @@ import {
 import { listAgentChatRegisteredRepositoriesEffect } from "@/lib/managed/live/agent-chat-repository-registry";
 import { ensureDefaultAgentChatRunner } from "@/lib/managed/live/agent-chat-default-runner";
 import {
-  listAgentChatWorkspaceFiles,
+  browseAgentChatWorkspaceFiles,
   readAgentChatWorkspaceFile,
 } from "@/lib/managed/live/agent-chat-workspace-tools";
+import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
+import {
+  readHostedAgentChatPreviewFrame,
+  readHostedAgentChatPreviewStatus,
+} from "@/lib/managed/live/agent-chat-runner-preview";
 import {
   fetchHostedBrowserFrame,
   readHostedBrowserStatus,
 } from "@/lib/managed/live/agent-chat-hosted-browser";
-import { expireRunnerCommandsForSessionEffect } from "@/lib/managed/live/runner-channel";
+import {
+  expireRunnerCommandsForSessionEffect,
+  sweepExpiredRunnerCommandsEffect,
+} from "@/lib/managed/live/runner-channel";
 import {
   listAgentChatProvidersEffect,
   noteAgentChatConsoleRestartEffect,
@@ -39,8 +52,9 @@ import {
   resolveAgentChatPostHandler,
   type AgentChatPostBody,
 } from "@/lib/managed/agent-chat-actions";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 import {
+  HostedExecutionBlockedError,
   hostedExecutionBlockedBody,
   isHostedExecutionBlocked,
 } from "@/lib/managed/live/hosted-execution-guard";
@@ -63,6 +77,48 @@ function managedOnly(): NextResponse | null {
   return null;
 }
 
+async function authorizeSessionForGet(input: {
+  readonly sessionId: string;
+  readonly orgId: string;
+  readonly actorUserId: string;
+  readonly isAdmin: boolean;
+}): Promise<{ readonly ok: true } | { readonly ok: false; readonly response: NextResponse }> {
+  const exit = await Effect.runPromiseExit(
+    loadAuthorizedAgentChatSessionEffect({
+      sessionId: input.sessionId,
+      orgId: input.orgId,
+      actorUserId: input.actorUserId,
+      isAdmin: input.isAdmin,
+    })
+  );
+  if (exit._tag === "Failure") {
+    const first = firstEffectFailureError(exit.cause);
+    if (isAgentChatSessionForbiddenError(first)) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: effectExitFailureMessage(exit, "Forbidden") },
+          { status: 403 }
+        ),
+      };
+    }
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: "Could not load session", detail: effectExitFailureMessage(exit) },
+        { status: 500 }
+      ),
+    };
+  }
+  if (!exit.value) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: "Session not found" }, { status: 404 }),
+    };
+  }
+  return { ok: true };
+}
+
 export async function GET(req: Request) {
   const denied = managedOnly();
   if (denied) return denied;
@@ -83,27 +139,68 @@ export async function GET(req: Request) {
   const includeArchived = url.searchParams.get("includeArchived") === "1";
   const guestLinks = url.searchParams.get("guestLinks") === "1";
   const hostedBlocked = isHostedExecutionBlocked(process.env);
-  if (
-    hostedBlocked &&
-    (workspaceFiles ||
-      Boolean(workspaceFile) ||
-      browser ||
-      browserFrame ||
-      diffScopeRaw === "branch" ||
-      diffScopeRaw === "unstaged")
-  ) {
-    return hostedExecutionBlockedResponse();
-  }
   await ensureDefaultAgentChatRunner(process.env);
   const providers = await Effect.runPromise(
     listAgentChatProvidersEffect(process.env, auth.session.orgId, auth.session.userId)
   );
 
+  const isAdmin = sessionIsAdmin(auth.session);
+  const checkSessionAccess = (targetSessionId: string) =>
+    authorizeSessionForGet({
+      sessionId: targetSessionId,
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin,
+    });
+
   if (browser || browserFrame) {
     if (!sessionId) {
       return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
     }
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     try {
+      if (hostedBlocked) {
+        if (browserFrame) {
+          const ifNoneMatch =
+            req.headers.get("if-none-match") ?? url.searchParams.get("ifNoneMatch");
+          const result = await readHostedAgentChatPreviewFrame({
+            orgId: auth.session.orgId,
+            sessionId,
+            actorUserId: auth.session.userId,
+            isAdmin,
+            ifNoneMatch,
+          });
+          if (result.kind === "not_modified") {
+            return new NextResponse(null, {
+              status: 304,
+              headers: {
+                "cache-control": "no-store",
+                etag: `"${result.sha256}"`,
+                "x-clawql-browser-url": result.url ?? "",
+                "x-clawql-preview-seq": String(result.frameSeq),
+              },
+            });
+          }
+          return new NextResponse(new Uint8Array(result.frame.bytes), {
+            status: 200,
+            headers: {
+              "content-type": result.frame.mimeType,
+              "cache-control": "no-store",
+              etag: `"${result.frame.sha256}"`,
+              "x-clawql-browser-url": result.frame.url ?? "",
+              "x-clawql-preview-seq": String(result.frame.frameSeq),
+            },
+          });
+        }
+        const status = await readHostedAgentChatPreviewStatus({
+          orgId: auth.session.orgId,
+          sessionId,
+          actorUserId: auth.session.userId,
+          isAdmin,
+        });
+        return NextResponse.json({ ...status, source: "live" });
+      }
       if (browserFrame) {
         const frame = await fetchHostedBrowserFrame({
           orgId: auth.session.orgId,
@@ -124,6 +221,12 @@ export async function GET(req: Request) {
       });
       return NextResponse.json({ ...status, source: "live" });
     } catch (error) {
+      if (error instanceof RunnerControlError) {
+        return NextResponse.json(
+          { error: error.message, ...(error.code ? { code: error.code } : {}) },
+          { status: error.status }
+        );
+      }
       return NextResponse.json(
         {
           available: false,
@@ -142,21 +245,43 @@ export async function GET(req: Request) {
     if (!sessionId) {
       return NextResponse.json({ error: "sessionId is required" }, { status: 400 });
     }
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     try {
       if (workspaceFile) {
         const file = await readAgentChatWorkspaceFile({
           orgId: auth.session.orgId,
           sessionId,
           path: workspaceFile,
+          actorUserId: auth.session.userId,
         });
         return NextResponse.json({ file, source: "live" });
       }
-      const files = await listAgentChatWorkspaceFiles({
+      const dir = url.searchParams.get("dir")?.trim() || undefined;
+      const query = url.searchParams.get("query")?.trim() || undefined;
+      const listing = await browseAgentChatWorkspaceFiles({
         orgId: auth.session.orgId,
         sessionId,
+        dir,
+        query,
+        actorUserId: auth.session.userId,
       });
-      return NextResponse.json({ files, source: "live" });
+      return NextResponse.json({
+        files: listing.paths,
+        directories: listing.directories,
+        dir: listing.dir,
+        query: listing.query,
+        truncated: listing.truncated,
+        totalSeen: listing.totalSeen,
+        source: "live",
+      });
     } catch (error) {
+      if (error instanceof RunnerControlError) {
+        return NextResponse.json(
+          { error: error.message, ...(error.code ? { code: error.code } : {}) },
+          { status: error.status }
+        );
+      }
       return NextResponse.json(
         { error: error instanceof Error ? error.message : "Could not read the workspace" },
         { status: 400 }
@@ -209,6 +334,8 @@ export async function GET(req: Request) {
     sessionId &&
     (diffScopeRaw === "turn" || diffScopeRaw === "branch" || diffScopeRaw === "unstaged")
   ) {
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     const exit = await Effect.runPromiseExit(
       listAgentChatDiffEffect({
         sessionId,
@@ -217,9 +344,20 @@ export async function GET(req: Request) {
         hideWhitespace,
         personOnly,
         orgId: auth.session.orgId,
+        actorUserId: auth.session.userId,
       })
     );
     if (exit._tag === "Failure") {
+      const first = firstEffectFailureError(exit.cause);
+      if (first instanceof HostedExecutionBlockedError) {
+        return hostedExecutionBlockedResponse();
+      }
+      if (first instanceof RunnerControlError) {
+        return NextResponse.json(
+          { error: first.message, ...(first.code ? { code: first.code } : {}) },
+          { status: first.status }
+        );
+      }
       return NextResponse.json(
         { error: "Could not load diff", detail: effectExitFailureMessage(exit) },
         { status: 500 }
@@ -234,6 +372,8 @@ export async function GET(req: Request) {
   }
 
   if (sessionId && checkpointRef) {
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     const exit = await Effect.runPromiseExit(
       getAgentChatCheckpointEffect({
         sessionId,
@@ -259,6 +399,8 @@ export async function GET(req: Request) {
   }
 
   if (sessionId && guestLinks) {
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     const exit = await Effect.runPromiseExit(
       listAgentChatGuestLinksEffect({
         sessionId,
@@ -279,6 +421,8 @@ export async function GET(req: Request) {
   }
 
   if (sessionId) {
+    const allowed = await checkSessionAccess(sessionId);
+    if (!allowed.ok) return allowed.response;
     const reconciled = await Effect.runPromiseExit(
       reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId }).pipe(
         Effect.flatMap(() => reconcileBlockedAgentChatSessionsEffect({ orgId: auth.session.orgId }))
@@ -347,7 +491,12 @@ export async function GET(req: Request) {
 
   const reconciled = await Effect.runPromiseExit(
     reconcileOrphanAgentChatSessionsEffect({ orgId: auth.session.orgId }).pipe(
-      Effect.flatMap(() => reconcileBlockedAgentChatSessionsEffect({ orgId: auth.session.orgId }))
+      Effect.flatMap(() => reconcileBlockedAgentChatSessionsEffect({ orgId: auth.session.orgId })),
+      Effect.tap(() =>
+        sweepExpiredRunnerCommandsEffect({ orgId: auth.session.orgId }).pipe(
+          Effect.orElseSucceed(() => undefined)
+        )
+      )
     )
   );
   if (reconciled._tag === "Failure") {
@@ -372,8 +521,16 @@ export async function GET(req: Request) {
       { status: 500 }
     );
   }
+  const visible = await Effect.runPromise(
+    filterAgentChatSessionsForActorEffect({
+      sessions: exit.value,
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin,
+    })
+  );
   return NextResponse.json({
-    sessions: exit.value,
+    sessions: visible,
     providers,
     hostExecution: hostExecutionFlag(),
     source: "live",
@@ -403,10 +560,16 @@ export async function POST(req: Request) {
     body.action === "pty_attach" ||
     body.action === "pty_input" ||
     body.action === "pty_resize" ||
-    body.action === "pty_read";
-  const limited = enforceManagedRateLimit({
+    body.action === "pty_read" ||
+    body.action === "pty_close";
+  const previewAction = body.action === "hosted_browser" || body.action === "start_dev_server";
+  const limited = await enforceManagedRateLimitAsync({
     req,
-    route: terminalAction ? "agent-chat-terminal" : "agent-chat",
+    route: terminalAction
+      ? "agent-chat-terminal"
+      : previewAction
+        ? "agent-chat-preview"
+        : "agent-chat",
     userId: auth.session.userId,
   });
   if (limited) return limited;

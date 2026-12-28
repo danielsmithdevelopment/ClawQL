@@ -1,3 +1,4 @@
+import { recordCrossOrgRefusalMetric } from "clawql-api";
 import { createIssuedApiKeyStore } from "clawql-auth";
 import { Effect } from "effect";
 
@@ -170,12 +171,14 @@ export const revokeManagedKeyEffect = (input: {
       });
     }
     if (existing.orgId && existing.orgId !== trusted) {
+      recordCrossOrgRefusalMetric("keys");
       return yield* Effect.fail({
         _tag: "ManagedKeysError" as const,
         reason: "org_mismatch",
       });
     }
     if (!existing.orgId && managedOrgId(env) && managedOrgId(env) !== trusted) {
+      recordCrossOrgRefusalMetric("keys");
       return yield* Effect.fail({
         _tag: "ManagedKeysError" as const,
         reason: "org_mismatch",
@@ -229,6 +232,7 @@ export const setManagedKeyAiProviderEffect = (input: {
       });
     }
     if (existing.orgId && existing.orgId !== trusted) {
+      recordCrossOrgRefusalMetric("keys");
       return yield* Effect.fail({
         _tag: "ManagedKeysError" as const,
         reason: "org_mismatch",

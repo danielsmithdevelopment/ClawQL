@@ -5,7 +5,7 @@ import { Effect } from "effect";
 
 import { extractAccessToken, requireManagedOrgSession } from "@/lib/api-auth";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -15,7 +15,7 @@ export async function POST(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "account-delete",
     userId: auth.session.userId,
@@ -28,6 +28,9 @@ export async function POST(req: Request) {
   }
 
   try {
+    const body = (await req.json().catch(() => ({}))) as {
+      confirmSoleOrgDeletion?: boolean;
+    };
     const result = await runPaymentsEffect(
       Effect.gen(function* () {
         const identities = yield* IdentityStoreService;
@@ -39,6 +42,7 @@ export async function POST(req: Request) {
         const svc = yield* AccountDeletionService;
         return yield* svc.deleteAccount({
           clawqlUserId: user.userId,
+          requireSoleOrgConfirmation: body.confirmSoleOrgDeletion !== true,
           env: process.env,
         });
       }),
@@ -46,14 +50,41 @@ export async function POST(req: Request) {
     );
     return Response.json({ ok: true, result });
   } catch (cause) {
-    const reason =
-      cause && typeof cause === "object" && "reason" in cause
-        ? String((cause as { reason?: unknown }).reason ?? "")
-        : "";
+    const errObj =
+      cause && typeof cause === "object"
+        ? (cause as { reason?: unknown; code?: unknown; orgIds?: unknown })
+        : null;
+    const reason = typeof errObj?.reason === "string" ? errObj.reason : "";
+    const code = typeof errObj?.code === "string" ? errObj.code : "";
+    const orgIds = Array.isArray(errObj?.orgIds)
+      ? errObj.orgIds.filter((id): id is string => typeof id === "string")
+      : undefined;
     const message =
       reason || (cause instanceof Error ? cause.message : "") || "Account delete failed";
-    if (/transfer billing admin|delete the organization first/i.test(message)) {
-      return Response.json({ error: message }, { status: 409 });
+    if (code === "sole_member_company_confirmation_required") {
+      return Response.json(
+        {
+          error: message,
+          code: "sole_member_company_confirmation_required",
+          ...(orgIds ? { orgIds } : {}),
+        },
+        { status: 409 }
+      );
+    }
+    if (
+      code === "sole_billing_admin" ||
+      /transfer billing admin|promote another billing admin|delete the organization first/i.test(
+        message
+      )
+    ) {
+      return Response.json(
+        {
+          error: message,
+          code: "sole_billing_admin",
+          ...(orgIds ? { orgIds } : {}),
+        },
+        { status: 409 }
+      );
     }
     captureManagedServerError(cause, {
       route: "/account/delete",

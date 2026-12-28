@@ -6,7 +6,14 @@ import { useSearchParams } from "next/navigation";
 import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
+import { PdfSourceViewer } from "@/components/managed/PdfSourceViewer";
 import { TabBar } from "@/components/managed/TabBar";
+import { useDialogA11y } from "@/components/managed/use-dialog-a11y";
 import { Button } from "@/components/ui/button";
 import {
   eraseManagedMemoryNote,
@@ -17,6 +24,12 @@ import {
 } from "@/lib/managed/client";
 import type { ManagedMemoryResult, ManagedMemoryUpload } from "@/lib/managed/live/memory";
 import type { ManagedMemoryUploadRecord } from "@/lib/managed/live/memory-upload";
+import { parsePassageFromHash } from "@/lib/managed/agent-chat-sources-view";
+import { SUPPORTED_DOCUMENT_ACCEPT_ATTR } from "@/lib/managed/document-upload-types";
+import {
+  MEMORY_NOTE_UNAVAILABLE_MESSAGE,
+  resolveSelectedMemoryNote,
+} from "@/lib/managed/memory-note-select";
 import { cn } from "@/lib/utils";
 
 type Tab = "explorer" | "uploads";
@@ -32,13 +45,30 @@ export function MemoryPage() {
   const isAdmin = /admin|owner/i.test(session.role);
   const searchParams = useSearchParams();
   const initialQ = searchParams.get("q")?.trim() ?? "";
+  const initialNote = searchParams.get("note")?.trim() ?? "";
+  const initialLocation = searchParams.get("loc")?.trim() ?? "";
+  const initialPageRaw = Number.parseInt(searchParams.get("page")?.trim() ?? "", 10);
+  const initialPage =
+    Number.isFinite(initialPageRaw) && initialPageRaw >= 1 ? initialPageRaw : null;
+  const [hashPassage, setHashPassage] = useState<string>(() =>
+    typeof window !== "undefined" ? parsePassageFromHash(window.location.hash) : ""
+  );
+  useEffect(() => {
+    const onHashChange = () => setHashPassage(parsePassageFromHash(window.location.hash));
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const firstUploadModalRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>("explorer");
   const [query, setQuery] = useState(initialQ);
   const [results, setResults] = useState<ManagedMemoryResult[]>([]);
   const [uploads, setUploads] = useState<ManagedMemoryUpload[]>([]);
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialNote || null);
+  const [requestedNoteId, setRequestedNoteId] = useState<string | null>(initialNote || null);
+  const [directNote, setDirectNote] = useState<ManagedMemoryResult | null>(null);
+  const [noteUnavailable, setNoteUnavailable] = useState(false);
   const [busy, setBusy] = useState(false);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [eraseBusy, setEraseBusy] = useState(false);
@@ -54,6 +84,11 @@ export function MemoryPage() {
   const [acceptAuditKept, setAcceptAuditKept] = useState(false);
   const [needsAdminChoice, setNeedsAdminChoice] = useState(false);
   const [showFirstUploadPolicy, setShowFirstUploadPolicy] = useState(false);
+  useDialogA11y({
+    open: showFirstUploadPolicy,
+    onClose: () => setShowFirstUploadPolicy(false),
+    containerRef: firstUploadModalRef,
+  });
   const [localOnlyBusyId, setLocalOnlyBusyId] = useState<string | null>(null);
   const [uploadVisibility, setUploadVisibility] = useState<"org" | "private">("org");
   const [adminPrivate, setAdminPrivate] = useState<{
@@ -61,20 +96,36 @@ export function MemoryPage() {
     items: { id: string; sizeBytes: number; ownerUserId: string | null }[];
   } | null>(null);
 
-  const loadExplorer = (q?: string) => {
+  const loadExplorer = (q?: string, preferredId?: string | null) => {
     setBusy(true);
     void fetchManagedMemory({ query: q ?? query })
       .then((res) => {
-        setResults([...(res.results ?? [])]);
+        const rows = [...(res.results ?? [])];
+        setResults(rows);
         setSource(res.source);
-        setSelectedId(res.results?.[0]?.id ?? null);
+        if (preferredId) {
+          const match = rows.some((row) => row.id === preferredId) ? preferredId : null;
+          if (match) {
+            setSelectedId(match);
+            setNoteUnavailable(false);
+          }
+        } else {
+          setSelectedId(rows[0]?.id ?? null);
+        }
         setCapMessage(res.capMessage ?? (res.capped ? "Showing first 500 notes" : null));
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         setResults([]);
         setSource("live");
-        setSelectedId(null);
+        if (!preferredId) setSelectedId(null);
         setCapMessage(null);
+        setActionError(
+          formatActionableError(
+            "Could not load memory notes.",
+            err,
+            "Check your connection and try again."
+          )
+        );
       })
       .finally(() => setBusy(false));
   };
@@ -110,25 +161,98 @@ export function MemoryPage() {
   };
 
   useEffect(() => {
-    loadExplorer(initialQ);
+    let cancelled = false;
+    void fetchManagedMemory({ query: initialQ })
+      .then((res) => {
+        if (cancelled) return;
+        const rows = [...(res.results ?? [])];
+        setResults(rows);
+        setSource(res.source);
+        if (initialNote) {
+          const match = rows.some((row) => row.id === initialNote) ? initialNote : null;
+          if (match) {
+            setSelectedId(match);
+            setNoteUnavailable(false);
+          }
+        } else {
+          setSelectedId(rows[0]?.id ?? null);
+        }
+        setCapMessage(res.capMessage ?? (res.capped ? "Showing first 500 notes" : null));
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setResults([]);
+        setSource("live");
+        if (!initialNote) setSelectedId(null);
+        setCapMessage(null);
+        setActionError(
+          formatActionableError(
+            "Could not load memory notes.",
+            err,
+            "Check your connection and try again."
+          )
+        );
+      });
+    if (initialNote) {
+      const noteId = initialNote;
+      void fetchManagedMemory({ id: noteId })
+        .then((res) => {
+          if (cancelled) return;
+          if (res.result) {
+            setDirectNote(res.result);
+            setSelectedId(res.result.id);
+            setNoteUnavailable(false);
+            setSource(res.source);
+          } else {
+            setDirectNote(null);
+            setSelectedId(null);
+            setNoteUnavailable(true);
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setDirectNote(null);
+          setSelectedId(null);
+          setNoteUnavailable(true);
+        });
+    }
     loadUploads();
     void fetchManagedDocumentDataPolicy()
       .then((bundle) => {
+        if (cancelled) return;
         if (bundle.policyLoadFailed) {
-          setActionError("Could not load the policy.");
+          setActionError(
+            "Could not load the document policy. Check your connection and reload the page to try again."
+          );
           setNeedsAdminChoice(false);
           return;
         }
         setNeedsAdminChoice(bundle.needsAdminChoice);
       })
-      .catch(() => setActionError("Could not load the policy."));
+      .catch(() => {
+        if (!cancelled) {
+          setActionError(
+            "Could not load the document policy. Check your connection and reload the page to try again."
+          );
+        }
+      });
     loadAdminPrivate();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
   }, []);
 
   const selected = useMemo(
-    () => results.find((r) => r.id === selectedId) ?? results[0] ?? null,
-    [results, selectedId]
+    () =>
+      resolveSelectedMemoryNote({
+        results,
+        selectedId,
+        directNote,
+        requestedNoteId,
+        noteUnavailable,
+      }),
+    [results, selectedId, directNote, requestedNoteId, noteUnavailable]
   );
 
   const onUploadPicked = (fileList: FileList | null) => {
@@ -194,7 +318,7 @@ export function MemoryPage() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".pdf,.md,.markdown,.txt,application/pdf,text/plain,text/markdown"
+            accept={SUPPORTED_DOCUMENT_ACCEPT_ATTR}
             className="sr-only"
             data-testid="memory-upload-input"
             aria-label="Upload a memory document"
@@ -250,12 +374,17 @@ export function MemoryPage() {
         </p>
       ) : null}
       {actionError ? (
-        <p
-          className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900"
-          data-testid="memory-action-error"
-        >
-          {actionError}
-        </p>
+        <PageErrorState
+          title="Memory request failed"
+          detail={formatActionableError(actionError)}
+          nextStep="Check your connection and try again."
+          onRetry={() => {
+            setActionError(null);
+            loadExplorer(query);
+            loadUploads();
+          }}
+          testId="memory-action-error"
+        />
       ) : null}
       {certificate ? (
         <div
@@ -286,7 +415,7 @@ export function MemoryPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search memory"
-              className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm"
+              className="min-h-11 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm"
               aria-label="Search memory"
             />
             <Button type="button" disabled={busy} onClick={() => loadExplorer()}>
@@ -303,7 +432,9 @@ export function MemoryPage() {
             </p>
           ) : null}
 
-          {results.length === 0 ? (
+          {source === "loading" && results.length === 0 ? (
+            <PageLoadingState label="Loading memory notes…" testId="memory-loading" />
+          ) : results.length === 0 && !selected && !noteUnavailable ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="memory-empty"
@@ -318,7 +449,11 @@ export function MemoryPage() {
                   <li key={r.id}>
                     <button
                       type="button"
-                      onClick={() => setSelectedId(r.id)}
+                      onClick={() => {
+                        setRequestedNoteId(null);
+                        setNoteUnavailable(false);
+                        setSelectedId(r.id);
+                      }}
                       className={cn(
                         "w-full rounded-xl border px-3 py-3 text-left",
                         selected?.id === r.id
@@ -362,7 +497,14 @@ export function MemoryPage() {
                   </li>
                 ))}
               </ul>
-              {selected ? (
+              {noteUnavailable ? (
+                <div
+                  className="rounded-xl border border-amber-200 bg-amber-50/60 p-5 text-sm text-amber-950 shadow-sm"
+                  data-testid="memory-note-unavailable"
+                >
+                  {MEMORY_NOTE_UNAVAILABLE_MESSAGE}
+                </div>
+              ) : selected ? (
                 <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-lg font-semibold text-slate-900">{selected.title}</h2>
@@ -389,7 +531,54 @@ export function MemoryPage() {
                       ))}
                     </ul>
                   ) : null}
+                  {initialLocation && selected.id === initialNote ? (
+                    <p
+                      className="mt-2 inline-block rounded border border-sky-200 bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-900"
+                      data-testid="memory-source-location"
+                    >
+                      Source location: {initialLocation}
+                    </p>
+                  ) : null}
+                  {selected.fromScan ? (
+                    <p
+                      className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-900"
+                      data-testid="memory-scan-notice"
+                    >
+                      Read from a scan. Check the original.
+                    </p>
+                  ) : null}
                   <p className="mt-3 text-sm text-slate-700">{selected.summary}</p>
+                  {selected.fromScan && (selected.pageImageCount ?? 0) > 0 ? (
+                    <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-2">
+                      <p className="mb-1 text-xs font-medium text-slate-600">
+                        Scan page picture (Page {initialPage ?? 1})
+                      </p>
+                      <img
+                        src={`/api/managed/documents/original?notePath=${encodeURIComponent(selected.id)}&pageImage=${initialPage ?? 1}`}
+                        alt={`Scanned source page ${initialPage ?? 1}`}
+                        className="max-h-96 rounded border border-slate-200 bg-white"
+                        data-testid="memory-scan-page-image"
+                      />
+                    </div>
+                  ) : null}
+                  {selected.originalAvailable && selected.originalExt === ".pdf" ? (
+                    <PdfSourceViewer
+                      notePath={selected.id}
+                      initialPage={initialPage}
+                      passage={hashPassage || null}
+                      filename={selected.originalFilename ?? null}
+                    />
+                  ) : selected.originalAvailable ? (
+                    <div className="mt-3">
+                      <a
+                        href={`/api/managed/documents/original?notePath=${encodeURIComponent(selected.id)}&download=1`}
+                        className="text-xs text-sky-700 hover:underline"
+                        data-testid="memory-original-download"
+                      >
+                        Download original source
+                      </a>
+                    </div>
+                  ) : null}
                   <div
                     className="mt-4 flex flex-wrap gap-2"
                     data-testid="memory-visibility-actions"
@@ -481,10 +670,20 @@ export function MemoryPage() {
       {showFirstUploadPolicy ? (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-4 sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="memory-first-upload-title"
           data-testid="memory-first-upload-policy"
         >
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-4 shadow-lg">
-            <h2 className="text-base font-semibold text-slate-900">
+          <div
+            ref={firstUploadModalRef}
+            tabIndex={-1}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-4 shadow-lg outline-none"
+          >
+            <h2
+              id="memory-first-upload-title"
+              className="text-base font-semibold text-slate-900"
+            >
               Can cloud AI models read your documents?
             </h2>
             <p className="mt-1 text-sm text-slate-600">
@@ -562,9 +761,7 @@ export function MemoryPage() {
                                   );
                                 })
                                 .catch((err: unknown) => {
-                                  setActionError(
-                                    err instanceof Error ? err.message : String(err)
-                                  );
+                                  setActionError(err instanceof Error ? err.message : String(err));
                                 })
                                 .finally(() => setLocalOnlyBusyId(null));
                             }}

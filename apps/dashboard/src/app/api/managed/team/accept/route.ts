@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import { requireManagedApiSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { acceptManagedTeamInviteEffect } from "@/lib/managed/live/team";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -19,7 +19,7 @@ export async function POST(req: Request) {
   const auth = await requireManagedApiSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "team-invite",
     userId: auth.session.userId,
@@ -49,15 +49,17 @@ export async function POST(req: Request) {
     const msg = cause instanceof Error ? cause.message : String(cause);
     const error = msg.includes("email_mismatch")
       ? "email_mismatch"
-      : msg.includes("invite_expired")
-        ? "invite_expired"
-        : msg.includes("invite_revoked")
-          ? "invite_revoked"
-          : msg.includes("invite_already_used")
-            ? "invite_already_used"
-            : msg.includes("seat limit")
-              ? "seat_limit"
-              : "accept_failed";
+      : msg.includes("invite_not_found")
+        ? "invite_not_found"
+        : msg.includes("invite_expired")
+          ? "invite_expired"
+          : msg.includes("invite_revoked")
+            ? "invite_revoked"
+            : msg.includes("invite_already_used")
+              ? "invite_already_used"
+              : msg.includes("seat limit")
+                ? "seat_limit"
+                : "accept_failed";
     const status = error === "email_mismatch" ? 403 : 400;
     return NextResponse.json({ error, detail: msg }, { status });
   }

@@ -5,12 +5,17 @@
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   decodeSessionEnvelopeSync,
+  type PreviewFramePayload,
   type SessionEnvelope,
 } from "./session-protocol.js";
 import { createConsoleRunnerCore } from "./session-core.js";
+import type { PreviewBrowserSandboxWrapper } from "./preview-sandbox.js";
+import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
+import type { PreviewBrowserSessionLike } from "./runner-preview.js";
 import { listConsoleRunnerAgentAvailability, resolveConsoleRunnerLaunch } from "./launch-table.js";
-import { projectDisplayName, runnerHome } from "./customer-workspace.js";
+import { projectDisplayName, readSessionWorktreeRecord, runnerHome } from "./customer-workspace.js";
 import {
+  clearRunnerCredentials,
   enqueueOutbox,
   listOutbox,
   quarantineOutboxSession,
@@ -40,6 +45,34 @@ export type CloudClientOptions = {
   readonly log?: (line: string) => void;
   readonly signal?: AbortSignal;
   readonly allowLoopbackHttp?: boolean;
+  /** Advertise `capabilities.terminal` (defaults to true). */
+  readonly terminalEnabled?: boolean;
+  /** T42 terminal output coalescing window (defaults to 50 ms). */
+  readonly terminalFlushMs?: number;
+  /** T42 terminal idle auto-close timeout (defaults to 30 min). */
+  readonly terminalIdleTimeoutMs?: number;
+  /** Optional sandbox wrapper hook for PTY spawn (T11 / #1901). */
+  readonly wrapTerminalCommand?: ConsoleRunnerPtyCommandWrapper;
+  /** Initial command ack cursor (useful for resuming an online runner with prior acked commands). */
+  readonly initialAck?: number;
+  /** Optional hook invoked after local wipe and before sending `wipedCommandId` confirmation (for crash-recovery tests). */
+  readonly onBeforeWipeConfirm?: (commandId: string) => void | Promise<void>;
+  /** Advertise `capabilities.preview` (defaults to true). */
+  readonly previewEnabled?: boolean;
+  /** T42d preview frame interval (clamped >= 200 ms, i.e. <= 5 fps). */
+  readonly previewFrameIntervalMs?: number;
+  /** T42d preview idle auto-close timeout (defaults to 30 min). */
+  readonly previewIdleTimeoutMs?: number;
+  /** T42d preview dev server idle auto-stop timeout (defaults to 30 min). */
+  readonly previewDevServerIdleTimeoutMs?: number;
+  /** T42d pause screenshot capture after no watcher polls for this duration (defaults to 10s). */
+  readonly previewWatcherPauseMs?: number;
+  /** Optional outer sandbox wrapper for the preview browser. */
+  readonly outerBrowserSandbox?: PreviewBrowserSandboxWrapper | null;
+  /** Optional sandbox wrapper for managed dev server commands. */
+  readonly wrapDevServerCommand?: ConsoleRunnerPtyCommandWrapper;
+  /** Optional test hook to inject a fake preview browser session. */
+  readonly createPreviewBrowserSession?: (sessionId: string) => PreviewBrowserSessionLike;
   readonly resolveLaunch?: (
     codingAgent: string | null,
     orgId?: string | null
@@ -275,11 +308,71 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     }
   };
 
+  const terminalEnabled = options.terminalEnabled !== false;
+  const previewEnabled = options.previewEnabled !== false;
   const projects = readRunnerProjects(env);
+
+  // Dedicated single-slot in-memory preview frame pusher:
+  // keeps ONLY the newest frame in RAM, drops silently on failure,
+  // NEVER writes to `~/.ClawQL/runner/outbox`, and NEVER consumes thread `seq`.
+  const latestPreviewFrames = new Map<string, PreviewFramePayload>();
+  const previewFrameSending = new Set<string>();
+  const pushPreviewFrameNow = (frame: PreviewFramePayload): void => {
+    latestPreviewFrames.set(frame.sessionId, frame);
+    if (previewFrameSending.has(frame.sessionId)) return;
+    previewFrameSending.add(frame.sessionId);
+    void (async () => {
+      try {
+        while (!options.signal?.aborted) {
+          const next = latestPreviewFrames.get(frame.sessionId);
+          if (!next) break;
+          latestPreviewFrames.delete(frame.sessionId);
+          try {
+            const res = await request(
+              "/api/runner/v1/preview-frame",
+              {
+                method: "POST",
+                headers: headers(),
+                body: JSON.stringify(next),
+              },
+              5_000
+            );
+            if (res.ok) {
+              const body = (await res.json().catch(() => null)) as {
+                watcherActive?: boolean;
+              } | null;
+              if (body?.watcherActive === true) {
+                core.touchPreviewWatcher(frame.sessionId);
+              }
+            }
+          } catch (error) {
+            if (error instanceof RunnerDisconnectedError) throw error;
+            // Drop failed picture silently — never persist to disk or block chat outbox.
+          }
+        }
+      } catch {
+        // Disconnect errors are handled by the main command loop.
+      } finally {
+        previewFrameSending.delete(frame.sessionId);
+      }
+    })();
+  };
+
   const core = createConsoleRunnerCore({
     env: { ...env, CLAWQL_HOME: env.CLAWQL_HOME?.trim() || runnerHome(env) },
     hostLabel: options.credentials.label || undefined,
     workspaceMode: "customer",
+    terminalFlushMs: options.terminalFlushMs,
+    terminalIdleTimeoutMs: options.terminalIdleTimeoutMs,
+    wrapTerminalCommand: options.wrapTerminalCommand,
+    previewFrameIntervalMs: options.previewFrameIntervalMs,
+    previewIdleTimeoutMs: options.previewIdleTimeoutMs,
+    previewDevServerIdleTimeoutMs: options.previewDevServerIdleTimeoutMs,
+    previewWatcherPauseMs: options.previewWatcherPauseMs,
+    onPreviewFrame: pushPreviewFrameNow,
+    outerBrowserSandbox: options.outerBrowserSandbox,
+    wrapDevServerCommand: options.wrapDevServerCommand,
+    createPreviewBrowserSession: options.createPreviewBrowserSession,
     resolveLaunch: (agent, orgId) =>
       options.resolveLaunch
         ? options.resolveLaunch(agent, orgId)
@@ -326,75 +419,133 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
   writeRunningSessions({}, env);
 
   let attempt = 0;
-  while (!options.signal?.aborted) {
-    try {
-      const agents = await listConsoleRunnerAgentAvailability(env);
-      const hello = await request("/api/runner/v1/hello", {
-        method: "POST",
-        headers: headers(),
-        body: JSON.stringify({
-          capabilities: {
-            agents,
-            projects: projects.map((project) => ({
-              id: project.id,
-              name: projectDisplayName(project.folder),
-            })),
-            sandbox: "none",
-            localModel: null,
-            runnerVersion: options.runnerVersion,
-            protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
-          },
-        }),
-      });
-      if (hello.status === 503) throw new Error("hello unavailable");
-      if (!hello.ok) throw new Error(`hello ${hello.status}`);
-      await flushOutbox();
-      attempt = 0;
-
-      let ack = 0;
-      while (!options.signal?.aborted) {
+  try {
+    while (!options.signal?.aborted) {
+      try {
+        const agents = await listConsoleRunnerAgentAvailability(env);
+        const hello = await request("/api/runner/v1/hello", {
+          method: "POST",
+          headers: headers(),
+          body: JSON.stringify({
+            capabilities: {
+              agents,
+              projects: projects.map((project) => ({
+                id: project.id,
+                name: projectDisplayName(project.folder),
+              })),
+              sandbox: "none",
+              localModel: null,
+              runnerVersion: options.runnerVersion,
+              protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+              files: true,
+              terminal: terminalEnabled,
+              preview: previewEnabled,
+              rewind: true,
+              diffs: true,
+              pullRequests: true,
+            },
+          }),
+        });
+        if (hello.status === 503) throw new Error("hello unavailable");
+        if (!hello.ok) throw new Error(`hello ${hello.status}`);
         await flushOutbox();
-        const commands = await request(
-          `/api/runner/v1/commands?ack=${ack}`,
-          {
-            method: "GET",
-            headers: { authorization: `Bearer ${options.credentials.token}` },
-          },
-          POLL_TIMEOUT_MS
-        );
-        if (commands.status === 503) throw new Error("commands unavailable");
-        if (!commands.ok) throw new Error(`commands ${commands.status}`);
-        const body = (await commands.json()) as {
-          commands?: { seq: number; commandId: string; envelope: unknown }[];
-        };
-        for (const command of body.commands ?? []) {
-          ack = Math.max(ack, command.seq);
-          if (finished.has(command.commandId)) continue;
-          const envelope = decodeSessionEnvelopeSync(command.envelope);
-          const session = core.sessions.get(envelope.sessionId);
-          const orgId =
-            envelope.event.type === "session.start" ? envelope.event.orgId : (session?.orgId ?? "");
-          finished.add(command.commandId);
-          writeFinishedCommands([...finished], env);
-          ack = Math.max(ack, command.seq);
-          if (envelope.event.type === "session.prompt") {
-            void core.handle(envelope, orgId).catch((error: unknown) => {
-              log(error instanceof Error ? error.message : "Runner turn failed.");
-            });
-          } else {
-            await core.handle(envelope, orgId);
-          }
+        attempt = 0;
+
+        let ack =
+          typeof options.initialAck === "number" && Number.isFinite(options.initialAck)
+            ? options.initialAck
+            : 0;
+        while (!options.signal?.aborted) {
           await flushOutbox();
+          const commands = await request(
+            `/api/runner/v1/commands?ack=${ack}`,
+            {
+              method: "GET",
+              headers: { authorization: `Bearer ${options.credentials.token}` },
+            },
+            POLL_TIMEOUT_MS
+          );
+          if (commands.status === 503) throw new Error("commands unavailable");
+          if (!commands.ok) throw new Error(`commands ${commands.status}`);
+          const body = (await commands.json()) as {
+            commands?: { seq: number; commandId: string; envelope: unknown }[];
+            activePreviewWatchers?: string[];
+          };
+          for (const watchedSessionId of body.activePreviewWatchers ?? []) {
+            if (typeof watchedSessionId === "string" && watchedSessionId.trim()) {
+              core.touchPreviewWatcher(watchedSessionId.trim());
+            }
+          }
+          const receivedAtMs = Date.now();
+          for (const command of body.commands ?? []) {
+            const envelope = decodeSessionEnvelopeSync(command.envelope);
+            if (envelope.event.type === "org.purge_local") {
+              // Never mark `org.purge_local` in finished-commands.json and keep
+              // credentials.json until the server acknowledges exact `wipedCommandId`,
+              // so a mid-wipe crash retries cleanly on restart!
+              await core.handle(envelope, envelope.event.orgId, undefined, {
+                receivedAtMs,
+                preserveCredentialsOnPurge: true,
+              });
+              if (options.onBeforeWipeConfirm) {
+                await options.onBeforeWipeConfirm(command.commandId);
+              }
+              try {
+                const confirmRes = await request(
+                  `/api/runner/v1/commands?wipedCommandId=${encodeURIComponent(command.commandId)}`,
+                  {
+                    method: "GET",
+                    headers: { authorization: `Bearer ${options.credentials.token}` },
+                  },
+                  REQUEST_TIMEOUT_MS
+                );
+                if (!confirmRes.ok) {
+                  throw new Error(`wipe confirm ${confirmRes.status}`);
+                }
+              } catch (confirmErr) {
+                if (!(confirmErr instanceof RunnerDisconnectedError)) {
+                  // Server did not confirm the wipe yet — keep credentials so restart retries.
+                  throw confirmErr;
+                }
+              }
+              clearRunnerCredentials(env);
+              log(`Organization ${envelope.event.orgId} deleted; wiped local runner copies.`);
+              throw new RunnerDisconnectedError();
+            }
+            ack = Math.max(ack, command.seq);
+            if (finished.has(command.commandId)) continue;
+            const session = core.sessions.get(envelope.sessionId);
+            const persistedOrgId =
+              session?.orgId ??
+              readSessionWorktreeRecord({ sessionId: envelope.sessionId, env })?.orgId ??
+              "";
+            const orgId =
+              envelope.event.type === "session.start" ? envelope.event.orgId : persistedOrgId;
+            finished.add(command.commandId);
+            writeFinishedCommands([...finished], env);
+            ack = Math.max(ack, command.seq);
+            if (envelope.event.type === "session.prompt") {
+              void core.handle(envelope, orgId).catch((error: unknown) => {
+                log(error instanceof Error ? error.message : "Runner turn failed.");
+              });
+            } else {
+              await core.handle(envelope, orgId, undefined, { receivedAtMs });
+            }
+            await flushOutbox();
+          }
         }
+      } catch (error) {
+        if (error instanceof RunnerDisconnectedError) {
+          log(RUNNER_DISCONNECTED);
+          throw error;
+        }
+        if (options.signal?.aborted) return;
+        await sleep(backoffMs(attempt), options.signal);
+        attempt += 1;
       }
-    } catch (error) {
-      if (error instanceof RunnerDisconnectedError) {
-        log(RUNNER_DISCONNECTED);
-        throw error;
-      }
-      if (options.signal?.aborted) return;
-      await sleep(backoffMs(attempt), options.signal);
-      attempt += 1;
     }
+  } finally {
+    core.closeAllTerminals("Computer disconnected.");
+    await core.closeAllPreviews("Computer disconnected.").catch(() => undefined);
   }
 }

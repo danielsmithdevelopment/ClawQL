@@ -24,7 +24,13 @@ import {
   type ReviewItem,
 } from "@/lib/managed/fixtures-ops";
 import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
+import {
+  canAccessAgentChatSession,
+  loadPrivateAgentChatThreadIdsEffect,
+  sessionUsesPrivateNotes,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
+import type { AuditActionName } from "@/lib/managed/live/audit-chain";
 import { auditOrKeep, auditRequired } from "@/lib/managed/live/agent-chat-turn/save";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 
@@ -89,6 +95,9 @@ function mapRiskOverridesToPolicies(
 export const listManagedReviewEffect = (
   input: {
     readonly orgId?: string | null;
+    readonly actorUserId?: string | null;
+    readonly isAdmin?: boolean;
+    readonly canApprove?: boolean;
     readonly env?: NodeJS.ProcessEnv;
   } = {}
 ): Effect.Effect<{
@@ -187,9 +196,24 @@ export const listManagedReviewEffect = (
           env,
           includeArchived: true,
         }).pipe(Effect.catch(() => Effect.succeed([])));
+        const privateThreadIds =
+          chatSessions.length > 0
+            ? yield* loadPrivateAgentChatThreadIdsEffect({ orgId: input.orgId ?? "", env })
+            : new Set<string>();
         for (const session of chatSessions) {
           const pending = session.pendingPermission;
           if (!pending) continue;
+          const usesPrivateNotes = sessionUsesPrivateNotes(session, privateThreadIds);
+          const canOpenThread = canAccessAgentChatSession({
+            session,
+            actorUserId: input.actorUserId,
+            isAdmin: input.isAdmin,
+            usesPrivateNotes,
+          });
+          // Nobody may see or decide a thread permission they cannot open.
+          if (!canOpenThread) {
+            continue;
+          }
           items.push({
             id: pending.id,
             kind: "permission",
@@ -268,7 +292,20 @@ export const decideManagedReviewEffect = (input: {
     }).pipe(Effect.mapError(asReviewError));
 
     const allowDecision = input.decision === "approve" || input.decision === "retry_with_key";
-    const auditAction = `review.${input.kind}_${input.decision}`;
+    const auditAction: AuditActionName =
+      input.kind === "source"
+        ? input.decision === "approve"
+          ? "review.source_approve"
+          : "review.source_decline"
+        : input.decision === "approve"
+          ? "review.change_approve"
+          : input.decision === "decline"
+            ? "review.change_decline"
+            : input.decision === "mark_applied"
+              ? "review.change_mark_applied"
+              : input.decision === "mark_not_applied"
+                ? "review.change_mark_not_applied"
+                : "review.change_retry_with_key";
     const auditOutcome = `${input.id}:${input.decision}:by=${input.operatorId}`;
     if (allowDecision) {
       yield* Effect.tryPromise({

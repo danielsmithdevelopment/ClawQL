@@ -5,6 +5,7 @@
 
 import { Effect } from "effect";
 import { resolveOperatorPrincipalEffect } from "clawql-api/sources";
+import { createConsoleAuditEncryptedEntriesChecker } from "clawql-core";
 import {
   bootProcessWormFromEnvEffect,
   getProcessWormService,
@@ -37,7 +38,12 @@ export async function runWormRepairDialect(options: {
   }
 
   const svc = await Effect.runPromise(
-    bootProcessWormFromEnvEffect().pipe(
+    bootProcessWormFromEnvEffect(process.env, {
+      orgCrypto: {
+        env: process.env,
+        hasExistingEncryptedEntries: createConsoleAuditEncryptedEntriesChecker(process.env),
+      },
+    }).pipe(
       Effect.catch((err) => {
         console.error(
           `worm repair-dialect: failed to boot process WORM: ${

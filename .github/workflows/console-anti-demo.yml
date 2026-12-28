@@ -3,11 +3,14 @@
 # Runs `npm run test:e2e:cloud:anti-demo --prefix apps/dashboard`.
 # Crawls launch sidebar + nav-hidden deep links (/sessions, /skills, /memory,
 # /gateway, /automations) + /profile; fails closed on Acme/fixture bleed.
+# Path rules stay at job-level `if:` (never `on.pull_request.paths`) so required
+# checks report `skipped` instead of hanging forever.
 name: Console anti-demo
 
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -20,8 +23,93 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect dashboard/package changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      is_draft: ${{ steps.filter.outputs.is_draft }}
+      run: ${{ steps.filter.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+
+      - id: filter
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+
+          is_draft=false
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ "${PR_DRAFT}" = "true" ]; then
+            is_draft=true
+          fi
+
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            out is_draft false
+            out run true
+            exit 0
+          fi
+
+          declare -a files=()
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            if git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null \
+              && git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null \
+              && MERGE_BASE="$(git merge-base "${PR_BASE_SHA}" "${PR_HEAD_SHA}" 2>/dev/null)" \
+              && [ -n "${MERGE_BASE}" ]; then
+              mapfile -t files < <(git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}")
+            else
+              out is_draft "$is_draft"
+              out run true
+              exit 0
+            fi
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            LAST_PASSED_SHA="$(
+              gh api \
+                "repos/${GITHUB_REPOSITORY}/actions/workflows/console-anti-demo.yml/runs?branch=main&status=success&per_page=25" \
+                --jq '[.workflow_runs[] | select(.conclusion == "success" and .head_sha != "'"${GITHUB_SHA}"'" and (.event == "push" or .event == "workflow_dispatch"))] | .[0].head_sha // ""' \
+                2>/dev/null || true
+            )"
+            if [ -n "${LAST_PASSED_SHA}" ] \
+              && git cat-file -e "${LAST_PASSED_SHA}^{commit}" 2>/dev/null \
+              && git merge-base --is-ancestor "${LAST_PASSED_SHA}" "${GITHUB_SHA}" 2>/dev/null; then
+              mapfile -t files < <(git diff --name-only "${LAST_PASSED_SHA}..${GITHUB_SHA}")
+            else
+              out is_draft false
+              out run true
+              exit 0
+            fi
+          else
+            out is_draft "$is_draft"
+            out run true
+            exit 0
+          fi
+
+          run=false
+          for f in "${files[@]+"${files[@]}"}"; do
+            if [[ "$f" =~ ^(apps/dashboard/|packages/|\.github/workflows/console-anti-demo\.yml$) ]]; then
+              run=true
+              break
+            fi
+          done
+
+          out is_draft "$is_draft"
+          out run "$run"
+
   anti-demo:
     name: Production empty-org anti-demo
+    needs: [changes]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.run == 'true'
     # Pin 24.04: ubuntu-latest is 26.04 and Playwright 1.59 has no chromium deps for it.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -59,6 +147,9 @@ jobs:
 
       - name: Production empty-org anti-demo
         run: npm run test:e2e:cloud:anti-demo --prefix apps/dashboard
+
+      - name: Automated accessibility & responsive audit
+        run: npm run test:a11y --prefix apps/dashboard
 
       - name: Upload anti-demo artifacts
         if: always()

@@ -50,6 +50,16 @@
 {{- if not (trim ($anonSecret.name | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase anon key secretKeyRef is missing" -}}
 {{- end -}}
+{{- if trim ($managed.rateLimitHmacSecret | default "") -}}
+{{- fail "dashboard managed profile refuses plaintext dashboard.managed.rateLimitHmacSecret; use rateLimitHmacSecretExistingSecret (secretKeyRef)" -}}
+{{- end -}}
+{{- $rateLimitHmacSecret := $managed.rateLimitHmacSecretExistingSecret | default dict -}}
+{{- if not (trim ($rateLimitHmacSecret.name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_RATE_LIMIT_HMAC_SECRET secretKeyRef is missing (set dashboard.managed.rateLimitHmacSecretExistingSecret.name)" -}}
+{{- end -}}
+{{- if not (trim ($rateLimitHmacSecret.key | default "rateLimitHmacSecret")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_RATE_LIMIT_HMAC_SECRET secretKeyRef key is empty" -}}
+{{- end -}}
 {{- if not (trim ($managed.supabaseUrl | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase address is missing (set dashboard.managed.supabaseUrl)" -}}
 {{- end -}}
@@ -73,14 +83,31 @@
 {{- if not $homeClaim -}}
 {{- fail "dashboard managed profile refuses to start: console data folder must use a permanent volume (set dashboard.home.existingClaim)" -}}
 {{- end -}}
+{{- $homeMount := trim ((.Values.dashboard.home | default dict).mountPath | default "/app/.clawql") | trimSuffix "/" -}}
+{{- $tombstonesPath := trim ($managed.erasureTombstonesPath | default ((.Values.backups | default dict).erasureTombstonesPath | default "")) -}}
+{{- if not $tombstonesPath -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_ERASURE_TOMBSTONES_PATH is missing (set dashboard.managed.erasureTombstonesPath outside CLAWQL_HOME)" -}}
+{{- end -}}
+{{- $cleanTombPath := clean $tombstonesPath -}}
+{{- if or (eq $cleanTombPath $homeMount) (hasPrefix (printf "%s/" $homeMount) $cleanTombPath) -}}
+{{- fail (printf "dashboard managed profile refuses to start: CLAWQL_ERASURE_TOMBSTONES_PATH (%s) must not be inside CLAWQL_HOME (%s)" $cleanTombPath $homeMount) -}}
+{{- end -}}
+{{- $tombClaimCheck := trim ($managed.erasureTombstonesExistingClaim | default ((.Values.backups | default dict).erasureTombstonesExistingClaim | default "")) -}}
+{{- if not $tombClaimCheck -}}
+{{- fail "dashboard managed profile refuses to start: erasure tombstones must use a permanent volume (set dashboard.managed.erasureTombstonesExistingClaim)" -}}
+{{- end -}}
+{{- $tombAccessMode := trim ($managed.erasureTombstonesClaimAccessMode | default ((.Values.backups | default dict).erasureTombstonesClaimAccessMode | default "ReadWriteMany")) -}}
+{{- if ne $tombAccessMode "ReadWriteMany" -}}
+{{- fail (printf "dashboard managed profile refuses to start: erasure tombstones PVC must use ReadWriteMany (RWX) because console, gateway, and backup CronJob mount it across nodes (got %q)" $tombAccessMode) -}}
+{{- end -}}
 {{- $vaultAddr := include "clawql-mcp.dashboardManagedVaultAddr" . -}}
 {{- $vaultParsed := urlParse $vaultAddr -}}
 {{- $vaultHost := $vaultParsed.hostname | default "" | lower -}}
 {{- if or (not $vaultHost) (eq $vaultHost "127.0.0.1") (eq $vaultHost "localhost") (eq $vaultHost "::1") -}}
 {{- fail "dashboard managed profile refuses to start: Vault address must not be empty or loopback" -}}
 {{- end -}}
-{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" -}}
-{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" -}}
+{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_WORM_POSTGRES_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_RATE_LIMIT_HMAC_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" "CLAWQL_BACKUP_ENCRYPTION_KEY" "CLAWQL_BACKUP_SECRET_ACCESS_KEY" -}}
+{{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" "CLAWQL_ERASURE_TOMBSTONES_PATH" "CLAWQL_BACKUPS_ENABLED" "CLAWQL_BACKUP_BUCKET" -}}
 {{- range (.Values.dashboard.extraEnv | default list) -}}
 {{- if has .name $secretEnvNames -}}
 {{- fail (printf "dashboard managed profile refuses plaintext extraEnv %s; use secretKeyRef" .name) -}}
@@ -139,6 +166,24 @@
 {{- if not (trim ($vaultK8s.role | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: gateway Vault login role is missing (set gatewayVault.kubernetesAuth.role)" -}}
 {{- end -}}
+{{- $consoleVault := .Values.dashboard.vault | default dict -}}
+{{- $consoleVaultK8s := $consoleVault.kubernetesAuth | default dict -}}
+{{- if not ($consoleVaultK8s.enabled | default false) -}}
+{{- fail "dashboard managed profile refuses to start: console Vault login is missing (set dashboard.vault.kubernetesAuth.enabled=true)" -}}
+{{- end -}}
+{{- $consoleRole := trim ($consoleVaultK8s.role | default "") -}}
+{{- $gatewayRole := trim ($vaultK8s.role | default "") -}}
+{{- if not $consoleRole -}}
+{{- fail "dashboard managed profile refuses to start: console Vault login role is missing (set dashboard.vault.kubernetesAuth.role)" -}}
+{{- end -}}
+{{- if eq $consoleRole $gatewayRole -}}
+{{- fail (printf "dashboard managed profile refuses to start: console Vault role (%q) and gateway Vault role (%q) must be distinct" $consoleRole $gatewayRole) -}}
+{{- end -}}
+{{- $consoleSa := trim (include "clawql-mcp.dashboardServiceAccountName" .) -}}
+{{- $gatewaySa := trim (include "clawql-mcp.serviceAccountName" .) -}}
+{{- if or (not $consoleSa) (eq $consoleSa "default") (eq $consoleSa $gatewaySa) -}}
+{{- fail (printf "dashboard managed profile refuses to start: console ServiceAccount (%q) must be dedicated and distinct from gateway ServiceAccount (%q)" $consoleSa $gatewaySa) -}}
+{{- end -}}
 {{- end -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -166,6 +211,7 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      serviceAccountName: {{ include "clawql-mcp.dashboardServiceAccountName" . }}
       terminationGracePeriodSeconds: {{ .Values.dashboard.terminationGracePeriodSeconds | default 120 | int }}
       securityContext:
         {{- toYaml (.Values.dashboard.podSecurityContext | default dict) | nindent 8 }}
@@ -234,15 +280,27 @@ spec:
               value: {{ .Values.dashboard.vault.path | quote }}
             - name: CLAWQL_HOME
               value: {{ (.Values.dashboard.home.mountPath | default "/app/.clawql") | quote }}
-            {{- $gatewayVault := .Values.gatewayVault | default dict }}
-            {{- $vaultK8s := $gatewayVault.kubernetesAuth | default dict }}
-            {{- if $vaultK8s.enabled }}
+            {{- $consoleVault := .Values.dashboard.vault | default dict }}
+            {{- $consoleVaultK8s := $consoleVault.kubernetesAuth | default dict }}
+            {{- if $consoleVaultK8s.enabled }}
             - name: VAULT_ADDR
-              value: {{ include "clawql-mcp.vaultServiceUrl" . | quote }}
+              value: {{ ternary (include "clawql-mcp.dashboardManagedVaultAddr" .) (include "clawql-mcp.vaultServiceUrl" .) $managedOn | quote }}
             - name: VAULT_KUBERNETES_ROLE
-              value: {{ $vaultK8s.role | default "clawql-gateway" | quote }}
+              value: {{ $consoleVaultK8s.role | default "clawql-console" | quote }}
             - name: VAULT_KUBERNETES_AUTH_MOUNT
-              value: {{ $vaultK8s.mount | default "kubernetes" | quote }}
+              value: {{ $consoleVaultK8s.mount | default "kubernetes" | quote }}
+            {{- end }}
+            {{- if and .Values.documentPipeline.enabled .Values.documentPipeline.docling.enabled }}
+            - name: DOCLING_BASE_URL
+              value: "http://{{ include "clawql-mcp.doclingName" . }}:{{ .Values.documentPipeline.docling.service.port }}"
+            {{- if or .Values.documentPipeline.docling.auth.existingSecret (ne (.Values.documentPipeline.docling.auth.apiKey | default "") "") }}
+            - name: DOCLING_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ default (include "clawql-mcp.documentPipelineSecretName" .) .Values.documentPipeline.docling.auth.existingSecret | quote }}
+                  key: DOCLING_API_KEY
+                  optional: true
+            {{- end }}
             {{- end }}
             {{- if $managedOn }}
             - name: CLAWQL_CONSOLE_SURFACE
@@ -255,6 +313,49 @@ spec:
               value: {{ $managed.consoleOrigin | quote }}
             - name: CLAWQL_PASSKEY_RP_ID
               value: {{ $managed.passkeyRpId | quote }}
+            {{- $tombstonesEnvPath := trim ($managed.erasureTombstonesPath | default ((.Values.backups | default dict).erasureTombstonesPath | default "")) }}
+            - name: CLAWQL_ERASURE_TOMBSTONES_PATH
+              value: {{ $tombstonesEnvPath | quote }}
+            - name: CLAWQL_BACKUP_STATUS_PATH
+              value: "/var/lib/clawql-backup-status/last-backup-status.json"
+            - name: CLAWQL_STATE_PG_POOL_MAX
+              value: {{ ($managed.statePgPoolMax | default 16) | quote }}
+            {{- $dashMetricsSecret := ((.Values.metrics | default dict).tokenExistingSecret | default dict) }}
+            {{- if trim ($dashMetricsSecret.name | default "") }}
+            - name: CLAWQL_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ trim $dashMetricsSecret.name | quote }}
+                  key: {{ ($dashMetricsSecret.key | default "metricsToken") | quote }}
+            {{- end }}
+            {{- $dashBackups := .Values.backups | default dict }}
+            {{- if ($dashBackups.enabled | default false) }}
+            {{- $dashBackupBucket := trim ($dashBackups.bucket | default "") }}
+            {{- $dashBackupDest := trim ($dashBackups.destination | default "") }}
+            {{- if and (not $dashBackupBucket) $dashBackupDest }}
+            {{- $dashBackupBucket = index (splitList "/" (trimPrefix "s3://" (trimPrefix "r2://" $dashBackupDest))) 0 }}
+            {{- end }}
+            {{- $dashBackupEncSecret := $dashBackups.encryptionKeyExistingSecret | default dict }}
+            - name: CLAWQL_BACKUPS_ENABLED
+              value: "1"
+            - name: CLAWQL_BACKUP_BUCKET
+              value: {{ $dashBackupBucket | quote }}
+            {{- if trim ($dashBackups.endpoint | default "") }}
+            - name: CLAWQL_BACKUP_ENDPOINT
+              value: {{ $dashBackups.endpoint | quote }}
+            {{- end }}
+            - name: CLAWQL_BACKUP_REGION
+              value: {{ ($dashBackups.region | default "us-east-1") | quote }}
+            - name: CLAWQL_BACKUP_PREFIX
+              value: {{ ($dashBackups.prefix | default "clawql-backups") | quote }}
+            - name: CLAWQL_BACKUP_LOCK_PROVIDER
+              value: {{ ($dashBackups.lockProvider | default "auto") | quote }}
+            - name: CLAWQL_BACKUP_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dashBackupEncSecret.name | quote }}
+                  key: {{ ($dashBackupEncSecret.key | default "backupEncryptionKey") | quote }}
+            {{- end }}
             {{- $managedGw := trim ($managed.managedGatewayUrl | default "") }}
             {{- if not $managedGw }}
             {{- if .Values.managedGateway.enabled }}
@@ -316,6 +417,12 @@ spec:
                   name: {{ $jwtSecret.name | quote }}
                   key: {{ $jwtSecret.key | default "supabaseJwtSecret" | quote }}
             {{- end }}
+            {{- $rateLimitHmacSecret := $managed.rateLimitHmacSecretExistingSecret | default dict }}
+            - name: CLAWQL_RATE_LIMIT_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $rateLimitHmacSecret.name | quote }}
+                  key: {{ $rateLimitHmacSecret.key | default "rateLimitHmacSecret" | quote }}
             {{- $natsUrl := trim ($managed.natsUrl | default "") }}
             - name: CLAWQL_NATS_URL
               value: {{ $natsUrl | quote }}
@@ -362,9 +469,19 @@ spec:
                   key: {{ $pushSecret.subjectKey | default "subject" | quote }}
             {{- end }}
             {{- end }}
+            {{- $dashWormPgEnv := include "clawql-mcp.wormPostgresUrlEnv" . }}
+            {{- if $dashWormPgEnv }}
+            {{- $dashWormPgEnv | nindent 12 }}
+            {{- end }}
             {{- with .Values.dashboard.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- $dashBackupsEnvFrom := .Values.backups | default dict }}
+          {{- if and ($dashBackupsEnvFrom.enabled | default false) (trim ($dashBackupsEnvFrom.destinationCredentialsExistingSecret | default "")) }}
+          envFrom:
+            - secretRef:
+                name: {{ $dashBackupsEnvFrom.destinationCredentialsExistingSecret | quote }}
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.dashboard.service.targetPort | int }}
@@ -382,6 +499,14 @@ spec:
               mountPath: {{ .Values.obsidianVaultPath | quote }}
             - name: dashboard-home
               mountPath: {{ (.Values.dashboard.home.mountPath | default "/app/.clawql") | quote }}
+            {{- if $managedOn }}
+            - name: erasure-tombstones
+              mountPath: {{ ($managed.erasureTombstonesMountPath | default ((.Values.backups | default dict).erasureTombstonesMountPath | default "/var/lib/clawql-tombstones")) | quote }}
+            - name: backup-status
+              mountPath: "/var/lib/clawql-backup-status"
+              subPath: backup-status
+              readOnly: true
+            {{- end }}
             - name: dashboard-tmp
               mountPath: /tmp
             - name: dashboard-next-cache
@@ -412,6 +537,19 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- if $managedOn }}
+        - name: erasure-tombstones
+          {{- $tombClaim := trim ($managed.erasureTombstonesExistingClaim | default ((.Values.backups | default dict).erasureTombstonesExistingClaim | default "")) }}
+          {{- if $tombClaim }}
+          persistentVolumeClaim:
+            claimName: {{ $tombClaim | quote }}
+          {{- else }}
+          {{- fail "dashboard managed profile refuses to start: erasure tombstones must use a permanent volume (set dashboard.managed.erasureTombstonesExistingClaim)" }}
+          {{- end }}
+        - name: backup-status
+          persistentVolumeClaim:
+            claimName: {{ $tombClaim | quote }}
+        {{- end }}
         - name: dashboard-tmp
           emptyDir: {}
         - name: dashboard-next-cache

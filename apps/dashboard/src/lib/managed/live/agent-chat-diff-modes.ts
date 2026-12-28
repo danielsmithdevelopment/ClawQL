@@ -4,12 +4,17 @@
  * diff when the workspace had `.git`). Branch/unstaged prefer git on git
  * workspaces and fall back to snapshots otherwise.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
+import { invokeRunnerControlEffect } from "@/lib/managed/live/agent-chat-runner-control";
+import {
+  HostedExecutionBlockedError,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
 import {
   captureWorkspaceSnapshot,
   deserializeWorkspaceSnapshot,
@@ -56,22 +61,16 @@ export const persistAgentChatTipSnapshotEffect = (input: {
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
     const path = tipSnapshotFile(dir);
     yield* Effect.tryPromise({
-      try: async () => {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(
+      try: () =>
+        writeJsonObjectFileAtomic(
           path,
-          `${JSON.stringify(
-            {
-              sessionId: input.sessionId,
-              at: new Date().toISOString(),
-              files: serializeWorkspaceSnapshot(input.snapshot),
-            },
-            null,
-            2
-          )}\n`,
-          "utf8"
-        );
-      },
+          {
+            sessionId: input.sessionId,
+            at: new Date().toISOString(),
+            files: serializeWorkspaceSnapshot(input.snapshot),
+          },
+          { mode: 0o600, env: input.env }
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });
@@ -91,11 +90,11 @@ export const readAgentChatTipSnapshotEffect = (input: {
     return yield* Effect.tryPromise({
       try: async () => {
         try {
-          const raw = JSON.parse(await readFile(path, "utf8")) as {
+          const raw = (await readJsonObjectFile(path, input.env)) as {
             sessionId?: unknown;
             files?: unknown;
-          };
-          if (raw.sessionId !== input.sessionId) return null;
+          } | null;
+          if (!raw || raw.sessionId !== input.sessionId) return null;
           return deserializeWorkspaceSnapshot(raw.files).files;
         } catch {
           return null;
@@ -170,15 +169,74 @@ export const listAgentChatDiffEffect = (input: {
   readonly checkpointRef?: string | null;
   readonly hideWhitespace?: boolean;
   readonly personOnly?: boolean;
+  readonly actorUserId?: string | null;
+  readonly runnerTimeoutMs?: number;
+  readonly runnerPollIntervalMs?: number;
 }): Effect.Effect<AgentChatDiffModeResult, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const session = yield* getAgentChatSessionEffect({
       id: input.sessionId,
       orgId: input.orgId,
-      env: input.env,
+      env,
     });
     if (!session) {
+      if (
+        isHostedExecutionBlocked(env) &&
+        (input.scope === "branch" || input.scope === "unstaged")
+      ) {
+        return yield* Effect.fail(
+          new HostedExecutionBlockedError({ operation: "listAgentChatDiff" })
+        );
+      }
       return yield* Effect.fail(new Error("Session not found"));
+    }
+
+    if (isHostedExecutionBlocked(env)) {
+      if (!session.runnerId?.trim()) {
+        if (input.scope === "branch" || input.scope === "unstaged") {
+          return yield* Effect.fail(
+            new HostedExecutionBlockedError({ operation: "listAgentChatDiff" })
+          );
+        }
+      } else {
+        const scope =
+          input.scope === "unstaged"
+            ? ("uncommitted" as const)
+            : input.scope === "branch"
+              ? ("branch" as const)
+              : ("turn" as const);
+        const payload = (yield* invokeRunnerControlEffect({
+          orgId: input.orgId ?? "",
+          session,
+          actorUserId: input.actorUserId?.trim() ?? "",
+          command: {
+            kind: "workspace.diff",
+            scope,
+            ...(input.checkpointRef?.trim() ? { checkpointId: input.checkpointRef.trim() } : {}),
+            ...(input.hideWhitespace ? { hideWhitespace: true } : {}),
+          },
+          env,
+          timeoutMs: input.runnerTimeoutMs,
+          pollIntervalMs: input.runnerPollIntervalMs,
+        })) as { changes?: AgentChatChange[]; truncated?: boolean };
+        const raw = Array.isArray(payload?.changes) ? payload.changes : [];
+        let normalized = raw.map((row) => normalizeAgentChatChange(row));
+        if (input.personOnly) {
+          normalized = normalized.filter((row) => row.authoredBy === "person");
+        }
+        if (input.hideWhitespace) {
+          normalized = normalized.map((row) =>
+            row.kind === "text" ? { ...row, diff: hideWhitespaceInDiff(row.diff) } : row
+          );
+        }
+        return {
+          scope: input.scope,
+          changes: normalized,
+          truncated: payload?.truncated === true,
+          fallbackNote: null,
+        };
+      }
     }
 
     let changes: readonly AgentChatChange[] = [];

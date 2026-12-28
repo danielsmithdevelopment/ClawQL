@@ -11,12 +11,14 @@
 
 import { randomBytes } from "node:crypto";
 import { closeSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { access, mkdir, readFile, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import {
+  deletePostgresJsonObject,
   readPostgresJsonObject,
   shouldUsePostgresJsonState,
+  takePostgresJsonObject,
   updatePostgresJsonObject,
   writePostgresJsonObject,
 } from "./postgres-json-state.js";
@@ -34,10 +36,13 @@ export function resetJsonObjectFileReadCountForTests(): void {
   jsonObjectFileReads = 0;
 }
 
-export async function readJsonObjectFile(path: string): Promise<Record<string, unknown> | null> {
+export async function readJsonObjectFile(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Record<string, unknown> | null> {
   jsonObjectFileReads += 1;
-  if (shouldUsePostgresJsonState(path)) {
-    return readPostgresJsonObject(path);
+  if (shouldUsePostgresJsonState(path, env)) {
+    return readPostgresJsonObject(path, env);
   }
   let raw: string;
   try {
@@ -74,6 +79,8 @@ function fsyncDirBestEffort(dir: string): void {
 export type WriteJsonObjectFileAtomicOptions = {
   /** File mode for the temp file (honored by rename on POSIX). Default `0o600`. */
   readonly mode?: number;
+  /** Optional environment override for Postgres state routing. */
+  readonly env?: NodeJS.ProcessEnv;
 };
 
 /**
@@ -83,13 +90,15 @@ export type WriteJsonObjectFileAtomicOptions = {
 export async function writeJsonObjectFileAtomic(
   path: string,
   value: unknown,
-  options?: WriteJsonObjectFileAtomicOptions
+  options?: WriteJsonObjectFileAtomicOptions,
+  env?: NodeJS.ProcessEnv
 ): Promise<void> {
-  if (shouldUsePostgresJsonState(path)) {
+  const effectiveEnv = env ?? options?.env ?? process.env;
+  if (shouldUsePostgresJsonState(path, effectiveEnv)) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error(`corrupt JSON object file (expected object): ${path}`);
     }
-    await writePostgresJsonObject(path, value as Record<string, unknown>);
+    await writePostgresJsonObject(path, value as Record<string, unknown>, effectiveEnv);
     return;
   }
   const dir = dirname(path);
@@ -127,18 +136,64 @@ export type UpdateJsonObjectChange = (
  */
 export async function updateJsonObject(
   path: string,
-  change: UpdateJsonObjectChange
+  change: UpdateJsonObjectChange,
+  env: NodeJS.ProcessEnv = process.env
 ): Promise<Record<string, unknown>> {
-  if (shouldUsePostgresJsonState(path)) {
-    return updatePostgresJsonObject(path, async (current) => change(current));
+  if (shouldUsePostgresJsonState(path, env)) {
+    return updatePostgresJsonObject(path, async (current) => change(current), env);
   }
   return withWxFileLock(path, async () => {
-    const current = await readJsonObjectFile(path);
+    const current = await readJsonObjectFile(path, env);
     const next = await change(current);
     if (!next || typeof next !== "object" || Array.isArray(next)) {
       throw new Error(`updateJsonObject change must return an object: ${path}`);
     }
-    await writeJsonObjectFileAtomic(path, next);
+    await writeJsonObjectFileAtomic(path, next, { env });
     return next;
+  });
+}
+
+/**
+ * Remove one JSON object file (or Postgres state row when enabled).
+ * Returns `true` if a file/row existed and was removed, `false` if already absent.
+ */
+export async function deleteJsonObjectFile(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<boolean> {
+  if (shouldUsePostgresJsonState(path, env)) {
+    return deletePostgresJsonObject(path, env);
+  }
+  try {
+    await unlink(path);
+    return true;
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return false;
+    throw e;
+  }
+}
+
+/**
+ * Atomically read and remove one JSON object file (or Postgres state row when enabled).
+ * Returns `null` when missing.
+ */
+export async function takeJsonObjectFile(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<Record<string, unknown> | null> {
+  if (shouldUsePostgresJsonState(path, env)) {
+    return takePostgresJsonObject(path, env);
+  }
+  try {
+    await access(path);
+  } catch (e: unknown) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw e;
+  }
+  return withWxFileLock(path, async () => {
+    const current = await readJsonObjectFile(path, env);
+    if (!current) return null;
+    await deleteJsonObjectFile(path, env);
+    return current;
   });
 }

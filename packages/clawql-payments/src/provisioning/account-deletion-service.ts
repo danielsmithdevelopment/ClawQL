@@ -5,13 +5,32 @@
  */
 
 import { createHash } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { IdentityStoreService, IssuedApiKeyStoreService } from "clawql-auth";
 import {
+  COMPANY_DATA_REGISTRY,
+  COMPANY_DATA_REGISTRY_VERSION,
+  HASH_CHAIN_GENESIS,
   OrgIdPathError,
+  appendOrgDeleteCompleteAuditPostgresEffect,
+  assertRegisteredCompanyDataStoreIds,
+  deletePendingExecutionsForOrgEffect,
+  deletePostgresOrgStateRows,
+  deleteSyncBucketOrgPrefixEffect,
+  destroyOrgAuditKeyEffect,
+  destroyOrgConnectionSecretsMetadataEffect,
+  getOrCreateOrgAuditKeyEffect,
+  getRegistryCoverageForOrgDelete,
+  recordErasedOrgTombstoneEffect,
   resolveContainedOrgHomeEffect,
   resolveContainedOrgSubpathEffect,
   sanitizeOrgIdEffect,
+  scrubDiskSystemStateForErasedOrg,
+  scrubPostgresSystemStateForErasedOrg,
+  sealEncryptedAuditChainRecord,
+  stateDatabaseUrl,
+  stateSystemDatabaseUrl,
 } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import { SupabaseAuthService } from "clawql-supabase";
@@ -30,11 +49,21 @@ import {
   emptyAccountDeletionStepsEffect,
   generateAccountDeletionJobIdEffect,
   isAccountDeletionJobIdEffect,
+  stripCompletedJobScheduledComputerLabels,
   type AccountDeletionJob,
   type AccountDeletionScope,
   type AccountDeletionStepId,
   type AccountDeletionStepState,
 } from "./account-deletion-job-store.js";
+import {
+  discoverOrgRunnersForDeletionEffect,
+  resolveOrgComputerWipeStatusesEffect,
+  revokeOrgUpstreamOAuthTokensBestEffortEffect,
+  scheduleAndRevokeOrgRunnersEffect,
+  type OrgComputerWipeStatus,
+  type ScheduledComputerWipe,
+  type UpstreamOAuthRevocationWarning,
+} from "./org-deletion-side-effects.js";
 import {
   transitionAccountDeletionJob,
   transitionAccountDeletionStep,
@@ -45,6 +74,8 @@ import {
 
 export class AccountDeletionError extends Data.TaggedError("AccountDeletionError")<{
   readonly reason: string;
+  readonly code?: string;
+  readonly orgIds?: readonly string[];
   readonly cause?: unknown;
 }> {}
 
@@ -54,6 +85,111 @@ export class AccountDeletionIncompleteError extends Data.TaggedError(
   readonly reason: string;
   readonly job: AccountDeletionJob;
 }> {}
+
+export type NatsOrgPurgeResult = {
+  readonly status: "purged" | "skipped" | "unavailable";
+  readonly stream: string;
+  readonly purgedCount: number;
+  readonly filters: readonly string[];
+  readonly warning?: string;
+};
+
+/**
+ * Best-effort JetStream purge of an erased organization's subjects in
+ * `CLAWQL_EVENTS` via `$JS.API.STREAM.PURGE.<stream>` (T35 step 9).
+ *
+ * When `CLAWQL_NATS_URL` is unset, returns `status: "skipped"`.
+ * When NATS or the stream is unreachable, returns `status: "unavailable"` with
+ * an accurate 7-day retention disclosure warning instead of blocking deletion.
+ */
+export const purgeNatsOrgEventsBestEffortEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly requestPurge?: (
+    subject: string,
+    payload: { readonly filter: string }
+  ) => Promise<{ readonly success?: boolean; readonly purged?: number }>;
+}): Effect.Effect<NatsOrgPurgeResult, never> =>
+  Effect.promise(async (): Promise<NatsOrgPurgeResult> => {
+    const env = input.env ?? process.env;
+    const stream = env.CLAWQL_EVENTS_NATS_STREAM?.trim() || "CLAWQL_EVENTS";
+    const root = env.CLAWQL_EVENTS_NATS_ROOT?.trim() || "clawql.events";
+    const url = env.CLAWQL_NATS_URL?.trim();
+    const orgId = input.orgId.trim();
+    const orgLower = orgId.toLowerCase();
+    const filters = Array.from(
+      new Set([
+        `${root}.*.${orgId}`,
+        `${root}.*.${orgLower}`,
+        `${root}.${orgId}.>`,
+        `${root}.${orgLower}.>`,
+      ])
+    );
+
+    if (!input.requestPurge && !url) {
+      return {
+        status: "skipped",
+        stream,
+        purgedCount: 0,
+        filters,
+      };
+    }
+
+    const purgeSubject = `$JS.API.STREAM.PURGE.${stream}`;
+    try {
+      if (input.requestPurge) {
+        let purgedCount = 0;
+        for (const filter of filters) {
+          const resp = await input.requestPurge(purgeSubject, { filter });
+          if (typeof resp?.purged === "number" && Number.isFinite(resp.purged)) {
+            purgedCount += resp.purged;
+          }
+        }
+        return { status: "purged", stream, purgedCount, filters };
+      }
+
+      const nats = await import("nats");
+      const nc = await nats.connect({
+        servers: url!,
+        timeout: 5_000,
+        maxReconnectAttempts: 0,
+      });
+      try {
+        const sc = nats.StringCodec();
+        let purgedCount = 0;
+        for (const filter of filters) {
+          const msg = await nc.request(purgeSubject, sc.encode(JSON.stringify({ filter })), {
+            timeout: 5_000,
+          });
+          const decoded = JSON.parse(sc.decode(msg.data)) as {
+            success?: boolean;
+            purged?: number;
+            error?: { code?: number; description?: string };
+          };
+          if (decoded.error) {
+            // 404 stream not found => nothing to purge.
+            if (decoded.error.code === 404) continue;
+            throw new Error(decoded.error.description || `NATS purge error ${decoded.error.code}`);
+          }
+          if (typeof decoded.purged === "number" && Number.isFinite(decoded.purged)) {
+            purgedCount += decoded.purged;
+          }
+        }
+        return { status: "purged", stream, purgedCount, filters };
+      } finally {
+        await nc.close().catch(() => undefined);
+      }
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      return {
+        status: "unavailable",
+        stream,
+        purgedCount: 0,
+        filters,
+        warning: `NATS JetStream purge for ${stream} was unavailable (${detail.slice(0, 160)}); operational events expire automatically after 7 days.`,
+      };
+    }
+  });
 
 export type DeleteAccountInput = {
   readonly clawqlUserId?: string;
@@ -69,6 +205,13 @@ export type DeleteAccountInput = {
   readonly scope?: AccountDeletionScope;
   /** Required for `scope: "org"`. Ignored for account scope. */
   readonly orgId?: string;
+  /**
+   * When true for `scope: "account"`, refuse deleting a 1-person org automatically unless
+   * the caller explicitly confirmed company deletion (returns `sole_member_company_confirmation_required`).
+   */
+  readonly requireSoleOrgConfirmation?: boolean;
+  /** Optional fetch implementation override (used by tests for upstream OAuth revocation). */
+  readonly fetchImpl?: typeof fetch;
 };
 
 const mapOrgIdPathError = (err: OrgIdPathError): AccountDeletionError =>
@@ -97,25 +240,168 @@ const destroyOrgVaultConnectionSecretsEffect = (
   orgId: string,
   env: NodeJS.ProcessEnv
 ): Effect.Effect<void, AccountDeletionError> =>
-  Effect.tryPromise({
-    try: async () => {
-      const addr = env.VAULT_ADDR?.trim();
-      const token = env.VAULT_TOKEN?.trim();
-      if (!addr || !token) return;
-      const path = `secret/metadata/clawql/orgs/${encodeURIComponent(orgId)}/connection-secrets`;
-      const res = await fetch(`${addr.replace(/\/$/, "")}/v1/${path}`, {
-        method: "DELETE",
-        headers: { "X-Vault-Token": token },
-      });
-      if (res.status !== 200 && res.status !== 204 && res.status !== 404) {
-        throw new Error(`Vault destroy failed HTTP ${res.status}`);
+  destroyOrgConnectionSecretsMetadataEffect(orgId, env).pipe(
+    Effect.asVoid,
+    Effect.mapError(
+      (cause) =>
+        new AccountDeletionError({
+          reason: `failed to destroy Vault secrets for org ${orgId}: ${cause.reason}`,
+          cause,
+        })
+    )
+  );
+
+const appendOrgDeleteCompleteFileAuditEffect = (input: {
+  readonly orgId: string;
+  readonly recordId: string;
+  readonly auditChainPath: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Effect.Effect<void, AccountDeletionError> =>
+  Effect.gen(function* () {
+    const existingRaw = yield* Effect.tryPromise({
+      try: async () => {
+        try {
+          return await readFile(input.auditChainPath, "utf8");
+        } catch (err: unknown) {
+          if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+          throw err;
+        }
+      },
+      catch: (cause) =>
+        new AccountDeletionError({
+          reason: `failed to inspect local audit chain for org ${input.orgId}`,
+          cause,
+        }),
+    });
+    if (existingRaw === null) return;
+
+    const lines = existingRaw
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    let lastSeq = 0;
+    let lastHash = HASH_CHAIN_GENESIS;
+    for (const line of lines) {
+      try {
+        const parsed = JSON.parse(line) as {
+          id?: unknown;
+          entryId?: unknown;
+          action?: unknown;
+          seq?: unknown;
+          hash?: unknown;
+        };
+        if (
+          (parsed.id === input.recordId || parsed.entryId === input.recordId) &&
+          parsed.action === "org.delete_complete"
+        ) {
+          return;
+        }
+        if (typeof parsed.seq === "number" && typeof parsed.hash === "string") {
+          lastSeq = parsed.seq;
+          lastHash = parsed.hash;
+        }
+      } catch {
+        // Ignore unparseable lines here; verifier will flag corruption.
       }
-    },
-    catch: (cause) =>
-      new AccountDeletionError({
-        reason: `failed to destroy Vault secrets for org ${orgId}`,
-        cause,
-      }),
+    }
+
+    const key = yield* getOrCreateOrgAuditKeyEffect(input.orgId, input.env, {
+      allowCreateForDeleteComplete: true,
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new AccountDeletionError({
+            reason: `failed to resolve audit key for org.delete_complete (${input.orgId}): ${cause.reason}`,
+            cause,
+          })
+      )
+    );
+    const writtenAt = new Date().toISOString();
+    const sealed = sealEncryptedAuditChainRecord({
+      id: input.recordId,
+      orgId: input.orgId,
+      time: writtenAt.slice(11, 19),
+      action: "org.delete_complete",
+      tone: "danger",
+      // ZERO personal details on final deletion marker.
+      actor: "",
+      outcome: "",
+      writtenAt,
+      seq: lastSeq + 1,
+      prevHash: lastHash,
+      key,
+    });
+    yield* Effect.tryPromise({
+      try: async () => {
+        await mkdir(dirname(input.auditChainPath), { recursive: true });
+        await appendFile(input.auditChainPath, `${JSON.stringify(sealed)}\n`, {
+          encoding: "utf8",
+          flag: "a",
+        });
+      },
+      catch: (cause) =>
+        new AccountDeletionError({
+          reason: `failed to append org.delete_complete audit entry for org ${input.orgId}`,
+          cause,
+        }),
+    });
+  });
+
+const wipeOrgRootPreservingAuditChainIfPresentEffect = (
+  orgRoot: string,
+  env: NodeJS.ProcessEnv
+): Effect.Effect<void, AccountDeletionError> =>
+  Effect.gen(function* () {
+    const auditChainPath = join(orgRoot, "Dashboard", "audit-chain.jsonl");
+    const keepAuditFile = yield* Effect.tryPromise({
+      try: async () => {
+        if (stateDatabaseUrl(env)) return false;
+        try {
+          const info = await stat(auditChainPath);
+          return info.isFile();
+        } catch {
+          return false;
+        }
+      },
+      catch: (cause) =>
+        new AccountDeletionError({ reason: `failed to stat org data at ${orgRoot}`, cause }),
+    });
+
+    if (!keepAuditFile) {
+      yield* wipePathEffect(orgRoot);
+      return;
+    }
+
+    // Wipe every file and directory under orgRoot EXCEPT Dashboard/audit-chain.jsonl
+    // so the encrypted append-only local hash chain stays intact and verifiable.
+    yield* Effect.tryPromise({
+      try: async () => {
+        const entries = await readdir(orgRoot).catch((cause: unknown) => {
+          if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return [] as string[];
+          throw cause;
+        });
+        for (const name of entries) {
+          const child = join(orgRoot, name);
+          if (name !== "Dashboard") {
+            await rm(child, { recursive: true, force: false });
+            continue;
+          }
+          const dashEntries = await readdir(child).catch((cause: unknown) => {
+            if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return [] as string[];
+            throw cause;
+          });
+          for (const dashName of dashEntries) {
+            if (dashName === "audit-chain.jsonl") continue;
+            await rm(join(child, dashName), { recursive: true, force: false });
+          }
+        }
+      },
+      catch: (cause) =>
+        new AccountDeletionError({
+          reason: `failed to erase org data at ${orgRoot}`,
+          cause,
+        }),
+    });
   });
 
 const wipePathEffect = (absPath: string): Effect.Effect<void, AccountDeletionError> =>
@@ -196,6 +482,13 @@ const mayAutoDestroyOrg = (
 
 const jobScope = (job: AccountDeletionJob): AccountDeletionScope => job.scope ?? "account";
 
+export type DeleteAccountRegistryCoverage = {
+  readonly registryVersion: string;
+  readonly executedStoreIds: readonly string[];
+  readonly keptWithDisclosureIds: readonly string[];
+  readonly immutableTombstoneReplayIds: readonly string[];
+};
+
 export type DeleteAccountResult = {
   readonly jobId: string;
   readonly status: AccountDeletionJob["status"];
@@ -207,9 +500,92 @@ export type DeleteAccountResult = {
   /** Org home trees erased (formerly `vaultNotesErased`). */
   readonly orgHomesErased: number;
   readonly keysRevoked: number;
+  readonly runnersRevoked: number;
+  /** Per-computer local-copy wipe status (`"wiped"` | `"waiting to connect"`). */
+  readonly computers: readonly OrgComputerWipeStatus[];
+  readonly onlineComputersNotified: readonly {
+    readonly runnerId: string;
+    readonly label: string;
+  }[];
+  readonly offlineComputersNotifiedOnReconnect: readonly {
+    readonly runnerId: string;
+    readonly label: string;
+  }[];
+  readonly upstreamRevocationWarnings: readonly UpstreamOAuthRevocationWarning[];
   readonly steps: AccountDeletionJob["steps"];
   readonly wormWritten: boolean;
+  /** Canonical company data store registry coverage recorded for this deletion job (T35-2). */
+  readonly registryCoverage: DeleteAccountRegistryCoverage;
 };
+
+const STEP_RUNNERS_STORE_IDS = assertRegisteredCompanyDataStoreIds([
+  "state.org.runners",
+  "runner.customer_computer_files",
+  "state.sys.runner_pending_org_wipe",
+]);
+
+const STEP_OAUTH_STORE_IDS = assertRegisteredCompanyDataStoreIds(["ext.oauth_providers"]);
+
+const STEP_KEYS_STORE_IDS = assertRegisteredCompanyDataStoreIds([
+  "state.org.api_keys",
+  "state.sys.issued_api_key_orgs",
+]);
+
+const STEP_ORG_STORE_IDS = assertRegisteredCompanyDataStoreIds([
+  "state.org.org_credits",
+  "state.sys.identities",
+]);
+
+const STEP_STRIPE_STORE_IDS = assertRegisteredCompanyDataStoreIds(["ext.stripe_billing"]);
+
+const STEP_VAULT_STORE_IDS = assertRegisteredCompanyDataStoreIds([
+  "pg.clawql_state",
+  "pg.clawql_document_jobs",
+  "pg.clawql_document_staging",
+  "pg.pending_executions",
+  "pg.clawql_erasure_tombstones",
+  "obj.out_of_band_erasure_tombstones",
+  "obj.team_vault_sync_bucket",
+  "vault.hashicorp_connection_secrets",
+  "state.sys.org_registries",
+  "state.sys.terminal_cleanup_index",
+  "state.sys.runner_channel_watch",
+  "state.sys.automation_index",
+  "state.sys.credits_per_org_files",
+  "state.sys.payments_registries",
+  "state.sys.idp_archive",
+  "fs.memory_notes",
+  "fs.documents_originals",
+  "fs.documents_page_images",
+  "fs.documents_staging",
+  "fs.document_jobs_disk",
+  "fs.crypto_shred_keys_and_path_map",
+  "fs.local_sqlite_and_duckdb",
+  "fs.vault_connection_and_provider_secrets",
+  "fs.push_devices",
+  "fs.console_sessions_and_challenges",
+  "fs.automations_and_repos_and_acp",
+  "fs.pending_and_density_bags",
+  "fs.agent_checkpoints_and_workspaces",
+  ...COMPANY_DATA_REGISTRY.filter((e) => e.storageKind === "clawql_state_org").map((e) => e.id),
+]);
+
+const STEP_SUPABASE_STORE_IDS = assertRegisteredCompanyDataStoreIds(["ext.supabase_auth"]);
+
+function computeExecutedRegistryStoreIds(job: AccountDeletionJob): readonly string[] {
+  const executed: string[] = [];
+  if (job.steps.runners.status === "completed") executed.push(...STEP_RUNNERS_STORE_IDS);
+  if (job.steps.oauth.status === "completed") executed.push(...STEP_OAUTH_STORE_IDS);
+  if (job.steps.keys.status === "completed") executed.push(...STEP_KEYS_STORE_IDS);
+  if (job.steps.org.status === "completed") executed.push(...STEP_ORG_STORE_IDS);
+  if (job.steps.stripe.status === "completed") executed.push(...STEP_STRIPE_STORE_IDS);
+  if (job.steps.vault.status === "completed") executed.push(...STEP_VAULT_STORE_IDS);
+  if (job.steps.supabase.status === "completed") executed.push(...STEP_SUPABASE_STORE_IDS);
+  if (job.wormWritten) {
+    executed.push("pg.payments_audit_worm", "vault.hashicorp_audit_key", "pg.clawql_audit_chain");
+  }
+  return assertRegisteredCompanyDataStoreIds(executed);
+}
 
 /** Opaque API-facing ref — HMAC of the deletion job id, not of the user id (audit 3.06). */
 const deletionRefEffect = (jobId: string): Effect.Effect<string> =>
@@ -251,9 +627,25 @@ const stepEventForPatch = (
   }
 };
 
-const resultFromJobEffect = (job: AccountDeletionJob): Effect.Effect<DeleteAccountResult> =>
+const resultFromJobEffect = (
+  job: AccountDeletionJob,
+  env?: NodeJS.ProcessEnv,
+  scheduledOverride?: readonly ScheduledComputerWipe[]
+): Effect.Effect<DeleteAccountResult> =>
   Effect.gen(function* () {
     const deletionRef = yield* deletionRefEffect(job.jobId);
+    const orgCoverage = getRegistryCoverageForOrgDelete();
+    const scheduled = scheduledOverride ?? job.steps.runners.scheduledComputers ?? [];
+    const computers = yield* resolveOrgComputerWipeStatusesEffect({
+      computers: scheduled,
+      env: env ?? process.env,
+    });
+    const onlineComputersNotified = scheduled
+      .filter((c) => c.online)
+      .map((c) => ({ runnerId: c.runnerId, label: c.label ?? c.runnerId }));
+    const offlineComputersNotifiedOnReconnect = scheduled
+      .filter((c) => !c.online)
+      .map((c) => ({ runnerId: c.runnerId, label: c.label ?? c.runnerId }));
     return {
       jobId: job.jobId,
       status: job.status,
@@ -263,8 +655,19 @@ const resultFromJobEffect = (job: AccountDeletionJob): Effect.Effect<DeleteAccou
       supabaseUserDeleted: job.steps.supabase.supabaseUserDeleted === true,
       orgHomesErased: job.steps.vault.orgHomesErased ?? 0,
       keysRevoked: job.steps.keys.keysRevoked ?? 0,
+      runnersRevoked: job.steps.runners.runnersRevoked ?? 0,
+      computers,
+      onlineComputersNotified,
+      offlineComputersNotifiedOnReconnect,
+      upstreamRevocationWarnings: job.steps.oauth.upstreamRevocationWarnings ?? [],
       steps: job.steps,
       wormWritten: job.wormWritten,
+      registryCoverage: {
+        registryVersion: COMPANY_DATA_REGISTRY_VERSION,
+        executedStoreIds: computeExecutedRegistryStoreIds(job),
+        keptWithDisclosureIds: orgCoverage.keptWithDisclosureIds,
+        immutableTombstoneReplayIds: orgCoverage.immutableTombstoneReplayIds,
+      },
     } satisfies DeleteAccountResult;
   });
 
@@ -405,6 +808,139 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             if (revoked) keysRevoked += 1;
           }
           return keysRevoked;
+        });
+
+      const runRunners = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv) =>
+        Effect.gen(function* () {
+          if (stepDone(job.steps.runners)) return job;
+          if (job.orgIds.length === 0) {
+            const completedAt = yield* nowIsoEffect();
+            return yield* persist(
+              yield* patchStep(job, "runners", {
+                status: "skipped",
+                runnersRevoked: 0,
+                scheduledComputers: [],
+                completedAt,
+              })
+            );
+          }
+          const runnerEnv = env ?? process.env;
+          const previouslySaved = job.steps.runners.scheduledComputers ?? [];
+
+          // Phase 1 (#1961 follow-up): discover all paired computers across job.orgIds
+          // and persist the merged list onto the deletion job STRICTLY BEFORE writing
+          // pending wipes or revoking runners. If the server crashes after revoking
+          // computers and before marking the step complete, retry reads this persisted
+          // list instead of finding 0 non-revoked runners.
+          const discoveredByOrg = new Map<string, readonly ScheduledComputerWipe[]>();
+          const mergedDiscovered: ScheduledComputerWipe[] = [];
+          for (const orgId of job.orgIds) {
+            const existingForOrg = previouslySaved.filter(
+              (c) => !c.orgId || c.orgId === orgId || job.orgIds.length === 1
+            );
+            const discovered = yield* Effect.result(
+              discoverOrgRunnersForDeletionEffect({
+                orgId,
+                existing: existingForOrg,
+                env: runnerEnv,
+              })
+            );
+            if (discovered._tag === "Failure") {
+              const reason =
+                discovered.failure instanceof Error
+                  ? discovered.failure.message
+                  : String(discovered.failure);
+              return yield* failStep(job, "runners", reason);
+            }
+            discoveredByOrg.set(orgId, discovered.success);
+            mergedDiscovered.push(...discovered.success);
+          }
+
+          let currentJob = job;
+          if (mergedDiscovered.length > 0 || previouslySaved.length > 0) {
+            const updatedAt = yield* nowIsoEffect();
+            currentJob = yield* persist({
+              ...job,
+              updatedAt,
+              steps: {
+                ...job.steps,
+                runners: {
+                  ...job.steps.runners,
+                  scheduledComputers: mergedDiscovered,
+                },
+              },
+            });
+          }
+
+          // Phase 2: schedule pending wipes and revoke runners using the persisted list.
+          let runnersRevoked = 0;
+          const scheduledComputers: ScheduledComputerWipe[] = [];
+          for (const orgId of currentJob.orgIds) {
+            const res = yield* Effect.result(
+              scheduleAndRevokeOrgRunnersEffect({
+                orgId,
+                prediscoveredComputers: discoveredByOrg.get(orgId) ?? [],
+                env: runnerEnv,
+              })
+            );
+            if (res._tag === "Failure") {
+              const reason =
+                res.failure instanceof Error ? res.failure.message : String(res.failure);
+              return yield* failStep(currentJob, "runners", reason);
+            }
+            runnersRevoked += res.success.revokedCount;
+            scheduledComputers.push(...res.success.scheduledComputers);
+          }
+          const completedAt = yield* nowIsoEffect();
+          return yield* persist(
+            yield* patchStep(currentJob, "runners", {
+              status: "completed",
+              runnersRevoked,
+              scheduledComputers,
+              completedAt,
+            })
+          );
+        });
+
+      const runOAuth = (
+        job: AccountDeletionJob,
+        env?: NodeJS.ProcessEnv,
+        fetchImpl?: typeof fetch
+      ) =>
+        Effect.gen(function* () {
+          if (stepDone(job.steps.oauth)) return job;
+          if (job.orgIds.length === 0) {
+            const completedAt = yield* nowIsoEffect();
+            return yield* persist(
+              yield* patchStep(job, "oauth", {
+                status: "skipped",
+                oauthTokensRevoked: 0,
+                upstreamRevocationWarnings: [],
+                completedAt,
+              })
+            );
+          }
+          const stepEnv = env ?? process.env;
+          let oauthTokensRevoked = 0;
+          const warnings: UpstreamOAuthRevocationWarning[] = [];
+          for (const orgId of job.orgIds) {
+            const res = yield* revokeOrgUpstreamOAuthTokensBestEffortEffect({
+              orgId,
+              env: stepEnv,
+              fetchImpl,
+            });
+            oauthTokensRevoked += res.revokedCount;
+            warnings.push(...res.warnings);
+          }
+          const completedAt = yield* nowIsoEffect();
+          return yield* persist(
+            yield* patchStep(job, "oauth", {
+              status: "completed",
+              oauthTokensRevoked,
+              upstreamRevocationWarnings: warnings,
+              completedAt,
+            })
+          );
         });
 
       const runKeys = (job: AccountDeletionJob) =>
@@ -581,9 +1117,27 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           for (const orgId of job.orgIds) {
             const erased = yield* Effect.result(
               Effect.gen(function* () {
+                // T32 step 4: record the durable org erasure tombstone BEFORE wiping
+                // any org disk tree or Postgres state; fail closed if recording fails.
+                yield* recordErasedOrgTombstoneEffect({
+                  orgId,
+                  deletionRef: job.jobId,
+                  reason: "account_deletion",
+                  env: vaultEnv,
+                }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new AccountDeletionError({
+                        reason: `failed to record erasure tombstone for org ${orgId}: ${cause.reason}`,
+                        cause,
+                      })
+                  )
+                );
+
                 const orgRoot = yield* resolveOrgDataRootEffect({ orgId, env: vaultEnv });
-                // Fail closed: wipe the whole org home (notes, memory.db, managed stores).
-                yield* wipePathEffect(orgRoot);
+                // Fail closed: wipe the whole org home (notes, memory.db, managed stores),
+                // preserving an existing encrypted local audit-chain.jsonl in file mode.
+                yield* wipeOrgRootPreservingAuditChainIfPresentEffect(orgRoot, vaultEnv);
 
                 const agentsRoot = yield* resolveContainedOrgSubpathEffect({
                   home,
@@ -599,6 +1153,56 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 }).pipe(Effect.mapError(mapOrgIdPathError));
                 yield* wipePathEffect(networkRoot);
                 yield* destroyOrgVaultConnectionSecretsEffect(orgId, vaultEnv);
+                yield* Effect.tryPromise({
+                  try: () =>
+                    scrubDiskSystemStateForErasedOrg(home, orgId, {
+                      scrubSharedJson: !stateDatabaseUrl(vaultEnv),
+                    }),
+                  catch: (cause) =>
+                    new AccountDeletionError({
+                      reason: `failed to scrub disk system state for org ${orgId}`,
+                      cause,
+                    }),
+                });
+                yield* deletePendingExecutionsForOrgEffect({ orgId, env: vaultEnv }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new AccountDeletionError({
+                        reason: `failed to delete pending_executions for org ${orgId}: ${cause.reason}`,
+                        cause,
+                      })
+                  )
+                );
+                yield* deleteSyncBucketOrgPrefixEffect({ orgId, env: vaultEnv }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new AccountDeletionError({
+                        reason: `failed to wipe CLAWQL_SYNC_BUCKET prefix for org ${orgId}: ${cause.reason}`,
+                        cause,
+                      })
+                  )
+                );
+                // Best-effort NATS CLAWQL_EVENTS stream purge for the erased org (T35 step 9).
+                yield* purgeNatsOrgEventsBestEffortEffect({ orgId, env: vaultEnv });
+                // Clear Postgres org state rows (`clawql_state`, `clawql_document_jobs`,
+                // `clawql_document_staging`) plus org-owned system rows such as
+                // `Dashboard/agent-chat-terminal-cleanup-index/*`, `runner-channel-watch/*`,
+                // `idp-archive/<orgId>/*`, and root `Payments/*` org entries.
+                if (stateDatabaseUrl(vaultEnv)) {
+                  yield* Effect.tryPromise({
+                    try: async () => {
+                      await deletePostgresOrgStateRows({ orgId, env: vaultEnv });
+                      if (stateSystemDatabaseUrl(vaultEnv)) {
+                        await scrubPostgresSystemStateForErasedOrg(orgId, vaultEnv);
+                      }
+                    },
+                    catch: (cause) =>
+                      new AccountDeletionError({
+                        reason: `failed to delete Postgres state rows for org ${orgId}`,
+                        cause,
+                      }),
+                  });
+                }
               })
             );
             if (erased._tag === "Failure") {
@@ -658,8 +1262,9 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           );
         });
 
-      const finalize = (job: AccountDeletionJob) =>
+      const finalize = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv) =>
         Effect.gen(function* () {
+          const finalizeEnv = env ?? process.env;
           const systemsDone = yield* accountDeletionSystemsCompleteEffect(job);
           if (!systemsDone) {
             return yield* Effect.fail(
@@ -687,6 +1292,69 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             next = yield* persist({ ...next, identityDeleted: true, updatedAt });
           }
 
+          // T35-5 Deletion Order (crash-safe & idempotent):
+          // 1. All company data above has already been deleted.
+          // 2. Write the final zero-PII `org.delete_complete` audit entry (idempotent by recordId).
+          // 3. Write & confirm the durable company deletion record (clawql_erasure_tombstones +
+          //    out-of-band tombstones store) STRICTLY BEFORE destroying the Vault audit key so a
+          //    crash between key destruction and job completion NEVER allows a late server/gateway
+          //    write to recreate the key.
+          // 4. Destroy the company's Vault audit key and confirm metadata is gone (HTTP 404).
+          // Deletion reports success ONLY after Vault confirms every org key metadata is gone.
+          for (const orgId of next.orgIds) {
+            const recordId = `aud_org_delete_complete_${next.jobId}_${orgId}`;
+            if (stateDatabaseUrl(finalizeEnv)) {
+              yield* appendOrgDeleteCompleteAuditPostgresEffect({
+                orgId,
+                recordId,
+                env: finalizeEnv,
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new AccountDeletionError({
+                      reason: `failed to append org.delete_complete audit entry for org ${orgId}: ${cause.reason}`,
+                      cause,
+                    })
+                )
+              );
+            } else {
+              const orgRoot = yield* resolveOrgDataRootEffect({ orgId, env: finalizeEnv });
+              yield* appendOrgDeleteCompleteFileAuditEffect({
+                orgId,
+                recordId,
+                auditChainPath: join(orgRoot, "Dashboard", "audit-chain.jsonl"),
+                env: finalizeEnv,
+              });
+            }
+            yield* recordErasedOrgTombstoneEffect({
+              orgId,
+              deletionRef: next.jobId,
+              reason: "account_deletion",
+              env: finalizeEnv,
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({
+                    reason: `failed to confirm durable deletion record before key destruction for org ${orgId}: ${cause.reason}`,
+                    cause,
+                  })
+              )
+            );
+            yield* destroyOrgAuditKeyEffect(orgId, finalizeEnv).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({
+                    reason: `failed to destroy Vault audit key for org ${orgId}: ${cause.reason}`,
+                    cause,
+                  })
+              )
+            );
+          }
+
+          // Capture computer labels for the completion response BEFORE stripping
+          // them from the persisted completed job in `Auth/account-deletion-jobs.json`.
+          const scheduledWithLabels = next.steps.runners.scheduledComputers ?? [];
+
           if (!next.wormWritten) {
             yield* audit.appendEntry(
               buildAccountDeletedEntry({
@@ -701,27 +1369,41 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               _tag: "Complete",
             }).pipe(Effect.mapError(mapJobIllegal));
             const updatedAt = yield* nowIsoEffect();
-            next = yield* persist({
-              ...next,
-              wormWritten: true,
-              status: completed.status,
-              updatedAt,
-            });
+            // T35 Decision 7: once a deletion job is completed, scrub PII fields
+            // (stripeCustomerIds, supabaseSubjects, computer labels) and retain only opaque job metadata.
+            next = yield* persist(
+              stripCompletedJobScheduledComputerLabels({
+                ...next,
+                stripeCustomerIds: [],
+                supabaseSubjects: [],
+                wormWritten: true,
+                status: completed.status,
+                updatedAt,
+              })
+            );
           } else if (next.status !== "completed") {
             const completed = yield* transitionAccountDeletionJob(next.status, {
               _tag: "Complete",
             }).pipe(Effect.mapError(mapJobIllegal));
             const updatedAt = yield* nowIsoEffect();
-            next = yield* persist({ ...next, status: completed.status, updatedAt });
+            next = yield* persist(
+              stripCompletedJobScheduledComputerLabels({
+                ...next,
+                stripeCustomerIds: [],
+                supabaseSubjects: [],
+                status: completed.status,
+                updatedAt,
+              })
+            );
           }
 
-          return yield* resultFromJobEffect(next);
+          return yield* resultFromJobEffect(next, env, scheduledWithLabels);
         });
 
-      const runJob = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv) =>
+      const runJob = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv, fetchImpl?: typeof fetch) =>
         Effect.gen(function* () {
           if (job.status === "completed" && job.wormWritten) {
-            return yield* resultFromJobEffect(job);
+            return yield* resultFromJobEffect(job, env);
           }
           let current = job;
           if (job.status !== "completed") {
@@ -738,13 +1420,15 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             }
           }
           for (const step of ACCOUNT_DELETION_STEPS) {
-            if (step === "keys") current = yield* runKeys(current);
+            if (step === "runners") current = yield* runRunners(current, env);
+            else if (step === "oauth") current = yield* runOAuth(current, env, fetchImpl);
+            else if (step === "keys") current = yield* runKeys(current);
             else if (step === "org") current = yield* runOrg(current);
             else if (step === "stripe") current = yield* runStripe(current);
             else if (step === "vault") current = yield* runVault(current, env);
             else current = yield* runSupabase(current, env);
           }
-          return yield* finalize(current);
+          return yield* finalize(current, env);
         });
 
       const loadUser = (userId: string) =>
@@ -857,6 +1541,8 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             if (listedAsBillingAdmin && !hasMembershipEntry) {
               return yield* Effect.fail(
                 new AccountDeletionError({
+                  code: "sole_billing_admin",
+                  orgIds: [org.orgId],
                   reason: `cannot delete account while listed as billing admin of org ${org.orgId} without a membership record; transfer billing admin or delete the organization first`,
                 })
               );
@@ -874,7 +1560,9 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             ) {
               return yield* Effect.fail(
                 new AccountDeletionError({
-                  reason: `cannot delete account while sole billing admin of org ${org.orgId} with other active members; transfer billing admin or delete the organization first`,
+                  code: "sole_billing_admin",
+                  orgIds: [org.orgId],
+                  reason: `cannot delete account while sole billing admin of org ${org.orgId} with other active members; promote another billing admin first (transfer billing admin) or delete the organization first`,
                 })
               );
             }
@@ -909,6 +1597,19 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             input.scope === "org"
               ? yield* snapshotOrgTargets(input.clawqlUserId, input.orgId!)
               : yield* snapshotAccountTargets(input.clawqlUserId);
+          if (
+            input.scope === "account" &&
+            input.requireSoleOrgConfirmation === true &&
+            snap.orgIds.length > 0
+          ) {
+            return yield* Effect.fail(
+              new AccountDeletionError({
+                code: "sole_member_company_confirmation_required",
+                orgIds: snap.orgIds,
+                reason: `You are the only member of organization(s) ${snap.orgIds.join(", ")}. Confirm deleting the company together with your account (confirmSoleOrgDeletion: true), or delete the organization first so no orphaned company is left behind.`,
+              })
+            );
+          }
           const jobId = yield* generateAccountDeletionJobIdEffect();
           const now = yield* nowIsoEffect();
           const steps = yield* emptyAccountDeletionStepsEffect();
@@ -947,7 +1648,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
                 new AccountDeletionError({ reason: "unknown deletion job" })
               );
             }
-            return yield* runJob(existing, input.env);
+            return yield* runJob(existing, input.env, input.fetchImpl);
           }
 
           const userId = input.clawqlUserId?.trim();
@@ -967,7 +1668,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               clawqlUserId: userId,
               scope: input.scope,
             }));
-          return yield* runJob(job, input.env);
+          return yield* runJob(job, input.env, input.fetchImpl);
         });
 
       const deleteAccount = (input: DeleteAccountInput) => {

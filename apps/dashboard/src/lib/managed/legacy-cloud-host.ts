@@ -19,6 +19,7 @@ export const KNOWN_CONSOLE_PAGES = new Set([
   "/connections",
   "/console/audit",
   "/devices",
+  "/documents",
   "/gateway",
   "/invite",
   "/local-inference",

@@ -108,7 +108,9 @@ import {
   prepareDiffLines,
   type AgentChatDiffLayout,
 } from "@/lib/managed/agent-chat-diff-view";
+import { defaultSaveMemoryTitle } from "@/lib/managed/agent-chat-sources-view";
 import {
+  acceptManagedAgentChatGitConfig,
   addManagedAgentChatRepository,
   archiveManagedAgentChatSession,
   createManagedAgentChatGuestLink,
@@ -124,8 +126,12 @@ import {
   revokeManagedAgentChatGuestLink,
   requestManagedAgentChatPullRequest,
   watchManagedAgentChatPullRequest,
+  previewRevertManagedAgentChatTurn,
   revertManagedAgentChatTurn,
+  saveManagedAgentChatToMemory,
   sendManagedAgentChat,
+  setManagedAgentChatMemoryEnabled,
+  uploadManagedMemoryFile,
   fetchManagedPairedComputers,
   stopManagedAgentChat,
   type ManagedAgentChatActivity,
@@ -147,7 +153,11 @@ import { AgentChatSidePanes } from "@/components/managed/agent-chat/AgentChatSid
 import { AgentChatThreadList } from "@/components/managed/agent-chat/AgentChatThreadList";
 import {
   AgentChatPageModelProvider,
+  type AgentChatAttachment,
   type AgentChatPageModel,
+  type AgentChatPendingConfirm,
+  type AgentChatSavedMemoryNotice,
+  type AgentChatSaveMemoryDraft,
 } from "@/components/managed/agent-chat/model";
 
 function mergeStreamRows<T extends { readonly id: string }>(
@@ -197,6 +207,17 @@ export function AgentChatPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [partialReply, setPartialReply] = useState<string | null>(null);
   const [streamLive, setStreamLive] = useState(false);
+  const [newThreadMemoryEnabled, setNewThreadMemoryEnabled] = useState(true);
+  const [saveMemoryDraft, setSaveMemoryDraft] = useState<AgentChatSaveMemoryDraft>(null);
+  const [savedMemoryNotice, setSavedMemoryNotice] = useState<AgentChatSavedMemoryNotice>(null);
+  const [attachments, setAttachments] = useState<AgentChatAttachment[]>(() => {
+    if (typeof window === "undefined") return [];
+    const params = new URLSearchParams(window.location.search);
+    const notePath = params.get("attachNote")?.trim() ?? "";
+    if (!notePath) return [];
+    const filename = params.get("attachName")?.trim() || notePath.split("/").pop() || "Document";
+    return [{ id: `doc_${notePath}`, filename, status: "ready", notePath }];
+  });
   const [partialSessionId, setPartialSessionId] = useState<string | null>(null);
   if (partialSessionId !== selectedId) {
     setPartialSessionId(selectedId);
@@ -210,7 +231,10 @@ export function AgentChatPage() {
   const [computers, setComputers] = useState<readonly ManagedPairedComputer[]>([]);
   const [runnerId, setRunnerId] = useState("");
   const [projectId, setProjectId] = useState("");
-  const [composingNew, setComposingNew] = useState(false);
+  const [composingNew, setComposingNew] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return Boolean(new URLSearchParams(window.location.search).get("attachNote")?.trim());
+  });
   const [openChange, setOpenChange] = useState<string | null>(null);
   const [checkpointView, setCheckpointView] = useState<string | "latest">("latest");
   const [diffScope, setDiffScope] = useState<ManagedAgentChatDiffScope>("turn");
@@ -229,11 +253,7 @@ export function AgentChatPage() {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [sessionQuery, setSessionQuery] = useState("");
-  const [pendingConfirm, setPendingConfirm] = useState<null | {
-    readonly kind: "archive" | "delete" | "revert";
-    readonly sessionId: string;
-    readonly message: string;
-  }>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<AgentChatPendingConfirm>(null);
   const [diffComments, setDiffComments] = useState<Record<string, string>>({});
   const [rerunPrompt, setRerunPrompt] = useState<string | null>(null);
   const [pane, setPane] = useState<"changes" | "files" | "terminal" | "preview">("changes");
@@ -480,6 +500,11 @@ export function AgentChatPage() {
               update.pendingPermission === undefined
                 ? session.pendingPermission
                 : ((update.pendingPermission as typeof session.pendingPermission) ?? null),
+            pendingGitConfigChange:
+              update.pendingGitConfigChange === undefined
+                ? session.pendingGitConfigChange
+                : ((update.pendingGitConfigChange as typeof session.pendingGitConfigChange) ??
+                  null),
             activity,
             messages,
           };
@@ -681,6 +706,104 @@ export function AgentChatPage() {
     }
   }
 
+  async function onToggleMemory(enabled: boolean) {
+    if (!selected) {
+      setNewThreadMemoryEnabled(enabled);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await setManagedAgentChatMemoryEnabled({
+        sessionId: selected.id,
+        memoryEnabled: enabled,
+      });
+      setSessions((prev) => [res.session, ...prev.filter((row) => row.id !== res.session.id)]);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update memory setting");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onOpenSaveToMemory(message: ManagedAgentChatSession["messages"][number]) {
+    if (!selected) return;
+    setSavedMemoryNotice(null);
+    setSaveMemoryDraft({
+      sessionId: selected.id,
+      title: defaultSaveMemoryTitle(message.text, selected.title),
+      content: message.text,
+      visibility: "private",
+      localOnly: selected.localOnly === true,
+    });
+  }
+
+  async function onConfirmSaveToMemory() {
+    if (!saveMemoryDraft) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await saveManagedAgentChatToMemory({
+        sessionId: saveMemoryDraft.sessionId,
+        title: saveMemoryDraft.title,
+        content: saveMemoryDraft.content,
+        visibility: saveMemoryDraft.visibility,
+      });
+      setSaveMemoryDraft(null);
+      setSavedMemoryNotice({
+        path: saved.path,
+        title: saved.title,
+        localOnly: saved.localOnly,
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not save note to memory");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onAttachFiles(files: readonly File[]) {
+    if (files.length === 0) return;
+    setError(null);
+    for (const file of files) {
+      const id = `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      setAttachments((prev) => [
+        ...prev,
+        { id, filename: file.name || "document", status: "uploading" },
+      ]);
+      try {
+        setAttachments((prev) =>
+          prev.map((row) => (row.id === id ? { ...row, status: "reading" } : row))
+        );
+        const uploaded = await uploadManagedMemoryFile(file, "private");
+        setAttachments((prev) =>
+          prev.map((row) =>
+            row.id === id
+              ? {
+                  ...row,
+                  status: "ready",
+                  notePath: uploaded.notePath,
+                  notice: uploaded.notice,
+                  needsTextRecognition: uploaded.needsTextRecognition,
+                }
+              : row
+          )
+        );
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Could not attach this file.";
+        setAttachments((prev) =>
+          prev.map((row) => (row.id === id ? { ...row, status: "failed", error: message } : row))
+        );
+      }
+    }
+  }
+
+  function onRemoveAttachment(id: string) {
+    setAttachments((prev) => prev.filter((row) => row.id !== id));
+  }
+
+  const attachmentsReady = attachments.every((row) => row.status === "ready");
+
   const boundProviderId =
     selected?.providerId && !composingNew && !changeAgent ? selected.providerId : providerId;
   const selectedProvider = providers.find((provider) => provider.id === boundProviderId) ?? null;
@@ -727,6 +850,7 @@ export function AgentChatPage() {
     boundProviderId &&
     boundModelId &&
     selectedProvider &&
+    attachmentsReady &&
     (!needsRepository || repositoryReady) &&
     (hostExecution || !codingAgentSelected || !composingNew || Boolean(runnerId))
   );
@@ -739,6 +863,9 @@ export function AgentChatPage() {
     setBusy(true);
     setError(null);
     try {
+      const attachedNotePaths = attachments
+        .filter((row) => row.status === "ready" && row.notePath)
+        .map((row) => row.notePath!);
       const res = await sendManagedAgentChat({
         prompt,
         sessionId: composingNew ? undefined : selected?.id,
@@ -755,7 +882,10 @@ export function AgentChatPage() {
         repositoryId: composingNew && repositoryReady ? repoId : null,
         runnerId: hostExecution ? null : runnerId || selected?.runnerId || null,
         projectId: hostExecution ? null : projectId || selected?.projectId || null,
+        ...(attachedNotePaths.length > 0 ? { attachedNotePaths } : {}),
+        ...(composingNew || !selected ? { memoryEnabled: newThreadMemoryEnabled } : {}),
       });
+      setAttachments([]);
       let session = res.session;
       if (res.browserComplete) {
         localCompleteInFlight.current = session.id;
@@ -818,34 +948,38 @@ export function AgentChatPage() {
     const checkpointRef =
       checkpointView !== "latest" ? checkpointView : selected.checkpointRef?.trim() || null;
     if (!checkpointRef) {
-      setError("Select a turn checkpoint to revert.");
+      setError("Select a turn checkpoint to rewind.");
       return;
     }
-    const notRestorable = changes.filter(
-      (change) => change.kind === "binary" || change.kind === "too_large"
-    );
-    const preview = notRestorable
-      .slice(0, 5)
-      .map((change) => `• ${change.path} (${change.kind})`)
-      .join("\n");
-    const confirmLines = [
-      "Revert text changes for this turn?",
-      "Only text files at or under 64 KB are restored. Binary and oversized files keep their post-turn contents.",
-    ];
-    if (notRestorable.length > 0) {
-      confirmLines.push(
-        "",
-        `${notRestorable.length} path${notRestorable.length === 1 ? "" : "s"} not restorable:`,
-        preview,
-        notRestorable.length > 5 ? `…and ${notRestorable.length - 5} more` : ""
-      );
-    }
-    if (pendingConfirm?.kind !== "revert" || pendingConfirm.sessionId !== selected.id) {
-      setPendingConfirm({
-        kind: "revert",
-        sessionId: selected.id,
-        message: confirmLines.filter(Boolean).join(" "),
-      });
+    if (
+      pendingConfirm?.kind !== "revert" ||
+      pendingConfirm.sessionId !== selected.id ||
+      pendingConfirm.checkpointRef !== checkpointRef
+    ) {
+      setBusy(true);
+      setError(null);
+      try {
+        const { preview } = await previewRevertManagedAgentChatTurn({
+          sessionId: selected.id,
+          checkpointRef,
+        });
+        const fileSummary =
+          preview.files.length > 0
+            ? `Rewind to checkpoint ${checkpointRef}? This will update ${preview.files.length} file${preview.files.length === 1 ? "" : "s"}:`
+            : `Rewind to checkpoint ${checkpointRef}? No worktree files will change; earlier messages after this point will be removed.`;
+        setPendingConfirm({
+          kind: "revert",
+          sessionId: selected.id,
+          checkpointRef,
+          message: fileSummary,
+          files: preview.files,
+          warning: preview.warning,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not preview rewind");
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     setPendingConfirm(null);
@@ -868,7 +1002,7 @@ export function AgentChatPage() {
         .find((message) => message.role === "operator");
       setRerunPrompt(lastUser?.text ?? null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not revert the turn");
+      setError(err instanceof Error ? err.message : "Could not rewind the turn");
     } finally {
       setBusy(false);
     }
@@ -899,6 +1033,32 @@ export function AgentChatPage() {
       notifyManagedReviewChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not record the decision");
+      if (session?.id) void reload(session.id).catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onAcceptGitConfig() {
+    const pending = selected?.pendingGitConfigChange;
+    if (!selected || !pending || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await acceptManagedAgentChatGitConfig({
+        sessionId: selected.id,
+        expectedConfigHash: pending.pendingConfigHash,
+      });
+      setSessions((prev) =>
+        sortAgentChatSessionsByAttention([
+          res.session,
+          ...prev.filter((session) => session.id !== res.session.id),
+        ])
+      );
+      setSelectedId(res.session.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not accept git config change");
+      void reload(selected.id).catch(() => undefined);
     } finally {
       setBusy(false);
     }
@@ -918,6 +1078,7 @@ export function AgentChatPage() {
       notifyManagedReviewChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not park pull request approval");
+      void reload(selected.id).catch(() => undefined);
     } finally {
       setBusy(false);
     }
@@ -1092,6 +1253,20 @@ export function AgentChatPage() {
     onSend,
     onStop,
     onDecide,
+    onAcceptGitConfig,
+    newThreadMemoryEnabled,
+    setNewThreadMemoryEnabled,
+    onToggleMemory,
+    saveMemoryDraft,
+    setSaveMemoryDraft,
+    savedMemoryNotice,
+    setSavedMemoryNotice,
+    onOpenSaveToMemory,
+    onConfirmSaveToMemory,
+    attachments,
+    attachmentsReady,
+    onAttachFiles,
+    onRemoveAttachment,
   };
 
   return (
@@ -1155,7 +1330,17 @@ export function AgentChatPage() {
                   ["preview", "Browser"],
                 ] as const
               )
-                .filter(([id]) => hostExecution || id === "changes")
+                .filter(([id]) => {
+                  if (hostExecution || id === "changes") return true;
+                  const threadRunner = selected?.runnerId
+                    ? (computers.find((row) => row.id === selected.runnerId) ?? null)
+                    : null;
+                  if (!threadRunner?.mine) return false;
+                  if (id === "files") return threadRunner.capabilities?.files === true;
+                  if (id === "terminal") return threadRunner.capabilities?.terminal === true;
+                  if (id === "preview") return threadRunner.capabilities?.preview === true;
+                  return false;
+                })
                 .map(([id, label]) => (
                   <Button
                     key={id}

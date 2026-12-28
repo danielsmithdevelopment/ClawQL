@@ -23,6 +23,9 @@ export type AgentChatPostBody = {
   fullName?: string;
   defaultRef?: string;
   title?: string;
+  branch?: string;
+  base?: string;
+  body?: string;
   setupCommand?: string | null;
   checkCommand?: string | null;
   includePaths?: unknown;
@@ -34,13 +37,21 @@ export type AgentChatPostBody = {
   kind?: "setup" | "check" | "shell";
   path?: string;
   content?: string;
+  /** Optimistic concurrency hash from when the file was opened (T42). */
+  ifMatchContentHash?: string;
+  /** SHA-256 hash of the pending local git config snapshot shown to the thread owner (T11). */
+  expectedConfigHash?: string;
   previewUrl?: string;
   browserAction?: string;
+  target?: "browser" | "dev_server" | "all";
+  expectedCommandHash?: string;
   url?: string;
   port?: number;
   input?: Record<string, unknown>;
   x?: number;
   y?: number;
+  width?: number;
+  height?: number;
   frameWidth?: number;
   frameHeight?: number;
   runnerLabel?: string;
@@ -57,6 +68,10 @@ export type AgentChatPostBody = {
   expiresAt?: string;
   ttlHours?: number;
   linkId?: string;
+  memoryEnabled?: boolean;
+  visibility?: "private" | "org";
+  /** T16: vault note paths of documents attached in the composer. */
+  attachedNotePaths?: readonly string[];
 };
 
 export type AgentChatOrgAuth = Extract<

@@ -50,6 +50,11 @@ export async function startSupabaseStub(): Promise<SupabaseStub> {
       res.end(JSON.stringify(user));
       return;
     }
+    if (req.method === "DELETE" && url.pathname.startsWith("/auth/v1/admin/users/")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({}));
+      return;
+    }
     await readBody(req);
     res.writeHead(404, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "not found" }));

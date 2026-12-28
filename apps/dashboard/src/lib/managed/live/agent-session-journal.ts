@@ -4,11 +4,14 @@
  * Schema version 2: nullable governance / audit / checkpoint fields for parallel tracks.
  */
 import { randomBytes } from "node:crypto";
+import { readdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
   AGENT_SESSION_THREAD_KIND,
   decryptAgentSessionThread,
+  deleteJsonObjectFile,
+  deletePostgresJsonObject,
   encryptAgentSessionThread,
   isSafeAgentSessionId,
   listPostgresJsonStatePaths,
@@ -18,6 +21,7 @@ import {
   relativeStatePath,
   resolveStateHome,
   shouldUsePostgresJsonState,
+  stateSystemDatabaseUrl,
   updateJsonObject,
 } from "clawql-core";
 import { Effect } from "effect";
@@ -50,6 +54,7 @@ export type TurnSource = {
   readonly notePath: string;
   readonly title: string;
   readonly page: number | null;
+  readonly location?: string | null;
   readonly snippet: string;
 };
 
@@ -101,6 +106,9 @@ export type AgentChatQueuedPrompt = {
   readonly id: string;
   readonly text: string;
   readonly at: string;
+  /** User id of the person who queued this message; null on legacy rows (searches org notes only). */
+  readonly senderUserId?: string | null;
+  readonly senderIsAdmin?: boolean;
 };
 
 /** Canonical session lifecycle for attention sorting (Track E). */
@@ -221,6 +229,19 @@ export type AgentChatPendingPermission = {
   readonly delivery?: "sent" | "applied" | null;
 };
 
+export type AgentChatPendingGitConfigSetting = {
+  readonly key: string;
+  readonly before: string | null;
+  readonly after: string | null;
+};
+
+export type AgentChatPendingGitConfigChange = {
+  readonly reason: string;
+  readonly pendingConfigHash: string;
+  readonly changedSettings: readonly AgentChatPendingGitConfigSetting[];
+  readonly detectedAt: string;
+};
+
 export type AgentChatBrowserCapture = {
   readonly id: string;
   readonly at: string;
@@ -228,6 +249,9 @@ export type AgentChatBrowserCapture = {
   readonly selector: string;
   readonly html: string;
   readonly css: string;
+  readonly mimeType?: "image/png" | "image/jpeg";
+  readonly filename?: string;
+  readonly dataUrl?: string;
   readonly pngBase64: string;
 };
 
@@ -296,12 +320,18 @@ export type AgentChatSession = {
   readonly localOnly?: boolean;
   /** T43: thread used a private note or document. Guest links are refused. */
   readonly usedPrivateNote?: boolean;
+  /** T15: whether memory recall runs on turns in this thread. Defaults to true. */
+  readonly memoryEnabled?: boolean;
   /** Last runner event applied to this thread. Old sessions load as 0. */
   readonly runnerEventSeq?: number;
   /** T14: where the cloud-model key came from. Launch records `"org"` only. */
   readonly keySource?: "org" | null;
   /** Set when Stop is requested so any dashboard replica can cancel an in-flight cloud turn. */
   readonly turnStopRequestedAt?: string | null;
+  /** T15 step 5: sources for an in-flight async turn (mesh local handoff or remote runner) until the reply lands. */
+  readonly pendingTurnSources?: readonly TurnSource[] | null;
+  /** T11 safe-git: pending local git config change awaiting explicit thread-owner acceptance. */
+  readonly pendingGitConfigChange?: AgentChatPendingGitConfigChange | null;
 };
 
 type JournalFile = {
@@ -374,6 +404,21 @@ function normalizeBrowserCapture(raw: unknown): AgentChatBrowserCapture | null {
   const row = raw as Record<string, unknown>;
   if (typeof row.id !== "string" || !row.id) return null;
   if (typeof row.html !== "string") return null;
+  const mimeType: "image/png" | "image/jpeg" =
+    row.mimeType === "image/jpeg" ? "image/jpeg" : "image/png";
+  const pngBase64 = typeof row.pngBase64 === "string" ? row.pngBase64 : "";
+  const filename =
+    typeof row.filename === "string" && row.filename.trim()
+      ? row.filename.trim()
+      : mimeType === "image/jpeg"
+        ? "preview-capture.jpg"
+        : "preview-capture.png";
+  const dataUrl =
+    typeof row.dataUrl === "string" && row.dataUrl.startsWith("data:image/")
+      ? row.dataUrl
+      : pngBase64
+        ? `data:${mimeType};base64,${pngBase64}`
+        : undefined;
   return {
     id: row.id,
     at: typeof row.at === "string" && row.at ? row.at : nowIso(),
@@ -381,7 +426,10 @@ function normalizeBrowserCapture(raw: unknown): AgentChatBrowserCapture | null {
     selector: typeof row.selector === "string" ? row.selector : "",
     html: row.html,
     css: typeof row.css === "string" ? row.css : "",
-    pngBase64: typeof row.pngBase64 === "string" ? row.pngBase64 : "",
+    mimeType,
+    filename,
+    ...(dataUrl ? { dataUrl } : {}),
+    pngBase64,
   };
 }
 
@@ -509,10 +557,13 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
         .filter((prompt) => prompt && typeof prompt === "object")
         .map((prompt) => {
           const item = prompt as Record<string, unknown>;
+          const senderUserId = normalizeOptionalString(item.senderUserId);
           return {
             id: typeof item.id === "string" && item.id ? item.id : newId("q"),
             text: typeof item.text === "string" ? item.text : "",
             at: typeof item.at === "string" && item.at ? item.at : nowIso(),
+            ...(senderUserId ? { senderUserId } : {}),
+            ...(item.senderIsAdmin === true ? { senderIsAdmin: true } : {}),
           };
         })
     : [];
@@ -570,12 +621,43 @@ export function normalizeAgentChatSession(raw: unknown): AgentChatSession {
     projectId: normalizeOptionalString(row.projectId),
     localOnly: row.localOnly === true,
     usedPrivateNote: row.usedPrivateNote === true,
+    memoryEnabled: row.memoryEnabled !== false,
     runnerEventSeq:
       typeof row.runnerEventSeq === "number" && Number.isFinite(row.runnerEventSeq)
         ? row.runnerEventSeq
         : 0,
     keySource: row.keySource === "org" ? "org" : null,
     turnStopRequestedAt: normalizeOptionalString(row.turnStopRequestedAt),
+    pendingTurnSources: normalizeTurnSources(row.pendingTurnSources) ?? null,
+    pendingGitConfigChange: normalizePendingGitConfigChange(row.pendingGitConfigChange),
+  };
+}
+
+function normalizePendingGitConfigChange(raw: unknown): AgentChatPendingGitConfigChange | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  const pendingConfigHash =
+    typeof row.pendingConfigHash === "string" ? row.pendingConfigHash.trim() : "";
+  if (!pendingConfigHash) return null;
+  const changedSettings: AgentChatPendingGitConfigSetting[] = [];
+  if (Array.isArray(row.changedSettings)) {
+    for (const item of row.changedSettings) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const entry = item as Record<string, unknown>;
+      if (typeof entry.key !== "string" || !entry.key.trim()) continue;
+      changedSettings.push({
+        key: entry.key.trim(),
+        before: typeof entry.before === "string" ? entry.before : null,
+        after: typeof entry.after === "string" ? entry.after : null,
+      });
+    }
+  }
+  return {
+    reason: typeof row.reason === "string" ? row.reason : "Local git config changed.",
+    pendingConfigHash,
+    changedSettings,
+    detectedAt:
+      typeof row.detectedAt === "string" && row.detectedAt.trim() ? row.detectedAt : nowIso(),
   };
 }
 
@@ -826,9 +908,7 @@ async function listRunnerHostedQueuedDrainSessions(
     if (!row) continue;
     if (!runnerQueuedDrainRowLooksEligible(row, target)) continue;
     const session = normalizeAgentChatSession(
-      typeof row.encryptedSecrets === "string"
-        ? decryptAgentSessionThread(row, orgId, env)
-        : row
+      typeof row.encryptedSecrets === "string" ? decryptAgentSessionThread(row, orgId, env) : row
     );
     if (
       !isAgentChatSessionListed(session, {
@@ -982,6 +1062,130 @@ export const mutateAgentChatJournalEffect = <A>(input: {
     });
   });
 
+/**
+ * Permanently remove a thread record (`Dashboard/agent-sessions/<sessionId>.json`)
+ * and its index entry in `Dashboard/agent-sessions.json` (both Postgres and file
+ * mode) once its 30-day soft-delete retention window has elapsed (T35 Decision 8).
+ */
+export const hardDeleteAgentChatSessionEffect = (input: {
+  readonly sessionId: string;
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<boolean, Error> =>
+  Effect.gen(function* () {
+    if (!isSafeAgentSessionId(input.sessionId)) return false;
+    const path = yield* resolveAgentSessionJournalPathEffect({
+      orgId: input.orgId,
+      env: input.env,
+    });
+    const env = journalEnv(input.env);
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const threadPath = threadPathFor(path, input.sessionId);
+        if (shouldUsePostgresJsonState(path, env)) {
+          const deletedRow = await deletePostgresJsonObject(threadPath, env);
+          // Review Fix 7: perform any legacy `Dashboard/agent-sessions.json` index
+          // filtering atomically inside `updateJsonObject` (using the live `current`
+          // row under lock/CAS) so concurrent thread writes are never lost.
+          const existingIndex = await readJsonObjectFile(path, env);
+          if (existingIndex) {
+            await updateJsonObject(
+              path,
+              (current) => {
+                if (!current) return { version: AGENT_CHAT_JOURNAL_VERSION, sessions: [] };
+                const nextIndex: Record<string, unknown> = { ...current };
+                if (Array.isArray(current.sessions)) {
+                  nextIndex.sessions = current.sessions.filter((entry) => {
+                    if (!entry || typeof entry !== "object") return true;
+                    return (entry as { id?: unknown }).id !== input.sessionId;
+                  });
+                }
+                if (Array.isArray(current.sessionIds)) {
+                  nextIndex.sessionIds = current.sessionIds.filter((id) => id !== input.sessionId);
+                }
+                return nextIndex;
+              },
+              env
+            );
+          }
+          await rm(threadPath, { force: true }).catch(() => undefined);
+          return deletedRow;
+        }
+
+        // File mode: filter `Dashboard/agent-sessions.json` atomically inside `updateJsonObject`.
+        let existedInIndex = false;
+        const existingFileIndex = await readJsonObjectFile(path, env);
+        if (existingFileIndex) {
+          await updateJsonObject(
+            path,
+            (current) => {
+              existedInIndex = false;
+              if (!current || !Array.isArray(current.sessions)) {
+                return current ?? { version: AGENT_CHAT_JOURNAL_VERSION, sessions: [] };
+              }
+              const remaining = current.sessions.filter((entry) => {
+                if (!entry || typeof entry !== "object") return true;
+                return (entry as { id?: unknown }).id !== input.sessionId;
+              });
+              existedInIndex = remaining.length !== current.sessions.length;
+              return {
+                ...current,
+                version: AGENT_CHAT_JOURNAL_VERSION,
+                sessions: remaining,
+              };
+            },
+            env
+          );
+        }
+        const deletedThreadFile = await deleteJsonObjectFile(threadPath, env);
+        return existedInIndex || deletedThreadFile;
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+/** Enumerate org IDs (or `null` for root single-tenant) that currently have agent session state. */
+export const listOrgsWithAgentSessionsEffect = (input?: {
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<readonly (string | null)[], Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const env = journalEnv(input?.env);
+      const home = resolveStateHome(env);
+      const found = new Set<string | null>();
+      if (stateSystemDatabaseUrl(env) && shouldUsePostgresJsonState(join(home, "Dashboard", "agent-sessions.json"), env)) {
+        const rels = await listPostgresJsonStatePaths(env);
+        for (const rel of rels) {
+          const orgMatch = /^orgs\/([^/]+)\/Dashboard\/agent-sessions(?:\.json|\/[^/]+\.json)$/.exec(
+            rel
+          );
+          if (orgMatch?.[1]) {
+            found.add(orgMatch[1]);
+          } else if (/^Dashboard\/agent-sessions(?:\.json|\/[^/]+\.json)$/.test(rel)) {
+            found.add(null);
+          }
+        }
+        return [...found];
+      }
+      // File mode: scan `$CLAWQL_HOME/orgs/*` and root `$CLAWQL_HOME`.
+      try {
+        const orgEntries = await readdir(join(home, "orgs"));
+        for (const org of orgEntries) {
+          if (org && !org.startsWith(".")) found.add(org);
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      }
+      const rootJournal = await readJsonObjectFile(
+        join(home, "Dashboard", "agent-sessions.json"),
+        env
+      ).catch(() => null);
+      if (rootJournal) found.add(null);
+      return [...found];
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+
 export function createAgentChatSession(input: {
   readonly title: string;
   readonly codingAgent: string | null;
@@ -991,6 +1195,7 @@ export function createAgentChatSession(input: {
   readonly repository?: AgentChatRepositoryBinding | null;
   readonly createdByUserId?: string | null;
   readonly parentSessionId?: string | null;
+  readonly memoryEnabled?: boolean;
 }): AgentChatSession {
   const at = nowIso();
   return {
@@ -1030,8 +1235,10 @@ export function createAgentChatSession(input: {
     projectId: null,
     localOnly: false,
     usedPrivateNote: false,
+    memoryEnabled: input.memoryEnabled !== false,
     keySource: null,
     turnStopRequestedAt: null,
+    pendingTurnSources: null,
   };
 }
 
@@ -1072,13 +1279,18 @@ export function appendAgentChatActivity(
 export function appendAgentChatMessage(
   session: AgentChatSession,
   role: AgentChatMessageRole,
-  text: string
+  text: string,
+  options?: { readonly sources?: readonly TurnSource[] }
 ): AgentChatSession {
   const at = nowIso();
+  const sources = options?.sources && options.sources.length > 0 ? [...options.sources] : undefined;
   return {
     ...session,
     updatedAt: at,
-    messages: [...session.messages, { id: newId("msg"), role, text, at }],
+    messages: [
+      ...session.messages,
+      { id: newId("msg"), role, text, at, ...(sources ? { sources } : {}) },
+    ],
   };
 }
 

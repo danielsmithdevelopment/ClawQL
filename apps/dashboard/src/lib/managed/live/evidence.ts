@@ -1,6 +1,5 @@
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 
 import { readManagedDataSource } from "@/lib/managed/data-source";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -27,36 +26,18 @@ const resolveEvidencePathEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
+function parseEvidence(parsed: Record<string, unknown> | null): ManagedEvidenceAttachment[] {
+  if (!parsed) return [];
+  const raw = parsed as { attachments?: ManagedEvidenceAttachment[] };
+  return Array.isArray(raw.attachments) ? [...raw.attachments] : [];
+}
+
 const readEvidenceFileEffect = (
   path: string,
+  env: NodeJS.ProcessEnv,
 ): Effect.Effect<ManagedEvidenceAttachment[], Error> =>
   Effect.tryPromise({
-    try: async () => {
-      try {
-        const raw = await readFile(path, "utf8");
-        const parsed = JSON.parse(raw) as { attachments?: ManagedEvidenceAttachment[] };
-        return Array.isArray(parsed.attachments) ? parsed.attachments : [];
-      } catch (e: unknown) {
-        if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-        throw e;
-      }
-    },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-  });
-
-const writeEvidenceFileEffect = (
-  path: string,
-  attachments: readonly ManagedEvidenceAttachment[],
-): Effect.Effect<void, Error> =>
-  Effect.tryPromise({
-    try: async () => {
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(
-        path,
-        `${JSON.stringify({ version: 1, attachments }, null, 2)}\n`,
-        "utf8",
-      );
-    },
+    try: async () => parseEvidence(await readJsonObjectFile(path, env)),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
@@ -80,7 +61,7 @@ export const listManagedEvidenceEffect = (input: {
       };
     }
     const path = yield* resolveEvidencePathEffect({ orgId: input.orgId, env });
-    const all = yield* readEvidenceFileEffect(path);
+    const all = yield* readEvidenceFileEffect(path, env);
     return {
       attachments: all.filter((a) => a.reviewId === input.reviewId),
       source: "live" as const,
@@ -105,9 +86,19 @@ export const addManagedEvidenceEffect = (input: {
       return yield* Effect.fail(new Error("id, reviewId, and uri required"));
     }
     const path = yield* resolveEvidencePathEffect({ orgId: input.orgId, env });
-    const existing = yield* readEvidenceFileEffect(path);
-    const next = [att, ...existing.filter((a) => a.id !== att.id)];
-    yield* writeEvidenceFileEffect(path, next);
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (parsed) => {
+            const existing = parseEvidence(parsed);
+            const next = [att, ...existing.filter((a) => a.id !== att.id)];
+            return { version: 1, attachments: next };
+          },
+          env,
+        ),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     return { attachment: att, source: "live" as const };
   });
 
@@ -123,13 +114,23 @@ export const removeManagedEvidenceEffect = (input: {
       return yield* Effect.fail(new Error("Evidence remove disabled while CLAWQL_MANAGED_DATA_SOURCE=fixture"));
     }
     const path = yield* resolveEvidencePathEffect({ orgId: input.orgId, env });
-    const existing = yield* readEvidenceFileEffect(path);
-    const next = existing.filter(
-      (a) => !(a.reviewId === input.reviewId && a.id === input.attachmentId),
-    );
-    if (next.length === existing.length) {
-      return yield* Effect.fail(new Error("attachment_not_found"));
-    }
-    yield* writeEvidenceFileEffect(path, next);
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (parsed) => {
+            const existing = parseEvidence(parsed);
+            const next = existing.filter(
+              (a) => !(a.reviewId === input.reviewId && a.id === input.attachmentId),
+            );
+            if (next.length === existing.length) {
+              throw new Error("attachment_not_found");
+            }
+            return { version: 1, attachments: next };
+          },
+          env,
+        ),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     return { ok: true as const, source: "live" as const };
   });

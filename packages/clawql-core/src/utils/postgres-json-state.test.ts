@@ -196,6 +196,69 @@ describe("postgres json state path helpers", () => {
       )
     ).toBe(true);
     expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/Dashboard/agent-chat-control-results/ctrl_0123456789abcdef.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-control-results/ctrl_0123456789abcdef.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-control-results/sub/ctrl_1.json",
+        env
+      )
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Dashboard/agent-chat-terminals/acs_1.json", env)
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-terminals/acs_1.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-terminals/sub/acs_1.json",
+        env
+      )
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-terminal-chunks/acs_1/pty_1_1.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-terminal-chunks/acs_1/nested/pty_1_1.json",
+        env
+      )
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-terminal-cleanup/acs_1.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/Dashboard/agent-chat-terminal-cleanup-index/acs_1.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/agent-chat-terminal-cleanup/sub/acs_1.json",
+        env
+      )
+    ).toBe(false);
+    expect(
       shouldUsePostgresJsonState("/home/clawql/Payments/credits-balances/org_a.json", env)
     ).toBe(true);
     expect(
@@ -217,11 +280,63 @@ describe("postgres json state path helpers", () => {
         env
       )
     ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/support-impersonation.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/support-impersonation-audit.json",
+        env
+      )
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/managed-audit-runtime.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/Dashboard/runner-channel-watch/rnr_0123456789abcdef.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Dashboard/runner-channel-watch.json", env)
+    ).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Dashboard/rate-limit/org-export.json", env)
+    ).toBe(false);
+    expect(shouldUsePostgresJsonState("/home/clawql/Web/webhook-rate-limit.json", env)).toBe(false);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Connections/secrets-generation.json", env)
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/orgs/org-a/Connections/secrets-generation.json", env)
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/org-exports/exp_abc123.json",
+        env
+      )
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState("/home/clawql/Dashboard/org-exports/exp_abc123.json", env)
+    ).toBe(true);
     expect(shouldUsePostgresJsonState("/home/clawql/notes.json", env)).toBe(false);
     expect(shouldUsePostgresJsonState("/home/clawql/orgs/org-a/store.json", env)).toBe(false);
     expect(
       shouldUsePostgresJsonState("/home/clawql/Dashboard/console-sessions/user.json", env)
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      shouldUsePostgresJsonState(
+        "/home/clawql/orgs/org-a/Dashboard/console-sessions/user.json",
+        env
+      )
+    ).toBe(true);
     expect(shouldUsePostgresJsonState("/home/clawql/Dashboard/pi-agent/models.json", env)).toBe(
       false
     );

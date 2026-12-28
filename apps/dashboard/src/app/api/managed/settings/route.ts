@@ -38,6 +38,7 @@ export async function POST(req: Request) {
     idleTimeoutMinutes?: number;
     maxSessionMinutes?: number;
     agentChatRequireOrgVaultCredentials?: boolean;
+    auditLogRetentionDays?: number | null;
   };
 
   try {
@@ -51,6 +52,7 @@ export async function POST(req: Request) {
           idleTimeoutMinutes: body.idleTimeoutMinutes,
           maxSessionMinutes: body.maxSessionMinutes,
           agentChatRequireOrgVaultCredentials: body.agentChatRequireOrgVaultCredentials,
+          auditLogRetentionDays: body.auditLogRetentionDays,
         },
       })
     );

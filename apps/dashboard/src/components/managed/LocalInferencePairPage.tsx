@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { PageChrome } from "@/components/managed/PageChrome";
+import { PageErrorState, PageLoadingState } from "@/components/managed/PageState";
 import { Button } from "@/components/ui/button";
 import {
   consumeManagedLocalInferencePairing,
@@ -62,21 +63,27 @@ export function LocalInferencePairPage() {
       title="Pair this phone"
       description={
         httpsUrl
-          ? "This phone already knows the organization and endpoint. Join the tailnet, verify the node from this device, then add Ontologiql Cloud to the home screen."
+          ? "This phone already knows the organization and endpoint. Join the tailnet, verify the computer from this device, then add Ontologiql Cloud to the home screen."
           : pairingFailed
             ? recovery
             : "Opening the pairing code from the computer."
       }
     >
       {!token ? (
-        <p className="mb-3 text-sm text-destructive" data-testid="local-inference-pair-error">
-          Pair phone: this page needs a pairing code from the computer.
-        </p>
+        <PageErrorState
+          title="Missing pairing code"
+          detail="This page needs a pairing code from the computer."
+          nextStep={recovery}
+          testId="local-inference-pair-error"
+        />
       ) : null}
       {error ? (
-        <p className="mb-3 text-sm text-destructive" data-testid="local-inference-pair-error">
-          {error}
-        </p>
+        <PageErrorState
+          title="Pairing failed"
+          detail={error}
+          nextStep={recovery}
+          testId="local-inference-pair-error"
+        />
       ) : null}
       {diagnosis ? (
         <p className="mb-3 text-sm text-amber-800" data-testid="local-inference-pair-diagnosis">
@@ -88,8 +95,8 @@ export function LocalInferencePairPage() {
         <div className="grid gap-4">
           <section className="rounded-xl bg-card p-4 ring-1 ring-foreground/10">
             <h2 className="text-sm font-medium">Endpoint</h2>
-            <p className="mt-2 text-sm" data-testid="local-inference-pair-endpoint">
-              {state?.pairedNodeName || state?.nodeName || "node"} · {httpsUrl}
+            <p className="mt-2 break-all text-sm" data-testid="local-inference-pair-endpoint">
+              {state?.pairedNodeName || state?.nodeName || "computer"} · {httpsUrl}
             </p>
           </section>
 
@@ -141,7 +148,7 @@ export function LocalInferencePairPage() {
             <h2 className="text-sm font-medium">Verify from this phone</h2>
             <p className="mt-2 text-xs text-muted-foreground">
               The phone result is the real one. This report is an attestation from the joined
-              device. The hosted console does not poll the node.
+              device. The hosted console does not poll the computer.
             </p>
             <Button
               type="button"
@@ -232,7 +239,7 @@ export function LocalInferencePairPage() {
           </section>
         </div>
       ) : token && !error ? (
-        <p className="text-sm text-muted-foreground">Reading the pairing token…</p>
+        <PageLoadingState label="Reading the pairing code…" testId="local-inference-pair-loading" />
       ) : null}
     </PageChrome>
   );

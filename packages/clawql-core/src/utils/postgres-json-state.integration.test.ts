@@ -11,21 +11,49 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  deleteJsonObjectFile,
   readJsonObjectFile,
+  takeJsonObjectFile,
   updateJsonObject,
   writeJsonObjectFileAtomic,
 } from "./atomic-json-file.js";
+import { decryptConnectionSecret, encryptConnectionSecret } from "./connection-secrets-crypto.js";
 import {
   acquireStatePostgresTestLock,
+  appendPostgresAuditChainRecord,
   bootstrapStateSchemaAsAdmin,
+  consumePostgresRateLimit,
+  hashRateLimitBucketKey,
+  deleteExpiredControlResultRows,
+  deleteExpiredPostgresJsonObjectsByPrefix,
+  deletePostgresJsonObjectsByPrefix,
   dropStateTableForTests,
+  hasActivePostgresDocumentJobForHash,
+  listPostgresJsonObjectsByPaths,
+  listPostgresJsonObjectsByPathsCallCountForTests,
+  listPostgresJsonObjectsByPathsRowCountForTests,
+  listPostgresJsonObjectsByPrefix,
+  listPostgresJsonObjectsByPrefixCallCountForTests,
   listPostgresJsonStatePaths,
+  listPostgresJsonStatePathsCallCountForTests,
+  loadPostgresAuditChainRecords,
+  pruneExpiredPostgresRateLimits,
   queryStateAsRoleForTests,
+  readPostgresAuditChainTip,
   releaseStatePostgresTestLock,
+  resetListPostgresJsonObjectsByPathsStatsForTests,
+  resetListPostgresJsonObjectsByPrefixCallCountForTests,
+  resetListPostgresJsonStatePathsCallCountForTests,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
   truncateStateTableForTests,
+  upsertPostgresDocumentJob,
 } from "./postgres-json-state.js";
+import {
+  bumpConnectionSecretsGenerationState,
+  readConnectionSecretsGeneration,
+} from "./connection-secrets-generation.js";
+import { sealHashChainRecord, verifyHashChain } from "../hash-chain/index.js";
 import { hashJsonObject, migrateJsonStateFromFiles } from "./state-migrate.js";
 
 const dbUrl = stateDatabaseUrl();
@@ -1448,6 +1476,807 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
         if (prevKey === undefined) delete process.env.CLAWQL_STATE_HOME;
         else process.env.CLAWQL_STATE_HOME = prevKey;
       }
+    });
+  });
+
+  it("writes encrypted control result on Server A, stores ciphertext only, Server B reads+decrypts, second read returns null", async () => {
+    await withHome(async (homeA) => {
+      const homeB = await mkdtemp(join(tmpdir(), "clawql-state-ctrl-b-"));
+      const prevHome = process.env.CLAWQL_HOME;
+      const prevStateHome = process.env.CLAWQL_STATE_HOME;
+      const prevKey = process.env.CLAWQL_CONNECTION_SECRETS_KEY;
+      process.env.CLAWQL_STATE_HOME = "shared-control-results-cluster";
+      process.env.CLAWQL_CONNECTION_SECRETS_KEY = "c".repeat(64);
+      const orgId = "org-ctrl";
+      const requestId = "ctrl_0123456789abcdef";
+      const plaintextFileContent = "SECRET_WORKSPACE_FILE_CONTENT_TWO_SERVER_9911";
+      const aad = { orgId, accountId: `agent-chat-control-result:${requestId}` };
+      try {
+        const pathA = join(
+          homeA,
+          "orgs",
+          orgId,
+          "Dashboard",
+          "agent-chat-control-results",
+          `${requestId}.json`
+        );
+        const pathB = join(
+          homeB,
+          "orgs",
+          orgId,
+          "Dashboard",
+          "agent-chat-control-results",
+          `${requestId}.json`
+        );
+        const encrypted = encryptConnectionSecret(
+          JSON.stringify({
+            ok: true,
+            error: null,
+            payloadJson: JSON.stringify({ path: "src/app.ts", content: plaintextFileContent }),
+          }),
+          process.env,
+          aad
+        );
+        await writeJsonObjectFileAtomic(pathA, {
+          version: 1,
+          kind: "agent-chat-control-result",
+          requestId,
+          runnerId: "rnr_0123456789abcdef",
+          at: new Date().toISOString(),
+          encryptedResult: encrypted,
+        });
+
+        // Postgres must contain ciphertext only — never plaintext file content.
+        const rawRows = await queryStateAsRoleForTests({
+          role: "tenant",
+          orgId,
+          sql: `SELECT path, body FROM clawql_state WHERE path = $1`,
+          params: [`orgs/${orgId}/Dashboard/agent-chat-control-results/${requestId}.json`],
+        });
+        expect(rawRows.rows).toHaveLength(1);
+        const rawJson = JSON.stringify(rawRows.rows[0]);
+        expect(rawJson).toContain("clawql-conn-v1:");
+        expect(rawJson).not.toContain(plaintextFileContent);
+
+        // Server B on a completely separate disk reads, decrypts, and deletes the row.
+        process.env.CLAWQL_HOME = homeB;
+        const consumed = await takeJsonObjectFile(pathB);
+        expect(consumed).not.toBeNull();
+        expect(typeof consumed?.encryptedResult).toBe("string");
+        const decrypted = JSON.parse(
+          decryptConnectionSecret(consumed!.encryptedResult as string, process.env, aad)
+        ) as { ok: boolean; payloadJson: string };
+        expect(decrypted.ok).toBe(true);
+        expect(decrypted.payloadJson).toContain(plaintextFileContent);
+
+        // Second read returns null (deleted once read).
+        expect(await takeJsonObjectFile(pathB)).toBeNull();
+        expect(await readJsonObjectFile(pathB)).toBeNull();
+        expect(await deleteJsonObjectFile(pathB)).toBe(false);
+
+        const afterRows = await queryStateAsRoleForTests({
+          role: "tenant",
+          orgId,
+          sql: `SELECT path FROM clawql_state WHERE path = $1`,
+          params: [`orgs/${orgId}/Dashboard/agent-chat-control-results/${requestId}.json`],
+        });
+        expect(afterRows.rows).toHaveLength(0);
+
+        // Unread results older than 5 minutes are deleted by prefix sweep, while fresh ones stay.
+        process.env.CLAWQL_HOME = homeA;
+        const expiredId = "ctrl_expired01234567";
+        const freshId = "ctrl_fresh0123456789";
+        const now = new Date("2026-12-26T16:10:00.000Z");
+        await writeJsonObjectFileAtomic(
+          join(
+            homeA,
+            "orgs",
+            orgId,
+            "Dashboard",
+            "agent-chat-control-results",
+            `${expiredId}.json`
+          ),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: expiredId,
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:00:00.000Z",
+            expiresAt: "2026-12-26T16:05:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        await writeJsonObjectFileAtomic(
+          join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", `${freshId}.json`),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: freshId,
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:09:00.000Z",
+            expiresAt: "2026-12-26T16:14:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        const deleted = await deleteExpiredPostgresJsonObjectsByPrefix({
+          orgId,
+          pathPrefix: `orgs/${orgId}/Dashboard/agent-chat-control-results/`,
+          nowIso: now.toISOString(),
+        });
+        expect(deleted).toBe(1);
+        expect(
+          await readJsonObjectFile(
+            join(
+              homeA,
+              "orgs",
+              orgId,
+              "Dashboard",
+              "agent-chat-control-results",
+              `${expiredId}.json`
+            )
+          )
+        ).toBeNull();
+        expect(
+          await readJsonObjectFile(
+            join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", `${freshId}.json`)
+          )
+        ).not.toBeNull();
+
+        // Cross-org prefix+expiry sweep deletes expired control-result rows across orgs + host
+        // without calling listPostgresJsonStatePaths and without touching non-expired or other stores.
+        const orgB = "org-ctrl-b";
+        await writeJsonObjectFileAtomic(
+          join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", "ctrl_exp_a.json"),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: "ctrl_exp_a",
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:00:00.000Z",
+            expiresAt: "2026-12-26T16:05:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        await writeJsonObjectFileAtomic(
+          join(homeA, "orgs", orgB, "Dashboard", "agent-chat-control-results", "ctrl_exp_b.json"),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: "ctrl_exp_b",
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:00:00.000Z",
+            expiresAt: "2026-12-26T16:05:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        await writeJsonObjectFileAtomic(
+          join(homeA, "Dashboard", "agent-chat-control-results", "ctrl_exp_host.json"),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: "ctrl_exp_host",
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:00:00.000Z",
+            expiresAt: "2026-12-26T16:05:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        await writeJsonObjectFileAtomic(
+          join(homeA, "orgs", orgB, "Dashboard", "agent-chat-control-results", "ctrl_fresh_b.json"),
+          {
+            version: 1,
+            kind: "agent-chat-control-result",
+            requestId: "ctrl_fresh_b",
+            runnerId: "rnr_0123456789abcdef",
+            at: "2026-12-26T16:09:00.000Z",
+            expiresAt: "2026-12-26T16:14:00.000Z",
+            encryptedResult: encrypted,
+          }
+        );
+        // Other store rows that happen to carry an expired `expiresAt` must NEVER be deleted.
+        await writeJsonObjectFileAtomic(join(homeA, "orgs", orgId, "Dashboard", "settings.json"), {
+          keep: true,
+          expiresAt: "2026-12-26T16:01:00.000Z",
+        });
+
+        resetListPostgresJsonStatePathsCallCountForTests();
+        const sweptCount = await deleteExpiredControlResultRows({
+          nowIso: now.toISOString(),
+        });
+        expect(sweptCount).toBe(3);
+        expect(listPostgresJsonStatePathsCallCountForTests()).toBe(0);
+
+        expect(
+          await readJsonObjectFile(
+            join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", "ctrl_exp_a.json")
+          )
+        ).toBeNull();
+        expect(
+          await readJsonObjectFile(
+            join(homeA, "orgs", orgB, "Dashboard", "agent-chat-control-results", "ctrl_exp_b.json")
+          )
+        ).toBeNull();
+        expect(
+          await readJsonObjectFile(
+            join(homeA, "Dashboard", "agent-chat-control-results", "ctrl_exp_host.json")
+          )
+        ).toBeNull();
+        expect(
+          await readJsonObjectFile(
+            join(homeA, "orgs", orgId, "Dashboard", "agent-chat-control-results", `${freshId}.json`)
+          )
+        ).not.toBeNull();
+        expect(
+          await readJsonObjectFile(
+            join(
+              homeA,
+              "orgs",
+              orgB,
+              "Dashboard",
+              "agent-chat-control-results",
+              "ctrl_fresh_b.json"
+            )
+          )
+        ).not.toBeNull();
+        expect(
+          await readJsonObjectFile(join(homeA, "orgs", orgId, "Dashboard", "settings.json"))
+        ).toEqual({
+          keep: true,
+          expiresAt: "2026-12-26T16:01:00.000Z",
+        });
+
+        // Tenant app login cannot call clawql_delete_expired_control_results directly.
+        await expect(
+          queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: `SELECT clawql_delete_expired_control_results($1, $2)`,
+            params: [process.env.CLAWQL_STATE_HOME, now.toISOString()],
+          })
+        ).rejects.toMatchObject({
+          reason: expect.stringMatching(/permission denied/i),
+        });
+      } finally {
+        if (prevHome === undefined) delete process.env.CLAWQL_HOME;
+        else process.env.CLAWQL_HOME = prevHome;
+        if (prevStateHome === undefined) delete process.env.CLAWQL_STATE_HOME;
+        else process.env.CLAWQL_STATE_HOME = prevStateHome;
+        if (prevKey === undefined) delete process.env.CLAWQL_CONNECTION_SECRETS_KEY;
+        else process.env.CLAWQL_CONNECTION_SECRETS_KEY = prevKey;
+      }
+    });
+  });
+
+  it("enforces tenant RLS, append-only grants/triggers, and linear concurrent appends on clawql_audit_chain", async () => {
+    await withHome(async () => {
+      const env = { ...process.env, CLAWQL_STATE_HOME: "audit-chain-rls-cluster" };
+      const sealEntry = (orgId: string, id: string, outcome: string) =>
+        appendPostgresAuditChainRecord({
+          orgId,
+          recordId: id,
+          env,
+          seal: (prev) =>
+            sealHashChainRecord(
+              {
+                id,
+                orgId,
+                time: "12:00:00",
+                actor: "tester@example.com",
+                action: "audit.test",
+                outcome,
+                tone: "ok",
+                writtenAt: new Date().toISOString(),
+              },
+              prev.seq + 1,
+              prev.hash
+            ),
+        });
+
+      await Promise.all([
+        ...Array.from({ length: 8 }, (_, i) => sealEntry("org-audit-a", `a_${i}`, `val-${i}`)),
+        sealEntry("org-audit-b", "b_0", "other-tenant"),
+      ]);
+
+      // Idempotent retry returns the original sealed record without duplicating.
+      const firstA = (await loadPostgresAuditChainRecords({ orgId: "org-audit-a", env }))[0]!;
+      const retried = await appendPostgresAuditChainRecord({
+        orgId: "org-audit-a",
+        recordId: String(firstA.id),
+        retry: true,
+        env,
+        seal: (prev) =>
+          sealHashChainRecord(
+            {
+              id: String(firstA.id),
+              orgId: "org-audit-a",
+              time: "12:00:00",
+              actor: "tester@example.com",
+              action: "audit.test",
+              outcome: "should-not-insert",
+              tone: "ok",
+              writtenAt: new Date().toISOString(),
+            },
+            prev.seq + 1,
+            prev.hash
+          ),
+      });
+      expect(retried.seq).toBe(firstA.seq);
+      expect(retried.hash).toBe(firstA.hash);
+
+      const chainA = await loadPostgresAuditChainRecords({ orgId: "org-audit-a", env });
+      expect(chainA).toHaveLength(8);
+      const verifiedA = verifyHashChain(
+        chainA as unknown as ReadonlyArray<
+          Record<string, unknown> & { seq: number; prev_hash: string; hash: string }
+        >,
+        { requireGenesis: true }
+      );
+      expect(verifiedA.ok).toBe(true);
+      const tipA = await readPostgresAuditChainTip({ orgId: "org-audit-a", env });
+      expect(tipA.seq).toBe(8);
+      expect(tipA.hash).toBe(verifiedA.head_hash);
+
+      // Tenant RLS: org-audit-a cannot read org-audit-b rows; login without org sees none.
+      const rowsForA = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-audit-a",
+        sql: "SELECT org_id, seq FROM clawql_audit_chain ORDER BY seq",
+        env,
+      });
+      expect(rowsForA.rows).toHaveLength(8);
+      expect(rowsForA.rows.every((r) => (r as { org_id: string }).org_id === "org-audit-a")).toBe(
+        true
+      );
+      const rowsNoOrg = await queryStateAsRoleForTests({
+        role: "login",
+        sql: "SELECT org_id FROM clawql_audit_chain",
+        env,
+      });
+      expect(rowsNoOrg.rows).toEqual([]);
+
+      // Least-privilege: tenant role cannot UPDATE or DELETE rows.
+      await expect(
+        queryStateAsRoleForTests({
+          role: "tenant",
+          orgId: "org-audit-a",
+          sql: "UPDATE clawql_audit_chain SET hash = 'tampered' WHERE seq = 1",
+          env,
+        })
+      ).rejects.toMatchObject({ reason: expect.stringMatching(/permission denied/i) });
+      await expect(
+        queryStateAsRoleForTests({
+          role: "tenant",
+          orgId: "org-audit-a",
+          sql: "DELETE FROM clawql_audit_chain WHERE seq = 1",
+          env,
+        })
+      ).rejects.toMatchObject({ reason: expect.stringMatching(/permission denied/i) });
+
+      // Append-only triggers block UPDATE and DELETE even for the table owner (admin).
+      const adminUrl = process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim();
+      expect(adminUrl).toBeTruthy();
+      const { Client } = await import("pg");
+      const admin = new Client({ connectionString: adminUrl });
+      await admin.connect();
+      try {
+        await expect(
+          admin.query(
+            "UPDATE clawql_audit_chain SET hash = 'tampered' WHERE org_id = 'org-audit-a'"
+          )
+        ).rejects.toThrow(/append-only/i);
+        await expect(
+          admin.query("DELETE FROM clawql_audit_chain WHERE org_id = 'org-audit-a'")
+        ).rejects.toThrow(/append-only/i);
+      } finally {
+        await admin.end();
+      }
+    });
+  });
+
+  it("shares monotonic connection-secrets generation across distinct disks with zero secrets in Postgres", async () => {
+    await withHome(async (homeA) => {
+      const homeB = await mkdtemp(join(tmpdir(), "clawql-gen-home-b-"));
+      const clusterKey = "shared-conn-gen-cluster";
+      const envA = { ...process.env, CLAWQL_HOME: homeA, CLAWQL_STATE_HOME: clusterKey };
+      const envB = { ...process.env, CLAWQL_HOME: homeB, CLAWQL_STATE_HOME: clusterKey };
+      const orgHomeA = join(homeA, "orgs", "org-gen");
+      const orgHomeB = join(homeB, "orgs", "org-gen");
+
+      expect(await readConnectionSecretsGeneration({ orgHome: orgHomeB, env: envB })).toBe(0);
+      const first = await bumpConnectionSecretsGenerationState({ orgHome: orgHomeA, env: envA });
+      expect(first.generation).toBe(1);
+      expect(await readConnectionSecretsGeneration({ orgHome: orgHomeB, env: envB })).toBe(1);
+
+      const second = await bumpConnectionSecretsGenerationState({ orgHome: orgHomeB, env: envB });
+      expect(second.generation).toBe(2);
+      expect(await readConnectionSecretsGeneration({ orgHome: orgHomeA, env: envA })).toBe(2);
+
+      const raw = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: "org-gen",
+        sql: "SELECT path, body FROM clawql_state WHERE home = $1 AND path = $2",
+        params: [clusterKey, "orgs/org-gen/Connections/secrets-generation.json"],
+        env: envA,
+      });
+      expect(raw.rows).toHaveLength(1);
+      const body = (raw.rows[0] as { body: Record<string, unknown> }).body;
+      expect(Object.keys(body).sort()).toEqual(["generation", "updatedAt", "version"]);
+      expect(body.version).toBe(1);
+      expect(body.generation).toBe(2);
+    });
+  });
+
+  it("enforces atomic per-key increments, window resets, expiry pruning, and system-only RLS on clawql_rate_limits", async () => {
+    await withHome(async () => {
+      const env = { ...process.env, CLAWQL_STATE_HOME: "rate-limit-rls-cluster" };
+      const t0 = 1_760_000_000_000;
+
+      // 8 concurrent hits against limit=3 -> strictly counts 1..8, exactly 3 allowed and 5 denied.
+      const results = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          consumePostgresRateLimit({
+            scope: "console:org-export:user",
+            bucketKey: "user-race",
+            windowMs: 60_000,
+            limit: 3,
+            nowMs: t0,
+            env,
+          })
+        )
+      );
+      expect(results.map((r) => r.count).sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(results.filter((r) => r.allowed)).toHaveLength(3);
+      expect(results.filter((r) => !r.allowed)).toHaveLength(5);
+
+      // Independent bucket keys do not collide.
+      const other = await consumePostgresRateLimit({
+        scope: "console:org-export:user",
+        bucketKey: "user-other",
+        windowMs: 60_000,
+        limit: 3,
+        nowMs: t0,
+        env,
+      });
+      expect(other).toMatchObject({ allowed: true, count: 1, windowStartMs: t0 });
+
+      // Window expiry resets count atomically to 1.
+      const reset = await consumePostgresRateLimit({
+        scope: "console:org-export:user",
+        bucketKey: "user-race",
+        windowMs: 60_000,
+        limit: 3,
+        nowMs: t0 + 60_000,
+        env,
+      });
+      expect(reset).toMatchObject({ allowed: true, count: 1, windowStartMs: t0 + 60_000 });
+
+      // Expired rows are pruned cleanly.
+      const pruned = await pruneExpiredPostgresRateLimits({ nowMs: t0 + 120_000, env });
+      expect(pruned).toBe(2);
+
+      // Least-privilege: tenant role cannot read or write clawql_rate_limits.
+      await expect(
+        queryStateAsRoleForTests({
+          role: "tenant",
+          orgId: "org-a",
+          sql: "SELECT * FROM clawql_rate_limits",
+          env,
+        })
+      ).rejects.toMatchObject({ reason: expect.stringMatching(/permission denied/i) });
+
+      // Keyed HMAC bucket keys store zero plaintext email or IP in clawql_rate_limits.
+      const hmacEnv = {
+        ...env,
+        CLAWQL_RATE_LIMIT_HMAC_SECRET: "pg-test-hmac-secret-0123456789abcdef",
+      };
+      const rawEmail = "secret.alice@company.example";
+      const rawIp = "198.51.100.77";
+      const hashedKeys = [
+        {
+          scope: "auth:pw-fail:pair",
+          key: hashRateLimitBucketKey(`pair:${rawEmail}|${rawIp}`, hmacEnv),
+        },
+        { scope: "auth:pw-fail:email", key: hashRateLimitBucketKey(`email:${rawEmail}`, hmacEnv) },
+        { scope: "auth:pw-fail:ip", key: hashRateLimitBucketKey(`ip:${rawIp}`, hmacEnv) },
+        { scope: "console:auth-login:ip", key: hashRateLimitBucketKey(`ip:${rawIp}`, hmacEnv) },
+        {
+          scope: "console:auth-magic:user",
+          key: hashRateLimitBucketKey(`email:${rawEmail}`, hmacEnv),
+        },
+        {
+          scope: "console:auth-reset:user",
+          key: hashRateLimitBucketKey(`email:${rawEmail}`, hmacEnv),
+        },
+      ];
+      for (const item of hashedKeys) {
+        await consumePostgresRateLimit({
+          scope: item.scope,
+          bucketKey: item.key,
+          windowMs: 15 * 60_000,
+          limit: 5,
+          nowMs: t0 + 200_000,
+          env: hmacEnv,
+        });
+      }
+      const storedResult = await queryStateAsRoleForTests({
+        role: "system",
+        sql: "SELECT scope, bucket_key FROM clawql_rate_limits WHERE home = $1",
+        params: ["rate-limit-rls-cluster"],
+        env: hmacEnv,
+      });
+      const storedRows = storedResult.rows as Array<{ scope: string; bucket_key: string }>;
+      expect(storedRows.length).toBe(hashedKeys.length);
+      for (const row of storedRows) {
+        expect(row.bucket_key).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
+        expect(row.bucket_key).not.toContain(rawEmail);
+        expect(row.bucket_key).not.toContain(rawIp);
+      }
+    });
+  });
+
+  it("listPostgresJsonObjectsByPrefix and deletePostgresJsonObjectsByPrefix batch read and delete under tenant RLS", async () => {
+    await withHome(async (home) => {
+      const env = process.env;
+      const orgA = "org-prefix-a";
+      const orgB = "org-prefix-b";
+      for (let seq = 1; seq <= 6; seq += 1) {
+        await writeJsonObjectFileAtomic(
+          join(
+            home,
+            "orgs",
+            orgA,
+            "Dashboard",
+            "agent-chat-terminal-chunks",
+            "acs_batch",
+            `pty_1_${seq}.json`
+          ),
+          { seq, kind: "agent-chat-terminal-chunk", data: `chunk-${seq}` },
+          { env }
+        );
+      }
+      // Sibling session in same org and same session id in another org must not leak or be deleted.
+      await writeJsonObjectFileAtomic(
+        join(
+          home,
+          "orgs",
+          orgA,
+          "Dashboard",
+          "agent-chat-terminal-chunks",
+          "acs_other",
+          "pty_1_1.json"
+        ),
+        { seq: 1, kind: "agent-chat-terminal-chunk", data: "other-session" },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(
+          home,
+          "orgs",
+          orgB,
+          "Dashboard",
+          "agent-chat-terminal-chunks",
+          "acs_batch",
+          "pty_1_1.json"
+        ),
+        { seq: 1, kind: "agent-chat-terminal-chunk", data: "other-org" },
+        { env }
+      );
+
+      resetListPostgresJsonObjectsByPrefixCallCountForTests();
+      const rows = await listPostgresJsonObjectsByPrefix({
+        orgId: orgA,
+        pathPrefix: `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_batch/pty_1_`,
+        env,
+      });
+      expect(listPostgresJsonObjectsByPrefixCallCountForTests()).toBe(1);
+      expect(rows).toHaveLength(6);
+      expect(rows.map((row) => row.body.seq).sort((a, b) => Number(a) - Number(b))).toEqual([
+        1, 2, 3, 4, 5, 6,
+      ]);
+
+      // Tenant RLS prevents orgB from seeing orgA's prefix.
+      const crossOrgRows = await listPostgresJsonObjectsByPrefix({
+        orgId: orgB,
+        pathPrefix: `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_batch/`,
+        env,
+      });
+      expect(crossOrgRows).toEqual([]);
+
+      // Batch prefix delete removes all 6 chunks for orgA/acs_batch without touching sibling session or orgB.
+      const deleted = await deletePostgresJsonObjectsByPrefix({
+        orgId: orgA,
+        pathPrefix: `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_batch/`,
+        env,
+      });
+      expect(deleted).toBe(6);
+
+      const remainingA = await listPostgresJsonObjectsByPrefix({
+        orgId: orgA,
+        pathPrefix: `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_batch/`,
+        env,
+      });
+      expect(remainingA).toEqual([]);
+      const siblingA = await listPostgresJsonObjectsByPrefix({
+        orgId: orgA,
+        pathPrefix: `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_other/`,
+        env,
+      });
+      expect(siblingA).toHaveLength(1);
+      const untouchedB = await listPostgresJsonObjectsByPrefix({
+        orgId: orgB,
+        pathPrefix: `orgs/${orgB}/Dashboard/agent-chat-terminal-chunks/acs_batch/`,
+        env,
+      });
+      expect(untouchedB).toHaveLength(1);
+    });
+  });
+
+  it("listPostgresJsonObjectsByPaths fetches ONLY the requested exact paths in one tenant-RLS query", async () => {
+    await withHome(async (home) => {
+      const env = process.env;
+      const orgA = "org-paths-a";
+      const orgB = "org-paths-b";
+      for (let seq = 1; seq <= 12; seq += 1) {
+        await writeJsonObjectFileAtomic(
+          join(
+            home,
+            "orgs",
+            orgA,
+            "Dashboard",
+            "agent-chat-terminal-chunks",
+            "acs_exact",
+            `pty_1_${seq}.json`
+          ),
+          { seq, kind: "agent-chat-terminal-chunk", data: `chunk-${seq}` },
+          { env }
+        );
+      }
+      await writeJsonObjectFileAtomic(
+        join(
+          home,
+          "orgs",
+          orgB,
+          "Dashboard",
+          "agent-chat-terminal-chunks",
+          "acs_exact",
+          "pty_1_12.json"
+        ),
+        { seq: 12, kind: "agent-chat-terminal-chunk", data: "org-b-chunk" },
+        { env }
+      );
+
+      resetListPostgresJsonObjectsByPathsStatsForTests();
+      const targetPath = `orgs/${orgA}/Dashboard/agent-chat-terminal-chunks/acs_exact/pty_1_12.json`;
+      const rows = await listPostgresJsonObjectsByPaths({
+        orgId: orgA,
+        paths: [targetPath],
+        env,
+      });
+      expect(listPostgresJsonObjectsByPathsCallCountForTests()).toBe(1);
+      expect(listPostgresJsonObjectsByPathsRowCountForTests()).toBe(1);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.body).toMatchObject({ seq: 12, data: "chunk-12" });
+
+      // Empty path list executes 0 queries.
+      resetListPostgresJsonObjectsByPathsStatsForTests();
+      expect(await listPostgresJsonObjectsByPaths({ orgId: orgA, paths: [], env })).toEqual([]);
+      expect(listPostgresJsonObjectsByPathsCallCountForTests()).toBe(0);
+
+      // Tenant RLS prevents orgB from fetching orgA's exact path.
+      const crossOrg = await listPostgresJsonObjectsByPaths({
+        orgId: orgB,
+        paths: [targetPath],
+        env,
+      });
+      expect(crossOrg).toEqual([]);
+    });
+  });
+
+  it("hasActivePostgresDocumentJobForHash checks waiting/reading jobs, honors lease-guarded exclusions, and enforces tenant RLS", async () => {
+    await withHome(async () => {
+      const env = process.env;
+      const orgA = "org-doc-hash-a";
+      const orgB = "org-doc-hash-b";
+      const hash = "a".repeat(64);
+      const nowIso = new Date().toISOString();
+      const leaseIso = new Date(Date.now() + 60_000).toISOString();
+
+      await upsertPostgresDocumentJob({
+        orgId: orgA,
+        env,
+        row: {
+          jobId: "job_reading_1",
+          uploaderUserId: "u1",
+          status: "reading",
+          leaseOwner: "server-2",
+          leaseExpiresAt: leaseIso,
+          startedAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          payload: { id: "job_reading_1", orgId: orgA, status: "reading", sha256: hash },
+        },
+      });
+
+      // Active reading job matches in orgA, isolated from orgB by RLS.
+      expect(await hasActivePostgresDocumentJobForHash({ orgId: orgA, sha256: hash, env })).toBe(
+        true
+      );
+      expect(await hasActivePostgresDocumentJobForHash({ orgId: orgB, sha256: hash, env })).toBe(
+        false
+      );
+
+      // Lease-guarded exclusion: stale server-1 does NOT exclude server-2's active lease!
+      expect(
+        await hasActivePostgresDocumentJobForHash({
+          orgId: orgA,
+          sha256: hash,
+          excludeJobId: "job_reading_1",
+          excludeOnlyIfLeaseOwner: "server-1",
+          env,
+        })
+      ).toBe(true);
+
+      // Matching lease owner excludes only that job when no other active job shares the hash.
+      expect(
+        await hasActivePostgresDocumentJobForHash({
+          orgId: orgA,
+          sha256: hash,
+          excludeJobId: "job_reading_1",
+          excludeOnlyIfLeaseOwner: "server-2",
+          env,
+        })
+      ).toBe(false);
+
+      // A second waiting job with the same hash still keeps the guard true even when job_reading_1 is excluded.
+      await upsertPostgresDocumentJob({
+        orgId: orgA,
+        env,
+        row: {
+          jobId: "job_waiting_2",
+          uploaderUserId: "u2",
+          status: "waiting",
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          startedAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          payload: { id: "job_waiting_2", orgId: orgA, status: "waiting", sha256: hash },
+        },
+      });
+      expect(
+        await hasActivePostgresDocumentJobForHash({
+          orgId: orgA,
+          sha256: hash,
+          excludeJobId: "job_reading_1",
+          excludeOnlyIfLeaseOwner: "server-2",
+          env,
+        })
+      ).toBe(true);
+
+      // Once both jobs reach terminal states, the guard returns false.
+      for (const [jobId, status] of [
+        ["job_reading_1", "ready"],
+        ["job_waiting_2", "cancelled"],
+      ] as const) {
+        await upsertPostgresDocumentJob({
+          orgId: orgA,
+          env,
+          row: {
+            jobId,
+            uploaderUserId: "u1",
+            status,
+            leaseOwner: null,
+            leaseExpiresAt: null,
+            startedAt: nowIso,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            payload: { id: jobId, orgId: orgA, status, sha256: hash },
+          },
+        });
+      }
+      expect(await hasActivePostgresDocumentJobForHash({ orgId: orgA, sha256: hash, env })).toBe(
+        false
+      );
     });
   });
 });

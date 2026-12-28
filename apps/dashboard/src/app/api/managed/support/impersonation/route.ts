@@ -9,7 +9,7 @@ import {
   startImpersonationEffect,
   stopImpersonationEffect,
 } from "@/lib/managed/live/impersonation";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -22,7 +22,9 @@ export async function GET(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
   const session = auth.session;
-  const active = await Effect.runPromise(getActiveImpersonationEffect(session.userId));
+  const active = await Effect.runPromise(
+    getActiveImpersonationEffect(session.userId, { orgId: session.orgId })
+  );
   return NextResponse.json({
     active,
     canImpersonate: /admin|owner/i.test(session.role),
@@ -42,7 +44,7 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response;
   const session = auth.session;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "impersonation",
     userId: session.userId,
@@ -62,6 +64,7 @@ export async function POST(req: Request) {
       stopImpersonationEffect({
         actorUserId: session.userId,
         actorEmail: session.email,
+        orgId: session.orgId,
       })
     );
     // Always clear the cookie / session; surface durable-audit failure without 503.

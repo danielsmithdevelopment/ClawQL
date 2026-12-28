@@ -1,6 +1,7 @@
 /**
  * Agent Chat local-model turn.
  */
+import { recordAgentTurnMetric } from "clawql-api";
 import { Effect } from "effect";
 
 import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
@@ -19,8 +20,10 @@ import {
   appendAgentChatMessage,
   getAgentChatSessionEffect,
   type AgentChatSession,
+  type TurnSource,
 } from "@/lib/managed/live/agent-session-journal";
 
+import { applyTurnContextToMessages } from "@/lib/managed/live/agent-chat-context";
 import {
   attachTurnCheckpointEffect,
   audit,
@@ -57,6 +60,8 @@ export const completeLocalAgentChatTurnEffect = (input: {
   >;
   readonly beforeGitRef: string | null;
   readonly beforeUntrackedPaths: readonly string[] | null;
+  readonly turnContextText?: string | null;
+  readonly turnSources?: readonly TurnSource[];
 }): Effect.Effect<AgentChatSession, Error> =>
   Effect.gen(function* () {
     const env = input.env;
@@ -70,11 +75,12 @@ export const completeLocalAgentChatTurnEffect = (input: {
     const beforeGitRef = input.beforeGitRef;
     const beforeUntrackedPaths = input.beforeUntrackedPaths;
     try {
-      const messages = historyForLocal(session);
+      const baseMessages = historyForLocal(session);
       const meshHandoff = yield* meshLocalHandoffIfVerifiedEffect({
         orgId: input.orgId,
         model: modelId,
-        messages,
+        messages: baseMessages,
+        turnContextText: input.turnContextText,
         env,
       });
       if (meshHandoff) {
@@ -94,6 +100,8 @@ export const completeLocalAgentChatTurnEffect = (input: {
           ),
           status: "working" as const,
           reason: null,
+          pendingTurnSources:
+            input.turnSources && input.turnSources.length > 0 ? [...input.turnSources] : null,
           updatedAt: new Date().toISOString(),
         };
         const saved = yield* Effect.tryPromise({
@@ -102,6 +110,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
         });
         return saved;
       }
+      const messages = applyTurnContextToMessages(baseMessages, input.turnContextText);
       const reply = yield* Effect.tryPromise({
         try: () =>
           completeLocalChat({
@@ -147,7 +156,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
       const changesTruncated = diff.truncated;
       const finishedBase = {
         ...appendAgentChatActivity(
-          appendAgentChatMessage(session, "agent", reply),
+          appendAgentChatMessage(session, "agent", reply, { sources: input.turnSources }),
           "status",
           "Local turn completed",
           `${provider.label} · ${modelId}`,
@@ -162,6 +171,7 @@ export const completeLocalAgentChatTurnEffect = (input: {
         status: "idle" as const,
         reason: null,
         pendingPermission: null,
+        pendingTurnSources: null,
       };
       const finished = skipHostedDisk
         ? finishedBase
@@ -197,8 +207,10 @@ export const completeLocalAgentChatTurnEffect = (input: {
         session: metered,
         env,
       });
+      recordAgentTurnMetric({ turnType: "local_model", outcome: "ok" });
       return metered;
     } catch (error) {
+      recordAgentTurnMetric({ turnType: "local_model", outcome: "error" });
       endLiveTurn(session.id);
       const reason = error instanceof Error ? error.message : String(error);
       const current =

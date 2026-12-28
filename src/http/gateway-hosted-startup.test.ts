@@ -1,0 +1,183 @@
+import { Effect } from "effect";
+import { describe, expect, it } from "vitest";
+
+import {
+  assertGatewayHostedStartup,
+  assertGatewayHostedStartupEffect,
+} from "./gateway-hosted-startup.js";
+
+const VALID_HOSTED_ENV = {
+  CLAWQL_MANAGED_MULTI_TENANT: "1",
+  CLAWQL_HOME: "/app/.clawql",
+  CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json",
+};
+
+describe("gateway hosted startup guards", () => {
+  it("refuses hosted gateway startup when CLAWQL_ERASURE_TOMBSTONES_PATH is missing", async () => {
+    await expect(
+      assertGatewayHostedStartup({
+        CLAWQL_MANAGED_MULTI_TENANT: "1",
+        CLAWQL_HOME: "/app/.clawql",
+      })
+    ).rejects.toThrow(/CLAWQL_ERASURE_TOMBSTONES_PATH/);
+  });
+
+  it("refuses hosted gateway startup when CLAWQL_ERASURE_TOMBSTONES_PATH is inside CLAWQL_HOME", async () => {
+    await expect(
+      assertGatewayHostedStartup({
+        CLAWQL_MANAGED_MULTI_TENANT: "1",
+        CLAWQL_HOME: "/app/.clawql",
+        CLAWQL_ERASURE_TOMBSTONES_PATH: "/app/.clawql/.clawql/tombstones.json",
+      })
+    ).rejects.toThrow(/must not be inside CLAWQL_HOME/);
+  });
+
+  it("allows hosted gateway startup when CLAWQL_ERASURE_TOMBSTONES_PATH is outside CLAWQL_HOME", async () => {
+    await expect(assertGatewayHostedStartup(VALID_HOSTED_ENV)).resolves.toBeUndefined();
+  });
+
+  it("allows single-tenant gateway startup with any backend settings", async () => {
+    await expect(assertGatewayHostedStartup({})).resolves.toBeUndefined();
+    await expect(
+      assertGatewayHostedStartup({
+        CLAWQL_VECTOR_BACKEND: "postgres",
+        CLAWQL_MEMORY_PG_URL: "postgres://user:pass@localhost:5432/clawql",
+        CLAWQL_ENABLE_OUROBOROS_TOOLS: "1",
+        CLAWQL_OUROBOROS_DATABASE_URL: "postgres://user:pass@localhost:5432/clawql",
+        CLAWQL_INFERENCE_STORE: "postgres",
+        CLAWQL_INFERENCE_DATABASE_URL: "postgres://user:pass@localhost:5432/clawql",
+        CLAWQL_PAYMENTS_AUDIT_STORE: "postgres",
+        CLAWQL_PAYMENTS_DATABASE_URL: "postgres://user:pass@localhost:5432/clawql",
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it("allows hosted multi-tenant startup when shared single-tenant tables are disabled", async () => {
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_VECTOR_BACKEND: "sqlite",
+        CLAWQL_PENDING_STORE: "postgres",
+        CLAWQL_PENDING_DATABASE_URL: "postgres://user:pass@localhost:5432/clawql_pending",
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses gateway startup when CLAWQL_BACKUP_REQUIRE_IMMUTABLE=1 and bucket is unconfigured", async () => {
+    await expect(
+      assertGatewayHostedStartup({
+        CLAWQL_BACKUP_REQUIRE_IMMUTABLE: "1",
+      })
+    ).rejects.toThrow(/CLAWQL_BACKUP_BUCKET/);
+  });
+
+  it("refuses gateway startup when CLAWQL_BACKUPS_ENABLED=1 and bucket, credentials, or encryption key are missing", async () => {
+    const base = {
+      ...VALID_HOSTED_ENV,
+      CLAWQL_BACKUPS_ENABLED: "1",
+    };
+
+    await expect(assertGatewayHostedStartup(base)).rejects.toThrow(/CLAWQL_BACKUP_BUCKET/);
+    await expect(
+      assertGatewayHostedStartup({ ...base, CLAWQL_BACKUP_BUCKET: "clawql-backups-prod" })
+    ).rejects.toThrow(/Backup bucket credentials/);
+    await expect(
+      assertGatewayHostedStartup({
+        ...base,
+        CLAWQL_BACKUP_BUCKET: "clawql-backups-prod",
+        CLAWQL_BACKUP_ACCESS_KEY_ID: "ak-test",
+        CLAWQL_BACKUP_SECRET_ACCESS_KEY: "sk-test",
+      })
+    ).rejects.toThrow(/CLAWQL_BACKUP_ENCRYPTION_KEY/);
+    await expect(
+      assertGatewayHostedStartup({
+        ...base,
+        CLAWQL_BACKUP_BUCKET: "clawql-backups-prod",
+        CLAWQL_BACKUP_ACCESS_KEY_ID: "ak-test",
+        CLAWQL_BACKUP_SECRET_ACCESS_KEY: "sk-test",
+        CLAWQL_BACKUP_ENCRYPTION_KEY: "enc-key-test",
+      })
+    ).resolves.toBeUndefined();
+  });
+
+  it("refuses hosted startup when CLAWQL_VECTOR_BACKEND=postgres", async () => {
+    const env = {
+      ...VALID_HOSTED_ENV,
+      CLAWQL_VECTOR_BACKEND: "postgres",
+    };
+    await expect(assertGatewayHostedStartup(env)).rejects.toThrow(/CLAWQL_VECTOR_BACKEND=postgres/);
+    const exit = await Effect.runPromiseExit(assertGatewayHostedStartupEffect(env));
+    expect(exit._tag).toBe("Failure");
+  });
+
+  it("refuses hosted startup when CLAWQL_MEMORY_PG_URL or CLAWQL_VECTOR_DATABASE_URL is set", async () => {
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_MEMORY_PG_URL: "postgres://user:pass@localhost:5432/clawql",
+      })
+    ).rejects.toThrow(/CLAWQL_MEMORY_PG_URL/);
+
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_VECTOR_DATABASE_URL: "postgres://user:pass@localhost:5432/clawql",
+      })
+    ).rejects.toThrow(/CLAWQL_VECTOR_DATABASE_URL/);
+  });
+
+  it("refuses hosted startup when Ouroboros tools or Postgres store are enabled", async () => {
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_ENABLE_OUROBOROS_TOOLS: "1",
+      })
+    ).rejects.toThrow(/clawql_ouroboros_events/);
+
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_INSTANCE_SPEC: JSON.stringify({ ouroboros: { enabled: true } }),
+      })
+    ).rejects.toThrow(/clawql_ouroboros_events/);
+
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_OUROBOROS_DATABASE_URL: "postgres://user:pass@localhost:5432/clawql",
+      })
+    ).rejects.toThrow(/clawql_ouroboros_events/);
+  });
+
+  it("refuses hosted startup when Postgres inference store is configured", async () => {
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_INFERENCE_STORE: "postgres",
+      })
+    ).rejects.toThrow(/clawql_inference_calls/);
+
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_INFERENCE_DATABASE_URL: "postgres://user:pass@localhost:5432/clawql",
+      })
+    ).rejects.toThrow(/clawql_inference_calls/);
+  });
+
+  it("refuses hosted startup when Postgres payments audit store is configured", async () => {
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_PAYMENTS_AUDIT_STORE: "postgres",
+      })
+    ).rejects.toThrow(/clawql_payments_audit/);
+
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_PAYMENTS_DATABASE_URL: "postgres://user:pass@localhost:5432/clawql",
+      })
+    ).rejects.toThrow(/clawql_payments_audit/);
+  });
+});

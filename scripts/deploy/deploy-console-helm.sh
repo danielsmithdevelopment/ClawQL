@@ -13,6 +13,8 @@ DASHBOARD_IMAGE_NAME="${DASHBOARD_IMAGE_NAME:-ghcr.io/danielsmithdevelopment/cla
 DEPLOY_DIGEST="${DEPLOY_DIGEST:-${CONSOLE_DIGEST:-}}"
 GATEWAY_IMAGE_NAME="${GATEWAY_IMAGE_NAME:-ghcr.io/danielsmithdevelopment/clawql-mcp}"
 GATEWAY_DIGEST="${GATEWAY_DIGEST:-}"
+BACKUP_IMAGE_NAME="${BACKUP_IMAGE_NAME:-ghcr.io/danielsmithdevelopment/clawql-backup}"
+BACKUP_DIGEST="${BACKUP_DIGEST:-}"
 HELM_RELEASE="${HELM_RELEASE:-clawql}"
 KUBE_NAMESPACE="${KUBE_NAMESPACE:-clawql}"
 DASHBOARD_DEPLOYMENT="${DASHBOARD_DEPLOYMENT:-}"
@@ -26,6 +28,7 @@ HEALTH_RETRY_ATTEMPTS="${HEALTH_RETRY_ATTEMPTS:-12}"
 HEALTH_RETRY_SLEEP_SEC="${HEALTH_RETRY_SLEEP_SEC:-5}"
 PORT_FORWARD_PORT="${PORT_FORWARD_PORT:-13040}"
 GATEWAY_PORT_FORWARD_PORT="${GATEWAY_PORT_FORWARD_PORT:-18080}"
+PORT_FORWARD_SLEEP_SEC="${PORT_FORWARD_SLEEP_SEC:-2}"
 
 require_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -52,6 +55,16 @@ fi
 
 if [[ ! "${GATEWAY_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
   echo "::error::GATEWAY_DIGEST must match ^sha256:[0-9a-f]{64}$" >&2
+  exit 1
+fi
+
+if [[ -n "${BACKUP_DIGEST}" && ! "${BACKUP_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo "::error::BACKUP_DIGEST must match ^sha256:[0-9a-f]{64}$" >&2
+  exit 1
+fi
+
+if [[ ! "${BACKUP_IMAGE_NAME}" =~ ^[a-z0-9./_-]+$ ]]; then
+  echo "::error::BACKUP_IMAGE_NAME contains invalid characters" >&2
   exit 1
 fi
 
@@ -97,6 +110,11 @@ fi
 
 if [[ ! "${GATEWAY_PORT_FORWARD_PORT}" =~ ^[1-9][0-9]*$ ]]; then
   echo "::error::GATEWAY_PORT_FORWARD_PORT must be a positive integer" >&2
+  exit 1
+fi
+
+if [[ ! "${PORT_FORWARD_SLEEP_SEC}" =~ ^[0-9]+$ ]]; then
+  echo "::error::PORT_FORWARD_SLEEP_SEC must be a non-negative integer" >&2
   exit 1
 fi
 
@@ -189,13 +207,19 @@ elif [[ -n "${HELM_VALUES_YAML:-}" ]]; then
   chmod 600 "${ENV_VALUES_FILE}"
 fi
 
+BASE_VALUES_FILE="${CHART_DIR}/values-managed-${DEPLOY_ENV}.yaml"
+if [[ ! -f "${BASE_VALUES_FILE}" ]]; then
+  echo "::error::Missing base Helm values file for ${DEPLOY_ENV}: ${BASE_VALUES_FILE}" >&2
+  exit 1
+fi
+
 HELM_ARGS=()
 if [[ -n "${ENV_VALUES_FILE}" ]]; then
   HELM_ARGS=(
     upgrade --install "${HELM_RELEASE}" "${CHART_DIR}"
     --namespace "${KUBE_NAMESPACE}"
     --create-namespace
-    -f "${CHART_DIR}/values-managed-production.yaml"
+    -f "${BASE_VALUES_FILE}"
     -f "${ENV_VALUES_FILE}"
   )
 elif [[ -n "${PREV_REVISION}" ]]; then
@@ -219,6 +243,12 @@ HELM_ARGS+=(
   --wait
   --timeout "${ROLLOUT_TIMEOUT}"
 )
+if [[ -n "${BACKUP_DIGEST}" ]]; then
+  HELM_ARGS+=(
+    --set-string "backups.image.repository=${BACKUP_IMAGE_NAME}"
+    --set-string "backups.image.digest=${BACKUP_DIGEST}"
+  )
+fi
 
 if ! helm "${HELM_ARGS[@]}"; then
   rollback_release "helm upgrade failed"
@@ -298,7 +328,9 @@ if [[ -z "${PROBE_BASE_URL}" ]]; then
     >"${TMP_DIR}/console-port-forward.log" 2>&1 &
   CONSOLE_PF_PID=$!
   PROBE_BASE_URL="http://127.0.0.1:${PORT_FORWARD_PORT}"
-  sleep 2
+  if (( PORT_FORWARD_SLEEP_SEC > 0 )); then
+    sleep "${PORT_FORWARD_SLEEP_SEC}"
+  fi
 fi
 
 GATEWAY_PROBE_BASE_URL="${GATEWAY_URL%/}"
@@ -318,7 +350,9 @@ if [[ -z "${GATEWAY_PROBE_BASE_URL}" ]]; then
     >"${TMP_DIR}/gateway-port-forward.log" 2>&1 &
   GATEWAY_PF_PID=$!
   GATEWAY_PROBE_BASE_URL="http://127.0.0.1:${GATEWAY_PORT_FORWARD_PORT}"
-  sleep 2
+  if (( PORT_FORWARD_SLEEP_SEC > 0 )); then
+    sleep "${PORT_FORWARD_SLEEP_SEC}"
+  fi
 fi
 
 check_health_once() {
@@ -360,11 +394,14 @@ PY
     return 1
   fi
 
-  e2e_code="$(curl -sS --max-time 10 -o "${e2e_body}" -w '%{http_code}' "${PROBE_BASE_URL}/api/e2e/reset" || echo "000")"
-  if [[ "${e2e_code}" != "404" ]]; then
-    echo "Health check: expected GET /api/e2e/reset to return 404, got HTTP ${e2e_code}" >&2
-    return 1
-  fi
+  local e2e_path
+  for e2e_path in /api/e2e/control /api/e2e/reset /api/e2e/scenario /api/e2e/audit; do
+    e2e_code="$(curl -sS --max-time 10 -o "${e2e_body}" -w '%{http_code}' "${PROBE_BASE_URL}${e2e_path}" || echo "000")"
+    if [[ "${e2e_code}" != "404" ]]; then
+      echo "Health check: expected GET ${e2e_path} to return 404, got HTTP ${e2e_code}" >&2
+      return 1
+    fi
+  done
 
   gateway_code="$(curl -sS --max-time 10 -o "${gateway_body}" -w '%{http_code}' "${GATEWAY_PROBE_BASE_URL}/healthz" || echo "000")"
   if [[ "${gateway_code}" != "200" ]]; then
@@ -411,7 +448,8 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     echo "- **Console image:** \`${EXPECTED_CONSOLE_IMAGE}\`"
     echo "- **Gateway image:** \`${EXPECTED_GATEWAY_IMAGE}\`"
     echo "- **Release:** \`${HELM_RELEASE}\` in namespace \`${KUBE_NAMESPACE}\`"
+    echo "- **Base values:** \`$(basename "${BASE_VALUES_FILE}")\`"
     echo "- **Deployments:** \`${DASHBOARD_DEPLOYMENT}\`, \`${GATEWAY_DEPLOYMENT}\`"
-    echo "- **Health checks:** console \`/api/k8s/health\` (200, \`syncAllowed: false\`), \`/api/status\` (200, \`console: true\`, \`ok: true\`), \`/api/e2e/reset\` (404); gateway \`/healthz\` (200, \`status: ok\`)"
+    echo "- **Health checks:** console \`/api/k8s/health\` (200, \`syncAllowed: false\`), \`/api/status\` (200, \`console: true\`, \`ok: true\`), \`/api/e2e/{control,reset,scenario,audit}\` (404); gateway \`/healthz\` (200, \`status: ok\`)"
   } >>"${GITHUB_STEP_SUMMARY}"
 fi

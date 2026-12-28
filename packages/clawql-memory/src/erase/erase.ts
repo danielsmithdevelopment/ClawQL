@@ -6,7 +6,15 @@
  */
 
 import { unlink } from "node:fs/promises";
+import { join } from "node:path";
 import { Cause, Effect, Exit } from "effect";
+import {
+  COMPANY_DATA_REGISTRY_VERSION,
+  assertRegisteredCompanyDataStoreIds,
+  getRegistryCoverageForNoteErasure,
+  inferOrgIdFromVaultRoot,
+  recordErasedNoteTombstoneEffect,
+} from "clawql-core";
 import type { Named, PrincipalId, VaultPath } from "clawql-gdp";
 import {
   eraseAuthorizedEffect,
@@ -44,7 +52,18 @@ import { memoryGitBackendEnabled } from "../vault/git-backend.js";
 export type MemoryEraseInput = {
   /** Vault-relative path, e.g. Memory/eng/note.md */
   path: string;
+  /** Optional vault-relative original document path, e.g. Documents/<sha256>.pdf */
+  originalRelPath?: string;
   correlationId?: string;
+  /**
+   * Optional caller guard consulted before unlinking a shared `Documents/<sha256>.<ext>`
+   * original referenced by the erased note. Return `true` to keep the file (for example,
+   * while an active background document job or upload record still references that hash).
+   */
+  isDocumentOriginalStillInUse?: (
+    originalRel: string,
+    sha256: string
+  ) => Promise<boolean> | boolean;
 };
 
 export type MemoryEraseStores = {
@@ -79,6 +98,10 @@ export type MemoryEraseResult = {
   /** Deny-list path for export jobs. */
   denyListUpdated?: boolean;
   exportNote?: string;
+  /** Canonical company data store registry version applied during note erasure (T35-2). */
+  registryVersion?: string;
+  /** Canonical registry store IDs executed during this note erasure. */
+  executedRegistryStoreIds?: readonly string[];
   error?: string;
 };
 
@@ -152,15 +175,75 @@ function causeMessage(cause: Cause.Cause<unknown>): string {
   return String(squashed);
 }
 
+const DOCUMENT_ORIGINAL_REF_RE = /\bDocuments\/[a-f0-9]{64}\.[a-z0-9]{1,12}\b/gi;
+const DOCUMENT_ORIGINAL_SHA_RE = /^Documents\/([a-f0-9]{64})\.[a-z0-9]{1,12}$/i;
+
+function extractDocumentOriginalRefs(text: string): string[] {
+  const out = new Set<string>();
+  for (const match of text.matchAll(DOCUMENT_ORIGINAL_REF_RE)) {
+    if (match[0]) out.add(match[0]);
+  }
+  return [...out];
+}
+
+async function deleteUnreferencedDocumentOriginals(
+  vault: string,
+  candidates: readonly string[],
+  isDocumentOriginalStillInUse?: MemoryEraseInput["isDocumentOriginalStillInUse"]
+): Promise<void> {
+  if (candidates.length === 0) return;
+  const { listVaultMarkdownRelPaths } = await import("../vault/slug-index.js");
+  const stillReferenced = new Set<string>();
+  try {
+    const remainingPaths = await listVaultMarkdownRelPaths(vault, "Memory", 0);
+    for (const rel of remainingPaths) {
+      try {
+        const text = await readVaultTextFile(vault, rel);
+        for (const ref of extractDocumentOriginalRefs(text)) {
+          stillReferenced.add(ref.toLowerCase());
+        }
+      } catch {
+        continue;
+      }
+    }
+  } catch {
+    // If we cannot scan Memory/, stay conservative and avoid deleting shared originals.
+    return;
+  }
+  for (const originalRel of candidates) {
+    if (stillReferenced.has(originalRel.toLowerCase())) continue;
+    if (isDocumentOriginalStillInUse) {
+      const sha = DOCUMENT_ORIGINAL_SHA_RE.exec(originalRel)?.[1]?.toLowerCase() ?? "";
+      let stillInUse: boolean;
+      try {
+        stillInUse = Boolean(await isDocumentOriginalStillInUse(originalRel, sha));
+      } catch {
+        // Conservative fail-safe: if the guard fails, keep the shared original.
+        stillInUse = true;
+      }
+      if (stillInUse) continue;
+    }
+    try {
+      const absOriginal = resolveVaultPath(vault, originalRel);
+      await unlink(absOriginal);
+    } catch {
+      // Missing original is already gone.
+    }
+  }
+}
+
 /** Absolute IO inside the vault write lock (Promise only at this host edge). */
 async function eraseUnderVaultLock(
   vault: string,
   rel: string,
-  state: EraseLockState
+  state: EraseLockState,
+  isDocumentOriginalStillInUse?: MemoryEraseInput["isDocumentOriginalStillInUse"]
 ): Promise<void> {
+  let referencedOriginals: string[] = [];
   try {
     const body = await readVaultTextFile(vault, rel);
     state.contentHash = sha256Hex(body);
+    referencedOriginals = extractDocumentOriginalRefs(body);
   } catch {
     try {
       const raw = await readVaultFileRaw(vault, rel);
@@ -209,6 +292,14 @@ async function eraseUnderVaultLock(
     if (!/ENOENT|no such file/i.test(msg)) throw e;
   }
 
+  if (referencedOriginals.length > 0) {
+    await deleteUnreferencedDocumentOriginals(
+      vault,
+      referencedOriginals,
+      isDocumentOriginalStillInUse
+    );
+  }
+
   if (state.noteId) {
     state.cryptoKeyDestroyed = await destroyNoteKey(vault, state.noteId);
   } else if (memoryCryptoShredEnabled()) {
@@ -238,6 +329,30 @@ async function eraseUnderVaultLock(
     state.ontologyErased = ontology.vacuumed;
   } catch {
     state.ontologyErased = false;
+  }
+
+  // Drop rebuildable local derived search/catalog caches & WAL/SHM sidecars so
+  // pre-erasure pages cannot linger in ontology.db-wal/shm or catalog.sqlite*.
+  // NEVER unlink schedule.db or lab/matters.duckdb on single-note erase — those
+  // hold live company schedules and matter records and are wiped only on full
+  // organization deletion.
+  const derivedCleanupCandidates = [
+    join(vault, "ontology.db-wal"),
+    join(vault, "ontology.db-shm"),
+    join(vault, "Memory", "ontology.db-wal"),
+    join(vault, "Memory", "ontology.db-shm"),
+    join(vault, "catalog.sqlite"),
+    join(vault, "catalog.sqlite-wal"),
+    join(vault, "catalog.sqlite-shm"),
+  ];
+  for (const candidate of derivedCleanupCandidates) {
+    try {
+      await unlink(candidate);
+    } catch (e: unknown) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        // Best-effort cleanup of optional derived caches; do not abort primary erasure.
+      }
+    }
   }
 
   // C6 / DD4: scrub + rebuild always when files exist (off flags gate new writes only).
@@ -300,6 +415,28 @@ export function executeMemoryEraseCoreEffect(
     }
     const rel = pathExit.value;
 
+    // T32 step 4: record the durable backup erasure tombstone BEFORE deleting the
+    // note or any derived store. Fail closed if recording fails so the note stays intact.
+    const configuredTombstonesPath = process.env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
+    const resolvedTombstonesPath = configuredTombstonesPath
+      ? undefined
+      : join(vault, ".clawql", "backup-erasure-tombstones.json");
+    const preTombstoneExit = yield* Effect.exit(
+      recordErasedNoteTombstoneEffect({
+        orgId: inferOrgIdFromVaultRoot(vault),
+        notePath: rel,
+        originalRelPath: input.originalRelPath,
+        reason: "memory_erase",
+        tombstonesPath: resolvedTombstonesPath,
+      })
+    );
+    if (Exit.isFailure(preTombstoneExit)) {
+      return {
+        ok: false,
+        error: causeMessage(preTombstoneExit.cause),
+      };
+    }
+
     const state: EraseLockState = {
       vaultErased: false,
       cryptoKeyDestroyed: false,
@@ -315,7 +452,10 @@ export function executeMemoryEraseCoreEffect(
 
     const lockExit = yield* Effect.exit(
       Effect.tryPromise({
-        try: () => withVaultWriteLock(vault, () => eraseUnderVaultLock(vault, rel, state)),
+        try: () =>
+          withVaultWriteLock(vault, () =>
+            eraseUnderVaultLock(vault, rel, state, input.isDocumentOriginalStillInUse)
+          ),
         catch: (e) => (e instanceof Error ? e : new Error(String(e))),
       })
     );
@@ -349,13 +489,44 @@ export function executeMemoryEraseCoreEffect(
     }
 
     // Audit 4.07: tombstone so home-sync pull deletes the note instead of restoring it.
-    yield* Effect.exit(
+    const syncTombstoneExit = yield* Effect.exit(
       appendErasureTombstoneEffect(vault, {
         path: rel,
         pathId: state.pathId,
         contentHash: state.contentHash,
       })
     );
+    if (Exit.isFailure(syncTombstoneExit)) {
+      return {
+        ok: false,
+        pathId: state.pathId,
+        contentHash: state.contentHash,
+        noteId: state.noteId,
+        error: causeMessage(syncTombstoneExit.cause),
+      };
+    }
+
+    // Enrich the pre-recorded backup erasure tombstone with pathId & contentHash (fail closed).
+    const postTombstoneExit = yield* Effect.exit(
+      recordErasedNoteTombstoneEffect({
+        orgId: inferOrgIdFromVaultRoot(vault),
+        notePath: rel,
+        originalRelPath: input.originalRelPath,
+        pathId: state.pathId,
+        contentHash: state.contentHash,
+        reason: "memory_erase",
+        tombstonesPath: resolvedTombstonesPath,
+      })
+    );
+    if (Exit.isFailure(postTombstoneExit)) {
+      return {
+        ok: false,
+        pathId: state.pathId,
+        contentHash: state.contentHash,
+        noteId: state.noteId,
+        error: causeMessage(postTombstoneExit.cause),
+      };
+    }
 
     // U3: only claim ciphertext-only history when every git blob was an envelope.
     const gitHistoryRetainsCiphertextOnly =
@@ -423,6 +594,20 @@ export function executeMemoryEraseCoreEffect(
       incompleteReasons.push("ontology: erase or VACUUM failed");
     }
 
+    const noteErasureCoverage = getRegistryCoverageForNoteErasure();
+    const noteErasureAllowed = new Set(noteErasureCoverage.applicableEntryIds);
+    const executedStoreIds = assertRegisteredCompanyDataStoreIds([
+      "pg.clawql_erasure_tombstones",
+      "obj.out_of_band_erasure_tombstones",
+      "state.org.vault_erasure_and_sync_plumbing",
+      "fs.memory_notes",
+      "fs.documents_originals",
+      "fs.crypto_shred_keys_and_path_map",
+      ...(state.memoryDbErased || state.ontologyErased ? ["fs.local_sqlite_and_duckdb"] : []),
+      ...(state.pgvectorErased ? ["pg.memory_pgvector"] : []),
+      "fs.audit_jsonl_and_host_worm",
+    ]).filter((id) => noteErasureAllowed.has(id));
+
     return {
       ok: true,
       incomplete: incompleteReasons.length > 0 ? true : undefined,
@@ -441,6 +626,8 @@ export function executeMemoryEraseCoreEffect(
         indexPage: state.indexPageRebuilt,
       },
       denyListUpdated: Boolean(state.contentHash && state.pathId),
+      registryVersion: COMPANY_DATA_REGISTRY_VERSION,
+      executedRegistryStoreIds: executedStoreIds,
       exportNote:
         "Historical training export files on operator disk are out of band; content hash was added to .clawql/erasure-deny.json so new export jobs skip matching hashes. An erasure tombstone was written locally and the next home-sync push publishes it to the shared manifest and deletes the bucket object. Lineage records show which past exports and fine-tuned models included this content — regenerate those if an erasure request requires it. Note: prior git/bucket revisions of log.md and index.md may still hold titles (crypto-shred covers note bodies only).",
     };

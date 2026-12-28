@@ -12,6 +12,47 @@ import { stripVaultFrontmatter } from "../vault/markdown.js";
 
 /** Re-export for tests and callers that imported from this module. */
 export { extractWikilinkTargets } from "../vault/markdown.js";
+export {
+  extractLocationSections,
+  extractPageSections,
+  findLastPageBeforeOffset,
+  findMatchedPageAndSnippet,
+  formatLocationMarkedText,
+  formatLocationMarker,
+  formatPageMarkedText,
+  selectBestMatchingPagesForBudget,
+  stripLocationMarkers,
+  stripPageMarkers,
+  type LocationMarkerKind,
+  type LocationSection,
+  type PageSection,
+} from "../vault/page-markers.js";
+export {
+  DOCUMENT_MAX_FILE_BYTES_DEFAULT,
+  OFFICE_MAX_COMPRESSION_RATIO_DEFAULT,
+  OFFICE_MAX_ENTRIES_DEFAULT,
+  OFFICE_MAX_ENTRY_BYTES_DEFAULT,
+  OFFICE_MAX_ROWS_DEFAULT,
+  OFFICE_MAX_SLIDES_DEFAULT,
+  OFFICE_MAX_UNPACKED_BYTES_DEFAULT,
+  OFFICE_TIMEOUT_MS_DEFAULT,
+  OfficeDocumentError,
+  extractOfficeDocumentEffect,
+  extractOfficeDocumentSync,
+  type OfficeErrorCode,
+  type OfficeExtractOptions,
+  type OfficeExtractResult,
+} from "../vault/office-extract.js";
+export {
+  SCAN_DERIVED_TEXT_NOTICE,
+  convertViaDoclingEffect,
+  parseDoclingConvertPayload,
+  resolveConfiguredDoclingBaseUrl,
+  type DoclingConvertResult,
+  type DoclingPageResult,
+  type DoclingSectionResult,
+  type DoclingSheetRowResult,
+} from "../vault/docling-client.js";
 import { Effect } from "effect";
 
 export type OntologySchemaName = string;
@@ -52,6 +93,8 @@ export type RecallHit = {
   reason: "keyword" | "link" | "vector" | "structured_predicate";
   linkFrom?: string;
   snippet: string;
+  /** T16: 1-based page number from the last `<!-- page: N -->` marker before the match, when present. */
+  page?: number | null;
   /** IFC labels from note frontmatter (BB3). */
   ifcLabels?: string[];
 };
@@ -238,14 +281,20 @@ export async function executeMemoryRecall(input: MemoryRecallInput): Promise<Mem
   return Effect.runPromise(executeMemoryRecallEffect(input));
 }
 
+export type MemoryRecallCoreOptions = {
+  /** Explicit requester for visibility filtering when no MCP request context is active. */
+  readonly requesterUserId?: string | null;
+};
+
 /** Recall body (vault path already resolved) — delegates to Effect core program. */
 export async function executeMemoryRecallCore(
   vault: string,
-  input: MemoryRecallInput
+  input: MemoryRecallInput,
+  options?: MemoryRecallCoreOptions
 ): Promise<MemoryRecallResult> {
   const { runMemoryEffect } = await import("../effect/memory-effect-runtime.js");
   const { executeMemoryRecallCoreEffect } = await import("../effect/memory-recall-effect.js");
-  return runMemoryEffect(executeMemoryRecallCoreEffect(vault, input));
+  return runMemoryEffect(executeMemoryRecallCoreEffect(vault, input, options));
 }
 
 // Re-export vault scan helpers used by integration tests

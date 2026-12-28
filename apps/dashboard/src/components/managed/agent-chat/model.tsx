@@ -9,6 +9,7 @@ import type {
   ManagedAgentChatGuestLink,
   ManagedAgentChatProvider,
   ManagedAgentChatRepository,
+  ManagedAgentChatRevertPreviewFile,
   ManagedAgentChatSession,
   ManagedPairedComputer,
 } from "@/lib/managed/client";
@@ -17,6 +18,35 @@ export type AgentChatPendingConfirm = null | {
   readonly kind: "archive" | "delete" | "revert";
   readonly sessionId: string;
   readonly message: string;
+  readonly checkpointRef?: string;
+  readonly files?: readonly ManagedAgentChatRevertPreviewFile[];
+  readonly warning?: string | null;
+};
+
+export type AgentChatSaveMemoryDraft = null | {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly content: string;
+  readonly visibility: "private" | "org";
+  readonly localOnly: boolean;
+};
+
+export type AgentChatSavedMemoryNotice = null | {
+  readonly path: string;
+  readonly title: string;
+  readonly localOnly: boolean;
+};
+
+export type AgentChatAttachmentStatus = "uploading" | "reading" | "ready" | "failed";
+
+export type AgentChatAttachment = {
+  readonly id: string;
+  readonly filename: string;
+  readonly status: AgentChatAttachmentStatus;
+  readonly notePath?: string;
+  readonly error?: string;
+  readonly notice?: string;
+  readonly needsTextRecognition?: boolean;
 };
 
 export type AgentChatPageModel = {
@@ -139,6 +169,20 @@ export type AgentChatPageModel = {
     decision: "allow-once" | "reject-once",
     session?: ManagedAgentChatSession
   ) => Promise<void>;
+  readonly onAcceptGitConfig: () => Promise<void>;
+  readonly newThreadMemoryEnabled: boolean;
+  readonly setNewThreadMemoryEnabled: Dispatch<SetStateAction<boolean>>;
+  readonly onToggleMemory: (enabled: boolean) => Promise<void>;
+  readonly saveMemoryDraft: AgentChatSaveMemoryDraft;
+  readonly setSaveMemoryDraft: Dispatch<SetStateAction<AgentChatSaveMemoryDraft>>;
+  readonly savedMemoryNotice: AgentChatSavedMemoryNotice;
+  readonly setSavedMemoryNotice: Dispatch<SetStateAction<AgentChatSavedMemoryNotice>>;
+  readonly onOpenSaveToMemory: (message: ManagedAgentChatSession["messages"][number]) => void;
+  readonly onConfirmSaveToMemory: () => Promise<void>;
+  readonly attachments: readonly AgentChatAttachment[];
+  readonly attachmentsReady: boolean;
+  readonly onAttachFiles: (files: readonly File[]) => Promise<void>;
+  readonly onRemoveAttachment: (id: string) => void;
 };
 
 const AgentChatPageModelContext = createContext<AgentChatPageModel | null>(null);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   attachManagedAgentChatTerminal,
@@ -8,15 +8,35 @@ import {
   resizeManagedAgentChatTerminal,
   writeManagedAgentChatTerminal,
 } from "@/lib/managed/client";
+import {
+  applyTerminalSeqSnapshot,
+  createTerminalInputQueue,
+  createTerminalSeqStreamState,
+} from "@/lib/managed/terminal-input-queue";
 
-export function AgentChatTerminal({ sessionId }: { readonly sessionId: string }) {
+export function AgentChatTerminal({
+  sessionId,
+  onClosed,
+}: {
+  readonly sessionId: string;
+  readonly onClosed?: (reason: string | null) => void;
+}) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const onClosedRef = useRef(onClosed);
+  const [closedNotice, setClosedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    onClosedRef.current = onClosed;
+  }, [onClosed]);
 
   useEffect(() => {
     if (!hostRef.current) return;
     let disposed = false;
-    let seq = 0;
-    let written = 0;
+    let readInFlight = false;
+    const streamState = createTerminalSeqStreamState();
+    const inputQueue = createTerminalInputQueue({
+      send: (data) => writeManagedAgentChatTerminal({ sessionId, data }).then(() => undefined),
+    });
     let term: {
       dispose: () => void;
       write: (data: string) => void;
@@ -26,6 +46,16 @@ export function AgentChatTerminal({ sessionId }: { readonly sessionId: string })
     } | null = null;
     let poll: ReturnType<typeof setInterval> | null = null;
     let observer: ResizeObserver | null = null;
+
+    const markClosed = (reason: string | null) => {
+      if (poll) {
+        clearInterval(poll);
+        poll = null;
+      }
+      inputQueue.dispose();
+      setClosedNotice(reason || "Terminal closed.");
+      onClosedRef.current?.(reason);
+    };
 
     void (async () => {
       const [{ Terminal }, { FitAddon }] = await Promise.all([
@@ -52,14 +82,15 @@ export function AgentChatTerminal({ sessionId }: { readonly sessionId: string })
         rows: terminal.rows,
       });
       if (disposed) return;
-      if (snap.scrollback) {
-        terminal.write(snap.scrollback);
-        written = snap.scrollback.length;
+      setClosedNotice(null);
+      applyTerminalSeqSnapshot(streamState, snap, (chunk) => terminal.write(chunk));
+      if (!snap.alive) {
+        markClosed(snap.closedReason ?? null);
+        return;
       }
-      seq = snap.seq;
 
       terminal.onData((data) => {
-        void writeManagedAgentChatTerminal({ sessionId, data }).catch(() => undefined);
+        inputQueue.enqueue(data);
       });
 
       const syncSize = () => {
@@ -75,36 +106,44 @@ export function AgentChatTerminal({ sessionId }: { readonly sessionId: string })
       syncSize();
 
       poll = setInterval(() => {
-        void readManagedAgentChatTerminal({ sessionId, afterSeq: seq })
+        if (readInFlight || disposed) return;
+        readInFlight = true;
+        void readManagedAgentChatTerminal({ sessionId, afterSeq: streamState.lastSeq })
           .then((next) => {
             if (disposed) return;
-            seq = next.seq;
-            if (next.scrollback.length < written) {
-              terminal.write("\u001bc");
-              written = 0;
-            }
-            if (next.scrollback.length > written) {
-              terminal.write(next.scrollback.slice(written));
-              written = next.scrollback.length;
+            applyTerminalSeqSnapshot(streamState, next, (chunk) => terminal.write(chunk));
+            if (!next.alive) {
+              markClosed(next.closedReason ?? null);
             }
           })
-          .catch(() => undefined);
-      }, 80);
+          .catch(() => undefined)
+          .finally(() => {
+            readInFlight = false;
+          });
+      }, 50);
     })();
 
     return () => {
       disposed = true;
       if (poll) clearInterval(poll);
+      inputQueue.dispose();
       observer?.disconnect();
       term?.dispose();
     };
   }, [sessionId]);
 
   return (
-    <div
-      ref={hostRef}
-      data-testid="agent-chat-xterm"
-      className="min-h-56 flex-1 overflow-hidden rounded-md border bg-black p-1"
-    />
+    <div className="flex min-h-56 flex-1 flex-col gap-1">
+      <div
+        ref={hostRef}
+        data-testid="agent-chat-xterm"
+        className="min-h-56 flex-1 overflow-hidden rounded-md border bg-black p-1"
+      />
+      {closedNotice ? (
+        <p className="text-xs text-muted-foreground" data-testid="agent-chat-terminal-closed">
+          {closedNotice}
+        </p>
+      ) : null}
+    </div>
   );
 }

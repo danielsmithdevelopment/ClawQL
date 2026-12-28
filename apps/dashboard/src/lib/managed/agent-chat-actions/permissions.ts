@@ -8,8 +8,13 @@ import {
   isWebAuthnApprovalProof,
   requireManagedAdminSession,
   sessionCanApprove,
+  sessionIsAdmin,
 } from "@/lib/api-auth";
-import { effectExitFailureMessage } from "@/lib/effect-exit-message";
+import { effectExitFailureMessage, firstEffectFailureError } from "@/lib/effect-exit-message";
+import {
+  assertCanAccessAgentChatSessionEffect,
+  isAgentChatSessionForbiddenError,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
 import {
   issueApproveChallengeEffect,
@@ -19,7 +24,9 @@ import {
   verifyApproveAssertionEffect,
 } from "@/lib/managed/approve-webauthn";
 import { registerAgentChatAcpAgentEffect } from "@/lib/managed/live/agent-chat-acp-hatch";
+import { RunnerControlError } from "@/lib/managed/live/agent-chat-runner-control";
 import { decideAgentChatPermissionEffect } from "@/lib/managed/live/agent-chat-turn";
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import { listAgentChatSessionsEffect } from "@/lib/managed/live/agent-session-journal";
 
 const AGENT_CHAT_PERMISSION_KIND = "agent_chat_permission";
@@ -50,9 +57,6 @@ export async function handleRegisterAcpAgent(ctx: AgentChatActionContext): Promi
 
 export async function handleApproveChallenge(ctx: AgentChatActionContext): Promise<Response> {
   const { req, auth, body } = ctx;
-  if (!sessionCanApprove(auth.session)) {
-    return NextResponse.json({ error: "Approver role required" }, { status: 403 });
-  }
   if (!body.permissionId?.trim()) {
     return NextResponse.json({ error: "permissionId is required" }, { status: 400 });
   }
@@ -61,8 +65,29 @@ export async function handleApproveChallenge(ctx: AgentChatActionContext): Promi
   );
   const current = listed.find((row) => row.pendingPermission?.id === body.permissionId?.trim());
   const pending = current?.pendingPermission;
-  if (!pending) {
+  if (!current || !pending) {
     return NextResponse.json({ error: "No parked permission with that id" }, { status: 404 });
+  }
+  const isHostedRunnerOwner =
+    isHostedExecutionBlocked(process.env) &&
+    Boolean(current.runnerId?.trim()) &&
+    current.createdByUserId?.trim() === auth.session.userId.trim();
+  if (!sessionCanApprove(auth.session) && !isHostedRunnerOwner) {
+    return NextResponse.json({ error: "Approver role required" }, { status: 403 });
+  }
+  const access = await Effect.runPromiseExit(
+    assertCanAccessAgentChatSessionEffect({
+      session: current,
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
+    })
+  );
+  if (access._tag === "Failure") {
+    return NextResponse.json(
+      { error: effectExitFailureMessage(access, "Forbidden") },
+      { status: 403 }
+    );
   }
   if (
     !isHighTierAgentChatPermission({
@@ -112,9 +137,6 @@ export async function handleApproveChallenge(ctx: AgentChatActionContext): Promi
 
 export async function handleDecidePermission(ctx: AgentChatActionContext): Promise<Response> {
   const { req, auth, body } = ctx;
-  if (!sessionCanApprove(auth.session)) {
-    return NextResponse.json({ error: "Approver role required" }, { status: 403 });
-  }
   if (
     !body.permissionId?.trim() ||
     (body.decision !== "allow-once" && body.decision !== "reject-once")
@@ -127,8 +149,29 @@ export async function handleDecidePermission(ctx: AgentChatActionContext): Promi
   );
   const current = listed.find((row) => row.pendingPermission?.id === body.permissionId?.trim());
   const pending = current?.pendingPermission;
-  if (!pending) {
+  if (!current || !pending) {
     return NextResponse.json({ error: "No parked permission with that id" }, { status: 404 });
+  }
+  const isHostedRunnerOwner =
+    isHostedExecutionBlocked(process.env) &&
+    Boolean(current.runnerId?.trim()) &&
+    current.createdByUserId?.trim() === auth.session.userId.trim();
+  if (!sessionCanApprove(auth.session) && !isHostedRunnerOwner) {
+    return NextResponse.json({ error: "Approver role required" }, { status: 403 });
+  }
+  const access = await Effect.runPromiseExit(
+    assertCanAccessAgentChatSessionEffect({
+      session: current,
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
+    })
+  );
+  if (access._tag === "Failure") {
+    return NextResponse.json(
+      { error: effectExitFailureMessage(access, "Forbidden") },
+      { status: 403 }
+    );
   }
 
   let approvalProofVerified = false;
@@ -188,6 +231,7 @@ export async function handleDecidePermission(ctx: AgentChatActionContext): Promi
       orgId: auth.session.orgId,
       actor: auth.session.email || auth.session.userId,
       actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
       argumentDigest: body.argumentDigest ?? pending.argumentDigest,
       approvalProof: isWebAuthnApprovalProof(body.approvalProof)
         ? { method: "webauthn", response: body.approvalProof.response }
@@ -196,6 +240,19 @@ export async function handleDecidePermission(ctx: AgentChatActionContext): Promi
     })
   );
   if (exit._tag === "Failure") {
+    const first = firstEffectFailureError(exit.cause);
+    if (isAgentChatSessionForbiddenError(first)) {
+      return NextResponse.json(
+        { error: effectExitFailureMessage(exit, "Forbidden") },
+        { status: 403 }
+      );
+    }
+    if (first instanceof RunnerControlError) {
+      return NextResponse.json(
+        { error: first.message, ...(first.code ? { code: first.code } : {}) },
+        { status: first.status }
+      );
+    }
     return NextResponse.json(
       { error: effectExitFailureMessage(exit, "Decision failed") },
       { status: 400 }

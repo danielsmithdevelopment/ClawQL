@@ -7,9 +7,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Effect } from "effect";
 
 import {
-  loadLocalInferenceEffect,
   registeredLocalInferenceUrl,
-  saveLocalInferenceEffect,
+  updateLocalInferenceEffect,
   type LocalInferencePairingRecord,
   type StoredLocalInference,
 } from "@/lib/managed/live/local-inference-store";
@@ -166,66 +165,66 @@ export const issueLocalInferencePairingEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const now = input.now ?? Date.now();
-    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
-    const httpsUrl = registeredLocalInferenceUrl(stored);
-    if (!httpsUrl) {
-      return yield* Effect.fail(
-        new Error("Pair phone: register the node HTTPS endpoint before showing a QR."),
-      );
-    }
-    if (stored.lastVerify?.status !== "ok") {
-      return yield* Effect.fail(
-        new Error(
-          "Pair phone: finish the desktop endpoint check before showing a QR. Pairing a phone to a node that has not answered is refused.",
-        ),
-      );
-    }
     const secret = pairingSecret(env);
     const channel: LocalInferencePairingChannel = input.channel === "link" ? "link" : "qr";
-    const open = currentPairingIntent(stored.pairingIssued, now);
-    if (channel === "link" && !open) {
-      return yield* Effect.fail(
-        new Error("Pair phone: show the QR before revealing the pairing link."),
-      );
-    }
-    const jti = randomBytes(16).toString("hex");
-    const intentId = open?.intentId ?? randomBytes(16).toString("hex");
-    const exp = open ? Date.parse(open.expiresAt) : now + LOCAL_INFERENCE_PAIRING_TTL_MS;
-    const expiresAt = new Date(exp).toISOString();
-    const payload: LocalInferencePairingPayload = {
-      v: 1,
-      orgId: input.orgId,
-      httpsUrl,
-      nodeName: stored.nodeName ?? new URL(httpsUrl).hostname,
-      controlPlane: stored.meshControlPlane,
-      channel,
-      jti,
-      exp,
-    };
-    const token = signPayload(payload, secret);
     const origin = resolvePairingConsoleOrigin(input.consoleOrigin, env);
-    const url = `${origin}/local-inference/pair?t=${encodeURIComponent(token)}`;
-    const rotated: LocalInferencePairingRecord = open
-      ? {
-          ...open,
-          qrJti: channel === "qr" ? jti : open.qrJti,
-          linkJti: channel === "link" ? jti : open.linkJti,
+    let url = "";
+    let expiresAt = "";
+    const saved = yield* updateLocalInferenceEffect({
+      orgId: input.orgId,
+      env,
+      change: (stored) => {
+        const httpsUrl = registeredLocalInferenceUrl(stored);
+        if (!httpsUrl) {
+          throw new Error("Pair phone: register the node HTTPS endpoint before showing a QR.");
         }
-      : {
-          intentId,
-          qrJti: channel === "qr" ? jti : null,
-          linkJti: channel === "link" ? jti : null,
-          expiresAt,
-          usedAt: null,
+        if (stored.lastVerify?.status !== "ok") {
+          throw new Error(
+            "Pair phone: finish the desktop endpoint check before showing a QR. Pairing a phone to a node that has not answered is refused.",
+          );
+        }
+        const open = currentPairingIntent(stored.pairingIssued, now);
+        if (channel === "link" && !open) {
+          throw new Error("Pair phone: show the QR before revealing the pairing link.");
+        }
+        const jti = randomBytes(16).toString("hex");
+        const intentId = open?.intentId ?? randomBytes(16).toString("hex");
+        const exp = open ? Date.parse(open.expiresAt) : now + LOCAL_INFERENCE_PAIRING_TTL_MS;
+        expiresAt = new Date(exp).toISOString();
+        const payload: LocalInferencePairingPayload = {
+          v: 1,
+          orgId: input.orgId,
+          httpsUrl,
+          nodeName: stored.nodeName ?? new URL(httpsUrl).hostname,
+          controlPlane: stored.meshControlPlane,
+          channel,
+          jti,
+          exp,
         };
-    const withoutOpen = open
-      ? stored.pairingIssued.filter((row) => row.intentId !== open.intentId)
-      : stored.pairingIssued;
-    const next: StoredLocalInference = {
-      ...stored,
-      pairingIssued: prunePairing([...withoutOpen, rotated], now),
-    };
-    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+        const token = signPayload(payload, secret);
+        url = `${origin}/local-inference/pair?t=${encodeURIComponent(token)}`;
+        const rotated: LocalInferencePairingRecord = open
+          ? {
+              ...open,
+              qrJti: channel === "qr" ? jti : open.qrJti,
+              linkJti: channel === "link" ? jti : open.linkJti,
+            }
+          : {
+              intentId,
+              qrJti: channel === "qr" ? jti : null,
+              linkJti: channel === "link" ? jti : null,
+              expiresAt,
+              usedAt: null,
+            };
+        const withoutOpen = open
+          ? stored.pairingIssued.filter((row) => row.intentId !== open.intentId)
+          : stored.pairingIssued;
+        return {
+          ...stored,
+          pairingIssued: prunePairing([...withoutOpen, rotated], now),
+        };
+      },
+    });
     return {
       url,
       expiresAt,
@@ -265,37 +264,37 @@ export const consumeLocalInferencePairingEffect = (input: {
         new Error("Pair phone: this pairing token expired. Scan a fresh QR from the desktop."),
       );
     }
-    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
-    const record = stored.pairingIssued.find((row) => intentHasJti(row, payload.jti));
-    if (!record) {
-      return yield* Effect.fail(
-        new Error("Pair phone: this pairing token is unknown or was rotated out."),
-      );
-    }
-    if (record.usedAt) {
-      return yield* Effect.fail(
-        new Error("Pair phone: this pairing token was already used. Scan a fresh QR."),
-      );
-    }
-    const httpsUrl = registeredLocalInferenceUrl(stored);
-    if (!httpsUrl || httpsUrl !== payload.httpsUrl) {
-      return yield* Effect.fail(
-        new Error("Pair phone: the registered endpoint changed. Scan a fresh QR."),
-      );
-    }
-    const usedAt = new Date(now).toISOString();
-    const next: StoredLocalInference = {
-      ...stored,
-      pairingIssued: stored.pairingIssued.map((row) =>
-        row.intentId === record.intentId ? { ...row, usedAt } : row,
-      ),
-    };
-    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    let httpsUrl = "";
+    const saved = yield* updateLocalInferenceEffect({
+      orgId: input.orgId,
+      env,
+      change: (stored) => {
+        const record = stored.pairingIssued.find((row) => intentHasJti(row, payload.jti));
+        if (!record) {
+          throw new Error("Pair phone: this pairing token is unknown or was rotated out.");
+        }
+        if (record.usedAt) {
+          throw new Error("Pair phone: this pairing token was already used. Scan a fresh QR.");
+        }
+        const registered = registeredLocalInferenceUrl(stored);
+        if (!registered || registered !== payload.httpsUrl) {
+          throw new Error("Pair phone: the registered endpoint changed. Scan a fresh QR.");
+        }
+        httpsUrl = registered;
+        const usedAt = new Date(now).toISOString();
+        return {
+          ...stored,
+          pairingIssued: stored.pairingIssued.map((row) =>
+            row.intentId === record.intentId ? { ...row, usedAt } : row,
+          ),
+        };
+      },
+    });
     return {
       stored: saved,
       httpsUrl,
-      nodeName: stored.nodeName ?? payload.nodeName,
-      controlPlane: stored.meshControlPlane,
-      meshLoginServer: stored.meshLoginServer,
+      nodeName: saved.nodeName ?? payload.nodeName,
+      controlPlane: saved.meshControlPlane,
+      meshLoginServer: saved.meshLoginServer,
     };
   });

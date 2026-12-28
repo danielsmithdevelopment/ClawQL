@@ -4,13 +4,15 @@
  */
 import { relative, resolve, sep } from "node:path";
 
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import {
+  browseContainedWorkspaceFiles,
   listContainedWorkspaceFiles,
   readContainedUtf8File,
   statContainedExistingPath,
   writeContainedUtf8File,
+  type WorkspaceFilesListResult,
 } from "clawql-agents";
 import { Effect } from "effect";
 
@@ -18,6 +20,12 @@ import {
   runRecordedCommand,
   type AgentChatCommandResult,
 } from "@/lib/managed/live/agent-chat-command-result";
+import {
+  invokeRunnerControlEffect,
+  loadSessionForRunnerControlEffect,
+  requireRunnerSessionForControl,
+  RunnerControlError,
+} from "@/lib/managed/live/agent-chat-runner-control";
 import {
   AgentChatSessionForbiddenError,
   assertCanMutateAgentChatSession,
@@ -29,7 +37,10 @@ import {
   resolveAgentChatRepoBaseDirEffect,
 } from "@/lib/managed/live/agent-chat-repository-registry";
 import { assertSessionWorkspaceEffect } from "@/lib/managed/live/agent-chat-workspace-invariant";
-import { assertHostExecutionAllowed } from "@/lib/managed/live/hosted-execution-guard";
+import {
+  assertHostExecutionAllowed,
+  isHostedExecutionBlocked,
+} from "@/lib/managed/live/hosted-execution-guard";
 import {
   getAgentChatSessionEffect,
   mutateAgentChatJournalEffect,
@@ -121,6 +132,12 @@ async function saveCommandResult(
   );
 }
 
+const WORKSPACE_TOOL_AUDIT_ACTION = {
+  setup: "agent_chat.setup",
+  check: "agent_chat.check",
+  shell: "agent_chat.shell",
+} as const;
+
 async function journalCommandInvocation(input: {
   readonly orgId: string;
   readonly sessionId: string;
@@ -137,9 +154,10 @@ async function journalCommandInvocation(input: {
         orgId: input.orgId,
         time: clockTime(),
         actor: input.actor,
-        action: `agent_chat.${input.kind}`,
+        action: WORKSPACE_TOOL_AUDIT_ACTION[input.kind],
         outcome: `About to run ${input.kind}: ${input.command}`.slice(0, 500),
         tone: "warn",
+        details: { sessionId: input.sessionId, kind: input.kind },
       },
     })
   );
@@ -167,12 +185,77 @@ async function journalCommandInvocation(input: {
   return worm.id;
 }
 
+function sha256Text(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+export async function browseAgentChatWorkspaceFiles(input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly dir?: string;
+  readonly query?: string;
+  readonly actorUserId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<WorkspaceFilesListResult> {
+  const env = input.env ?? process.env;
+  const dir = input.dir?.trim() || undefined;
+  const query = input.query?.trim() || undefined;
+  if (isHostedExecutionBlocked(env)) {
+    const session = await Effect.runPromise(
+      loadSessionForRunnerControlEffect({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        env,
+      })
+    );
+    const result = (await Effect.runPromise(
+      invokeRunnerControlEffect({
+        orgId: input.orgId,
+        session,
+        actorUserId: input.actorUserId ?? "",
+        command: {
+          kind: "workspace.files.list",
+          ...(dir ? { dir } : {}),
+          ...(query ? { query } : {}),
+        },
+        env,
+      })
+    )) as Partial<WorkspaceFilesListResult> | null;
+    const paths = Array.isArray(result?.paths) ? result.paths : [];
+    const directories = Array.isArray(result?.directories) ? result.directories : [];
+    return {
+      dir: typeof result?.dir === "string" ? result.dir : (dir ?? ""),
+      query: typeof result?.query === "string" ? result.query : (query ?? ""),
+      directories,
+      paths,
+      truncated: result?.truncated === true,
+      totalSeen: typeof result?.totalSeen === "number" ? result.totalSeen : paths.length,
+    };
+  }
+  assertHostExecutionAllowed("listAgentChatWorkspaceFiles", env);
+  const { workspaceAbs } = await sessionWorkspace(input);
+  return browseContainedWorkspaceFiles(workspaceAbs, {
+    dir,
+    query,
+    skipNames: [".git", "node_modules"],
+    limit: FILE_CAP,
+  });
+}
+
 export async function listAgentChatWorkspaceFiles(input: {
   readonly orgId: string;
   readonly sessionId: string;
+  readonly dir?: string;
+  readonly query?: string;
+  readonly actorUserId?: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Promise<readonly string[]> {
-  assertHostExecutionAllowed("listAgentChatWorkspaceFiles", input.env ?? process.env);
+  const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env) || input.dir || input.query) {
+    const listing = await browseAgentChatWorkspaceFiles(input);
+    return listing.paths;
+  }
+  assertHostExecutionAllowed("listAgentChatWorkspaceFiles", env);
   const { workspaceAbs } = await sessionWorkspace(input);
   return listContainedWorkspaceFiles(workspaceAbs, {
     skipNames: [".git", "node_modules"],
@@ -184,14 +267,47 @@ export async function readAgentChatWorkspaceFile(input: {
   readonly orgId: string;
   readonly sessionId: string;
   readonly path: string;
+  readonly actorUserId?: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Promise<{ readonly path: string; readonly content: string }> {
-  assertHostExecutionAllowed("readAgentChatWorkspaceFile", input.env ?? process.env);
+}): Promise<{ readonly path: string; readonly content: string; readonly contentHash: string }> {
+  const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env)) {
+    const session = await Effect.runPromise(
+      loadSessionForRunnerControlEffect({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        env,
+      })
+    );
+    const result = (await Effect.runPromise(
+      invokeRunnerControlEffect({
+        orgId: input.orgId,
+        session,
+        actorUserId: input.actorUserId ?? "",
+        command: { kind: "workspace.file.read", path: input.path },
+        env,
+      })
+    )) as { readonly path?: string; readonly content?: string; readonly contentHash?: string } | null;
+    if (
+      !result ||
+      typeof result.content !== "string" ||
+      typeof result.contentHash !== "string"
+    ) {
+      throw new RunnerControlError(503, "Invalid file response from your computer.");
+    }
+    return {
+      path: typeof result.path === "string" ? result.path : input.path,
+      content: result.content,
+      contentHash: result.contentHash,
+    };
+  }
+  assertHostExecutionAllowed("readAgentChatWorkspaceFile", env);
   const { workspaceAbs } = await sessionWorkspace(input);
   const info = await statContainedExistingPath(workspaceAbs, input.path);
   if (!info.isFile) throw new Error("Not a file.");
   if (info.size > TEXT_CAP) throw textCapError();
-  return { path: input.path, content: await readContainedUtf8File(workspaceAbs, input.path) };
+  const content = await readContainedUtf8File(workspaceAbs, input.path);
+  return { path: input.path, content, contentHash: sha256Text(content) };
 }
 
 export async function writeAgentChatWorkspaceFile(input: {
@@ -199,13 +315,60 @@ export async function writeAgentChatWorkspaceFile(input: {
   readonly sessionId: string;
   readonly path: string;
   readonly content: string;
+  readonly ifMatchContentHash?: string;
+  readonly actorUserId?: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Promise<{ readonly path: string }> {
-  assertHostExecutionAllowed("writeAgentChatWorkspaceFile", input.env ?? process.env);
+}): Promise<{ readonly path: string; readonly contentHash: string }> {
+  const env = input.env ?? process.env;
+  if (isHostedExecutionBlocked(env)) {
+    const session = await Effect.runPromise(
+      loadSessionForRunnerControlEffect({
+        orgId: input.orgId,
+        sessionId: input.sessionId,
+        env,
+      })
+    );
+    requireRunnerSessionForControl({
+      session,
+      actorUserId: input.actorUserId ?? "",
+    });
+    const ifMatchContentHash = input.ifMatchContentHash?.trim() ?? "";
+    if (!ifMatchContentHash) {
+      throw new RunnerControlError(
+        400,
+        "ifMatchContentHash is required to save a file. Reload the file and try again."
+      );
+    }
+    if (input.content.length > TEXT_CAP || Buffer.byteLength(input.content, "utf8") > TEXT_CAP) {
+      throw new RunnerControlError(400, textCapError().message);
+    }
+    const result = (await Effect.runPromise(
+      invokeRunnerControlEffect({
+        orgId: input.orgId,
+        session,
+        actorUserId: input.actorUserId ?? "",
+        command: {
+          kind: "workspace.file.write",
+          path: input.path,
+          content: input.content,
+          ifMatchContentHash,
+        },
+        env,
+      })
+    )) as { readonly path?: string; readonly contentHash?: string } | null;
+    if (!result || typeof result.contentHash !== "string") {
+      throw new RunnerControlError(503, "Invalid save response from your computer.");
+    }
+    return {
+      path: typeof result.path === "string" ? result.path : input.path,
+      contentHash: result.contentHash,
+    };
+  }
+  assertHostExecutionAllowed("writeAgentChatWorkspaceFile", env);
   if (input.content.length > TEXT_CAP) throw textCapError();
   const { workspaceAbs } = await sessionWorkspace(input);
   await writeContainedUtf8File(workspaceAbs, input.path, input.content);
-  return { path: input.path };
+  return { path: input.path, contentHash: sha256Text(input.content) };
 }
 
 export async function runAgentChatWorkspaceCommand(input: {

@@ -6,11 +6,15 @@ import {
   clientIpFromForwardedFor,
   clientIpFromRequest,
   enforceManagedRateLimit,
+  enforceManagedRateLimitAsync,
   enforceManagedRateLimitEffect,
+  isHmacHashedRateLimitRoute,
   managedRateLimitBucketCountForTests,
+  managedRateLimitBucketKeysForTests,
   managedRateLimitBudgets,
   managedRateLimitMaxBuckets,
   parseClientIpSource,
+  rateLimitBucketKeyForRoute,
   resetManagedRateLimitBucketsForTests,
   takeTokenBucket,
 } from "./rate-limit";
@@ -352,5 +356,85 @@ describe("managed rate-limit token bucket", () => {
     });
     expect(scaled.userPerMin).toBe(base.userPerMin * 2);
     expect(scaled.ipPerMin).toBe(base.ipPerMin * 2);
+  });
+
+  it("enforceManagedRateLimitAsync enforces limits in local file mode without Postgres", async () => {
+    const env: NodeJS.ProcessEnv = {
+      CLAWQL_CLIENT_IP_SOURCE: "cloudflare",
+      CLAWQL_CONSOLE_RATE_LIMIT_ORG_EXPORT_PER_MIN: "3",
+      CLAWQL_CONSOLE_RATE_LIMIT_ORG_EXPORT_IP_PER_MIN: "10",
+    };
+    const mk = () =>
+      new Request("http://127.0.0.1/org/export", {
+        method: "POST",
+        headers: { "cf-connecting-ip": "198.51.100.88" },
+      });
+
+    expect(
+      await enforceManagedRateLimitAsync({ req: mk(), route: "org-export", userId: "u-async", env })
+    ).toBeNull();
+    expect(
+      await enforceManagedRateLimitAsync({ req: mk(), route: "org-export", userId: "u-async", env })
+    ).toBeNull();
+    expect(
+      await enforceManagedRateLimitAsync({ req: mk(), route: "org-export", userId: "u-async", env })
+    ).toBeNull();
+    const blocked = await enforceManagedRateLimitAsync({
+      req: mk(),
+      route: "org-export",
+      userId: "u-async",
+      env,
+    });
+    expect(blocked?.status).toBe(429);
+  });
+
+  it("hashes auth-login, auth-magic, and auth-reset bucket keys with keyed HMAC (zero plaintext email or IP) and fails closed in hosted prod without a secret", () => {
+    const rawEmail = "private.alice@acme.example";
+    const rawIp = "198.51.100.77";
+    const env: NodeJS.ProcessEnv = {
+      NODE_ENV: "production",
+      CLAWQL_MANAGED_HOSTING: "1",
+      CLAWQL_CLIENT_IP_SOURCE: "cloudflare",
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: "dash-test-hmac-secret-0123456789abcdef",
+    };
+
+    for (const route of ["auth-login", "auth-magic", "auth-reset"] as const) {
+      expect(isHmacHashedRateLimitRoute(route)).toBe(true);
+      const req = new Request(`https://cloud.ontologiql.com/api/auth/${route}`, {
+        method: "POST",
+        headers: { "cf-connecting-ip": rawIp },
+      });
+      const userId = route === "auth-login" ? `pair:${rawEmail}|${rawIp}` : `email:${rawEmail}`;
+      expect(enforceManagedRateLimit({ req, route, userId, env })).toBeNull();
+
+      const hashedUser = rateLimitBucketKeyForRoute(route, userId, env);
+      const hashedIp = rateLimitBucketKeyForRoute(route, `ip:${rawIp}`, env);
+      expect(hashedUser).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
+      expect(hashedIp).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
+      expect(hashedUser).not.toContain(rawEmail);
+      expect(hashedUser).not.toContain(rawIp);
+      expect(hashedIp).not.toContain(rawIp);
+    }
+
+    const allStoredKeys = managedRateLimitBucketKeysForTests();
+    expect(allStoredKeys.length).toBe(6);
+    for (const k of allStoredKeys) {
+      expect(k).toContain("hmac_v1:");
+      expect(k).not.toContain(rawEmail);
+      expect(k).not.toContain(rawIp);
+      expect(k).not.toContain("private.alice");
+    }
+
+    // Hosted mode without CLAWQL_RATE_LIMIT_HMAC_SECRET MUST fail closed even if
+    // CLAWQL_CONNECTION_SECRETS_KEY, CLAWQL_SESSION_SECRET, or CLAWQL_SUPABASE_JWT_SECRET are set!
+    expect(() =>
+      rateLimitBucketKeyForRoute("auth-login", `email:${rawEmail}`, {
+        NODE_ENV: "production",
+        CLAWQL_MANAGED_MULTI_TENANT: "1",
+        CLAWQL_CONNECTION_SECRETS_KEY: "0".repeat(64),
+        CLAWQL_SESSION_SECRET: "s".repeat(64),
+        CLAWQL_SUPABASE_JWT_SECRET: "j".repeat(64),
+      })
+    ).toThrow(/CLAWQL_RATE_LIMIT_HMAC_SECRET/);
   });
 });

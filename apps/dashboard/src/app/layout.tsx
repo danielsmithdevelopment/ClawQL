@@ -49,7 +49,7 @@ export const viewport: Viewport = {
   themeColor: managed
     ? [
         { media: "(prefers-color-scheme: light)", color: "#eef0f4" },
-        { media: "(prefers-color-scheme: dark)", color: "#12182b" },
+        { media: "(prefers-color-scheme: dark)", color: "#0f172a" },
       ]
     : [
         { media: "(prefers-color-scheme: light)", color: "#faf8f5" },
@@ -57,6 +57,7 @@ export const viewport: Viewport = {
       ],
   width: "device-width",
   initialScale: 1,
+  interactiveWidget: "resizes-content",
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {

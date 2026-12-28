@@ -12,8 +12,12 @@ export function withInferenceLokiPush(
       maybePushInferenceRecordToLoki(record, env);
     },
     list: (query?: InferenceListQuery) => store.list(query),
-    getByCorrelationId: (correlationId: string) => store.getByCorrelationId(correlationId),
-    spendRollup: (options?: { since?: Date; groupBy?: import("../store/types.js").SpendGroupBy }) =>
-      store.spendRollup(options),
+    getByCorrelationId: (correlationId: string, orgId?: string) =>
+      store.getByCorrelationId(correlationId, orgId),
+    spendRollup: (options?: {
+      since?: Date;
+      groupBy?: import("../store/types.js").SpendGroupBy;
+      orgId?: string;
+    }) => store.spendRollup(options),
   };
 }

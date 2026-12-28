@@ -115,6 +115,18 @@ metrics:
     labels: {}
     interval: 30s
     scrapeTimeout: 10s
+  # T31: Bearer token Secret required to scrape /metrics and /api/metrics in hosted mode.
+  # Wired into console/gateway env (CLAWQL_METRICS_TOKEN) and ServiceMonitor bearerTokenSecret.
+  tokenExistingSecret:
+    name: ""
+    key: metricsToken
+  # T31 Step 2: monitoring.coreos.com/v1 PrometheusRule for launch SLO, audit,
+  # cross-org isolation, backup age, queue stall, and dependency health alerts.
+  launchAlerts:
+    enabled: false
+    namespace: ""
+    labels: {}
+    runbookBaseUrl: "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks"
 
 # Bundled OpenAPI/GraphQL catalog is **available** in the image but **not loaded** by default.
 # Opt in via `providers.pack` (`default` | `all-providers` | `google` | `aws` | `atlassian` | `none`)
@@ -715,6 +727,14 @@ pendingDatabaseUrl: ""
 pendingDatabaseUrlExistingSecret:
   name: ""
   key: url
+# Shared WORM Postgres store for gateway and console (T35-5 cross-store lost-key guard).
+# Set ONCE here to inject CLAWQL_WORM_POSTGRES_URL via valueFrom.secretKeyRef into BOTH
+# the gateway Deployment and the console/dashboard Deployment (when dashboard.enabled=true).
+# Refuses to render if CLAWQL_WORM_POSTGRES_URL is injected on only one side via extraEnv,
+# extraEnvAppend, or dashboard.extraEnv.
+wormPostgresUrlExistingSecret:
+  name: ""
+  key: wormPostgresUrl
 pendingRequirePostgres: false
 # MCP Events / inference SSE: require EventStreamPublisher → NATS JetStream (fail-closed at service construction).
 # Chart injects CLAWQL_EVENTS_REQUIRE_JETSTREAM=1 when this is true, replicaCount > 1, or managedGateway.enabled.
@@ -780,6 +800,13 @@ documentPipeline:
       limits:
         cpu: "2"
         memory: 6Gi
+    # T44 untrusted-file isolation: non-root, read-only rootfs, deny all egress (no internet/DB/keys).
+    networkPolicy:
+      enabled: true
+    limits:
+      maxFileSizeBytes: 52428800
+      maxPages: 500
+      maxDocumentTimeoutSeconds: 120
     auth:
       apiKey: ""
       existingSecret: ""
@@ -1512,6 +1539,12 @@ dashboard:
     stateSystemDatabaseUrlExistingSecret:
       name: ""
       key: stateSystemDatabaseUrl
+    # Per-pool Postgres connection cap for the console (`CLAWQL_STATE_PG_POOL_MAX`).
+    # Each replica holds 2 pools (tenant + system), so 2 consoles × 2 × 16 = 64 connections.
+    statePgPoolMax: 16
+    # Per-pool Postgres connection cap for the MCP gateway (`CLAWQL_STATE_PG_POOL_MAX`).
+    # Each replica holds 2 pools (tenant + system), so 2 gateways × 2 × 8 = 32 connections.
+    gatewayStatePgPoolMax: 8
     vaultAddr: ""
     supabaseAnonKeyExistingSecret:
       name: ""
@@ -1519,6 +1552,11 @@ dashboard:
     supabaseJwtSecretExistingSecret:
       name: ""
       key: supabaseJwtSecret
+    # Required in managed mode: dedicated >=32-char HMAC secret for keying auth &
+    # failed-login rate-limit bucket keys (never reuse connection or JWT secrets).
+    rateLimitHmacSecretExistingSecret:
+      name: ""
+      key: rateLimitHmacSecret
     natsExistingSecret:
       name: ""
       userKey: ""
@@ -1530,6 +1568,13 @@ dashboard:
       publicKey: publicKey
       privateKey: privateKey
       subjectKey: subject
+    # T32 out-of-band erasure tombstones path. Must resolve outside dashboard.home.mountPath
+    # so restoring CLAWQL_HOME never wipes post-backup erasures. Console, gateway, and the
+    # daily backup CronJob all mount this PVC, so multi-node clusters MUST use ReadWriteMany (RWX).
+    erasureTombstonesPath: ""
+    erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
+    erasureTombstonesExistingClaim: ""
+    erasureTombstonesClaimAccessMode: "ReadWriteMany"
   # Optional in-cluster OpenClaw chat HTTP endpoint for Agent Chat.
   # Empty: auto-wires to OpenClaw chat-bridge when openclaw.enabled && openclaw.chatBridge.enabled.
   # Example override: http://<release>-openclaw.<ns>.svc.cluster.local:8787/v1/chat
@@ -1556,12 +1601,24 @@ dashboard:
     namespace: clawql
     secretName: clawql-provider-env
     deploymentName: clawql-mcp-http
+  serviceAccount:
+    # Dedicated console ServiceAccount, distinct from the gateway ServiceAccount so
+    # Vault Kubernetes auth binds `clawql-console` ONLY to console pods (T35-5).
+    create: true
+    automount: true
+    annotations: {}
+    name: ""
   vault:
     namespace: clawql
     pod: clawql-vault-0
     addr: http://127.0.0.1:8200
     mount: secret
     path: clawql/providers
+    # Dedicated console Vault Kubernetes auth role (bound to dashboard ServiceAccount only).
+    kubernetesAuth:
+      enabled: true
+      role: clawql-console
+      mount: kubernetes
   resources:
     requests:
       cpu: 100m
@@ -1939,6 +1996,7 @@ kyverno:
       - "ghcr.io/danielsmithdevelopment/clawql-panguard-mcp-bridge*"
       - "ghcr.io/danielsmithdevelopment/clawql-website*"
       - "ghcr.io/danielsmithdevelopment/clawql-dashboard*"
+      - "ghcr.io/danielsmithdevelopment/clawql-backup*"
       # OpenClaw vendor mirror (same Cosign identity as clawql-* — see container-mirror workflow).
       - "ghcr.io/danielsmithdevelopment/openclaw-vendor*"
     # Optional: docker-registry Secrets in namespace **kyverno** for verifyImages when GHCR packages are private.
@@ -1975,3 +2033,59 @@ kyverno:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# T32 scheduled backups (OFF by default). Configure `backups.bucket` (or
+# `backups.destination`) and operator-provisioned secret refs before setting
+# `backups.enabled=true`.
+backups:
+  enabled: false
+  schedule: "0 3 * * *"
+  timeZone: ""
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 7
+  failedJobsHistoryLimit: 7
+  activeDeadlineSeconds: 3600
+  # Off-host S3/R2 backup target. Set `bucket` (plus optional `endpoint`, `region`,
+  # `prefix`) or legacy `destination` URI (e.g. s3://clawql-backups-prod/daily).
+  bucket: ""
+  endpoint: ""
+  region: "us-east-1"
+  prefix: "clawql-backups"
+  destination: ""
+  # Target retention policy (days). Match cloud lifecycle + Object Lock / R2 lock rules.
+  retentionDays: 35
+  pitrDays: 14
+  objectLockMode: "GOVERNANCE"
+  # Bucket deletion-protection verifier provider: s3 | r2 | auto
+  lockProvider: "auto"
+  # Fail backup job if Postgres PITR (wal_level + archive_mode) or bucket lock is off.
+  requirePitr: true
+  requireImmutable: true
+  # Out-of-band erasure tombstones path + permanent RWX PVC (falls back to dashboard.managed.*).
+  # Console, gateway, and daily backup CronJob all mount this claim across nodes, so it MUST be ReadWriteMany.
+  erasureTombstonesPath: ""
+  erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
+  erasureTombstonesExistingClaim: ""
+  erasureTombstonesClaimAccessMode: "ReadWriteMany"
+  encryptionKeyExistingSecret:
+    name: ""
+    key: backupEncryptionKey
+  # Non-superuser Postgres login with BYPASSRLS + pg_read_all_data (never postgres superuser).
+  postgresDumpUrlExistingSecret:
+    name: ""
+    key: backupDatabaseUrl
+  # Required Secret loaded via envFrom on console, gateway, and backup CronJob for S3/R2 credentials.
+  destinationCredentialsExistingSecret: ""
+  # Dedicated small backup image (docker/Dockerfile.backup); deploy by immutable digest.
+  image:
+    repository: ghcr.io/danielsmithdevelopment/clawql-backup
+    tag: "8.0.0"
+    digest: ""
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 1000m
+      memory: 1Gi

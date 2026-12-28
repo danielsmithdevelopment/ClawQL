@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { inferenceEmbeddingDimension } from "../cache/vector.js";
 
 /** Forward-only — see docs/deployment/postgres-migration-rollback.md */
-export const INFERENCE_PG_SCHEMA_VERSION = 2;
+export const INFERENCE_PG_SCHEMA_VERSION = 3;
 
 function asError(e: unknown): Error {
   return e instanceof Error ? e : new Error(String(e));
@@ -45,6 +45,7 @@ export function runInferencePostgresMigrationsEffect(
           await client.query(`
       CREATE TABLE IF NOT EXISTS clawql_inference_calls (
         id text PRIMARY KEY,
+        org_id text NOT NULL DEFAULT '',
         correlation_id text,
         record jsonb NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now()
@@ -80,9 +81,11 @@ export function runInferencePostgresMigrationsEffect(
           await client.query(`
       CREATE TABLE IF NOT EXISTS clawql_inference_semantic_cache (
         id text PRIMARY KEY,
+        org_id text NOT NULL DEFAULT '',
+        user_id text NOT NULL DEFAULT '',
         model_id text NOT NULL,
         signature_text text NOT NULL,
-        system_prompt_hash text,
+        system_prompt_hash text NOT NULL DEFAULT '',
         embedding vector(${dim}) NOT NULL,
         embedding_dim integer NOT NULL,
         response jsonb NOT NULL,
@@ -102,6 +105,52 @@ export function runInferencePostgresMigrationsEffect(
     `);
           await client.query(
             `INSERT INTO clawql_inference_schema_migrations (version, name) VALUES (2, 'semantic_cache_pgvector_v1')
+       ON CONFLICT (version) DO NOTHING`
+          );
+        },
+        catch: asError,
+      });
+      version = 2;
+    }
+
+    if (version < 3) {
+      yield* Effect.tryPromise({
+        try: async () => {
+          await client.query(`
+      ALTER TABLE clawql_inference_semantic_cache
+      ADD COLUMN IF NOT EXISTS org_id text NOT NULL DEFAULT ''
+    `);
+          await client.query(`
+      ALTER TABLE clawql_inference_semantic_cache
+      ADD COLUMN IF NOT EXISTS user_id text NOT NULL DEFAULT ''
+    `);
+          await client.query(`
+      UPDATE clawql_inference_semantic_cache
+      SET system_prompt_hash = ''
+      WHERE system_prompt_hash IS NULL
+    `);
+          await client.query(`
+      ALTER TABLE clawql_inference_semantic_cache
+      ALTER COLUMN system_prompt_hash SET DEFAULT ''
+    `);
+          await client.query(`
+      ALTER TABLE clawql_inference_semantic_cache
+      ALTER COLUMN system_prompt_hash SET NOT NULL
+    `);
+          await client.query(`
+      CREATE INDEX IF NOT EXISTS clawql_inference_semantic_cache_scope_exp_idx
+      ON clawql_inference_semantic_cache (org_id, user_id, system_prompt_hash, model_id, expires_at DESC)
+    `);
+          await client.query(`
+      ALTER TABLE clawql_inference_calls
+      ADD COLUMN IF NOT EXISTS org_id text NOT NULL DEFAULT ''
+    `);
+          await client.query(`
+      CREATE INDEX IF NOT EXISTS clawql_inference_calls_org_created_idx
+      ON clawql_inference_calls (org_id, created_at DESC)
+    `);
+          await client.query(
+            `INSERT INTO clawql_inference_schema_migrations (version, name) VALUES (3, 'multi_tenant_scoping_v1')
        ON CONFLICT (version) DO NOTHING`
           );
         },

@@ -16,16 +16,63 @@
 #   CLAWQL_ENABLE_ANYDOC=1
 
 services:
+  # Untrusted document conversion: Docling runs strictly on an internal-only Docker
+  # network (`docling_isolated`) with zero internet egress and no published host ports.
   docling:
     image: quay.io/docling-project/docling-serve-cpu:v1.14.3
-    ports:
-      - "5001:5001"
+    user: "1001:1001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=512m
+      - /home/docling/.cache:size=1g
+    mem_limit: 6g
+    cpus: "2.0"
+    environment:
+      DOCLING_SERVE_MAX_FILE_SIZE: "52428800"
+      DOCLING_SERVE_MAX_NUM_PAGES: "500"
+      DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "120"
+      DOCLING_SERVE_ENABLE_REMOTE_SERVICES: "false"
+      DOCLING_SERVE_OPTIONS_CACHE_SIZE: "1"
+    networks:
+      - docling_isolated
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:5001/health"]
       interval: 30s
       timeout: 5s
       retries: 12
       start_period: 60s
+
+  # Minimal isolated reverse proxy so local host callers can reach `http://127.0.0.1:5001`
+  # while `docling` itself remains on the `internal: true` network with zero internet egress.
+  docling-proxy:
+    image: caddy:2.8.4-alpine
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /config:size=16m
+      - /data:size=16m
+      - /tmp:size=16m
+    environment:
+      XDG_CONFIG_HOME: /config
+      XDG_DATA_HOME: /data
+    command: ["caddy", "reverse-proxy", "--from", ":5001", "--to", "http://docling:5001"]
+    ports:
+      - "127.0.0.1:5001:5001"
+    depends_on:
+      docling:
+        condition: service_started
+    networks:
+      - default
+      - docling_isolated
 
   classifier:
     build:
@@ -78,3 +125,8 @@ services:
 
 volumes:
   ollama-data:
+
+networks:
+  # Untrusted document conversion: internal network with zero internet egress.
+  docling_isolated:
+    internal: true

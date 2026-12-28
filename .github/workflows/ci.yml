@@ -1,11 +1,13 @@
-# Fast checks run first (parallel). Test matrix + coverage only after lint + workflow-scripts pass.
-# Expensive Docker / Playwright / npm-pack smokes are path-gated on PRs (still always on main push).
-# Unit tests do NOT wait on those smokes — only lint + workflow-scripts.
-# ESLint/Prettier caches speed repeat runs. Matrix fail-fast cancels other Node versions on first failure.
+# Fast checks run first (parallel). Build runs ONCE and shares dist with downstream jobs.
+# Path rules are ALWAYS job-level `if:` (never `on.pull_request.paths`) so required checks
+# report `skipped` (passing) instead of hanging forever.
+# Draft PRs run only lint, format, typecheck, and unit tests; marking ready_for_review runs all.
+# Push to main diffs against the last PASSED main CI commit (Node 25 only) so rapid cancelled
+# merges never leave coverage gaps. Nightly schedule + workflow_dispatch run the full matrix
+# across Node 22/24/25 with all heavy jobs + supply-chain, and open a GitHub issue on failure.
 # CodeQL stays in codeql.yml so scheduled scans do not run the full CI matrix.
-# Node 20 (EOL) is not tested. Defaults use the latest Current line available on nodejs.org (v25+ here); add v26
-# to the matrix and defaults when v26.0.0 is published to the dist index and `actions/setup-node` resolves it.
-# PR Node matrix is Current only (25); push to main keeps 22/24/25.
+# Node 20 (EOL) is not tested. Defaults use the latest Current line available on nodejs.org (v25+ here);
+# add v26 to the matrix and defaults when v26.0.0 is published to the dist index and `actions/setup-node` resolves it.
 
 name: CI
 
@@ -14,30 +16,50 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    # Nightly full run on main (all jobs, Node 22/24/25, supply-chain) — 04:30 UTC.
+    - cron: "30 4 * * *"
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
 
 permissions:
   contents: read
 
 jobs:
-  # Path gates for expensive jobs. Push to main → all true. PR → only matching trees.
+  # Job-level path gates.
+  # - schedule / workflow_dispatch → full run (all true).
+  # - pull_request → merge-base three-dot diff (base...head) so commits merged to main after
+  #   branch divergence do not falsely trigger unrelated jobs.
+  # - push to main → diff against the last PASSED main CI commit via GitHub API (falling back
+  #   to full run if none found or unreachable) so cancelled main runs never leave coverage gaps.
   changes:
     name: Detect changed paths
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      is_draft: ${{ steps.filter.outputs.is_draft }}
+      full_run: ${{ steps.filter.outputs.full_run }}
       docs_astro: ${{ steps.filter.outputs.docs_astro }}
       dashboard: ${{ steps.filter.outputs.dashboard }}
       panguard: ${{ steps.filter.outputs.panguard }}
       mcp_image: ${{ steps.filter.outputs.mcp_image }}
       npm_pack: ${{ steps.filter.outputs.npm_pack }}
+      supply_chain: ${{ steps.filter.outputs.supply_chain }}
       ontology: ${{ steps.filter.outputs.ontology }}
       audit_wedge: ${{ steps.filter.outputs.audit_wedge }}
       openbench: ${{ steps.filter.outputs.openbench }}
+      pg_pending: ${{ steps.filter.outputs.pg_pending }}
+      pg_state: ${{ steps.filter.outputs.pg_state }}
+      pg_worm: ${{ steps.filter.outputs.pg_worm }}
       code: ${{ steps.filter.outputs.code }}
+      needs_build: ${{ steps.filter.outputs.needs_build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -45,21 +67,86 @@ jobs:
 
       - id: filter
         shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 
-          # Always full gate on main push (merge / direct push).
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
-            for k in docs_astro dashboard panguard mcp_image npm_pack ontology audit_wedge openbench code; do
+          ALL_KEYS=(
+            docs_astro dashboard panguard mcp_image npm_pack supply_chain
+            ontology audit_wedge openbench pg_pending pg_state pg_worm code
+          )
+
+          is_draft=false
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ "${PR_DRAFT}" = "true" ]; then
+            is_draft=true
+          fi
+
+          emit_all_true() {
+            out is_draft "$is_draft"
+            out full_run true
+            for k in "${ALL_KEYS[@]}"; do
               out "$k" true
             done
+            out needs_build true
+          }
+
+          # Nightly schedule + manual dispatch always run the full matrix & all jobs.
+          if [ "${EVENT_NAME}" = "schedule" ] || [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            echo "Event=${EVENT_NAME}: running full CI suite."
+            emit_all_true
             exit 0
           fi
 
-          BASE="${{ github.event.pull_request.base.sha }}"
-          HEAD="${{ github.event.pull_request.head.sha }}"
-          mapfile -t files < <(git diff --name-only "$BASE" "$HEAD")
+          declare -a files=()
+
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            # Use merge-base three-dot diff so commits merged to main since branch divergence
+            # do not falsely count as this PR's changes.
+            if git cat-file -e "${PR_BASE_SHA}^{commit}" 2>/dev/null \
+              && git cat-file -e "${PR_HEAD_SHA}^{commit}" 2>/dev/null \
+              && MERGE_BASE="$(git merge-base "${PR_BASE_SHA}" "${PR_HEAD_SHA}" 2>/dev/null)" \
+              && [ -n "${MERGE_BASE}" ]; then
+              echo "PR merge-base diff: ${MERGE_BASE}..${PR_HEAD_SHA} (base=${PR_BASE_SHA})"
+              mapfile -t files < <(git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}")
+            else
+              echo "::warning::Could not resolve merge-base for ${PR_BASE_SHA}...${PR_HEAD_SHA}; falling back to full run"
+              emit_all_true
+              exit 0
+            fi
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            # Diff against the last main commit whose ci.yml workflow PASSED so rapid
+            # cancelled pushes on main never leave coverage gaps.
+            LAST_PASSED_SHA="$(
+              gh api \
+                "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&status=success&per_page=25" \
+                --jq '[.workflow_runs[] | select(.conclusion == "success" and .head_sha != "'"${GITHUB_SHA}"'" and (.event == "push" or .event == "schedule" or .event == "workflow_dispatch"))] | .[0].head_sha // ""' \
+                2>/dev/null || true
+            )"
+            if [ -n "${LAST_PASSED_SHA}" ] \
+              && git cat-file -e "${LAST_PASSED_SHA}^{commit}" 2>/dev/null \
+              && git merge-base --is-ancestor "${LAST_PASSED_SHA}" "${GITHUB_SHA}" 2>/dev/null; then
+              echo "main push diff against last PASSED main CI commit: ${LAST_PASSED_SHA}..${GITHUB_SHA}"
+              mapfile -t files < <(git diff --name-only "${LAST_PASSED_SHA}..${GITHUB_SHA}")
+            else
+              echo "::warning::No reachable prior PASSED main CI commit found (candidate='${LAST_PASSED_SHA:-none}'); falling back to full run"
+              emit_all_true
+              exit 0
+            fi
+          else
+            emit_all_true
+            exit 0
+          fi
+
+          echo "Changed files (${#files[@]}):"
+          for f in "${files[@]+"${files[@]}"}"; do
+            echo "  - $f"
+          done
 
           match() {
             local re="$1"
@@ -74,9 +161,8 @@ jobs:
 
           # CI workflow edits must re-run gated jobs so path rules stay honest.
           if match '^\.github/workflows/ci\.yml$'; then
-            for k in docs_astro dashboard panguard mcp_image npm_pack ontology audit_wedge openbench code; do
-              out "$k" true
-            done
+            echo "ci.yml modified: enabling all path gates (is_draft=${is_draft})."
+            emit_all_true
             exit 0
           fi
 
@@ -85,9 +171,13 @@ jobs:
           panguard=false
           mcp_image=false
           npm_pack=false
+          supply_chain=false
           ontology=false
           audit_wedge=false
           openbench=false
+          pg_pending=false
+          pg_state=false
+          pg_worm=false
           code=false
 
           if match '^apps/docs-astro/'; then docs_astro=true; fi
@@ -95,24 +185,42 @@ jobs:
           if match '^docs/'; then docs_astro=true; fi
           if match '^(apps/dashboard/|\.dockerignore$|scripts/kubernetes/provider-vault|src/provider-vault/)'; then dashboard=true; fi
           if match '^(docker/panguard-mcp-bridge/|packages/panguard-mcp-bridge/)'; then panguard=true; fi
-          if match '^(docker/|Dockerfile|bin/|src/|packages/|package\.json$|package-lock\.json$|scripts/dev/test-docker-mcp)'; then mcp_image=true; fi
-          if match '^(packages/|package\.json$|package-lock\.json$|scripts/dev/test-npm-pack|scripts/release/)'; then npm_pack=true; fi
+          if match '^(docker/|Dockerfile|.*Dockerfile[^/]*$|\.dockerignore$|package\.json$|package-lock\.json$|packages/[^/]+/package\.json$|scripts/docker|scripts/dev/test-docker-mcp)'; then mcp_image=true; fi
+          if match '(^package\.json$|^package-lock\.json$|^packages/[^/]+/package\.json$|^packages/[^/]+/tsup\.config\.|tsconfig.*\.json$|^turbo\.json$|^tsup\.config\.|^scripts/dev/test-npm-pack|^scripts/release/|^bin/)'; then npm_pack=true; fi
+          if match '(^package\.json$|^package-lock\.json$|/package\.json$|/package-lock\.json$|yarn\.lock$|pnpm-lock\.yaml$|requirements.*\.txt$|go\.sum$|Cargo\.lock$|Dockerfile|^\.trivyignore$|^osv-scanner\.toml$|^scripts/ci/write-security-scan-run-record\.mjs$)'; then supply_chain=true; fi
           if match '^(packages/clawql-ontology/|packages/clawql-memory/|docs/examples/ontology/|scripts/.*ontology)'; then ontology=true; fi
           if match '^(packages/clawql-audit/|packages/clawql-merkle/)'; then audit_wedge=true; fi
           if match '^benchmarks/openbench/'; then openbench=true; fi
+          if match '^(packages/clawql-api/|packages/clawql-core/|packages/clawql-audit/|packages/clawql-merkle/|package\.json$|package-lock\.json$)'; then pg_pending=true; fi
+          if match '^(packages/clawql-core/|packages/clawql-auth/|packages/clawql-payments/|packages/clawql-audit/|packages/clawql-api/|packages/clawql-memory/|packages/clawql-agents/|packages/clawql-supabase/|src/http/|src/onboarding/|src/composition/|apps/dashboard/src/lib/managed/|apps/dashboard/package\.json$|apps/dashboard/package-lock\.json$|package\.json$|package-lock\.json$)'; then pg_state=true; fi
+          if match '^(packages/clawql-audit/|packages/clawql-merkle/|package\.json$|package-lock\.json$)'; then pg_worm=true; fi
           if match '^(src/|packages/|apps/|bin/|scripts/|formal/|vitest\.config|eslint\.config|tsconfig|turbo\.json|package\.json$|package-lock\.json$)'; then code=true; fi
 
+          needs_build=false
+          if [ "$code" = "true" ]; then
+            needs_build=true
+          elif [ "$is_draft" != "true" ] && { [ "$ontology" = "true" ] || [ "$audit_wedge" = "true" ] || [ "$pg_pending" = "true" ] || [ "$pg_state" = "true" ] || [ "$pg_worm" = "true" ]; }; then
+            needs_build=true
+          fi
+
+          out is_draft "$is_draft"
+          out full_run false
           out docs_astro "$docs_astro"
           out dashboard "$dashboard"
           out panguard "$panguard"
           out mcp_image "$mcp_image"
           out npm_pack "$npm_pack"
+          out supply_chain "$supply_chain"
           out ontology "$ontology"
           out audit_wedge "$audit_wedge"
           out openbench "$openbench"
+          out pg_pending "$pg_pending"
+          out pg_state "$pg_state"
+          out pg_worm "$pg_worm"
           out code "$code"
+          out needs_build "$needs_build"
 
-  # Wave 1 — parallel, no npm (except lint)
+  # Wave 1 — parallel fast checks; populates the Node 25 node_modules cache for downstream jobs.
   lint:
     name: Lint & format
     runs-on: ubuntu-latest
@@ -127,6 +235,16 @@ jobs:
         with:
           node-version: "25"
           cache: npm
+
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
 
       # actions/cache@v6.1.0
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -145,6 +263,7 @@ jobs:
             prettier-${{ runner.os }}-
 
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: ESLint
@@ -170,6 +289,9 @@ jobs:
 
       - name: Allowlisted state stores are not read straight from disk
         run: npm run check:state-direct-reads
+
+      - name: All Postgres integration tests are wired in workflows
+        run: npm run check:postgres-tests-in-workflows
 
       - name: Plan prices on the website and published docs match the price file (BILL-11)
         run: npm run check:pricing-catalog
@@ -223,6 +345,16 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .prettier-cache
@@ -231,6 +363,7 @@ jobs:
             prettier-${{ runner.os }}-
 
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Guard — stop if HEAD is already a Prettier autofix commit
@@ -263,6 +396,8 @@ jobs:
 
   workflow-scripts:
     name: ShellCheck & actionlint
+    needs: [changes]
+    if: needs.changes.outputs.is_draft != 'true'
     runs-on: ubuntu-latest
     # Helm/kustomize are fast; packer + cold `infra/pulumi` npm install can exceed 5m
     # when the registry is slow (job then cancels mid-step → UNSTABLE PR checks).
@@ -278,6 +413,15 @@ jobs:
 
       - name: ShellCheck
         run: shellcheck scripts/*/*.sh
+
+      - name: Verify image revision check script
+        run: bash scripts/deploy/test-verify-image-revisions.sh
+
+      - name: Verify deploy rollback, staging smoke gate, and DNS scripts
+        run: |
+          bash scripts/deploy/test-deploy-console-helm.sh
+          bash scripts/deploy/test-staging-smoke-gate.sh
+          bash scripts/deploy/test-configure-ontologiql-dns-cloudflare.sh
 
       - uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca
 
@@ -298,10 +442,64 @@ jobs:
       - name: Helm chart + Kustomize local overlay lint
         run: make lint-k8s-manifests
 
+  # Build ONCE and share dist artifact with all downstream jobs (test, ontology, audit, Postgres).
+  build:
+    name: Build workspace & root dist
+    needs: [changes, lint]
+    if: needs.changes.outputs.needs_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Build all workspace packages and root dist
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: npm run build
+
+      - name: Typecheck all workspace packages
+        run: npm run typecheck:packages
+
+      - name: Assert dist registers cache + audit (non-negotiable MCP)
+        run: bash scripts/ci/assert-dist-mcp-nonnegotiable-tools.sh
+
+      - name: Archive built dist outputs
+        run: |
+          set -euo pipefail
+          tar -cf - dist packages/*/dist | gzip -1 > "${RUNNER_TEMP}/clawql-dist.tar.gz"
+          ls -lh "${RUNNER_TEMP}/clawql-dist.tar.gz"
+
+      - name: Upload built dist artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: clawql-dist
+          path: ${{ runner.temp }}/clawql-dist.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   openbench-validate:
     name: OpenBench task validate (offline)
     needs: [changes]
-    if: needs.changes.outputs.openbench == 'true'
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.openbench == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -312,8 +510,8 @@ jobs:
 
   ontology-lint:
     name: Ontology lint (examples)
-    needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.ontology == 'true'
+    needs: [changes, lint, workflow-scripts, build]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.ontology == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -324,23 +522,36 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Build clawql-ontology
-        run: |
-          # pii.ts imports clawql-api — build workspace deps so DTS resolve succeeds
-          # clawql-api imports clawql-audit (process WORM dual-write)
-          # clawql-ontology imports clawql-memory/ontology (meta-ontology pipeline)
-          npm run build -w clawql-merkle -w clawql-providers -w clawql-gdp -w clawql-core -w clawql-audit -w clawql-auth -w clawql-api -w clawql-memory -w clawql-ontology
+      - name: Download built dist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: clawql-dist
+          path: ${{ runner.temp }}
+
+      - name: Extract built dist
+        run: tar -xzf "${{ runner.temp }}/clawql-dist.tar.gz"
 
       - name: Lint example ontology entities
-        run: npm run ontology:lint
+        run: node packages/clawql-ontology/dist/cli.js lint --dir docs/examples/ontology/entities
 
   clawql-audit-standalone:
     name: clawql-audit standalone deps
-    needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.audit_wedge == 'true'
+    needs: [changes, lint, workflow-scripts, build]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.audit_wedge == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -351,15 +562,34 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
+
+      - name: Download built dist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: clawql-dist
+          path: ${{ runner.temp }}
+
+      - name: Extract built dist
+        run: tar -xzf "${{ runner.temp }}/clawql-dist.tar.gz"
 
       - name: Enforce zero ClawQL deps except clawql-merkle
         run: npm run check:standalone -w clawql-audit
 
-      - name: Build + unit test clawql-audit (incl. Object Lock simulator)
+      - name: Unit test clawql-audit (incl. Object Lock simulator)
         run: |
-          npm run build -w clawql-merkle -w clawql-audit
           # Simulator encodes version-delete refusal; S3 Object Lock IT runs next (LocalStack).
           npx vitest run packages/clawql-merkle packages/clawql-audit \
             --exclude '**/s3-object-lock.integration.test.ts' \
@@ -408,59 +638,47 @@ jobs:
   # Streams celld evidence / smoke / full-stack live in streams-celld.yml
   # (path-filtered — not on every PR). See .github/workflows/streams-celld.yml.
 
-  # OSS Gitleaks CLI (Docker) — avoids org licensing on gitleaks-action. No npm install / node_modules on disk.
+  # Standalone secret scanning — ALWAYS runs unconditionally (even on Draft PRs
+  # and even when lint fails) so pushed secrets are caught immediately on every push.
   secret-scan:
-    name: Secret scan (Gitleaks)
-    needs: [lint, workflow-scripts]
+    name: Secret scanning (Gitleaks + evidence)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       # actions/checkout@v7.0.0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Gitleaks (working tree)
+      # OSS Gitleaks CLI (Docker) — avoids org licensing on gitleaks-action. No npm install / node_modules on disk.
+      - name: Secret scan (Gitleaks working tree)
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo zricethezav/gitleaks:v8.24.2 \
             detect --source /repo --no-git --verbose --no-banner --redact
 
-  # Audit 11.04 — credential-shaped content in published benchmark evidence.
-  evidence-secret-scan:
-    name: Evidence secret scan
-    needs: [lint, workflow-scripts]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Self-test + scan docs/benchmarks and benchmarks results
+      # Audit 11.04 — credential-shaped content in published benchmark evidence.
+      - name: Evidence secret scan (self-test + scan)
         run: |
           node scripts/benchmarks/check-evidence-no-secrets.mjs --self-test
           node scripts/benchmarks/check-evidence-no-secrets.mjs
 
-  # Audit 11.03 — www lib must cite evidence paths that exist in-repo (thin; not 9.08 codegen).
-  www-evidence-paths:
-    name: WWW evidence paths
-    needs: [lint, workflow-scripts]
+  # Lightweight static integrity checks (merges www-evidence-paths + providers-lock-verify).
+  static-integrity:
+    name: Static integrity (WWW paths + providers lock)
+    needs: [changes, lint, workflow-scripts]
+    if: needs.changes.outputs.is_draft != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
+      # actions/checkout@v7.0.0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 
-      - name: Self-test + check cited artifact paths
+      # Audit 11.03 — www lib must cite evidence paths that exist in-repo (thin; not 9.08 codegen).
+      - name: WWW evidence paths (self-test + check cited artifact paths)
         run: |
           node scripts/benchmarks/check-www-evidence-paths.mjs --self-test
           node scripts/benchmarks/check-www-evidence-paths.mjs
 
-  # D1 — digest lock must match committed OpenAPI/Discovery/Linear SDL under providers/.
-  # Step 2a: also pack the tree and prove extract+verify (artifact kept for consumers).
-  providers-lock-verify:
-    name: Providers digest lock
-    needs: [lint, workflow-scripts]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
+      # D1 — digest lock must match committed OpenAPI/Discovery/Linear SDL under providers/.
+      # Step 2a: also pack the tree and prove extract+verify (artifact kept for consumers).
       - name: Verify providers.lock.json
         run: npm run providers:verify-lock
 
@@ -486,9 +704,12 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # Runs on PRs / main pushes only when lockfiles, package.json, Dockerfile*, or scanner configs change,
+  # PLUS unconditionally on every nightly schedule / workflow_dispatch full run.
   supply-chain:
     name: Supply chain (OSV + Trivy + SBOM)
-    needs: [lint, workflow-scripts]
+    needs: [changes, lint, workflow-scripts]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.supply_chain == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -561,7 +782,7 @@ jobs:
   docs-astro-build:
     name: Docs Astro build
     needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.docs_astro == 'true'
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.docs_astro == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -596,7 +817,7 @@ jobs:
   panguard-bridge-docker-smoke:
     name: Panguard MCP bridge Docker smoke
     needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.panguard == 'true'
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.panguard == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -609,7 +830,7 @@ jobs:
   dashboard-docker-smoke:
     name: Dashboard Docker smoke
     needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.dashboard == 'true'
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -684,7 +905,7 @@ jobs:
   distribution-npm-pack-smoke:
     name: npm pack install smoke
     needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.npm_pack == 'true'
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.npm_pack == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -695,7 +916,18 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: npm pack → clean install smoke
@@ -707,7 +939,7 @@ jobs:
   distribution-npm-pack-providers-api-mcp:
     name: npm pack providers→api→mcp smoke
     needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.npm_pack == 'true'
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.npm_pack == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -718,7 +950,18 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Pack providers→api (+ peers) + mcp tarball smoke
@@ -729,7 +972,7 @@ jobs:
   mcp-docker-workspace-smoke:
     name: MCP Docker workspace deps smoke
     needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.mcp_image == 'true'
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.mcp_image == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -738,11 +981,11 @@ jobs:
       - name: Docker build + /healthz
         run: bash scripts/dev/test-docker-mcp-workspace-deps.sh
 
-  # Wave 2 — after lint + workflow-scripts only (do not serialize behind Docker smokes).
-  # PR: Current Node only. Push to main: LTS + Current matrix.
+  # Wave 2 — reuses dist built once in `build`.
+  # PR & main push: Current Node only (25). Nightly schedule & workflow_dispatch: Node 22/24/25.
   test:
     name: Test (Node ${{ matrix.node-version }})
-    needs: [changes, lint, workflow-scripts]
+    needs: [changes, lint, build]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     # Cold npm + coverage + density fair-board (~90s) — leave headroom after Node 25 ONNX/WASM flakes.
@@ -750,7 +993,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        node-version: ${{ github.event_name == 'pull_request' && fromJSON('[25]') || fromJSON('[22, 24, 25]') }}
+        node-version: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && fromJSON('[22, 24, 25]') || fromJSON('[25]') }}
     steps:
       # actions/checkout@v7.0.0
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -761,17 +1004,28 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-${{ matrix.node-version }}-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Typecheck & build
-        run: npm run build
+      - name: Download built dist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: clawql-dist
+          path: ${{ runner.temp }}
 
-      - name: Typecheck all workspace packages
-        run: npm run typecheck:packages
-
-      - name: Assert dist registers cache + audit (non-negotiable MCP)
-        run: bash scripts/ci/assert-dist-mcp-nonnegotiable-tools.sh
+      - name: Extract built dist
+        run: tar -xzf "${{ runner.temp }}/clawql-dist.tar.gz"
 
       - name: Unit tests + coverage
         env:
@@ -783,7 +1037,15 @@ jobs:
 
       # Dashboard is not an npm workspace; its deps (e.g. pdfjs-dist) are not
       # installed by the root `npm ci` above.
+      - name: Restore dashboard node_modules cache
+        id: dash-nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: apps/dashboard/node_modules
+          key: dashboard-node-modules-${{ runner.os }}-node-${{ matrix.node-version }}-${{ hashFiles('apps/dashboard/package-lock.json') }}
+
       - name: Install dashboard deps
+        if: steps.dash-nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix apps/dashboard
 
       - name: Dashboard unit tests
@@ -792,7 +1054,7 @@ jobs:
   ouroboros-postgres-optional:
     name: Ouroboros Postgres integration (optional)
     needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.code == 'true' && vars.CLAWQL_ENABLE_OUROBOROS_POSTGRES_CI == '1'
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.code == 'true' && vars.CLAWQL_ENABLE_OUROBOROS_POSTGRES_CI == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -821,7 +1083,18 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Run Ouroboros Postgres integration tests
@@ -830,7 +1103,7 @@ jobs:
   inference-postgres-optional:
     name: Inference Postgres integration (optional)
     needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.code == 'true' && vars.CLAWQL_ENABLE_INFERENCE_POSTGRES_CI == '1'
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.code == 'true' && vars.CLAWQL_ENABLE_INFERENCE_POSTGRES_CI == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -859,7 +1132,18 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
       - name: Run Inference Postgres integration tests
@@ -867,8 +1151,8 @@ jobs:
 
   pending-postgres-consume:
     name: Mandate pending Postgres consume (two-process)
-    needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, lint, workflow-scripts, build]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.pg_pending == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -896,13 +1180,28 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
-      # postgres-consume loads pending-execution-service → clawql-audit (exports ./dist only).
-      - name: Build workspace deps
-        # clawql-api pulls SSRF helpers from clawql-core (audit 5.07); build it before pending tests.
-        run: npm run build -w clawql-merkle -w clawql-core -w clawql-audit
+      - name: Download built dist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: clawql-dist
+          path: ${{ runner.temp }}
+
+      - name: Extract built dist
+        run: tar -xzf "${{ runner.temp }}/clawql-dist.tar.gz"
 
       - name: Run pending Postgres consume tests
         run: |
@@ -912,8 +1211,8 @@ jobs:
 
   state-postgres-json:
     name: JSON state Postgres helper
-    needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, lint, workflow-scripts, build]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.pg_state == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     services:
@@ -943,8 +1242,28 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
+
+      - name: Download built dist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: clawql-dist
+          path: ${{ runner.temp }}
+
+      - name: Extract built dist
+        run: tar -xzf "${{ runner.temp }}/clawql-dist.tar.gz"
 
       - name: Create non-superuser state roles and schema
         run: |
@@ -986,26 +1305,6 @@ jobs:
             await bootstrap.end();
           '
 
-      - name: Build packages imported by Postgres state tests
-        run: |
-          npm run build -w clawql-merkle &&
-          npm run build -w clawql-providers &&
-          npm run build -w clawql-gdp &&
-          npm run build -w clawql-core &&
-          npm run build -w clawql-audit &&
-          npm run build -w clawql-auth &&
-          npm run build -w clawql-analytics &&
-          npm run build -w clawql-tee &&
-          npm run build -w clawql-network &&
-          npm run build -w clawql-agents &&
-          npm run build -w clawql-api &&
-          npm run build -w clawql-observability &&
-          NODE_OPTIONS='--max-old-space-size=8192' npm run build -w clawql-memory &&
-          npm run build -w clawql-mcp-events &&
-          npm run build -w clawql-supabase &&
-          npm run build -w clawql-payments &&
-          npm run build -w clawql-inference
-
       - name: Bootstrap clawql_state as the admin role
         run: |
           node --input-type=module -e '
@@ -1013,33 +1312,53 @@ jobs:
             await bootstrapStateSchemaAsAdmin();
           '
 
+      - name: Restore dashboard node_modules cache
+        id: dash-nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: apps/dashboard/node_modules
+          key: dashboard-node-modules-${{ runner.os }}-node-25-${{ hashFiles('apps/dashboard/package-lock.json') }}
+
       - name: Install dashboard dependencies
+        if: steps.dash-nm-cache.outputs.cache-hit != 'true'
         run: npm ci --prefix apps/dashboard
 
       - name: Run JSON state Postgres helper tests
         run: |
-          npx vitest run \
+          npx vitest run --no-file-parallelism \
             packages/clawql-core/src/utils/postgres-json-state.integration.test.ts \
             packages/clawql-core/src/utils/postgres-json-state.test.ts \
+            packages/clawql-core/src/utils/backup-erasure-tombstones.test.ts \
+            packages/clawql-core/src/utils/backup-erasure-tombstones.postgres.integration.test.ts \
+            packages/clawql-core/src/utils/backup-object-store.test.ts \
+            src/http/gateway-hosted-startup.test.ts \
             src/onboarding/state-cli.test.ts \
             packages/clawql-auth/src/api-keys/store.postgres.integration.test.ts \
             packages/clawql-auth/src/identity/store.postgres.integration.test.ts \
             src/composition/gateway-auth.postgres.integration.test.ts \
+            src/http/two-gateway.postgres.integration.test.ts \
             packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts \
-            packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts
+            packages/clawql-payments/src/credits/ledger.postgres.integration.test.ts \
+            packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts \
+            packages/clawql-payments/src/stripe/t29-stores.postgres.integration.test.ts
           (
             cd apps/dashboard &&
-            npx vitest run \
+            npx vitest run --no-file-parallelism \
               src/lib/managed/live/runners-postgres-race.test.ts \
               src/lib/managed/live/org-export.postgres.integration.test.ts \
               src/lib/managed/live/agent-session-journal.postgres.integration.test.ts \
-              src/lib/managed/live/two-server.postgres.integration.test.ts
+              src/lib/managed/live/t44-two-server.postgres.integration.test.ts \
+              src/lib/managed/live/two-server.postgres.integration.test.ts \
+              src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts \
+              src/lib/managed/live/audit-crypto-shred.postgres.integration.test.ts \
+              src/lib/managed/live/t29-stores.postgres.integration.test.ts \
+              src/lib/managed/live/t35-org-delete-canary.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:
     name: WORM Postgres least-privilege app role
-    needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.code == 'true'
+    needs: [changes, lint, workflow-scripts, build]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.pg_worm == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -1066,11 +1385,28 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Build clawql-audit
-        run: npm run build -w clawql-merkle -w clawql-audit
+      - name: Download built dist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: clawql-dist
+          path: ${{ runner.temp }}
+
+      - name: Extract built dist
+        run: tar -xzf "${{ runner.temp }}/clawql-dist.tar.gz"
 
       - name: Run WORM Postgres least-privilege integration test
         run: |
@@ -1079,8 +1415,8 @@ jobs:
 
   argo-workflows-integration-optional:
     name: Argo Workflows integration (optional)
-    needs: [changes, lint, workflow-scripts]
-    if: needs.changes.outputs.code == 'true' && vars.CLAWQL_ENABLE_ARGO_WORKFLOWS_KIND_CI == '1'
+    needs: [changes, lint, workflow-scripts, build]
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.code == 'true' && vars.CLAWQL_ENABLE_ARGO_WORKFLOWS_KIND_CI == '1'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -1091,11 +1427,101 @@ jobs:
           node-version: "25"
           cache: npm
 
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
       - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
 
-      - name: Build clawql-automation
-        run: npm run build --workspace=clawql-automation
+      - name: Download built dist artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: clawql-dist
+          path: ${{ runner.temp }}
+
+      - name: Extract built dist
+        run: tar -xzf "${{ runner.temp }}/clawql-dist.tar.gz"
 
       - name: Run Argo Workflows kind integration script
         run: bash scripts/kubernetes/test-argo-workflow-kind.sh
+
+  # Opens or updates a GitHub issue whenever the nightly full run on main fails.
+  nightly-failure-issue:
+    name: Open issue on nightly failure
+    needs:
+      - changes
+      - lint
+      - workflow-scripts
+      - build
+      - openbench-validate
+      - ontology-lint
+      - clawql-audit-standalone
+      - secret-scan
+      - static-integrity
+      - supply-chain
+      - docs-astro-build
+      - panguard-bridge-docker-smoke
+      - dashboard-docker-smoke
+      - distribution-npm-pack-smoke
+      - distribution-npm-pack-providers-api-mcp
+      - mcp-docker-workspace-smoke
+      - test
+      - pending-postgres-consume
+      - state-postgres-json
+      - worm-postgres-least-privilege
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    steps:
+      - name: Open or update nightly CI failure issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TITLE="[CI Nightly] Full main CI failure"
+          FAILED_JOBS="$(
+            gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "- " + .name + " (" + .conclusion + ")"] | join("\n")' \
+              2>/dev/null || true
+          )"
+          if [ -z "${FAILED_JOBS}" ]; then
+            FAILED_JOBS="- See workflow run for failing jobs."
+          fi
+
+          BODY="$(cat <<EOF
+          Nightly full CI run on \`main\` failed.
+
+          - **Run:** ${RUN_URL}
+          - **Commit:** \`${HEAD_SHA}\`
+          - **UTC timestamp:** $(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          ### Failed jobs
+          ${FAILED_JOBS}
+          EOF
+          )"
+
+          EXISTING="$(
+            gh issue list --repo "${GITHUB_REPOSITORY}" --state open --search "\"${TITLE}\" in:title" --json number,title \
+              --jq '[.[] | select(.title == "'"${TITLE}"'")] | .[0].number // ""'
+          )"
+          if [ -n "${EXISTING}" ]; then
+            gh issue comment "${EXISTING}" --repo "${GITHUB_REPOSITORY}" --body "${BODY}"
+            echo "Updated existing nightly CI failure issue #${EXISTING}."
+          else
+            gh issue create --repo "${GITHUB_REPOSITORY}" --title "${TITLE}" --body "${BODY}"
+          fi

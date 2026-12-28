@@ -323,3 +323,146 @@ export async function listContainedWorkspaceFiles(
   await walk(rootReal);
   return found.sort();
 }
+
+export type ContainedWorkspaceListing = {
+  readonly dir: string;
+  readonly query: string;
+  readonly directories: readonly string[];
+  readonly paths: readonly string[];
+  readonly truncated: boolean;
+  readonly totalSeen: number;
+};
+
+const DEFAULT_BROWSE_LIMIT = 200;
+const DEFAULT_MAX_WALK_ENTRIES = 50_000;
+
+/**
+ * Browse or search files inside `root`, one folder (`dir`) at a time or across
+ * its subtree, returning explicit truncation and count metadata so callers
+ * never suffer a silent cutoff.
+ */
+export async function browseContainedWorkspaceFiles(
+  root: string,
+  options?: {
+    readonly dir?: string;
+    readonly query?: string;
+    readonly skipNames?: readonly string[];
+    readonly limit?: number;
+    readonly maxWalkEntries?: number;
+  }
+): Promise<ContainedWorkspaceListing> {
+  const rootReal = await realRoot(root);
+  const skip = new Set(options?.skipNames ?? []);
+  const limit =
+    options?.limit !== undefined && Number.isFinite(options.limit) && options.limit > 0
+      ? Math.floor(options.limit)
+      : DEFAULT_BROWSE_LIMIT;
+  const maxWalkEntries =
+    options?.maxWalkEntries !== undefined &&
+    Number.isFinite(options.maxWalkEntries) &&
+    options.maxWalkEntries > 0
+      ? Math.floor(options.maxWalkEntries)
+      : DEFAULT_MAX_WALK_ENTRIES;
+
+  const rawDir = options?.dir?.trim() ?? "";
+  let startDir = rootReal;
+  let normalizedDir = "";
+  if (rawDir && rawDir !== ".") {
+    startDir = await resolveContainedExistingPath(root, rawDir);
+    const info = await stat(startDir);
+    if (!info.isDirectory()) {
+      throw new ContainedPathError("Not a directory.");
+    }
+    normalizedDir = relative(rootReal, startDir).split(sep).join("/");
+  }
+
+  const query = options?.query?.trim() ?? "";
+  const queryLower = query.toLowerCase();
+
+  // When not searching, list ONLY this folder's direct subdirectories and direct files
+  // (non-recursive) so large subdirectories never hide top-level sibling files.
+  if (!queryLower) {
+    const entries = await readdir(startDir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    const allDirs: string[] = [];
+    const allFiles: string[] = [];
+    for (const entry of entries) {
+      if (skip.has(entry.name)) continue;
+      const abs = join(startDir, entry.name);
+      const rel = relative(rootReal, abs).split(sep).join("/");
+      if (!rel || rel.startsWith("..")) continue;
+      if (entry.isSymbolicLink()) {
+        allFiles.push(rel);
+      } else if (entry.isDirectory()) {
+        allDirs.push(rel);
+      } else if (entry.isFile()) {
+        allFiles.push(rel);
+      }
+    }
+    const totalSeen = allDirs.length + allFiles.length;
+    const truncated = totalSeen > limit;
+    const directories = allDirs.slice(0, limit);
+    const fileBudget = Math.max(0, limit - directories.length);
+    const paths = allFiles.slice(0, fileBudget);
+    return {
+      dir: normalizedDir,
+      query,
+      directories,
+      paths,
+      truncated,
+      totalSeen,
+    };
+  }
+
+  const paths: string[] = [];
+  let truncated = false;
+  let totalSeen = 0;
+  let walkedEntries = 0;
+
+  async function walk(dir: string): Promise<void> {
+    if (walkedEntries >= maxWalkEntries) {
+      truncated = true;
+      return;
+    }
+    const entries = await readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (skip.has(entry.name)) continue;
+      walkedEntries += 1;
+      if (walkedEntries > maxWalkEntries) {
+        truncated = true;
+        return;
+      }
+      const abs = join(dir, entry.name);
+      const rel = relative(rootReal, abs).split(sep).join("/");
+      if (!rel || rel.startsWith("..")) continue;
+      if (entry.isSymbolicLink()) {
+        if (rel.toLowerCase().includes(queryLower)) {
+          totalSeen += 1;
+          if (paths.length < limit) paths.push(rel);
+          else truncated = true;
+        }
+        continue;
+      }
+      if (entry.isDirectory()) {
+        await walk(abs);
+      } else if (entry.isFile()) {
+        if (rel.toLowerCase().includes(queryLower)) {
+          totalSeen += 1;
+          if (paths.length < limit) paths.push(rel);
+          else truncated = true;
+        }
+      }
+    }
+  }
+
+  await walk(startDir);
+  return {
+    dir: normalizedDir,
+    query,
+    directories: [],
+    paths,
+    truncated,
+    totalSeen,
+  };
+}

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { COMPANY_DATA_REGISTRY_VERSION } from "clawql-core";
 
 import {
+  getOrgDeleteDisclosureItems,
   ORG_DELETE_CHANGE_HASH,
   ORG_DELETE_DECISION,
   ORG_DELETE_FRESH_SIGN_IN_SECONDS,
@@ -22,9 +24,28 @@ describe("org-delete constants", () => {
   });
 
   it("OrgDeleteError carries HTTP status + code", () => {
-    const err = new OrgDeleteError("sign in again before deleting the org", 401, "reauthentication_required");
+    const err = new OrgDeleteError(
+      "sign in again before deleting the org",
+      401,
+      "reauthentication_required"
+    );
     expect(err).toBeInstanceOf(Error);
     expect(err.status).toBe(401);
     expect(err.code).toBe("reauthentication_required");
+  });
+
+  it("generates pre-deletion disclosure items directly from the canonical registry", () => {
+    expect(COMPANY_DATA_REGISTRY_VERSION).toBeTruthy();
+    const items = getOrgDeleteDisclosureItems();
+    expect(items.length).toBeGreaterThan(0);
+    expect(items.some((i) => i.id === "pg.clawql_audit_chain")).toBe(true);
+    expect(items.some((i) => i.id === "nats.clawql_events")).toBe(true);
+    expect(items.some((i) => i.id === "obj.daily_encrypted_backups")).toBe(true);
+    for (const item of items) {
+      expect(item.keptReason.trim().length).toBeGreaterThan(0);
+      if (item.onOrgDelete === "kept_with_disclosure") {
+        expect(item.containsDocText).toBe(false);
+      }
+    }
   });
 });

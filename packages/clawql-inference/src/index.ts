@@ -319,7 +319,16 @@ export {
   embedTextsEffect,
   embedQueryEffect,
 } from "./cache/embedding.js";
-export { buildCacheSignatureText, hashSystemPrompt } from "./cache/signature.js";
+export {
+  buildCacheSignatureText,
+  hashSystemPrompt,
+  messagesContainPrivateOrLocalOnlyContent,
+} from "./cache/signature.js";
+export {
+  isHostedInferenceMode,
+  isMultiTenantSemanticCacheMode,
+  assertInferencePostgresAllowed,
+} from "./policy/hosted-mode.js";
 export {
   EmbedderService,
   SemanticCacheService,

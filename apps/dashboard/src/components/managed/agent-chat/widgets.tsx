@@ -12,8 +12,9 @@ import {
   ShieldIcon,
   WrenchIcon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 
+import { MarkdownMessage } from "@/components/managed/agent-chat/MarkdownMessage";
 import {
   auditEntryHref,
   governanceSummaryFromSession,
@@ -56,26 +57,38 @@ import {
   prepareDiffLines,
   type AgentChatDiffLayout,
 } from "@/lib/managed/agent-chat-diff-view";
+import {
+  memorySourceHref,
+  NOTES_GIVEN_TO_MODEL_LABEL,
+  sourcesToggleLabel,
+} from "@/lib/managed/agent-chat-sources-view";
 import type {
   ManagedAgentChatActivity,
   ManagedAgentChatChange,
+  ManagedAgentChatMessage,
   ManagedAgentChatSession,
 } from "@/lib/managed/client";
 import { cn } from "@/lib/utils";
 
-export function ThreadMessage({
+export const ThreadMessage = memo(function ThreadMessage({
   message,
   agentLabel,
+  onSaveToMemory,
 }: {
-  message: ManagedAgentChatSession["messages"][number];
+  message: ManagedAgentChatMessage;
   agentLabel: string;
+  onSaveToMemory?: (message: ManagedAgentChatMessage) => void;
 }) {
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+
   if (message.role === "operator") {
     return (
       <Message align="end" className="ms-auto max-w-[min(100%,40rem)]">
         <MessageContent>
           <Bubble align="end" variant="secondary">
-            <BubbleContent className="whitespace-pre-wrap">{message.text}</BubbleContent>
+            <BubbleContent className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+              {message.text}
+            </BubbleContent>
           </Bubble>
         </MessageContent>
       </Message>
@@ -87,7 +100,7 @@ export function ThreadMessage({
       <Message align="start">
         <MessageContent>
           <Bubble variant="outline">
-            <BubbleContent className="whitespace-pre-wrap text-muted-foreground">
+            <BubbleContent className="whitespace-pre-wrap text-muted-foreground break-words [overflow-wrap:anywhere]">
               {message.text}
             </BubbleContent>
           </Bubble>
@@ -96,6 +109,8 @@ export function ThreadMessage({
     );
   }
 
+  const sources = message.sources ?? [];
+
   return (
     <Message align="start" className="max-w-[min(100%,42rem)]">
       <MessageAvatar>
@@ -103,18 +118,69 @@ export function ThreadMessage({
           <AvatarFallback>{agentLabel.slice(0, 1)}</AvatarFallback>
         </Avatar>
       </MessageAvatar>
-      <MessageContent>
+      <MessageContent className="min-w-0">
         <MessageHeader className="px-0">{agentLabel}</MessageHeader>
-        <Bubble variant="ghost" className="max-w-full">
-          <BubbleContent className="whitespace-pre-wrap px-0">{message.text}</BubbleContent>
+        <Bubble variant="ghost" className="max-w-full min-w-0">
+          <BubbleContent className="min-w-0 px-0">
+            <MarkdownMessage messageId={message.id} text={message.text} sources={sources} />
+          </BubbleContent>
         </Bubble>
-        <MessageFooter className="px-0">
+        {sources.length > 0 ? (
+          <div className="mt-1.5" data-testid="agent-chat-message-sources">
+            <button
+              type="button"
+              className="inline-flex min-h-11 items-center text-xs font-medium text-muted-foreground hover:text-foreground hover:underline"
+              data-testid="agent-chat-sources-toggle"
+              aria-expanded={sourcesOpen}
+              onClick={() => setSourcesOpen((prev) => !prev)}
+            >
+              {sourcesToggleLabel(sources.length)}
+            </button>
+            {sourcesOpen ? (
+              <div
+                className="mt-1.5 rounded-md border bg-muted/30 px-3 py-2 text-xs"
+                data-testid="agent-chat-sources-list"
+              >
+                <p className="font-medium text-foreground">{NOTES_GIVEN_TO_MODEL_LABEL}</p>
+                <ul className="mt-1 space-y-1">
+                  {sources.map((source) => (
+                    <li key={`${message.id}-src-${source.n}`}>
+                      <Link
+                        href={memorySourceHref(source)}
+                        className="inline-flex min-h-11 items-center text-sky-700 hover:underline"
+                        data-testid={`agent-chat-source-link-${source.n}`}
+                      >
+                        [{source.n}] {source.title || source.notePath}
+                        {typeof source.page === "number" ? ` · p. ${source.page}` : ""}
+                      </Link>
+                      {source.snippet ? (
+                        <p className="truncate text-muted-foreground">{source.snippet}</p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        <MessageFooter className="flex flex-wrap items-center gap-2 px-0">
           <CopyReply text={message.text} />
+          {onSaveToMemory ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              data-testid="agent-chat-save-memory"
+              onClick={() => onSaveToMemory(message)}
+            >
+              Save to memory
+            </Button>
+          ) : null}
         </MessageFooter>
       </MessageContent>
     </Message>
   );
-}
+});
 
 export function CopyReply({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);

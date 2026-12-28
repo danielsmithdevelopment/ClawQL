@@ -1,7 +1,12 @@
 "use client";
 
-import { ChevronDownIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDownIcon, PaperclipIcon, XIcon } from "lucide-react";
 
+import {
+  SUPPORTED_DOCUMENT_ACCEPT_ATTR,
+  SUPPORTED_DOCUMENT_LABELS_TEXT,
+} from "@/lib/managed/document-upload-types";
 import { OPENCLAW_MCP_SELECTION_NOTE } from "@/lib/managed/agent-chat-openclaw-mcp";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -118,6 +123,8 @@ export function AgentChatComposer() {
     selectedRunning,
     selectedHostBadge,
     anyRunning,
+    newThreadMemoryEnabled,
+    setNewThreadMemoryEnabled,
     anyProviderAvailable,
     selectedProvider,
     boundModelId,
@@ -151,15 +158,128 @@ export function AgentChatComposer() {
     computerStatus,
     threadLocked,
     onRequestPullRequest,
+    attachments,
+    attachmentsReady,
+    onAttachFiles,
+    onRemoveAttachment,
   } = useAgentChatPageModel();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerFormRef = useRef<HTMLFormElement | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [keyboardInsetPx, setKeyboardInsetPx] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const updateInset = () => {
+      const overlap = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      setKeyboardInsetPx(overlap > 80 ? overlap : 0);
+    };
+    updateInset();
+    vv.addEventListener("resize", updateInset);
+    vv.addEventListener("scroll", updateInset);
+    return () => {
+      vv.removeEventListener("resize", updateInset);
+      vv.removeEventListener("scroll", updateInset);
+    };
+  }, []);
+
   return (
     <form
-      className="min-w-0 overflow-x-hidden border-t p-3"
+      ref={composerFormRef}
+      style={
+        keyboardInsetPx > 0
+          ? { paddingBottom: `calc(0.75rem + ${keyboardInsetPx}px)` }
+          : { paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }
+      }
+      className={cn(
+        "min-w-0 shrink-0 overflow-x-hidden border-t bg-card p-3 transition-colors",
+        dragActive ? "bg-amber-50/70" : null
+      )}
+      data-testid="agent-chat-composer-dropzone"
+      onDragOver={(event) => {
+        event.preventDefault();
+        setDragActive(true);
+      }}
+      onDragLeave={(event) => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+        setDragActive(false);
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        setDragActive(false);
+        const files = Array.from(event.dataTransfer?.files ?? []);
+        if (files.length > 0) void onAttachFiles(files);
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         void onSend();
       }}
     >
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept={SUPPORTED_DOCUMENT_ACCEPT_ATTR}
+        className="sr-only"
+        data-testid="agent-chat-attach-input"
+        aria-label={`Attach ${SUPPORTED_DOCUMENT_LABELS_TEXT}`}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? []);
+          if (files.length > 0) void onAttachFiles(files);
+          event.target.value = "";
+        }}
+      />
+      {attachments.length > 0 ? (
+        <ul className="mb-2 flex flex-wrap gap-1.5" data-testid="agent-chat-attachments">
+          {attachments.map((att) => (
+            <li
+              key={att.id}
+              data-testid={`agent-chat-attachment-${att.status}`}
+              className={cn(
+                "flex max-w-full flex-col gap-0.5 rounded-md border px-2 py-1 text-xs",
+                att.status === "failed"
+                  ? "border-destructive/40 bg-destructive/5 text-destructive"
+                  : att.needsTextRecognition
+                    ? "border-amber-300 bg-amber-50 text-amber-950"
+                    : "border-border bg-muted/40 text-foreground"
+              )}
+            >
+              <div className="flex items-center gap-1.5">
+                <span className="max-w-[14rem] truncate font-medium">{att.filename}</span>
+                <span className="text-[11px] text-muted-foreground">
+                  {att.status === "uploading"
+                    ? "uploading"
+                    : att.status === "reading"
+                      ? "reading"
+                      : att.status === "failed"
+                        ? "failed"
+                        : att.needsTextRecognition
+                          ? "Needs text recognition"
+                          : "ready"}
+                </span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${att.filename}`}
+                  className="inline-flex min-h-11 min-w-11 items-center justify-center text-muted-foreground hover:text-foreground"
+                  onClick={() => onRemoveAttachment(att.id)}
+                >
+                  <XIcon className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              {att.error ? <p className="text-[11px]">{att.error}</p> : null}
+              {att.notice ? (
+                <p
+                  className="text-[11px] text-amber-900"
+                  data-testid="agent-chat-attachment-notice"
+                >
+                  {att.notice}
+                </p>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
       <InputGroup className="h-auto items-stretch" data-testid="agent-chat-target">
         <InputGroupAddon align="block-start" className="justify-between">
           <p className="text-sm font-medium text-foreground" data-testid="agent-chat-talking-to">
@@ -186,10 +306,10 @@ export function AgentChatComposer() {
             className="mb-2 flex flex-wrap items-end gap-2 px-0.5"
             data-testid="agent-chat-computer-picker"
           >
-            <label className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
+            <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground sm:min-w-[12rem]">
               Computer
               <select
-                className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                className="min-h-11 rounded-md border border-input bg-background px-2 text-sm text-foreground"
                 data-testid="agent-chat-computer"
                 value={runnerId}
                 onChange={(event) => {
@@ -208,10 +328,10 @@ export function AgentChatComposer() {
                   ))}
               </select>
             </label>
-            <label className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
+            <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground sm:min-w-[12rem]">
               Project
               <select
-                className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                className="min-h-11 rounded-md border border-input bg-background px-2 text-sm text-foreground"
                 data-testid="agent-chat-project"
                 value={projectId}
                 onChange={(event) => setProjectId(event.target.value)}
@@ -242,7 +362,7 @@ export function AgentChatComposer() {
             data-testid="agent-chat-repository-picker"
           >
             <label
-              className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs text-muted-foreground"
+              className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground sm:min-w-[12rem]"
               htmlFor="agent-chat-repo"
             >
               Repository
@@ -250,7 +370,7 @@ export function AgentChatComposer() {
                 id="agent-chat-repo"
                 data-testid="agent-chat-repo"
                 list="agent-chat-repo-choices"
-                className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                className="min-h-11 rounded-md border border-input bg-background px-2 text-sm text-foreground"
                 value={repoFullName}
                 onChange={(event) => {
                   const value = event.target.value;
@@ -320,7 +440,11 @@ export function AgentChatComposer() {
             alt="Captured element"
             data-testid="agent-chat-visual-reply"
             className="mb-2 max-h-24 rounded-md border"
-            src={`data:image/png;base64,${visualReplyPng}`}
+            src={
+              visualReplyPng.startsWith("data:")
+                ? visualReplyPng
+                : `data:image/png;base64,${visualReplyPng}`
+            }
           />
         ) : null}
         <label
@@ -334,6 +458,11 @@ export function AgentChatComposer() {
           data-testid="agent-chat-composer"
           className="mx-3 mb-1 min-h-20 w-[calc(100%-1.5rem)] rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-none"
           value={draft}
+          onFocus={() => {
+            window.setTimeout(() => {
+              composerFormRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            }, 150);
+          }}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
@@ -478,6 +607,33 @@ export function AgentChatComposer() {
             </div>
           </div>
           <div className="flex items-center gap-1.5">
+            <InputGroupButton
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              title={`Attach ${SUPPORTED_DOCUMENT_LABELS_TEXT}`}
+              data-testid="agent-chat-attach-button"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <PaperclipIcon className="h-4 w-4" />
+              <span className="sr-only">Attach document</span>
+            </InputGroupButton>
+            {composingNew || !selected ? (
+              <label
+                className="mr-1 flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground"
+                data-testid="agent-chat-new-thread-memory-toggle-label"
+              >
+                <input
+                  type="checkbox"
+                  checked={newThreadMemoryEnabled}
+                  disabled={busy}
+                  data-testid="agent-chat-memory-toggle"
+                  onChange={(event) => setNewThreadMemoryEnabled(event.target.checked)}
+                />
+                <span>Memory</span>
+              </label>
+            ) : null}
             {selectedRunning ? (
               <InputGroupButton
                 type="button"
@@ -493,8 +649,8 @@ export function AgentChatComposer() {
               type="submit"
               variant="default"
               size="sm"
-              disabled={draft.trim().length === 0 || !canSend}
-              className="h-8 max-w-full px-3 font-medium"
+              disabled={draft.trim().length === 0 || !canSend || !attachmentsReady}
+              className="min-h-11 max-w-full px-3 font-medium"
               data-testid="agent-chat-send"
             >
               <span className="truncate">
@@ -545,7 +701,7 @@ export function AgentChatComposer() {
           {selectedProvider.credentialSource === "org_vault"
             ? "Credentials: org vault"
             : selectedProvider.credentialSource === "host_env"
-              ? "Credentials: using host credentials"
+              ? "Credentials: using server credentials"
               : (selectedProvider.reason ??
                 "This agent uses its own login on this server. Sign in with that agent login if a turn asks for authentication.")}
         </p>

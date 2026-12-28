@@ -20,7 +20,7 @@ import {
   runOrgAccountDeletionEffect,
   verifyOrgDeleteAssertionEffect,
 } from "@/lib/managed/live/org-delete";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -45,7 +45,7 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response;
   const session = auth.session;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "org-delete",
     userId: session.userId,
@@ -149,6 +149,10 @@ export async function POST(req: Request) {
       resumable: value.resumable,
       message: value.message,
       runnerRevoke: value.runnerRevoke,
+      computers: value.computers,
+      onlineComputersNotified: value.onlineComputersNotified,
+      offlineComputersNotifiedOnReconnect: value.offlineComputersNotifiedOnReconnect,
+      upstreamRevocationWarnings: value.upstreamRevocationWarnings,
     });
   } catch (cause) {
     captureManagedServerError(cause, {

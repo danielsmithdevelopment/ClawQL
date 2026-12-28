@@ -21,10 +21,12 @@ const PREVIOUSLY_ACCEPTED_ACTIONS = [
   "pty_input",
   "pty_resize",
   "pty_read",
+  "pty_close",
   "start_dev_server",
   "hosted_browser",
   "run_workspace_command",
   "write_workspace_file",
+  "accept_git_config",
   "remove_repository",
   "ensure_repository_base",
   "evict_repository_base",
@@ -33,6 +35,7 @@ const PREVIOUSLY_ACCEPTED_ACTIONS = [
   "delete_session",
   "fork_session",
   "delegate_session",
+  "preview_revert_turn",
   "revert_turn",
   "stop_turn",
   "approve_challenge",
@@ -42,6 +45,8 @@ const PREVIOUSLY_ACCEPTED_ACTIONS = [
   "record_local_reply",
   "record_local_failure",
   "claim_local_complete",
+  "set_memory_enabled",
+  "save_to_memory",
 ] as const;
 
 describe("Agent Chat POST action lookup", () => {

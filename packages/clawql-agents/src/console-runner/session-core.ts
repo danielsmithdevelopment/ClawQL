@@ -2,6 +2,7 @@
  * Console runner session logic, separate from the HTTP host.
  * `emit` is called as soon as each envelope is ready.
  */
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 
@@ -16,13 +17,30 @@ import { randomBytes } from "node:crypto";
 import {
   ensureProjectWorktree,
   CustomerWorkspaceError,
+  readSessionWorktreeRecord,
   rememberSessionWorktree,
   removeSessionWorktree,
   readSessionStartCommit,
 } from "./customer-workspace.js";
 import {
+  beginRunnerTurnCheckpoint,
+  controlErrorResult,
+  finishRunnerTurnCheckpoint,
+  handleRunnerControlInvoke,
+  redactRunnerControlSecrets,
+  safeGitErrorToConfigRefusal,
+  type PendingTurnCheckpoint,
+  type RunnerControlEnvelopeMeta,
+  type RunnerControlGitConfigRefusal,
+} from "./runner-session-control.js";
+import { createRunnerPreviewManager, type PreviewBrowserSessionLike } from "./runner-preview.js";
+import type { PreviewBrowserSandboxWrapper } from "./preview-sandbox.js";
+import { createRunnerTerminalManager } from "./runner-terminal.js";
+import type { ConsoleRunnerPtyCommandWrapper } from "./pty.js";
+import {
   appendThreadTranscript,
   forgetThreadMemory,
+  purgeRunnerLocalOrgCopies,
   readThreadAcpSessionId,
   readThreadChangePaths,
   readThreadTranscript,
@@ -35,6 +53,7 @@ import { permissionRequestDetails, permissionTimeoutMs } from "./permission-dige
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   type ConsoleToRunnerEvent,
+  type PreviewFramePayload,
   type RunnerToConsoleEvent,
   type ModelSecretRef,
   type SessionEnvelope,
@@ -59,8 +78,35 @@ export type ConsoleRunnerCoreOptions = {
   /** Hosted HTTP host still requires the console workspace path. Customer runner chooses the folder. */
   readonly workspaceMode?: "hosted" | "customer";
   readonly resolveProjectFolder?: (projectId: string) => string | null;
+  /** Optional extension hook for control commands forwarded to `handleRunnerControlInvoke`. */
+  readonly handleAdditionalControlCommand?: RunnerControlEnvelopeMeta["handleAdditionalCommand"];
   readonly permissionTimeoutMs?: number;
   readonly deltaFlushMs?: number;
+  /** T42 terminal output coalescing window (defaults to 50 ms). */
+  readonly terminalFlushMs?: number;
+  /** T42 terminal idle auto-close timeout (defaults to 30 min). */
+  readonly terminalIdleTimeoutMs?: number;
+  /** Optional sandbox wrapper hook for PTY spawn (T11 / #1901). */
+  readonly wrapTerminalCommand?: ConsoleRunnerPtyCommandWrapper;
+  /** T42d preview frame interval (clamped >= 200 ms, i.e. <= 5 fps). */
+  readonly previewFrameIntervalMs?: number;
+  /** T42d preview browser idle auto-close timeout (defaults to 30 min). */
+  readonly previewIdleTimeoutMs?: number;
+  /** T42d preview dev server idle auto-stop timeout (defaults to 30 min). */
+  readonly previewDevServerIdleTimeoutMs?: number;
+  /** T42d pause screenshot capture after no watcher polls for this duration (defaults to 10s). */
+  readonly previewWatcherPauseMs?: number;
+  /**
+   * Dedicated in-memory preview frame push callback.
+   * Frames MUST NEVER enter the runner outbox or consume thread `seq`.
+   */
+  readonly onPreviewFrame?: (frame: PreviewFramePayload) => void;
+  /** Optional outer sandbox wrapper for the preview browser. */
+  readonly outerBrowserSandbox?: PreviewBrowserSandboxWrapper | null;
+  /** Optional sandbox wrapper for managed dev server commands. */
+  readonly wrapDevServerCommand?: ConsoleRunnerPtyCommandWrapper;
+  /** Optional test hook to inject a fake preview browser session. */
+  readonly createPreviewBrowserSession?: (sessionId: string) => PreviewBrowserSessionLike;
   /** Last seq this computer already used for the thread. Survives reconnect. */
   readonly readLastSeq?: (sessionId: string) => number;
 };
@@ -80,6 +126,8 @@ export type LiveSession = {
   codingAgent: string | null;
   modelId: string | null;
   orgId: string;
+  ownerUserId: string | null;
+  turnWorking: boolean;
   mcpServers: readonly SessionMcpServer[];
   additionalDirectories: readonly string[];
   modelSecretRefs: readonly ModelSecretRef[];
@@ -94,6 +142,10 @@ export type LiveSession = {
   /** Ends the in-flight prompt with idle when Stop cannot reach the agent. */
   promptFinishIdle: ((reason: string | null) => void) | null;
   cancelForceTimer: ReturnType<typeof setTimeout> | null;
+  /** Last unaccepted local git config hash already reported to the thread (deduplicates notices across turns). */
+  lastNotifiedGitConfigHash: string | null;
+  lastCheckpointId: string | null;
+  readonly env: NodeJS.ProcessEnv;
 };
 
 export const RUNNER_CANCEL_FORCE_MS = 10_000;
@@ -124,14 +176,34 @@ function scheduleCancelForce(session: LiveSession): void {
 /** Cap transcript replay when the agent cannot load a saved session. */
 export const THREAD_TRANSCRIPT_PROMPT_MAX_CHARS = 24_000;
 
+export type ConsoleRunnerHandleOptions = {
+  readonly receivedAtMs?: number;
+  readonly nowMs?: number;
+  /** Keep credentials.json until cloud-client confirms `wipedCommandId` (crash-safe wipe). */
+  readonly preserveCredentialsOnPurge?: boolean;
+};
+
 export type ConsoleRunnerCore = {
   readonly sessions: Map<string, LiveSession>;
   readonly hostLabel: string;
   handle(
     envelope: SessionEnvelope,
     orgId: string,
-    emit?: (envelope: SessionEnvelope) => void
+    emit?: (envelope: SessionEnvelope) => void,
+    options?: ConsoleRunnerHandleOptions
   ): Promise<void>;
+  /** Close every active terminal on this runner (e.g. on disconnect or shutdown). */
+  closeAllTerminals(reason?: string): void;
+  /** True when at least one (or the given) session has an active terminal PTY. */
+  hasActiveTerminal(sessionId?: string): boolean;
+  /** Close every active preview browser and managed dev server on this runner. */
+  closeAllPreviews(reason?: string): Promise<void>;
+  /** Extend the 10-second watcher heartbeat and resume paused screenshot capture. */
+  touchPreviewWatcher(sessionId: string): void;
+  /** True when at least one (or the given) session has an active preview browser or dev server. */
+  hasActivePreview(sessionId?: string): boolean;
+  hasActivePreviewBrowser(sessionId?: string): boolean;
+  hasActivePreviewDevServer(sessionId?: string): boolean;
 };
 
 function nowIso(): string {
@@ -229,12 +301,113 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     return envelope;
   };
 
+  const emitGitConfigRefusedOnce = (
+    session: LiveSession,
+    refusal: {
+      readonly reason: string;
+      readonly pendingConfigHash: string | null;
+      readonly changedSettings: RunnerControlGitConfigRefusal["changedSettings"];
+      readonly changedConfigKeys?: readonly string[];
+    },
+    sink: (envelope: SessionEnvelope) => void = session.sink
+  ): void => {
+    const pendingHash = refusal.pendingConfigHash;
+    if (pendingHash !== null && session.lastNotifiedGitConfigHash === pendingHash) {
+      return;
+    }
+    session.lastNotifiedGitConfigHash = pendingHash;
+    if (pendingHash) {
+      emitTo(
+        session,
+        {
+          type: "git.config_refused",
+          reason: refusal.reason,
+          pendingConfigHash: pendingHash,
+          changedSettings: [...refusal.changedSettings],
+        },
+        sink
+      );
+    }
+    const keys =
+      refusal.changedConfigKeys && refusal.changedConfigKeys.length > 0
+        ? refusal.changedConfigKeys
+        : refusal.changedSettings.map((item) => item.key);
+    const settings = keys.length > 0 ? keys.join(", ") : null;
+    const notice = settings
+      ? `Git action paused: local git config changed (${settings}). Keeping the last known change list until the thread owner accepts the updated git config.`
+      : `Git action paused: ${refusal.reason} Keeping the last known change list until the thread owner accepts the updated git config.`;
+    emitTo(
+      session,
+      {
+        type: "message.append",
+        id: `msg_${session.sessionId}_${randomBytes(6).toString("hex")}`,
+        role: "system",
+        text: notice,
+      },
+      sink
+    );
+    emitTo(
+      session,
+      {
+        type: "activity.append",
+        id: `act_${session.sessionId}_${randomBytes(6).toString("hex")}`,
+        kind: "status",
+        title: "Git config changed",
+        detail: notice,
+        policyDecision: null,
+        taintLabels: null,
+        wormEntryId: null,
+        checkpointRef: null,
+      },
+      sink
+    );
+  };
+
+  const emitSessionEvent = (sessionId: string, event: RunnerToConsoleEvent): void => {
+    const live = sessions.get(sessionId);
+    if (live) {
+      emitTo(live, event);
+      return;
+    }
+    const remembered = options.readLastSeq?.(sessionId) ?? 0;
+    options.emit({
+      protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+      direction: "runner_to_console",
+      sessionId,
+      seq: Math.max(1, remembered + 1),
+      at: nowIso(),
+      event,
+    });
+  };
+
+  const terminal = createRunnerTerminalManager({
+    env,
+    flushMs: options.terminalFlushMs,
+    idleTimeoutMs: options.terminalIdleTimeoutMs,
+    wrapCommand: options.wrapTerminalCommand,
+    emitEvent: emitSessionEvent,
+  });
+
+  const preview = createRunnerPreviewManager({
+    env,
+    frameIntervalMs: options.previewFrameIntervalMs,
+    idleTimeoutMs: options.previewIdleTimeoutMs,
+    devServerIdleTimeoutMs: options.previewDevServerIdleTimeoutMs,
+    watcherPauseMs: options.previewWatcherPauseMs,
+    outerBrowserSandbox: options.outerBrowserSandbox,
+    wrapDevServerCommand: options.wrapDevServerCommand,
+    createBrowserSession: options.createPreviewBrowserSession,
+    emitEvent: emitSessionEvent,
+    onFrame: options.onPreviewFrame,
+  });
+
   const resolveWorkspace = (
     event: Extract<ConsoleToRunnerEvent, { type: "session.start" }>,
     sessionId: string,
     orgId: string
   ): string => {
     if (mode === "customer") {
+      const ownerUserId = event.ownerUserId?.trim() || null;
       const projectId = event.projectId?.trim() ?? "";
       if (projectId) {
         const folder = options.resolveProjectFolder?.(projectId) ?? null;
@@ -244,10 +417,26 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             "This computer has no project with that id."
           );
         }
-        return ensureProjectWorktree({ projectFolder: folder, sessionId, env });
+        const worktree = ensureProjectWorktree({ projectFolder: folder, sessionId, env });
+        rememberSessionWorktree({
+          sessionId,
+          projectFolder: folder,
+          worktree,
+          orgId,
+          ownerUserId,
+          env,
+        });
+        return worktree;
       }
       const empty = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
-      rememberSessionWorktree({ sessionId, projectFolder: null, worktree: empty, env });
+      rememberSessionWorktree({
+        sessionId,
+        projectFolder: null,
+        worktree: empty,
+        orgId,
+        ownerUserId,
+        env,
+      });
       return empty;
     }
     const workspaceRoot = ensureRunnerSessionWorkspace({ orgId, sessionId, env });
@@ -262,9 +451,11 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
 
   async function runPrompt(session: LiveSession, text: string): Promise<void> {
     clearCancelForce(session);
+    session.turnWorking = true;
     emitTo(session, { type: "session.status", status: "working", reason: null });
     const launch = await options.resolveLaunch(session.codingAgent, session.orgId);
     if (!launch) {
+      session.turnWorking = false;
       emitTo(session, {
         type: "session.error",
         code: "agent_unavailable",
@@ -283,6 +474,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       env,
     });
     const chunks: string[] = [];
+    let pendingCheckpoint: PendingTurnCheckpoint | null = null;
     let pendingDelta = "";
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
     let acceptAcpUpdates = true;
@@ -309,30 +501,95 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           worktree: session.workspaceRoot,
           env,
         });
-        const diff = diffSessionWorktree(session.workspaceRoot, startCommit, env);
-        const nextPaths = new Set(diff.changes.map((change) => change.path));
-        for (const previous of readThreadChangePaths(session.sessionId, env)) {
-          if (!nextPaths.has(previous)) {
-            emitTo(session, { type: "change.remove", path: previous });
+        const diff = diffSessionWorktree(
+          session.workspaceRoot,
+          startCommit,
+          env,
+          session.sessionId
+        );
+        if (diff.refused) {
+          emitGitConfigRefusedOnce(session, diff.refused);
+        } else {
+          if (session.lastNotifiedGitConfigHash !== null) {
+            session.lastNotifiedGitConfigHash = null;
+            emitTo(session, { type: "git.config_cleared" });
+          }
+          const nextPaths = new Set(diff.changes.map((change) => change.path));
+          for (const previous of readThreadChangePaths(session.sessionId, env)) {
+            if (!nextPaths.has(previous)) {
+              emitTo(session, { type: "change.remove", path: previous });
+            }
+          }
+          for (const change of diff.changes) {
+            const clipped = clipDiffForEncodedEvent({
+              sessionId: session.sessionId,
+              seq: session.seq + 1,
+              at: nowIso(),
+              path: change.path,
+              status: change.status,
+              diff: change.diff,
+            });
+            emitTo(session, {
+              type: "change.upsert",
+              path: change.path,
+              status: change.status,
+              diff: clipped,
+            });
+          }
+          rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
+        }
+        // Only emit checkpoint.created when a real git checkpoint was saved
+        // (threads with no git repository never store or show an empty checkpoint).
+        if (pendingCheckpoint) {
+          try {
+            const created = finishRunnerTurnCheckpoint({
+              session,
+              pending: pendingCheckpoint,
+              changeCount: diff.changes.length,
+              changesTruncated: diff.truncated,
+              messageId: reply ? messageId : null,
+              env,
+            });
+            if (created) {
+              session.lastCheckpointId = pendingCheckpoint.checkpointId;
+              emitTo(session, created);
+              emitTo(session, {
+                type: "activity.append",
+                id: `act_${session.seq + 1}`,
+                kind: "status",
+                title: "Checkpoint",
+                detail: created.checkpointId,
+                policyDecision: null,
+                taintLabels: null,
+                wormEntryId: null,
+                checkpointRef: created.checkpointId,
+              });
+            }
+          } catch (error) {
+            const reason = redactRunnerControlSecrets(
+              error instanceof Error ? error.message : String(error)
+            );
+            const notice = `Could not save a rewind checkpoint for this turn: ${reason}`;
+            console.error(`[runner] ${notice}`);
+            emitTo(session, {
+              type: "message.append",
+              id: `msg_${session.seq + 1}`,
+              role: "system",
+              text: notice,
+            });
+            emitTo(session, {
+              type: "activity.append",
+              id: `act_${session.seq + 1}`,
+              kind: "status",
+              title: "Checkpoint unavailable",
+              detail: notice,
+              policyDecision: null,
+              taintLabels: null,
+              wormEntryId: null,
+              checkpointRef: null,
+            });
           }
         }
-        for (const change of diff.changes) {
-          const clipped = clipDiffForEncodedEvent({
-            sessionId: session.sessionId,
-            seq: session.seq + 1,
-            at: nowIso(),
-            path: change.path,
-            status: change.status,
-            diff: change.diff,
-          });
-          emitTo(session, {
-            type: "change.upsert",
-            path: change.path,
-            status: change.status,
-            diff: clipped,
-          });
-        }
-        rememberThreadChangePaths(session.sessionId, [...nextPaths], env);
       }
     };
     const emitTurnIdle = (reason: string | null) => {
@@ -509,6 +766,40 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           if (session.cancelReason) {
             return;
           }
+          if (mode === "customer") {
+            try {
+              pendingCheckpoint = beginRunnerTurnCheckpoint(session, env);
+            } catch (error) {
+              pendingCheckpoint = null;
+              const refusal = safeGitErrorToConfigRefusal(error);
+              if (refusal) {
+                emitGitConfigRefusedOnce(session, refusal);
+              } else {
+                const reason = redactRunnerControlSecrets(
+                  error instanceof Error ? error.message : String(error)
+                );
+                const notice = `Could not create a rewind checkpoint for this turn: ${reason}`;
+                console.error(`[runner] ${notice}`);
+                emitTo(session, {
+                  type: "message.append",
+                  id: `msg_${session.seq + 1}`,
+                  role: "system",
+                  text: notice,
+                });
+                emitTo(session, {
+                  type: "activity.append",
+                  id: `act_${session.seq + 1}`,
+                  kind: "status",
+                  title: "Checkpoint unavailable",
+                  detail: notice,
+                  policyDecision: null,
+                  taintLabels: null,
+                  wormEntryId: null,
+                  checkpointRef: null,
+                });
+              }
+            }
+          }
           yield* acp.prompt({
             sessionId: created.sessionId,
             prompt: [{ type: "text", text: promptText }],
@@ -535,6 +826,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       emitTurnIdle(idleReason);
       session.cancelReason = null;
     } finally {
+      session.turnWorking = false;
       session.promptFinishIdle = null;
       clearCancelForce(session);
     }
@@ -543,18 +835,67 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
   return {
     sessions,
     hostLabel,
-    handle(envelope, orgId, emit) {
-      return handleNow(envelope, orgId, emit);
+    handle(envelope, orgId, emit, handleOptions) {
+      return handleNow(envelope, orgId, emit, handleOptions);
+    },
+    closeAllTerminals(reason) {
+      terminal.closeAll(reason);
+    },
+    hasActiveTerminal(sessionId) {
+      return terminal.hasActive(sessionId);
+    },
+    closeAllPreviews(reason) {
+      return preview.closeAll(reason);
+    },
+    touchPreviewWatcher(sessionId) {
+      preview.touchWatcher(sessionId);
+    },
+    hasActivePreview(sessionId) {
+      return preview.hasActive(sessionId);
+    },
+    hasActivePreviewBrowser(sessionId) {
+      return preview.hasActiveBrowser(sessionId);
+    },
+    hasActivePreviewDevServer(sessionId) {
+      return preview.hasActiveDevServer(sessionId);
     },
   };
 
   async function handleNow(
     envelope: SessionEnvelope,
     orgId: string,
-    emit?: (envelope: SessionEnvelope) => void
+    emit?: (envelope: SessionEnvelope) => void,
+    handleOptions?: ConsoleRunnerHandleOptions
   ): Promise<void> {
     const sink = emit ?? options.emit;
     const event = envelope.event as ConsoleToRunnerEvent;
+    if (event.type === "org.purge_local") {
+      const targetOrg = event.orgId.trim();
+      const targetLower = targetOrg.toLowerCase();
+      if (!targetOrg || (orgId.trim() && orgId.trim().toLowerCase() !== targetLower)) {
+        return;
+      }
+      terminal.closeAll(event.reason?.trim() || "Organization deleted.");
+      for (const [id, live] of [...sessions.entries()]) {
+        if (live.orgId.trim().toLowerCase() !== targetLower) continue;
+        if (live.parked) {
+          clearTimeout(live.parked.timer);
+          live.parked.resolve({ outcome: "selected", optionId: "reject-once" });
+          live.parked = null;
+        }
+        clearCancelForce(live);
+        if (live.closeAcp) {
+          await live.closeAcp().catch(() => undefined);
+        }
+        sessions.delete(id);
+      }
+      purgeRunnerLocalOrgCopies({
+        orgId: targetOrg,
+        env,
+        preserveCredentials: handleOptions?.preserveCredentialsOnPurge === true,
+      });
+      return;
+    }
     if (event.type === "session.start") {
       const existing = sessions.get(envelope.sessionId);
       const cloudLast = typeof event.lastSeq === "number" ? event.lastSeq : 0;
@@ -576,6 +917,32 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         return;
       }
       if (existing && existing.orgId === orgId) {
+        const incomingOwner = event.ownerUserId?.trim() || null;
+        if (existing.ownerUserId && incomingOwner && existing.ownerUserId !== incomingOwner) {
+          sink(
+            errorEnvelope(
+              envelope.sessionId,
+              "owner_mismatch",
+              "Only the thread owner may use this session.",
+              existing.seq + 1
+            )
+          );
+          return;
+        }
+        if (!existing.ownerUserId && incomingOwner) {
+          existing.ownerUserId = incomingOwner;
+          if (mode === "customer") {
+            const record = readSessionWorktreeRecord({ sessionId: envelope.sessionId, env });
+            rememberSessionWorktree({
+              sessionId: envelope.sessionId,
+              projectFolder: record?.projectFolder ?? null,
+              worktree: existing.workspaceRoot,
+              orgId,
+              ownerUserId: incomingOwner,
+              env,
+            });
+          }
+        }
         existing.sink = sink;
         existing.codingAgent = event.codingAgent;
         existing.modelId = event.modelId;
@@ -620,9 +987,15 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         );
         return;
       }
+      const persisted =
+        mode === "customer"
+          ? readSessionWorktreeRecord({ sessionId: envelope.sessionId, env })
+          : null;
       const session: LiveSession = {
         sessionId: envelope.sessionId,
         orgId: event.orgId.trim(),
+        ownerUserId: event.ownerUserId?.trim() || persisted?.ownerUserId?.trim() || null,
+        turnWorking: false,
         seq: startFrom,
         envelopes: [],
         workspaceRoot,
@@ -643,6 +1016,9 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         cancelReason: null,
         promptFinishIdle: null,
         cancelForceTimer: null,
+        lastNotifiedGitConfigHash: null,
+        lastCheckpointId: null,
+        env,
       };
       sessions.set(envelope.sessionId, session);
       emitTo(session, {
@@ -658,6 +1034,17 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
 
     const session = sessions.get(envelope.sessionId);
     if (session && session.orgId !== orgId) {
+      if (event.type === "control.invoke") {
+        emitTo(
+          session,
+          controlErrorResult(
+            event.requestId,
+            "org_mismatch: Runner credential org does not match this session."
+          ),
+          sink
+        );
+        return;
+      }
       sink(
         errorEnvelope(
           envelope.sessionId,
@@ -669,7 +1056,92 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       return;
     }
     if (!session) {
+      if (event.type === "control.invoke") {
+        const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
+        if (mode === "customer") {
+          const record = readSessionWorktreeRecord({ sessionId: envelope.sessionId, env });
+          const recordOrg = record?.orgId?.trim() ?? "";
+          const recordOwner = record?.ownerUserId?.trim() ?? "";
+          if (record && existsSync(record.worktree) && recordOwner) {
+            if (orgId.trim() && recordOrg && recordOrg !== orgId.trim()) {
+              sink({
+                protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+                direction: "runner_to_console",
+                sessionId: envelope.sessionId,
+                seq: Math.max(1, remembered + 1),
+                at: nowIso(),
+                event: controlErrorResult(
+                  event.requestId,
+                  "org_mismatch: Runner credential org does not match this session."
+                ),
+              });
+              return;
+            }
+            const restored: LiveSession = {
+              sessionId: envelope.sessionId,
+              orgId: recordOrg || orgId.trim(),
+              ownerUserId: recordOwner,
+              turnWorking: false,
+              seq: remembered,
+              envelopes: [],
+              workspaceRoot: record.worktree,
+              codingAgent: null,
+              modelId: null,
+              mcpServers: [],
+              additionalDirectories: [],
+              modelSecretRefs: [],
+              acpSessionId: readThreadAcpSessionId(envelope.sessionId, env),
+              closeAcp: null,
+              cancelAcp: null,
+              parked: null,
+              promptChain: Promise.resolve(),
+              sink,
+              cancelReason: null,
+              promptFinishIdle: null,
+              cancelForceTimer: null,
+              lastNotifiedGitConfigHash: null,
+              lastCheckpointId: null,
+              env,
+            };
+            sessions.set(envelope.sessionId, restored);
+            const result = await handleRunnerControlInvoke(
+              restored,
+              event,
+              {
+                sessionId: restored.sessionId,
+                seq: restored.seq + 1,
+                at: nowIso(),
+                receivedAtMs: handleOptions?.receivedAtMs,
+                nowMs: handleOptions?.nowMs,
+                onGitConfigRefused: (refusal) => emitGitConfigRefusedOnce(restored, refusal, sink),
+                handleAdditionalCommand: options.handleAdditionalControlCommand,
+              },
+              env,
+              { terminal, preview }
+            );
+            if (result.ok && event.command.kind === "git.accept_config") {
+              restored.lastNotifiedGitConfigHash = null;
+            }
+            emitTo(restored, result, sink);
+            return;
+          }
+        }
+        sink({
+          protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+          direction: "runner_to_console",
+          sessionId: envelope.sessionId,
+          seq: Math.max(1, remembered + 1),
+          at: nowIso(),
+          event: controlErrorResult(
+            event.requestId,
+            "session_not_loaded: This session is not loaded on the runner. Send a message or reconnect to reload it."
+          ),
+        });
+        return;
+      }
       if (event.type === "session.close" && mode === "customer") {
+        terminal.close({ sessionId: envelope.sessionId, reason: "Thread closed." });
+        await preview.close({ sessionId: envelope.sessionId, reason: "Thread closed." });
         forgetThreadMemory(envelope.sessionId, env);
         const cleaned = removeSessionWorktree({ sessionId: envelope.sessionId, env });
         const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
@@ -730,6 +1202,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         session.parked.resolve({ outcome: "selected", optionId: "reject-once" });
         session.parked = null;
       }
+      terminal.close({ sessionId: session.sessionId, reason: "Thread closed." });
+      await preview.close({ sessionId: session.sessionId, reason: "Thread closed." });
       if (session.closeAcp) await session.closeAcp();
       sessions.delete(session.sessionId);
       forgetThreadMemory(session.sessionId, env);
@@ -788,6 +1262,30 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         optionId: event.outcome === "allow-always" ? "allow-once" : event.outcome,
       });
       emitTo(session, { type: "session.status", status: "working", reason: null }, sink);
+      return;
+    }
+
+    if (event.type === "control.invoke") {
+      session.sink = sink;
+      const result = await handleRunnerControlInvoke(
+        session,
+        event,
+        {
+          sessionId: session.sessionId,
+          seq: session.seq + 1,
+          at: nowIso(),
+          receivedAtMs: handleOptions?.receivedAtMs,
+          nowMs: handleOptions?.nowMs,
+          onGitConfigRefused: (refusal) => emitGitConfigRefusedOnce(session, refusal, sink),
+          handleAdditionalCommand: options.handleAdditionalControlCommand,
+        },
+        env,
+        { terminal, preview }
+      );
+      if (result.ok && event.command.kind === "git.accept_config") {
+        session.lastNotifiedGitConfigHash = null;
+      }
+      emitTo(session, result, sink);
       return;
     }
 

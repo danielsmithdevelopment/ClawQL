@@ -1,6 +1,7 @@
 /**
  * Browser-local Agent Chat reply and failure recording.
  */
+import { recordAgentTurnMetric } from "clawql-api";
 import { Effect } from "effect";
 
 import { clearBrowserLocalCompleteEffect } from "@/lib/managed/live/agent-chat-browser-local";
@@ -114,7 +115,9 @@ export const recordBrowserLocalReplyEffect = (input: {
         }
         const finished = {
           ...appendAgentChatActivity(
-            appendAgentChatMessage(current, "agent", reply),
+            appendAgentChatMessage(current, "agent", reply, {
+              sources: current.pendingTurnSources ?? undefined,
+            }),
             "status",
             "Local turn completed",
             "Completed in the joined browser. The hosted console did not fetch the node.",
@@ -129,6 +132,7 @@ export const recordBrowserLocalReplyEffect = (input: {
           status: "idle" as const,
           reason: null,
           pendingPermission: null,
+          pendingTurnSources: null,
           updatedAt: new Date().toISOString(),
         };
         return {
@@ -148,6 +152,7 @@ export const recordBrowserLocalReplyEffect = (input: {
       session: saved,
       env,
     });
+    recordAgentTurnMetric({ turnType: "local_model", outcome: "ok" });
     return saved;
   });
 
@@ -226,6 +231,7 @@ export const recordBrowserLocalFailureEffect = (input: {
           status: "blocked" as const,
           reason,
           pendingPermission: null,
+          pendingTurnSources: null,
           updatedAt: new Date().toISOString(),
         };
         return {
@@ -240,5 +246,6 @@ export const recordBrowserLocalFailureEffect = (input: {
       sessionId: session.id,
       env,
     });
+    recordAgentTurnMetric({ turnType: "local_model", outcome: "error" });
     return saved;
   });

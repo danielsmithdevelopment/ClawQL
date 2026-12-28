@@ -18,4 +18,5 @@ export * from "./utils/index.js";
 export * from "./data-policy/index.js";
 export * from "./data-policy/load-policy.js";
 export * from "./org/index.js";
+export * from "./erasure/index.js";
 export * from "./product-identity.js";

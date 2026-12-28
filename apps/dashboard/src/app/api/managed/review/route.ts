@@ -6,6 +6,7 @@ import {
   isWebAuthnApprovalProof,
   requireManagedOrgSession,
   sessionCanApprove,
+  sessionIsAdmin,
   type ApprovalProofInput,
 } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
@@ -20,7 +21,7 @@ import {
 } from "@/lib/managed/approve-webauthn";
 import { captureManagedServerError } from "@/lib/managed/error-capture";
 import { decideManagedReviewEffect, listManagedReviewEffect } from "@/lib/managed/live/review";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -48,7 +49,12 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const result = await Effect.runPromise(
-    listManagedReviewEffect({ orgId: auth.session.orgId }),
+    listManagedReviewEffect({
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin: sessionIsAdmin(auth.session),
+      canApprove: sessionCanApprove(auth.session),
+    })
   );
   return NextResponse.json(result);
 }
@@ -62,7 +68,7 @@ export async function POST(req: Request) {
   if (!auth.ok) return auth.response;
   const session = auth.session;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "review-passkey",
     userId: session.userId,
@@ -87,7 +93,7 @@ export async function POST(req: Request) {
     if (!NEEDS_WEBAUTHN.has(body.decision)) {
       return NextResponse.json(
         { error: "WebAuthn challenge is only for approve / retry_with_key" },
-        { status: 400 },
+        { status: 400 }
       );
     }
     const refusedHost = refuseHostedPasskeyHost(req);
@@ -97,12 +103,15 @@ export async function POST(req: Request) {
         reviewId: body.id.trim(),
         kind: body.kind,
         orgId: session.orgId,
-      }),
+      })
     );
     if (hashExit._tag === "Failure") {
       return NextResponse.json(
-        { error: "Could not resolve change hash for this review item", detail: failureMessage(hashExit) },
-        { status: 400 },
+        {
+          error: "Could not resolve change hash for this review item",
+          detail: failureMessage(hashExit),
+        },
+        { status: 400 }
       );
     }
     const exit = await Effect.runPromiseExit(
@@ -114,7 +123,7 @@ export async function POST(req: Request) {
         changeHash: hashExit.value,
         rpId: rpIdFromRequest(req),
         orgId: session.orgId,
-      }),
+      })
     );
     if (exit._tag === "Failure") {
       const reason = failureMessage(exit);
@@ -139,7 +148,7 @@ export async function POST(req: Request) {
   if (!DECISIONS.includes(body.decision)) {
     return NextResponse.json(
       { error: `decision must be one of: ${DECISIONS.join(", ")}` },
-      { status: 400 },
+      { status: 400 }
     );
   }
 
@@ -158,12 +167,12 @@ export async function POST(req: Request) {
           reviewId: body.id.trim(),
           kind: body.kind,
           orgId: session.orgId,
-        }),
+        })
       );
       if (hashExit._tag === "Failure") {
         return NextResponse.json(
           { error: "Could not resolve change hash for this review item" },
-          { status: 400 },
+          { status: 400 }
         );
       }
       const verifyExit = await Effect.runPromiseExit(
@@ -177,21 +186,20 @@ export async function POST(req: Request) {
           rpId: rpIdFromRequest(req),
           origin: originFromRequest(req),
           orgId: session.orgId,
-        }),
+        })
       );
       if (verifyExit._tag === "Failure") {
         return NextResponse.json(
           { error: "Passkey assertion failed", detail: "webauthn_verify_failed" },
-          { status: 403 },
+          { status: 403 }
         );
       }
     } else {
       return NextResponse.json(
         {
-          error:
-            "Passkey required — request an approve_challenge and submit a WebAuthn assertion",
+          error: "Passkey required — request an approve_challenge and submit a WebAuthn assertion",
         },
-        { status: 403 },
+        { status: 403 }
       );
     }
   }
@@ -203,7 +211,7 @@ export async function POST(req: Request) {
       decision: body.decision,
       operatorId: session.userId,
       orgId: session.orgId,
-    }),
+    })
   );
   if (exit._tag === "Failure") {
     captureManagedServerError(new Error("Decision failed"), {
@@ -213,7 +221,7 @@ export async function POST(req: Request) {
     });
     const reason = effectExitFailureMessage(
       exit,
-      "Decision failed — check pending id, outcome_unknown resolve rules, or operator two-party rules",
+      "Decision failed — check pending id, outcome_unknown resolve rules, or operator two-party rules"
     );
     return NextResponse.json(
       {
@@ -221,7 +229,7 @@ export async function POST(req: Request) {
           ? reason
           : "Decision failed — check pending id, outcome_unknown resolve rules, or operator two-party rules",
       },
-      { status: 400 },
+      { status: 400 }
     );
   }
   return NextResponse.json(exit.value);

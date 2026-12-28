@@ -4,7 +4,7 @@
  */
 
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -412,6 +412,11 @@ describe("runMemoryErase", () => {
     const erased = await runMemoryErase({ path, correlationId: "u3-test" });
     unreg();
     expect(erased.ok).toBe(true);
+    expect(erased.registryVersion).toBeTruthy();
+    expect(erased.executedRegistryStoreIds).toContain("fs.memory_notes");
+    expect(erased.executedRegistryStoreIds).toContain("fs.crypto_shred_keys_and_path_map");
+    expect(erased.executedRegistryStoreIds).toContain("pg.clawql_erasure_tombstones");
+    expect(erased.executedRegistryStoreIds).toContain("state.org.vault_erasure_and_sync_plumbing");
 
     const retracted = wormEvents.find((e) => e.kind === "MEMORY_RETRACTED");
     expect(retracted).toBeTruthy();
@@ -440,5 +445,99 @@ describe("export deny-list hash helper", () => {
     const set = await load(dir);
     expect(set.has(hash)).toBe(true);
     expect(set.has(sha256Hex("other"))).toBe(false);
+  });
+});
+
+describe("T32 fail-closed pre-erase backup tombstone", () => {
+  it("aborts erase and leaves the note intact when recording the backup tombstone fails", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-erase-tomb-fail-"));
+    const prevVault = process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+    const prevTomb = process.env.CLAWQL_ERASURE_TOMBSTONES_PATH;
+    const noteRel = "Memory/team/must-stay-intact.md";
+    const noteAbs = join(dir, noteRel);
+    const originalBody =
+      "# Must Stay Intact\n\nTombstone write failure must abort before delete.\n";
+    // Point CLAWQL_ERASURE_TOMBSTONES_PATH at an existing directory so reading/writing fails closed.
+    const unwritableTombstoneDir = join(dir, "bad-tombstone-dir");
+    await mkdir(join(dir, "Memory", "team"), { recursive: true });
+    await mkdir(unwritableTombstoneDir, { recursive: true });
+    await writeFile(noteAbs, originalBody, "utf8");
+
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = dir;
+    process.env.CLAWQL_ERASURE_TOMBSTONES_PATH = unwritableTombstoneDir;
+    try {
+      const res = await runMemoryErase({ path: noteRel, correlationId: "t32-fail-closed" });
+      expect(res.ok).toBe(false);
+      expect(res.error).toBeTruthy();
+      const stillOnDisk = await readFile(noteAbs, "utf8");
+      expect(stillOnDisk).toBe(originalBody);
+    } finally {
+      if (prevVault === undefined) delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+      else process.env.CLAWQL_OBSIDIAN_VAULT_PATH = prevVault;
+      if (prevTomb === undefined) delete process.env.CLAWQL_ERASURE_TOMBSTONES_PATH;
+      else process.env.CLAWQL_ERASURE_TOMBSTONES_PATH = prevTomb;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("T35-3: live note erase cleans rebuildable caches (catalog.sqlite*, ontology.db-wal) while preserving live schedule.db schedules and lab/matters.duckdb matters", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-erase-derived-dbs-"));
+    const prevVault = process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+    const prevTomb = process.env.CLAWQL_ERASURE_TOMBSTONES_PATH;
+    const noteRel = "Memory/eng/derived-db-note.md";
+    await mkdir(join(dir, "Memory", "eng"), { recursive: true });
+    await mkdir(join(dir, "lab"), { recursive: true });
+    await writeFile(join(dir, noteRel), "# Derived\n\nErase me.\n", "utf8");
+
+    // Seed a real schedule row in schedule.db and a matter record in lab/matters.duckdb.
+    const { createRequire } = await import("node:module");
+    const req = createRequire(import.meta.url);
+    const { DatabaseSync } = req("node:sqlite") as {
+      DatabaseSync: new (path: string) => {
+        exec(sql: string): void;
+        prepare(sql: string): {
+          run(...args: unknown[]): unknown;
+          all(...args: unknown[]): Array<Record<string, unknown>>;
+        };
+        close(): void;
+      };
+    };
+    const schedDb = new DatabaseSync(join(dir, "schedule.db"));
+    schedDb.exec(
+      `CREATE TABLE schedules (id TEXT PRIMARY KEY, cron TEXT NOT NULL, title TEXT NOT NULL)`
+    );
+    schedDb
+      .prepare(`INSERT INTO schedules (id, cron, title) VALUES (?, ?, ?)`)
+      .run("sched_keep_1", "0 9 * * 1", "Weekly Legal Digest");
+    schedDb.close();
+
+    const matterContent = "MATTER_RECORD_KEEP_42";
+    await writeFile(join(dir, "lab", "matters.duckdb"), matterContent, "utf8");
+    await writeFile(join(dir, "catalog.sqlite"), "stale-catalog", "utf8");
+    await writeFile(join(dir, "ontology.db-wal"), "stale-ont-wal", "utf8");
+
+    process.env.CLAWQL_OBSIDIAN_VAULT_PATH = dir;
+    delete process.env.CLAWQL_ERASURE_TOMBSTONES_PATH;
+    try {
+      const res = await runMemoryErase({ path: noteRel, correlationId: "t35-3-derived" });
+      expect(res.ok).toBe(true);
+
+      // Rebuildable caches are removed.
+      await expect(readFile(join(dir, "catalog.sqlite"))).rejects.toThrow();
+      await expect(readFile(join(dir, "ontology.db-wal"))).rejects.toThrow();
+
+      // Live company schedules (schedule.db) and matters (lab/matters.duckdb) MUST remain intact!
+      const verifyDb = new DatabaseSync(join(dir, "schedule.db"));
+      const rows = verifyDb.prepare(`SELECT id, title FROM schedules`).all();
+      verifyDb.close();
+      expect(rows).toEqual([{ id: "sched_keep_1", title: "Weekly Legal Digest" }]);
+      expect(await readFile(join(dir, "lab", "matters.duckdb"), "utf8")).toBe(matterContent);
+    } finally {
+      if (prevVault === undefined) delete process.env.CLAWQL_OBSIDIAN_VAULT_PATH;
+      else process.env.CLAWQL_OBSIDIAN_VAULT_PATH = prevVault;
+      if (prevTomb === undefined) delete process.env.CLAWQL_ERASURE_TOMBSTONES_PATH;
+      else process.env.CLAWQL_ERASURE_TOMBSTONES_PATH = prevTomb;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -5,7 +5,7 @@
 
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import { resolvePaymentsDir } from "../config/paths.js";
 import {
@@ -47,9 +47,7 @@ function emptyFile(): ContactsFile {
   return { version: 1, byOwner: {} };
 }
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<ContactsFile> {
-  const path = resolveContactsPath(env);
-  const parsed = await readJsonObjectFile(path);
+function parseContactsFile(parsed: Record<string, unknown> | null, path: string): ContactsFile {
   if (!parsed) return emptyFile();
   if (parsed.version !== 1) {
     throw new Error(`corrupt contacts store (expected version 1): ${path}`);
@@ -59,13 +57,31 @@ async function loadFile(env: NodeJS.ProcessEnv): Promise<ContactsFile> {
   }
   return {
     version: 1,
-    byOwner: parsed.byOwner as ContactsFile["byOwner"],
+    byOwner: { ...(parsed.byOwner as ContactsFile["byOwner"]) },
   };
 }
 
-async function saveFile(file: ContactsFile, env: NodeJS.ProcessEnv): Promise<void> {
+async function loadFile(env: NodeJS.ProcessEnv): Promise<ContactsFile> {
   const path = resolveContactsPath(env);
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+  return parseContactsFile(await readJsonObjectFile(path, env), path);
+}
+
+async function mutateContactsFile<T>(
+  env: NodeJS.ProcessEnv,
+  change: (file: ContactsFile) => T
+): Promise<T> {
+  const path = resolveContactsPath(env);
+  let result!: T;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseContactsFile(current, path);
+      result = change(file);
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return result;
 }
 
 /** Normalize payee for storage / dedupe (not for display). */
@@ -123,35 +139,36 @@ async function addContactImpl(
   const payee = normalizeContactPayee(input.payee);
   const label = input.label?.trim() || undefined;
 
-  const file = await loadFile(env);
-  const book = file.byOwner[owner] ?? { contacts: [] };
-  const existing = book.contacts.find((c) => normalizeContactPayee(c.payee) === payee);
-  const now = new Date().toISOString();
+  return mutateContactsFile(env, (file) => {
+    const existingBook = file.byOwner[owner];
+    const contacts = existingBook ? [...existingBook.contacts] : [];
+    const existing = contacts.find((c) => normalizeContactPayee(c.payee) === payee);
+    const now = new Date().toISOString();
 
-  if (existing) {
-    const updated: ContactEntry = {
-      ...existing,
+    if (existing) {
+      const updated: ContactEntry = {
+        ...existing,
+        payee,
+        label: label ?? existing.label,
+        updatedAt: now,
+      };
+      file.byOwner[owner] = {
+        contacts: contacts.map((c) => (c.contactId === existing.contactId ? updated : c)),
+      };
+      return { contact: updated, created: false };
+    }
+
+    const contact: ContactEntry = {
+      contactId: randomUUID(),
       payee,
-      label: label ?? existing.label,
+      label,
+      addedAt: now,
       updatedAt: now,
     };
-    book.contacts = book.contacts.map((c) => (c.contactId === existing.contactId ? updated : c));
-    file.byOwner[owner] = book;
-    await saveFile(file, env);
-    return { contact: updated, created: false };
-  }
-
-  const contact: ContactEntry = {
-    contactId: randomUUID(),
-    payee,
-    label,
-    addedAt: now,
-    updatedAt: now,
-  };
-  book.contacts.push(contact);
-  file.byOwner[owner] = book;
-  await saveFile(file, env);
-  return { contact, created: true };
+    contacts.push(contact);
+    file.byOwner[owner] = { contacts };
+    return { contact, created: true };
+  });
 }
 
 /** Private IO helper backing {@link CreditsContactsService}. */
@@ -163,20 +180,19 @@ async function removeContactImpl(
   const owner = ownerTenantId.trim();
   const id = contactId.trim();
   if (!owner || !id) return false;
-  const file = await loadFile(env);
-  const book = file.byOwner[owner];
-  if (!book) return false;
-  const before = book.contacts.length;
-  book.contacts = book.contacts.filter((c) => c.contactId !== id);
-  if (book.contacts.length === before) return false;
-  file.byOwner[owner] = book;
-  await saveFile(file, env);
-  return true;
+  return mutateContactsFile(env, (file) => {
+    const book = file.byOwner[owner];
+    if (!book) return false;
+    const nextContacts = book.contacts.filter((c) => c.contactId !== id);
+    if (nextContacts.length === book.contacts.length) return false;
+    file.byOwner[owner] = { contacts: nextContacts };
+    return true;
+  });
 }
 
 /** Private IO helper backing {@link CreditsContactsService}. */
 async function resetContactsImpl(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await saveFile(emptyFile(), env);
+  await writeJsonObjectFileAtomic(resolveContactsPath(env), emptyFile(), { mode: 0o600, env });
 }
 
 export class ContactsError extends Data.TaggedError("ContactsError")<{

@@ -8,7 +8,10 @@
 
 import type { PoolClient } from "pg";
 import { Effect } from "effect";
-import { embeddingVectorDimension } from "../embedding/embedding.js";
+import {
+  assertHostedMemoryVectorBackendAllowed,
+  embeddingVectorDimension,
+} from "../embedding/embedding.js";
 import { MemoryError } from "../effect/memory-errors.js";
 import { memoryFromPromise } from "../effect/memory-effect-utils.js";
 
@@ -38,6 +41,7 @@ export function runPostgresHybridMemoryMigrationsEffect(
 }
 
 async function runPostgresHybridMemoryMigrationsBody(client: PoolClient): Promise<void> {
+  assertHostedMemoryVectorBackendAllowed();
   await client.query(`
     CREATE TABLE IF NOT EXISTS clawql_pg_schema_migrations (
       version INTEGER PRIMARY KEY,

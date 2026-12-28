@@ -8,6 +8,10 @@
  *
  * Skips cleanly when `CLAWQL_STATE_DATABASE_URL` is unset.
  */
+import { readdir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+
 import {
   acquireStatePostgresTestLock,
   queryStateAsRoleForTests,
@@ -18,6 +22,16 @@ import {
 } from "clawql-core";
 import type { DocumentDataPolicy, DocumentReleaseDecision } from "clawql-core/data-policy";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import type { ManagedAuditEntry } from "@/lib/managed/live/audit";
+import type {
+  ManagedAuditChainRecord,
+  ManagedAuditChainStatus,
+} from "@/lib/managed/live/audit-chain";
+import type {
+  AddConnectionAccountResult,
+  ConnectionAccountRecord,
+} from "@/lib/managed/live/connection-accounts";
 
 import type {
   AgentChatGuestLinkPublic,
@@ -41,7 +55,7 @@ const defaultAdminDbUrl =
   "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state";
 
 const ALLOWLISTED_STATE_FILE_RE =
-  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json)/;
+  /(?:^|\/)(?:agent-sessions(?:\/|\.json)|runners\.json|runner-channel\/|agent-chat-partials\/|agent-chat-control-results\/|agent-chat-terminals\/|agent-chat-terminal-chunks\/|agent-chat-terminal-cleanup(?:-index)?\/|data-policy\.json|agent-chat-private-threads\.json|agent-chat-guest-links\.json|org-credits\.json|credits-balances\/|credits-history\/|credits-transfers\/|org-team-invites\.json|api-keys\.json|issued-api-key-orgs\.json|audit-chain\.jsonl|secrets-generation\.json|connection-secrets\.generation)/;
 
 function runnerEnvelope(
   sessionId: string,
@@ -77,7 +91,20 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
     await acquireStatePostgresTestLock();
   }, 90_000);
 
+  let sharedCluster: TwoServerCluster | null = null;
+
+  async function clearDirContents(dir: string): Promise<void> {
+    const entries = await readdir(dir);
+    await Promise.all(
+      entries.map((entry) => rm(join(dir, entry), { recursive: true, force: true }))
+    );
+  }
+
   afterAll(async () => {
+    if (sharedCluster) {
+      await sharedCluster.close();
+      sharedCluster = null;
+    }
     await resetStatePostgresPoolForTests();
     await releaseStatePostgresTestLock();
     for (const [key, value] of Object.entries(saved)) {
@@ -86,14 +113,38 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
     }
   });
 
-  async function withTwoServers<T>(fn: (cluster: TwoServerCluster) => Promise<T>): Promise<T> {
+  async function withTwoServers<T>(
+    fn: (cluster: TwoServerCluster) => Promise<T>,
+    opts?: { readonly extraEnv?: NodeJS.ProcessEnv }
+  ): Promise<T> {
     await resetStatePostgresPoolForTests();
     await truncateStateTableForTests();
-    const cluster = await createTwoServerCluster({
-      dbUrl: dbUrl!,
-      systemDbUrl: process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ?? defaultSystemDbUrl,
-      adminDbUrl: process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ?? defaultAdminDbUrl,
-    });
+    const ephemeral = Boolean(opts?.extraEnv);
+    let cluster: TwoServerCluster;
+    if (ephemeral) {
+      cluster = await createTwoServerCluster({
+        dbUrl: dbUrl!,
+        systemDbUrl: process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ?? defaultSystemDbUrl,
+        adminDbUrl: process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ?? defaultAdminDbUrl,
+        extraEnv: opts?.extraEnv,
+      });
+    } else {
+      if (!sharedCluster) {
+        sharedCluster = await createTwoServerCluster({
+          dbUrl: dbUrl!,
+          systemDbUrl: process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ?? defaultSystemDbUrl,
+          adminDbUrl: process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ?? defaultAdminDbUrl,
+        });
+      } else {
+        await Promise.all([
+          sharedCluster.serverA.call({ op: "reset" }),
+          sharedCluster.serverB.call({ op: "reset" }),
+          clearDirContents(sharedCluster.homeA),
+          clearDirContents(sharedCluster.homeB),
+        ]);
+      }
+      cluster = sharedCluster;
+    }
     try {
       const [pingA, pingB] = await Promise.all([
         cluster.serverA.call<{ pid: number; home: string; homeKey: string }>({ op: "ping" }),
@@ -107,7 +158,9 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
       expect(pingB.homeKey).toBe(cluster.clusterKey);
       return await fn(cluster);
     } finally {
-      await cluster.close();
+      if (ephemeral) {
+        await cluster.close();
+      }
       await resetStatePostgresPoolForTests();
     }
   }
@@ -770,6 +823,1405 @@ describe.skipIf(!dbUrl)("T31 two-server Postgres state (separate disks, one Post
         (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
       ).toEqual([]);
       expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+    });
+  }, 45_000);
+
+  it("encrypted runner control result written on Server A is ciphertext-only in Postgres, decrypted on Server B, and deleted once read", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+      const orgId = "org_two_srv_ctrl";
+      const runnerId = "rnr_0123456789abcdef";
+      const requestId = "ctrl_abcdef0123456789";
+      const sensitiveFileContent = "TWO_SERVER_ENCRYPTED_WORKSPACE_FILE_CONTENT_4242";
+      const payloadJson = JSON.stringify({
+        path: "src/secret-free-file.ts",
+        content: sensitiveFileContent,
+        contentHash: "a".repeat(64),
+      });
+
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+      });
+
+      // Postgres row must store ciphertext only — never plaintext file content.
+      const stored = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT home, path, body FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${requestId}.json`,
+        ],
+      });
+      expect(stored.rows).toHaveLength(1);
+      const rawRowText = JSON.stringify(stored.rows[0]);
+      expect(rawRowText).toContain("clawql-conn-v1:");
+      expect(rawRowText).not.toContain(sensitiveFileContent);
+
+      // Neither server writes the control result to disk.
+      expect(
+        (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+
+      // Server B reads, decrypts, and deletes the row.
+      const firstRead = await serverB.call<{
+        requestId: string;
+        runnerId: string;
+        ok: boolean;
+        payloadJson: string | null;
+      } | null>({
+        op: "takeControlResult",
+        orgId,
+        runnerId,
+        requestId,
+      });
+      expect(firstRead).not.toBeNull();
+      expect(firstRead?.ok).toBe(true);
+      expect(firstRead?.requestId).toBe(requestId);
+      expect(firstRead?.runnerId).toBe(runnerId);
+      expect(firstRead?.payloadJson).toBe(payloadJson);
+
+      // Second read on Server B and Server A both return null (deleted once read).
+      expect(
+        await serverB.call({
+          op: "takeControlResult",
+          orgId,
+          runnerId,
+          requestId,
+        })
+      ).toBeNull();
+      expect(
+        await serverA.call({
+          op: "takeControlResult",
+          orgId,
+          runnerId,
+          requestId,
+        })
+      ).toBeNull();
+
+      // Confirm Postgres row was removed.
+      const afterRead = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${requestId}.json`,
+        ],
+      });
+      expect(afterRead.rows).toHaveLength(0);
+
+      // Unread result older than 5 minutes written on Server A is automatically deleted on Server B.
+      const expiredRequestId = "ctrl_expired_two_srv_1";
+      const freshRequestId = "ctrl_fresh_two_srv_002";
+      const t0 = "2026-12-26T16:00:00.000Z";
+      const tAfter5m = "2026-12-26T16:05:01.000Z";
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId: expiredRequestId,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: t0,
+      });
+      // Writing another result on Server B after 5 minutes sweeps the expired unread row in Postgres.
+      await serverB.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId: freshRequestId,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: tAfter5m,
+      });
+      const expiredRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${expiredRequestId}.json`,
+        ],
+      });
+      expect(expiredRows.rows).toHaveLength(0);
+      const freshRead = await serverA.call<{ ok: boolean } | null>({
+        op: "takeControlResult",
+        orgId,
+        runnerId,
+        requestId: freshRequestId,
+        nowIso: tAfter5m,
+      });
+      expect(freshRead?.ok).toBe(true);
+
+      // Regular background sweep on Server B deletes unread results older than 5 minutes
+      // across multiple orgs written on Server A WITHOUT calling listPostgresJsonStatePaths,
+      // while leaving fresh control results and other state rows untouched.
+      const orgIdB = "org_two_srv_ctrl_b";
+      const bgExpiredA = "ctrl_bg_sweep_srv_01";
+      const bgExpiredB = "ctrl_bg_sweep_srv_02";
+      const bgFreshB = "ctrl_bg_fresh_srv_03";
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId,
+        requestId: bgExpiredA,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: "2026-12-26T17:00:00.000Z",
+      });
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId: orgIdB,
+        requestId: bgExpiredB,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl_b",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: "2026-12-26T17:00:00.000Z",
+      });
+      await serverA.call({
+        op: "rememberControlResult",
+        orgId: orgIdB,
+        requestId: bgFreshB,
+        runnerId,
+        sessionId: "acs_two_srv_ctrl_b",
+        ok: true,
+        error: null,
+        payloadJson,
+        nowIso: "2026-12-26T17:04:00.000Z",
+      });
+      await serverA.call({
+        op: "saveDataPolicy",
+        orgId,
+        userId: "user_ctrl_admin",
+        documents: "local_only",
+        allowedProviders: [],
+      });
+
+      // Direct sweepExpiredControlResults proves 0 calls to listPostgresJsonStatePaths.
+      const directSweep = await serverB.call<{ deleted: number; listPathsCalls: number }>({
+        op: "sweepExpiredControlResults",
+        nowIso: "2026-12-26T17:05:01.000Z",
+      });
+      expect(directSweep).toEqual({ deleted: 2, listPathsCalls: 0 });
+
+      const bgRowsAfterSweep = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-control-results/${bgExpiredA}.json`,
+        ],
+      });
+      expect(bgRowsAfterSweep.rows).toHaveLength(0);
+      const bgRowsBAfterSweep = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgIdB,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path LIKE '%agent-chat-control-results%' ORDER BY path`,
+        params: [clusterKey],
+      });
+      expect(bgRowsBAfterSweep.rows).toEqual([
+        { path: `orgs/${orgIdB}/Dashboard/agent-chat-control-results/${bgFreshB}.json` },
+      ]);
+      // Other org state rows remain untouched.
+      const policyAfterSweep = await serverB.call<{ documents: string }>({
+        op: "loadDataPolicy",
+        orgId,
+      });
+      expect(policyAfterSweep.documents).toBe("local_only");
+
+      // And sweepExpiredRunnerCommands also cleans up newly-expired control results end-to-end.
+      const swept = await serverB.call<{
+        checked: number;
+        expiredRunners: number;
+        expiredControlResults: number;
+      }>({
+        op: "sweepExpiredRunnerCommands",
+        nowIso: "2026-12-26T17:10:01.000Z",
+      });
+      expect(swept.expiredControlResults).toBe(1);
+    });
+  }, 45_000);
+
+  it("T42 terminal: encrypted control.invoke commands and incremental terminal chunks work across Server A and Server B in Postgres with zero plaintext", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+      const orgId = "org_two_srv_t42_term";
+      const ownerId = "user_two_srv_term_owner";
+      await serverA.call({
+        op: "provisionOrg",
+        orgId,
+        adminUserId: "user_two_srv_term_admin",
+        adminEmail: "admin@t42-term.test",
+        memberUserId: ownerId,
+        memberEmail: "owner@t42-term.test",
+        stripeCheckoutSessionId: "cs_test_t42_term_two_srv",
+      });
+      const pairing = await serverA.call<{ code: string }>({
+        op: "issuePairingCode",
+        orgId,
+        ownerUserId: ownerId,
+      });
+      const paired = await serverA.call<{ runnerId: string; token: string }>({
+        op: "consumePairingCode",
+        code: pairing.code,
+        label: "Two-server Mac",
+        platform: "darwin",
+        runnerVersion: "0.1.0",
+      });
+      const session = await serverA.call<{ id: string }>({
+        op: "createChatSession",
+        orgId,
+        title: "Two-server terminal",
+        createdByUserId: ownerId,
+      });
+      await serverA.call({
+        op: "bindSessionToRunner",
+        orgId,
+        sessionId: session.id,
+        runnerId: paired.runnerId,
+      });
+
+      const typedPassword = "PostgresTypedPassword_4242!\n";
+      const fileContent = "POSTGRES_PRIVATE_FILE_CONTENT_8888\n";
+      await serverA.call({
+        op: "enqueueRunnerCommand",
+        orgId,
+        runnerId: paired.runnerId,
+        envelope: {
+          protocolVersion: 1,
+          direction: "console_to_runner",
+          sessionId: session.id,
+          seq: 0,
+          at: new Date().toISOString(),
+          event: {
+            type: "control.invoke",
+            requestId: "ctrl_pg_pwd_1",
+            ownerUserId: ownerId,
+            command: { kind: "terminal.input", data: typedPassword },
+          },
+        },
+      });
+      await serverA.call({
+        op: "enqueueRunnerCommand",
+        orgId,
+        runnerId: paired.runnerId,
+        envelope: {
+          protocolVersion: 1,
+          direction: "console_to_runner",
+          sessionId: session.id,
+          seq: 0,
+          at: new Date().toISOString(),
+          event: {
+            type: "control.invoke",
+            requestId: "ctrl_pg_file_2",
+            ownerUserId: ownerId,
+            command: {
+              kind: "workspace.file.write",
+              path: "pg-secret.txt",
+              content: fileContent,
+              ifMatchContentHash: "b".repeat(64),
+            },
+          },
+        },
+      });
+
+      // Raw Postgres commands.json row must hold ciphertext and ZERO plaintext password or file content!
+      const cmdRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path, body FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/runner-channel/${paired.runnerId}/commands.json`,
+        ],
+      });
+      expect(cmdRows.rows).toHaveLength(1);
+      const rawCmdRow = JSON.stringify(cmdRows.rows[0]);
+      expect(rawCmdRow).toContain("clawql-conn-v1:");
+      expect(rawCmdRow).not.toContain("PostgresTypedPassword_4242!");
+      expect(rawCmdRow).not.toContain("POSTGRES_PRIVATE_FILE_CONTENT_8888");
+
+      // Server B delivers both commands decrypted to the runner!
+      const delivered = await serverB.call<
+        Array<{ envelope: { event: { command?: Record<string, unknown> } } }>
+      >({
+        op: "ackAndListRunnerCommands",
+        orgId,
+        runnerId: paired.runnerId,
+        ack: null,
+      });
+      expect(delivered).toHaveLength(2);
+      expect(delivered[0]?.envelope.event.command).toEqual({
+        kind: "terminal.input",
+        data: typedPassword,
+      });
+      expect(delivered[1]?.envelope.event.command).toMatchObject({
+        kind: "workspace.file.write",
+        path: "pg-secret.txt",
+        content: fileContent,
+      });
+
+      // Runner pushes 12 terminal.output chunks to Server A.
+      const twelveEvents = Array.from({ length: 12 }, (_, idx) => {
+        const seq = idx + 1;
+        return runnerEnvelope(session.id, seq, {
+          type: "terminal.output",
+          ptyId: "pty_pg_two_srv",
+          data: `PG_CHUNK_LINE_${seq}\n`,
+          seq,
+        });
+      });
+      await serverA.call({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: twelveEvents,
+      });
+
+      // Raw Postgres terminal chunk rows must hold ciphertext and ZERO plaintext!
+      const chunkRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path, body FROM clawql_state WHERE home = $1 AND path LIKE $2 ORDER BY path`,
+        params: [clusterKey, `orgs/${orgId}/Dashboard/agent-chat-terminal-chunks/${session.id}/%`],
+      });
+      expect(chunkRows.rows).toHaveLength(12);
+      const rawChunks = JSON.stringify(chunkRows.rows);
+      expect(rawChunks).toContain("clawql-conn-v1:");
+      expect(rawChunks).not.toContain("PG_CHUNK_LINE_1");
+      expect(rawChunks).not.toContain("PG_CHUNK_LINE_12");
+
+      // Server B reads all 12 chunks in ONE exact-path Postgres query (0 per-chunk reads, 0 prefix scans)!
+      const fullRead = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+        latestSeq: number;
+        exactPathsQueryCalls: number;
+        exactPathsRowsReturned: number;
+        prefixQueryCalls: number;
+        fileReadCalls: number;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: session.id,
+        afterSeq: 0,
+      });
+      expect(fullRead).not.toBeNull();
+      expect(fullRead?.latestSeq).toBe(12);
+      expect(fullRead?.chunks).toHaveLength(12);
+      expect(fullRead?.chunks.map((c) => c.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      expect(fullRead?.exactPathsQueryCalls).toBe(1);
+      expect(fullRead?.exactPathsRowsReturned).toBe(12);
+      expect(fullRead?.prefixQueryCalls).toBe(0);
+      expect(fullRead?.fileReadCalls).toBe(1);
+
+      // Item 1: with 12 stored chunks and afterSeq=11, Postgres runs 1 query and returns EXACTLY 1 row!
+      const singleDelta = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+        latestSeq: number;
+        exactPathsQueryCalls: number;
+        exactPathsRowsReturned: number;
+        prefixQueryCalls: number;
+        fileReadCalls: number;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: session.id,
+        afterSeq: 11,
+      });
+      expect(singleDelta).not.toBeNull();
+      expect(singleDelta?.latestSeq).toBe(12);
+      expect(singleDelta?.chunks).toEqual([{ seq: 12, data: "PG_CHUNK_LINE_12\n" }]);
+      expect(singleDelta?.exactPathsQueryCalls).toBe(1);
+      expect(singleDelta?.exactPathsRowsReturned).toBe(1);
+      expect(singleDelta?.prefixQueryCalls).toBe(0);
+      expect(singleDelta?.fileReadCalls).toBe(1);
+
+      // Caught-up poll (afterSeq=12) executes 0 chunk queries!
+      const caughtUp = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+        exactPathsQueryCalls: number;
+        exactPathsRowsReturned: number;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: session.id,
+        afterSeq: 12,
+      });
+      expect(caughtUp?.chunks).toEqual([]);
+      expect(caughtUp?.exactPathsQueryCalls).toBe(0);
+      expect(caughtUp?.exactPathsRowsReturned).toBe(0);
+
+      // Item 3: simulate first cleanup failure during thread delete -> marker stays in Postgres,
+      // late terminal.output on Server A is rejected, and regular sweep on Server A finishes cleanup!
+      await serverB.call({ op: "failNextTerminalDelete", count: 1 });
+      await serverB.call({
+        op: "deleteChatSession",
+        orgId,
+        sessionId: session.id,
+        actorUserId: ownerId,
+        hostedMode: true,
+      });
+      const markerAfterFailedDelete = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${session.id}.json`,
+        ],
+      });
+      expect(markerAfterFailedDelete.rows).toHaveLength(1);
+
+      // Late terminal.output arriving on Server A while cleanup is pending must not leave new chunk 13.
+      await serverA.call({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: [
+          runnerEnvelope(session.id, 13, {
+            type: "terminal.output",
+            ptyId: "pty_pg_two_srv",
+            data: "LATE_CHUNK_13\n",
+            seq: 13,
+          }),
+        ],
+      });
+
+      // Regular sweep on Server A retries cleanup, removes all chunks + state + cleanup marker!
+      const swept = await serverA.call<{ cleanedUpTerminals: number }>({
+        op: "sweepExpiredRunnerCommands",
+      });
+      expect(swept.cleanedUpTerminals).toBeGreaterThanOrEqual(1);
+
+      const chunksAfterDelete = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path LIKE $2`,
+        params: [clusterKey, `orgs/${orgId}/Dashboard/agent-chat-terminal-chunks/${session.id}/%`],
+      });
+      expect(chunksAfterDelete.rows).toHaveLength(0);
+      const metaAfterDelete = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [clusterKey, `orgs/${orgId}/Dashboard/agent-chat-terminals/${session.id}.json`],
+      });
+      expect(metaAfterDelete.rows).toHaveLength(0);
+      const markerAfterSweep = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${session.id}.json`,
+        ],
+      });
+      expect(markerAfterSweep.rows).toHaveLength(0);
+      const indexAfterSweep = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [clusterKey, `Dashboard/agent-chat-terminal-cleanup-index/${session.id}.json`],
+      });
+      expect(indexAfterSweep.rows).toHaveLength(0);
+
+      // Follow-up to #1944: if marking the thread deleted fails after saving the cleanup marker,
+      // the live thread keeps recording new output and the sweep removes the stale orphan marker
+      // after 5 minutes WITHOUT deleting that thread's terminal output!
+      const liveSession = await serverA.call<{ id: string }>({
+        op: "createChatSession",
+        orgId,
+        title: "Live terminal after failed delete save",
+        createdByUserId: ownerId,
+      });
+      await serverA.call({
+        op: "bindSessionToRunner",
+        orgId,
+        sessionId: liveSession.id,
+        runnerId: paired.runnerId,
+      });
+      await serverA.call({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: [
+          runnerEnvelope(liveSession.id, 1, {
+            type: "terminal.output",
+            ptyId: "pty_pg_failed_save",
+            data: "PG_BEFORE_FAILED_SAVE\n",
+            seq: 1,
+          }),
+        ],
+      });
+
+      await serverB.call({ op: "failNextDeleteSessionJournalSave", count: 1 });
+      await expect(
+        serverB.call({
+          op: "deleteChatSession",
+          orgId,
+          sessionId: liveSession.id,
+          actorUserId: ownerId,
+          hostedMode: true,
+        })
+      ).rejects.toThrow(/Simulated thread delete journal save failure/);
+
+      // Both orphan marker and index row exist in Postgres while thread is still alive.
+      const orphanOrgMarker = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${liveSession.id}.json`,
+        ],
+      });
+      expect(orphanOrgMarker.rows).toHaveLength(1);
+      const orphanIdxMarker = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [clusterKey, `Dashboard/agent-chat-terminal-cleanup-index/${liveSession.id}.json`],
+      });
+      expect(orphanIdxMarker.rows).toHaveLength(1);
+
+      // New terminal output arriving on Server A is NOT dropped!
+      await serverA.call({
+        op: "applyRunnerEvents",
+        token: paired.token,
+        envelopes: [
+          runnerEnvelope(liveSession.id, 2, {
+            type: "terminal.output",
+            ptyId: "pty_pg_failed_save",
+            data: "PG_AFTER_FAILED_SAVE\n",
+            seq: 2,
+          }),
+        ],
+      });
+      const liveChunks = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: liveSession.id,
+        afterSeq: 0,
+      });
+      expect(liveChunks?.chunks).toEqual([
+        { seq: 1, data: "PG_BEFORE_FAILED_SAVE\n" },
+        { seq: 2, data: "PG_AFTER_FAILED_SAVE\n" },
+      ]);
+
+      // Sweep before 5 minutes: does NOT delete terminal output and leaves marker in place.
+      const earlyLiveSweep = await serverA.call<{ cleanedUpTerminals: number }>({
+        op: "sweepExpiredRunnerCommands",
+        nowIso: new Date(Date.now() + 2 * 60_000).toISOString(),
+      });
+      expect(earlyLiveSweep.cleanedUpTerminals).toBe(0);
+      const orphanStillThere = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${liveSession.id}.json`,
+        ],
+      });
+      expect(orphanStillThere.rows).toHaveLength(1);
+
+      // Sweep after 5 minutes: removes stale orphan marker + index row, preserving ALL terminal chunks!
+      const lateLiveSweep = await serverA.call<{ cleanedUpTerminals: number }>({
+        op: "sweepExpiredRunnerCommands",
+        nowIso: new Date(Date.now() + 6 * 60_000).toISOString(),
+      });
+      expect(lateLiveSweep.cleanedUpTerminals).toBe(0);
+
+      const orphanRemoved = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId,
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [
+          clusterKey,
+          `orgs/${orgId}/Dashboard/agent-chat-terminal-cleanup/${liveSession.id}.json`,
+        ],
+      });
+      expect(orphanRemoved.rows).toHaveLength(0);
+      const orphanIdxRemoved = await queryStateAsRoleForTests({
+        role: "system",
+        sql: `SELECT path FROM clawql_state WHERE home = $1 AND path = $2`,
+        params: [clusterKey, `Dashboard/agent-chat-terminal-cleanup-index/${liveSession.id}.json`],
+      });
+      expect(orphanIdxRemoved.rows).toHaveLength(0);
+
+      const preservedChunks = await serverB.call<{
+        chunks: Array<{ seq: number; data: string }>;
+      } | null>({
+        op: "readTerminalChunksAfter",
+        orgId,
+        sessionId: liveSession.id,
+        afterSeq: 0,
+      });
+      expect(preservedChunks?.chunks).toEqual([
+        { seq: 1, data: "PG_BEFORE_FAILED_SAVE\n" },
+        { seq: 2, data: "PG_AFTER_FAILED_SAVE\n" },
+      ]);
+
+      // Neither server writes terminal metadata, chunks, or commands to disk.
+      expect(
+        (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+      ).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+    });
+  }, 45_000);
+
+  it("Managed audit chain alternating and concurrent appends across Server A and Server B form one linear verified chain with zero local audit-chain.jsonl", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB }) => {
+      const orgId = "org_two_srv_audit";
+      const otherOrgId = "org_two_srv_audit_other";
+
+      // Alternating appends across Server A and Server B.
+      const alt1 = await serverA.call<ManagedAuditChainRecord>({
+        op: "appendAuditChainEntry",
+        entry: {
+          id: "aud_alt_1",
+          orgId,
+          time: "10:00:01",
+          actor: "alice@two-srv.test",
+          action: "key.issue",
+          outcome: "Issued on Server A",
+          tone: "ok",
+        },
+      });
+      const alt2 = await serverB.call<ManagedAuditChainRecord>({
+        op: "appendAuditChainEntry",
+        entry: {
+          id: "aud_alt_2",
+          orgId,
+          time: "10:00:02",
+          actor: "bob@two-srv.test",
+          action: "data_policy.update",
+          outcome: "Updated on Server B",
+          tone: "warn",
+        },
+      });
+      const alt3 = await serverA.call<ManagedAuditChainRecord>({
+        op: "appendAuditChainEntry",
+        entry: {
+          id: "aud_alt_3",
+          orgId,
+          time: "10:00:03",
+          actor: "alice@two-srv.test",
+          action: "runner.pair",
+          outcome: "Paired on Server A",
+          tone: "ok",
+        },
+      });
+      expect(alt1.seq).toBe(1);
+      expect(alt2.seq).toBe(2);
+      expect(alt2.prev_hash).toBe(alt1.hash);
+      expect(alt3.seq).toBe(3);
+      expect(alt3.prev_hash).toBe(alt2.hash);
+
+      // Cross-replica retry with same id returns the existing sealed record without duplicating.
+      const retriedOnB = await serverB.call<ManagedAuditChainRecord>({
+        op: "appendAuditChainEntry",
+        retry: true,
+        entry: {
+          id: "aud_alt_3",
+          orgId,
+          time: "10:00:03",
+          actor: "alice@two-srv.test",
+          action: "runner.pair",
+          outcome: "Paired on Server A",
+          tone: "ok",
+        },
+      });
+      expect(retriedOnB.seq).toBe(alt3.seq);
+      expect(retriedOnB.hash).toBe(alt3.hash);
+
+      // Concurrent appends from BOTH Server A and Server B simultaneously (20 total) + isolated org.
+      const concurrentPerServer = 10;
+      await Promise.all([
+        ...Array.from({ length: concurrentPerServer }, (_, i) =>
+          serverA.call<ManagedAuditChainRecord>({
+            op: "appendAuditChainEntry",
+            entry: {
+              id: `aud_conc_a_${i}`,
+              orgId,
+              time: `10:01:${String(i).padStart(2, "0")}`,
+              actor: "server-a@two-srv.test",
+              action: "audit.append",
+              outcome: `from-a-${i}`,
+              tone: "ok",
+            },
+          })
+        ),
+        ...Array.from({ length: concurrentPerServer }, (_, i) =>
+          serverB.call<ManagedAuditChainRecord>({
+            op: "appendAuditChainEntry",
+            entry: {
+              id: `aud_conc_b_${i}`,
+              orgId,
+              time: `10:02:${String(i).padStart(2, "0")}`,
+              actor: "server-b@two-srv.test",
+              action: "audit.append",
+              outcome: `from-b-${i}`,
+              tone: "ok",
+            },
+          })
+        ),
+        serverB.call<ManagedAuditChainRecord>({
+          op: "appendAuditChainEntry",
+          entry: {
+            id: "aud_other_org_1",
+            orgId: otherOrgId,
+            time: "10:03:00",
+            actor: "other@two-srv.test",
+            action: "settings.update",
+            outcome: "Isolated tenant",
+            tone: "neutral",
+          },
+        }),
+      ]);
+
+      const expectedCount = 3 + concurrentPerServer * 2;
+      const [recordsA, recordsB, verifyA, verifyB, listOnB, otherRecordsOnA] = await Promise.all([
+        serverA.call<ManagedAuditChainRecord[]>({ op: "loadAuditChainRecords", orgId }),
+        serverB.call<ManagedAuditChainRecord[]>({ op: "loadAuditChainRecords", orgId }),
+        serverA.call<ManagedAuditChainStatus>({ op: "verifyAuditChain", orgId }),
+        serverB.call<ManagedAuditChainStatus>({ op: "verifyAuditChain", orgId }),
+        serverB.call<{
+          entries: ManagedAuditEntry[];
+          chain: ManagedAuditChainStatus;
+          source: "live" | "fixture";
+        }>({ op: "listManagedAudit", orgId }),
+        serverA.call<ManagedAuditChainRecord[]>({
+          op: "loadAuditChainRecords",
+          orgId: otherOrgId,
+        }),
+      ]);
+
+      expect(recordsA).toHaveLength(expectedCount);
+      expect(recordsB).toEqual(recordsA);
+      expect(recordsA.map((r) => r.seq)).toEqual(
+        Array.from({ length: expectedCount }, (_, i) => i + 1)
+      );
+      for (let i = 1; i < recordsA.length; i++) {
+        expect(recordsA[i]!.prev_hash).toBe(recordsA[i - 1]!.hash);
+      }
+
+      expect(verifyA.status).toBe("verified");
+      expect(verifyA.entries).toBe(expectedCount);
+      expect(verifyB.status).toBe("verified");
+      expect(verifyB.entries).toBe(expectedCount);
+      expect(verifyB.latestRoot).toBe(verifyA.latestRoot);
+
+      expect(listOnB.source).toBe("live");
+      expect(listOnB.chain.status).toBe("verified");
+      expect(listOnB.entries).toHaveLength(expectedCount);
+      expect(listOnB.entries.map((e) => e.id)).toEqual(
+        expect.arrayContaining(["aud_alt_1", "aud_alt_2", "aud_conc_a_0", "aud_conc_b_0"])
+      );
+
+      // Tenant isolation: second org has its own independent chain starting at seq 1.
+      expect(otherRecordsOnA).toHaveLength(1);
+      expect(otherRecordsOnA[0]?.seq).toBe(1);
+      expect(otherRecordsOnA[0]?.id).toBe("aud_other_org_1");
+
+      // Zero audit-chain.jsonl (or any files) on Server A or Server B disk.
+      expect(await listDiskFilesRecursive(homeA)).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+    });
+  }, 45_000);
+
+  async function startMockCasVaultServer(opts?: {
+    /** Hold the first N GETs to the same path until all N arrive so concurrent writes collide on CAS. */
+    readonly barrierGets?: number;
+  }): Promise<{
+    readonly addr: string;
+    readonly token: string;
+    readonly getCount: () => number;
+    readonly casConflicts: () => number;
+    readonly close: () => Promise<void>;
+  }> {
+    const vaultStore = new Map<string, { version: number; secrets: Record<string, string> }>();
+    let vaultGetCount = 0;
+    let vaultCasConflicts = 0;
+    const vaultToken = "two-server-mock-vault-token";
+    let barrierRemaining = opts?.barrierGets ?? 0;
+    const barrierWaiters: Array<() => void> = [];
+
+    const vaultServer = createServer((req, res) => {
+      if (req.headers["x-vault-token"] !== vaultToken) {
+        res.statusCode = 403;
+        res.end(JSON.stringify({ errors: ["permission denied"] }));
+        return;
+      }
+      const key = req.url ?? "";
+      if (req.method === "GET") {
+        vaultGetCount += 1;
+        const respond = () => {
+          const entry = vaultStore.get(key);
+          res.setHeader("content-type", "application/json");
+          if (!entry) {
+            res.statusCode = 404;
+            res.end(JSON.stringify({ errors: [] }));
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              data: {
+                data: { version: 1, secrets: entry.secrets },
+                metadata: { version: entry.version },
+              },
+            })
+          );
+        };
+        if (barrierRemaining > 0) {
+          barrierRemaining -= 1;
+          barrierWaiters.push(respond);
+          if (barrierRemaining === 0) {
+            for (const release of barrierWaiters.splice(0)) release();
+          } else {
+            setTimeout(() => {
+              if (barrierWaiters.length > 0) {
+                barrierRemaining = 0;
+                for (const release of barrierWaiters.splice(0)) release();
+              }
+            }, 2_000);
+          }
+          return;
+        }
+        respond();
+        return;
+      }
+      if (req.method === "POST") {
+        let raw = "";
+        req.on("data", (chunk: Buffer) => {
+          raw += chunk.toString("utf8");
+        });
+        req.on("end", () => {
+          const parsed = JSON.parse(raw) as {
+            options?: { cas?: number };
+            data?: { secrets?: Record<string, string> };
+          };
+          const currentVersion = vaultStore.get(key)?.version ?? 0;
+          const cas = parsed.options?.cas;
+          res.setHeader("content-type", "application/json");
+          if (typeof cas !== "number" || cas !== currentVersion) {
+            vaultCasConflicts += 1;
+            res.statusCode = 400;
+            res.end(
+              JSON.stringify({
+                errors: ["check-and-set parameter did not match the current version"],
+              })
+            );
+            return;
+          }
+          const nextVersion = currentVersion + 1;
+          vaultStore.set(key, {
+            version: nextVersion,
+            secrets: { ...(parsed.data?.secrets ?? {}) },
+          });
+          res.end(JSON.stringify({ data: { version: nextVersion } }));
+        });
+        return;
+      }
+      res.statusCode = 405;
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => vaultServer.listen(0, "127.0.0.1", resolve));
+    const address = vaultServer.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Mock Vault server did not bind");
+    }
+    return {
+      addr: `http://127.0.0.1:${address.port}`,
+      token: vaultToken,
+      getCount: () => vaultGetCount,
+      casConflicts: () => vaultCasConflicts,
+      close: () =>
+        new Promise<void>((resolve, reject) =>
+          vaultServer.close((err) => (err ? reject(err) : resolve()))
+        ),
+    };
+  }
+
+  it("Connection secret rotate and delete on Server A immediately invalidates Server B cache with zero secret plaintext in Postgres", async () => {
+    const vault = await startMockCasVaultServer();
+
+    try {
+      await withTwoServers(
+        async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+          const orgId = "org_two_srv_conn_secrets";
+          const initialSecret = "ghp_two_server_initial_secret_1111";
+          const rotatedSecret = "ghp_two_server_rotated_secret_2222";
+          const longTtlMs = 60_000;
+
+          await serverA.call({
+            op: "provisionOrg",
+            orgId,
+            adminUserId: "admin-conn",
+            adminEmail: "admin@conn.test",
+            memberUserId: "member-conn",
+            memberEmail: "member@conn.test",
+          });
+
+          // 1. Server A writes a connection secret (bumps shared generation to 1).
+          const added = await serverA.call<AddConnectionAccountResult>({
+            op: "addOrRotateConnectionAccount",
+            orgId,
+            userId: "admin-conn",
+            providerId: "github",
+            secret: initialSecret,
+          });
+          expect(added.lastFour).toBe("1111");
+
+          // 2. Server B resolves and caches the secret (60s TTL).
+          const envOnB1 = await serverB.call<Record<string, string>>({
+            op: "resolveConnectionProviderEnv",
+            orgId,
+            ttlMs: longTtlMs,
+          });
+          expect(envOnB1.CLAWQL_GITHUB_TOKEN).toBe(initialSecret);
+          const getsAfterWarm = vault.getCount();
+
+          // Repeated lookup on Server B at same generation serves from in-memory cache.
+          const envOnB1Cached = await serverB.call<Record<string, string>>({
+            op: "resolveConnectionProviderEnv",
+            orgId,
+            ttlMs: longTtlMs,
+          });
+          expect(envOnB1Cached.CLAWQL_GITHUB_TOKEN).toBe(initialSecret);
+          expect(vault.getCount()).toBe(getsAfterWarm);
+
+          // 3. Server A rotates the secret (bumps shared generation to 2).
+          await serverA.call<AddConnectionAccountResult>({
+            op: "addOrRotateConnectionAccount",
+            orgId,
+            userId: "admin-conn",
+            providerId: "github",
+            secret: rotatedSecret,
+            accountId: added.account.id,
+          });
+
+          // Server B IMMEDIATELY sees the rotated secret (well inside its 60s TTL!).
+          const envOnB2 = await serverB.call<Record<string, string>>({
+            op: "resolveConnectionProviderEnv",
+            orgId,
+            ttlMs: longTtlMs,
+          });
+          expect(envOnB2.CLAWQL_GITHUB_TOKEN).toBe(rotatedSecret);
+
+          // 4. Server A deletes the connection account (bumps shared generation to 3).
+          await serverA.call({
+            op: "removeConnectionAccount",
+            orgId,
+            userId: "admin-conn",
+            accountId: added.account.id,
+          });
+
+          // Server B IMMEDIATELY stops serving the deleted secret (never returns stale key!).
+          const envOnB3 = await serverB.call<Record<string, string>>({
+            op: "resolveConnectionProviderEnv",
+            orgId,
+            ttlMs: longTtlMs,
+          });
+          expect(envOnB3.CLAWQL_GITHUB_TOKEN).toBeUndefined();
+
+          // 5. Verify Postgres holds ONLY the generation counter and ZERO secret values.
+          const genRows = await queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "SELECT path, body FROM clawql_state WHERE home = $1 AND path = $2",
+            params: [clusterKey, `orgs/${orgId}/Connections/secrets-generation.json`],
+          });
+          expect(genRows.rows).toHaveLength(1);
+          const genBody = (genRows.rows[0] as { body: Record<string, unknown> }).body;
+          expect(Object.keys(genBody).sort()).toEqual(["generation", "updatedAt", "version"]);
+          expect(genBody.version).toBe(1);
+          expect(genBody.generation).toBe(3);
+
+          const allTenantState = await queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "SELECT path, body FROM clawql_state WHERE home = $1",
+            params: [clusterKey],
+          });
+          const allTenantAudit = await queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "SELECT record FROM clawql_audit_chain WHERE home = $1",
+            params: [clusterKey],
+          });
+          const pgDump = JSON.stringify({
+            state: allTenantState.rows,
+            audit: allTenantAudit.rows,
+          });
+          expect(pgDump).not.toContain(initialSecret);
+          expect(pgDump).not.toContain(rotatedSecret);
+          expect(pgDump).not.toContain("clawql-conn-v1:");
+          expect(
+            (allTenantState.rows as Array<{ path: string }>).filter((r) =>
+              r.path.includes("vault/")
+            )
+          ).toEqual([]);
+
+          // Zero fallback disk files on Server B and zero connection/audit files on Server A.
+          expect(
+            (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+          ).toEqual([]);
+          expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+        },
+        {
+          extraEnv: {
+            VAULT_ADDR: vault.addr,
+            VAULT_TOKEN: vault.token,
+          },
+        }
+      );
+    } finally {
+      await vault.close();
+    }
+  }, 45_000);
+
+  it("Two servers adding different connections concurrently preserve both in accounts.json, registry.json, and Vault (CAS) with zero lost entries", async () => {
+    // Hold the first 2 concurrent GETs so Server A and Server B are guaranteed to
+    // both observe version 0 and trigger a real HTTP 400 Vault KV v2 CAS conflict.
+    const vault = await startMockCasVaultServer({ barrierGets: 2 });
+
+    try {
+      await withTwoServers(
+        async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+          const orgId = "org_two_srv_conn_cas";
+          const githubSecret = "ghp_concurrent_server_a_1111";
+          const linearSecret = "lin_api_concurrent_server_b_2222";
+          const notionSecret = "secret_concurrent_server_a_3333";
+          const cfSecret = "cf_token_concurrent_server_b_4444";
+
+          await serverA.call({
+            op: "provisionOrg",
+            orgId,
+            adminUserId: "admin-cas",
+            adminEmail: "admin@cas.test",
+            memberUserId: "member-cas",
+            memberEmail: "member@cas.test",
+          });
+
+          // Wave 1: Server A adds GitHub and Server B adds Linear concurrently.
+          const [addedGithub, addedLinear] = await Promise.all([
+            serverA.call<AddConnectionAccountResult>({
+              op: "addOrRotateConnectionAccount",
+              orgId,
+              userId: "admin-cas",
+              providerId: "github",
+              secret: githubSecret,
+            }),
+            serverB.call<AddConnectionAccountResult>({
+              op: "addOrRotateConnectionAccount",
+              orgId,
+              userId: "admin-cas",
+              providerId: "linear",
+              secret: linearSecret,
+            }),
+          ]);
+          expect(addedGithub.account.providerId).toBe("github");
+          expect(addedLinear.account.providerId).toBe("linear");
+          // Confirm a real Vault KV v2 CAS conflict occurred and was retried cleanly.
+          expect(vault.casConflicts()).toBeGreaterThanOrEqual(1);
+
+          // Wave 2: second concurrent pair across Server A (Notion) and Server B (Cloudflare).
+          await Promise.all([
+            serverA.call<AddConnectionAccountResult>({
+              op: "addOrRotateConnectionAccount",
+              orgId,
+              userId: "admin-cas",
+              providerId: "notion",
+              secret: notionSecret,
+            }),
+            serverB.call<AddConnectionAccountResult>({
+              op: "addOrRotateConnectionAccount",
+              orgId,
+              userId: "admin-cas",
+              providerId: "cloudflare",
+              secret: cfSecret,
+            }),
+          ]);
+
+          // Both servers see all 4 accounts in Connections/accounts.json and all 4 in Connections/registry.json.
+          const [accountsOnA, accountsOnB, providersOnA, providersOnB, envOnA, envOnB] =
+            await Promise.all([
+              serverA.call<ConnectionAccountRecord[]>({ op: "listConnectionAccounts", orgId }),
+              serverB.call<ConnectionAccountRecord[]>({ op: "listConnectionAccounts", orgId }),
+              serverA.call<string[]>({ op: "listEnabledConnectionProviders", orgId }),
+              serverB.call<string[]>({ op: "listEnabledConnectionProviders", orgId }),
+              serverA.call<Record<string, string>>({
+                op: "resolveConnectionProviderEnv",
+                orgId,
+              }),
+              serverB.call<Record<string, string>>({
+                op: "resolveConnectionProviderEnv",
+                orgId,
+              }),
+            ]);
+
+          const expectedProviders = ["cloudflare", "github", "linear", "notion"];
+          expect(accountsOnA.map((a) => a.providerId).sort()).toEqual(expectedProviders);
+          expect(accountsOnB.map((a) => a.providerId).sort()).toEqual(expectedProviders);
+          expect(accountsOnA.every((a) => a.status === "connected")).toBe(true);
+          expect(accountsOnB.every((a) => a.status === "connected")).toBe(true);
+
+          expect([...providersOnA].sort()).toEqual(expectedProviders);
+          expect([...providersOnB].sort()).toEqual(expectedProviders);
+
+          // All 4 secrets survived in Vault and decrypt accurately on both servers.
+          const expectedEnv = {
+            CLAWQL_GITHUB_TOKEN: githubSecret,
+            LINEAR_API_KEY: linearSecret,
+            NOTION_API_TOKEN: notionSecret,
+            CLAWQL_CLOUDFLARE_API_TOKEN: cfSecret,
+          };
+          expect(envOnA).toMatchObject(expectedEnv);
+          expect(envOnB).toMatchObject(expectedEnv);
+
+          // Generation counter bumped atomically for all 4 concurrent writes (zero lost bumps)
+          // and Postgres holds zero secret values.
+          const genRows = await queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "SELECT path, body FROM clawql_state WHERE home = $1 AND path = $2",
+            params: [clusterKey, `orgs/${orgId}/Connections/secrets-generation.json`],
+          });
+          expect(genRows.rows).toHaveLength(1);
+          const genBody = (genRows.rows[0] as { body: Record<string, unknown> }).body;
+          expect(genBody.generation).toBe(4);
+
+          const allTenantState = await queryStateAsRoleForTests({
+            role: "tenant",
+            orgId,
+            sql: "SELECT path, body FROM clawql_state WHERE home = $1",
+            params: [clusterKey],
+          });
+          const dump = JSON.stringify(allTenantState.rows);
+          for (const secret of [githubSecret, linearSecret, notionSecret, cfSecret]) {
+            expect(dump).not.toContain(secret);
+          }
+          expect(dump).not.toContain("clawql-conn-v1:");
+
+          expect(
+            (await listDiskFilesRecursive(homeA)).filter((p) => ALLOWLISTED_STATE_FILE_RE.test(p))
+          ).toEqual([]);
+          expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+        },
+        {
+          extraEnv: {
+            VAULT_ADDR: vault.addr,
+            VAULT_TOKEN: vault.token,
+          },
+        }
+      );
+    } finally {
+      await vault.close();
+    }
+  }, 45_000);
+
+  it("delivers encrypted live preview frames across two servers via UNLOGGED clawql_preview_frames, deletes on close, enforces owner/org RLS, and expires after 30s (T42d)", async () => {
+    await withTwoServers(async ({ serverA, serverB, homeA, homeB, clusterKey }) => {
+      const orgA = "org_two_srv_preview_a";
+      const orgB = "org_two_srv_preview_b";
+      const ownerUserId = "user_preview_owner";
+      const otherMemberId = "user_preview_other_member";
+      const runnerId = "rnr_0123456789abcdef";
+      const sessionId = "acs_two_srv_preview_1";
+
+      const frame1Bytes = Buffer.from("LIVE_TWO_SERVER_PREVIEW_JPEG_MARKER_1", "utf8");
+      const frame2Bytes = Buffer.from("LIVE_TWO_SERVER_PREVIEW_JPEG_MARKER_2", "utf8");
+      const baseNowMs = Date.now();
+
+      // 1. Server A receives live preview frame 1 from runner.
+      const stored1 = await serverA.call<boolean>({
+        op: "rememberPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        runnerId,
+        ownerUserId,
+        previewId: "prv_two_srv",
+        frameSeq: 1,
+        dataBase64: frame1Bytes.toString("base64"),
+        sha256: "1".repeat(64),
+        width: 1280,
+        height: 800,
+        url: "http://127.0.0.1:4173/",
+        title: "Live App",
+        nowMs: baseNowMs,
+        ttlMs: 30_000,
+      });
+      expect(stored1).toBe(true);
+
+      // 2. Verify table is UNLOGGED, holds 1 encrypted row (zero plaintext), and clawql_state + disks have 0 frame data!
+      const tableMeta = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT relpersistence FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relname = 'clawql_preview_frames'",
+      });
+      expect((tableMeta.rows[0] as { relpersistence?: string })?.relpersistence).toBe("u");
+
+      const rawRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT encrypted_payload, frame_seq FROM public.clawql_preview_frames WHERE home = $1 AND org_id = $2 AND session_id = $3",
+        params: [clusterKey, orgA, sessionId],
+      });
+      expect(rawRows.rows).toHaveLength(1);
+      const rawEncrypted = String(
+        (rawRows.rows[0] as { encrypted_payload?: string })?.encrypted_payload ?? ""
+      );
+      expect(rawEncrypted.startsWith("clawql-conn-v1:")).toBe(true);
+      expect(rawEncrypted).not.toContain("LIVE_TWO_SERVER_PREVIEW_JPEG_MARKER_1");
+
+      const stateRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT path FROM clawql_state WHERE home = $1 AND body::text LIKE '%LIVE_TWO_SERVER_PREVIEW_JPEG_MARKER%'",
+        params: [clusterKey],
+      });
+      expect(stateRows.rows).toHaveLength(0);
+      expect(await listDiskFilesRecursive(homeA)).toEqual([]);
+      expect(await listDiskFilesRecursive(homeB)).toEqual([]);
+
+      // 3. Server B serves frame 1 to the thread owner with exact bytes!
+      const readOnB = await serverB.call<{
+        readonly frameSeq: number;
+        readonly sha256: string;
+        readonly dataBase64: string;
+        readonly url: string | null;
+      } | null>({
+        op: "readPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        actorUserId: ownerUserId,
+        runnerId,
+        nowMs: baseNowMs + 5_000,
+      });
+      expect(readOnB).not.toBeNull();
+      expect(readOnB!.frameSeq).toBe(1);
+      expect(readOnB!.sha256).toBe("1".repeat(64));
+      expect(Buffer.from(readOnB!.dataBase64, "base64").toString("utf8")).toBe(
+        "LIVE_TWO_SERVER_PREVIEW_JPEG_MARKER_1"
+      );
+
+      // 4. Server B refuses another member AND refuses another org (tenant RLS)!
+      const deniedMember = await serverB.call<unknown>({
+        op: "readPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        actorUserId: otherMemberId,
+        runnerId,
+        nowMs: baseNowMs + 5_000,
+      });
+      expect(deniedMember).toBeNull();
+
+      const deniedOrgB = await serverB.call<unknown>({
+        op: "readPreviewFrame",
+        orgId: orgB,
+        sessionId,
+        actorUserId: ownerUserId,
+        runnerId,
+        nowMs: baseNowMs + 5_000,
+      });
+      expect(deniedOrgB).toBeNull();
+
+      // 5. Upsert overwrites the single row with frame 2 (still exactly 1 row!).
+      await serverA.call<boolean>({
+        op: "rememberPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        runnerId,
+        ownerUserId,
+        previewId: "prv_two_srv",
+        frameSeq: 2,
+        dataBase64: frame2Bytes.toString("base64"),
+        sha256: "2".repeat(64),
+        width: 1280,
+        height: 800,
+        url: "http://127.0.0.1:4173/updated",
+        title: "Live App 2",
+        nowMs: baseNowMs + 1_000,
+        ttlMs: 30_000,
+      });
+      const afterUpsertRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT frame_seq FROM public.clawql_preview_frames WHERE home = $1 AND org_id = $2",
+        params: [clusterKey, orgA],
+      });
+      expect(afterUpsertRows.rows).toHaveLength(1);
+      expect((afterUpsertRows.rows[0] as { frame_seq: number }).frame_seq).toBe(2);
+
+      // 6. Expired (> 30s) frame is unreadable on Server B and purged automatically by the periodic sweeper!
+      const expiredOnB = await serverB.call<unknown>({
+        op: "readPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        actorUserId: ownerUserId,
+        runnerId,
+        nowMs: baseNowMs + 35_000,
+      });
+      expect(expiredOnB).toBeNull();
+      // Cross-org periodic sweeper (no orgId passed) purges expired rows via clawql_delete_expired_preview_frames!
+      const swept = await serverB.call<{ readonly expiredPreviewFrames: number }>({
+        op: "sweepExpiredRunnerCommands",
+        nowIso: new Date(baseNowMs + 35_000).toISOString(),
+      });
+      expect(swept.expiredPreviewFrames).toBeGreaterThanOrEqual(1);
+      const afterSweepRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT 1 FROM public.clawql_preview_frames WHERE home = $1 AND org_id = $2",
+        params: [clusterKey, orgA],
+      });
+      expect(afterSweepRows.rows).toHaveLength(0);
+
+      // 7. Store again on Server A, then preview.close clears immediately -> 0 rows!
+      await serverA.call<boolean>({
+        op: "rememberPreviewFrame",
+        orgId: orgA,
+        sessionId,
+        runnerId,
+        ownerUserId,
+        previewId: "prv_two_srv",
+        frameSeq: 3,
+        dataBase64: frame2Bytes.toString("base64"),
+        sha256: "3".repeat(64),
+        width: 1280,
+        height: 800,
+        url: "http://127.0.0.1:4173/",
+        title: "Live App 3",
+        nowMs: baseNowMs + 40_000,
+        ttlMs: 30_000,
+      });
+      await serverB.call({
+        op: "clearPreviewFrame",
+        orgId: orgA,
+        sessionId,
+      });
+      const afterCloseRows = await queryStateAsRoleForTests({
+        role: "tenant",
+        orgId: orgA,
+        sql: "SELECT 1 FROM public.clawql_preview_frames WHERE home = $1 AND org_id = $2",
+        params: [clusterKey, orgA],
+      });
+      expect(afterCloseRows.rows).toHaveLength(0);
     });
   }, 45_000);
 });

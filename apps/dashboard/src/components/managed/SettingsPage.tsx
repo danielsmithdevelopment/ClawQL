@@ -1,15 +1,21 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
 import { fetchManagedSettings, saveManagedSettings } from "@/lib/managed/client";
+import { ORG_DELETE_AUDIT_RETENTION_NOTICE } from "@/lib/managed/live/audit-export-copy";
 import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
 import { PRODUCT_CLOUD_HOST } from "clawql-core/product-identity";
 import { cn } from "@/lib/utils";
@@ -41,6 +47,7 @@ export function SettingsPage() {
   const memberReadOnly = e2eRole === "member" || !/admin|owner/i.test(session.role);
   const [settings, setSettings] = useState<ManagedSettingsBundle | null>(null);
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState(orgName);
   const [timeZoneDraft, setTimeZoneDraft] = useState("");
   const [securityContactDraft, setSecurityContactDraft] = useState("");
@@ -48,6 +55,16 @@ export function SettingsPage() {
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [requireOrgVaultDraft, setRequireOrgVaultDraft] = useState(false);
+  const [auditRetentionDaysDraft, setAuditRetentionDaysDraft] = useState("");
+  const [auditRetentionBusy, setAuditRetentionBusy] = useState(false);
+  const [auditRetentionMessage, setAuditRetentionMessage] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const loadSettings = useCallback(() => {
+    setSource("loading");
+    setLoadError(null);
+    setReloadTick((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -61,16 +78,28 @@ export function SettingsPage() {
         setTimeZoneDraft(data.org.timeZone);
         setSecurityContactDraft(data.org.securityContact);
         setRequireOrgVaultDraft(data.agentChatRequireOrgVaultCredentials === true);
+        setAuditRetentionDaysDraft(
+          typeof data.auditLogRetentionDays === "number"
+            ? String(data.auditLogRetentionDays)
+            : ""
+        );
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (cancelled) return;
         setSettings(null);
         setSource("live");
+        setLoadError(
+          formatActionableError(
+            "Could not load organization settings.",
+            err,
+            "Check your connection and try again."
+          )
+        );
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadTick]);
 
   const org = settings?.org ?? {
     name: orgName,
@@ -88,8 +117,20 @@ export function SettingsPage() {
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="settings-data-source">
         Settings source:{" "}
-        {source === "loading" ? "…" : source === "live" ? "Org record" : "Demo fixture"}
+        {source === "loading" ? "…" : source === "live" ? "Org record" : "Sample data"}
       </p>
+      {loadError ? (
+        <PageErrorState
+          title="Could not load Settings"
+          detail={loadError}
+          nextStep="Check your connection and try again, or sign in again if your session expired."
+          onRetry={loadSettings}
+          testId="settings-load-error"
+        />
+      ) : null}
+      {source === "loading" ? (
+        <PageLoadingState label="Loading settings…" testId="settings-loading" className="mb-4" />
+      ) : null}
       {memberReadOnly ? (
         <div
           className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950"
@@ -99,14 +140,15 @@ export function SettingsPage() {
         </div>
       ) : null}
       <div className="grid gap-6 lg:grid-cols-[14rem_1fr]">
-        <nav className="space-y-1" data-testid="settings-nav">
+        <nav aria-label="Settings sections" className="space-y-1" data-testid="settings-nav">
           {SECTIONS.map(({ id, label }) => (
             <button
               key={id}
               type="button"
+              aria-current={section === id ? "true" : undefined}
               onClick={() => setSection(id)}
               className={cn(
-                "block w-full rounded-lg px-3 py-2 text-left text-sm",
+                "flex min-h-11 w-full items-center rounded-lg px-3 py-2 text-left text-sm",
                 section === id
                   ? "bg-white font-medium text-slate-900 shadow-sm ring-1 ring-slate-200"
                   : "text-slate-600 hover:bg-white/60"
@@ -275,6 +317,72 @@ export function SettingsPage() {
                   </li>
                 ) : null}
               </ul>
+              <div className="mt-4 border-t border-slate-100 pt-4">
+                <label
+                  htmlFor="audit-log-retention-days"
+                  className="block text-sm font-medium text-slate-800"
+                >
+                  Audit log retention preference (days, optional)
+                </label>
+                <p className="mt-1 text-xs text-slate-500">
+                  Leave blank if no retention period is set. Saving a number records your
+                  preference only and does not automatically delete audit records.
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <input
+                    id="audit-log-retention-days"
+                    type="number"
+                    min={1}
+                    max={3650}
+                    step={1}
+                    placeholder="Not set"
+                    disabled={memberReadOnly || auditRetentionBusy}
+                    value={auditRetentionDaysDraft}
+                    onChange={(e) => setAuditRetentionDaysDraft(e.target.value)}
+                    data-testid="settings-audit-retention-days"
+                    className="w-36 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={memberReadOnly || auditRetentionBusy}
+                    data-testid="settings-save-audit-retention"
+                    onClick={() => {
+                      setAuditRetentionBusy(true);
+                      setAuditRetentionMessage(null);
+                      void (async () => {
+                        try {
+                          const trimmed = auditRetentionDaysDraft.trim();
+                          const value = trimmed === "" ? null : Number(trimmed);
+                          if (value !== null && (!Number.isInteger(value) || value < 1 || value > 3650)) {
+                            setAuditRetentionMessage("Enter a whole number between 1 and 3650, or leave blank.");
+                            return;
+                          }
+                          await saveManagedSettings({ auditLogRetentionDays: value });
+                          setAuditRetentionMessage(
+                            value === null
+                              ? "Cleared audit log retention preference."
+                              : `Saved preference (${value} days; no automatic deletion).`
+                          );
+                        } catch (err) {
+                          setAuditRetentionMessage(
+                            err instanceof Error ? err.message : "Could not save retention preference."
+                          );
+                        } finally {
+                          setAuditRetentionBusy(false);
+                        }
+                      })();
+                    }}
+                  >
+                    {auditRetentionBusy ? "Saving…" : "Save preference"}
+                  </Button>
+                  {auditRetentionMessage ? (
+                    <p className="text-xs text-slate-600" data-testid="settings-audit-retention-message">
+                      {auditRetentionMessage}
+                    </p>
+                  ) : null}
+                </div>
+              </div>
             </section>
             <ExportOrgDataSection readOnly={memberReadOnly} orgName={orgName} />
           </div>
@@ -284,11 +392,11 @@ export function SettingsPage() {
           <div className="space-y-4" data-testid="settings-network">
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-sm font-semibold text-slate-900">Webhook hosts</h2>
+                <h2 className="text-sm font-semibold text-slate-900">Webhook domains</h2>
               </div>
               {(settings?.webhookHosts.length ?? 0) === 0 ? (
                 <p className="mt-3 text-sm text-slate-500" data-testid="settings-webhooks-empty">
-                  No webhook hosts allowlisted yet.
+                  No webhook domains allowlisted yet.
                 </p>
               ) : (
                 <ul className="mt-3 space-y-2 text-sm">
@@ -340,7 +448,7 @@ export function SettingsPage() {
                 setSaveMessage(
                   value
                     ? "Agent Chat will run a key-based agent only with an org vault key."
-                    : "Agent Chat may use host credentials when the org vault has no key."
+                    : "Agent Chat may use server credentials when the org vault has no key."
                 );
               } catch (cause) {
                 setSaveError(cause instanceof Error ? cause.message : String(cause));
@@ -358,6 +466,44 @@ export function SettingsPage() {
   );
 }
 
+type ExportReportSummary = {
+  readonly scope: "org" | "self";
+  readonly exportedAt: string;
+  readonly expiresAt: string;
+  readonly includedCounts: {
+    readonly notes: number;
+    readonly threads: number;
+    readonly documents: number;
+    readonly originals: number;
+    readonly pageImages: number;
+    readonly jobs: number;
+    readonly totalEntries: number;
+  };
+  readonly omittedCategories: Readonly<Record<string, number>>;
+  readonly omittedOtherMembersPrivateItems: {
+    readonly notes: number;
+    readonly threads: number;
+    readonly documents: number;
+    readonly originals: number;
+    readonly pageImages: number;
+    readonly jobs: number;
+    readonly total: number;
+  };
+};
+
+type ExportJobResponse = {
+  readonly exportId: string;
+  readonly scope: "org" | "self";
+  readonly status: "queued" | "running" | "ready" | "failed" | "expired";
+  readonly filename: string;
+  readonly expiresAt: string;
+  readonly sizeBytes?: number;
+  readonly statusUrl: string;
+  readonly downloadUrl: string;
+  readonly report?: ExportReportSummary;
+  readonly error?: string;
+};
+
 function ExportOrgDataSection({
   readOnly = false,
   orgName,
@@ -365,59 +511,100 @@ function ExportOrgDataSection({
   readOnly?: boolean;
   orgName: string;
 }) {
+  const isAdmin = !readOnly;
   const [message, setMessage] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyScope, setBusyScope] = useState<"org" | "self" | null>(null);
+  const [activeJob, setActiveJob] = useState<ExportJobResponse | null>(null);
+
+  const startExport = (scope: "org" | "self") => {
+    setBusyScope(scope);
+    setMessage(null);
+    void (async () => {
+      try {
+        const res = await fetch("/org/export", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope }),
+        });
+        const body = (await res.json().catch(() => ({}))) as Partial<ExportJobResponse> & {
+          error?: string;
+        };
+        if (!res.ok || !body.exportId || !body.statusUrl) {
+          setMessage(body.error ?? `Export refused (${res.status})`);
+          return;
+        }
+        setActiveJob(body as ExportJobResponse);
+        setMessage("Building export in the background…");
+
+        for (let attempt = 0; attempt < 240; attempt += 1) {
+          await new Promise<void>((r) => setTimeout(r, 500));
+          const pollRes = await fetch(body.statusUrl, { method: "GET" });
+          const pollBody = (await pollRes.json().catch(() => ({}))) as Partial<ExportJobResponse> & {
+            error?: string;
+          };
+          if (!pollRes.ok) {
+            setMessage(pollBody.error ?? `Export status error (${pollRes.status})`);
+            return;
+          }
+          if (pollBody.exportId) {
+            setActiveJob(pollBody as ExportJobResponse);
+          }
+          if (pollBody.status === "ready") {
+            setMessage("Export ready. Download link expires in 24 hours.");
+            return;
+          }
+          if (pollBody.status === "failed" || pollBody.status === "expired") {
+            setMessage(pollBody.error ?? `Export ${pollBody.status}`);
+            return;
+          }
+        }
+        setMessage("Export is still running in the background. Check back shortly.");
+      } catch (err) {
+        setMessage(err instanceof Error ? err.message : "Export failed");
+      } finally {
+        setBusyScope(null);
+      }
+    })();
+  };
+
+  const report = activeJob?.report;
+  const omittedPrivate = report?.omittedOtherMembersPrivateItems;
+  const omittedCategoryCount = report
+    ? Object.values(report.omittedCategories).reduce((sum, n) => sum + n, 0)
+    : 0;
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-      <h2 className="text-sm font-semibold text-slate-900">Export org data</h2>
+      <h2 className="text-sm font-semibold text-slate-900">Export data</h2>
       <p className="mt-1 text-sm text-slate-500">
-        Download a zip of {orgName}&apos;s org home with secrets removed, plus API key metadata (id,
-        prefix, scopes, timestamps — never raw secrets, hashes, or salt) and the console audit log
-        view. Requires a fresh sign-in (within 5 minutes). Caps: 5,000 files and 100 MiB
-        uncompressed; larger orgs need a support-assisted export. Billing admins only. See the
-        public data-handling page for what is and is not included.
+        {isAdmin
+          ? `Export ${orgName}'s allow-listed organization data in the background (Markdown notes, threads, readable originals and scan page pictures, document list, settings, non-secret connection/key/computer metadata, and the console audit feed). Secrets, keys, databases, staging files, terminal output, and workspaces are excluded and reported in export-report.json. Organization exports exclude other members' private items; each member can export their own private items below.`
+          : `Export your own data from ${orgName} in the background (your private notes, private threads, private documents, originals, and scan page pictures, plus shared organization items you can read). Organization-wide billing/admin settings and other members' private items are excluded.`}
+      </p>
+      <p className="mt-1 text-xs text-slate-500">
+        Requires a recent sign-in (within 5 minutes) to start and download. Download links expire
+        after 24 hours.
       </p>
       <div className="mt-4 flex flex-wrap items-center gap-3">
+        {isAdmin ? (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busyScope !== null}
+            data-testid="settings-export-org"
+            onClick={() => startExport("org")}
+          >
+            {busyScope === "org" ? "Building org export…" : "Export org data"}
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="outline"
-          disabled={readOnly || busy}
-          data-testid="settings-export-org"
-          onClick={() => {
-            setBusy(true);
-            setMessage(null);
-            void (async () => {
-              try {
-                const res = await fetch("/org/export", { method: "GET" });
-                if (!res.ok) {
-                  const body = (await res.json().catch(() => ({}))) as { error?: string };
-                  setMessage(body.error ?? `Export refused (${res.status})`);
-                  return;
-                }
-                const blob = await res.blob();
-                const disposition = res.headers.get("content-disposition") ?? "";
-                const match = /filename="([^"]+)"/.exec(disposition);
-                const filename = match?.[1] ?? "clawql-org-export.zip";
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = url;
-                a.download = filename;
-                a.rel = "noopener";
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                URL.revokeObjectURL(url);
-                setMessage("Export downloaded");
-              } catch (err) {
-                setMessage(err instanceof Error ? err.message : "Export failed");
-              } finally {
-                setBusy(false);
-              }
-            })();
-          }}
+          disabled={busyScope !== null}
+          data-testid="settings-export-self"
+          onClick={() => startExport("self")}
         >
-          {busy ? "Exporting…" : "Export org data"}
+          {busyScope === "self" ? "Building my export…" : "Export my data"}
         </Button>
         {message ? (
           <p className="text-sm text-slate-700" data-testid="settings-export-org-message">
@@ -425,6 +612,56 @@ function ExportOrgDataSection({
           </p>
         ) : null}
       </div>
+      {activeJob?.status === "ready" && report ? (
+        <div
+          className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700"
+          data-testid="settings-export-report"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="font-medium text-slate-900">
+                {activeJob.scope === "org" ? "Organization export ready" : "Personal export ready"}
+              </p>
+              <p className="text-xs text-slate-500">
+                {report.includedCounts.totalEntries} archive entries • Expires{" "}
+                {new Date(activeJob.expiresAt).toLocaleString()}
+              </p>
+            </div>
+            <a
+              href={activeJob.downloadUrl}
+              download={activeJob.filename}
+              className="inline-flex min-h-11 items-center rounded-md border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-900 shadow-xs hover:bg-slate-100"
+              data-testid="settings-export-download-link"
+            >
+              Download export (.zip)
+            </a>
+          </div>
+          <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-3">
+            <div>
+              <dt className="text-slate-500">Included items</dt>
+              <dd className="font-medium text-slate-800">
+                {report.includedCounts.notes} notes, {report.includedCounts.threads} threads,{" "}
+                {report.includedCounts.originals} originals, {report.includedCounts.pageImages} page
+                pictures, {report.includedCounts.jobs} jobs
+              </dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Excluded by allow-list</dt>
+              <dd className="font-medium text-slate-800">
+                {omittedCategoryCount} non-exportable paths recorded in export-report.json
+              </dd>
+            </div>
+            <div>
+              <dt className="text-slate-500">Other members&apos; private items excluded</dt>
+              <dd className="font-medium text-slate-800" data-testid="settings-export-omitted-private">
+                {omittedPrivate
+                  ? `${omittedPrivate.total} total (${omittedPrivate.notes} notes, ${omittedPrivate.threads} threads, ${omittedPrivate.documents} documents, ${omittedPrivate.originals} originals, ${omittedPrivate.pageImages} page pictures, ${omittedPrivate.jobs} jobs)`
+                  : "0"}
+              </dd>
+            </div>
+          </dl>
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -449,6 +686,24 @@ function AdvancedSection({
   saveError: string | null;
 }) {
   const [message, setMessage] = useState<string | null>(null);
+  const [computerStatuses, setComputerStatuses] = useState<
+    readonly {
+      readonly runnerId: string;
+      readonly label: string;
+      readonly status: "wiped" | "waiting to connect";
+    }[]
+  >([]);
+  const [offlineComputers, setOfflineComputers] = useState<
+    readonly { readonly runnerId: string; readonly label: string }[]
+  >([]);
+  const [oauthWarnings, setOauthWarnings] = useState<
+    readonly {
+      readonly accountId: string;
+      readonly providerId: string;
+      readonly reason: string;
+      readonly actionRequired: string;
+    }[]
+  >([]);
   const [busy, setBusy] = useState(false);
   const enforcementOn =
     typeof process !== "undefined" &&
@@ -464,15 +719,9 @@ function AdvancedSection({
         <h2 className="text-sm font-semibold text-slate-900">Agent Chat credentials</h2>
         <p className="mt-1 text-sm text-slate-500">
           When enabled, a key-based coding agent runs only with a key from this org&apos;s provider
-          vault / Connections. Host environment keys are never injected and never sent to a remote
-          runner. An agent with no vault binding stays unavailable. A self-authenticating agent such
-          as Claude Code signs in with its own login; this setting does not cover that login.
-          Self-hosted installs that rely on process env should leave this off (or set vault keys).
-          Deploy override:{" "}
-          <code className="rounded bg-slate-100 px-1 text-xs">
-            CLAWQL_AGENT_CHAT_REQUIRE_ORG_VAULT=1
-          </code>
-          .
+          vault / Connections. Server environment keys are never injected and never sent to a remote
+          computer. An agent with no vault binding stays unavailable. A self-authenticating agent
+          such as Claude Code signs in with its own login; this setting does not cover that login.
         </p>
         <label className="mt-4 flex items-start gap-3 text-sm text-slate-800">
           <input
@@ -531,28 +780,14 @@ function AdvancedSection({
         <p className="mt-1 text-sm text-slate-700">
           {enforcementOn ? (
             <>
-              Gateway enforcement is marked <strong>on</strong> for this deployment
-              (`CLAWQL_PANGUARD_PROXY_PLUGIN` / in-process hooks). Tool calls are gated before
-              execute.
+              Gateway enforcement is marked <strong>on</strong> for this deployment. Tool calls are
+              checked against your organization&apos;s policies before they execute.
             </>
           ) : (
             <>
-              <strong>Residual risk:</strong> managed Cloud defaults expect Panguard (or another
-              blocking pre-execute provider) to be enabled on the gateway. Until operators set{" "}
-              <code className="rounded bg-white/80 px-1 text-xs">
-                CLAWQL_PANGUARD_PROXY_PLUGIN=1
-              </code>{" "}
-              and{" "}
-              <code className="rounded bg-white/80 px-1 text-xs">CLAWQL_PANGUARD_IN_PROCESS=1</code>
-              , tool calls may run without ATR/policy hooks. Do not set{" "}
-              <code className="rounded bg-white/80 px-1 text-xs">
-                CLAWQL_ALLOW_NO_ENFORCEMENT=1
-              </code>{" "}
-              in production. See{" "}
-              <span className="font-mono text-xs">
-                docs/security/ai-enforcement-default-posture.md
-              </span>
-              .
+              <strong>Enforcement status:</strong> pre-execute Panguard policy blocking is currently
+              off for this deployment, so tool calls may run without blocking policy hooks. Contact
+              your workspace administrator to enable blocking policy enforcement on the gateway.
             </>
           )}
         </p>
@@ -566,7 +801,39 @@ function AdvancedSection({
           minutes — before the key prompt. A completion certificate is issued only after every step
           finishes.
         </p>
+        {/* Pre-deletion audit notice (approved Dec 26; marked for legal review) */}
+        <p
+          className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700"
+          data-testid="settings-delete-org-audit-notice"
+        >
+          {ORG_DELETE_AUDIT_RETENTION_NOTICE}
+        </p>
+        <div
+          className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+          role="note"
+          data-testid="settings-delete-org-private-warning"
+        >
+          <strong>Private member data notice:</strong> Your organization export excludes other
+          members&apos; private items (private notes, private threads, private documents, originals,
+          and scan page pictures). Ask each member to export their own private items from{" "}
+          <span className="font-medium">Settings → Data &amp; privacy → Export my data</span> before
+          deleting {orgName}.
+        </div>
+        <div
+          className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+          role="note"
+          data-testid="settings-delete-org-computers-warning"
+        >
+          <strong>Connected computers notice:</strong> Deleting {orgName} sends a wipe command to
+          every connected computer. Connected computers will also lose any agent work that was not
+          pushed. Push or export any local changes before deleting the organization.
+        </div>
         <div className="mt-4 flex flex-wrap items-center gap-3">
+          <AuditExportButton
+            readOnly={readOnly}
+            testId="settings-export-audit-before-delete"
+            label="Export audit log before deleting"
+          />
           <Button
             type="button"
             variant="outline"
@@ -575,6 +842,9 @@ function AdvancedSection({
             onClick={() => {
               setBusy(true);
               setMessage(null);
+              setComputerStatuses([]);
+              setOfflineComputers([]);
+              setOauthWarnings([]);
               void (async () => {
                 try {
                   const challengeRes = await fetch("/org/delete", {
@@ -611,11 +881,37 @@ function AdvancedSection({
                     error?: string;
                     message?: string;
                     deletionCertificate?: string;
+                    computers?: readonly {
+                      readonly runnerId: string;
+                      readonly label: string;
+                      readonly status: "wiped" | "waiting to connect";
+                    }[];
+                    offlineComputersNotifiedOnReconnect?: readonly {
+                      readonly runnerId: string;
+                      readonly label: string;
+                    }[];
+                    upstreamRevocationWarnings?: readonly {
+                      readonly accountId: string;
+                      readonly providerId: string;
+                      readonly reason: string;
+                      readonly actionRequired: string;
+                    }[];
                   };
                   if (!res.ok) {
                     setMessage(body.error ?? `Delete refused (${res.status})`);
                     return;
                   }
+                  setComputerStatuses(Array.isArray(body.computers) ? body.computers : []);
+                  setOfflineComputers(
+                    Array.isArray(body.offlineComputersNotifiedOnReconnect)
+                      ? body.offlineComputersNotifiedOnReconnect
+                      : []
+                  );
+                  setOauthWarnings(
+                    Array.isArray(body.upstreamRevocationWarnings)
+                      ? body.upstreamRevocationWarnings
+                      : []
+                  );
                   setMessage(
                     body.deletionCertificate
                       ? (body.message ?? "Deletion complete")
@@ -637,7 +933,123 @@ function AdvancedSection({
             </p>
           ) : null}
         </div>
+        {computerStatuses.length > 0 ? (
+          <div
+            className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-900"
+            role="status"
+            data-testid="settings-delete-org-computers-status"
+          >
+            <p className="font-medium">Connected computer wipe status:</p>
+            <ul className="mt-1 list-disc pl-5">
+              {computerStatuses.map((computer) => (
+                <li key={computer.runnerId}>
+                  <span className="font-medium">{computer.label}</span> — {computer.status}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {offlineComputers.length > 0 ? (
+          <div
+            className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+            role="status"
+            data-testid="settings-delete-org-offline-computers"
+          >
+            <p className="font-medium">
+              Offline computers will remove their local copies when they next connect:
+            </p>
+            <ul className="mt-1 list-disc pl-5">
+              {offlineComputers.map((computer) => (
+                <li key={computer.runnerId}>{computer.label}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {oauthWarnings.length > 0 ? (
+          <div
+            className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+            role="status"
+            data-testid="settings-delete-org-oauth-warnings"
+          >
+            <p className="font-medium">
+              Local tokens were deleted, but some connected providers require manual revocation:
+            </p>
+            <ul className="mt-1 list-disc pl-5">
+              {oauthWarnings.map((warning) => (
+                <li key={`${warning.providerId}:${warning.accountId}`}>
+                  <span className="font-medium">{warning.providerId}</span>: {warning.actionRequired}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </section>
+    </div>
+  );
+}
+
+function AuditExportButton({
+  readOnly = false,
+  testId,
+  label,
+}: {
+  readOnly?: boolean;
+  testId: string;
+  label: string;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+
+  return (
+    <div className="inline-flex flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        disabled={readOnly || busy}
+        data-testid={testId}
+        onClick={() => {
+          setBusy(true);
+          setStatus(null);
+          void (async () => {
+            try {
+              const res = await fetch("/org/audit/export", { method: "GET" });
+              if (!res.ok) {
+                const body = (await res.json().catch(() => ({}))) as {
+                  detail?: string;
+                  error?: string;
+                };
+                setStatus(body.detail ?? body.error ?? `Audit export refused (${res.status})`);
+                return;
+              }
+              const blob = await res.blob();
+              const disposition = res.headers.get("content-disposition") ?? "";
+              const match = /filename="([^"]+)"/.exec(disposition);
+              const filename = match?.[1] ?? "clawql-audit-export.zip";
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = filename;
+              a.rel = "noopener";
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              URL.revokeObjectURL(url);
+              setStatus("Audit log exported");
+            } catch (err) {
+              setStatus(err instanceof Error ? err.message : "Audit export failed");
+            } finally {
+              setBusy(false);
+            }
+          })();
+        }}
+      >
+        {busy ? "Exporting…" : label}
+      </Button>
+      {status ? (
+        <span className="text-xs text-slate-600" data-testid={`${testId}-status`}>
+          {status}
+        </span>
+      ) : null}
     </div>
   );
 }

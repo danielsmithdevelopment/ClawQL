@@ -6,7 +6,19 @@
  */
 import type { ConsoleToRunnerEnvelope } from "clawql-agents";
 import { createIssuedApiKeyStore } from "clawql-auth";
-import { resetStatePostgresPoolForTests, resolveStateNamespace } from "clawql-core";
+import {
+  jsonObjectFileReadCountForTests,
+  listPostgresJsonObjectsByPathsCallCountForTests,
+  listPostgresJsonObjectsByPathsRowCountForTests,
+  listPostgresJsonObjectsByPrefixCallCountForTests,
+  listPostgresJsonStatePathsCallCountForTests,
+  resetJsonObjectFileReadCountForTests,
+  resetListPostgresJsonObjectsByPathsStatsForTests,
+  resetListPostgresJsonObjectsByPrefixCallCountForTests,
+  resetListPostgresJsonStatePathsCallCountForTests,
+  resetStatePostgresPoolForTests,
+  resolveStateNamespace,
+} from "clawql-core";
 import {
   decideDocumentRelease,
   type DocumentDataPolicy,
@@ -33,6 +45,26 @@ import {
   readAgentChatGuestViewEffect,
   revokeAgentChatGuestLinkEffect,
 } from "@/lib/managed/live/agent-chat-guest-links";
+import {
+  deleteExpiredControlResultsEffect,
+  rememberRunnerControlResultEffect,
+  sweepExpiredControlResultsEffect,
+  takeRunnerControlResultEffect,
+} from "@/lib/managed/live/agent-chat-runner-control-store";
+import {
+  clearPreviewFrameEffect,
+  purgeExpiredPreviewFramesEffect,
+  readPreviewFrameEffect,
+  rememberPreviewFrameEffect,
+} from "@/lib/managed/live/agent-chat-preview-ephemeral";
+import {
+  failNextHostedTerminalDeleteForTests,
+  readHostedTerminalChunksAfterEffect,
+} from "@/lib/managed/live/agent-chat-terminal-store";
+import {
+  deleteAgentChatSessionEffect,
+  failNextDeleteSessionJournalSaveForTests,
+} from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
 import {
   appendAgentChatMessage,
@@ -42,11 +74,28 @@ import {
   mutateAgentChatJournalEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
+import { listManagedAuditEffect } from "@/lib/managed/live/audit";
+import {
+  appendManagedAuditChainEntryEffect,
+  loadManagedAuditChainRecordsEffect,
+  verifyManagedAuditChainEffect,
+  type ManagedAuditChainEntryPayload,
+} from "@/lib/managed/live/audit-chain";
+import {
+  addOrRotateConnectionAccountEffect,
+  listConnectionAccountsEffect,
+  listEnabledConnectionProvidersEffect,
+  removeConnectionAccountEffect,
+} from "@/lib/managed/live/connection-accounts";
 import {
   loadManagedDocumentDataPolicyBundleEffect,
   loadManagedDocumentDataPolicyEffect,
   saveManagedDocumentDataPolicyEffect,
 } from "@/lib/managed/live/data-policy";
+import {
+  invalidateOrgConnectionSecretsCache,
+  resolveOrgConnectionProviderEnvAsync,
+} from "../../../src/provider-vault/org-connection-secrets";
 import {
   issueManagedKeyEffect,
   listManagedKeysEffect,
@@ -57,6 +106,7 @@ import {
   applyRunnerEventsEffect,
   bindAgentChatSessionToRunnerEffect,
   enqueueRunnerCommandEffect,
+  sweepExpiredRunnerCommandsEffect,
 } from "@/lib/managed/live/runner-channel";
 import { readAgentChatPartialEffect } from "@/lib/managed/live/runner-channel-partials";
 import {
@@ -213,6 +263,126 @@ export type TwoServerWorkerCall =
       readonly actor: string;
     }
   | { readonly op: "listGuestLinks"; readonly orgId: string; readonly sessionId: string }
+  | {
+      readonly op: "rememberControlResult";
+      readonly orgId: string;
+      readonly requestId: string;
+      readonly runnerId: string;
+      readonly sessionId: string;
+      readonly ok: boolean;
+      readonly error: string | null;
+      readonly payloadJson: string | null;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "takeControlResult";
+      readonly orgId: string;
+      readonly runnerId: string;
+      readonly requestId: string;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "deleteExpiredControlResults";
+      readonly orgId: string;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "sweepExpiredRunnerCommands";
+      readonly orgId?: string;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "readTerminalChunksAfter";
+      readonly orgId: string;
+      readonly sessionId: string;
+      readonly afterSeq?: number;
+    }
+  | {
+      readonly op: "deleteChatSession";
+      readonly orgId: string;
+      readonly sessionId: string;
+      readonly actorUserId: string;
+      readonly isAdmin?: boolean;
+      readonly hostedMode?: boolean;
+    }
+  | {
+      readonly op: "failNextTerminalDelete";
+      readonly count?: number;
+    }
+  | {
+      readonly op: "failNextDeleteSessionJournalSave";
+      readonly count?: number;
+    }
+  | {
+      readonly op: "sweepExpiredControlResults";
+      readonly orgId?: string;
+      readonly nowIso?: string;
+    }
+  | {
+      readonly op: "appendAuditChainEntry";
+      readonly entry: ManagedAuditChainEntryPayload;
+      readonly retry?: boolean;
+    }
+  | { readonly op: "loadAuditChainRecords"; readonly orgId: string }
+  | { readonly op: "verifyAuditChain"; readonly orgId: string }
+  | { readonly op: "listManagedAudit"; readonly orgId: string }
+  | {
+      readonly op: "addOrRotateConnectionAccount";
+      readonly orgId: string;
+      readonly userId: string;
+      readonly providerId: string;
+      readonly secret: string;
+      readonly accountId?: string;
+    }
+  | {
+      readonly op: "removeConnectionAccount";
+      readonly orgId: string;
+      readonly userId: string;
+      readonly accountId: string;
+    }
+  | { readonly op: "listConnectionAccounts"; readonly orgId: string }
+  | { readonly op: "listEnabledConnectionProviders"; readonly orgId: string }
+  | {
+      readonly op: "resolveConnectionProviderEnv";
+      readonly orgId: string;
+      readonly ttlMs?: number;
+    }
+  | { readonly op: "reset" }
+  | {
+      readonly op: "rememberPreviewFrame";
+      readonly orgId: string;
+      readonly sessionId: string;
+      readonly runnerId: string;
+      readonly ownerUserId: string;
+      readonly previewId: string;
+      readonly frameSeq: number;
+      readonly dataBase64: string;
+      readonly sha256: string;
+      readonly width: number;
+      readonly height: number;
+      readonly url: string | null;
+      readonly title: string | null;
+      readonly nowMs?: number;
+      readonly ttlMs?: number;
+    }
+  | {
+      readonly op: "readPreviewFrame";
+      readonly orgId: string;
+      readonly sessionId: string;
+      readonly actorUserId: string;
+      readonly runnerId?: string;
+      readonly nowMs?: number;
+    }
+  | {
+      readonly op: "clearPreviewFrame";
+      readonly orgId: string;
+      readonly sessionId: string;
+    }
+  | {
+      readonly op: "purgeExpiredPreviewFrames";
+      readonly orgId: string;
+      readonly nowMs?: number;
+    }
   | { readonly op: "shutdown" };
 
 export type WorkerRpcRequest = {
@@ -590,6 +760,252 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
     case "listGuestLinks":
       return Effect.runPromise(
         listAgentChatGuestLinksEffect({ orgId: call.orgId, sessionId: call.sessionId, env })
+      );
+
+    case "rememberControlResult":
+      await Effect.runPromise(
+        rememberRunnerControlResultEffect({
+          orgId: call.orgId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          row: {
+            requestId: call.requestId,
+            runnerId: call.runnerId,
+            sessionId: call.sessionId,
+            at: call.nowIso ?? new Date().toISOString(),
+            ok: call.ok,
+            error: call.error,
+            payloadJson: call.payloadJson,
+          },
+          env,
+        })
+      );
+      return { ok: true };
+
+    case "takeControlResult":
+      return Effect.runPromise(
+        takeRunnerControlResultEffect({
+          orgId: call.orgId,
+          runnerId: call.runnerId,
+          requestId: call.requestId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
+      );
+
+    case "deleteExpiredControlResults":
+      return Effect.runPromise(
+        deleteExpiredControlResultsEffect({
+          orgId: call.orgId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
+      );
+
+    case "sweepExpiredRunnerCommands":
+      return Effect.runPromise(
+        sweepExpiredRunnerCommandsEffect({
+          orgId: call.orgId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
+      );
+
+    case "readTerminalChunksAfter": {
+      resetListPostgresJsonObjectsByPathsStatsForTests();
+      resetListPostgresJsonObjectsByPrefixCallCountForTests();
+      resetJsonObjectFileReadCountForTests();
+      const result = await Effect.runPromise(
+        readHostedTerminalChunksAfterEffect({
+          orgId: call.orgId,
+          sessionId: call.sessionId,
+          afterSeq: call.afterSeq,
+          env,
+        })
+      );
+      return result
+        ? {
+            ...result,
+            exactPathsQueryCalls: listPostgresJsonObjectsByPathsCallCountForTests(),
+            exactPathsRowsReturned: listPostgresJsonObjectsByPathsRowCountForTests(),
+            prefixQueryCalls: listPostgresJsonObjectsByPrefixCallCountForTests(),
+            fileReadCalls: jsonObjectFileReadCountForTests(),
+          }
+        : null;
+    }
+
+    case "failNextTerminalDelete":
+      failNextHostedTerminalDeleteForTests(call.count ?? 1);
+      return { ok: true };
+
+    case "failNextDeleteSessionJournalSave":
+      failNextDeleteSessionJournalSaveForTests(call.count ?? 1);
+      return { ok: true };
+
+    case "deleteChatSession":
+      return Effect.runPromise(
+        deleteAgentChatSessionEffect({
+          orgId: call.orgId,
+          sessionId: call.sessionId,
+          actor: call.actorUserId,
+          actorUserId: call.actorUserId,
+          isAdmin: call.isAdmin === true,
+          env: call.hostedMode === true ? { ...env, CLAWQL_MANAGED_MULTI_TENANT: "1" } : env,
+        })
+      );
+
+    case "sweepExpiredControlResults": {
+      resetListPostgresJsonStatePathsCallCountForTests();
+      const deleted = await Effect.runPromise(
+        sweepExpiredControlResultsEffect({
+          orgId: call.orgId,
+          now: call.nowIso ? new Date(call.nowIso) : undefined,
+          env,
+        })
+      );
+      return {
+        deleted,
+        listPathsCalls: listPostgresJsonStatePathsCallCountForTests(),
+      };
+    }
+
+    case "appendAuditChainEntry":
+      return Effect.runPromise(
+        appendManagedAuditChainEntryEffect({
+          entry: call.entry,
+          retry: call.retry,
+          env,
+        })
+      );
+
+    case "loadAuditChainRecords":
+      return Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId: call.orgId, env }));
+
+    case "verifyAuditChain":
+      return Effect.runPromise(verifyManagedAuditChainEffect({ orgId: call.orgId, env }));
+
+    case "listManagedAudit":
+      return Effect.runPromise(listManagedAuditEffect({ orgId: call.orgId, env }));
+
+    case "addOrRotateConnectionAccount": {
+      const authTime = Math.floor(Date.now() / 1000);
+      const payload = Buffer.from(JSON.stringify({ auth_time: authTime })).toString("base64url");
+      return Effect.runPromise(
+        addOrRotateConnectionAccountEffect({
+          session: {
+            ...MOCK_MANAGED_SESSION,
+            orgId: call.orgId,
+            userId: call.userId,
+            role: "Billing admin",
+            mode: "mock",
+            accessToken: `hdr.${payload}.sig`,
+          },
+          providerId: call.providerId,
+          secret: call.secret,
+          accountId: call.accountId,
+          env,
+        })
+      );
+    }
+
+    case "removeConnectionAccount":
+      return Effect.runPromise(
+        removeConnectionAccountEffect({
+          session: {
+            ...MOCK_MANAGED_SESSION,
+            orgId: call.orgId,
+            userId: call.userId,
+            role: "Billing admin",
+            mode: "mock",
+          },
+          accountId: call.accountId,
+          env,
+        })
+      );
+
+    case "listConnectionAccounts":
+      return Effect.runPromise(listConnectionAccountsEffect({ orgId: call.orgId, env }));
+
+    case "listEnabledConnectionProviders":
+      return Effect.runPromise(listEnabledConnectionProvidersEffect({ orgId: call.orgId, env }));
+
+    case "resolveConnectionProviderEnv":
+      return resolveOrgConnectionProviderEnvAsync(call.orgId, env, {
+        rootHome: env.CLAWQL_HOME,
+        ttlMs: call.ttlMs,
+      });
+
+    case "reset":
+      invalidateOrgConnectionSecretsCache();
+      await resetStatePostgresPoolForTests();
+      return { ok: true };
+
+    case "rememberPreviewFrame":
+      return Effect.runPromise(
+        rememberPreviewFrameEffect({
+          orgId: call.orgId,
+          sessionId: call.sessionId,
+          runnerId: call.runnerId,
+          ownerUserId: call.ownerUserId,
+          previewId: call.previewId,
+          frameSeq: call.frameSeq,
+          mimeType: "image/jpeg",
+          dataBase64: call.dataBase64,
+          sha256: call.sha256,
+          width: call.width,
+          height: call.height,
+          url: call.url,
+          title: call.title,
+          nowMs: call.nowMs,
+          ttlMs: call.ttlMs,
+          env,
+        })
+      );
+
+    case "readPreviewFrame": {
+      const frame = await Effect.runPromise(
+        readPreviewFrameEffect({
+          orgId: call.orgId,
+          sessionId: call.sessionId,
+          actorUserId: call.actorUserId,
+          runnerId: call.runnerId,
+          nowMs: call.nowMs,
+          env,
+        })
+      );
+      if (!frame) return null;
+      return {
+        orgId: frame.orgId,
+        sessionId: frame.sessionId,
+        runnerId: frame.runnerId,
+        ownerUserId: frame.ownerUserId,
+        previewId: frame.previewId,
+        frameSeq: frame.frameSeq,
+        sha256: frame.sha256,
+        width: frame.width,
+        height: frame.height,
+        url: frame.url,
+        title: frame.title,
+        dataBase64: frame.bytes.toString("base64"),
+      };
+    }
+
+    case "clearPreviewFrame":
+      await Effect.runPromise(
+        clearPreviewFrameEffect({
+          orgId: call.orgId,
+          sessionId: call.sessionId,
+          env,
+        })
+      );
+      return { ok: true };
+
+    case "purgeExpiredPreviewFrames":
+      return Effect.runPromise(
+        purgeExpiredPreviewFramesEffect({
+          orgId: call.orgId,
+          nowMs: call.nowMs,
+          env,
+        })
       );
 
     case "shutdown":

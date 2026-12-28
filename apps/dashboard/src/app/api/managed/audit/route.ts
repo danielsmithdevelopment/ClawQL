@@ -6,7 +6,8 @@ import {
   listManagedAuditEffect,
   verifyManagedAuditNowEffect,
 } from "@/lib/managed/live/audit";
-import { enforceManagedRateLimit } from "@/lib/managed/rate-limit";
+import { refuseCrossOrgRequestParam } from "@/lib/managed/org-scope";
+import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -25,8 +26,18 @@ export async function GET(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
+  const crossOrg = refuseCrossOrgRequestParam({
+    req,
+    trustedOrgId: auth.session.orgId,
+    surface: "audit",
+  });
+  if (crossOrg) return crossOrg;
+
   const result = await Effect.runPromise(
-    listManagedAuditEffect({ orgId: auth.session.orgId }),
+    listManagedAuditEffect({
+      orgId: auth.session.orgId,
+      requesterUserId: auth.session.userId,
+    }),
   );
   return json(result);
 }
@@ -42,14 +53,21 @@ export async function POST(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
-  const limited = enforceManagedRateLimit({
+  const limited = await enforceManagedRateLimitAsync({
     req,
     route: "audit-verify",
     userId: auth.session.userId,
   });
   if (limited) return limited;
 
-  const body = (await req.json().catch(() => ({}))) as { action?: string };
+  const body = (await req.json().catch(() => ({}))) as { action?: string; orgId?: unknown };
+  const crossOrg = refuseCrossOrgRequestParam({
+    req,
+    trustedOrgId: auth.session.orgId,
+    surface: "audit",
+    bodyOrgId: body.orgId,
+  });
+  if (crossOrg) return crossOrg;
   if (body.action !== "verify_chain") {
     return json(
       { error: 'action must be "verify_chain"', code: "invalid_action" },

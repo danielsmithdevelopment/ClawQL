@@ -7,6 +7,8 @@ export default defineConfig({
     "ingest/url-format": "src/ingest/url-format.ts",
     "plugin/index": "src/plugin/index.ts",
     "archive/archive-store": "src/archive/archive-store.ts",
+    "office/ooxml-extract": "src/office/ooxml-extract.ts",
+    "docling/docling-client": "src/docling/docling-client.ts",
   },
   format: ["esm", "cjs"],
   dts: true,

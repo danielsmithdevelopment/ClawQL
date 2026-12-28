@@ -1,14 +1,15 @@
 import { InMemoryEventStore } from "../in-memory-event-store.js";
 import type { EventStore } from "../interfaces.js";
 import { PostgresOuroborosEventStore } from "./postgres-event-store.js";
-import { getOuroborosPgPool } from "./postgres-pool.js";
+import { assertOuroborosAllowedInHostedMode, getOuroborosPgPool } from "./postgres-pool.js";
 
 let sharedEventStore: EventStore | null = null;
 
 /** Shared event store instance (Postgres when configured, else in-memory). */
-export function getOrCreateOuroborosEventStore(): EventStore {
+export function getOrCreateOuroborosEventStore(env: NodeJS.ProcessEnv = process.env): EventStore {
+  assertOuroborosAllowedInHostedMode(env);
   if (!sharedEventStore) {
-    const pgPool = getOuroborosPgPool();
+    const pgPool = getOuroborosPgPool(env);
     sharedEventStore = pgPool ? new PostgresOuroborosEventStore(pgPool) : new InMemoryEventStore();
   }
   return sharedEventStore;

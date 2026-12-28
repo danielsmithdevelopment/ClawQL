@@ -9,6 +9,10 @@ import {
   verifyManagedAuditChainEffect,
   type ManagedAuditChainStatus,
 } from "@/lib/managed/live/audit-chain";
+import {
+  loadAuditDisplayResolutionContextEffect,
+  resolveAuditEntryForDisplay,
+} from "@/lib/managed/live/audit-document-resolve";
 import { listSupportAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 
 export type ManagedAuditIncident = {
@@ -27,6 +31,9 @@ export type ManagedAuditEntry = {
   readonly action: string;
   readonly outcome: string;
   readonly tone: "ok" | "warn" | "danger" | "neutral";
+  readonly documentTitle?: string;
+  readonly privateRedacted?: boolean;
+  readonly decryptionFailed?: boolean;
 };
 
 export type { ManagedAuditChainStatus };
@@ -42,38 +49,18 @@ function fixtureIncident(): ManagedAuditIncident {
   };
 }
 
-function chainRecordsToEntries(
-  records: readonly {
-    readonly id: string;
-    readonly time: string;
-    readonly actor: string;
-    readonly action: string;
-    readonly outcome: string;
-    readonly tone: "ok" | "warn" | "danger" | "neutral";
-  }[]
-): ManagedAuditEntry[] {
-  // Newest first for the console feed.
-  return [...records].reverse().map((e) => ({
-    id: e.id,
-    time: e.time,
-    actor: e.actor,
-    action: e.action,
-    outcome: e.outcome,
-    tone: e.tone,
-  }));
-}
-
 /**
  * List audit for one org. Runtime (impersonation / passkey) entries are
  * partitioned by orgId. Live responses always include a **fresh** hash-chain
  * verification (`chain.verifiedAt`) — never a static green label.
  *
- * Shared multi-tenant and explicit live data source never fall back to the
- * Acme fixture rows / sample incident — return that org's trail only
- * (possibly empty). Fixture fallback stays for single-tenant demo deploys.
+ * Resolves opaque `noteId` references to current document titles or
+ * `"Deleted document"` when erased, and omits details about other users'
+ * private items (T43) when `requesterUserId` is supplied.
  */
 export const listManagedAuditEffect = (input: {
   readonly orgId: string;
+  readonly requesterUserId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<{
   readonly entries: readonly ManagedAuditEntry[];
@@ -84,18 +71,34 @@ export const listManagedAuditEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const orgId = input.orgId.trim();
-    const runtime = yield* listSupportAuditRuntimeEffect(orgId);
-    const runtimeRows: ManagedAuditEntry[] = runtime.map((e) => ({
-      id: e.id,
-      time: e.time,
-      actor: e.actor,
-      action: e.action,
-      outcome: e.outcome,
-      tone: e.tone,
-    }));
+    const resolutionCtx = yield* loadAuditDisplayResolutionContextEffect({ orgId, env });
+
+    const runtime = yield* listSupportAuditRuntimeEffect(orgId, env);
+    const runtimeRows: ManagedAuditEntry[] = runtime.map((e) =>
+      resolveAuditEntryForDisplay(
+        {
+          id: e.id,
+          time: e.time,
+          actor: e.actor,
+          action: e.action,
+          outcome: e.outcome,
+          tone: e.tone,
+          noteId: e.noteId,
+          privateOwnerUserId: e.privateOwnerUserId,
+          privateItem: e.privateItem,
+          details: e.details,
+        },
+        resolutionCtx,
+        input.requesterUserId
+      )
+    );
 
     const durable = yield* loadManagedAuditChainRecordsEffect({ orgId, env }).pipe(
-      Effect.map((records) => chainRecordsToEntries(records)),
+      Effect.map((records) =>
+        [...records]
+          .reverse()
+          .map((e) => resolveAuditEntryForDisplay(e, resolutionCtx, input.requesterUserId))
+      ),
       Effect.catch(() => Effect.succeed([] as ManagedAuditEntry[]))
     );
 

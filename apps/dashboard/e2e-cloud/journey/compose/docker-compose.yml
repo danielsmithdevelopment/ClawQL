@@ -15,7 +15,7 @@ services:
       - ./postgres/init:/docker-entrypoint-initdb.d:ro
       - journey-pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U clawql_owner -d clawql_journey"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U clawql_owner -d clawql_journey"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -41,7 +41,8 @@ services:
     environment:
       VAULT_DEV_ROOT_TOKEN_ID: journey-root
       VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
-    command: ["server", "-dev", "-dev-root-token-id=journey-root", "-dev-listen-address=0.0.0.0:8200"]
+    command:
+      ["server", "-dev", "-dev-root-token-id=journey-root", "-dev-listen-address=0.0.0.0:8200"]
     ports:
       - "28200:8200"
     healthcheck:
@@ -64,7 +65,13 @@ services:
     ports:
       - "28081:8081"
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8081/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:8081/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -111,6 +118,30 @@ services:
     ports:
       - "28085:8085"
 
+  # Optional isolated Docling OCR / Office converter (T44). Runs on an internal-only
+  # network with zero internet egress and no published host ports.
+  docling:
+    image: quay.io/docling-project/docling-serve-cpu:v1.14.3
+    container_name: clawql-journey-docling
+    profiles: ["docling"]
+    user: "1001:1001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=512m
+      - /home/docling/.cache:size=1g
+    environment:
+      DOCLING_SERVE_MAX_FILE_SIZE: "52428800"
+      DOCLING_SERVE_MAX_NUM_PAGES: "500"
+      DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "120"
+      DOCLING_SERVE_ENABLE_REMOTE_SERVICES: "false"
+      DOCLING_SERVE_OPTIONS_CACHE_SIZE: "1"
+    networks:
+      - docling_isolated
+
   gateway:
     image: ${CLAWQL_JOURNEY_GATEWAY_IMAGE:-clawql-mcp:journey}
     container_name: clawql-journey-gateway
@@ -136,6 +167,11 @@ services:
       CLAWQL_MANAGED_MULTI_TENANT: "1"
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
+      CLAWQL_STATE_HOME: journey-shared-home
+      CLAWQL_CONNECTION_SECRETS_KEY: ${CLAWQL_CONNECTION_SECRETS_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
+      CLAWQL_STATE_DATABASE_URL: postgresql://clawql_state_app:clawql_state_app_pw@postgres:5432/clawql_journey
+      CLAWQL_STATE_SYSTEM_DATABASE_URL: postgresql://clawql_state_system_login:clawql_state_system_pw@postgres:5432/clawql_journey
       CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_journey
       CLAWQL_PENDING_DATABASE_URL: postgresql://clawql_pending_app:clawql_pending_app_pw@postgres:5432/clawql_journey
       NATS_URL: nats://nats:4222
@@ -144,6 +180,7 @@ services:
       VAULT_TOKEN: journey-root
       CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
       CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
+      CLAWQL_GITHUB_API_URL: http://github:8083
 
   console:
     image: ${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dashboard:journey}
@@ -161,6 +198,9 @@ services:
       - "23040:3040"
     volumes:
       - journey-home:/data/clawql
+    networks:
+      - default
+      - docling_isolated
     environment:
       HOSTNAME: "0.0.0.0"
       PORT: "3040"
@@ -169,10 +209,16 @@ services:
       CLAWQL_MANAGED_MULTI_TENANT: "1"
       CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_JOURNEY_CONSOLE_URL:-http://127.0.0.1:23040}
       CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
+      CLAWQL_STATE_HOME: journey-shared-home
+      CLAWQL_CONNECTION_SECRETS_KEY: ${CLAWQL_CONNECTION_SECRETS_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
       CLAWQL_MANAGED_GATEWAY_URL: http://gateway:8080
       CLAWQL_PUBLIC_GATEWAY_URL: ${CLAWQL_JOURNEY_GATEWAY_URL:-http://127.0.0.1:28080}
+      CLAWQL_STATE_DATABASE_URL: postgresql://clawql_state_app:clawql_state_app_pw@postgres:5432/clawql_journey
+      CLAWQL_STATE_SYSTEM_DATABASE_URL: postgresql://clawql_state_system_login:clawql_state_system_pw@postgres:5432/clawql_journey
       CLAWQL_WORM_POSTGRES_URL: postgresql://clawql_worm_app:clawql_worm_app_pw@postgres:5432/clawql_journey
       CLAWQL_PENDING_DATABASE_URL: postgresql://clawql_pending_app:clawql_pending_app_pw@postgres:5432/clawql_journey
       NATS_URL: nats://nats:4222
@@ -181,6 +227,8 @@ services:
       VAULT_TOKEN: journey-root
       CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
       CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
+      CLAWQL_GITHUB_API_URL: http://github:8083
+      DOCLING_BASE_URL: ${DOCLING_BASE_URL:-}
       NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
 
@@ -207,6 +255,23 @@ services:
       NODE_EXTRA_CA_CERTS: /etc/ssl/journey-ca.pem
       SSL_CERT_FILE: /etc/ssl/journey-ca.pem
     command: ["sleep", "infinity"]
+
+  runner-member-b:
+    image: ${CLAWQL_JOURNEY_RUNNER_IMAGE:-clawql-runner:journey}
+    container_name: clawql-journey-runner-member-b
+    profiles: ["runner-member-b"]
+    # No ports: published or exposed. Used by step 16 to prove removed member's runner locks out.
+    volumes:
+      - ./tls/cert.pem:/etc/ssl/journey-ca.pem:ro
+    environment:
+      HOME: /home/runner
+      NODE_EXTRA_CA_CERTS: /etc/ssl/journey-ca.pem
+      SSL_CERT_FILE: /etc/ssl/journey-ca.pem
+    command: ["sleep", "infinity"]
+
+networks:
+  docling_isolated:
+    internal: true
 
 volumes:
   journey-pgdata:

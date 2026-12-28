@@ -9,6 +9,7 @@ import { MOCK_MANAGED_SESSION } from "@/lib/managed/session";
 import {
   canImpersonate,
   getActiveImpersonationEffect,
+  listDurableImpersonationAuditEffect,
   listSupportAuditRuntimeEffect,
   resetImpersonationForTestsEffect,
   resolveImpersonationAuditJsonlPathEffect,
@@ -172,7 +173,13 @@ describe("support impersonation", () => {
     const raw = readFileSync(expected, "utf8");
     expect(raw).toContain("SUPPORT_IMPERSONATION_START");
     expect(raw).toContain(MOCK_MANAGED_SESSION.orgId);
-    expect(raw).toContain("priya@acme.example");
+    expect(raw).toContain('"cryptoVersion":"v1"');
+    // T35-5: target email is encrypted on disk, not stored in plaintext.
+    expect(raw).not.toContain("priya@acme.example");
+    const decrypted = await Effect.runPromise(
+      listDurableImpersonationAuditEffect({ orgId: MOCK_MANAGED_SESSION.orgId, env })
+    );
+    expect(decrypted.some((r) => r.targetEmail === "priya@acme.example")).toBe(true);
   });
 
   it("fails closed when durable audit append fails on start (no active session)", async () => {
@@ -257,5 +264,52 @@ describe("support impersonation", () => {
       getActiveImpersonationEffect(MOCK_MANAGED_SESSION.userId)
     );
     expect(active).toBeNull();
+  });
+
+  it("supports orgId/env options on active lookup, stop, and durable audit listing in file mode", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-impersonation-opts-"));
+    temps.push(home);
+    const env: NodeJS.ProcessEnv = {
+      ...fixtureEnv,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+    };
+
+    const started = await Effect.runPromise(
+      startImpersonationEffect({
+        actor: MOCK_MANAGED_SESSION,
+        targetUserId: "priya",
+        targetEmail: "priya@acme.example",
+        targetDisplayName: "Priya Shah",
+        reason: "Checking orgId and env option forwarding",
+        env,
+      })
+    );
+
+    const active = await Effect.runPromise(
+      getActiveImpersonationEffect(MOCK_MANAGED_SESSION.userId, {
+        orgId: MOCK_MANAGED_SESSION.orgId,
+        env,
+      })
+    );
+    expect(active?.id).toBe(started.id);
+
+    const stopped = await Effect.runPromise(
+      stopImpersonationEffect({
+        actorUserId: MOCK_MANAGED_SESSION.userId,
+        actorEmail: MOCK_MANAGED_SESSION.email,
+        orgId: MOCK_MANAGED_SESSION.orgId,
+        env,
+      })
+    );
+    expect(stopped?.ended.id).toBe(started.id);
+
+    const durable = await Effect.runPromise(
+      listDurableImpersonationAuditEffect({ orgId: MOCK_MANAGED_SESSION.orgId, env })
+    );
+    expect(durable.map((row) => row.type)).toEqual([
+      "SUPPORT_IMPERSONATION_START",
+      "SUPPORT_IMPERSONATION_STOP",
+    ]);
   });
 });

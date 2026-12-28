@@ -4,10 +4,15 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 
-import { assertProjectFolderAllowed, ensureProjectWorktree } from "./customer-workspace.js";
+import {
+  assertProjectFolderAllowed,
+  ensureProjectWorktree,
+  loadStoredWorktreeRecord,
+} from "./customer-workspace.js";
+import { runSafeGit } from "./safe-git.js";
 import { permissionArgumentDigest } from "./permission-digest.js";
 import { createConsoleRunnerCore, RUNNER_CANCEL_FORCE_MS } from "./session-core.js";
-import { readThreadTranscript } from "./runner-files.js";
+import { readThreadChangePaths, readThreadTranscript } from "./runner-files.js";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   type SessionEnvelope,
@@ -853,5 +858,311 @@ describe("console runner session core", () => {
       expect(error.event.code).toBe("unknown_session");
     }
     expect(error?.seq).toBe(10);
+  });
+
+  it("keeps the last change list and names the changed setting when local git config is tampered, then resumes after owner accept", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-cfg-refuse-"));
+    const project = await setupGitProject();
+    const agentPath = join(root, "fake-acp");
+    await writeFile(
+      agentPath,
+      fakeAcpAgent(`${commonHandlers}
+    else if (msg.method === "session/prompt") {
+      const text = (msg.params && msg.params.prompt && msg.params.prompt[0] && msg.params.prompt[0].text) || "";
+      const fs = require("node:fs");
+      if (text.includes("turn1")) fs.writeFileSync("kept.txt", "keep-me\\n");
+      if (text.includes("turn3")) fs.writeFileSync("after-accept.txt", "resumed\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "ok:" + text } } } }) + "\\n");
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+    }`),
+      "utf8"
+    );
+    await chmod(agentPath, 0o755);
+    const env = { CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" };
+    const { core, seen } = await startCore({ root, agentPath, projectFolder: project });
+    const sessionId = "acs_cfg_keep";
+
+    await core.handle(
+      envelope(sessionId, 1, {
+        type: "session.start",
+        orgId: "org_live",
+        ownerUserId: "user_owner",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+        projectId: "proj_app",
+      }),
+      "org_live"
+    );
+    await core.handle(
+      envelope(sessionId, 2, { type: "session.prompt", text: "turn1" }),
+      "org_live"
+    );
+    expect(
+      seen.some((row) => row.event.type === "change.upsert" && row.event.path === "kept.txt")
+    ).toBe(true);
+    expect(readThreadChangePaths(sessionId, env)).toContain("kept.txt");
+
+    // Plant core.askPass after turn 1.
+    execFileSync("git", ["config", "--local", "core.askPass", "/bin/false"], { cwd: project });
+    const beforeTurn2 = seen.length;
+    await core.handle(
+      envelope(sessionId, 3, { type: "session.prompt", text: "turn2" }),
+      "org_live"
+    );
+    const turn2Events = seen.slice(beforeTurn2);
+    // Previous change list must NOT be cleared or removed.
+    expect(turn2Events.some((row) => row.event.type === "change.remove")).toBe(false);
+    expect(readThreadChangePaths(sessionId, env)).toContain("kept.txt");
+    // Structured git.config_refused event carries old->new values and pendingConfigHash.
+    const refusedEvent = turn2Events.find((row) => row.event.type === "git.config_refused");
+    expect(refusedEvent?.event.type).toBe("git.config_refused");
+    const firstHash =
+      refusedEvent?.event.type === "git.config_refused" ? refusedEvent.event.pendingConfigHash : "";
+    expect(firstHash).toMatch(/^[0-9a-f]{64}$/);
+    if (refusedEvent?.event.type === "git.config_refused") {
+      expect(refusedEvent.event.changedSettings).toContainEqual({
+        key: "core.askpass",
+        before: null,
+        after: "/bin/false",
+      });
+    }
+    // System message & status activity name the exact changed config setting.
+    expect(
+      turn2Events.filter(
+        (row) =>
+          row.event.type === "message.append" &&
+          row.event.role === "system" &&
+          row.event.text.includes("core.askpass")
+      )
+    ).toHaveLength(1);
+    expect(
+      turn2Events.filter(
+        (row) =>
+          row.event.type === "activity.append" &&
+          row.event.kind === "status" &&
+          row.event.detail.includes("core.askpass")
+      )
+    ).toHaveLength(1);
+
+    // Consecutive turn with the SAME unaccepted config change must NOT repeat the notice.
+    const beforeRepeatTurn = seen.length;
+    await core.handle(
+      envelope(sessionId, 4, { type: "session.prompt", text: "turn2-repeat" }),
+      "org_live"
+    );
+    const repeatEvents = seen.slice(beforeRepeatTurn);
+    expect(repeatEvents.some((row) => row.event.type === "change.remove")).toBe(false);
+    expect(repeatEvents.some((row) => row.event.type === "git.config_refused")).toBe(false);
+    expect(
+      repeatEvents.some((row) => row.event.type === "message.append" && row.event.role === "system")
+    ).toBe(false);
+    expect(
+      repeatEvents.some(
+        (row) => row.event.type === "activity.append" && row.event.title === "Git config changed"
+      )
+    ).toBe(false);
+
+    // A DIFFERENT config change emits a fresh refusal notice with a new hash.
+    execFileSync("git", ["config", "--local", "core.askPass", "/bin/true"], { cwd: project });
+    const beforeChangedTurn = seen.length;
+    await core.handle(
+      envelope(sessionId, 5, { type: "session.prompt", text: "turn2-changed" }),
+      "org_live"
+    );
+    const changedEvents = seen.slice(beforeChangedTurn);
+    const secondRefused = changedEvents.find((row) => row.event.type === "git.config_refused");
+    expect(secondRefused?.event.type).toBe("git.config_refused");
+    const secondHash =
+      secondRefused?.event.type === "git.config_refused"
+        ? secondRefused.event.pendingConfigHash
+        : "";
+    expect(secondHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(secondHash).not.toBe(firstHash);
+
+    // control.invoke git.accept_config rejects stale hash and non-owner, succeeds for owner.
+    const beforeControl = seen.length;
+    await core.handle(
+      envelope(sessionId, 6, {
+        type: "control.invoke",
+        requestId: "ctrl_stale",
+        ownerUserId: "user_owner",
+        command: { kind: "git.accept_config", expectedConfigHash: firstHash },
+      }),
+      "org_live"
+    );
+    const staleResult = seen
+      .slice(beforeControl)
+      .find((row) => row.event.type === "control.result" && row.event.requestId === "ctrl_stale");
+    expect(staleResult?.event.type === "control.result" && staleResult.event.ok).toBe(false);
+
+    await core.handle(
+      envelope(sessionId, 7, {
+        type: "control.invoke",
+        requestId: "ctrl_nonowner",
+        ownerUserId: "user_other",
+        command: { kind: "git.accept_config", expectedConfigHash: secondHash },
+      }),
+      "org_live"
+    );
+    const nonOwnerResult = seen
+      .slice(beforeControl)
+      .find(
+        (row) => row.event.type === "control.result" && row.event.requestId === "ctrl_nonowner"
+      );
+    expect(nonOwnerResult?.event.type === "control.result" && nonOwnerResult.event.ok).toBe(false);
+
+    await core.handle(
+      envelope(sessionId, 8, {
+        type: "control.invoke",
+        requestId: "ctrl_accept",
+        ownerUserId: "user_owner",
+        command: { kind: "git.accept_config", expectedConfigHash: secondHash },
+      }),
+      "org_live"
+    );
+    const acceptResult = seen
+      .slice(beforeControl)
+      .find((row) => row.event.type === "control.result" && row.event.requestId === "ctrl_accept");
+    expect(acceptResult?.event.type === "control.result" && acceptResult.event.ok).toBe(true);
+
+    const beforeTurn3 = seen.length;
+    await core.handle(
+      envelope(sessionId, 9, { type: "session.prompt", text: "turn3" }),
+      "org_live"
+    );
+    const turn3Events = seen.slice(beforeTurn3);
+    expect(
+      turn3Events.some(
+        (row) => row.event.type === "change.upsert" && row.event.path === "after-accept.txt"
+      )
+    ).toBe(true);
+    expect(readThreadChangePaths(sessionId, env)).toContain("kept.txt");
+    expect(readThreadChangePaths(sessionId, env)).toContain("after-accept.txt");
+  });
+
+  it("emits git.config_refused (deduplicated) when a control command fails with SafeGitError after adding a remote, and unblocks after accept", async () => {
+    const root = await mkdtemp(join(tmpdir(), "clawql-core-ctrl-refuse-"));
+    const project = await setupGitProject();
+    const agentPath = join(root, "fake-acp");
+    await writeFile(agentPath, fakeAcpAgent(commonHandlers), "utf8");
+    await chmod(agentPath, 0o755);
+    const env = { CLAWQL_HOME: root, CLAWQL_MANAGED_MULTI_TENANT: "1" };
+    const seen: SessionEnvelope[] = [];
+    const core = createConsoleRunnerCore({
+      hostLabel: "core-test",
+      env,
+      resolveLaunch: () => ({ command: agentPath, args: [] }),
+      workspaceMode: "customer",
+      resolveProjectFolder: () => project,
+      emit: (envlp) => seen.push(envlp),
+      // Simulate a full-scope PR push/prepare control command calling runSafeGit.
+      handleAdditionalControlCommand: async (session, command) => {
+        if (command.kind === "workspace.files.list" && command.query === "__simulate_pr_push__") {
+          const rec = loadStoredWorktreeRecord(session.sessionId, session.env);
+          const out = runSafeGit(rec, ["status", "--short"], { configScope: "full" });
+          return { pushed: true, status: out };
+        }
+        return undefined;
+      },
+    });
+    const sessionId = "acs_ctrl_pr_refuse";
+
+    await core.handle(
+      envelope(sessionId, 1, {
+        type: "session.start",
+        orgId: "org_live",
+        ownerUserId: "user_owner",
+        workspaceRoot: "",
+        codingAgent: "opencode",
+        modelId: null,
+        projectId: "proj_app",
+      }),
+      "org_live"
+    );
+
+    // Customer adds a remote with credentials in their checkout.
+    execFileSync(
+      "git",
+      ["remote", "add", "upstream", "https://alice:s3cr3t@github.com/upstream/repo.git"],
+      { cwd: project }
+    );
+
+    // Control command simulating PR push fails with SafeGitError under full scope.
+    const beforeFirst = seen.length;
+    await core.handle(
+      envelope(sessionId, 2, {
+        type: "control.invoke",
+        requestId: "ctrl_pr_1",
+        ownerUserId: "user_owner",
+        command: { kind: "workspace.files.list", query: "__simulate_pr_push__" },
+      }),
+      "org_live"
+    );
+    const firstEvents = seen.slice(beforeFirst);
+    const refused = firstEvents.find((row) => row.event.type === "git.config_refused");
+    expect(refused?.event.type).toBe("git.config_refused");
+    const pendingHash =
+      refused?.event.type === "git.config_refused" ? refused.event.pendingConfigHash : "";
+    expect(pendingHash).toMatch(/^[0-9a-f]{64}$/);
+    if (refused?.event.type === "git.config_refused") {
+      expect(refused.event.changedSettings).toContainEqual({
+        key: "remote.upstream.url",
+        before: null,
+        after: "https://[redacted]@github.com/upstream/repo.git",
+      });
+    }
+    expect(JSON.stringify(firstEvents)).not.toContain("s3cr3t");
+
+    const ctrlRes = firstEvents.find(
+      (row) => row.event.type === "control.result" && row.event.requestId === "ctrl_pr_1"
+    );
+    expect(ctrlRes?.event.type === "control.result" && ctrlRes.event.ok).toBe(false);
+    if (ctrlRes?.event.type === "control.result") {
+      const parsed = JSON.parse(ctrlRes.event.payloadJson ?? "{}") as {
+        gitConfigRefused?: { pendingConfigHash?: string };
+      };
+      expect(parsed.gitConfigRefused?.pendingConfigHash).toBe(pendingHash);
+    }
+
+    // Repeating the same refused control command does NOT duplicate git.config_refused.
+    const beforeRepeat = seen.length;
+    await core.handle(
+      envelope(sessionId, 3, {
+        type: "control.invoke",
+        requestId: "ctrl_pr_2",
+        ownerUserId: "user_owner",
+        command: { kind: "workspace.files.list", query: "__simulate_pr_push__" },
+      }),
+      "org_live"
+    );
+    expect(seen.slice(beforeRepeat).some((row) => row.event.type === "git.config_refused")).toBe(
+      false
+    );
+
+    // Owner accepts with expectedConfigHash and retrying PR control succeeds.
+    await core.handle(
+      envelope(sessionId, 4, {
+        type: "control.invoke",
+        requestId: "ctrl_pr_accept",
+        ownerUserId: "user_owner",
+        command: { kind: "git.accept_config", expectedConfigHash: pendingHash },
+      }),
+      "org_live"
+    );
+    const beforeRetry = seen.length;
+    await core.handle(
+      envelope(sessionId, 5, {
+        type: "control.invoke",
+        requestId: "ctrl_pr_3",
+        ownerUserId: "user_owner",
+        command: { kind: "workspace.files.list", query: "__simulate_pr_push__" },
+      }),
+      "org_live"
+    );
+    const retryRes = seen
+      .slice(beforeRetry)
+      .find((row) => row.event.type === "control.result" && row.event.requestId === "ctrl_pr_3");
+    expect(retryRes?.event.type === "control.result" && retryRes.event.ok).toBe(true);
   });
 });

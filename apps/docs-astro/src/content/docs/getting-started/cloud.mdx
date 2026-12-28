@@ -78,17 +78,35 @@ After the client connects:
 2. Call **`search`** with a short query (for example a vendor or operation name). With the empty-by-default 8.0 catalog, results stay thin until your org enables a provider pack — that is expected.
 3. Prefer **`search` → `execute`** for writes; high-risk writes park for human resume in **Review**.
 
-Smoke without a full IDE (once the host resolves and the key is valid):
+Smoke without a full IDE (once the host resolves and the key is valid) — Streamable HTTP requires initializing a session and passing the returned `Mcp-Session-Id` header on subsequent calls:
 
 ```bash
-curl -sS -X POST "https://cloud.ontologiql.com/mcp" \
+# 1. Initialize a Streamable HTTP MCP session and capture Mcp-Session-Id
+MCP_SESSION_ID=$(curl -sS -D - -o /dev/null -X POST "https://cloud.ontologiql.com/mcp" \
   -H "Authorization: Bearer ${CLAWQL_API_KEY}" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl-smoke","version":"1.0.0"}}}' \
+  | awk 'tolower($1)=="mcp-session-id:" {gsub(/\r/,"",$2); print $2}')
+
+# 2. List tools
+curl -sS -X POST "https://cloud.ontologiql.com/mcp" \
+  -H "Authorization: Bearer ${CLAWQL_API_KEY}" \
+  -H "Mcp-Session-Id: ${MCP_SESSION_ID}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  --data '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+
+# 3. Call search on your new organization
+curl -sS -X POST "https://cloud.ontologiql.com/mcp" \
+  -H "Authorization: Bearer ${CLAWQL_API_KEY}" \
+  -H "Mcp-Session-Id: ${MCP_SESSION_ID}" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  --data '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search","arguments":{"query":"status"}}}'
 ```
 
-Exact Streamable HTTP framing can vary by client; if bare `curl` fails, use your MCP client's connection test — **Home → Your gateway** (and Connections & keys) are the operator-facing witnesses for host and key setup.
+Exact Streamable HTTP framing can vary by client (SSE `data:` frames or JSON responses); **Home → Your gateway** (and Connections & keys) are the operator-facing witnesses for host and key setup.
 
 ## Production harness must stay off
 
