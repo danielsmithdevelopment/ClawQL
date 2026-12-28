@@ -96,7 +96,7 @@
 {{- if or (not $vaultHost) (eq $vaultHost "127.0.0.1") (eq $vaultHost "localhost") (eq $vaultHost "::1") -}}
 {{- fail "dashboard managed profile refuses to start: Vault address must not be empty or loopback" -}}
 {{- end -}}
-{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" "CLAWQL_BACKUP_ENCRYPTION_KEY" "CLAWQL_BACKUP_SECRET_ACCESS_KEY" -}}
+{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_WORM_POSTGRES_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" "CLAWQL_BACKUP_ENCRYPTION_KEY" "CLAWQL_BACKUP_SECRET_ACCESS_KEY" -}}
 {{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" "CLAWQL_ERASURE_TOMBSTONES_PATH" "CLAWQL_BACKUPS_ENABLED" "CLAWQL_BACKUP_BUCKET" -}}
 {{- range (.Values.dashboard.extraEnv | default list) -}}
 {{- if has .name $secretEnvNames -}}
@@ -440,6 +440,10 @@ spec:
                   name: {{ $pushSecret.name | quote }}
                   key: {{ $pushSecret.subjectKey | default "subject" | quote }}
             {{- end }}
+            {{- end }}
+            {{- $dashWormPgEnv := include "clawql-mcp.wormPostgresUrlEnv" . }}
+            {{- if $dashWormPgEnv }}
+            {{- $dashWormPgEnv | nindent 12 }}
             {{- end }}
             {{- with .Values.dashboard.extraEnv }}
             {{- toYaml . | nindent 12 }}

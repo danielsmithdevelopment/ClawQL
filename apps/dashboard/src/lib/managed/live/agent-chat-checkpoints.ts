@@ -3,10 +3,19 @@
  * Durable under Dashboard/agent-checkpoints/<sessionId>/<ckptId>.json.
  */
 import { randomBytes } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
-import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
+import {
+  deletePostgresJsonObjectsByPrefix,
+  orgIdFromStatePath,
+  readJsonObjectFile,
+  relativeStatePath,
+  resolveStateHome,
+  stateDatabaseUrl,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -262,4 +271,38 @@ export const markAgentChatCheckpointsUnrevertibleEffect = (input: {
       marked.push(row.id);
     }
     return marked;
+  });
+
+/**
+ * Permanently delete `Dashboard/agent-checkpoints/<sessionId>/*` on disk and
+ * any matching Postgres `clawql_state` rows when Postgres state is active (T35 Decision 8).
+ */
+export const deleteAgentChatCheckpointsForSessionEffect = (input: {
+  readonly orgId?: string | null;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const dir = yield* resolveCheckpointDirEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env,
+    });
+    yield* Effect.tryPromise({
+      try: async () => {
+        await rm(dir, { recursive: true, force: true });
+        if (stateDatabaseUrl(env)) {
+          const home = resolveStateHome(env);
+          const relDir = relativeStatePath(dir, home);
+          const stateOrgId = orgIdFromStatePath(join(dir, "probe.json"), home);
+          await deletePostgresJsonObjectsByPrefix({
+            orgId: stateOrgId,
+            pathPrefix: `${relDir}/`,
+            env,
+          });
+        }
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
   });
