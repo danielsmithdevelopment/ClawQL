@@ -1,4 +1,5 @@
 import { chmod, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mintAgentChatRunnerTokenEffect } from "clawql-auth";
@@ -261,5 +262,91 @@ describe("console runner HTTP host", () => {
   it("refuses a non-loopback bind when the runner secret is missing", () => {
     expect(() => assertConsoleRunnerBindAllowed("0.0.0.0", "")).toThrow(/non-loopback/);
     expect(() => assertConsoleRunnerBindAllowed("127.0.0.1", "")).not.toThrow();
+  });
+});
+
+describe("T40 console runner HTTP host", () => {
+  async function withRunner(run: (port: number) => Promise<void>): Promise<void> {
+    const { server } = createConsoleRunnerServer({
+      hostLabel: "runner-test",
+      authToken: RUNNER_SECRET,
+      env: { ...SIGNING_ENV, CLAWQL_HOME: await mkdtemp(join(tmpdir(), "clawql-runner-t40-")) },
+      resolveLaunch: () => null,
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    try {
+      await run(address.port);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  it("ACH-05 answers 401 to a session call without a bearer before the body has arrived", async () => {
+    await withRunner(async (port) => {
+      const status = await new Promise<number | undefined>((resolve, reject) => {
+        const req = request(
+          {
+            host: "127.0.0.1",
+            port,
+            path: "/v1/session",
+            method: "POST",
+            headers: { "content-type": "application/json", "content-length": "1000000" },
+          },
+          (res) => {
+            resolve(res.statusCode);
+            req.destroy();
+          }
+        );
+        req.on("error", reject);
+        // The body is announced but never finished, so a runner that reads it first never answers.
+        req.write('{"protocolVersion":');
+      });
+      expect(status).toBe(401);
+    });
+  });
+
+  it("ACH-06 refuses a credential that names another session of the same org", async () => {
+    await withRunner(async (port) => {
+      const call = async (claimedSession: string) => {
+        const { accessToken } = await Effect.runPromise(
+          mintAgentChatRunnerTokenEffect({
+            orgId: "org_live",
+            sessionId: claimedSession,
+            env: SIGNING_ENV,
+          })
+        );
+        return fetch(`http://127.0.0.1:${port}/v1/session`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${RUNNER_SECRET}`,
+            "x-clawql-runner-credential": accessToken,
+          },
+          body: JSON.stringify({
+            protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
+            direction: "console_to_runner",
+            sessionId: "acs_mine",
+            seq: 1,
+            at: new Date().toISOString(),
+            event: { type: "session.attach", lastSeq: 0 },
+          }),
+        });
+      };
+      const other = await call("acs_other");
+      expect(other.status).toBe(401);
+      expect(await other.json()).toEqual({ error: "unauthorized" });
+      expect((await call("acs_mine")).status).toBe(200);
+    });
+  });
+
+  it("ACH-07 returns only the host status from /health without credentials", async () => {
+    await withRunner(async (port) => {
+      const res = await fetch(`http://127.0.0.1:${port}/health`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true, hostLabel: "runner-test" });
+    });
   });
 });
