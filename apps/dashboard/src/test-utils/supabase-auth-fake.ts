@@ -285,9 +285,9 @@ export async function startSupabaseAuthFake(
   }
 
   const server = createServer((req, res) => {
-    handle(req, res).catch((err: unknown) => {
-      res.writeHead(500);
-      res.end(String(err));
+    handle(req, res).catch(() => {
+      res.writeHead(500, { "content-type": "application/json" });
+      res.end(JSON.stringify({ code: 500, msg: "fake sign-in service failed" }));
     });
   });
   await new Promise<void>((resolve, reject) => {
