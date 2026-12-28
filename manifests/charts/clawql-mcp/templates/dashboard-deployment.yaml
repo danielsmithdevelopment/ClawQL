@@ -502,7 +502,9 @@ spec:
             {{- if $managedOn }}
             - name: erasure-tombstones
               mountPath: {{ ($managed.erasureTombstonesMountPath | default ((.Values.backups | default dict).erasureTombstonesMountPath | default "/var/lib/clawql-tombstones")) | quote }}
-            - name: backup-status
+            # The same volume again: a pod that references one claim through two
+            # volumes never starts (the kubelet waits for the second mount).
+            - name: erasure-tombstones
               mountPath: "/var/lib/clawql-backup-status"
               subPath: backup-status
               readOnly: true
@@ -546,9 +548,6 @@ spec:
           {{- else }}
           {{- fail "dashboard managed profile refuses to start: erasure tombstones must use a permanent volume (set dashboard.managed.erasureTombstonesExistingClaim)" }}
           {{- end }}
-        - name: backup-status
-          persistentVolumeClaim:
-            claimName: {{ $tombClaim | quote }}
         {{- end }}
         - name: dashboard-tmp
           emptyDir: {}

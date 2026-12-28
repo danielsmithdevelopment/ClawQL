@@ -152,17 +152,31 @@ assert env_map["CLAWQL_ERASURE_TOMBSTONES_PATH"]["value"] == "/var/lib/clawql-to
 assert env_map["CLAWQL_BACKUP_STATUS_PATH"]["value"] == "/var/lib/clawql-backup-status/last-backup-status.json"
 assert "secretKeyRef" in env_map["CLAWQL_BACKUP_ENCRYPTION_KEY"]["valueFrom"]
 assert "secretKeyRef" in env_map["DATABASE_URL"]["valueFrom"]
-mounts = {m["name"]: m for m in c["volumeMounts"]}
-assert mounts["dashboard-home"]["readOnly"] is True
-assert mounts["erasure-tombstones"]["readOnly"] is True
-assert mounts["backup-status"]["readOnly"] is False
-assert mounts["backup-status"]["mountPath"] == "/var/lib/clawql-backup-status"
-assert mounts["backup-status"]["subPath"] == "backup-status"
+mounts = {m["mountPath"]: m for m in c["volumeMounts"]}
+assert mounts["/app/.clawql"]["name"] == "dashboard-home"
+assert mounts["/app/.clawql"]["readOnly"] is True
+assert mounts["/var/lib/clawql-tombstones"]["name"] == "erasure-tombstones"
+assert mounts["/var/lib/clawql-tombstones"]["readOnly"] is True
+assert mounts["/var/lib/clawql-backup-status"]["name"] == "erasure-tombstones"
+assert mounts["/var/lib/clawql-backup-status"]["readOnly"] is False
+assert mounts["/var/lib/clawql-backup-status"]["subPath"] == "backup-status"
 vols = {v["name"]: v for v in pod_spec["volumes"]}
 assert vols["erasure-tombstones"]["persistentVolumeClaim"]["claimName"] == "clawql-erasure-tombstones"
-assert vols["backup-status"]["persistentVolumeClaim"]["claimName"] == "clawql-erasure-tombstones"
 assert c["securityContext"]["runAsNonRoot"] is True
 assert c["securityContext"]["allowPrivilegeEscalation"] is False
+
+# A pod that references one claim through two volumes passes schema validation but
+# never starts: the kubelet waits forever for the second mount. Mount it twice instead.
+for doc in docs:
+    template = doc.get("spec", {}).get("jobTemplate", doc).get("spec", {}).get("template") or {}
+    claims = [
+        v["persistentVolumeClaim"]["claimName"]
+        for v in template.get("spec", {}).get("volumes") or []
+        if "persistentVolumeClaim" in v
+    ]
+    assert len(claims) == len(set(claims)), (
+        f"{doc['kind']}/{doc['metadata']['name']} references one claim through two volumes: {claims}"
+    )
 
 # Verify BOTH console AND gateway Deployments receive CLAWQL_BACKUPS_ENABLED=1,
 # CLAWQL_BACKUP_BUCKET, CLAWQL_BACKUP_ENCRYPTION_KEY (secretKeyRef), and bucket credentials envFrom!
