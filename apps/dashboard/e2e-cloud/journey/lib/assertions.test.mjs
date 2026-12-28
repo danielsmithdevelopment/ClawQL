@@ -80,7 +80,7 @@ describe("T22 review assertions", () => {
     assert.equal(check({ sources: [{ notePath, page: 1 }] }), false);
     assert.equal(check({ sources: [{ notePath: "Memory/uploads/other.md", page: 2 }] }), false);
     assert.equal(check({ text: "no answer", sources: [{ notePath, page: 2 }] }), false);
-    const heading = { notePath, location: "Journey Findings" };
+    const heading = { notePath, location: "Heading: Journey Findings" };
     assert.equal(check({ sources: [heading] }, heading), true);
     assert.equal(check({ sources: [{ notePath, location: null }] }, heading), false);
   });

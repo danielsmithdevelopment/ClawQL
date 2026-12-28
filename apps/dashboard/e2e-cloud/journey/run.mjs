@@ -742,6 +742,8 @@ async function pairAndStartRunner({
   await dockerCapture(["network", "connect", "clawql-launch-journey_default", containerName]);
 
   // The person's own GitHub login on their computer. Pushes use it, not the console's token.
+  // Each computer has its own repository, as unrelated histories cannot share a branch.
+  const repo = `journey-org/${containerName === "clawql-journey-runner" ? "journey-repo" : containerName}`;
   const gitLogin = `ghp_journey_${randomBytes(12).toString("hex")}`;
   rememberSecret(gitLogin);
   await docker([
@@ -758,7 +760,7 @@ async function pairAndStartRunner({
       'if [ -f /home/runner/.ClawQL/runner/runner.pid ]; then kill "$(cat /home/runner/.ClawQL/runner/runner.pid)" 2>/dev/null || true; rm -f /home/runner/.ClawQL/runner/runner.pid; fi',
       "mkdir -p /home/runner/journey-project",
       "cd /home/runner/journey-project",
-      "if [ ! -d .git ]; then git init -b main && git config user.email journey@journey.local && git config user.name 'Journey Runner' && echo 'journey base' > README.md && git add README.md && git commit -m 'init' && git remote add origin https://github.journey.local/journey-org/journey-repo.git; else git remote set-url origin https://github.journey.local/journey-org/journey-repo.git; fi",
+      `if [ ! -d .git ]; then git init -b main && git config user.email journey@journey.local && git config user.name 'Journey Runner' && echo 'journey base' > README.md && git add README.md && git commit -m 'init' && git remote add origin https://github.journey.local/${repo}.git; fi`,
       "GIT_TERMINAL_PROMPT=0 git push -u origin main 2>&1",
       "if ! grep -q '/home/runner/journey-project' /home/runner/.ClawQL/runner/projects.json 2>/dev/null; then ontologiql runner projects add /home/runner/journey-project; fi",
     ].join(" && "),
@@ -1955,7 +1957,7 @@ async function runSteps1To18({
       prompt: "What does the Word file say under Journey Findings? Quote the answer word.",
       attachedNotePaths: [wordJob.notePath],
       expectText: [state.docxWord],
-      source: { notePath: wordJob.notePath, location: docxHeading },
+      source: { notePath: wordJob.notePath, location: `Heading: ${docxHeading}` },
     });
     await askCloudModel({
       consoleUrl,
