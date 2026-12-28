@@ -63,6 +63,19 @@ describe("gateway hosted startup guards", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("refuses hosted gateway startup when Vault is configured but unreachable", async () => {
+    await expect(
+      assertGatewayHostedStartup({
+        ...VALID_HOSTED_ENV,
+        VAULT_ADDR: "http://127.0.0.1:1",
+        VAULT_TOKEN: "unused",
+      })
+    ).rejects.toThrow(/Vault is not usable.*Refusing to start/);
+    await expect(
+      assertGatewayHostedStartup({ ...VALID_HOSTED_ENV, VAULT_KUBERNETES_ROLE: "clawql-gateway" })
+    ).rejects.toThrow(/VAULT_ADDR is not set/);
+  });
+
   it("refuses gateway startup when CLAWQL_BACKUP_REQUIRE_IMMUTABLE=1 and bucket is unconfigured", async () => {
     await expect(
       assertGatewayHostedStartup({
