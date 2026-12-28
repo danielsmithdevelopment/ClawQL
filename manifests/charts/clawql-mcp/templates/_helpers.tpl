@@ -622,6 +622,20 @@ always sees the exact same Postgres worm_entries store as the gateway.
 {{- end -}}
 {{- end }}
 
+{{/*
+CLAWQL_CONNECTION_SECRETS_KEY for the managed profile. The console encrypts saved
+connections (model keys, provider tokens) with it and the gateway decrypts them, so
+both Deployments render this one fragment.
+*/}}
+{{- define "clawql-mcp.connectionSecretsKeyEnv" -}}
+{{- $connSecret := (.Values.dashboard.managed | default dict).connectionSecretsKeyExistingSecret | default dict -}}
+- name: CLAWQL_CONNECTION_SECRETS_KEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ $connSecret.name | quote }}
+      key: {{ $connSecret.key | default "connectionSecretsKey" | quote }}
+{{- end }}
+
 {{/* Hosted console Vault address. Empty managed.vaultAddr uses the in-cluster Vault service. */}}
 {{- define "clawql-mcp.dashboardManagedVaultAddr" -}}
 {{- $managed := .Values.dashboard.managed | default dict -}}

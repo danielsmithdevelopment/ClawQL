@@ -135,6 +135,11 @@ must_fail_managed "missing CLAWQL_RATE_LIMIT_HMAC_SECRET secretKeyRef" \
 must_fail_managed "plaintext CLAWQL_RATE_LIMIT_HMAC_SECRET via extraEnv" \
   --set "dashboard.extraEnv[0].name=CLAWQL_RATE_LIMIT_HMAC_SECRET" \
   --set "dashboard.extraEnv[0].value=plaintext-secret-value-0123456789abcdef"
+must_fail_managed "missing CLAWQL_CONNECTION_SECRETS_KEY secretKeyRef" \
+  --set dashboard.managed.connectionSecretsKeyExistingSecret.name=""
+must_fail_managed "CLAWQL_CONNECTION_SECRETS_KEY set on the gateway only" \
+  --set "extraEnvAppend[0].name=CLAWQL_CONNECTION_SECRETS_KEY" \
+  --set "extraEnvAppend[0].value=plaintext"
 must_fail_managed "CLAWQL_MANAGED_MULTI_TENANT unset" \
   --set dashboard.managed.multiTenant=false
 must_fail_managed "plaintext pending database URL" \
@@ -474,6 +479,15 @@ console_worm_pg = extract_secret_ref(console_dep, "CLAWQL_WORM_POSTGRES_URL")
 if gw_worm_pg != ("clawql-dashboard-hosted", "wormPostgresUrl") or console_worm_pg != gw_worm_pg:
     print(
         f"FAIL: CLAWQL_WORM_POSTGRES_URL must render identically on gateway ({gw_worm_pg!r}) and console ({console_worm_pg!r})",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+gw_conn_key = extract_secret_ref(gateway, "CLAWQL_CONNECTION_SECRETS_KEY")
+console_conn_key = extract_secret_ref(console_dep, "CLAWQL_CONNECTION_SECRETS_KEY")
+if gw_conn_key != ("clawql-dashboard-hosted", "connectionSecretsKey") or console_conn_key != gw_conn_key:
+    print(
+        f"FAIL: CLAWQL_CONNECTION_SECRETS_KEY must render identically on gateway ({gw_conn_key!r}) and console ({console_conn_key!r})",
         file=sys.stderr,
     )
     sys.exit(1)

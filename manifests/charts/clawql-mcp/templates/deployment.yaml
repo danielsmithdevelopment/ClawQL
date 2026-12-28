@@ -574,6 +574,7 @@ spec:
                   name: {{ $gwBackupEncSecret.name | quote }}
                   key: {{ ($gwBackupEncSecret.key | default "backupEncryptionKey") | quote }}
             {{- end }}
+            {{- include "clawql-mcp.connectionSecretsKeyEnv" . | nindent 12 }}
             - name: CLAWQL_HOSTED_BILLING
               value: "1"
             {{- $gwNatsUrl := trim ($dashManaged.natsUrl | default "") }}

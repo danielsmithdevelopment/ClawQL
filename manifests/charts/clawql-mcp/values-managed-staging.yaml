@@ -75,6 +75,10 @@ dashboard:
     rateLimitHmacSecretExistingSecret:
       name: ""
       key: rateLimitHmacSecret
+    # Dedicated staging AES-256 key (64 hex characters) that encrypts saved connections.
+    connectionSecretsKeyExistingSecret:
+      name: ""
+      key: connectionSecretsKey
     webPushExistingSecret:
       name: ""
       publicKey: publicKey

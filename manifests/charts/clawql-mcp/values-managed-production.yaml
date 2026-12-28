@@ -73,6 +73,10 @@ dashboard:
     rateLimitHmacSecretExistingSecret:
       name: ""
       key: rateLimitHmacSecret
+    # AES-256 key (64 hex characters) that encrypts saved connections such as model keys.
+    connectionSecretsKeyExistingSecret:
+      name: ""
+      key: connectionSecretsKey
     webPushExistingSecret:
       name: ""
       publicKey: publicKey
