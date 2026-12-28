@@ -363,7 +363,7 @@ describe("T36 — Security Attack Review (all 6 surfaces)", () => {
         if (rel.startsWith("api/e2e/") || intentionallyPublicOrOwnAuth.has(rel)) continue;
         const src = await readFile(join(appRoot, rel), "utf8");
         const hasGuard =
-          /\b(requireManagedOrgSession|requireManagedAdminSession|requireDesktopApiAuth|k8sSyncAuthOk|validateAgentChatTurnTokenEffect|runHarnessOrGatewayProxy|runHarnessOrLive|refuseManaged|isManagedConsole)\b/.test(
+          /\b(requireManagedOrgSession|requireManagedAdminSession|requireDesktopApiAuth|k8sSyncAuthOk|validateAgentChatTurnTokenEffect|verifyMetricsScrapeAuth|runHarnessOrGatewayProxy|runHarnessOrLive|refuseManaged|isManagedConsole)\b/.test(
             src
           );
         if (!hasGuard) unguarded.push(rel);
