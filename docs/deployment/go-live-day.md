@@ -5,7 +5,7 @@ Single-page, ordered launch checklist for **Ontologiql** (`ontologiql.com`, `clo
 ## Non-negotiable guardrails
 
 - **NATS:** Hosted gateway startup needs NATS over TLS. Set `NATS_URL` or `CLAWQL_NATS_URL` to a `tls://` or `wss://` address, and set NATS credentials with `CLAWQL_NATS_USER` and `CLAWQL_NATS_PASS`, or `CLAWQL_NATS_TOKEN`, or `CLAWQL_NATS_CREDS_FILE`. Do **not** set `CLAWQL_NATS_ALLOW_INSECURE` on a hosted deployment. That flag is only for the local journey and compose stacks, which use a local `nats://` server with no login.
-- **Rate-limit HMAC secret:** Both staging and production console deployments require a dedicated >=32-character `CLAWQL_RATE_LIMIT_HMAC_SECRET` injected via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, never plaintext and never reused from `CLAWQL_CONNECTION_SECRETS_KEY`, `CLAWQL_SESSION_SECRET`, or `CLAWQL_SUPABASE_JWT_SECRET`). Helm refuses to render and the console refuses to boot if it is missing.
+- **Rate-limit HMAC secret:** Both staging and production require, on the console and the gateway, a dedicated >=32-character `CLAWQL_RATE_LIMIT_HMAC_SECRET` injected via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, never plaintext and never reused from `CLAWQL_CONNECTION_SECRETS_KEY`, `CLAWQL_SESSION_SECRET`, or `CLAWQL_SUPABASE_JWT_SECRET`). Helm refuses to render, and the console and gateway refuse to boot, if it is missing.
 - **Zero customer data in staging:** Staging uses its own Postgres, Vault, Supabase staging project, NATS TLS credentials, RWX PVCs, and Stripe test mode (`manifests/charts/clawql-mcp/values-managed-staging.yaml`). Never copy production customer data into staging.
 - **Production approval:** Only Daniel approves the protected `production` GitHub Environment and runs live Stripe setup (`--live`).
 - **Additive database changes:** Schema migrations must be additive only so rolling back to the previous immutable image digest works without restoring the database.
@@ -80,7 +80,7 @@ gh run watch "${RUN_ID}" --exit-status
 
 1. `build-console`, `build-gateway`, `build-backup`: builds multi-arch OCI layouts from the same commit, scans with Trivy (`HIGH,CRITICAL`), pushes scanned bytes via `skopeo`, signs with Cosign v2 keyless OIDC (`--recursive`), and verifies signatures.
 2. `build`: runs `scripts/deploy/verify-image-revisions.sh` to confirm all digests carry the exact same `org.opencontainers.image.revision`.
-3. `staging`: re-verifies Cosign signatures and revisions, runs `scripts/deploy/deploy-console-helm.sh` with `values-managed-staging.yaml` + staging overlay by immutable `sha256:...` digests, verifies `kubectl rollout status` and live container digests, and probes console `/api/k8s/health`, `/api/status`, `/api/e2e/{control,reset,scenario,audit}` (`404`), and gateway `/healthz`. Any failure automatically runs `helm rollback` to the previous deployed revision.
+3. `staging`: re-verifies Cosign signatures and revisions, runs `scripts/deploy/deploy-console-helm.sh` with `values-managed-staging.yaml` + staging overlay by immutable `sha256:...` digests, verifies `kubectl rollout status` and live container digests, and probes console `/api/healthz`, `/api/status`, `/api/e2e/{control,reset,scenario,audit}` (`404`), and gateway `/healthz`. Any failure automatically runs `helm rollback` to the previous deployed revision.
 4. `staging-gate`: runs `scripts/deploy/staging-smoke-gate.sh` (live Deployment digest & forbidden-env checks, `/api/e2e/*` `404`, unauthenticated `POST /api/managed/agent-chat` `401`/`403`, gateway `/healthz` and `/mcp`) plus T22 Part 1 journey guards and digest boot/journey checks on the exact verified digests.
 
 Verify staging edge TLS and health from outside the cluster:
@@ -93,7 +93,7 @@ bash scripts/deploy/verify-ontologiql-edge.sh --staging-only
 
 ```text
 OK: TLS staging.ontologiql.com valid (<N> days remaining; ...)
-OK: console https://staging.ontologiql.com healthy (syncAllowed=false, /api/status ok, /api/e2e/* 404)
+OK: console https://staging.ontologiql.com healthy (/api/healthz ok, diagnostics closed, /api/status ok, /api/e2e/* 404)
 verify-ontologiql-edge (staging) OK
 ```
 
@@ -139,7 +139,7 @@ Post-deploy checks on production:
 - Complete one Agent Chat cloud-model turn (verify tokens stream smoothly without buffering)
 - Check connected runner count, error rate, and audit chain status in monitoring
 
-**Undo production:** See **Step 6 — Rollback** below. If any rollout, digest check, `/api/k8s/health`, `/api/status`, `/api/e2e/*` `404`, or gateway `/healthz` check fails during the workflow, `scripts/deploy/deploy-console-helm.sh` automatically rolls back the Helm release to the previous deployed revision and fails the job.
+**Undo production:** See **Step 6 — Rollback** below. If any rollout, digest check, `/api/healthz`, `/api/status`, `/api/e2e/*` `404`, or gateway `/healthz` check fails during the workflow, `scripts/deploy/deploy-console-helm.sh` automatically rolls back the Helm release to the previous deployed revision and fails the job.
 
 ---
 
@@ -185,7 +185,7 @@ OK: TLS ontologiql.com valid (<N> days remaining; ...)
 OK: TLS docs.ontologiql.com valid (<N> days remaining; ...)
 OK: TLS cloud.ontologiql.com valid (<N> days remaining; ...)
 OK: TLS staging.ontologiql.com valid (<N> days remaining; ...)
-OK: console https://cloud.ontologiql.com healthy (syncAllowed=false, /api/status ok, /api/e2e/* 404)
+OK: console https://cloud.ontologiql.com healthy (/api/healthz ok, diagnostics closed, /api/status ok, /api/e2e/* 404)
 OK: redirect https://clawql.com/pricing?ref=legacy -> 308 https://ontologiql.com/pricing?ref=legacy
 OK: redirect https://docs.clawql.com/getting-started/ -> 308 https://docs.ontologiql.com/getting-started/
 OK: redirect https://cloud.clawql.com/login -> 308 https://cloud.ontologiql.com/login
@@ -250,7 +250,7 @@ Type `LIVE` when asked. Copy printed price ids into the price file or production
 
 ### Automatic rollback (during deploy)
 
-If `helm upgrade`, `kubectl rollout status`, live digest verification, console `/api/k8s/health`, `/api/status`, `/api/e2e/{control,reset,scenario,audit}` (`404`), or gateway `/healthz` fails during `.github/workflows/deploy-console.yml`, `scripts/deploy/deploy-console-helm.sh` automatically runs:
+If `helm upgrade`, `kubectl rollout status`, live digest verification, console `/api/healthz`, `/api/status`, `/api/e2e/{control,reset,scenario,audit}` (`404`), or gateway `/healthz` fails during `.github/workflows/deploy-console.yml`, `scripts/deploy/deploy-console-helm.sh` automatically runs:
 
 ```bash
 helm rollback <release> <previous-deployed-revision> -n <namespace> --wait --timeout <rollout-timeout>

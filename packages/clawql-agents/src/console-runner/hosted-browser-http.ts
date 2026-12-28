@@ -67,6 +67,10 @@ export async function handleHostedBrowserHttp(input: {
       workspaceRoot,
       excludePorts: ctx.excludePorts,
     });
+    const existing = registry.get(ctx.sessionId);
+    if (existing?.running) {
+      existing.setAllowedLoopbackPorts(ports.map((row) => row.port));
+    }
     writeJson(res, 200, { ports, source: "runner" });
     return;
   }
@@ -89,6 +93,11 @@ export async function handleHostedBrowserHttp(input: {
   }
 
   if (action === "status" || action === "start") {
+    const discovered = await discoverSessionListenPorts({
+      workspaceRoot: ctx.workspaceRoot,
+      excludePorts: ctx.excludePorts,
+    });
+    session.setAllowedLoopbackPorts(discovered.map((row) => row.port));
     writeJson(res, 200, { status: session.status() });
     return;
   }
@@ -152,6 +161,7 @@ export async function handleHostedBrowserHttp(input: {
       workspaceRoot,
       excludePorts: ctx.excludePorts,
     });
+    session.setAllowedLoopbackPorts(ports.map((row) => row.port));
     if (!ports.some((row) => row.port === hostedBrowserPort(confined))) {
       writeJson(res, 400, {
         error: "port_not_discovered",

@@ -509,7 +509,7 @@ async function runHttp() {
   ]);
 
   // SEC-08 console headers (local staging console, not public sites)
-  const health = await req("/api/k8s/health");
+  const health = await req("/api/healthz");
   const h = health.headers;
   const sec08 =
     /frame-ancestors 'none'/.test(h["content-security-policy"] || "") &&

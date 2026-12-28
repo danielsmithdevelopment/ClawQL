@@ -435,16 +435,130 @@ function resolveZipRelativePath(baseDir: string, target: string): string {
   return resolved.join("/");
 }
 
+/**
+ * Lower-case A–Z only. `String.prototype.toLowerCase()` can change the length
+ * (Turkish "İ" becomes two UTF-16 units), so offsets found in its result do not
+ * point at the same place in the original XML.
+ */
+function asciiLowerCase(text: string): string {
+  return text.replace(/[A-Z]+/g, (run) => run.toLowerCase());
+}
+
+/**
+ * Linear-time XML element block scanner (`<tag ...>...</tag>`).
+ * Avoids quadratic regex backtracking when untrusted XML contains thousands of
+ * unclosed opening tags with no matching closing tag.
+ */
+function forEachXmlElementBlock(
+  xml: string,
+  tagName: string,
+  visit: (openAttrs: string, innerXml: string, fullXml: string) => boolean | void,
+  checkDeadline?: () => void
+): void {
+  const lower = asciiLowerCase(xml);
+  const openToken = `<${tagName.toLowerCase()}`;
+  const closeToken = `</${tagName.toLowerCase()}>`;
+  const openLen = openToken.length;
+  const closeLen = closeToken.length;
+  let pos = 0;
+  let iter = 0;
+  while (pos < xml.length) {
+    if (checkDeadline && (iter++ & 0xff) === 0) checkDeadline();
+    const start = lower.indexOf(openToken, pos);
+    if (start < 0) break;
+    const afterName = lower[start + openLen];
+    if (
+      afterName !== undefined &&
+      afterName !== ">" &&
+      afterName !== "/" &&
+      afterName !== " " &&
+      afterName !== "\t" &&
+      afterName !== "\r" &&
+      afterName !== "\n"
+    ) {
+      pos = start + openLen;
+      continue;
+    }
+    const openEnd = xml.indexOf(">", start + openLen);
+    if (openEnd < 0) break;
+    if (xml[openEnd - 1] === "/") {
+      pos = openEnd + 1;
+      continue;
+    }
+    const closeIdx = lower.indexOf(closeToken, openEnd + 1);
+    if (closeIdx < 0) {
+      // No closing tag anywhere in the remainder — stop immediately in O(1) instead of O(n^2).
+      break;
+    }
+    const fullEnd = closeIdx + closeLen;
+    const openAttrs = xml.slice(start + openLen, openEnd);
+    const innerXml = xml.slice(openEnd + 1, closeIdx);
+    const fullXml = xml.slice(start, fullEnd);
+    const keepGoing = visit(openAttrs, innerXml, fullXml);
+    pos = fullEnd;
+    if (keepGoing === false) break;
+  }
+}
+
+function replaceXmlElementBlocks(
+  xml: string,
+  tagName: string,
+  replacer: (fullXml: string) => string,
+  checkDeadline?: () => void
+): string {
+  const lower = asciiLowerCase(xml);
+  const openToken = `<${tagName.toLowerCase()}`;
+  const closeToken = `</${tagName.toLowerCase()}>`;
+  const openLen = openToken.length;
+  const closeLen = closeToken.length;
+  const chunks: string[] = [];
+  let cursor = 0;
+  let pos = 0;
+  let iter = 0;
+  while (pos < xml.length) {
+    if (checkDeadline && (iter++ & 0xff) === 0) checkDeadline();
+    const start = lower.indexOf(openToken, pos);
+    if (start < 0) break;
+    const afterName = lower[start + openLen];
+    if (
+      afterName !== undefined &&
+      afterName !== ">" &&
+      afterName !== "/" &&
+      afterName !== " " &&
+      afterName !== "\t" &&
+      afterName !== "\r" &&
+      afterName !== "\n"
+    ) {
+      pos = start + openLen;
+      continue;
+    }
+    const openEnd = xml.indexOf(">", start + openLen);
+    if (openEnd < 0) break;
+    if (xml[openEnd - 1] === "/") {
+      pos = openEnd + 1;
+      continue;
+    }
+    const closeIdx = lower.indexOf(closeToken, openEnd + 1);
+    if (closeIdx < 0) break;
+    const fullEnd = closeIdx + closeLen;
+    chunks.push(xml.slice(cursor, start));
+    chunks.push(replacer(xml.slice(start, fullEnd)));
+    cursor = fullEnd;
+    pos = fullEnd;
+  }
+  if (cursor === 0) return xml;
+  chunks.push(xml.slice(cursor));
+  return chunks.join("");
+}
+
 function extractWordParagraphText(paraXml: string): string {
   const withBreaks = paraXml
     .replace(/<w:tab\b[^>]*\/?>/gi, "\t")
     .replace(/<w:(?:br|cr)\b[^>]*\/?>/gi, "\n");
   const pieces: string[] = [];
-  const re = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(withBreaks)) !== null) {
-    pieces.push(decodeXmlEntities(m[1] ?? ""));
-  }
+  forEachXmlElementBlock(withBreaks, "w:t", (_attrs, inner) => {
+    pieces.push(decodeXmlEntities(inner));
+  });
   return pieces
     .join("")
     .replace(/[ \t]+/g, " ")
@@ -465,141 +579,162 @@ function isWordHeadingParagraph(paraXml: string): boolean {
   return false;
 }
 
-function extractDocxFromXml(docXml: string): {
+function extractDocxFromXml(
+  docXml: string,
+  checkDeadline?: () => void
+): {
   readonly sections: Array<{ readonly heading: string; readonly lines: string[] }>;
 } {
-  const normalizedXml = docXml.replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/gi, (tableXml) => {
-    const rows: string[] = [];
-    const rowRe = /<w:tr\b[\s\S]*?<\/w:tr>/gi;
-    let rm: RegExpExecArray | null;
-    while ((rm = rowRe.exec(tableXml)) !== null) {
-      const cells: string[] = [];
-      const cellRe = /<w:tc\b[\s\S]*?<\/w:tc>/gi;
-      let cm: RegExpExecArray | null;
-      while ((cm = cellRe.exec(rm[0])) !== null) {
-        const cellText = extractWordParagraphText(cm[0]).replace(/\s+/g, " ").trim();
-        if (cellText) cells.push(cellText);
-      }
-      if (cells.length > 0) rows.push(cells.join(" | "));
-    }
-    return rows
-      .map(
-        (r) =>
-          `<w:p><w:r><w:t>${r.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</w:t></w:r></w:p>`
-      )
-      .join("");
-  });
+  const normalizedXml = replaceXmlElementBlocks(
+    docXml,
+    "w:tbl",
+    (tableXml) => {
+      const rows: string[] = [];
+      forEachXmlElementBlock(
+        tableXml,
+        "w:tr",
+        (_trAttrs, _trInner, trFull) => {
+          const cells: string[] = [];
+          forEachXmlElementBlock(trFull, "w:tc", (_tcAttrs, _tcInner, tcFull) => {
+            const cellText = extractWordParagraphText(tcFull).replace(/\s+/g, " ").trim();
+            if (cellText) cells.push(cellText);
+          });
+          if (cells.length > 0) rows.push(cells.join(" | "));
+        },
+        checkDeadline
+      );
+      return rows
+        .map(
+          (r) =>
+            `<w:p><w:r><w:t>${r.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</w:t></w:r></w:p>`
+        )
+        .join("");
+    },
+    checkDeadline
+  );
 
   const sections: Array<{ readonly heading: string; readonly lines: string[] }> = [];
   let current: { readonly heading: string; readonly lines: string[] } | null = null;
 
-  const paraRe = /<w:p\b[\s\S]*?<\/w:p>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = paraRe.exec(normalizedXml)) !== null) {
-    const pXml = m[0];
-    const text = extractWordParagraphText(pXml);
-    if (!text) continue;
-    if (isWordHeadingParagraph(pXml)) {
-      current = { heading: text, lines: [text] };
-      sections.push(current);
-    } else {
-      if (!current) {
-        current = { heading: "Document", lines: [] };
+  forEachXmlElementBlock(
+    normalizedXml,
+    "w:p",
+    (_attrs, _inner, pXml) => {
+      const text = extractWordParagraphText(pXml);
+      if (!text) return;
+      if (isWordHeadingParagraph(pXml)) {
+        current = { heading: text, lines: [text] };
         sections.push(current);
+      } else {
+        if (!current) {
+          current = { heading: "Document", lines: [] };
+          sections.push(current);
+        }
+        current.lines.push(text);
       }
-      current.lines.push(text);
-    }
-  }
+    },
+    checkDeadline
+  );
   return { sections };
 }
 
-function parseSharedStrings(xml: string): string[] {
+function parseSharedStrings(xml: string, checkDeadline?: () => void): string[] {
   const strings: string[] = [];
-  const siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/gi;
-  let m: RegExpExecArray | null;
-  while ((m = siRe.exec(xml)) !== null) {
-    const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/gi;
-    const parts: string[] = [];
-    let tm: RegExpExecArray | null;
-    while ((tm = tRe.exec(m[1] ?? "")) !== null) {
-      parts.push(decodeXmlEntities(tm[1] ?? ""));
-    }
-    strings.push(parts.join(""));
-  }
+  forEachXmlElementBlock(
+    xml,
+    "si",
+    (_attrs, inner) => {
+      const parts: string[] = [];
+      forEachXmlElementBlock(inner, "t", (_tAttrs, tInner) => {
+        parts.push(decodeXmlEntities(tInner));
+      });
+      strings.push(parts.join(""));
+    },
+    checkDeadline
+  );
   return strings;
 }
 
 function extractSheetRows(
   sheetXml: string,
   sharedStrings: readonly string[],
-  maxRowsRemaining: number
+  maxRowsRemaining: number,
+  checkDeadline?: () => void
 ): {
   readonly rows: Array<{ readonly row: number; readonly text: string }>;
   readonly truncated: boolean;
 } {
   const rows: Array<{ readonly row: number; readonly text: string }> = [];
-  const rowRe = /<row\b([^>]*)>([\s\S]*?)<\/row>/gi;
-  let m: RegExpExecArray | null;
   let fallbackRow = 0;
   let truncated = false;
 
-  while ((m = rowRe.exec(sheetXml)) !== null) {
-    fallbackRow += 1;
-    const rowAttrs = parseAttributes(m[1] ?? "");
-    const rowNum = Number.parseInt(rowAttrs.r ?? "", 10) || fallbackRow;
-    const cells: string[] = [];
-    const cellRe = /<c\b([^>]*)>([\s\S]*?)<\/c>/gi;
-    let cm: RegExpExecArray | null;
-    while ((cm = cellRe.exec(m[2] ?? "")) !== null) {
-      const attrs = parseAttributes(cm[1] ?? "");
-      const body = cm[2] ?? "";
-      const cellType = attrs.t ?? "";
-      let value: string;
-      if (cellType === "s") {
-        const vm = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(body);
-        const idx = vm ? Number.parseInt(vm[1]!.trim(), 10) : -1;
-        value = idx >= 0 && idx < sharedStrings.length ? (sharedStrings[idx] ?? "") : "";
-      } else if (cellType === "inlineStr") {
-        const tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/gi;
-        const parts: string[] = [];
-        let tm: RegExpExecArray | null;
-        while ((tm = tRe.exec(body)) !== null) parts.push(decodeXmlEntities(tm[1] ?? ""));
-        value = parts.join("");
-      } else if (cellType === "b") {
-        const vm = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(body);
-        value = vm && vm[1]!.trim() === "1" ? "TRUE" : "FALSE";
-      } else {
-        const vm = /<v\b[^>]*>([\s\S]*?)<\/v>/i.exec(body);
-        value = vm ? decodeXmlEntities(vm[1] ?? "") : "";
+  forEachXmlElementBlock(
+    sheetXml,
+    "row",
+    (openAttrs, innerXml) => {
+      fallbackRow += 1;
+      const rowAttrs = parseAttributes(openAttrs);
+      const rowNum = Number.parseInt(rowAttrs.r ?? "", 10) || fallbackRow;
+      const cells: string[] = [];
+      forEachXmlElementBlock(innerXml, "c", (cAttrsRaw, body) => {
+        const attrs = parseAttributes(cAttrsRaw);
+        const cellType = attrs.t ?? "";
+        let value = "";
+        if (cellType === "s") {
+          forEachXmlElementBlock(body, "v", (_vA, vInner) => {
+            const idx = Number.parseInt(vInner.trim(), 10);
+            value = idx >= 0 && idx < sharedStrings.length ? (sharedStrings[idx] ?? "") : "";
+            return false;
+          });
+        } else if (cellType === "inlineStr") {
+          const parts: string[] = [];
+          forEachXmlElementBlock(body, "t", (_tA, tInner) => {
+            parts.push(decodeXmlEntities(tInner));
+          });
+          value = parts.join("");
+        } else if (cellType === "b") {
+          forEachXmlElementBlock(body, "v", (_vA, vInner) => {
+            value = vInner.trim() === "1" ? "TRUE" : "FALSE";
+            return false;
+          });
+        } else {
+          forEachXmlElementBlock(body, "v", (_vA, vInner) => {
+            value = decodeXmlEntities(vInner);
+            return false;
+          });
+        }
+        const cleaned = value.replace(/\s+/g, " ").trim();
+        if (cleaned) cells.push(cleaned);
+      });
+      if (cells.length > 0) {
+        if (rows.length >= maxRowsRemaining) {
+          truncated = true;
+          return false;
+        }
+        rows.push({ row: rowNum, text: cells.join(" | ") });
       }
-      const cleaned = value.replace(/\s+/g, " ").trim();
-      if (cleaned) cells.push(cleaned);
-    }
-    if (cells.length > 0) {
-      if (rows.length >= maxRowsRemaining) {
-        truncated = true;
-        break;
-      }
-      rows.push({ row: rowNum, text: cells.join(" | ") });
-    }
-  }
+      return true;
+    },
+    checkDeadline
+  );
   return { rows, truncated };
 }
 
-function extractSlideText(slideXml: string): string {
+function extractSlideText(slideXml: string, checkDeadline?: () => void): string {
   const lines: string[] = [];
-  const pRe = /<a:p\b[\s\S]*?<\/a:p>/gi;
-  let pm: RegExpExecArray | null;
-  while ((pm = pRe.exec(slideXml)) !== null) {
-    const pieces: string[] = [];
-    const tRe = /<a:t\b[^>]*>([\s\S]*?)<\/a:t>/gi;
-    let tm: RegExpExecArray | null;
-    while ((tm = tRe.exec(pm[0])) !== null) {
-      pieces.push(decodeXmlEntities(tm[1] ?? ""));
-    }
-    const line = pieces.join("").replace(/\s+/g, " ").trim();
-    if (line) lines.push(line);
-  }
+  forEachXmlElementBlock(
+    slideXml,
+    "a:p",
+    (_attrs, _inner, pXml) => {
+      const pieces: string[] = [];
+      forEachXmlElementBlock(pXml, "a:t", (_tAttrs, tInner) => {
+        pieces.push(decodeXmlEntities(tInner));
+      });
+      const line = pieces.join("").replace(/\s+/g, " ").trim();
+      if (line) lines.push(line);
+    },
+    checkDeadline
+  );
   return lines.join("\n").trim();
 }
 
@@ -650,7 +785,7 @@ export function extractOfficeDocumentSync(input: {
     const docXml = assertSafeXml(
       decoder.decode(readZipEntryBytes(input.bytes, docEntry, state, limits))
     );
-    const { sections } = extractDocxFromXml(docXml);
+    const { sections } = extractDocxFromXml(docXml, checkDeadline);
     const nonEmpty = sections.filter((s) => s.lines.join("\n").trim().length > 0);
     const markedText = formatLocationMarkedText(
       nonEmpty.map((s) => ({
@@ -692,7 +827,8 @@ export function extractOfficeDocumentSync(input: {
     const ssEntry = entries.get("xl/sharedStrings.xml");
     const sharedStrings = ssEntry
       ? parseSharedStrings(
-          assertSafeXml(decoder.decode(readZipEntryBytes(input.bytes, ssEntry, state, limits)))
+          assertSafeXml(decoder.decode(readZipEntryBytes(input.bytes, ssEntry, state, limits))),
+          checkDeadline
         )
       : [];
 
@@ -736,7 +872,7 @@ export function extractOfficeDocumentSync(input: {
         truncated = true;
         break;
       }
-      const extracted = extractSheetRows(sheetXml, sharedStrings, remaining);
+      const extracted = extractSheetRows(sheetXml, sharedStrings, remaining, checkDeadline);
       for (const r of extracted.rows) {
         rowSections.push({
           kind: "sheet_row",
@@ -816,7 +952,7 @@ export function extractOfficeDocumentSync(input: {
     const entry = entries.get(slidePaths[i]!);
     if (!entry) continue;
     const xml = assertSafeXml(decoder.decode(readZipEntryBytes(input.bytes, entry, state, limits)));
-    const text = extractSlideText(xml);
+    const text = extractSlideText(xml, checkDeadline);
     if (text) {
       slideSections.push({ kind: "slide", slide: i + 1, text });
     }

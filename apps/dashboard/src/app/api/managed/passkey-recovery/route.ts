@@ -12,7 +12,11 @@ import {
   PasskeyRecoveryError,
   requestPasskeyRecoveryEffect,
 } from "@/lib/managed/live/passkey-recovery";
-import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
+import {
+  clientIpFromRequest,
+  enforceManagedRateLimitAsync,
+  UNKNOWN_CLIENT_IP,
+} from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -60,6 +64,13 @@ export async function POST(req: Request) {
   const action = body.action?.trim() || "";
 
   if (action === "complete") {
+    const ip = clientIpFromRequest(req);
+    const completeLimited = await enforceManagedRateLimitAsync({
+      req,
+      route: "passkey-recovery",
+      userId: ip === UNKNOWN_CLIENT_IP ? "passkey-recovery-complete" : ip,
+    });
+    if (completeLimited) return completeLimited;
     const token = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
     const orgId = body.orgId?.trim() || "";
     if (!orgId || !body.requestId?.trim()) {

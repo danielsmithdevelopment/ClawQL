@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 
 import { fetchAgentChatUpstream } from '@/lib/agent-chat-upstream.server'
 import type { AgentChatRequestBody } from '@/lib/agent-chat-upstream.server'
+import { isManagedConsole } from '@/lib/console-surface'
 import { requireManagedApiSession } from "@/lib/api-auth";
 
 type Body = { message?: string; threadTitle?: string; threadId?: string }
@@ -17,6 +18,9 @@ function parseBody(body: Body): AgentChatRequestBody | NextResponse {
 }
 
 export async function POST(req: Request) {
+  if (isManagedConsole()) {
+    return NextResponse.json({ error: 'Not available in managed console' }, { status: 404 })
+  }
   const auth = await requireManagedApiSession(req);
   if (!auth.ok) return auth.response;
 

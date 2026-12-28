@@ -469,6 +469,14 @@ def extract_secret_ref(dep_yaml, env_name):
             return (secret_name, secret_key)
     return None
 
+gw_hmac = extract_secret_ref(gateway, "CLAWQL_RATE_LIMIT_HMAC_SECRET")
+if not gw_hmac or not gw_hmac[0] or gw_hmac != extract_secret_ref(console_dep, "CLAWQL_RATE_LIMIT_HMAC_SECRET"):
+    print(f"FAIL: gateway CLAWQL_RATE_LIMIT_HMAC_SECRET must use the console's secretKeyRef, got {gw_hmac!r}", file=sys.stderr)
+    sys.exit(1)
+if console_dep.count("path: /api/healthz") != 3 or "/api/k8s/health" in console_dep:
+    print("FAIL: console startup, readiness, and liveness probes must use /api/healthz (/api/k8s/health is 404 when hosted)", file=sys.stderr)
+    sys.exit(1)
+
 gw_worm_pg = extract_secret_ref(gateway, "CLAWQL_WORM_POSTGRES_URL")
 console_worm_pg = extract_secret_ref(console_dep, "CLAWQL_WORM_POSTGRES_URL")
 if gw_worm_pg != ("clawql-dashboard-hosted", "wormPostgresUrl") or console_worm_pg != gw_worm_pg:
@@ -633,6 +641,14 @@ def extract_secret_ref(doc, env_name):
                     secret_key = st.split(":", 1)[1].strip().strip('"')
             return (secret_name, secret_key)
     return None
+
+gw_hmac = extract_secret_ref(gateway, "CLAWQL_RATE_LIMIT_HMAC_SECRET")
+if not gw_hmac or not gw_hmac[0] or gw_hmac != extract_secret_ref(console_dep, "CLAWQL_RATE_LIMIT_HMAC_SECRET"):
+    print(f"FAIL: gateway CLAWQL_RATE_LIMIT_HMAC_SECRET must use the console's secretKeyRef, got {gw_hmac!r}", file=sys.stderr)
+    sys.exit(1)
+if console_dep.count("path: /api/healthz") != 3 or "/api/k8s/health" in console_dep:
+    print("FAIL: console startup, readiness, and liveness probes must use /api/healthz (/api/k8s/health is 404 when hosted)", file=sys.stderr)
+    sys.exit(1)
 
 gw_worm_pg = extract_secret_ref(gateway, "CLAWQL_WORM_POSTGRES_URL")
 console_worm_pg = extract_secret_ref(console_dep, "CLAWQL_WORM_POSTGRES_URL")

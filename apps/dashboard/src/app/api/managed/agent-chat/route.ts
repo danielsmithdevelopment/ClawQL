@@ -186,6 +186,7 @@ export async function GET(req: Request) {
             status: 200,
             headers: {
               "content-type": result.frame.mimeType,
+              "x-content-type-options": "nosniff",
               "cache-control": "no-store",
               etag: `"${result.frame.sha256}"`,
               "x-clawql-browser-url": result.frame.url ?? "",
@@ -210,6 +211,7 @@ export async function GET(req: Request) {
           status: 200,
           headers: {
             "content-type": frame.mimeType,
+            "x-content-type-options": "nosniff",
             "cache-control": "no-store",
             "x-clawql-browser-url": frame.url ?? "",
           },
