@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import type Stripe from "stripe";
 import {
   setupStripe,
   createStripeCustomer,
@@ -8,6 +9,9 @@ import {
   verifyStripeWebhookSignature,
   isStripeConfigured,
   reportMeteredUsage,
+  listFailedStripeWebhookEvents,
+  retryFailedStripeWebhookEventEffect,
+  dismissFailedStripeWebhookEventEffect,
 } from "../stripe/index.js";
 import { appendPaymentWormEntry, buildStripeMeterReportedEntry } from "../audit/index.js";
 import { loadPaymentsConfig, mergePaymentsConfig } from "../config/store.js";
@@ -681,4 +685,155 @@ export async function runPaymentsStripeCheckoutCreate(
   options: PaymentsStripeCheckoutCreateOptions = {}
 ): Promise<number> {
   return Effect.runPromise(runPaymentsStripeCheckoutCreateEffect(options));
+}
+
+export type PaymentsStripeWebhookListOptions = {
+  json?: boolean;
+  env?: NodeJS.ProcessEnv;
+};
+
+export function runPaymentsStripeWebhookListEffect(
+  options: PaymentsStripeWebhookListOptions = {}
+): Effect.Effect<number, Error> {
+  return Effect.tryPromise({
+    try: async () => {
+      const env = options.env ?? process.env;
+      const failedEventIds = await listFailedStripeWebhookEvents(env);
+      if (options.json) {
+        console.log(JSON.stringify({ count: failedEventIds.length, failedEventIds }, null, 2));
+        return 0;
+      }
+      if (failedEventIds.length === 0) {
+        console.log("No failed Stripe webhook events in backlog.");
+        return 0;
+      }
+      console.log(`Failed Stripe webhook events (${failedEventIds.length}):`);
+      for (const id of failedEventIds) {
+        console.log(`  - ${id}`);
+      }
+      return 0;
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
+/** Promise façade — prefer {@link runPaymentsStripeWebhookListEffect} for Effect callers. */
+export async function runPaymentsStripeWebhookList(
+  options: PaymentsStripeWebhookListOptions = {}
+): Promise<number> {
+  return Effect.runPromise(runPaymentsStripeWebhookListEffect(options));
+}
+
+export type PaymentsStripeWebhookRetryOptions = {
+  eventId?: string;
+  payloadPath?: string;
+  operator?: string;
+  tenantId?: string;
+  json?: boolean;
+  env?: NodeJS.ProcessEnv;
+};
+
+export function runPaymentsStripeWebhookRetryEffect(
+  options: PaymentsStripeWebhookRetryOptions = {}
+): Effect.Effect<number, Error> {
+  return Effect.tryPromise({
+    try: async () => {
+      const env = options.env ?? process.env;
+      const eventId = options.eventId?.trim() ?? "";
+      if (!eventId) {
+        console.error(
+          "Usage: ontologiql payments stripe webhook retry <eventId> [--payload FILE] [--principal operator:name] [--tenant-id ID]"
+        );
+        return 1;
+      }
+      const operator = options.operator?.trim() || process.env.USER?.trim() || "operator:cli";
+      let event: Stripe.Event | undefined;
+      if (options.payloadPath?.trim()) {
+        const raw = await readFile(options.payloadPath.trim(), "utf8");
+        event = JSON.parse(raw) as Stripe.Event;
+      }
+      const result = await Effect.runPromise(
+        retryFailedStripeWebhookEventEffect({
+          eventId,
+          operator,
+          event,
+          tenantId: options.tenantId,
+          env,
+        })
+      );
+      if (options.json) {
+        console.log(JSON.stringify(result, null, 2));
+        return 0;
+      }
+      console.log(
+        `Retried Stripe webhook ${result.eventId} (${result.eventType}) handled=${result.handled} remainingBacklog=${result.remainingBacklog} audited=${result.auditWritten}`
+      );
+      return 0;
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
+/** Promise façade — prefer {@link runPaymentsStripeWebhookRetryEffect} for Effect callers. */
+export async function runPaymentsStripeWebhookRetry(
+  options: PaymentsStripeWebhookRetryOptions = {}
+): Promise<number> {
+  return Effect.runPromise(runPaymentsStripeWebhookRetryEffect(options));
+}
+
+export type PaymentsStripeWebhookDismissOptions = {
+  eventId?: string;
+  reason?: string;
+  operator?: string;
+  tenantId?: string;
+  json?: boolean;
+  env?: NodeJS.ProcessEnv;
+};
+
+export function runPaymentsStripeWebhookDismissEffect(
+  options: PaymentsStripeWebhookDismissOptions = {}
+): Effect.Effect<number, Error> {
+  return Effect.tryPromise({
+    try: async () => {
+      const env = options.env ?? process.env;
+      const eventId = options.eventId?.trim() ?? "";
+      const reason = options.reason?.trim() ?? "";
+      if (!eventId || !reason) {
+        console.error(
+          'Usage: ontologiql payments stripe webhook dismiss <eventId> --reason "..." [--principal operator:name] [--tenant-id ID]'
+        );
+        return 1;
+      }
+      const operator = options.operator?.trim() || process.env.USER?.trim() || "operator:cli";
+      const result = await Effect.runPromise(
+        dismissFailedStripeWebhookEventEffect({
+          eventId,
+          operator,
+          reason,
+          tenantId: options.tenantId,
+          env,
+        })
+      );
+      if (options.json) {
+        console.log(JSON.stringify(result, null, 2));
+        return result.dismissed ? 0 : 1;
+      }
+      if (!result.dismissed) {
+        console.error(`Stripe webhook ${result.eventId} was not in failedEventIds backlog.`);
+        return 1;
+      }
+      console.log(
+        `Dismissed Stripe webhook ${result.eventId} remainingBacklog=${result.remainingBacklog} audited=${result.auditWritten}`
+      );
+      return 0;
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  });
+}
+
+/** Promise façade — prefer {@link runPaymentsStripeWebhookDismissEffect} for Effect callers. */
+export async function runPaymentsStripeWebhookDismiss(
+  options: PaymentsStripeWebhookDismissOptions = {}
+): Promise<number> {
+  return Effect.runPromise(runPaymentsStripeWebhookDismissEffect(options));
 }

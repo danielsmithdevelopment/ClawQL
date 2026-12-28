@@ -7,6 +7,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 
+import { recordCrossOrgRefusalMetric } from "clawql-api";
 import {
   CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
   RUNNER_TERMINAL_IDLE_TIMEOUT_MS,
@@ -1124,10 +1125,26 @@ export const acknowledgeAndListRunnerCommandsWithStateEffect = (input: {
     if (shouldUseSharedRunnerWatch(env)) {
       ensureRunnerExpirySweeperStarted(env);
     }
-    yield* expireRunnerCommandsEffect({ ...input, now });
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
-    const raw = yield* readJsonEffect(path, env);
-    const file = asCommands(raw);
+    let raw = yield* readJsonEffect(path, env);
+    let file = asCommands(raw);
+    const hasExpired = file.commands.some(
+      (command) => command.persist !== true && Date.parse(command.expiresAt) <= nowMs
+    );
+    if (hasExpired) {
+      yield* expireRunnerCommandsEffect({ ...input, now });
+      raw = yield* readJsonEffect(path, env);
+      file = asCommands(raw);
+    } else if (file.commands.length === 0) {
+      watchedRunners.delete(`${input.orgId}:${input.runnerId}`);
+      yield* syncSharedRunnerWatchEffect({
+        orgId: input.orgId,
+        runnerId: input.runnerId,
+        nextExpiresAt: null,
+        now,
+        env,
+      });
+    }
     const notExpired = (command: QueuedCommand): boolean =>
       command.persist === true || Date.parse(command.expiresAt) > nowMs;
     if (input.ack != null && Number.isFinite(input.ack)) {
@@ -1486,6 +1503,9 @@ export const scheduleOrgPurgeForRunnersEffect = (input: {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+const RUNNER_POLL_REAUTH_INTERVAL_MS = 2_000;
+const RUNNER_LAST_SEEN_TOUCH_INTERVAL_MS = 15_000;
+
 export const waitForRunnerCommandsEffect = (input: {
   readonly token: string;
   readonly ack: number | null;
@@ -1513,35 +1533,47 @@ export const waitForRunnerCommandsEffect = (input: {
       }
       const waitMs =
         input.waitMs ?? Number(env.CLAWQL_RUNNER_COMMAND_WAIT_MS ?? RUNNER_POLL_WAIT_MS);
-      const deadline = Date.now() + (Number.isFinite(waitMs) ? waitMs : RUNNER_POLL_WAIT_MS);
+      const effectiveWaitMs = Number.isFinite(waitMs) ? waitMs : RUNNER_POLL_WAIT_MS;
+      const deadline = Date.now() + effectiveWaitMs;
       let ack = input.ack;
-      while (true) {
-        const authExit = await Effect.runPromiseExit(
-          authenticateRunnerTokenEffect({ token: input.token, env, touch: false })
+      let auth: { readonly orgId: string; readonly runner: RunnerRecord } | null = null;
+      let lastAuthAt = 0;
+
+      const deliverPendingWipeIfPresent = async (): Promise<readonly QueuedCommand[] | null> => {
+        const pendingWipe = await Effect.runPromise(
+          authenticatePendingOrgWipeTokenEffect({ token: input.token, env })
         );
-        if (authExit._tag === "Failure") {
-          const pendingWipe = await Effect.runPromise(
-            authenticatePendingOrgWipeTokenEffect({ token: input.token, env })
+        if (!pendingWipe) return null;
+        // Review Fix 2: NEVER clear a pending wipe from numeric `ack` (an online runner
+        // may already have ack = 40!). Clear ONLY when exact `wipedCommandId` matches above.
+        const deliveredSeq = Math.max((ack ?? 0) + 1, pendingWipe.seq);
+        return [
+          {
+            seq: deliveredSeq,
+            commandId: pendingWipe.commandId,
+            sessionId: pendingWipe.envelope.sessionId,
+            createdAt: pendingWipe.createdAt,
+            expiresAt: "9999-12-31T00:00:00.000Z",
+            persist: true,
+            envelope: { ...pendingWipe.envelope, seq: deliveredSeq },
+          },
+        ];
+      };
+
+      while (true) {
+        const nowMs = Date.now();
+        if (!auth || nowMs - lastAuthAt >= RUNNER_POLL_REAUTH_INTERVAL_MS) {
+          const authExit = await Effect.runPromiseExit(
+            authenticateRunnerTokenEffect({ token: input.token, env, touch: false })
           );
-          if (pendingWipe) {
-            // Review Fix 2: NEVER clear a pending wipe from numeric `ack` (an online runner
-            // may already have ack = 40!). Clear ONLY when exact `wipedCommandId` matches above.
-            const deliveredSeq = Math.max((ack ?? 0) + 1, pendingWipe.seq);
-            return [
-              {
-                seq: deliveredSeq,
-                commandId: pendingWipe.commandId,
-                sessionId: pendingWipe.envelope.sessionId,
-                createdAt: pendingWipe.createdAt,
-                expiresAt: "9999-12-31T00:00:00.000Z",
-                persist: true,
-                envelope: { ...pendingWipe.envelope, seq: deliveredSeq },
-              },
-            ];
+          if (authExit._tag === "Failure") {
+            const wipeCommands = await deliverPendingWipeIfPresent();
+            if (wipeCommands) return wipeCommands;
+            throw runnerAuthFailure(firstEffectFailureError(authExit.cause));
           }
-          throw runnerAuthFailure(firstEffectFailureError(authExit.cause));
+          auth = authExit.value;
+          lastAuthAt = nowMs;
         }
-        const auth = authExit.value;
         const { commands, hasActiveTerminal } = await Effect.runPromise(
           acknowledgeAndListRunnerCommandsWithStateEffect({
             orgId: auth.orgId,
@@ -1552,26 +1584,36 @@ export const waitForRunnerCommandsEffect = (input: {
         );
         ack = null;
         if (commands.length > 0 || Date.now() >= deadline) {
-          const touchExit = await Effect.runPromiseExit(
-            authenticateRunnerTokenEffect({ token: input.token, env, touch: true })
+          const lastSeenMs = auth.runner.lastSeenAt ? Date.parse(auth.runner.lastSeenAt) : 0;
+          const needsTouch =
+            !Number.isFinite(lastSeenMs) ||
+            Date.now() - lastSeenMs >= RUNNER_LAST_SEEN_TOUCH_INTERVAL_MS;
+          const finishAuthExit = await Effect.runPromiseExit(
+            authenticateRunnerTokenEffect({ token: input.token, env, touch: needsTouch })
           );
-          if (touchExit._tag === "Failure") {
-            throw runnerAuthFailure(firstEffectFailureError(touchExit.cause));
+          if (finishAuthExit._tag === "Failure") {
+            const wipeCommands = await deliverPendingWipeIfPresent();
+            if (wipeCommands) return wipeCommands;
+            throw runnerAuthFailure(firstEffectFailureError(finishAuthExit.cause));
           }
-          const { drainHostedQueuedPromptsForRunnerEffect } =
-            await import("@/lib/managed/live/agent-chat-turn/hosted-runner-turn");
-          await Effect.runPromise(
-            drainHostedQueuedPromptsForRunnerEffect({
-              orgId: touchExit.value.orgId,
-              runnerId: touchExit.value.runner.id,
-              env,
-            })
-          ).catch(() => undefined);
+          if (commands.length > 0 || needsTouch) {
+            const { drainHostedQueuedPromptsForRunnerEffect } =
+              await import("@/lib/managed/live/agent-chat-turn/hosted-runner-turn");
+            await Effect.runPromise(
+              drainHostedQueuedPromptsForRunnerEffect({
+                orgId: finishAuthExit.value.orgId,
+                runnerId: finishAuthExit.value.runner.id,
+                env,
+              })
+            ).catch(() => undefined);
+          }
           return commands;
         }
         const delayMs = runnerPollIntervalMs(hasActiveTerminal);
         input.onPollDelay?.(delayMs);
-        await sleep(delayMs);
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) continue;
+        await sleep(Math.min(delayMs, remainingMs));
       }
     },
     catch: (cause) => (cause instanceof RunnerChannelError ? cause : runnerAuthFailure(cause)),
@@ -1633,6 +1675,7 @@ export const applyRunnerEventsEffect = (input: {
         )
       );
       if (!sessionBoundToRunner(session, input.runner)) {
+        recordCrossOrgRefusalMetric("runner");
         return yield* Effect.fail(
           new RunnerChannelError({ status: 403, body: { error: "Forbidden" } })
         );

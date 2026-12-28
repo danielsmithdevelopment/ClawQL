@@ -11,6 +11,8 @@
 import { createRequire } from "node:module";
 import { Effect } from "effect";
 
+import { renderLaunchPrometheusMetrics } from "../observability/launch-metrics.js";
+
 const requireProm = createRequire(import.meta.url);
 
 type PromClient = typeof import("prom-client");
@@ -262,8 +264,12 @@ export function httpMetricsEnabledForHttp(): boolean {
 
 async function renderPrometheusMetricsImpl(): Promise<{ body: string; contentType: string }> {
   const { registry } = ensureLiveRegistry();
-  const body = await registry.metrics();
-  return { body, contentType: registry.contentType };
+  const [nativeBody, launch] = await Promise.all([
+    registry.metrics(),
+    renderLaunchPrometheusMetrics(),
+  ]);
+  const combined = [nativeBody.trimEnd(), launch.body.trimEnd()].filter(Boolean).join("\n") + "\n";
+  return { body: combined, contentType: registry.contentType };
 }
 
 export function renderPrometheusMetricsEffect(): Effect.Effect<

@@ -18,6 +18,7 @@
  *   without heartbeat) as failed, sweeps expired (>24h) archives & leftover
  *   `*.tmp-*` files across all companies hourly (`ensureOrgExportCleanupSweeperStarted`).
  */
+import { recordCrossOrgRefusalMetric } from "clawql-api";
 import {
   createCipheriv,
   createDecipheriv,
@@ -3129,6 +3130,9 @@ export const getOrgExportJobEffect = (input: {
       catch: () => new OrgExportError("failed to read export job", 500, "export_read_failed"),
     });
     if (!job || job.orgId !== orgId) {
+      if (job && job.orgId !== orgId) {
+        recordCrossOrgRefusalMetric("export");
+      }
       return yield* Effect.fail(new OrgExportError("Export not found", 404, "export_not_found"));
     }
     if (job.requestedByUserId !== input.session.userId) {

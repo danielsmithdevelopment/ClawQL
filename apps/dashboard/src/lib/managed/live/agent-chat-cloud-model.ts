@@ -3,6 +3,7 @@
  * Each org uses its own vault key. The key is passed into the adapter config
  * and is never written to process.env, the journal, logs, or error text.
  */
+import { recordAgentTurnMetric } from "clawql-api";
 import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import {
   createAnthropicAdapter,
@@ -1161,6 +1162,10 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
           secrets: [orgKey.key],
           timedOut: idle.idleTimedOut(),
         });
+        recordAgentTurnMetric({
+          turnType: "cloud_model",
+          outcome: idle.idleTimedOut() ? "timeout" : "error",
+        });
         const blocked = {
           ...appendAgentChatActivity(
             appendAgentChatMessage(current, "system", reason),
@@ -1191,6 +1196,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
     }).pipe(Effect.orElseSucceed(() => undefined));
 
     if (userStopped) {
+      recordAgentTurnMetric({ turnType: "cloud_model", outcome: "cancelled" });
       const stoppedSession = {
         ...appendAgentChatActivity(
           appendAgentChatMessage(
@@ -1225,6 +1231,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
     }
 
     if (!reply) {
+      recordAgentTurnMetric({ turnType: "cloud_model", outcome: "error" });
       endLiveTurn(session.id);
       yield* clearCloudTurnSignalEffect({
         orgId: input.orgId,
@@ -1301,6 +1308,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       try: () => saveSession(input.orgId, input.env, finished),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    recordAgentTurnMetric({ turnType: "cloud_model", outcome: "ok" });
     return yield* Effect.promise(() =>
       recordAgentChatUsageOrNote({
         orgId: input.orgId,
