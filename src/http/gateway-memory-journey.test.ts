@@ -5,7 +5,7 @@
  */
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -429,6 +429,46 @@ describe("memory through a real gateway", { timeout: 60_000 }, () => {
         ]),
       ].sort()
     );
+  });
+
+  it("MEM-11: text imported from outside is labeled untrusted, and reading it blocks a later write", async () => {
+    const path = "Memory/drive/supplier-terms.md";
+    // Importing needs an approval of its own, so it runs with approvals off.
+    await gateway.stop();
+    gateway = await startGateway(home, {
+      CLAWQL_EXTERNAL_INGEST: "1",
+      CLAWQL_OPERATION_RISK_ENFORCE: "0",
+    });
+    const imported = await call(keyA, "ingest_external_knowledge", {
+      source: "markdown",
+      dryRun: false,
+      documents: [{ path, markdown: "# Supplier terms\n\nThe supplier discount is driveword." }],
+    });
+    expect(JSON.parse(imported), imported).toMatchObject({ ok: true });
+    await gateway.stop();
+    gateway = await startGateway(home);
+    const outcome = await withClient(keyA, async (client) => {
+      const run = async (name: string, args: Record<string, unknown>) => {
+        const out = (await client.callTool({ name, arguments: args })) as {
+          content: { text?: string }[];
+        };
+        return out.content.map((part) => part.text ?? "").join("\n");
+      };
+      const before = await run("memory_ingest", { title: "Before reading", insights: "clean" });
+      const read = await run("memory_recall", { query: "supplier discount", sources: ["vault"] });
+      const after = await run("memory_ingest", { title: "After reading", insights: "copied" });
+      return { before, read, after };
+    });
+    expect(JSON.parse(outcome.before)).toMatchObject({ ok: true });
+    const note = await readFile(join(home, "orgs", ORG_A, path), "utf8");
+    expect(note).toContain('ifc_labels: ["source:untrusted-external"]');
+    expect(note).toContain("clawql-tainted");
+    expect(outcome.read).toContain("driveword");
+    expect(outcome.read).toContain("source:untrusted-external");
+    expect(JSON.parse(outcome.after), outcome.after).toMatchObject({
+      ok: false,
+      mechanism: "untrusted_read_taint",
+    });
   });
 
   it("hides a private note's title from another member's @-mentions", async () => {
