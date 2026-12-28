@@ -15,8 +15,9 @@ export async function isDeletedOrg(
 ): Promise<boolean> {
   if (await getOrg(orgId, env)) return false;
   return Effect.runPromise(
-    AccountDeletionJobStoreService.use((jobs) => jobs.wasOrgDeleted(orgId)).pipe(
-      Effect.provide(accountDeletionJobStoreLiveLayer(env))
-    )
+    Effect.gen(function* () {
+      const jobs = yield* AccountDeletionJobStoreService;
+      return yield* jobs.wasOrgDeleted(orgId);
+    }).pipe(Effect.provide(accountDeletionJobStoreLiveLayer(env)))
   );
 }
