@@ -5,6 +5,7 @@
  */
 
 import type { Request, Response } from "express";
+import { recordCrossOrgRefusalMetric } from "clawql-api";
 import {
   ingestArchiveUpload,
   ArchiveError,
@@ -120,12 +121,11 @@ export async function handleIdpArchiveUploadRequest(req: Request, res: Response)
     });
   } catch (err: unknown) {
     if (err instanceof ArchiveError) {
-      const status =
-        err.code === "too_large"
-          ? 413
-          : err.code === "org_required" || err.code === "org_invalid"
-            ? 403
-            : 400;
+      const isCrossOrg = err.code === "org_required" || err.code === "org_invalid";
+      if (isCrossOrg) {
+        recordCrossOrgRefusalMetric("gateway");
+      }
+      const status = err.code === "too_large" ? 413 : isCrossOrg ? 403 : 400;
       res.status(status).json({ ok: false, error: err.message, code: err.code });
       return;
     }

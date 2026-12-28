@@ -45,6 +45,9 @@ dashboard:
     supabaseAnonKeyExistingSecret:
       name: clawql-dashboard-hosted
       key: supabaseAnonKey
+    rateLimitHmacSecretExistingSecret:
+      name: clawql-dashboard-hosted
+      key: rateLimitHmacSecret
     natsExistingSecret:
       name: clawql-dashboard-hosted
       userKey: natsUser
@@ -54,6 +57,9 @@ dashboard:
     erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
     erasureTombstonesExistingClaim: clawql-erasure-tombstones
     erasureTombstonesClaimAccessMode: ReadWriteMany
+wormPostgresUrlExistingSecret:
+  name: clawql-dashboard-hosted
+  key: wormPostgresUrl
 # Same identity as the console so 0600 CLAWQL_HOME files stay readable.
 podSecurityContext:
   runAsUser: 1000

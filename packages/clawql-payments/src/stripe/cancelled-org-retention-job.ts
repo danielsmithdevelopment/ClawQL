@@ -5,10 +5,10 @@
 import { Effect } from "effect";
 import { billingRulesEnabled } from "../credits/config.js";
 import {
-  creditsInviteEmailFrom,
-  creditsInviteEmailProvider,
-  isCreditsInviteEmailDryRun,
-} from "../credits/invite-email.js";
+  buildTransactionalEmail,
+  isTransactionalEmailDryRun,
+  transactionalEmailProvider,
+} from "../credits/transactional-email.js";
 import {
   runCancelledOrgRetention,
   type CancelledOrgRetentionResult,
@@ -28,35 +28,42 @@ export async function sendCancelledOrgRetentionEmail(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = globalThis.fetch
 ): Promise<{ ok: boolean; error?: string }> {
-  const toEmail = input.toEmail.trim();
+  const toEmail = input.toEmail.trim().toLowerCase();
   if (!toEmail) return { ok: false, error: "no billing admin email" };
-  if (isCreditsInviteEmailDryRun(env)) {
+  if (isTransactionalEmailDryRun(env)) {
     return { ok: false, error: "email dry-run is on; reminder was not sent" };
   }
-  const provider = creditsInviteEmailProvider(env);
+  const provider = transactionalEmailProvider(env);
   if (provider === "dry-run") {
     return { ok: false, error: "no live email provider configured" };
   }
-  const from = creditsInviteEmailFrom(env);
   const deletionDate = new Date(input.deletionAtUnix * 1000).toISOString().slice(0, 10);
-  const subject = `Ontologiql organization data will be deleted on ${deletionDate}`;
-  const text = [
-    `This is the day ${input.day} reminder for organization ${input.orgId}.`,
-    `Paid access has ended. The organization is read-only. Export stays available.`,
-    `If you do not pay again, the organization will be deleted on ${deletionDate}.`,
-  ].join("\n");
+  const payload = buildTransactionalEmail(
+    {
+      kind: "deletion",
+      toEmail,
+      orgId: input.orgId,
+      stage: "reminder",
+      day: input.day,
+      deletionDate,
+    },
+    env
+  );
+  const { from, subject, text, html } = payload;
 
   try {
     if (provider === "webhook") {
-      const url = env.CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_URL?.trim();
+      const url =
+        env.CLAWQL_EMAIL_WEBHOOK_URL?.trim() || env.CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_URL?.trim();
       if (!url) return { ok: false, error: "CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_URL not set" };
+      const webhookToken =
+        env.CLAWQL_EMAIL_WEBHOOK_TOKEN?.trim() ||
+        env.CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_TOKEN?.trim();
       const res = await fetchImpl(url, {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          ...(env.CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_TOKEN?.trim()
-            ? { authorization: `Bearer ${env.CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_TOKEN.trim()}` }
-            : {}),
+          ...(webhookToken ? { authorization: `Bearer ${webhookToken}` } : {}),
         },
         body: JSON.stringify({
           type: "billing.cancelled_org.reminder",
@@ -64,6 +71,7 @@ export async function sendCancelledOrgRetentionEmail(
           from,
           subject,
           text,
+          html,
           meta: { orgId: input.orgId, day: input.day, deletionAtUnix: input.deletionAtUnix },
         }),
       });
@@ -71,7 +79,9 @@ export async function sendCancelledOrgRetentionEmail(
       return { ok: true };
     }
     if (provider === "resend") {
-      const apiKey = env.CLAWQL_CREDITS_INVITE_EMAIL_RESEND_API_KEY?.trim();
+      const apiKey =
+        env.CLAWQL_EMAIL_RESEND_API_KEY?.trim() ||
+        env.CLAWQL_CREDITS_INVITE_EMAIL_RESEND_API_KEY?.trim();
       if (!apiKey)
         return { ok: false, error: "CLAWQL_CREDITS_INVITE_EMAIL_RESEND_API_KEY not set" };
       const res = await fetchImpl("https://api.resend.com/emails", {
@@ -80,7 +90,7 @@ export async function sendCancelledOrgRetentionEmail(
           authorization: `Bearer ${apiKey}`,
           "content-type": "application/json",
         },
-        body: JSON.stringify({ from, to: [toEmail], subject, text }),
+        body: JSON.stringify({ from, to: [toEmail], subject, text, html }),
       });
       if (!res.ok) return { ok: false, error: `resend HTTP ${res.status}` };
       return { ok: true };

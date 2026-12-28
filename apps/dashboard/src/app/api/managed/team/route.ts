@@ -196,29 +196,42 @@ export async function POST(req: Request) {
     return NextResponse.json(result);
   } catch (cause: unknown) {
     const msg = cause instanceof Error ? cause.message : String(cause);
-    const reason = msg.includes("already_invited")
-      ? "already_invited"
-      : msg.includes("already_member")
-        ? "already_member"
-        : msg.includes("seat limit")
-          ? "seat_limit"
-          : msg.includes("not_billing_admin")
-            ? "not_billing_admin"
-            : msg.includes("higher than inviter")
-              ? "role_ceiling"
-              : msg.includes("orgId required")
-                ? "org_required"
-                : msg.includes("required")
-                  ? "acceptance_required"
-                  : "invite_failed";
-    if (reason === "invite_failed") {
+    const reason = msg.includes("email_send_failed")
+      ? "email_send_failed"
+      : msg.includes("disposable_email_blocked")
+        ? "disposable_email_blocked"
+        : msg.includes("invite_spam_limit")
+          ? "invite_spam_limit"
+          : msg.includes("already_invited")
+            ? "already_invited"
+            : msg.includes("already_member")
+              ? "already_member"
+              : msg.includes("seat limit")
+                ? "seat_limit"
+                : msg.includes("not_billing_admin")
+                  ? "not_billing_admin"
+                  : msg.includes("higher than inviter")
+                    ? "role_ceiling"
+                    : msg.includes("orgId required")
+                      ? "org_required"
+                      : msg.includes("required")
+                        ? "acceptance_required"
+                        : "invite_failed";
+    if (reason === "invite_failed" || reason === "email_send_failed") {
       captureManagedServerError(cause, {
         route: "/api/managed/team",
         method: "POST",
         orgId: auth.session.orgId,
       });
     }
-    const status = reason === "not_billing_admin" ? 403 : 400;
+    const status =
+      reason === "not_billing_admin"
+        ? 403
+        : reason === "invite_spam_limit"
+          ? 429
+          : reason === "email_send_failed"
+            ? 502
+            : 400;
     return NextResponse.json({ error: reason, detail: msg }, { status });
   }
 }

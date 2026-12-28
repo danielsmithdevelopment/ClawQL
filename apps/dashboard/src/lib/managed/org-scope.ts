@@ -3,6 +3,7 @@
  * Client-supplied `orgId` (body/query) must match the session/env org or the request is rejected —
  * classic IDOR / tenant-spoof guard for live-shaped routes.
  */
+import { recordCrossOrgRefusalMetric, type LaunchCrossOrgSurface } from "clawql-api";
 import { Context, Data, Effect, Layer } from "effect";
 
 import { managedOrgId } from "@/lib/managed/data-source";
@@ -17,6 +18,8 @@ export type ResolveTrustedOrgInput = {
   readonly sessionOrgId: string;
   /** Optional client-claimed org from body or query — rejected when it differs. */
   readonly clientOrgId?: string | null;
+  /** Telemetry surface label for cross-org refusal metrics. */
+  readonly surface?: LaunchCrossOrgSurface;
   readonly env?: NodeJS.ProcessEnv;
 };
 
@@ -41,6 +44,7 @@ export const resolveTrustedOrgIdEffect = (
     }
     const claimed = input.clientOrgId?.trim();
     if (claimed && claimed !== trusted) {
+      recordCrossOrgRefusalMetric(input.surface ?? "console");
       return yield* Effect.fail(
         new OrgScopeError({
           reason: "org_spoof",
@@ -60,6 +64,38 @@ export const isOrgSpoofAttempt = (input: {
   if (!claimed) return false;
   return claimed !== input.trustedOrgId.trim();
 };
+
+/**
+ * Enforce org-scope guard on client-supplied `?orgId=`, `x-clawql-org-id`, or body `orgId`.
+ * Records `clawql_cross_org_refusals_total{surface}` and returns a 403 Response on mismatch.
+ */
+export function refuseCrossOrgRequestParam(input: {
+  readonly req: Request;
+  readonly trustedOrgId: string;
+  readonly surface: LaunchCrossOrgSurface;
+  readonly bodyOrgId?: unknown;
+}): Response | null {
+  const trusted = input.trustedOrgId.trim();
+  if (!trusted) return null;
+  const url = new URL(input.req.url);
+  const candidates = [
+    url.searchParams.get("orgId"),
+    url.searchParams.get("org_id"),
+    input.req.headers.get("x-clawql-org-id"),
+    typeof input.bodyOrgId === "string" ? input.bodyOrgId : null,
+  ];
+  for (const raw of candidates) {
+    const claimed = raw?.trim();
+    if (claimed && claimed !== trusted) {
+      recordCrossOrgRefusalMetric(input.surface);
+      return Response.json(
+        { error: "Cross-organization access refused", code: "org_mismatch" },
+        { status: 403, headers: { "cache-control": "no-store" } }
+      );
+    }
+  }
+  return null;
+}
 
 export const CLAWQL_ORG_SCOPE_TAG = "clawql/ManagedOrgScope" as const;
 

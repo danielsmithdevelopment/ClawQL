@@ -6,7 +6,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { access } from "node:fs/promises";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import {
@@ -199,8 +199,11 @@ export const resolveAgentChatRepoBaseDirEffect = (input: {
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 };
 
-async function readRegistry(path: string, env: NodeJS.ProcessEnv): Promise<RegistryFile> {
-  const parsed = await readJsonObjectFile(path);
+function parseRegistry(
+  parsed: Record<string, unknown> | null,
+  path: string,
+  env: NodeJS.ProcessEnv
+): RegistryFile {
   if (!parsed) return emptyRegistry();
   if (parsed.version !== AGENT_CHAT_REPO_REGISTRY_VERSION || !Array.isArray(parsed.repositories)) {
     throw new Error(`corrupt repository registry: ${path}`);
@@ -213,8 +216,26 @@ async function readRegistry(path: string, env: NodeJS.ProcessEnv): Promise<Regis
   };
 }
 
-async function writeRegistry(path: string, file: RegistryFile): Promise<void> {
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+async function readRegistry(path: string, env: NodeJS.ProcessEnv): Promise<RegistryFile> {
+  return parseRegistry(await readJsonObjectFile(path, env), path, env);
+}
+
+async function mutateRegistry<T>(
+  path: string,
+  env: NodeJS.ProcessEnv,
+  change: (file: RegistryFile) => { readonly file: RegistryFile; readonly result: T }
+): Promise<T> {
+  let result!: T;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const out = change(parseRegistry(current, path, env));
+      result = out.result;
+      return out.file as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return result;
 }
 
 export const listAgentChatRegisteredRepositoriesEffect = (input: {
@@ -274,65 +295,66 @@ export const addAgentChatRegisteredRepositoryEffect = (input: {
       orgId: input.orgId,
       env,
     });
-    const file = yield* Effect.tryPromise({
-      try: () => readRegistry(path, env),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    const existing = file.repositories.find(
-      (row) => row.fullName.toLowerCase() === binding.fullName.toLowerCase()
-    );
-    if (existing) {
-      if (existing.defaultRef !== binding.ref) {
-        const next: AgentChatRegisteredRepository = {
-          ...existing,
-          defaultRef: binding.ref,
-        };
-        const repositories = file.repositories.map((row) => (row.id === existing.id ? next : row));
-        yield* Effect.tryPromise({
-          try: () => writeRegistry(path, { ...file, repositories }),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        });
-        return next;
-      }
-      return existing;
-    }
     const host = allowedAgentChatGitHosts(env)[0] ?? "github.com";
     // Touch derive so host allowlist stays the single source of truth for clone URL shape.
     void deriveHttpsCloneUrl(binding.owner, binding.name, env);
-    const created: AgentChatRegisteredRepository = {
-      id: newRepositoryId(),
-      fullName: binding.fullName,
-      owner: binding.owner,
-      name: binding.name,
-      host,
-      defaultRef: binding.ref,
-      addedBy: input.actor.trim() || "unknown",
-      addedAt: new Date().toISOString(),
-      baseState: emptyBaseState(),
-      setupCommand: null,
-      checkCommand: null,
-      includePaths: [],
-      startCommand: null,
-      mcpServers: [],
-      skillPaths: [],
-      skillAllowlist: [],
-    };
-    yield* Effect.tryPromise({
+    const outcome = yield* Effect.tryPromise({
       try: () =>
-        writeRegistry(path, {
-          ...file,
-          repositories: [...file.repositories, created],
+        mutateRegistry(path, env, (file) => {
+          const existing = file.repositories.find(
+            (row) => row.fullName.toLowerCase() === binding.fullName.toLowerCase()
+          );
+          if (existing) {
+            if (existing.defaultRef !== binding.ref) {
+              const next: AgentChatRegisteredRepository = {
+                ...existing,
+                defaultRef: binding.ref,
+              };
+              const repositories = file.repositories.map((row) =>
+                row.id === existing.id ? next : row
+              );
+              return {
+                file: { ...file, repositories },
+                result: { repo: next, created: false },
+              };
+            }
+            return { file, result: { repo: existing, created: false } };
+          }
+          const created: AgentChatRegisteredRepository = {
+            id: newRepositoryId(),
+            fullName: binding.fullName,
+            owner: binding.owner,
+            name: binding.name,
+            host,
+            defaultRef: binding.ref,
+            addedBy: input.actor.trim() || "unknown",
+            addedAt: new Date().toISOString(),
+            baseState: emptyBaseState(),
+            setupCommand: null,
+            checkCommand: null,
+            includePaths: [],
+            startCommand: null,
+            mcpServers: [],
+            skillPaths: [],
+            skillAllowlist: [],
+          };
+          return {
+            file: { ...file, repositories: [...file.repositories, created] },
+            result: { repo: created, created: true },
+          };
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.actor,
-      action: "agent_chat.repository.add",
-      outcome: `Registered ${created.fullName}`,
-      tone: "ok",
-    }).pipe(Effect.ignore);
-    return created;
+    if (outcome.created) {
+      yield* appendManagedAuditRuntimeEffect({
+        orgId: input.orgId,
+        actor: input.actor,
+        action: "agent_chat.repository.add",
+        outcome: `Registered ${outcome.repo.fullName}`,
+        tone: "ok",
+      }).pipe(Effect.ignore);
+    }
+    return outcome.repo;
   });
 
 export type RemoveAgentChatRegisteredRepositoryResult = {
@@ -364,19 +386,20 @@ export const removeAgentChatRegisteredRepositoryEffect = (input: {
       orgId: input.orgId,
       env,
     });
-    const file = yield* Effect.tryPromise({
-      try: () => readRegistry(path, env),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    const existing = file.repositories.find((row) => row.id === input.repositoryId);
-    if (!existing) {
-      return yield* Effect.fail(new Error("Repository not found in registry"));
-    }
-    yield* Effect.tryPromise({
+    const existing = yield* Effect.tryPromise({
       try: () =>
-        writeRegistry(path, {
-          ...file,
-          repositories: file.repositories.filter((row) => row.id !== input.repositoryId),
+        mutateRegistry(path, env, (file) => {
+          const found = file.repositories.find((row) => row.id === input.repositoryId);
+          if (!found) {
+            throw new Error("Repository not found in registry");
+          }
+          return {
+            file: {
+              ...file,
+              repositories: file.repositories.filter((row) => row.id !== input.repositoryId),
+            },
+            result: found,
+          };
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
@@ -455,36 +478,37 @@ export const updateAgentChatRepositoryCommandsEffect = (input: {
       orgId: input.orgId,
       env,
     });
-    const file = yield* Effect.tryPromise({
-      try: () => readRegistry(path, env),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    const existing = file.repositories.find((row) => row.id === input.repositoryId);
-    if (!existing) {
-      return yield* Effect.fail(new Error("Repository not found in registry"));
-    }
-    const next: AgentChatRegisteredRepository = {
-      ...existing,
-      setupCommand:
-        input.setupCommand === undefined
-          ? existing.setupCommand
-          : normalizeStoredCommand(input.setupCommand),
-      checkCommand:
-        input.checkCommand === undefined
-          ? existing.checkCommand
-          : normalizeStoredCommand(input.checkCommand),
-      startCommand:
-        input.startCommand === undefined
-          ? existing.startCommand
-          : normalizeStoredCommand(input.startCommand),
-    };
-    yield* Effect.tryPromise({
+    const next = yield* Effect.tryPromise({
       try: () =>
-        writeRegistry(path, {
-          ...file,
-          repositories: file.repositories.map((row) =>
-            row.id === input.repositoryId ? next : row
-          ),
+        mutateRegistry(path, env, (file) => {
+          const existing = file.repositories.find((row) => row.id === input.repositoryId);
+          if (!existing) {
+            throw new Error("Repository not found in registry");
+          }
+          const updated: AgentChatRegisteredRepository = {
+            ...existing,
+            setupCommand:
+              input.setupCommand === undefined
+                ? existing.setupCommand
+                : normalizeStoredCommand(input.setupCommand),
+            checkCommand:
+              input.checkCommand === undefined
+                ? existing.checkCommand
+                : normalizeStoredCommand(input.checkCommand),
+            startCommand:
+              input.startCommand === undefined
+                ? existing.startCommand
+                : normalizeStoredCommand(input.startCommand),
+          };
+          return {
+            file: {
+              ...file,
+              repositories: file.repositories.map((row) =>
+                row.id === input.repositoryId ? updated : row
+              ),
+            },
+            result: updated,
+          };
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
@@ -492,7 +516,7 @@ export const updateAgentChatRepositoryCommandsEffect = (input: {
       orgId: input.orgId,
       actor: input.actor,
       action: "agent_chat.repository.commands",
-      outcome: `Stored commands for ${existing.fullName}`,
+      outcome: `Stored commands for ${next.fullName}`,
       tone: "ok",
     }).pipe(Effect.ignore);
     return next;
@@ -518,25 +542,26 @@ export const updateAgentChatRepositoryIncludePathsEffect = (input: {
       orgId: input.orgId,
       env,
     });
-    const file = yield* Effect.tryPromise({
-      try: () => readRegistry(path, env),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    const existing = file.repositories.find((row) => row.id === input.repositoryId);
-    if (!existing) {
-      return yield* Effect.fail(new Error("Repository not found in registry"));
-    }
-    const next: AgentChatRegisteredRepository = {
-      ...existing,
-      includePaths,
-    };
-    yield* Effect.tryPromise({
+    const next = yield* Effect.tryPromise({
       try: () =>
-        writeRegistry(path, {
-          ...file,
-          repositories: file.repositories.map((row) =>
-            row.id === input.repositoryId ? next : row
-          ),
+        mutateRegistry(path, env, (file) => {
+          const existing = file.repositories.find((row) => row.id === input.repositoryId);
+          if (!existing) {
+            throw new Error("Repository not found in registry");
+          }
+          const updated: AgentChatRegisteredRepository = {
+            ...existing,
+            includePaths,
+          };
+          return {
+            file: {
+              ...file,
+              repositories: file.repositories.map((row) =>
+                row.id === input.repositoryId ? updated : row
+              ),
+            },
+            result: updated,
+          };
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
@@ -544,7 +569,7 @@ export const updateAgentChatRepositoryIncludePathsEffect = (input: {
       orgId: input.orgId,
       actor: input.actor,
       action: "agent_chat.repository.include_paths",
-      outcome: `Stored ${includePaths.length} include path(s) for ${existing.fullName}`,
+      outcome: `Stored ${includePaths.length} include path(s) for ${next.fullName}`,
       tone: "ok",
     }).pipe(Effect.ignore);
     return next;
@@ -565,29 +590,29 @@ export const updateAgentChatRepositoryBaseStateEffect = (input: {
       orgId: input.orgId,
       env,
     });
-    const file = yield* Effect.tryPromise({
-      try: () => readRegistry(path, env),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    const existing = file.repositories.find((row) => row.id === input.repositoryId);
-    if (!existing) {
-      return yield* Effect.fail(new Error("Repository not found in registry"));
-    }
-    const next: AgentChatRegisteredRepository = {
-      ...existing,
-      baseState: input.baseState,
-    };
-    yield* Effect.tryPromise({
+    return yield* Effect.tryPromise({
       try: () =>
-        writeRegistry(path, {
-          ...file,
-          repositories: file.repositories.map((row) =>
-            row.id === input.repositoryId ? next : row
-          ),
+        mutateRegistry(path, env, (file) => {
+          const existing = file.repositories.find((row) => row.id === input.repositoryId);
+          if (!existing) {
+            throw new Error("Repository not found in registry");
+          }
+          const updated: AgentChatRegisteredRepository = {
+            ...existing,
+            baseState: input.baseState,
+          };
+          return {
+            file: {
+              ...file,
+              repositories: file.repositories.map((row) =>
+                row.id === input.repositoryId ? updated : row
+              ),
+            },
+            result: updated,
+          };
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    return next;
   });
 
 export const updateAgentChatRepositoryProjectMcpEffect = (input: {
@@ -608,41 +633,41 @@ export const updateAgentChatRepositoryProjectMcpEffect = (input: {
       orgId: input.orgId,
       env,
     });
-    const file = yield* Effect.tryPromise({
-      try: () => readRegistry(path, env),
+    const parsedInput = yield* Effect.try({
+      try: () => {
+        const mcpServers =
+          input.mcpServers !== undefined
+            ? parseProjectMcpServersInput(input.mcpServers)
+            : undefined;
+        const skillPaths =
+          input.skillPaths !== undefined
+            ? parseSkillPathListInput(input.skillPaths, "skill paths")
+            : undefined;
+        const skillAllowlist =
+          input.skillAllowlist !== undefined
+            ? parseSkillPathListInput(input.skillAllowlist, "skill allowlist paths")
+            : undefined;
+        if (skillAllowlist) {
+          for (const prefix of skillAllowlist) {
+            if (!prefix.startsWith("/")) {
+              throw new Error("Skill allowlist paths must be absolute.");
+            }
+          }
+        }
+        return { mcpServers, skillPaths, skillAllowlist };
+      },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    const existing = file.repositories.find((row) => row.id === input.repositoryId);
+    const existing = yield* Effect.tryPromise({
+      try: async () => {
+        const file = await readRegistry(path, env);
+        return file.repositories.find((row) => row.id === input.repositoryId) ?? null;
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     if (!existing) {
       return yield* Effect.fail(new Error("Repository not found in registry"));
     }
-    let mcpServers = existing.mcpServers;
-    let skillPaths = existing.skillPaths;
-    let skillAllowlist = existing.skillAllowlist;
-    try {
-      if (input.mcpServers !== undefined) {
-        mcpServers = parseProjectMcpServersInput(input.mcpServers);
-      }
-      if (input.skillPaths !== undefined) {
-        skillPaths = parseSkillPathListInput(input.skillPaths, "skill paths");
-      }
-      if (input.skillAllowlist !== undefined) {
-        skillAllowlist = parseSkillPathListInput(input.skillAllowlist, "skill allowlist paths");
-        for (const prefix of skillAllowlist) {
-          if (!prefix.startsWith("/")) {
-            return yield* Effect.fail(new Error("Skill allowlist paths must be absolute."));
-          }
-        }
-      }
-    } catch (cause) {
-      return yield* Effect.fail(cause instanceof Error ? cause : new Error(String(cause)));
-    }
-    const next: AgentChatRegisteredRepository = {
-      ...existing,
-      mcpServers,
-      skillPaths,
-      skillAllowlist,
-    };
     yield* appendManagedAuditChainEntryEffect({
       entry: {
         id: `aud_${randomBytes(8).toString("hex")}`,
@@ -655,15 +680,29 @@ export const updateAgentChatRepositoryProjectMcpEffect = (input: {
       },
       env,
     });
-    yield* Effect.tryPromise({
+    return yield* Effect.tryPromise({
       try: () =>
-        writeRegistry(path, {
-          ...file,
-          repositories: file.repositories.map((row) =>
-            row.id === input.repositoryId ? next : row
-          ),
+        mutateRegistry(path, env, (file) => {
+          const current = file.repositories.find((row) => row.id === input.repositoryId);
+          if (!current) {
+            throw new Error("Repository not found in registry");
+          }
+          const updated: AgentChatRegisteredRepository = {
+            ...current,
+            mcpServers: parsedInput.mcpServers ?? current.mcpServers,
+            skillPaths: parsedInput.skillPaths ?? current.skillPaths,
+            skillAllowlist: parsedInput.skillAllowlist ?? current.skillAllowlist,
+          };
+          return {
+            file: {
+              ...file,
+              repositories: file.repositories.map((row) =>
+                row.id === input.repositoryId ? updated : row
+              ),
+            },
+            result: updated,
+          };
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    return next;
   });

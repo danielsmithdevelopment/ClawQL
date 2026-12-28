@@ -13,6 +13,12 @@
 import { timingSafeEqual } from "node:crypto";
 import type { Express, Request, Response, NextFunction } from "express";
 import { Effect } from "effect";
+import {
+  assertEmailNotDisposableEffect,
+  canonicalAbuseEmailKey,
+  consumeAbuseWindowEffect,
+  EmailAbuseError,
+} from "clawql-auth";
 import { name, UserId } from "clawql-gdp";
 import { runPaymentsEffect } from "../runtime/payments-effect-runtime.js";
 import { isClawqlPlanId } from "../plans/tiers.js";
@@ -118,6 +124,79 @@ function isSelfServeCheckoutEnabled(env: NodeJS.ProcessEnv): boolean {
   return v === "1" || v === "true" || v === "yes" || v === "on";
 }
 
+function parsePositiveLimit(raw: string | undefined, fallback: number): number {
+  if (!raw || !raw.trim()) return fallback;
+  const n = Number.parseInt(raw.trim(), 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * Derive client IP only from the operator-configured `CLAWQL_CLIENT_IP_SOURCE`
+ * (same contract as managed console rate-limit: never trust spoofed headers by default).
+ */
+function trustedClientIpFromExpressReq(req: Request, env: NodeJS.ProcessEnv): string | null {
+  const source = env.CLAWQL_CLIENT_IP_SOURCE?.trim().toLowerCase() ?? "none";
+  if (!source || source === "none") return null;
+  if (source === "cloudflare") {
+    const cf = req.header("cf-connecting-ip")?.trim();
+    return cf ? cf.slice(0, 128) : null;
+  }
+  if (source === "vercel") {
+    const v = req.header("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+    return v ? v.slice(0, 128) : null;
+  }
+  if (source === "real-ip") {
+    const r = req.header("x-real-ip")?.trim();
+    return r ? r.slice(0, 128) : null;
+  }
+  const xffMatch = /^xff:(\d+)$/.exec(source);
+  if (xffMatch) {
+    const trustedCount = Number.parseInt(xffMatch[1]!, 10);
+    const xff = req.header("x-forwarded-for");
+    if (!xff || !Number.isFinite(trustedCount) || trustedCount < 1) return null;
+    const hops = xff
+      .split(",")
+      .map((h) => h.trim())
+      .filter(Boolean);
+    if (hops.length < trustedCount) return null;
+    return hops[hops.length - trustedCount]!.slice(0, 128);
+  }
+  return null;
+}
+
+function enforceCheckoutSignupAbuseGuard(
+  req: Request,
+  ownerEmail: string,
+  env: NodeJS.ProcessEnv
+): Effect.Effect<void, EmailAbuseError> {
+  return Effect.gen(function* () {
+    yield* assertEmailNotDisposableEffect(ownerEmail, env);
+    const windowMs = parsePositiveLimit(env.CLAWQL_SIGNUP_RATE_LIMIT_WINDOW_MS, 60 * 60_000);
+    const ip = trustedClientIpFromExpressReq(req, env);
+    if (ip) {
+      const ipLimit = parsePositiveLimit(env.CLAWQL_SIGNUP_MAX_PER_IP_PER_HOUR, 15);
+      yield* consumeAbuseWindowEffect({
+        scope: "signup",
+        key: `ip:${ip}`,
+        limit: ipLimit,
+        windowMs,
+        env,
+      });
+    }
+    const baseEmail = canonicalAbuseEmailKey(ownerEmail);
+    if (baseEmail) {
+      const emailLimit = parsePositiveLimit(env.CLAWQL_SIGNUP_MAX_PER_EMAIL_PER_HOUR, 5);
+      yield* consumeAbuseWindowEffect({
+        scope: "signup",
+        key: `email:${baseEmail}`,
+        limit: emailLimit,
+        windowMs,
+        env,
+      });
+    }
+  });
+}
+
 function parseCheckoutSessionBody(
   body: unknown,
   env: NodeJS.ProcessEnv = process.env
@@ -141,7 +220,7 @@ function parseCheckoutSessionBody(
     return { error: "plan must be a customer-checkout plan from the price file" };
   }
   const orgName = typeof b.orgName === "string" ? b.orgName.trim() : "";
-  const ownerEmail = typeof b.ownerEmail === "string" ? b.ownerEmail.trim() : "";
+  const ownerEmail = typeof b.ownerEmail === "string" ? b.ownerEmail.trim().toLowerCase() : "";
   const successUrl = typeof b.successUrl === "string" ? b.successUrl.trim() : "";
   const cancelUrl = typeof b.cancelUrl === "string" ? b.cancelUrl.trim() : "";
   const billingReturnUrl =
@@ -314,6 +393,29 @@ export function attachProvisioningRoutes(
       const parsed = parseCheckoutSessionBody(req.body, env);
       if ("error" in parsed) {
         res.status(400).json({ error: parsed.error });
+        return;
+      }
+      const abuseFailure = await Effect.runPromise(
+        enforceCheckoutSignupAbuseGuard(req, parsed.ownerEmail, env).pipe(
+          Effect.match({
+            onFailure: (e) => e,
+            onSuccess: () => null,
+          })
+        )
+      );
+      if (abuseFailure) {
+        if (abuseFailure.code === "signup_rate_limited") {
+          if (abuseFailure.retryAfterSec) {
+            res.setHeader("Retry-After", String(abuseFailure.retryAfterSec));
+          }
+          res.status(429).json({
+            error: abuseFailure.reason,
+            code: "rate_limited",
+            retryAfterSec: abuseFailure.retryAfterSec,
+          });
+          return;
+        }
+        res.status(400).json({ error: abuseFailure.reason, code: abuseFailure.code });
         return;
       }
       try {

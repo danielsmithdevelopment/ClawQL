@@ -3,9 +3,19 @@
  * Durable under Dashboard/agent-checkpoints/<sessionId>/<ckptId>.json.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
 
+import {
+  deletePostgresJsonObjectsByPrefix,
+  orgIdFromStatePath,
+  readJsonObjectFile,
+  relativeStatePath,
+  resolveStateHome,
+  stateDatabaseUrl,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -101,10 +111,7 @@ export const persistRunnerHostedCheckpointEffect = (input: {
     };
     const path = join(dir, `${checkpoint.id}.json`);
     yield* Effect.tryPromise({
-      try: async () => {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(path, `${JSON.stringify(checkpoint, null, 2)}\n`, "utf8");
-      },
+      try: () => writeJsonObjectFileAtomic(path, checkpoint, { mode: 0o600, env: input.env }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return checkpoint;
@@ -143,10 +150,7 @@ export const persistAgentChatCheckpointEffect = (input: {
     };
     const path = join(dir, `${checkpoint.id}.json`);
     yield* Effect.tryPromise({
-      try: async () => {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(path, `${JSON.stringify(checkpoint, null, 2)}\n`, "utf8");
-      },
+      try: () => writeJsonObjectFileAtomic(path, checkpoint, { mode: 0o600, env: input.env }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return checkpoint;
@@ -172,9 +176,8 @@ export const getAgentChatCheckpointEffect = (input: {
     return yield* Effect.tryPromise({
       try: async () => {
         try {
-          const raw = await readFile(path, "utf8");
-          const parsed = JSON.parse(raw) as AgentChatCheckpoint;
-          if (parsed.sessionId !== input.sessionId || parsed.id !== id) return null;
+          const parsed = (await readJsonObjectFile(path, input.env)) as AgentChatCheckpoint | null;
+          if (!parsed || parsed.sessionId !== input.sessionId || parsed.id !== id) return null;
           return parsed;
         } catch {
           return null;
@@ -207,9 +210,11 @@ export const listAgentChatCheckpointsEffect = (input: {
         for (const name of names) {
           if (!name.endsWith(".json") || !name.startsWith("ckpt_")) continue;
           try {
-            const raw = await readFile(join(dir, name), "utf8");
-            const parsed = JSON.parse(raw) as AgentChatCheckpoint;
-            if (parsed.sessionId === input.sessionId && parsed.id) out.push(parsed);
+            const parsed = (await readJsonObjectFile(
+              join(dir, name),
+              input.env
+            )) as AgentChatCheckpoint | null;
+            if (parsed && parsed.sessionId === input.sessionId && parsed.id) out.push(parsed);
           } catch {
             /* skip corrupt */
           }
@@ -250,17 +255,54 @@ export const markAgentChatCheckpointsUnrevertibleEffect = (input: {
     for (const row of listed) {
       if (allow && !allow.has(row.id)) continue;
       if (!row.beforeGitRef && row.unrevertibleReason) continue;
-      const next: AgentChatCheckpoint = {
-        ...row,
-        beforeGitRef: null,
-        unrevertibleReason: reason,
-      };
       yield* Effect.tryPromise({
         try: () =>
-          writeFile(join(dir, `${row.id}.json`), `${JSON.stringify(next, null, 2)}\n`, "utf8"),
+          updateJsonObject(
+            join(dir, `${row.id}.json`),
+            (current) => ({
+              ...(current ?? (row as unknown as Record<string, unknown>)),
+              beforeGitRef: null,
+              unrevertibleReason: reason,
+            }),
+            input.env
+          ),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
       marked.push(row.id);
     }
     return marked;
+  });
+
+/**
+ * Permanently delete `Dashboard/agent-checkpoints/<sessionId>/*` on disk and
+ * any matching Postgres `clawql_state` rows when Postgres state is active (T35 Decision 8).
+ */
+export const deleteAgentChatCheckpointsForSessionEffect = (input: {
+  readonly orgId?: string | null;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const dir = yield* resolveCheckpointDirEffect({
+      orgId: input.orgId,
+      sessionId: input.sessionId,
+      env,
+    });
+    yield* Effect.tryPromise({
+      try: async () => {
+        await rm(dir, { recursive: true, force: true });
+        if (stateDatabaseUrl(env)) {
+          const home = resolveStateHome(env);
+          const relDir = relativeStatePath(dir, home);
+          const stateOrgId = orgIdFromStatePath(join(dir, "probe.json"), home);
+          await deletePostgresJsonObjectsByPrefix({
+            orgId: stateOrgId,
+            pathPrefix: `${relDir}/`,
+            env,
+          });
+        }
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
   });

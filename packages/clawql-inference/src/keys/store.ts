@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Context, Effect, Layer } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import { loadKeysConfig, resolveVirtualKeysPath } from "./config.js";
 import { parseRateLimit } from "./rate-limit.js";
 import type { RateLimitSpec, VirtualKey, VirtualKeyStoreFile } from "./types.js";
@@ -25,14 +25,18 @@ function asError(e: unknown): Error {
   return e instanceof Error ? e : new Error(String(e));
 }
 
+function parseVirtualKeyStore(parsed: Record<string, unknown> | null): VirtualKeyStoreFile {
+  if (!parsed) return emptyStore();
+  const keys = Array.isArray(parsed.keys) ? ([...parsed.keys] as VirtualKey[]) : [];
+  return { keys };
+}
+
 export async function loadVirtualKeyStore(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<VirtualKeyStoreFile> {
   const path = resolveVirtualKeysPath(env);
-  const parsed = await readJsonObjectFile(path);
-  if (!parsed) return emptyStore();
-  const keys = Array.isArray(parsed.keys) ? (parsed.keys as VirtualKey[]) : [];
-  return { keys };
+  const parsed = await readJsonObjectFile(path, env);
+  return parseVirtualKeyStore(parsed);
 }
 
 /** @deprecated Use {@link loadVirtualKeyStore}. Kept for older tests that still import the name. */
@@ -49,7 +53,7 @@ export function saveVirtualKeyStoreEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolveVirtualKeysPath(env);
-      await writeJsonObjectFileAtomic(path, store);
+      await writeJsonObjectFileAtomic(path, store, { env });
       return path;
     },
     catch: asError,
@@ -95,25 +99,35 @@ export function createVirtualKeyEffect(
   input: CreateVirtualKeyInput,
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<CreateVirtualKeyResult, Error> {
-  return Effect.gen(function* () {
-    const store = yield* Effect.promise(() => loadVirtualKeyStore(env));
-    const secret = generateVirtualKeySecret();
-    const rateLimit = parseRateLimit(input.rateLimit);
-    const key: VirtualKey = {
-      id: generateVirtualKeyId(),
-      team: input.team.trim(),
-      label: input.label?.trim() || undefined,
-      secretHash: hashVirtualKeySecret(secret),
-      budgetUsd: input.budgetUsd,
-      spentUsd: 0,
-      rateLimit,
-      memoryEnrichment: input.memoryEnrichment === true ? true : undefined,
-      memoryScope: input.memoryScope?.trim() || undefined,
-      createdAt: new Date().toISOString(),
-    };
-    store.keys.push(key);
-    const path = yield* saveVirtualKeyStoreEffect(store, env);
-    return { key, secret, path };
+  return Effect.tryPromise({
+    try: async () => {
+      const path = resolveVirtualKeysPath(env);
+      const secret = generateVirtualKeySecret();
+      const rateLimit = parseRateLimit(input.rateLimit);
+      const key: VirtualKey = {
+        id: generateVirtualKeyId(),
+        team: input.team.trim(),
+        label: input.label?.trim() || undefined,
+        secretHash: hashVirtualKeySecret(secret),
+        budgetUsd: input.budgetUsd,
+        spentUsd: 0,
+        rateLimit,
+        memoryEnrichment: input.memoryEnrichment === true ? true : undefined,
+        memoryScope: input.memoryScope?.trim() || undefined,
+        createdAt: new Date().toISOString(),
+      };
+      await updateJsonObject(
+        path,
+        (current) => {
+          const store = parseVirtualKeyStore(current);
+          store.keys.push(key);
+          return store as unknown as Record<string, unknown>;
+        },
+        env
+      );
+      return { key, secret, path };
+    },
+    catch: asError,
   });
 }
 
@@ -129,13 +143,28 @@ export function revokeVirtualKeyEffect(
   id: string,
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<{ key: VirtualKey; path: string } | null, Error> {
-  return Effect.gen(function* () {
-    const store = yield* Effect.promise(() => loadVirtualKeyStore(env));
-    const key = findKeyById(store, id);
-    if (!key) return null;
-    key.revokedAt = new Date().toISOString();
-    const path = yield* saveVirtualKeyStoreEffect(store, env);
-    return { key, path };
+  return Effect.tryPromise({
+    try: async () => {
+      const path = resolveVirtualKeysPath(env);
+      let revoked: VirtualKey | null = null;
+      await updateJsonObject(
+        path,
+        (current) => {
+          revoked = null;
+          const store = parseVirtualKeyStore(current);
+          const key = findKeyById(store, id);
+          if (!key) return store as unknown as Record<string, unknown>;
+          const updated: VirtualKey = { ...key, revokedAt: new Date().toISOString() };
+          revoked = updated;
+          return {
+            keys: store.keys.map((row) => (row.id === id ? updated : row)),
+          } as unknown as Record<string, unknown>;
+        },
+        env
+      );
+      return revoked ? { key: revoked, path } : null;
+    },
+    catch: asError,
   });
 }
 
@@ -152,13 +181,26 @@ export function recordKeySpendEffect(
   amountUsd: number,
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void, Error> {
-  return Effect.gen(function* () {
-    if (amountUsd <= 0) return;
-    const store = yield* Effect.promise(() => loadVirtualKeyStore(env));
-    const key = findKeyById(store, keyId);
-    if (!key) return;
-    key.spentUsd += amountUsd;
-    yield* saveVirtualKeyStoreEffect(store, env);
+  return Effect.tryPromise({
+    try: async () => {
+      if (amountUsd <= 0) return;
+      const path = resolveVirtualKeysPath(env);
+      await updateJsonObject(
+        path,
+        (current) => {
+          const store = parseVirtualKeyStore(current);
+          const key = findKeyById(store, keyId);
+          if (!key) return store as unknown as Record<string, unknown>;
+          return {
+            keys: store.keys.map((row) =>
+              row.id === keyId ? { ...row, spentUsd: row.spentUsd + amountUsd } : row
+            ),
+          } as unknown as Record<string, unknown>;
+        },
+        env
+      );
+    },
+    catch: asError,
   });
 }
 

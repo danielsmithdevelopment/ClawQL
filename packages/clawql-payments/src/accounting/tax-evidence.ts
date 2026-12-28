@@ -149,7 +149,7 @@ async function writeTaxEvidencePackImpl(
   await mkdir(dir, { recursive: true });
   const jsonPath = join(dir, "evidence.json");
   const mdPath = join(dir, "evidence.md");
-  await writeJsonObjectFileAtomic(jsonPath, pack, { mode: 0o600 });
+  await writeJsonObjectFileAtomic(jsonPath, pack, { mode: 0o600, env });
   await writeFile(mdPath, formatTaxEvidenceMarkdown(pack), "utf8");
   return { jsonPath, mdPath };
 }

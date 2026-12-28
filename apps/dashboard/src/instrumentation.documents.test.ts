@@ -42,6 +42,7 @@ describe("dashboard boot resumes waiting document jobs (T44 item #6)", () => {
       CLAWQL_CONSOLE_SURFACE: process.env.CLAWQL_CONSOLE_SURFACE,
       CLAWQL_CONSOLE_ORIGIN: process.env.CLAWQL_CONSOLE_ORIGIN,
       CLAWQL_PASSKEY_RP_ID: process.env.CLAWQL_PASSKEY_RP_ID,
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: process.env.CLAWQL_RATE_LIMIT_HMAC_SECRET,
     };
 
     process.env.NEXT_RUNTIME = "nodejs";
@@ -54,6 +55,7 @@ describe("dashboard boot resumes waiting document jobs (T44 item #6)", () => {
     process.env.CLAWQL_CONSOLE_SURFACE = "self-hosted";
     process.env.CLAWQL_CONSOLE_ORIGIN = "https://cloud.ontologiql.com";
     process.env.CLAWQL_PASSKEY_RP_ID = "cloud.ontologiql.com";
+    process.env.CLAWQL_RATE_LIMIT_HMAC_SECRET = "boot-resume-test-hmac-secret-0123456789abcdef";
     delete process.env.CLAWQL_STATE_DATABASE_URL;
     process.env.CLAWQL_TEST_BOOT_DOCUMENT_JOBS = "1";
 

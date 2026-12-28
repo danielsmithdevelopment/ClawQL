@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
+import { useDialogA11y } from "@/components/managed/use-dialog-a11y";
 import { Button } from "@/components/ui/button";
 import {
   addManagedConnectionAccount,
@@ -34,8 +35,7 @@ export function AddAccountModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastFour, setLastFour] = useState<string | null>(null);
-
-  if (!open) return null;
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const resetAndClose = () => {
     setSecret("");
@@ -47,6 +47,10 @@ export function AddAccountModal({
     onClose();
   };
 
+  useDialogA11y({ open, onClose: resetAndClose, containerRef: dialogRef });
+
+  if (!open) return null;
+
   const title = mode === "rotate" ? "Rotate credential" : "Add account";
 
   return (
@@ -56,7 +60,11 @@ export function AddAccountModal({
       aria-modal="true"
       aria-labelledby="add-account-title"
     >
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-xl">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-xl outline-none"
+      >
         <div className="p-6">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -71,7 +79,7 @@ export function AddAccountModal({
             </div>
             <button
               type="button"
-              className="text-slate-400 hover:text-slate-700"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               onClick={resetAndClose}
               aria-label="Close"
             >
@@ -123,7 +131,7 @@ export function AddAccountModal({
                       type="button"
                       onClick={() => setOwnership(id)}
                       className={cn(
-                        "rounded-lg border px-3 py-1.5 text-sm",
+                        "min-h-11 rounded-lg border px-3 py-1.5 text-sm",
                         ownership === id
                           ? "border-slate-900 bg-slate-50 font-medium"
                           : "border-slate-200 text-slate-600",

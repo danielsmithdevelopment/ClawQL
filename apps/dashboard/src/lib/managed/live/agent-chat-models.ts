@@ -2,7 +2,7 @@
  * Remember model ids an agent reported for Cloud Agent Chat.
  * Stores labels only. Does not read credential files.
  */
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -28,7 +28,7 @@ export async function readProviderModels(
   env: NodeJS.ProcessEnv
 ): Promise<string[]> {
   try {
-    const parsed = await readJsonObjectFile(await catalogPath(orgId, env));
+    const parsed = await readJsonObjectFile(await catalogPath(orgId, env), env);
     const providers = parsed && typeof parsed === "object" ? (parsed as Catalog).providers : null;
     const models = providers?.[providerId];
     return Array.isArray(models)
@@ -48,10 +48,16 @@ export async function rememberProviderModels(
   const cleaned = [...new Set(models.map((model) => model.trim()).filter(Boolean))];
   if (cleaned.length === 0) return;
   const path = await catalogPath(orgId, env);
-  const parsed = (await readJsonObjectFile(path)) as Catalog | null;
-  const providers = parsed?.version === 1 && parsed.providers ? { ...parsed.providers } : {};
-  providers[providerId] = cleaned;
-  await writeJsonObjectFileAtomic(path, { version: 1, providers });
+  await updateJsonObject(
+    path,
+    (parsed) => {
+      const catalog = parsed as Catalog | null;
+      const providers = catalog?.version === 1 && catalog.providers ? { ...catalog.providers } : {};
+      providers[providerId] = cleaned;
+      return { version: 1, providers };
+    },
+    env
+  );
 }
 
 export function modelsFromConfig(configOptions: unknown): string[] {

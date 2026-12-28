@@ -8,7 +8,7 @@
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { Context, Data, Effect, Layer } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolveMoneyRequestsPath } from "../config/paths.js";
 import {
   CreditsDirectoryService,
@@ -80,19 +80,35 @@ export const buildRequestInviteUrl = (
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<string> => buildInviteDeepLink({ requestId, token }, env);
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<RequestsFile> {
-  const path = resolveMoneyRequestsPath(env);
-  const parsed = await readJsonObjectFile(path);
+function parseRequestsFile(parsed: Record<string, unknown> | null, path: string): RequestsFile {
   if (!parsed) return emptyFile();
   if (!parsed.requests || typeof parsed.requests !== "object" || Array.isArray(parsed.requests)) {
     throw new Error(`corrupt money-requests store (expected requests object): ${path}`);
   }
-  return { version: 1, requests: parsed.requests as RequestsFile["requests"] };
+  return { version: 1, requests: { ...(parsed.requests as RequestsFile["requests"]) } };
 }
 
-async function saveFile(file: RequestsFile, env: NodeJS.ProcessEnv): Promise<void> {
+async function loadFile(env: NodeJS.ProcessEnv): Promise<RequestsFile> {
   const path = resolveMoneyRequestsPath(env);
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+  return parseRequestsFile(await readJsonObjectFile(path, env), path);
+}
+
+async function mutateRequestsFile<T>(
+  env: NodeJS.ProcessEnv,
+  change: (file: RequestsFile) => T
+): Promise<T> {
+  const path = resolveMoneyRequestsPath(env);
+  let result!: T;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseRequestsFile(current, path);
+      result = change(file);
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return result;
 }
 
 function touchExpired(req: MoneyRequest): MoneyRequest {
@@ -107,15 +123,19 @@ async function getMoneyRequestImpl(
   requestId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<MoneyRequest | undefined> {
+  const id = requestId.trim();
   const file = await loadFile(env);
-  const raw = file.requests[requestId.trim()];
+  const raw = file.requests[id];
   if (!raw) return undefined;
   const req = touchExpired(raw);
-  if (req !== raw) {
-    file.requests[req.requestId] = req;
-    await saveFile(file, env);
-  }
-  return req;
+  if (req === raw) return req;
+  return mutateRequestsFile(env, (latest) => {
+    const cur = latest.requests[id];
+    if (!cur) return undefined;
+    const expired = touchExpired(cur);
+    if (expired !== cur) latest.requests[expired.requestId] = expired;
+    return expired;
+  });
 }
 
 type ListMoneyRequestsOptions = {
@@ -129,18 +149,18 @@ async function listMoneyRequestsImpl(
   options: ListMoneyRequestsOptions = {},
   env: NodeJS.ProcessEnv = process.env
 ): Promise<MoneyRequest[]> {
-  const file = await loadFile(env);
-  let dirty = false;
-  const out: MoneyRequest[] = [];
-  for (const [id, raw] of Object.entries(file.requests)) {
-    const req = touchExpired(raw);
-    if (req !== raw) {
-      file.requests[id] = req;
-      dirty = true;
-    }
-    out.push(req);
+  let file = await loadFile(env);
+  const hasExpired = Object.values(file.requests).some((raw) => touchExpired(raw) !== raw);
+  if (hasExpired) {
+    file = await mutateRequestsFile(env, (latest) => {
+      for (const [id, raw] of Object.entries(latest.requests)) {
+        const req = touchExpired(raw);
+        if (req !== raw) latest.requests[id] = req;
+      }
+      return latest;
+    });
   }
-  if (dirty) await saveFile(file, env);
+  const out = Object.values(file.requests);
 
   const tenantId = options.tenantId?.trim();
   const role = options.role ?? "any";
@@ -226,9 +246,9 @@ async function persistNewMoneyRequest(
     updatedAt: now,
   };
 
-  const file = await loadFile(env);
-  file.requests[requestId] = request;
-  await saveFile(file, env);
+  await mutateRequestsFile(env, (file) => {
+    file.requests[requestId] = request;
+  });
 
   return { request, inviteToken, invite };
 }
@@ -262,23 +282,28 @@ async function loadInviteForClaim(
   input: ClaimMoneyRequestInviteInput,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<{ req: MoneyRequest; email: string }> {
-  const file = await loadFile(env);
-  let req = file.requests[input.requestId.trim()];
-  if (!req) throw new Error("Unknown request id");
-  req = touchExpired(req);
-  if (req.status === "expired") {
-    file.requests[req.requestId] = req;
-    await saveFile(file, env);
-    throw new Error("Request expired");
-  }
-  if (req.status !== "pending") throw new Error(`Request is ${req.status}`);
-  if (!req.inviteTokenHash) throw new Error("Request has no invite (payer already on platform)");
-  if (!tokensEqual(hashToken(input.token.trim()), req.inviteTokenHash)) {
-    throw new Error("Invalid invite token");
-  }
-  const email = input.email?.trim() || req.payerEmail;
-  if (!email) throw new Error("Email required to claim invite");
-  return { req, email };
+  let expiredError = false;
+  const outcome = await mutateRequestsFile(env, (file) => {
+    expiredError = false;
+    let req = file.requests[input.requestId.trim()];
+    if (!req) throw new Error("Unknown request id");
+    req = touchExpired(req);
+    if (req.status === "expired") {
+      file.requests[req.requestId] = req;
+      expiredError = true;
+      return null;
+    }
+    if (req.status !== "pending") throw new Error(`Request is ${req.status}`);
+    if (!req.inviteTokenHash) throw new Error("Request has no invite (payer already on platform)");
+    if (!tokensEqual(hashToken(input.token.trim()), req.inviteTokenHash)) {
+      throw new Error("Invalid invite token");
+    }
+    const email = input.email?.trim() || req.payerEmail;
+    if (!email) throw new Error("Email required to claim invite");
+    return { req, email };
+  });
+  if (expiredError || !outcome) throw new Error("Request expired");
+  return outcome;
 }
 
 /**
@@ -292,7 +317,6 @@ async function persistClaimedInvite(
   created: boolean,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<{ request: MoneyRequest; directoryCreated: boolean }> {
-  const file = await loadFile(env);
   const updated: MoneyRequest = {
     requestId: req.requestId,
     requesterTenantId: req.requesterTenantId,
@@ -310,8 +334,9 @@ async function persistClaimedInvite(
     updatedAt: new Date().toISOString(),
   };
 
-  file.requests[updated.requestId] = updated;
-  await saveFile(file, env);
+  await mutateRequestsFile(env, (file) => {
+    file.requests[updated.requestId] = updated;
+  });
   return { request: updated, directoryCreated: created };
 }
 
@@ -328,27 +353,27 @@ async function cancelMoneyRequestImpl(
   input: { requestId: string; requesterTenantId: string },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<MoneyRequest> {
-  const file = await loadFile(env);
-  let req = file.requests[input.requestId.trim()];
-  if (!req) throw new Error("Unknown request id");
-  req = touchExpired(req);
-  if (req.requesterTenantId !== input.requesterTenantId.trim()) {
-    throw new Error("Only the requester can cancel this request");
-  }
-  let cancelTransition;
-  try {
-    cancelTransition = transitionMoneyRequestSync(req.status, { _tag: "Cancel" });
-  } catch {
-    throw new Error(`Cannot cancel request in status ${req.status}`);
-  }
-  const updated: MoneyRequest = {
-    ...req,
-    status: cancelTransition.status,
-    updatedAt: new Date().toISOString(),
-  };
-  file.requests[updated.requestId] = updated;
-  await saveFile(file, env);
-  return updated;
+  return mutateRequestsFile(env, (file) => {
+    let req = file.requests[input.requestId.trim()];
+    if (!req) throw new Error("Unknown request id");
+    req = touchExpired(req);
+    if (req.requesterTenantId !== input.requesterTenantId.trim()) {
+      throw new Error("Only the requester can cancel this request");
+    }
+    let cancelTransition;
+    try {
+      cancelTransition = transitionMoneyRequestSync(req.status, { _tag: "Cancel" });
+    } catch {
+      throw new Error(`Cannot cancel request in status ${req.status}`);
+    }
+    const updated: MoneyRequest = {
+      ...req,
+      status: cancelTransition.status,
+      updatedAt: new Date().toISOString(),
+    };
+    file.requests[updated.requestId] = updated;
+    return updated;
+  });
 }
 
 async function updateAsPayer(
@@ -357,39 +382,43 @@ async function updateAsPayer(
   status: "declined",
   env: NodeJS.ProcessEnv
 ): Promise<MoneyRequest> {
-  const file = await loadFile(env);
-  let req = file.requests[requestId.trim()];
-  if (!req) throw new Error("Unknown request id");
-  req = touchExpired(req);
-  if (req.status === "expired") {
-    file.requests[req.requestId] = req;
-    await saveFile(file, env);
-    throw new Error("Request expired");
-  }
-  let declineTransition;
-  try {
-    declineTransition = transitionMoneyRequestSync(req.status, { _tag: "Decline" });
-  } catch {
-    throw new Error(`Request is ${req.status}`);
-  }
-  if (status !== declineTransition.status) {
-    throw new Error(`Request is ${req.status}`);
-  }
-  if (!req.payerTenantId) {
-    throw new Error(
-      "Payer has not joined yet — claim the invite first: clawql payments credits request claim-invite …"
-    );
-  }
-  if (req.payerTenantId !== payerTenantId.trim()) {
-    throw new Error("Only the payer can decline this request");
-  }
-  const updated: MoneyRequest = {
-    ...req,
-    status: declineTransition.status,
-    updatedAt: new Date().toISOString(),
-  };
-  file.requests[updated.requestId] = updated;
-  await saveFile(file, env);
+  let expiredError = false;
+  const updated = await mutateRequestsFile(env, (file) => {
+    expiredError = false;
+    let req = file.requests[requestId.trim()];
+    if (!req) throw new Error("Unknown request id");
+    req = touchExpired(req);
+    if (req.status === "expired") {
+      file.requests[req.requestId] = req;
+      expiredError = true;
+      return null;
+    }
+    let declineTransition;
+    try {
+      declineTransition = transitionMoneyRequestSync(req.status, { _tag: "Decline" });
+    } catch {
+      throw new Error(`Request is ${req.status}`);
+    }
+    if (status !== declineTransition.status) {
+      throw new Error(`Request is ${req.status}`);
+    }
+    if (!req.payerTenantId) {
+      throw new Error(
+        "Payer has not joined yet — claim the invite first: clawql payments credits request claim-invite …"
+      );
+    }
+    if (req.payerTenantId !== payerTenantId.trim()) {
+      throw new Error("Only the payer can decline this request");
+    }
+    const next: MoneyRequest = {
+      ...req,
+      status: declineTransition.status,
+      updatedAt: new Date().toISOString(),
+    };
+    file.requests[next.requestId] = next;
+    return next;
+  });
+  if (expiredError || !updated) throw new Error("Request expired");
   return updated;
 }
 
@@ -402,37 +431,41 @@ async function markMoneyRequestAcceptedImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<MoneyRequest> {
-  const file = await loadFile(env);
-  let req = file.requests[input.requestId.trim()];
-  if (!req) throw new Error("Unknown request id");
-  req = touchExpired(req);
-  if (req.status === "expired") {
-    file.requests[req.requestId] = req;
-    await saveFile(file, env);
-    throw new Error("Request expired");
-  }
-  let acceptTransition;
-  try {
-    acceptTransition = transitionMoneyRequestSync(req.status, { _tag: "Accept" });
-  } catch {
-    throw new Error(`Request is ${req.status}`);
-  }
-  if (!req.payerTenantId) {
-    throw new Error(
-      "Payer has not joined yet — claim the invite first: clawql payments credits request claim-invite …"
-    );
-  }
-  if (req.payerTenantId !== input.payerTenantId.trim()) {
-    throw new Error("Only the payer can accept this request");
-  }
-  const updated: MoneyRequest = {
-    ...req,
-    status: acceptTransition.status,
-    stagedTransferActionId: input.stagedTransferActionId,
-    updatedAt: new Date().toISOString(),
-  };
-  file.requests[updated.requestId] = updated;
-  await saveFile(file, env);
+  let expiredError = false;
+  const updated = await mutateRequestsFile(env, (file) => {
+    expiredError = false;
+    let req = file.requests[input.requestId.trim()];
+    if (!req) throw new Error("Unknown request id");
+    req = touchExpired(req);
+    if (req.status === "expired") {
+      file.requests[req.requestId] = req;
+      expiredError = true;
+      return null;
+    }
+    let acceptTransition;
+    try {
+      acceptTransition = transitionMoneyRequestSync(req.status, { _tag: "Accept" });
+    } catch {
+      throw new Error(`Request is ${req.status}`);
+    }
+    if (!req.payerTenantId) {
+      throw new Error(
+        "Payer has not joined yet — claim the invite first: clawql payments credits request claim-invite …"
+      );
+    }
+    if (req.payerTenantId !== input.payerTenantId.trim()) {
+      throw new Error("Only the payer can accept this request");
+    }
+    const next: MoneyRequest = {
+      ...req,
+      status: acceptTransition.status,
+      stagedTransferActionId: input.stagedTransferActionId,
+      updatedAt: new Date().toISOString(),
+    };
+    file.requests[next.requestId] = next;
+    return next;
+  });
+  if (expiredError || !updated) throw new Error("Request expired");
   return updated;
 }
 
@@ -441,30 +474,33 @@ async function markMoneyRequestPaidImpl(
   input: { requestId: string; transferId: string },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<MoneyRequest | undefined> {
-  const file = await loadFile(env);
-  const req = file.requests[input.requestId.trim()];
-  if (!req) return undefined;
-  let payTransition;
-  try {
-    payTransition = transitionMoneyRequestSync(req.status, { _tag: "Pay" });
-  } catch {
-    throw new Error(`Cannot mark paid from status ${req.status}`);
-  }
-  if (payTransition.alreadyDone) return req;
-  const updated: MoneyRequest = {
-    ...req,
-    status: payTransition.status,
-    paidTransferId: input.transferId,
-    updatedAt: new Date().toISOString(),
-  };
-  file.requests[updated.requestId] = updated;
-  await saveFile(file, env);
-  return updated;
+  return mutateRequestsFile(env, (file) => {
+    const req = file.requests[input.requestId.trim()];
+    if (!req) return undefined;
+    let payTransition;
+    try {
+      payTransition = transitionMoneyRequestSync(req.status, { _tag: "Pay" });
+    } catch {
+      throw new Error(`Cannot mark paid from status ${req.status}`);
+    }
+    if (payTransition.alreadyDone) return req;
+    const updated: MoneyRequest = {
+      ...req,
+      status: payTransition.status,
+      paidTransferId: input.transferId,
+      updatedAt: new Date().toISOString(),
+    };
+    file.requests[updated.requestId] = updated;
+    return updated;
+  });
 }
 
 /** Private IO helper backing {@link CreditsRequestsService.reset}. */
 async function resetMoneyRequestsForTestsImpl(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await saveFile(emptyFile(), env);
+  await writeJsonObjectFileAtomic(resolveMoneyRequestsPath(env), emptyFile(), {
+    mode: 0o600,
+    env,
+  });
 }
 
 export function resetMoneyRequestsForTestsEffect(

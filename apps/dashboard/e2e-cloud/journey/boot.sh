@@ -19,6 +19,7 @@ export CLAWQL_JOURNEY_CONSOLE_IMAGE="${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dash
 export CLAWQL_JOURNEY_GATEWAY_IMAGE="${CLAWQL_JOURNEY_GATEWAY_IMAGE:-clawql-mcp:journey}"
 export CLAWQL_JOURNEY_RUNNER_IMAGE="${CLAWQL_JOURNEY_RUNNER_IMAGE:-clawql-runner:journey}"
 export CLAWQL_JOURNEY_FAKE_LOG_DIR="${CLAWQL_JOURNEY_FAKE_LOG_DIR:-${JOURNEY}/results/fakes}"
+export CLAWQL_RATE_LIMIT_HMAC_SECRET="${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}"
 mkdir -p "${CLAWQL_JOURNEY_FAKE_LOG_DIR}" "${JOURNEY}/compose/tls"
 
 # Mint ephemeral local HS256 JWT credentials for the journey GoTrue container at runtime

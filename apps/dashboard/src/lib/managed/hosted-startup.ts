@@ -47,6 +47,10 @@ function isSameOrInsidePath(candidate: string, parent: string): boolean {
   return candidate.startsWith(prefix);
 }
 
+const MIN_RATE_LIMIT_HMAC_SECRET_LENGTH = 32;
+const PLACEHOLDER_HMAC_SECRET_RE =
+  /^(?:changeme|change-me|placeholder|replace-me|replace_me|your-secret|example-secret|todo|fixme)(?:[-_:\s].*)?$/i;
+
 export const assertHostedConsoleStartupEffect = (
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void, HostedConsoleStartupError> =>
@@ -76,6 +80,32 @@ export const assertHostedConsoleStartupEffect = (
           setting: "CLAWQL_PASSKEY_RP_ID",
           message:
             "CLAWQL_PASSKEY_RP_ID is required when CLAWQL_MANAGED_MULTI_TENANT=1. Refusing to start.",
+        })
+      );
+    }
+
+    const rateLimitHmacSecret = env.CLAWQL_RATE_LIMIT_HMAC_SECRET?.trim() ?? "";
+    if (!rateLimitHmacSecret) {
+      yield* Effect.fail(
+        new HostedConsoleStartupError({
+          setting: "CLAWQL_RATE_LIMIT_HMAC_SECRET",
+          message:
+            "CLAWQL_RATE_LIMIT_HMAC_SECRET (dedicated >=32-character secret) is required when CLAWQL_MANAGED_MULTI_TENANT=1 so auth and failed-login rate-limit keys are HMAC-hashed at startup. Set dashboard.managed.rateLimitHmacSecretExistingSecret in Helm. Refusing to start.",
+        })
+      );
+    } else if (rateLimitHmacSecret.length < MIN_RATE_LIMIT_HMAC_SECRET_LENGTH) {
+      yield* Effect.fail(
+        new HostedConsoleStartupError({
+          setting: "CLAWQL_RATE_LIMIT_HMAC_SECRET",
+          message: `CLAWQL_RATE_LIMIT_HMAC_SECRET must be at least ${MIN_RATE_LIMIT_HMAC_SECRET_LENGTH} characters when CLAWQL_MANAGED_MULTI_TENANT=1. Refusing to start.`,
+        })
+      );
+    } else if (PLACEHOLDER_HMAC_SECRET_RE.test(rateLimitHmacSecret)) {
+      yield* Effect.fail(
+        new HostedConsoleStartupError({
+          setting: "CLAWQL_RATE_LIMIT_HMAC_SECRET",
+          message:
+            "CLAWQL_RATE_LIMIT_HMAC_SECRET must not be a placeholder value when CLAWQL_MANAGED_MULTI_TENANT=1. Refusing to start.",
         })
       );
     }

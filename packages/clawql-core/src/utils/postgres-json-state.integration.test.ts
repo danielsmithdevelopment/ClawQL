@@ -23,6 +23,7 @@ import {
   appendPostgresAuditChainRecord,
   bootstrapStateSchemaAsAdmin,
   consumePostgresRateLimit,
+  hashRateLimitBucketKey,
   deleteExpiredControlResultRows,
   deleteExpiredPostgresJsonObjectsByPrefix,
   deletePostgresJsonObjectsByPrefix,
@@ -1962,6 +1963,54 @@ describe.skipIf(!dbUrl)("postgres JSON state helper", () => {
           env,
         })
       ).rejects.toMatchObject({ reason: expect.stringMatching(/permission denied/i) });
+
+      // Keyed HMAC bucket keys store zero plaintext email or IP in clawql_rate_limits.
+      const hmacEnv = {
+        ...env,
+        CLAWQL_RATE_LIMIT_HMAC_SECRET: "pg-test-hmac-secret-0123456789abcdef",
+      };
+      const rawEmail = "secret.alice@company.example";
+      const rawIp = "198.51.100.77";
+      const hashedKeys = [
+        {
+          scope: "auth:pw-fail:pair",
+          key: hashRateLimitBucketKey(`pair:${rawEmail}|${rawIp}`, hmacEnv),
+        },
+        { scope: "auth:pw-fail:email", key: hashRateLimitBucketKey(`email:${rawEmail}`, hmacEnv) },
+        { scope: "auth:pw-fail:ip", key: hashRateLimitBucketKey(`ip:${rawIp}`, hmacEnv) },
+        { scope: "console:auth-login:ip", key: hashRateLimitBucketKey(`ip:${rawIp}`, hmacEnv) },
+        {
+          scope: "console:auth-magic:user",
+          key: hashRateLimitBucketKey(`email:${rawEmail}`, hmacEnv),
+        },
+        {
+          scope: "console:auth-reset:user",
+          key: hashRateLimitBucketKey(`email:${rawEmail}`, hmacEnv),
+        },
+      ];
+      for (const item of hashedKeys) {
+        await consumePostgresRateLimit({
+          scope: item.scope,
+          bucketKey: item.key,
+          windowMs: 15 * 60_000,
+          limit: 5,
+          nowMs: t0 + 200_000,
+          env: hmacEnv,
+        });
+      }
+      const storedResult = await queryStateAsRoleForTests({
+        role: "system",
+        sql: "SELECT scope, bucket_key FROM clawql_rate_limits WHERE home = $1",
+        params: ["rate-limit-rls-cluster"],
+        env: hmacEnv,
+      });
+      const storedRows = storedResult.rows as Array<{ scope: string; bucket_key: string }>;
+      expect(storedRows.length).toBe(hashedKeys.length);
+      for (const row of storedRows) {
+        expect(row.bucket_key).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
+        expect(row.bucket_key).not.toContain(rawEmail);
+        expect(row.bucket_key).not.toContain(rawIp);
+      }
     });
   });
 

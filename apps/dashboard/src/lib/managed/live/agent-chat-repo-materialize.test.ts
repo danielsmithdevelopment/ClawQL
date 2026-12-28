@@ -405,7 +405,7 @@ describe("agent-chat-repo-materialize", () => {
     const row = listed.find((s) => s.id === session.id);
     expect(row?.deletedAt).toBeTruthy();
     expect(row?.activity.some((item) => item.title === "Worktree torn down")).toBe(true);
-    const marked = await Effect.runPromise(
+    const deletedCheckpoint = await Effect.runPromise(
       getAgentChatCheckpointEffect({
         orgId,
         env,
@@ -413,7 +413,8 @@ describe("agent-chat-repo-materialize", () => {
         checkpointId: ckpt.id,
       })
     );
-    expect(marked?.unrevertibleReason).toMatch(/worktree teardown/);
+    // T35 Decision 8: thread deletion immediately deletes Dashboard/agent-checkpoints/<sessionId>/*.
+    expect(deletedCheckpoint).toBeNull();
   });
 
   it("copies org include paths from the base into a new worktree leaf", async () => {

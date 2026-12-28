@@ -89,18 +89,21 @@ describe("otel-tracing", () => {
         fn(mockSpan as never),
     } as ReturnType<typeof trace.getTracer>);
 
-    const err = new Error("boom");
+    const err = new TypeError("boom secret_customer_canary");
     const inner = vi.fn(async () => {
       throw err;
     });
     const wrapped = wrapMcpToolHandler("search", inner);
-    await expect(wrapped()).rejects.toThrow("boom");
+    await expect(wrapped()).rejects.toThrow("boom secret_customer_canary");
 
     expect(setStatus).toHaveBeenCalledWith({
       code: SpanStatusCode.ERROR,
-      message: "boom",
+      message: "TypeError",
     });
-    expect(recordException).toHaveBeenCalledWith(err);
+    expect(recordException).toHaveBeenCalledWith({
+      name: "TypeError",
+      message: "unknown",
+    });
     expect(end).toHaveBeenCalledOnce();
 
     vi.unstubAllEnvs();

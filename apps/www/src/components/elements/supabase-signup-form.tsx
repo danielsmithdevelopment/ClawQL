@@ -2,7 +2,6 @@
 
 import { CheckoutOrgChoice } from '@/components/elements/checkout-org-choice'
 import { type SelfServeCheckoutPlan } from '@/lib/checkout-plan'
-import { managedConsoleLoginUrl } from '@/lib/managed-console'
 import { hostedPricingCopy } from '@/lib/pricing'
 import {
   isSignupStripeCheckoutActive,
@@ -14,6 +13,7 @@ import {
   type CheckoutOrgOption,
   signedInCheckoutHandoff,
 } from '@/lib/signed-in-checkout'
+import { isThrowawaySignupEmail, normalizeSignupEmail } from '@/lib/signup-guard'
 import { supabaseSignUpWithPassword, type SupabaseAuthSession } from '@/lib/supabase-auth'
 import { clsx } from 'clsx/lite'
 import { useState, type ComponentProps, type FormEvent } from 'react'
@@ -30,7 +30,6 @@ export function SupabaseSignupForm({
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
-  const [createdMessage, setCreatedMessage] = useState<string | null>(null)
   const [authSession, setAuthSession] = useState<SupabaseAuthSession | null>(null)
   const [orgChoices, setOrgChoices] = useState<CheckoutOrgOption[] | null>(null)
   const [orgChoiceValue, setOrgChoiceValue] = useState('__new_company__')
@@ -64,7 +63,6 @@ export function SupabaseSignupForm({
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     setError(null)
-    setCreatedMessage(null)
     setPending(true)
     try {
       if (orgChoices && authSession) {
@@ -72,15 +70,14 @@ export function SupabaseSignupForm({
         return
       }
 
-      const session = await supabaseSignUpWithPassword({
-        email: email.trim(),
-        password,
-      })
-
       if (!checkoutReady) {
-        setCreatedMessage(
-          `Account created. Sign in at the managed console (${managedConsoleLoginUrl()}) — session cookies are set only by the console.`,
-        )
+        setError('Hosted sign-up requires an active paid plan. Join the early-access waitlist instead.')
+        return
+      }
+
+      const normalizedEmail = normalizeSignupEmail(email)
+      if (isThrowawaySignupEmail(normalizedEmail)) {
+        setError('Disposable or throwaway email addresses are not allowed. Use a permanent work email.')
         return
       }
 
@@ -89,6 +86,11 @@ export function SupabaseSignupForm({
         setError('Checkout API is not configured.')
         return
       }
+
+      const session = await supabaseSignUpWithPassword({
+        email: normalizedEmail,
+        password,
+      })
 
       setAuthSession(session)
       try {
@@ -170,8 +172,11 @@ export function SupabaseSignupForm({
       ) : (
         <CheckoutOrgChoice orgs={orgChoices ?? []} value={orgChoiceValue} onChange={setOrgChoiceValue} />
       )}
-      {error ? <p className="text-sm text-red-600 dark:text-red-400">{error}</p> : null}
-      {createdMessage ? <p className="text-sm text-emerald-700 dark:text-emerald-400">{createdMessage}</p> : null}
+      {error ? (
+        <p className="text-sm text-red-600 dark:text-red-400" role="alert">
+          {error}
+        </p>
+      ) : null}
       <Button type="submit" disabled={pending} className="w-full">
         {pending
           ? choosingOrg

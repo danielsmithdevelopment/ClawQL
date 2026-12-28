@@ -7,8 +7,14 @@
  * virtual authenticators can satisfy UV, so "device-bound" is not claimed (BB2).
  */
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile, appendFile } from "node:fs/promises";
+import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import {
+  readJsonObjectFile,
+  takeJsonObjectFile,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { Effect } from "effect";
 
 import { isHostedMultiTenant } from "@/lib/managed/hosted-mode";
@@ -143,30 +149,40 @@ export function recentAuthSatisfied(
   return nowSec - authTimeSec <= maxAgeSec && nowSec - authTimeSec >= 0;
 }
 
+function parseCredentials(parsed: Record<string, unknown> | null): ApproveCredentialRecord[] {
+  if (!parsed) return [];
+  const raw = parsed as { credentials?: ApproveCredentialRecord[] };
+  return Array.isArray(raw.credentials) ? [...raw.credentials] : [];
+}
+
 async function readCredentials(
   env: NodeJS.ProcessEnv = process.env,
   orgId?: string | null,
 ): Promise<ApproveCredentialRecord[]> {
-  try {
-    const raw = await readFile(credentialsPath(env, orgId), "utf8");
-    const parsed = JSON.parse(raw) as { credentials?: ApproveCredentialRecord[] };
-    return Array.isArray(parsed.credentials) ? parsed.credentials : [];
-  } catch (e: unknown) {
-    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-    throw e;
-  }
+  const parsed = await readJsonObjectFile(credentialsPath(env, orgId), env);
+  return parseCredentials(parsed);
 }
 
-async function writeCredentials(
-  credentials: ApproveCredentialRecord[],
-  env: NodeJS.ProcessEnv = process.env,
-  orgId?: string | null,
-): Promise<void> {
+async function mutateCredentials<T>(
+  env: NodeJS.ProcessEnv,
+  orgId: string | null | undefined,
+  change: (current: ApproveCredentialRecord[]) => {
+    readonly credentials: ApproveCredentialRecord[];
+    readonly result: T;
+  },
+): Promise<T> {
   const path = credentialsPath(env, orgId);
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify({ credentials }, null, 2)}\n`, { mode: 0o600 });
-  await rename(tmp, path);
+  let result!: T;
+  await updateJsonObject(
+    path,
+    (parsed) => {
+      const out = change(parseCredentials(parsed));
+      result = out.result;
+      return { credentials: out.credentials };
+    },
+    env,
+  );
+  return result;
 }
 
 export function listApproveCredentialsEffect(
@@ -191,24 +207,22 @@ export function enrollApproveCredentialEffect(
   env: NodeJS.ProcessEnv = process.env,
 ): Effect.Effect<ApproveCredentialRecord, Error> {
   return Effect.tryPromise({
-    try: async () => {
-      const orgId = input.orgId;
-      const all = await readCredentials(env, orgId);
-      const record: ApproveCredentialRecord = {
-        subjectId: input.subjectId,
-        credentialId: input.credentialId,
-        publicKeyBase64Url: input.publicKeyBase64Url,
-        counter: input.counter,
-        label: input.label,
-        canApprove: input.canApprove !== false,
-        enrolledAt: new Date().toISOString(),
-        transports: input.transports,
-      };
-      const next = all.filter((c) => c.credentialId !== record.credentialId);
-      next.push(record);
-      await writeCredentials(next, env, orgId);
-      return record;
-    },
+    try: () =>
+      mutateCredentials(env, input.orgId, (all) => {
+        const record: ApproveCredentialRecord = {
+          subjectId: input.subjectId,
+          credentialId: input.credentialId,
+          publicKeyBase64Url: input.publicKeyBase64Url,
+          counter: input.counter,
+          label: input.label,
+          canApprove: input.canApprove !== false,
+          enrolledAt: new Date().toISOString(),
+          transports: input.transports,
+        };
+        const next = all.filter((c) => c.credentialId !== record.credentialId);
+        next.push(record);
+        return { credentials: next, result: record };
+      }),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 }
@@ -226,22 +240,21 @@ export function revokeApproveCredentialEffect(
   env: NodeJS.ProcessEnv = process.env,
 ): Effect.Effect<ApproveCredentialRecord, Error> {
   return Effect.tryPromise({
-    try: async () => {
-      const orgId = input.orgId;
+    try: () => {
       const credentialId = input.credentialId.trim();
       if (!credentialId) {
         throw new Error("credential_id_required");
       }
-      const all = await readCredentials(env, orgId);
-      const target = all.find(
-        (c) => c.subjectId === input.subjectId && c.credentialId === credentialId,
-      );
-      if (!target) {
-        throw new Error("credential_not_found");
-      }
-      const next = all.filter((c) => c.credentialId !== credentialId);
-      await writeCredentials(next, env, orgId);
-      return target;
+      return mutateCredentials(env, input.orgId, (all) => {
+        const target = all.find(
+          (c) => c.subjectId === input.subjectId && c.credentialId === credentialId,
+        );
+        if (!target) {
+          throw new Error("credential_not_found");
+        }
+        const next = all.filter((c) => c.credentialId !== credentialId);
+        return { credentials: next, result: target };
+      });
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
@@ -265,13 +278,13 @@ export function updateCredentialCounterEffect(
   orgId?: string | null,
 ): Effect.Effect<void, Error> {
   return Effect.tryPromise({
-    try: async () => {
-      const all = await readCredentials(env, orgId);
-      const next = all.map((c) =>
-        c.credentialId === credentialId ? { ...c, counter } : c,
-      );
-      await writeCredentials(next, env, orgId);
-    },
+    try: () =>
+      mutateCredentials(env, orgId, (all) => ({
+        credentials: all.map((c) =>
+          c.credentialId === credentialId ? { ...c, counter } : c,
+        ),
+        result: undefined,
+      })),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 }
@@ -343,9 +356,7 @@ export function issueApproveChallengeEffect(input: {
       };
       await mkdir(challengesDir(env, orgId), { recursive: true, mode: 0o700 });
       const path = challengeFile(record.challenge, env, orgId);
-      const tmp = `${path}.${process.pid}.tmp`;
-      await writeFile(tmp, `${JSON.stringify(record)}\n`, { mode: 0o600 });
-      await rename(tmp, path);
+      await writeJsonObjectFileAtomic(path, record, { mode: 0o600, env });
       return { options: options as unknown as Record<string, unknown>, challenge: options.challenge };
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -366,24 +377,11 @@ export function consumeApproveChallengeEffect(input: {
     try: async () => {
       const env = input.env ?? process.env;
       const path = challengeFile(input.challenge, env, input.orgId);
-      let raw: string;
-      try {
-        raw = await readFile(path, "utf8");
-      } catch (e: unknown) {
-        if ((e as NodeJS.ErrnoException)?.code === "ENOENT") {
-          throw new Error("approve_challenge_not_found_or_consumed");
-        }
-        throw e;
+      const parsed = await takeJsonObjectFile(path, env);
+      if (!parsed) {
+        throw new Error("approve_challenge_not_found_or_consumed");
       }
-      // Consume first (rename away) so concurrent verifies cannot reuse.
-      const consumed = `${path}.consumed.${Date.now()}`;
-      await rename(path, consumed);
-      try {
-        await unlink(consumed);
-      } catch {
-        /* best-effort */
-      }
-      const record = JSON.parse(raw) as ApproveChallengeRecord;
+      const record = parsed as unknown as ApproveChallengeRecord;
       if (record.expiresAtMs < Date.now()) {
         throw new Error("approve_challenge_expired");
       }
@@ -812,9 +810,7 @@ export function issueEnrollChallengeEffect(input: {
         };
         await mkdir(challengesDir(env, orgId), { recursive: true, mode: 0o700 });
         const path = challengeFile(record.challenge, env, orgId);
-        const tmp = `${path}.${process.pid}.tmp`;
-        await writeFile(tmp, `${JSON.stringify(record)}\n`, { mode: 0o600 });
-        await rename(tmp, path);
+        await writeJsonObjectFileAtomic(path, record, { mode: 0o600, env });
         return {
           options: options as unknown as Record<string, unknown>,
           challenge: options.challenge,

@@ -1,9 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { Button } from "@/components/ui/button";
 import {
@@ -81,6 +86,7 @@ export function LocalInferenceOnboardingPage() {
   const session = useManagedSession();
   const admin = sessionLooksAdmin(session.role);
   const [state, setState] = useState<ManagedLocalInferenceState | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [diagnosis, setDiagnosis] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -96,6 +102,14 @@ export function LocalInferenceOnboardingPage() {
   const [pairingLinkOpen, setPairingLinkOpen] = useState(false);
   const [pairingExpiresAt, setPairingExpiresAt] = useState<string | null>(null);
 
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const loadOnboarding = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    setReloadTick((n) => n + 1);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     void fetchManagedLocalInference()
@@ -109,12 +123,21 @@ export function LocalInferenceOnboardingPage() {
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof Error ? err.message : "Could not load local inference.");
+        setError(
+          formatActionableError(
+            "Could not load local inference setup.",
+            err,
+            "Check your connection and try again."
+          )
+        );
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadTick]);
 
   useEffect(() => {
     if (!pairingSvg) return;
@@ -202,10 +225,21 @@ export function LocalInferenceOnboardingPage() {
           Endpoint answering comes from a recent joined-device check, not from mesh presence alone.
         </p>
       ) : null}
+      {loading ? (
+        <PageLoadingState
+          label="Loading local inference setup…"
+          testId="local-inference-loading"
+          className="mb-4"
+        />
+      ) : null}
       {error ? (
-        <p className="mb-3 text-sm text-destructive" data-testid="local-inference-error">
-          {error}
-        </p>
+        <PageErrorState
+          title="Local inference error"
+          detail={formatActionableError(error)}
+          nextStep="Check your computer's endpoint and network connection, then try again."
+          onRetry={loadOnboarding}
+          testId="local-inference-error"
+        />
       ) : null}
       {diagnosis ? (
         <p className="mb-3 text-sm text-amber-800" data-testid="local-inference-diagnosis">
@@ -218,11 +252,11 @@ export function LocalInferenceOnboardingPage() {
           className="rounded-xl bg-card p-4 ring-1 ring-foreground/10"
           data-testid="local-inference-detect"
         >
-          <h2 className="text-sm font-medium">1. Detect machine</h2>
+          <h2 className="text-sm font-medium">1. Detect computer</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            If this console is on the machine that will serve models, it measures host memory and
-            CPU. A hosted console cannot see visitor hardware, so this page reports navigator and
-            optional WebGPU instead. GPU model is shown only when reported.
+            If this console is on the computer that will serve models, it measures computer memory
+            and CPU. A hosted console cannot see visitor hardware, so this page reports navigator
+            and optional WebGPU instead. GPU model is shown only when reported.
           </p>
           {state?.hostedExecutionBlocked && state.hardwareProbeCommand ? (
             <pre
@@ -237,7 +271,7 @@ export function LocalInferenceOnboardingPage() {
               <li>
                 Source:{" "}
                 {detect.source === "console-host"
-                  ? "measured on this console host"
+                  ? "measured on this computer"
                   : "browser-reported"}
               </li>
               <li>Memory: {formatMemory(detect.memoryBytes)}</li>
@@ -433,13 +467,13 @@ export function LocalInferenceOnboardingPage() {
         >
           <h2 className="text-sm font-medium">4. Register endpoint</h2>
           <p className="mt-1 text-xs text-muted-foreground">
-            Paste the node HTTPS name. Hermes and OpenClaw sit behind this one clawql-inference URL.
-            They are not Agent Chat coding-agent providers.
+            Paste the computer HTTPS address. Hermes and OpenClaw sit behind this one
+            clawql-inference URL. They are not Agent Chat coding-agent providers.
           </p>
           <label className="mt-3 flex flex-col gap-1 text-xs text-muted-foreground">
-            Node HTTPS URL
+            Computer HTTPS URL
             <input
-              className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+              className="min-h-11 rounded-md border bg-background px-2 text-sm text-foreground"
               value={httpsUrl}
               onChange={(event) => setHttpsUrl(event.target.value)}
               placeholder="https://gpu-box.tailnet.ts.net"
@@ -447,9 +481,9 @@ export function LocalInferenceOnboardingPage() {
             />
           </label>
           <label className="mt-2 flex flex-col gap-1 text-xs text-muted-foreground">
-            Node name
+            Computer name
             <input
-              className="h-8 rounded-md border bg-background px-2 text-sm text-foreground"
+              className="min-h-11 rounded-md border bg-background px-2 text-sm text-foreground"
               value={nodeName}
               onChange={(event) => setNodeName(event.target.value)}
               data-testid="local-inference-node-name"
@@ -522,9 +556,9 @@ export function LocalInferenceOnboardingPage() {
           <h2 className="text-sm font-medium">5. Verify</h2>
           <p className="mt-1 text-xs text-muted-foreground">
             This browser fetches the registered endpoint for health and a tiny completion, then
-            reports the result. The cloud does not probe the node. A desktop result is provisional.
-            The phone check is the meaningful green state. The report is a device attestation, not a
-            cloud measurement.
+            reports the result. The cloud does not probe the computer. A desktop result is
+            provisional. The phone check is the meaningful green state. The report is a device
+            attestation, not a cloud measurement.
           </p>
           {state?.lastVerify ? (
             <p className="mt-3 text-sm" data-testid="local-inference-last-verify">
@@ -550,7 +584,9 @@ export function LocalInferenceOnboardingPage() {
             onClick={() => {
               void run("verify", async () => {
                 if (!state?.httpsUrl) {
-                  throw new Error("Register endpoint: paste the node's HTTPS name before Verify.");
+                  throw new Error(
+                    "Register endpoint: paste the computer's HTTPS URL before Verify."
+                  );
                 }
                 const report = await browserVerifyRegisteredEndpoint({
                   httpsUrl: state.httpsUrl,
@@ -610,7 +646,7 @@ export function LocalInferenceOnboardingPage() {
             <div className="mt-3">
               <button
                 type="button"
-                className="text-xs text-sky-700 hover:underline"
+                className="inline-flex min-h-11 items-center text-xs text-sky-700 hover:underline"
                 data-testid="local-inference-pair-show-link"
                 onClick={() => {
                   if (pairingLinkOpen) {

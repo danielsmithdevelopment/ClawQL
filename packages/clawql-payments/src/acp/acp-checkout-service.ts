@@ -2,13 +2,12 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { Context, Effect, Layer } from "effect";
 import { Data } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
 import { buildAcpCheckoutCompletedEntry, buildAcpCheckoutCreatedEntry } from "../audit/events.js";
 import { StripeClientService, stripeTryPromise } from "../stripe/stripe-client-service.js";
 import { StripeApiError, StripeNotConfigured } from "../stripe/stripe-errors.js";
-import { withPaymentsJsonFileLock } from "../stripe/payments-json-file-lock.js";
 import {
   decidePostTtlPaymentIntentAction,
   lookupPaymentIntentByMetadata,
@@ -46,25 +45,25 @@ function isAcpDryRun(env: NodeJS.ProcessEnv): boolean {
 type SessionStore = Record<string, AcpCheckoutSession>;
 
 async function loadStore(env: NodeJS.ProcessEnv): Promise<SessionStore> {
-  const parsed = await readJsonObjectFile(acpCheckoutSessionsPath(env));
+  const parsed = await readJsonObjectFile(acpCheckoutSessionsPath(env), env);
   return (parsed as SessionStore | null) ?? {};
 }
 
-async function saveStore(env: NodeJS.ProcessEnv, store: SessionStore): Promise<void> {
-  await writeJsonObjectFileAtomic(acpCheckoutSessionsPath(env), store);
-}
-
-/** Load→mutate→save under exclusive lock so sibling sessions survive shared-home races. */
+/** Load→mutate→save under exclusive lock / Postgres row lock so sibling sessions survive races. */
 async function mutateSessionStore(
   env: NodeJS.ProcessEnv,
   fn: (store: SessionStore) => void | Promise<void>
 ): Promise<void> {
   const path = acpCheckoutSessionsPath(env);
-  await withPaymentsJsonFileLock(path, async () => {
-    const store = await loadStore(env);
-    await fn(store);
-    await saveStore(env, store);
-  });
+  await updateJsonObject(
+    path,
+    async (current) => {
+      const store: SessionStore = current ? { ...(current as SessionStore) } : {};
+      await fn(store);
+      return store as unknown as Record<string, unknown>;
+    },
+    env
+  );
 }
 
 /** Effect service for ACP merchant-side checkout sessions + Stripe SPT complete. */

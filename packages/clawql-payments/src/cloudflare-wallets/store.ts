@@ -4,7 +4,7 @@
  */
 
 import { Context, Data, Effect, Layer } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
 
 export type CloudflareVirtualWalletRecord = {
@@ -36,18 +36,21 @@ export class CloudflareWalletStoreError extends Data.TaggedError("CloudflareWall
   readonly cause?: unknown;
 }> {}
 
+function parseStoreFile(parsed: Record<string, unknown> | null, path: string): StoreFile {
+  if (!parsed) return { wallets: {} };
+  if (!parsed.wallets || typeof parsed.wallets !== "object" || Array.isArray(parsed.wallets)) {
+    throw new Error(`corrupt virtual wallet store (expected wallets object): ${path}`);
+  }
+  return { wallets: { ...(parsed.wallets as StoreFile["wallets"]) } };
+}
+
 function loadFileEffect(
   env: NodeJS.ProcessEnv
 ): Effect.Effect<StoreFile, CloudflareWalletStoreError> {
   return Effect.tryPromise({
     try: async () => {
       const path = resolveCloudflareVirtualWalletsPath(env);
-      const parsed = await readJsonObjectFile(path);
-      if (!parsed) return { wallets: {} };
-      if (!parsed.wallets || typeof parsed.wallets !== "object" || Array.isArray(parsed.wallets)) {
-        throw new Error(`corrupt virtual wallet store (expected wallets object): ${path}`);
-      }
-      return { wallets: parsed.wallets as StoreFile["wallets"] };
+      return parseStoreFile(await readJsonObjectFile(path, env), path);
     },
     catch: (cause) =>
       new CloudflareWalletStoreError({
@@ -57,32 +60,29 @@ function loadFileEffect(
   });
 }
 
-function saveFileEffect(
+export function upsertVirtualWalletEffect(
   env: NodeJS.ProcessEnv,
-  data: StoreFile
-): Effect.Effect<void, CloudflareWalletStoreError> {
+  record: CloudflareVirtualWalletRecord
+): Effect.Effect<CloudflareVirtualWalletRecord, CloudflareWalletStoreError> {
   return Effect.tryPromise({
     try: async () => {
       const path = resolveCloudflareVirtualWalletsPath(env);
-      await writeJsonObjectFileAtomic(path, data, { mode: 0o600 });
+      await updateJsonObject(
+        path,
+        (current) => {
+          const file = parseStoreFile(current, path);
+          file.wallets[record.id] = record;
+          return file as unknown as Record<string, unknown>;
+        },
+        env
+      );
+      return record;
     },
     catch: (cause) =>
       new CloudflareWalletStoreError({
         reason: cause instanceof Error ? cause.message : "Failed to save virtual wallet store",
         cause,
       }),
-  });
-}
-
-export function upsertVirtualWalletEffect(
-  env: NodeJS.ProcessEnv,
-  record: CloudflareVirtualWalletRecord
-): Effect.Effect<CloudflareVirtualWalletRecord, CloudflareWalletStoreError> {
-  return Effect.gen(function* () {
-    const file = yield* loadFileEffect(env);
-    file.wallets[record.id] = record;
-    yield* saveFileEffect(env, file);
-    return record;
   });
 }
 

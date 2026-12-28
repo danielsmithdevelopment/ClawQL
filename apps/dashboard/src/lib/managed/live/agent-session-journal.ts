@@ -4,11 +4,14 @@
  * Schema version 2: nullable governance / audit / checkpoint fields for parallel tracks.
  */
 import { randomBytes } from "node:crypto";
+import { readdir, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
   AGENT_SESSION_THREAD_KIND,
   decryptAgentSessionThread,
+  deleteJsonObjectFile,
+  deletePostgresJsonObject,
   encryptAgentSessionThread,
   isSafeAgentSessionId,
   listPostgresJsonStatePaths,
@@ -18,6 +21,7 @@ import {
   relativeStatePath,
   resolveStateHome,
   shouldUsePostgresJsonState,
+  stateSystemDatabaseUrl,
   updateJsonObject,
 } from "clawql-core";
 import { Effect } from "effect";
@@ -1056,6 +1060,130 @@ export const mutateAgentChatJournalEffect = <A>(input: {
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+  });
+
+/**
+ * Permanently remove a thread record (`Dashboard/agent-sessions/<sessionId>.json`)
+ * and its index entry in `Dashboard/agent-sessions.json` (both Postgres and file
+ * mode) once its 30-day soft-delete retention window has elapsed (T35 Decision 8).
+ */
+export const hardDeleteAgentChatSessionEffect = (input: {
+  readonly sessionId: string;
+  readonly orgId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<boolean, Error> =>
+  Effect.gen(function* () {
+    if (!isSafeAgentSessionId(input.sessionId)) return false;
+    const path = yield* resolveAgentSessionJournalPathEffect({
+      orgId: input.orgId,
+      env: input.env,
+    });
+    const env = journalEnv(input.env);
+    return yield* Effect.tryPromise({
+      try: async () => {
+        const threadPath = threadPathFor(path, input.sessionId);
+        if (shouldUsePostgresJsonState(path, env)) {
+          const deletedRow = await deletePostgresJsonObject(threadPath, env);
+          // Review Fix 7: perform any legacy `Dashboard/agent-sessions.json` index
+          // filtering atomically inside `updateJsonObject` (using the live `current`
+          // row under lock/CAS) so concurrent thread writes are never lost.
+          const existingIndex = await readJsonObjectFile(path, env);
+          if (existingIndex) {
+            await updateJsonObject(
+              path,
+              (current) => {
+                if (!current) return { version: AGENT_CHAT_JOURNAL_VERSION, sessions: [] };
+                const nextIndex: Record<string, unknown> = { ...current };
+                if (Array.isArray(current.sessions)) {
+                  nextIndex.sessions = current.sessions.filter((entry) => {
+                    if (!entry || typeof entry !== "object") return true;
+                    return (entry as { id?: unknown }).id !== input.sessionId;
+                  });
+                }
+                if (Array.isArray(current.sessionIds)) {
+                  nextIndex.sessionIds = current.sessionIds.filter((id) => id !== input.sessionId);
+                }
+                return nextIndex;
+              },
+              env
+            );
+          }
+          await rm(threadPath, { force: true }).catch(() => undefined);
+          return deletedRow;
+        }
+
+        // File mode: filter `Dashboard/agent-sessions.json` atomically inside `updateJsonObject`.
+        let existedInIndex = false;
+        const existingFileIndex = await readJsonObjectFile(path, env);
+        if (existingFileIndex) {
+          await updateJsonObject(
+            path,
+            (current) => {
+              existedInIndex = false;
+              if (!current || !Array.isArray(current.sessions)) {
+                return current ?? { version: AGENT_CHAT_JOURNAL_VERSION, sessions: [] };
+              }
+              const remaining = current.sessions.filter((entry) => {
+                if (!entry || typeof entry !== "object") return true;
+                return (entry as { id?: unknown }).id !== input.sessionId;
+              });
+              existedInIndex = remaining.length !== current.sessions.length;
+              return {
+                ...current,
+                version: AGENT_CHAT_JOURNAL_VERSION,
+                sessions: remaining,
+              };
+            },
+            env
+          );
+        }
+        const deletedThreadFile = await deleteJsonObjectFile(threadPath, env);
+        return existedInIndex || deletedThreadFile;
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+/** Enumerate org IDs (or `null` for root single-tenant) that currently have agent session state. */
+export const listOrgsWithAgentSessionsEffect = (input?: {
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<readonly (string | null)[], Error> =>
+  Effect.tryPromise({
+    try: async () => {
+      const env = journalEnv(input?.env);
+      const home = resolveStateHome(env);
+      const found = new Set<string | null>();
+      if (stateSystemDatabaseUrl(env) && shouldUsePostgresJsonState(join(home, "Dashboard", "agent-sessions.json"), env)) {
+        const rels = await listPostgresJsonStatePaths(env);
+        for (const rel of rels) {
+          const orgMatch = /^orgs\/([^/]+)\/Dashboard\/agent-sessions(?:\.json|\/[^/]+\.json)$/.exec(
+            rel
+          );
+          if (orgMatch?.[1]) {
+            found.add(orgMatch[1]);
+          } else if (/^Dashboard\/agent-sessions(?:\.json|\/[^/]+\.json)$/.test(rel)) {
+            found.add(null);
+          }
+        }
+        return [...found];
+      }
+      // File mode: scan `$CLAWQL_HOME/orgs/*` and root `$CLAWQL_HOME`.
+      try {
+        const orgEntries = await readdir(join(home, "orgs"));
+        for (const org of orgEntries) {
+          if (org && !org.startsWith(".")) found.add(org);
+        }
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") throw err;
+      }
+      const rootJournal = await readJsonObjectFile(
+        join(home, "Dashboard", "agent-sessions.json"),
+        env
+      ).catch(() => null);
+      if (rootJournal) found.add(null);
+      return [...found];
+    },
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
 export function createAgentChatSession(input: {

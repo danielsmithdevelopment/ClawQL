@@ -28,7 +28,7 @@ import {
 } from "@/lib/managed/live/local-inference-mesh";
 import {
   loadLocalInferenceEffect,
-  saveLocalInferenceEffect,
+  updateLocalInferenceEffect,
   withCompletedStep,
   type LocalInferenceMeshControlPlane,
   type StoredLocalInference,
@@ -89,7 +89,6 @@ export const detectLocalInferenceHardwareEffect = (input: {
 }): Effect.Effect<StoredLocalInference, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
     const hosted = isHostedExecutionBlocked(env);
     const hostLocal = !hosted && consoleHostLooksLocal(input.hostHeader);
     const detect = hostLocal
@@ -101,8 +100,11 @@ export const detectLocalInferenceHardwareEffect = (input: {
               "Detect machine: this hosted console cannot see visitor hardware. The page must report a browser probe (navigator and optional WebGPU)."
             )
           );
-    const next = withCompletedStep({ ...stored, detect }, "detect");
-    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    const saved = yield* updateLocalInferenceEffect({
+      orgId: input.orgId,
+      env,
+      change: (current) => withCompletedStep({ ...current, detect }, "detect"),
+    });
     yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "detect", env });
     return saved;
   });
@@ -114,30 +116,32 @@ export const saveLocalInferenceInstallEffect = (input: {
 }): Effect.Effect<StoredLocalInference, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
-    if (!stored.detect) {
-      return yield* Effect.fail(
-        new Error(
-          "Show install command: detect the machine first so the command matches this hardware."
-        )
-      );
-    }
-    const plan = planLocalInferenceInstall({
-      platform: stored.detect.platform,
-      memoryBytes: stored.detect.memoryBytes,
-      gpuModel: stored.detect.gpuModel,
-      consoleOrigin: input.consoleOrigin,
-    });
-    const next = withCompletedStep(
-      {
-        ...stored,
-        installCommand: plan.command,
-        selectedModel: plan.model,
-        memoryFloorGb: plan.memoryFloorGb,
+    const saved = yield* updateLocalInferenceEffect({
+      orgId: input.orgId,
+      env,
+      change: (stored) => {
+        if (!stored.detect) {
+          throw new Error(
+            "Show install command: detect the machine first so the command matches this hardware."
+          );
+        }
+        const plan = planLocalInferenceInstall({
+          platform: stored.detect.platform,
+          memoryBytes: stored.detect.memoryBytes,
+          gpuModel: stored.detect.gpuModel,
+          consoleOrigin: input.consoleOrigin,
+        });
+        return withCompletedStep(
+          {
+            ...stored,
+            installCommand: plan.command,
+            selectedModel: plan.model,
+            memoryFloorGb: plan.memoryFloorGb,
+          },
+          "install"
+        );
       },
-      "install"
-    );
-    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    });
     yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "install", env });
     return saved;
   });
@@ -179,17 +183,20 @@ export const consumeLocalInferenceMeshEffect = (input: {
           consoleHostIsLocal: consoleHostLooksLocal(input.hostHeader),
           env,
         });
-    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
-    const next = withCompletedStep(
-      {
-        ...stored,
-        meshControlPlane: controlPlane,
-        meshLoginServer: controlPlane === "headscale" ? input.loginServer?.trim() || null : null,
-        certTier,
-      },
-      "mesh"
-    );
-    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    const saved = yield* updateLocalInferenceEffect({
+      orgId: input.orgId,
+      env,
+      change: (stored) =>
+        withCompletedStep(
+          {
+            ...stored,
+            meshControlPlane: controlPlane,
+            meshLoginServer: controlPlane === "headscale" ? input.loginServer?.trim() || null : null,
+            certTier,
+          },
+          "mesh"
+        ),
+    });
     yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "mesh", env });
     return { stored: saved, meshDetail: join.detail };
   });
@@ -203,29 +210,26 @@ export const registerLocalInferenceEndpointEffect = (input: {
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const url = assertRegisterableLocalInferenceUrl(input.httpsUrl);
-    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
     const host = url.hostname;
-    const next = withCompletedStep(
-      {
-        ...stored,
-        httpsUrl: normalizeLocalInferenceUrl(url.toString()),
-        nodeName: input.nodeName?.trim() || host,
-        registeredAt: new Date().toISOString(),
-        removedAt: null,
-        lastVerify:
-          stored.httpsUrl === normalizeLocalInferenceUrl(url.toString()) ? stored.lastVerify : null,
-        phoneVerify:
-          stored.httpsUrl === normalizeLocalInferenceUrl(url.toString())
-            ? stored.phoneVerify
-            : null,
-        pairingIssued:
-          stored.httpsUrl === normalizeLocalInferenceUrl(url.toString())
-            ? stored.pairingIssued
-            : [],
-      },
-      "register"
-    );
-    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    const normalized = normalizeLocalInferenceUrl(url.toString());
+    const saved = yield* updateLocalInferenceEffect({
+      orgId: input.orgId,
+      env,
+      change: (stored) =>
+        withCompletedStep(
+          {
+            ...stored,
+            httpsUrl: normalized,
+            nodeName: input.nodeName?.trim() || host,
+            registeredAt: new Date().toISOString(),
+            removedAt: null,
+            lastVerify: stored.httpsUrl === normalized ? stored.lastVerify : null,
+            phoneVerify: stored.httpsUrl === normalized ? stored.phoneVerify : null,
+            pairingIssued: stored.httpsUrl === normalized ? stored.pairingIssued : [],
+          },
+          "register"
+        ),
+    });
     yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "register", env });
     return saved;
   });
@@ -241,19 +245,21 @@ export const removeLocalInferenceEndpointEffect = (input: {
     if (!orgId) {
       return yield* Effect.fail(new Error("Remove endpoint: organization is required."));
     }
-    const stored = yield* loadLocalInferenceEffect({ orgId, env });
-    if (!stored.httpsUrl) {
-      return yield* Effect.fail(
-        new Error("Remove endpoint: no registered local inference endpoint.")
-      );
-    }
-    const next: StoredLocalInference = {
-      ...stored,
-      httpsUrl: null,
-      pairingIssued: [],
-      removedAt: isManagedConsole(env) ? new Date().toISOString() : null,
-    };
-    const saved = yield* saveLocalInferenceEffect({ orgId, next, env });
+    const saved = yield* updateLocalInferenceEffect({
+      orgId,
+      env,
+      change: (stored) => {
+        if (!stored.httpsUrl) {
+          throw new Error("Remove endpoint: no registered local inference endpoint.");
+        }
+        return {
+          ...stored,
+          httpsUrl: null,
+          pairingIssued: [],
+          removedAt: isManagedConsole(env) ? new Date().toISOString() : null,
+        };
+      },
+    });
     const { appendManagedAuditRuntimeEffect } = yield* Effect.promise(
       () => import("@/lib/managed/live/impersonation")
     );
@@ -276,21 +282,23 @@ export const markLocalInferencePwaEffect = (input: {
 }): Effect.Effect<StoredLocalInference, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
-    if (!stored.httpsUrl) {
-      return yield* Effect.fail(
-        new Error("PWA: register the node HTTPS endpoint first so the phone needs no second setup.")
-      );
-    }
-    if (stored.phoneVerify?.status !== "ok") {
-      return yield* Effect.fail(
-        new Error(
-          "PWA: the phone must report a successful completion first. The desktop check is provisional."
-        )
-      );
-    }
-    const next = withCompletedStep(stored, "pwa");
-    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    const saved = yield* updateLocalInferenceEffect({
+      orgId: input.orgId,
+      env,
+      change: (stored) => {
+        if (!stored.httpsUrl) {
+          throw new Error(
+            "PWA: register the node HTTPS endpoint first so the phone needs no second setup."
+          );
+        }
+        if (stored.phoneVerify?.status !== "ok") {
+          throw new Error(
+            "PWA: the phone must report a successful completion first. The desktop check is provisional."
+          );
+        }
+        return withCompletedStep(stored, "pwa");
+      },
+    });
     yield* recordLocalInferenceFunnelEventEffect({ orgId: input.orgId, step: "pwa", env });
     return saved;
   });
