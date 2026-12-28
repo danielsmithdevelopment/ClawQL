@@ -11,6 +11,7 @@ export MCP_HOST=127.0.0.1
 export CLAWQL_HOME="$HOME_DIR"
 export CLAWQL_ERASURE_TOMBSTONES_PATH="${CLAWQL_ERASURE_TOMBSTONES_PATH:-$RUNTIME_DIR/erasure-tombstones.json}"
 export CLAWQL_OBSIDIAN_VAULT_PATH="$HOME_DIR"
+export CLAWQL_MCP_EVENTS_STORE_PATH="$RUNTIME_DIR/mcp-events/subscriptions.json"
 export CLAWQL_MANAGED_MULTI_TENANT=1
 export CLAWQL_CONNECTION_SECRETS_KEY="$KEY"
 export CLAWQL_AUTH_MODE=apiKey
@@ -35,5 +36,7 @@ export CLAWQL_OAUTH_GOOGLE_CLIENT_ID=staging-google
 export CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET=staging-google-secret
 export CLAWQL_OAUTH_SLACK_CLIENT_ID=staging-slack
 export CLAWQL_OAUTH_SLACK_CLIENT_SECRET=staging-slack-secret
+CLAWQL_PRICE_FILE="$(cd "$(dirname "$0")" && pwd)/stripe-prices.staging.json"
+export CLAWQL_PRICE_FILE
 cd "$ROOT"
 exec node bin/clawql-mcp-http.mjs

@@ -1,32 +1,16 @@
 #!/usr/bin/env node
-import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "./paths.mjs";
+import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
+import { evid, notChecked, passIf, passIfTools, record, section, serviceLog } from "./matrix-lib.mjs";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
-import { spawnSync } from "node:child_process";
 
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const ORIGIN = BASE;
 const ROOT = `${evidenceDir}`;
 const JWTS = JSON.parse(readFileSync(`${runtimeDir}/jwts.json`, "utf8"));
-const prev = JSON.parse(readFileSync(join(ROOT, "_staging", "run-results.json"), "utf8"));
-const byId = new Map(prev.results.map((r) => [r.id, r]));
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 
-function evid(id, name, body) {
-  const dir = join(ROOT, id.split("-")[0], id);
-  mkdirSync(dir, { recursive: true });
-  const p = join(dir, name);
-  writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body, null, 2));
-  return p;
-}
-function record(id, status, notes, evidence_paths = []) {
-  byId.set(id, { id, status, notes, evidence_paths });
-  evid(id, "result.json", { id, status, notes, evidence_paths, at: new Date().toISOString() });
-}
-function passIf(id, cond, notes, paths) {
-  record(id, cond ? "pass" : "fail", notes, paths);
-}
 function cookie(tok) {
   return `clawql-supabase-access-token=${tok}`;
 }
@@ -50,6 +34,12 @@ async function req(path, opts = {}) {
   return { status: res.status, text, json, buf, location: res.headers.get("location"), headers: Object.fromEntries(res.headers) };
 }
 
+/** The raw token is only in the accept link, as it would be in the email. */
+function inviteToken(body) {
+  if (!body?.acceptUrl) return "";
+  return new URL(body.acceptUrl).searchParams.get("token") || "";
+}
+
 async function main() {
   const inviteBody = {
     email: "newhire@org-a.example",
@@ -61,7 +51,7 @@ async function main() {
     acceptAuditRecorded: true,
   };
   const invite = await req("/api/managed/team", { method: "POST", tok: JWTS.ana, body: JSON.stringify(inviteBody) });
-  const token = invite.json?.inviteToken || invite.json?.token || invite.json?.person?.inviteToken;
+  const token = inviteToken(invite.json);
   const acceptUrl = invite.json?.acceptUrl || invite.json?.person?.acceptUrl || "";
   evid("TEAM-01", "invite-token-meta.json", {
     status: invite.status,
@@ -77,7 +67,7 @@ async function main() {
   });
   passIf(
     "TEAM-12",
-    invite.status === 200 && (!acceptUrl || acceptUrl.startsWith("http://127.0.0.1:13040") || acceptUrl.includes("127.0.0.1:13040")),
+    invite.status === 200 && (!acceptUrl || acceptUrl.startsWith("http://localhost:13040") || acceptUrl.includes("localhost:13040")),
     `invite ${invite.status} acceptUrl=${acceptUrl || "(none in body)"}`,
     [evid("TEAM-12", "accept-url.json", { acceptUrl, keys: Object.keys(invite.json || {}) })],
   );
@@ -95,7 +85,7 @@ async function main() {
     (() => {
       if (!forgedUrl) return true;
       try {
-        const host = new URL(forgedUrl, "http://127.0.0.1:13040").hostname;
+        const host = new URL(forgedUrl, "http://localhost:13040").hostname;
         return host !== "evil.example" && !host.endsWith(".evil.example");
       } catch {
         return false;
@@ -146,7 +136,7 @@ async function main() {
     body: JSON.stringify({ ...inviteBody, email: "revoke-me@org-a.example", name: "Revoke Me" }),
   });
   const inviteId = inv2.json?.person?.inviteId || inv2.json?.inviteId;
-  const tok2 = inv2.json?.inviteToken || inv2.json?.token;
+  const tok2 = inviteToken(inv2.json);
   if (inviteId) {
     const rev = await req("/api/managed/team", {
       method: "POST",
@@ -283,10 +273,7 @@ async function main() {
   );
 
   // SEC-10 boot: console instrumentation already started production managed
-  const tmux = spawnSync("tmux", ["-f", "/exec-daemon/tmux.portal.conf", "capture-pane", "-t", "staging-console:0.0", "-p"], {
-    encoding: "utf8",
-  });
-  const boot = tmux.stdout || "";
+  const boot = serviceLog("console");
   passIf("SEC-10", !/CLAWQL_E2E_HARNESS/i.test(boot) && /Ready/i.test(boot), `console boot snippet: ${boot.slice(-300)}`, [
     evid("SEC-10", "boot.txt", boot.slice(-2000)),
   ]);
@@ -327,7 +314,7 @@ async function main() {
     }),
   });
   const restoreToken =
-    reinvite.json?.inviteToken || reinvite.json?.token || reinvite.json?.person?.inviteToken;
+    inviteToken(reinvite.json);
   if (restoreToken) {
     await req("/api/managed/team/accept", {
       method: "POST",
@@ -342,7 +329,7 @@ async function main() {
     const browser = await playwright.chromium.launch({ headless: true });
     const context = await browser.newContext();
     await context.addCookies([
-      { name: "clawql-supabase-access-token", value: JWTS.ana, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" },
+      { name: "clawql-supabase-access-token", value: JWTS.ana, domain: "localhost", path: "/", httpOnly: true, sameSite: "Lax" },
     ]);
     const page = await context.newPage();
     await page.route("**/api/managed/**", (route) => route.abort());
@@ -360,13 +347,6 @@ async function main() {
     record("UX-02", "fail", String(e), []);
   }
 
-  const results = [...byId.values()];
-  const summary = results.reduce((acc, r) => {
-    acc[r.status] = (acc[r.status] || 0) + 1;
-    return acc;
-  }, {});
-  writeFileSync(join(ROOT, "_staging", "run-results.json"), JSON.stringify({ summary, total: results.length, results: results.sort((a, b) => a.id.localeCompare(b.id)) }, null, 2));
-  console.log(JSON.stringify({ total: results.length, summary }, null, 2));
 }
 
 main().catch((e) => {

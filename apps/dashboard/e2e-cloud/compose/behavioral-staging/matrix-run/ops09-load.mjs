@@ -2,7 +2,7 @@
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "./paths.mjs";
 import { writeFileSync, mkdirSync } from "node:fs";
 
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const started = Date.now();
 const durationMs = 10 * 60 * 1000;
 const latencies = [];
