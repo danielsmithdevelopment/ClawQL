@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
-import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { access, mkdir, rm } from "node:fs/promises";
+import { dirname } from "node:path";
 
 import { IdentityStoreService } from "clawql-auth";
 import {
@@ -16,6 +16,13 @@ import {
 import { resetPaymentsEffectRuntimeForTests, runPaymentsEffect } from "clawql-payments/plugin";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  damageState,
+  hasState,
+  readState,
+  readStateText,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { GET as listRunners, POST as mutateRunners } from "@/app/api/managed/runners/route";
 import { POST as pairRunner } from "@/app/api/runner/v1/pair/route";
@@ -529,7 +536,7 @@ describe("T07 pair a customer's computer", () => {
         segments: ["Dashboard", "runners.json"],
       })
     );
-    const saved = await readFile(path, "utf8");
+    const saved = await readStateText(path);
     expect(saved).not.toContain(issued.code);
     expect(saved).not.toContain(paired.token);
     expect(saved).toContain("tokenHash");
@@ -804,7 +811,7 @@ describe("T07 pair a customer's computer", () => {
     );
     expect(madeUpPair.status).toBe(401);
     const madeUpPath = await runnersPath(madeUp);
-    expect(await pathExists(madeUpPath)).toBe(false);
+    expect(await hasState(madeUpPath)).toBe(false);
     expect(await pathExists(dirname(dirname(madeUpPath)))).toBe(false);
 
     const madeUpToken = `clrnr_${madeUpPart}.rnr_${"a".repeat(16)}.${"b".repeat(43)}`;
@@ -812,7 +819,7 @@ describe("T07 pair a customer's computer", () => {
       authenticateRunnerTokenEffect({ token: madeUpToken, touch: true })
     );
     expect(tokenRefused._tag).toBe("Failure");
-    expect(await pathExists(madeUpPath)).toBe(false);
+    expect(await hasState(madeUpPath)).toBe(false);
 
     await createOrg({
       orgId: "gonerunners",
@@ -844,7 +851,7 @@ describe("T07 pair a customer's computer", () => {
       issuePairingCodeEffect({ orgId: "gonerunners", ownerUserId: "member-1" })
     );
     const gonePath = await runnersPath("gonerunners");
-    expect(await pathExists(gonePath)).toBe(true);
+    expect(await hasState(gonePath)).toBe(true);
     await deleteOrg("gonerunners", process.env);
     await rm(dirname(dirname(gonePath)), { recursive: true, force: true });
     const deletedPair = await Effect.runPromiseExit(
@@ -894,7 +901,7 @@ describe("T07 pair a customer's computer", () => {
     );
     const storePath = await runnersPath("revokefail");
     await mkdir(dirname(storePath), { recursive: true });
-    await writeFile(storePath, "{not-json", "utf8");
+    await damageState(storePath, process.env, "{not-json");
 
     const adminSession: ManagedSession = {
       mode: "mock",
@@ -941,7 +948,7 @@ describe("T07 pair a customer's computer", () => {
       })
     );
     const delPath = await runnersPath("orgdelfail");
-    await writeFile(delPath, "{not-json", "utf8");
+    await damageState(delPath, process.env, "{not-json");
 
     const secret = "test-supabase-jwt-secret-32chars!!";
     const issuer = `${stub.baseUrl}/auth/v1`;
@@ -1001,9 +1008,9 @@ describe("T07 pair a customer's computer", () => {
         now: new Date(issuedAt.getTime() + 10 * 60 * 1000 + 1),
       })
     );
-    const saved = JSON.parse(await readFile(await runnersPath(ORG_A), "utf8")) as {
+    const saved = await readState<{
       pairingCodes: { expiresAt: string }[];
-    };
+    }>(await runnersPath(ORG_A));
     expect(saved.pairingCodes).toHaveLength(1);
     expect(Date.parse(saved.pairingCodes[0]!.expiresAt)).toBeGreaterThan(issuedAt.getTime());
   });

@@ -1,8 +1,16 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGENT_SESSION_THREAD_KIND, stateDatabaseUrl } from "clawql-core";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import {
+  agentSessionPath,
+  readAuditLogText,
+  readState,
+  seedAgentSessions,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   archiveAgentChatSessionEffect,
@@ -49,49 +57,47 @@ describe("agent session journal schema v2", () => {
     const env = liveEnv(home);
     const dir = join(home, "orgs", "org_live", "Dashboard");
     await mkdir(dir, { recursive: true });
-    await writeFile(
+    await seedAgentSessions(
       join(dir, "agent-sessions.json"),
-      JSON.stringify({
-        version: 1,
-        sessions: [
-          {
-            id: "acs_legacy",
-            title: "Legacy thread",
-            status: "running",
-            permissionPolicy: "approval-required",
-            codingAgent: "Cursor",
-            providerId: "cursor",
-            providerLabel: "Cursor",
-            modelId: "Agent default",
-            reason: null,
-            createdAt: "2026-12-17T08:00:00.000Z",
-            updatedAt: "2026-12-17T08:01:00.000Z",
-            messages: [
-              {
-                id: "msg_1",
-                role: "operator",
-                text: "hello",
-                at: "2026-12-17T08:00:00.000Z",
-              },
-            ],
-            pendingPermission: {
-              id: "perm_1",
-              prompt: "Write file",
-              createdAt: "2026-12-17T08:01:00.000Z",
+      [
+        {
+          id: "acs_legacy",
+          title: "Legacy thread",
+          status: "running",
+          permissionPolicy: "approval-required",
+          codingAgent: "Cursor",
+          providerId: "cursor",
+          providerLabel: "Cursor",
+          modelId: "Agent default",
+          reason: null,
+          createdAt: "2026-12-17T08:00:00.000Z",
+          updatedAt: "2026-12-17T08:01:00.000Z",
+          messages: [
+            {
+              id: "msg_1",
+              role: "operator",
+              text: "hello",
+              at: "2026-12-17T08:00:00.000Z",
             },
-            activity: [
-              {
-                id: "act_1",
-                kind: "tool",
-                title: "Write",
-                detail: "src/a.ts",
-                at: "2026-12-17T08:00:30.000Z",
-              },
-            ],
+          ],
+          pendingPermission: {
+            id: "perm_1",
+            prompt: "Write file",
+            createdAt: "2026-12-17T08:01:00.000Z",
           },
-        ],
-      }),
-      "utf8"
+          activity: [
+            {
+              id: "act_1",
+              kind: "tool",
+              title: "Write",
+              detail: "src/a.ts",
+              at: "2026-12-17T08:00:30.000Z",
+            },
+          ],
+        },
+      ],
+      env,
+      1
     );
 
     const listed = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
@@ -174,10 +180,14 @@ describe("agent session journal schema v2", () => {
     expect(row?.runnerKind).toBe("local_fallback");
     expect(row?.hostLabel).toBe("local-cli@test");
 
-    const onDisk = JSON.parse(
-      await readFile(join(home, "orgs", "org_live", "Dashboard", "agent-sessions.json"), "utf8")
-    ) as { version: number };
-    expect(onDisk.version).toBe(AGENT_CHAT_JOURNAL_VERSION);
+    const journal = join(home, "orgs", "org_live", "Dashboard", "agent-sessions.json");
+    const stored = await readState<{ version?: number; kind?: string }>(
+      agentSessionPath(journal, saved.id, env),
+      env
+    );
+    // The file has one version for all threads. A row says what kind it is.
+    if (stateDatabaseUrl(env)) expect(stored.kind).toBe(AGENT_SESSION_THREAD_KIND);
+    else expect(stored.version).toBe(AGENT_CHAT_JOURNAL_VERSION);
 
     // One track updates only its field; others stay intact.
     await Effect.runPromise(
@@ -232,60 +242,58 @@ describe("agent session journal schema v2", () => {
     const env = liveEnv(home);
     const dir = join(home, "orgs", "org_live", "Dashboard");
     await mkdir(dir, { recursive: true });
-    await writeFile(
+    await seedAgentSessions(
       join(dir, "agent-sessions.json"),
-      JSON.stringify({
-        version: 2,
-        sessions: [
-          {
-            id: "acs_done",
-            title: "Done",
-            status: "done",
-            permissionPolicy: "approval-required",
-            codingAgent: null,
-            providerId: null,
-            providerLabel: null,
-            modelId: null,
-            reason: null,
-            createdAt: "2026-12-18T12:00:00.000Z",
-            updatedAt: "2026-12-18T12:00:00.000Z",
-            messages: [],
-            pendingPermission: null,
-            workspaceLabel: null,
-            activity: [],
-            changes: [],
-            queued: [],
-            checkpointRef: null,
-          },
-          {
-            id: "acs_wait",
-            title: "Needs you",
-            status: "waiting_approval",
-            permissionPolicy: "approval-required",
-            codingAgent: null,
-            providerId: null,
-            providerLabel: null,
-            modelId: null,
-            reason: null,
+      [
+        {
+          id: "acs_done",
+          title: "Done",
+          status: "done",
+          permissionPolicy: "approval-required",
+          codingAgent: null,
+          providerId: null,
+          providerLabel: null,
+          modelId: null,
+          reason: null,
+          createdAt: "2026-12-18T12:00:00.000Z",
+          updatedAt: "2026-12-18T12:00:00.000Z",
+          messages: [],
+          pendingPermission: null,
+          workspaceLabel: null,
+          activity: [],
+          changes: [],
+          queued: [],
+          checkpointRef: null,
+        },
+        {
+          id: "acs_wait",
+          title: "Needs you",
+          status: "waiting_approval",
+          permissionPolicy: "approval-required",
+          codingAgent: null,
+          providerId: null,
+          providerLabel: null,
+          modelId: null,
+          reason: null,
+          createdAt: "2026-12-18T10:00:00.000Z",
+          updatedAt: "2026-12-18T10:00:00.000Z",
+          messages: [],
+          pendingPermission: {
+            id: "perm_1",
+            prompt: "Allow?",
             createdAt: "2026-12-18T10:00:00.000Z",
-            updatedAt: "2026-12-18T10:00:00.000Z",
-            messages: [],
-            pendingPermission: {
-              id: "perm_1",
-              prompt: "Allow?",
-              createdAt: "2026-12-18T10:00:00.000Z",
-              argumentDigest: null,
-              wormEntryId: null,
-            },
-            workspaceLabel: null,
-            activity: [],
-            changes: [],
-            queued: [],
-            checkpointRef: null,
+            argumentDigest: null,
+            wormEntryId: null,
           },
-        ],
-      }),
-      "utf8"
+          workspaceLabel: null,
+          activity: [],
+          changes: [],
+          queued: [],
+          checkpointRef: null,
+        },
+      ],
+      env,
+      2
     );
     const listed = await Effect.runPromise(listAgentChatSessionsEffect({ orgId: "org_live", env }));
     expect(listed.map((s) => s.id)).toEqual(["acs_wait", "acs_done"]);
@@ -477,10 +485,11 @@ describe("agent session journal schema v2", () => {
     expect(row?.deletedAt).toBeTruthy();
     expect(row?.messages.some((m) => m.text === "keep this after delete")).toBe(true);
     expect(row?.activity.some((item) => item.title === "Deleted thread")).toBe(true);
-    const chain = await readFile(
-      join(home, "orgs", "org_live", "Dashboard", "audit-chain.jsonl"),
-      "utf8"
-    );
+    const chain = await readAuditLogText({
+      path: join(home, "orgs", "org_live", "Dashboard", "audit-chain.jsonl"),
+      orgId: "org_live",
+      env,
+    });
     expect(chain).toMatch(/agent_chat.delete_session/);
   });
 });

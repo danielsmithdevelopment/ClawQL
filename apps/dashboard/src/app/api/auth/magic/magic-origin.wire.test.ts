@@ -12,6 +12,7 @@ describe("POST /api/auth/magic origin", () => {
     "CLAWQL_CONSOLE_ORIGIN",
     "CLAWQL_DASHBOARD_ALLOWED_HOSTS",
     "NODE_ENV",
+    "CLAWQL_RATE_LIMIT_HMAC_SECRET",
   ] as const;
   const prev: Record<string, string | undefined> = {};
   const originalFetch = globalThis.fetch;
@@ -26,6 +27,7 @@ describe("POST /api/auth/magic origin", () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
     process.env.CLAWQL_CONSOLE_ORIGIN = "https://console.example.test";
+    process.env.CLAWQL_RATE_LIMIT_HMAC_SECRET = "0123456789abcdef".repeat(4);
     process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,evil.example";
   });
 
