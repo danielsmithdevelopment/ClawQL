@@ -879,6 +879,20 @@ describe("COMPANY_DATA_REGISTRY repo-wide new-store gate (T35-4)", () => {
     expect(keptTables.has("pending_executions")).toBe(false);
 
     expect(isOrgIdAllowedInStatePathAfterOrgDelete("Auth/account-deletion-jobs.json")).toBe(true);
+    expect(
+      isOrgIdAllowedInStatePathAfterOrgDelete(
+        "Dashboard/runner-pending-org-wipe/rnr_0123456789abcdef.json"
+      )
+    ).toBe(true);
+    expect(getCompanyDataStoreEntry("state.sys.runner_pending_org_wipe")?.retention).toBe(
+      "12m_ttl"
+    );
+    expect(getCompanyDataStoreEntry("state.sys.runner_pending_org_wipe")?.containsDocText).toBe(
+      false
+    );
+    expect(
+      getCompanyDataStoreEntry("state.sys.runner_pending_org_wipe")?.containsPersonalOrDocText
+    ).toBe(false);
     expect(isOrgIdAllowedInStatePathAfterOrgDelete("Dashboard/audit-chain.jsonl")).toBe(true);
     expect(isOrgIdAllowedInStatePathAfterOrgDelete("Dashboard/settings.json")).toBe(false);
     expect(isOrgIdAllowedInStatePathAfterOrgDelete("Auth/identities.json")).toBe(false);

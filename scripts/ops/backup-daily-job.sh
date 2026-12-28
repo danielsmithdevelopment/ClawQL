@@ -101,4 +101,10 @@ if [[ -n "${CLAWQL_ERASURE_TOMBSTONES_PATH:-}" && -f "${CLAWQL_ERASURE_TOMBSTONE
   node scripts/ops/backup-object-store.mjs upload-and-verify "${CLAWQL_ERASURE_TOMBSTONES_PATH}" "${TOMB_KEY}" >/dev/null
 fi
 
+if [[ "${CLAWQL_BACKUP_PRUNE_TOMBSTONES:-1}" == "1" ]]; then
+  log "Pruning expired erasure tombstones older than longest backup retention + 7 days..."
+  PRUNE_JSON="$(node scripts/ops/prune-erasure-tombstones.mjs)"
+  log "Erasure tombstone TTL pruning completed: ${PRUNE_JSON}"
+fi
+
 log "DAILY BACKUP PASSED (${OBJECT_KEY}, createdAt=${CREATED_AT})"

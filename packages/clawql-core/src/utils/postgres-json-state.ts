@@ -9,8 +9,10 @@
  * system role. A query made for an org never returns those rows.
  */
 
+import { access } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
 import pg from "pg";
 
@@ -257,6 +259,7 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^network\/registry\/orgs\/[^/]+\/gateways\.json$/.test(rel)) return true;
   if (/^Dashboard\/runner-channel\/[^/]+\/(commands|events-cursor)\.json$/.test(rel)) return true;
   if (/^Dashboard\/runner-channel-watch\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/runner-pending-org-wipe\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-partials\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-cloud-turn\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-control-results\/[^/]+\.json$/.test(rel)) return true;
@@ -709,7 +712,7 @@ CREATE INDEX IF NOT EXISTS idx_clawql_erasure_tombstones_erased_at
   ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} (home, erased_at);
 
 REVOKE ALL ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} TO ${CLAWQL_STATE_SYSTEM_ROLE};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} TO ${CLAWQL_STATE_SYSTEM_ROLE};
 
 DO $$
 BEGIN
@@ -2186,6 +2189,8 @@ export async function scrubPostgresSystemStateForErasedOrg(
         `agents/registry/orgs/${escapeLikePattern(idLower)}/%`,
         `network/registry/orgs/${escapeLikePattern(id)}/%`,
         `network/registry/orgs/${escapeLikePattern(idLower)}/%`,
+        `idp-archive/${escapeLikePattern(id)}/%`,
+        `idp-archive/${escapeLikePattern(idLower)}/%`,
       ])
     );
 
@@ -2218,7 +2223,7 @@ export async function scrubPostgresSystemStateForErasedOrg(
       rowsDeleted += deletedTerminalCleanupIndex.rowCount ?? 0;
 
       // System-level runner command expiry watch rows (`org_id IS NULL`) carrying `body->>'orgId'`.
-      const deletedRunnerWatch = await client.query(
+      const deletedRunnerChannelWatch = await client.query(
         `DELETE FROM ${CLAWQL_STATE_TABLE}
          WHERE home = $1
            AND org_id IS NULL
@@ -2226,7 +2231,7 @@ export async function scrubPostgresSystemStateForErasedOrg(
            AND lower(COALESCE(body->>'orgId', '')) = $2`,
         [homeKey, idLower]
       );
-      rowsDeleted += deletedRunnerWatch.rowCount ?? 0;
+      rowsDeleted += deletedRunnerChannelWatch.rowCount ?? 0;
 
       let rowsScrubbed = 0;
 
@@ -2345,38 +2350,39 @@ export async function scrubPostgresSystemStateForErasedOrg(
       }
 
       // 4. Dashboard/agent-chat-automation-index.json
-      const autoIdxRes = await client.query<{ body: unknown }>(
+      const automationIdxRes = await client.query<{ body: unknown }>(
         `SELECT body FROM ${CLAWQL_STATE_TABLE}
          WHERE home = $1 AND org_id IS NULL AND path = 'Dashboard/agent-chat-automation-index.json'`,
         [homeKey]
       );
-      if (autoIdxRes.rows[0]) {
+      if (automationIdxRes.rows[0]) {
         const body = parseBody(
           "Dashboard/agent-chat-automation-index.json",
-          autoIdxRes.rows[0].body
+          automationIdxRes.rows[0].body
         );
         if (Array.isArray(body.entries)) {
-          const filtered = body.entries.filter((entry) => {
+          const nextEntries = body.entries.filter((entry) => {
             if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
-            const recOrg = (entry as { orgId?: unknown }).orgId;
-            return (
-              typeof recOrg !== "string" ||
-              (recOrg.trim() !== id && recOrg.trim().toLowerCase() !== idLower)
-            );
+            const recOrg =
+              typeof (entry as { orgId?: unknown }).orgId === "string"
+                ? (entry as { orgId: string }).orgId.trim().toLowerCase()
+                : "";
+            return recOrg !== idLower;
           });
-          if (filtered.length !== body.entries.length) {
+          if (nextEntries.length !== body.entries.length) {
+            const nextBody = { ...body, entries: nextEntries };
             await client.query(
               `UPDATE ${CLAWQL_STATE_TABLE}
                SET body = $2::jsonb, version = version + 1, updated_at = now()
                WHERE home = $1 AND org_id IS NULL AND path = 'Dashboard/agent-chat-automation-index.json'`,
-              [homeKey, JSON.stringify({ ...body, entries: filtered })]
+              [homeKey, JSON.stringify(nextBody)]
             );
             rowsScrubbed += 1;
           }
         }
       }
 
-      // 5. Payments/org-team-invites.json
+      // 5. Payments/org-team-invites.json (remove pending/historical invitee emails for erased org)
       const invitesRes = await client.query<{ body: unknown }>(
         `SELECT body FROM ${CLAWQL_STATE_TABLE}
          WHERE home = $1 AND org_id IS NULL AND path = 'Payments/org-team-invites.json'`,
@@ -2384,57 +2390,165 @@ export async function scrubPostgresSystemStateForErasedOrg(
       );
       if (invitesRes.rows[0]) {
         const body = parseBody("Payments/org-team-invites.json", invitesRes.rows[0].body);
-        if (body.invites && typeof body.invites === "object" && !Array.isArray(body.invites)) {
+        const invites = body.invites;
+        if (invites && typeof invites === "object" && !Array.isArray(invites)) {
           const nextInvites: Record<string, unknown> = {};
           let changed = false;
-          for (const [inviteId, val] of Object.entries(body.invites as Record<string, unknown>)) {
+          for (const [inviteKey, val] of Object.entries(invites as Record<string, unknown>)) {
             const recOrg =
-              val && typeof val === "object" && !Array.isArray(val)
-                ? (val as { orgId?: unknown }).orgId
-                : undefined;
-            const matches =
-              typeof recOrg === "string" &&
-              (recOrg.trim() === id || recOrg.trim().toLowerCase() === idLower);
-            if (matches) changed = true;
-            else nextInvites[inviteId] = val;
+              val &&
+              typeof val === "object" &&
+              !Array.isArray(val) &&
+              typeof (val as { orgId?: unknown }).orgId === "string"
+                ? (val as { orgId: string }).orgId.trim().toLowerCase()
+                : "";
+            if (recOrg === idLower) {
+              changed = true;
+            } else {
+              nextInvites[inviteKey] = val;
+            }
           }
           if (changed) {
+            const nextBody = { ...body, invites: nextInvites };
             await client.query(
               `UPDATE ${CLAWQL_STATE_TABLE}
                SET body = $2::jsonb, version = version + 1, updated_at = now()
                WHERE home = $1 AND org_id IS NULL AND path = 'Payments/org-team-invites.json'`,
-              [homeKey, JSON.stringify({ ...body, invites: nextInvites })]
+              [homeKey, JSON.stringify(nextBody)]
             );
             rowsScrubbed += 1;
           }
         }
       }
 
-      // 6. Payments/cancelled-org-reminder-claims.json
-      const claimsRes = await client.query<{ body: unknown }>(
+      // 6. Payments/usage.json (remove erased org's usage records & memoryStoredMb entry)
+      const usageRes = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = 'Payments/usage.json'`,
+        [homeKey]
+      );
+      if (usageRes.rows[0]) {
+        const body = parseBody("Payments/usage.json", usageRes.rows[0].body);
+        let changed = false;
+        const nextBody: Record<string, unknown> = { ...body };
+        if (Array.isArray(body.records)) {
+          const nextRecords = body.records.filter((rec) => {
+            if (!rec || typeof rec !== "object" || Array.isArray(rec)) return true;
+            const tenant =
+              typeof (rec as { tenantId?: unknown }).tenantId === "string"
+                ? (rec as { tenantId: string }).tenantId.trim().toLowerCase()
+                : "";
+            return tenant !== idLower;
+          });
+          if (nextRecords.length !== body.records.length) {
+            nextBody.records = nextRecords;
+            changed = true;
+          }
+        }
+        if (
+          body.memoryStoredMb &&
+          typeof body.memoryStoredMb === "object" &&
+          !Array.isArray(body.memoryStoredMb)
+        ) {
+          const nextMem: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(body.memoryStoredMb as Record<string, unknown>)) {
+            if (k === id || k.trim().toLowerCase() === idLower) {
+              changed = true;
+            } else {
+              nextMem[k] = v;
+            }
+          }
+          if (changed) {
+            nextBody.memoryStoredMb = nextMem;
+          }
+        }
+        if (changed) {
+          await client.query(
+            `UPDATE ${CLAWQL_STATE_TABLE}
+             SET body = $2::jsonb, version = version + 1, updated_at = now()
+             WHERE home = $1 AND org_id IS NULL AND path = 'Payments/usage.json'`,
+            [homeKey, JSON.stringify(nextBody)]
+          );
+          rowsScrubbed += 1;
+        }
+      }
+
+      // 7. Payments/cancelled-org-reminder-claims.json
+      const reminderClaimsRes = await client.query<{ body: unknown }>(
         `SELECT body FROM ${CLAWQL_STATE_TABLE}
          WHERE home = $1 AND org_id IS NULL AND path = 'Payments/cancelled-org-reminder-claims.json'`,
         [homeKey]
       );
-      if (claimsRes.rows[0]) {
+      if (reminderClaimsRes.rows[0]) {
         const body = parseBody(
           "Payments/cancelled-org-reminder-claims.json",
-          claimsRes.rows[0].body
+          reminderClaimsRes.rows[0].body
         );
-        if (body.claims && typeof body.claims === "object" && !Array.isArray(body.claims)) {
+        const claims = body.claims;
+        if (claims && typeof claims === "object" && !Array.isArray(claims)) {
           const nextClaims: Record<string, unknown> = {};
           let changed = false;
-          const claimPrefix = `${idLower}:`;
-          for (const [claimKey, val] of Object.entries(body.claims as Record<string, unknown>)) {
-            if (claimKey.toLowerCase().startsWith(claimPrefix)) changed = true;
-            else nextClaims[claimKey] = val;
+          const keyPrefix = `${idLower}:`;
+          for (const [k, v] of Object.entries(claims as Record<string, unknown>)) {
+            if (k.trim().toLowerCase().startsWith(keyPrefix)) {
+              changed = true;
+            } else {
+              nextClaims[k] = v;
+            }
           }
           if (changed) {
+            const nextBody = { ...body, claims: nextClaims };
             await client.query(
               `UPDATE ${CLAWQL_STATE_TABLE}
                SET body = $2::jsonb, version = version + 1, updated_at = now()
                WHERE home = $1 AND org_id IS NULL AND path = 'Payments/cancelled-org-reminder-claims.json'`,
-              [homeKey, JSON.stringify({ ...body, claims: nextClaims })]
+              [homeKey, JSON.stringify(nextBody)]
+            );
+            rowsScrubbed += 1;
+          }
+        }
+      }
+
+      // 8. Auth/account-deletion-jobs.json — scrub PII fields on completed jobs for the erased org
+      const deletionJobsRes = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = 'Auth/account-deletion-jobs.json'`,
+        [homeKey]
+      );
+      if (deletionJobsRes.rows[0]) {
+        const body = parseBody("Auth/account-deletion-jobs.json", deletionJobsRes.rows[0].body);
+        if (Array.isArray(body.jobs)) {
+          let changed = false;
+          const nextJobs = body.jobs.map((rawJob) => {
+            if (!rawJob || typeof rawJob !== "object" || Array.isArray(rawJob)) return rawJob;
+            const job = rawJob as Record<string, unknown>;
+            if (job.status !== "completed") return rawJob;
+            const orgIds = Array.isArray(job.orgIds)
+              ? job.orgIds.filter((v): v is string => typeof v === "string")
+              : [];
+            if (!orgIds.some((o) => o === id || o.trim().toLowerCase() === idLower)) {
+              return rawJob;
+            }
+            const hasStripe =
+              Array.isArray(job.stripeCustomerIds) && job.stripeCustomerIds.length > 0;
+            const hasSub = Array.isArray(job.supabaseSubjects) && job.supabaseSubjects.length > 0;
+            const hasEmail = "email" in job || "emails" in job || "userEmail" in job;
+            if (!hasStripe && !hasSub && !hasEmail) return rawJob;
+            changed = true;
+            const { email: _e, emails: _es, userEmail: _ue, ...rest } = job;
+            return {
+              ...rest,
+              stripeCustomerIds: [],
+              supabaseSubjects: [],
+            };
+          });
+          if (changed) {
+            const nextBody = { ...body, jobs: nextJobs };
+            await client.query(
+              `UPDATE ${CLAWQL_STATE_TABLE}
+               SET body = $2::jsonb, version = version + 1, updated_at = now()
+               WHERE home = $1 AND org_id IS NULL AND path = 'Auth/account-deletion-jobs.json'`,
+              [homeKey, JSON.stringify(nextBody)]
             );
             rowsScrubbed += 1;
           }
@@ -2941,6 +3055,167 @@ export function listPostgresErasureTombstonesEffect(
     try: () => listPostgresErasureTombstones(env),
     catch: (cause) =>
       cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "erasure-tombstone-list"),
+  });
+}
+
+/**
+ * Prune expired erasure tombstones (`erased_at < olderThanIso`) from
+ * `clawql_erasure_tombstones` using the `clawql_state_system` role (T35 Decision 10).
+ * Never touches tombstones whose `erased_at >= olderThanIso`.
+ */
+export async function prunePostgresErasureTombstones(
+  olderThanIso: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<number> {
+  return runStatePromise(async () => {
+    const homeKey = resolveStateNamespace(env);
+    return withRoleTransaction(env, null, async (client) => {
+      const result = await client.query(
+        `DELETE FROM ${CLAWQL_ERASURE_TOMBSTONES_TABLE}
+         WHERE home = $1 AND erased_at < $2::timestamptz`,
+        [homeKey, olderThanIso]
+      );
+      return result.rowCount ?? 0;
+    });
+  });
+}
+
+export function prunePostgresErasureTombstonesEffect(
+  olderThanIso: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<number, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => prunePostgresErasureTombstones(olderThanIso, env),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "erasure-tombstone-prune"),
+  });
+}
+
+export type PendingExecutionsOrgDeleteResult = {
+  readonly postgresDeleted: number;
+  readonly sqliteDeleted: number;
+};
+
+type SqliteSyncDb = {
+  prepare(sql: string): {
+    get(...params: unknown[]): unknown;
+    run(...params: unknown[]): { changes?: number | bigint } | undefined;
+  };
+  close(): void;
+};
+
+function openSqliteSyncIfAvailable(dbPath: string): SqliteSyncDb | null {
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req("node:sqlite") as { DatabaseSync: new (path: string) => SqliteSyncDb };
+    return new mod.DatabaseSync(dbPath);
+  } catch {
+    try {
+      const req = createRequire(import.meta.url);
+      const mod = req("sqlite") as { DatabaseSync: new (path: string) => SqliteSyncDb };
+      return new mod.DatabaseSync(dbPath);
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * Delete all `pending_executions` rows belonging to an erased organization
+ * across both Postgres (`CLAWQL_PENDING_DATABASE_URL` and/or `CLAWQL_STATE_DATABASE_URL`)
+ * and SQLite (`$CLAWQL_HOME/pending-executions.sqlite`).
+ */
+export async function deletePendingExecutionsForOrg(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PendingExecutionsOrgDeleteResult> {
+  const env = input.env ?? process.env;
+  const id = input.orgId.trim();
+  if (!orgIdLooksValid(id)) {
+    throw new StateDatabaseError({
+      reason: `invalid org id for pending_executions delete: ${input.orgId}`,
+    });
+  }
+  const idLower = id.toLowerCase();
+  let postgresDeleted = 0;
+  let sqliteDeleted = 0;
+
+  const pgUrls = Array.from(
+    new Set(
+      [env.CLAWQL_PENDING_DATABASE_URL?.trim(), env.CLAWQL_STATE_DATABASE_URL?.trim()].filter(
+        (u): u is string => Boolean(u)
+      )
+    )
+  );
+  for (const url of pgUrls) {
+    const tempPool = new Pool({ connectionString: url, max: 2 });
+    try {
+      const existsRes = await tempPool.query<{ exists: boolean }>(
+        `SELECT to_regclass('public.pending_executions') IS NOT NULL AS exists`
+      );
+      if (existsRes.rows[0]?.exists) {
+        const deleted = await tempPool.query(
+          `DELETE FROM pending_executions WHERE org_id = $1 OR lower(org_id) = $2`,
+          [id, idLower]
+        );
+        postgresDeleted += deleted.rowCount ?? 0;
+      }
+    } catch (cause) {
+      // If pending_executions only lives on CLAWQL_PENDING_DATABASE_URL and the state DB role
+      // lacks access to an unrelated table, only fail closed for the explicit pending DB URL.
+      if (url === env.CLAWQL_PENDING_DATABASE_URL?.trim()) {
+        throw wrapDbError(cause, "pending-executions-org-delete");
+      }
+      const code =
+        cause && typeof cause === "object" && "code" in cause
+          ? String((cause as { code?: unknown }).code ?? "")
+          : "";
+      if (code !== "42501" && code !== "42P01") {
+        throw wrapDbError(cause, "pending-executions-org-delete");
+      }
+    } finally {
+      await tempPool.end().catch(() => undefined);
+    }
+  }
+
+  const sqlitePath = join(resolveStateHome(env), "pending-executions.sqlite");
+  const sqliteExists = await access(sqlitePath)
+    .then(() => true)
+    .catch(() => false);
+  if (sqliteExists) {
+    const db = openSqliteSyncIfAvailable(sqlitePath);
+    if (db) {
+      try {
+        const tableRow = db
+          .prepare(
+            `SELECT name FROM sqlite_master WHERE type='table' AND name='pending_executions'`
+          )
+          .get();
+        if (tableRow) {
+          const res = db
+            .prepare(`DELETE FROM pending_executions WHERE org_id = ? OR lower(org_id) = ?`)
+            .run(id, idLower);
+          sqliteDeleted += Number(res?.changes ?? 0);
+        }
+      } finally {
+        db.close();
+      }
+    }
+  }
+
+  return { postgresDeleted, sqliteDeleted };
+}
+
+export function deletePendingExecutionsForOrgEffect(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<PendingExecutionsOrgDeleteResult, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => deletePendingExecutionsForOrg(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError
+        ? cause
+        : wrapDbError(cause, "pending-executions-org-delete"),
   });
 }
 
@@ -3535,53 +3810,6 @@ export function deletePostgresOrgStateRowsEffect(input: {
     try: () => deletePostgresOrgStateRows(input),
     catch: (cause) =>
       cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "org-state-delete"),
-  });
-}
-
-/**
- * Delete all rows in Postgres `pending_executions` for an erased organization
- * when `CLAWQL_PENDING_DATABASE_URL` is configured (no-op when unset or when
- * the `pending_executions` table has not been created in that database).
- */
-export async function deletePostgresPendingExecutionsForOrg(input: {
-  readonly orgId: string;
-  readonly env?: NodeJS.ProcessEnv;
-}): Promise<number> {
-  const env = input.env ?? process.env;
-  const pendingUrl = env.CLAWQL_PENDING_DATABASE_URL?.trim();
-  if (!pendingUrl) return 0;
-  const id = input.orgId.trim();
-  if (!orgIdLooksValid(id)) {
-    throw new StateDatabaseError({
-      reason: `invalid org id for pending_executions delete: ${input.orgId}`,
-    });
-  }
-  const idLower = id.toLowerCase();
-  const client = new pg.Client({ connectionString: pendingUrl });
-  await client.connect();
-  try {
-    const existsRes = await client.query<{ exists: boolean }>(
-      `SELECT to_regclass(format('%I.%I', current_schema(), 'pending_executions')) IS NOT NULL AS exists`
-    );
-    if (!existsRes.rows[0]?.exists) return 0;
-    const deleted = await client.query(
-      `DELETE FROM pending_executions WHERE org_id = $1 OR lower(org_id) = $2`,
-      [id, idLower]
-    );
-    return deleted.rowCount ?? 0;
-  } finally {
-    await client.end().catch(() => undefined);
-  }
-}
-
-export function deletePostgresPendingExecutionsForOrgEffect(input: {
-  readonly orgId: string;
-  readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<number, StateDatabaseError> {
-  return Effect.tryPromise({
-    try: () => deletePostgresPendingExecutionsForOrg(input),
-    catch: (cause) =>
-      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "pending-executions-delete"),
   });
 }
 

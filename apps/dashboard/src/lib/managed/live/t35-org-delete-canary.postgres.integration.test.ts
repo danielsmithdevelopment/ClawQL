@@ -35,6 +35,8 @@ import {
   acquireStatePostgresTestLock,
   bootstrapStateSchemaAsAdmin,
   createConsoleAuditEncryptedEntriesChecker,
+  decryptConnectionSecret,
+  encryptConnectionSecret,
   getApprovedKeptOrgDeletePostgresTables,
   getCompanyDataStoreEntry,
   isOrgIdAllowedInStatePathAfterOrgDelete,
@@ -461,6 +463,12 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
 
     const adminEmail = "ops.admin@multi-org-platform.example";
     const adminSub = "sub_t35_multi_org_admin";
+    const runnerIdA = "rnr_a1b2c3d4e5f60708";
+    const runnerIdB = "rnr_b1b2c3d4e5f60708";
+    const oauthClientId = "gh_t35_canary_client";
+    const oauthClientSecret = "gh_t35_canary_secret";
+    const oauthAccessTokenA = `gho_${canaryWord}`;
+    const oauthAccessTokenB = `gho_${orgBWord}`;
 
     const env: NodeJS.ProcessEnv = {
       ...process.env,
@@ -482,6 +490,8 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
       CLAWQL_SUPABASE_URL: SUPABASE_TEST_URL,
       CLAWQL_SUPABASE_JWT_SECRET: SUPABASE_TEST_JWT_SECRET,
       CLAWQL_SUPABASE_JWKS_URL: "",
+      CLAWQL_OAUTH_GITHUB_CLIENT_ID: oauthClientId,
+      CLAWQL_OAUTH_GITHUB_CLIENT_SECRET: oauthClientSecret,
       VAULT_ADDR: vault.addr,
       VAULT_TOKEN: vault.token,
     };
@@ -664,7 +674,7 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
           version: 2,
           kind: "agent-chat-terminal",
           sessionId: chatA.id,
-          runnerId: "rnr_canary_a_01",
+          runnerId: runnerIdA,
           ownerUserId: adminUser.userId,
           cwd: `/workspace/${canaryWord}/${uploadedFilename}`,
         },
@@ -717,13 +727,13 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
       // 2c. Preview frames (`clawql_preview_frames` UNLOGGED table + preview metadata)
       await writeJsonObjectFileAtomic(
         join(orgARoot, "Dashboard", "agent-chat-previews", `${chatA.id}.json`),
-        { version: 1, sessionId: chatA.id, runnerId: "rnr_canary_a_01", title: canaryWord },
+        { version: 1, sessionId: chatA.id, runnerId: runnerIdA, title: canaryWord },
         { env }
       );
       await upsertPostgresPreviewFrame({
         orgId: orgA,
         sessionId: chatA.id,
-        runnerId: "rnr_canary_a_01",
+        runnerId: runnerIdA,
         ownerUserId: adminUser.userId,
         previewId: "prv_canary_a",
         frameSeq: 1,
@@ -737,7 +747,7 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
       await upsertPostgresPreviewFrame({
         orgId: orgB,
         sessionId: chatB.id,
-        runnerId: "rnr_survivor_b_01",
+        runnerId: runnerIdB,
         ownerUserId: adminUser.userId,
         previewId: "prv_survivor_b",
         frameSeq: 1,
@@ -922,11 +932,11 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
         {
           runners: [
             {
-              id: "rnr_canary_a_01",
+              id: runnerIdA,
               ownerUserId: adminUser.userId,
-              label: `${personName}'s MacBook (${canaryWord})`,
+              label: "Build Mac Mini",
               platform: "darwin",
-              tokenHash: "hash_canary_a",
+              tokenHash: createHash("sha256").update(`clrnr_token_${orgA}`).digest("hex"),
               createdAt: "2026-12-27T00:00:00.000Z",
               lastSeenAt: null,
               revokedAt: null,
@@ -938,25 +948,45 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
         { env }
       );
       await writeJsonObjectFileAtomic(
-        join(orgARoot, "Dashboard", "runner-channel", "rnr_canary_a_01", "commands.json"),
+        join(orgBRoot, "Dashboard", "runners.json"),
+        {
+          runners: [
+            {
+              id: runnerIdB,
+              ownerUserId: adminUser.userId,
+              label: "Survivor Mac Studio",
+              platform: "darwin",
+              tokenHash: createHash("sha256").update(`clrnr_token_${orgB}`).digest("hex"),
+              createdAt: "2026-12-27T00:00:00.000Z",
+              lastSeenAt: null,
+              revokedAt: null,
+              capabilities: null,
+            },
+          ],
+          pairingCodes: [],
+        },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(orgARoot, "Dashboard", "runner-channel", runnerIdA, "commands.json"),
         { commands: [{ id: "cmd_1", prompt: `${canaryWord} ${uploadedFilename}` }] },
         { env }
       );
       await writeJsonObjectFileAtomic(
-        join(home, "Dashboard", "runner-channel-watch", "rnr_canary_a_01.json"),
+        join(home, "Dashboard", "runner-channel-watch", `${runnerIdA}.json`),
         {
           orgId: orgA,
-          runnerId: "rnr_canary_a_01",
+          runnerId: runnerIdA,
           nextExpiresAt: new Date(Date.now() + 60_000).toISOString(),
           updatedAt: new Date().toISOString(),
         },
         { env }
       );
       await writeJsonObjectFileAtomic(
-        join(home, "Dashboard", "runner-channel-watch", "rnr_survivor_b_01.json"),
+        join(home, "Dashboard", "runner-channel-watch", `${runnerIdB}.json`),
         {
           orgId: orgB,
-          runnerId: "rnr_survivor_b_01",
+          runnerId: runnerIdB,
           nextExpiresAt: new Date(Date.now() + 60_000).toISOString(),
           updatedAt: new Date().toISOString(),
         },
@@ -1030,7 +1060,7 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
         { env }
       );
 
-      // 2h. Connections + HashiCorp Vault `connection-secrets`
+      // 2h. Connections (`oauth_code`) + HashiCorp Vault & disk `connection-secrets`
       await writeJsonObjectFileAtomic(
         join(orgARoot, "Connections", "accounts.json"),
         {
@@ -1039,6 +1069,7 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
             {
               id: "acc_canary_a",
               providerId: "github",
+              authMethod: "oauth_code",
               label: `${personName} GitHub (${canaryWord})`,
               handle: "canary-org",
               status: "connected",
@@ -1047,17 +1078,50 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
         },
         { env }
       );
+      await writeJsonObjectFileAtomic(
+        join(orgBRoot, "Connections", "accounts.json"),
+        {
+          version: 1,
+          accounts: [
+            {
+              id: "acc_survivor_b",
+              providerId: "github",
+              authMethod: "oauth_code",
+              label: `${orgBName} GitHub (${orgBWord})`,
+              handle: "survivor-org",
+              status: "connected",
+            },
+          ],
+        },
+        { env }
+      );
+      const encryptedOAuthSecretA = encryptConnectionSecret(
+        JSON.stringify({ kind: "oauth_token", token: { accessToken: oauthAccessTokenA } }),
+        env,
+        { orgId: orgA, accountId: "acc_canary_a" }
+      );
+      const encryptedOAuthSecretB = encryptConnectionSecret(
+        JSON.stringify({ kind: "oauth_token", token: { accessToken: oauthAccessTokenB } }),
+        env,
+        { orgId: orgB, accountId: "acc_survivor_b" }
+      );
       await Effect.runPromise(
         writeHashicorpConnectionSecretsEffect(
           orgA,
-          { version: 1, secrets: { github: `ghp_${canaryWord}_${personEmail}` } },
+          { version: 1, secrets: { acc_canary_a: encryptedOAuthSecretA } },
           env
         )
+      );
+      await mkdir(join(orgARoot, "vault"), { recursive: true });
+      await writeFile(
+        join(orgARoot, "vault", "connection-secrets.json"),
+        JSON.stringify({ version: 1, secrets: { acc_canary_a: encryptedOAuthSecretA } }),
+        "utf8"
       );
       await Effect.runPromise(
         writeHashicorpConnectionSecretsEffect(
           orgB,
-          { version: 1, secrets: { github: `ghp_${orgBWord}_${orgBEmail}` } },
+          { version: 1, secrets: { acc_survivor_b: encryptedOAuthSecretB } },
           env
         )
       );
@@ -1271,21 +1335,68 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
 
       // -----------------------------------------------------------------------
       // 4. Delete Org A through the REAL `runOrgAccountDeletionEffect` flow!
+      //    Tracks upstream OAuth revocation calls while forwarding Vault calls.
       // -----------------------------------------------------------------------
+      const oauthRevokeCalls: Array<{
+        readonly url: string;
+        readonly method: string;
+        readonly body: string | undefined;
+      }> = [];
+      const trackingFetch: typeof fetch = async (input, init) => {
+        const url = String(input);
+        if (url.startsWith(vault.addr)) {
+          return fetch(input, init);
+        }
+        oauthRevokeCalls.push({
+          url,
+          method: init?.method ?? "GET",
+          body: typeof init?.body === "string" ? init.body : undefined,
+        });
+        return new Response(null, { status: 204 });
+      };
+
       const deleted = await Effect.runPromise(
         runOrgAccountDeletionEffect({
           session: sessionA,
           accessToken,
           env,
           correlationId: "corr_t35_4_canary",
+          fetchImpl: trackingFetch,
         })
       );
       expect(deleted.ok).toBe(true);
       expect(deleted.status).toBe("completed");
       expect(deleted.deletionCertificate).toBeTruthy();
+
+      // Verify durable `"runners"` step (#1961): runner revoked + pending wipe record scheduled
+      expect(deleted.steps.runners.status).toBe("completed");
       expect(deleted.runnerRevoke.status).toBe("ok");
+      expect(deleted.runnerRevoke.revoked).toBe(1);
+      expect(deleted.computers).toEqual([
+        { runnerId: runnerIdA, label: "Build Mac Mini", status: "waiting to connect" },
+      ]);
+      expect(deleted.offlineComputersNotifiedOnReconnect).toEqual([
+        { runnerId: runnerIdA, label: "Build Mac Mini" },
+      ]);
+
+      // Verify durable `"oauth"` step (#1961): upstream GitHub `/token` (NEVER `/grant`) revoked for Org A only
+      expect(deleted.steps.oauth.status).toBe("completed");
+      expect(deleted.upstreamRevocationWarnings).toEqual([]);
+      expect(oauthRevokeCalls).toHaveLength(1);
+      expect(oauthRevokeCalls[0]?.method).toBe("DELETE");
+      expect(oauthRevokeCalls[0]?.url).toBe(
+        `https://api.github.com/applications/${oauthClientId}/token`
+      );
+      expect(oauthRevokeCalls[0]?.url).not.toContain("/grant");
+      expect(JSON.parse(oauthRevokeCalls[0]?.body ?? "{}")).toEqual({
+        access_token: oauthAccessTokenA,
+      });
+
+      expect(deleted.registryCoverage.executedStoreIds).toContain("state.org.runners");
+      expect(deleted.registryCoverage.executedStoreIds).toContain("runner.customer_computer_files");
+      expect(deleted.registryCoverage.executedStoreIds).toContain("state.sys.runner_pending_org_wipe");
+      expect(deleted.registryCoverage.executedStoreIds).toContain("ext.oauth_providers");
       expect(deleted.registryCoverage.executedStoreIds).toContain("pg.pending_executions");
-      expect(deleted.registryCoverage.executedStoreIds).toContain("pg.clawql_preview_frames");
       expect(deleted.registryCoverage.executedStoreIds).toContain("vault.hashicorp_audit_key");
       expect(deleted.registryCoverage.executedStoreIds).toContain("vault.hashicorp_connection_secrets");
 
@@ -1348,6 +1459,36 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
       expect(
         postPgRows.filter((r) => r.table === "clawql_state" && r.row.org_id === orgA)
       ).toEqual([]);
+
+      // Confirm pending runner wipe record (`Dashboard/runner-pending-org-wipe/<runnerIdA>.json`)
+      // exists under the approved 12m-TTL registry entry with ZERO customer canary/name/email/filename!
+      const pendingWipeEntry = getCompanyDataStoreEntry("state.sys.runner_pending_org_wipe");
+      expect(pendingWipeEntry?.retention).toBe("12m_ttl");
+      expect(pendingWipeEntry?.onOrgDelete).toBe("send_runner_command");
+      expect(pendingWipeEntry?.containsDocText).toBe(false);
+      expect(pendingWipeEntry?.containsPersonalOrDocText).toBe(false);
+      const pendingWipeRows = postPgRows.filter(
+        (r) =>
+          r.table === "clawql_state" &&
+          r.row.org_id === null &&
+          r.row.path === `Dashboard/runner-pending-org-wipe/${runnerIdA}.json`
+      );
+      expect(pendingWipeRows).toHaveLength(1);
+      const pendingWipeBody = pendingWipeRows[0]?.row.body as {
+        readonly commandId?: string;
+        readonly orgId?: string;
+        readonly expiresAt?: string;
+        readonly envelope?: { readonly event?: { readonly type?: string } };
+      };
+      expect(pendingWipeBody?.orgId).toBe(orgA);
+      expect(pendingWipeBody?.commandId).toMatch(/^cmd_wipe_/);
+      expect(pendingWipeBody?.envelope?.event?.type).toBe("org.purge_local");
+      expect(Date.parse(pendingWipeBody?.expiresAt ?? "")).toBeGreaterThan(
+        Date.now() + 300 * 86_400_000
+      );
+      for (const needle of contentNeedles) {
+        expect(containsNeedleCaseInsensitive(pendingWipeRows[0]!.serialized, needle)).toBe(false);
+      }
 
       // Confirm `clawql_audit_chain` rows for Org A are encrypted & unreadable, and hash chain STILL VERIFIES!
       const rawAuditA = await Effect.runPromise(
@@ -1483,7 +1624,14 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
       expect(await vault.getStatus(`secret/data/clawql/orgs/${orgB}/connection-secrets`)).toBe(200);
       expect(await vault.getStatus(`secret/data/clawql/orgs/${orgB}/audit-key`)).toBe(200);
       const secretsB = await Effect.runPromise(readHashicorpConnectionSecretsEffect(orgB, env));
-      expect(secretsB.secrets.github).toBe(`ghp_${orgBWord}_${orgBEmail}`);
+      const decryptedOAuthB = decryptConnectionSecret(secretsB.secrets.acc_survivor_b ?? "", env, {
+        orgId: orgB,
+        accountId: "acc_survivor_b",
+      });
+      expect(JSON.parse(decryptedOAuthB)).toEqual({
+        kind: "oauth_token",
+        token: { accessToken: oauthAccessTokenB },
+      });
       const auditB = await Effect.runPromise(
         loadManagedAuditChainRecordsEffect({ orgId: orgB, env })
       );

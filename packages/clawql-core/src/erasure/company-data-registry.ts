@@ -83,6 +83,7 @@ export type CompanyDataRetentionCode =
   | "14d_pitr"
   | "7d_nats_stream"
   | "30d_soft_deleted_thread"
+  | "12m_ttl"
   | "pending_legal_audit_retention"
   | "statutory_financial_retention"
   | "until_backup_window_expires"
@@ -1215,6 +1216,24 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
       action: "revoke_member_credentials",
       detail: "Watch entries for the removed member's revoked runners are cleared.",
     },
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: false,
+    containsPersonalOrDocText: false,
+  },
+  {
+    id: "state.sys.runner_pending_org_wipe",
+    name: "Pending paired-computer local wipe commands",
+    category: "agent_chat",
+    storageKind: "clawql_state_system",
+    location: "Dashboard/runner-pending-org-wipe/<runnerId>.json (org_id IS NULL)",
+    statePathRegexes: [/^Dashboard\/runner-pending-org-wipe\/[^/]+\.json$/],
+    exportPolicy: "never_export",
+    privateVisibility: "not_applicable",
+    retention: "12m_ttl",
+    retentionDescription:
+      "Holds one-time org.purge_local wipe command + hashed runner token until an offline paired computer reconnects and confirms the exact commandId, or expires automatically after 12 months (365 days) via the hourly cleanup sweep (T35 step 4).",
+    onOrgDelete: "send_runner_command",
+    onMemberRemoval: NOT_APPLICABLE_MEMBER,
     onNoteErasure: NOT_APPLICABLE_NOTE,
     containsDocText: false,
     containsPersonalOrDocText: false,
@@ -2736,12 +2755,15 @@ export function getApprovedKeptOrgDeletePostgresTables(): ReadonlySet<string> {
  * Returns true iff a `clawql_state` or filesystem relative path maps to a
  * `COMPANY_DATA_REGISTRY` entry explicitly approved to retain an erased `orgId`
  * after organization deletion (e.g. `Auth/account-deletion-jobs.json`,
- * `Dashboard/audit-chain.jsonl`, `Payments/audit.meta.json`).
+ * `Dashboard/runner-pending-org-wipe/<runnerId>.json`, `Dashboard/audit-chain.jsonl`,
+ * `Payments/audit.meta.json`).
  */
 export function isOrgIdAllowedInStatePathAfterOrgDelete(relPath: string): boolean {
   const entry = findCompanyDataStoreForStatePath(relPath);
   if (!entry) return false;
-  return isApprovedKeptOrgDeleteAction(entry.onOrgDelete);
+  return (
+    isApprovedKeptOrgDeleteAction(entry.onOrgDelete) || entry.onOrgDelete === "send_runner_command"
+  );
 }
 
 export class CompanyDataRegistryService extends Context.Service<
