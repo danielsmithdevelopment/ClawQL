@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const GATEWAY_ENTRY = join(repoRoot, "dist", "server-http.js");
-const MCP_PROTOCOL_VERSION = "2026-07-28";
+const MCP_PROTOCOL_VERSION = "2025-06-18";
 
 export async function freePort(): Promise<number> {
   const server = createTcpServer();
@@ -195,36 +195,57 @@ export type McpReply = {
   readonly text: string;
 };
 
-/** One authenticated JSON-RPC request to `/mcp`, without a session. */
-export async function mcpRequest(input: {
-  readonly baseUrl: string;
-  readonly apiKey?: string;
-  readonly method: string;
-  readonly params?: Record<string, unknown>;
-}): Promise<McpReply> {
-  const res = await fetch(`${input.baseUrl}/mcp`, {
+async function postMcp(
+  target: { readonly baseUrl: string; readonly apiKey?: string; readonly headers?: HeadersInit },
+  body: Record<string, unknown>,
+  sessionId?: string
+): Promise<McpReply> {
+  const headers = new Headers(target.headers);
+  headers.set("content-type", "application/json");
+  headers.set("accept", "application/json, text/event-stream");
+  if (target.apiKey) headers.set("authorization", `Bearer ${target.apiKey}`);
+  if (sessionId) {
+    headers.set("mcp-session-id", sessionId);
+    headers.set("mcp-protocol-version", MCP_PROTOCOL_VERSION);
+  }
+  const res = await fetch(`${target.baseUrl}/mcp`, {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      "mcp-protocol-version": MCP_PROTOCOL_VERSION,
-      ...(input.apiKey ? { authorization: `Bearer ${input.apiKey}` } : {}),
-    },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: randomBytes(4).toString("hex"),
-      method: input.method,
-      params: input.params ?? {},
-    }),
+    headers,
+    body: JSON.stringify({ jsonrpc: "2.0", ...body }),
   });
   const raw = await res.text();
-  const body = (raw ? JSON.parse(raw) : {}) as McpReply["body"];
+  const parsed = (raw ? JSON.parse(raw) : {}) as McpReply["body"];
   return {
     status: res.status,
     headers: res.headers,
-    body,
-    text: body.result?.content?.[0]?.text ?? "",
+    body: parsed,
+    text: parsed.result?.content?.[0]?.text ?? "",
   };
+}
+
+/**
+ * One MCP request in a session of its own, the way a client starts one. When the
+ * gateway refuses the session, that refusal is the reply.
+ */
+export async function mcpRequest(input: {
+  readonly baseUrl: string;
+  readonly apiKey?: string;
+  readonly headers?: HeadersInit;
+  readonly method: string;
+  readonly params?: Record<string, unknown>;
+}): Promise<McpReply> {
+  const started = await postMcp(input, {
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: MCP_PROTOCOL_VERSION,
+      capabilities: {},
+      clientInfo: { name: "gateway-harness", version: "1.0.0" },
+    },
+  });
+  const sessionId = started.headers.get("mcp-session-id");
+  if (started.status !== 200 || !sessionId) return started;
+  return postMcp(input, { id: 2, method: input.method, params: input.params ?? {} }, sessionId);
 }
 
 export function callTool(

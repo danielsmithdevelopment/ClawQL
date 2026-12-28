@@ -484,7 +484,9 @@ export function ConnectionsPage() {
                           <p className="font-medium text-slate-900">{key.name}</p>
                           {key.endsIn ? (
                             <p className="text-xs text-slate-500">ends in {key.endsIn}</p>
-                          ) : null}
+                          ) : (
+                            <p className="font-mono text-xs text-slate-500">{key.id}…</p>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-slate-600">{key.keyGroup}</td>
                         <td className="px-4 py-3 text-slate-600">{key.canUse}</td>

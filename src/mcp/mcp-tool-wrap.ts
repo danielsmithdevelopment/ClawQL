@@ -165,11 +165,22 @@ function appendMcpToolResultEffect(
   ok: boolean,
   detail?: string
 ): Effect.Effect<void> {
-  if (
-    !processWormEnabledFromEnv() ||
-    WORM_AUDIT_SKIP_TOOLS.has(toolName) ||
-    toolName === "execute"
-  ) {
+  // The execute service records its own attempts and results.
+  if (toolName === "execute") return Effect.void;
+  return appendToolResultRecordEffect(toolName, ok, detail);
+}
+
+/** A call refused before its handler ran. No handler exists to record it, `execute` included. */
+function appendRefusedToolCallEffect(toolName: string, reason: string): Effect.Effect<void> {
+  return appendToolResultRecordEffect(toolName, false, reason);
+}
+
+function appendToolResultRecordEffect(
+  toolName: string,
+  ok: boolean,
+  detail?: string
+): Effect.Effect<void> {
+  if (!processWormEnabledFromEnv() || WORM_AUDIT_SKIP_TOOLS.has(toolName)) {
     return Effect.void;
   }
   return Effect.gen(function* () {
@@ -214,9 +225,7 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
     const { sessionBlocksOutboundTools, toolMaySendDataOut, LOCAL_ONLY_OUTBOUND_ERROR } =
       await import("./local-only-outbound.js");
     if (toolMaySendDataOut(toolName) && (await sessionBlocksOutboundTools())) {
-      await Effect.runPromise(
-        appendMcpToolResultEffect(toolName, false, LOCAL_ONLY_OUTBOUND_ERROR)
-      );
+      await Effect.runPromise(appendRefusedToolCallEffect(toolName, LOCAL_ONLY_OUTBOUND_ERROR));
       return {
         content: [{ type: "text" as const, text: LOCAL_ONLY_OUTBOUND_ERROR }],
         isError: true,
@@ -225,7 +234,8 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
     const scopeDecision = decideAtrToolScope(toolName, mcpCtxStart?.atrScopeTokens);
     if (!scopeDecision.allow) {
       const reason = scrubTextWithEnvSecretsSync(scopeDecision.reason);
-      await Effect.runPromise(appendMcpToolResultEffect(toolName, false, reason));
+      await Effect.runPromise(appendRefusedToolCallEffect(toolName, reason));
+      await auditWrappedTool(toolName, args[0], "blocked", undefined, reason);
       return {
         content: [{ type: "text" as const, text: reason }],
         isError: true,
@@ -243,7 +253,7 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
       const errDetail = scrubDetail(
         clawqlPolicyBlockMessage(err) ?? (err instanceof Error ? err.message : String(err))
       )!;
-      await Effect.runPromise(appendMcpToolResultEffect(toolName, false, errDetail));
+      await Effect.runPromise(appendRefusedToolCallEffect(toolName, errDetail));
 
       if (looksLikePaymentToolResultError(err)) {
         const [{ isMppMcpJsonRpcPaymentError }, { isX402McpPaymentError }] = await Promise.all([
@@ -302,7 +312,7 @@ export function wrapRegisteredMcpToolHandler<TArgs extends unknown[], TResult>(
       if (decision.blocked) {
         const nativeBlock = scrubToolResult(decision.errorResult);
         const detail = scrubDetailJsonSlice(nativeBlock);
-        await Effect.runPromise(appendMcpToolResultEffect(toolName, false, detail));
+        await Effect.runPromise(appendRefusedToolCallEffect(toolName, detail));
         await auditWrappedTool(toolName, args[0], "blocked", nativeBlock as TResult, detail);
         const { appendPolicyDenyAuditSafe } = await import("./policy-deny-audit.js");
         await appendPolicyDenyAuditSafe({

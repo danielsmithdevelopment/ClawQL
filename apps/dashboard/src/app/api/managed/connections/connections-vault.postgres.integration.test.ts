@@ -8,37 +8,21 @@
  * Skips when `CLAWQL_STATE_DATABASE_URL` or the test Vault is not set.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { decryptWormEntryDetailsEffect, type WORMEntry } from "clawql-audit";
-import {
-  acquireStatePostgresTestLock,
-  decryptConnectionSecret,
-  releaseStatePostgresTestLock,
-  resetOrgAuditKeyCacheForTests,
-  resetStatePostgresPoolForTests,
-  stateDatabaseUrl,
-  truncateStateTableForTests,
-} from "clawql-core";
+import { decryptConnectionSecret, stateDatabaseUrl } from "clawql-core";
 import { Effect } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { requireManagedAdminSession } from "@/lib/api-auth";
 import { upsertOAuthConnectionAccountEffect } from "@/lib/managed/live/connection-accounts";
 import type { ManagedSession } from "@/lib/managed/session";
-import {
-  applyManagedEnv,
-  ensureInternalWireMember,
-  managedRequest,
-  mintAccessTokenJwt,
-  provisionInternalWireOrg,
-  startSupabaseStub,
-  type SupabaseStub,
-} from "@/test-utils/d6b-wire-harness";
+import { managedRequest } from "@/test-utils/d6b-wire-harness";
 
+import { startConsoleOrg, type ConsoleOrg } from "../../../../../test-utils/console-org";
 import {
   callTool,
   GatewayBootError,
@@ -70,13 +54,10 @@ type ConnectionsList = {
 describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
   "saved connections with a real Vault",
   () => {
-    const savedEnv = { ...process.env };
+    let org: ConsoleOrg;
     let vault: TestVault;
     let provider: FakeProvider;
-    let stub: SupabaseStub;
     let gateway: GatewayProcess;
-    let consoleHome: string;
-    let gatewayHome: string;
     let adminToken: string;
     let apiKey: string;
     let gatewayEnv: NodeJS.ProcessEnv;
@@ -84,29 +65,6 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
     const originalConsoleError = console.error;
 
     const secretPath = `clawql/orgs/${ORG}/connection-secrets`;
-
-    async function signedInAs(
-      userId: string,
-      input: { role: string; authAgeSeconds?: number }
-    ): Promise<string> {
-      const token = mintAccessTokenJwt({
-        sub: userId,
-        jti: randomBytes(4).toString("hex"),
-        auth_time: Math.floor(Date.now() / 1000) - (input.authAgeSeconds ?? 0),
-      });
-      stub.users.set(token, {
-        id: userId,
-        email: `${userId}@example.test`,
-        app_metadata: { role: input.role, org_id: ORG, org_name: "Vault Org" },
-      });
-      await ensureInternalWireMember({
-        orgId: ORG,
-        userId,
-        email: `${userId}@example.test`,
-        orgRole: input.role === "Member" ? "member" : "billing_admin",
-      });
-      return token;
-    }
 
     async function connect(token: string, body: Record<string, unknown>) {
       const res = await POST(
@@ -139,7 +97,7 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
 
     /** `execute` attempts and results in the gateway's write-once audit file, decrypted. */
     async function gatewayToolAudit(): Promise<Record<string, unknown>[]> {
-      const db = new DatabaseSync(join(gatewayHome, "worm", "clawql-worm.sqlite"), {
+      const db = new DatabaseSync(join(org.gatewayHome, "worm", "clawql-worm.sqlite"), {
         readOnly: true,
       });
       let entries: WORMEntry[];
@@ -171,33 +129,15 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
     }
 
     beforeAll(async () => {
-      await acquireStatePostgresTestLock();
-      await resetStatePostgresPoolForTests();
-      await truncateStateTableForTests();
-      resetOrgAuditKeyCacheForTests();
-
       vault = await startTestVault();
       provider = await startFakeProvider();
-      stub = await startSupabaseStub();
-      consoleHome = await mkdtemp(join(tmpdir(), "clawql-vault-console-"));
-      gatewayHome = await mkdtemp(join(tmpdir(), "clawql-vault-gateway-"));
-
-      const shared = {
-        CLAWQL_STATE_HOME: `vault-connections-${randomBytes(4).toString("hex")}`,
-        CLAWQL_MANAGED_MULTI_TENANT: "1",
-        CLAWQL_CONNECTION_SECRETS_KEY: randomBytes(32).toString("hex"),
-        CLAWQL_STATE_DATABASE_URL: process.env.CLAWQL_STATE_DATABASE_URL,
-        CLAWQL_STATE_SYSTEM_DATABASE_URL: process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL,
-        VAULT_ADDR: vault.proxyAddr,
-        VAULT_KUBERNETES_AUTH_MOUNT: vault.authMount,
-        VAULT_TOKEN: undefined,
-      };
-      applyManagedEnv({
-        home: consoleHome,
-        stub,
-        extra: {
-          ...shared,
-          CLAWQL_CREDITS_ENABLED: "1",
+      org = await startConsoleOrg({
+        orgIds: [ORG],
+        sharedEnv: {
+          VAULT_ADDR: vault.proxyAddr,
+          VAULT_KUBERNETES_AUTH_MOUNT: vault.authMount,
+        },
+        consoleEnv: {
           VAULT_KUBERNETES_ROLE: "clawql-console",
           VAULT_KUBERNETES_JWT: vault.serviceAccountJwt("clawql-console"),
           CLAWQL_CONSOLE_RATE_LIMIT_CONNECTIONS_PER_MIN: "500",
@@ -205,10 +145,7 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
         },
       });
       gatewayEnv = {
-        ...shared,
-        CLAWQL_HOME: gatewayHome,
-        CLAWQL_OBSIDIAN_VAULT_PATH: gatewayHome,
-        CLAWQL_ERASURE_TOMBSTONES_PATH: join(tmpdir(), "clawql-vault-tombstones", "t.json"),
+        ...org.gatewayEnv,
         CLAWQL_API_BASE_URL: provider.baseUrl,
         CLAWQL_OAUTH_SLACK_CLIENT_ID: "slack-client",
         CLAWQL_OAUTH_SLACK_CLIENT_SECRET: "slack-client-secret",
@@ -216,40 +153,22 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
         VAULT_KUBERNETES_ROLE: "clawql-gateway",
         VAULT_KUBERNETES_JWT: vault.serviceAccountJwt("clawql-gateway"),
       };
-
       console.error = (...args: unknown[]) => {
         consoleLogs.push(args.map(String).join(" "));
       };
-      await provisionInternalWireOrg(ORG);
-      adminToken = await signedInAs("user-ana", { role: "Billing admin" });
-      const { POST: issueKey } = await import("../keys/route");
-      const issued = await issueKey(
-        managedRequest(adminToken, {
-          method: "POST",
-          body: JSON.stringify({ name: "agent", scope: ["execute", "search", "memory"] }),
-        })
-      );
-      apiKey = ((await issued.json()) as { secret: string }).secret;
+      adminToken = await org.signIn("user-ana", { role: "Billing admin" });
+      apiKey = (await org.issueKey(adminToken)).secret;
       gateway = await startGateway({ env: gatewayEnv });
     }, 180_000);
 
     afterAll(async () => {
       console.error = originalConsoleError;
       await gateway?.close();
-      await Promise.all([provider?.close(), stub?.close()]);
+      await provider?.close();
       await vault?.root("DELETE", `secret/metadata/${secretPath}`);
       await vault?.root("DELETE", `secret/metadata/clawql/orgs/${ORG}/audit-key`);
       await vault?.close();
-      await truncateStateTableForTests().catch(() => undefined);
-      await resetStatePostgresPoolForTests();
-      await releaseStatePostgresTestLock();
-      for (const key of Object.keys(process.env)) {
-        if (!(key in savedEnv)) delete process.env[key];
-      }
-      Object.assign(process.env, savedEnv);
-      for (const dir of [consoleHome, gatewayHome]) {
-        if (dir) await rm(dir, { recursive: true, force: true });
-      }
+      await org?.close();
     });
 
     beforeEach(() => {
@@ -341,7 +260,7 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
         { ...caller, type: "TOOL_CALL_RESULT", operationId: "conversations_list", ok: true },
       ]);
 
-      for (const home of [consoleHome, gatewayHome]) {
+      for (const home of [org.consoleHome, org.gatewayHome]) {
         for (const file of await listDiskFilesRecursive(home)) {
           const bytes = await readFile(join(home, file), "utf8");
           for (const secret of [githubToken, slackToken]) {
@@ -533,7 +452,7 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
         expect((await finish(adminToken, "a-state-we-never-issued")).get("reason")).toBe(
           "invalid_state"
         );
-        const otherSession = await signedInAs("user-other-admin", { role: "Billing admin" });
+        const otherSession = await org.signIn("user-other-admin", { role: "Billing admin" });
         expect((await finish(otherSession, state)).get("reason")).toBe("state_session_mismatch");
         expect(provider.requests).toEqual([]);
         expect(await localSecrets()).toEqual({});
@@ -571,7 +490,7 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
     it("VLT-13, VLT-14: a member cannot add, rotate or remove, and an old sign-in is asked to sign in again", async () => {
       const accountId = await addGithub(`ghp_${randomBytes(12).toString("hex")}`);
       const versionsBefore = Object.keys(await vaultVersions()).length;
-      const max = await signedInAs("user-max", { role: "Member" });
+      const max = await org.signIn("user-max", { role: "Member" });
       for (const body of [
         { action: "enable", providerId: "linear" },
         { action: "add_account", providerId: "github", secret: "ghp_from_a_member" },
@@ -586,7 +505,7 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
       );
       expect(removed.status).toBe(403);
 
-      const stale = await signedInAs("user-ana", { role: "Billing admin", authAgeSeconds: 361 });
+      const stale = await org.signIn("user-ana", { role: "Billing admin", authAgeSeconds: 361 });
       for (const body of [
         { action: "add_account", providerId: "github", secret: "ghp_from_a_stale_session" },
         {
