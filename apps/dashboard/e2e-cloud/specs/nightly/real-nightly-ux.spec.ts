@@ -105,8 +105,10 @@ test('UX-05 Slack off — no slack notification; push still delivered', async ({
   expect(outbox.filter((n) => n.channel === 'slack' && n.to === 'Dana Reyes')).toEqual([])
   const audit = await getAudit()
   expect(audit.entries.some((e) => e.action === 'profile.notifications')).toBe(true)
+  // Notification choices are not offered in the console at launch, so Profile must not claim one.
   await page.goto('/profile')
-  await expect(page.getByText(/Slack/i).first()).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Preferences' })).toBeVisible()
+  await expect(page.locator('main').getByText(/slack/i)).toHaveCount(0)
 })
 
 test('UX-06 End a device session — next action requires sign-in', async ({ page }) => {
@@ -130,8 +132,8 @@ test('UX-07 Time zone change is stored for the person', async ({ page }) => {
   expect(dana?.timeZone).toBe('America/New_York')
   const audit = await getAudit()
   expect(audit.entries.some((e) => e.action === 'profile.timezone')).toBe(true)
-  await page.goto('/profile')
-  await expect(page.getByText('Time zone', { exact: true })).toBeVisible()
+  await page.goto('/settings')
+  await expect(page.getByTestId('settings-org-timezone')).toBeEditable()
 })
 
 test('UX-08 Appearance choice is kept', async ({ page }) => {
@@ -143,6 +145,10 @@ test('UX-08 Appearance choice is kept', async ({ page }) => {
   expect(dana?.appearance).toBe('dark')
   const audit = await getAudit()
   expect(audit.entries.some((e) => e.action === 'profile.appearance')).toBe(true)
-  await page.goto('/profile')
-  await expect(page.getByRole('button', { name: 'Dark' })).toBeVisible()
+  // The person's own choice is the theme button in the sidebar. It survives a reload.
+  await openManagedConsole(page)
+  await page.getByRole('button', { name: 'Theme: Auto' }).click()
+  await expect(page.getByRole('button', { name: 'Theme: Dark' })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Theme: Dark' })).toBeVisible()
 })
