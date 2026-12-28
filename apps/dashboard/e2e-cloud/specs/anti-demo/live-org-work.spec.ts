@@ -1,6 +1,7 @@
 /**
  * Everyday work on the real screens of a production console, with saved data and no API mocks.
- * Rows are named in each test; expected results are in docs/release/cloud-behavioral-test-plan.md.
+ * Expected results are in docs/release/cloud-behavioral-test-plan.md. Rows are named above each
+ * test, not in its title, because the scenario catalog reads ids from titles.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -206,9 +207,8 @@ async function prepareFiles() {
 const row = (page: Page, name: string) =>
   page.getByTestId("documents-row").filter({ hasText: name });
 
-test("POL-01, POL-11, DOC-01, DOC-02, DOC-03, DOC-11: documents, from the first upload to an answer with its source", async ({
-  browser,
-}) => {
+// POL-01, POL-11, DOC-01, DOC-02, DOC-03, DOC-11
+test("documents, from the first upload to an answer with its source", async ({ browser }) => {
   const { page } = await live.open(browser, ana);
 
   await page.goto("/settings");
@@ -311,7 +311,8 @@ test("POL-01, POL-11, DOC-01, DOC-02, DOC-03, DOC-11: documents, from the first 
   await expect(row(page, "contract.pdf")).toHaveCount(1);
 });
 
-test("MEM-01, MEM-02: a PDF, a Markdown file, a text file and an agent's note are listed with titles and dates", async ({
+// MEM-01, MEM-02
+test("a PDF, a Markdown file, a text file and an agent's note are listed with titles and dates", async ({
   browser,
 }) => {
   const { page } = await live.open(browser, ana);
@@ -350,7 +351,8 @@ test("MEM-01, MEM-02: a PDF, a Markdown file, a text file and an agent's note ar
   }
 });
 
-test("REV-01, REV-02, REV-09, REV-10: a waiting call shows on Home and in the menu, opens from Home, and clears after a passkey approval", async ({
+// REV-01, REV-02, REV-09, REV-10
+test("a waiting call shows on Home and in the menu, opens from Home, and clears after a passkey approval", async ({
   browser,
 }) => {
   const { page } = await live.open(browser, ana, { passkey: true });
@@ -400,7 +402,8 @@ test("REV-01, REV-02, REV-09, REV-10: a waiting call shows on Home and in the me
   await expect(page.getByTestId("review-nav-badge")).toHaveCount(0);
 });
 
-test("AUD-02, AUD-03: the audit filters return the right rows, and checking the log updates its time on Audit and Home", async ({
+// AUD-02, AUD-03
+test("the audit filters return the right rows, and checking the log updates its time on Audit and Home", async ({
   browser,
 }) => {
   const { page } = await live.open(browser, ana);
@@ -463,7 +466,8 @@ test("AUD-02, AUD-03: the audit filters return the right rows, and checking the 
   await expect(rows).toHaveCount(all);
 });
 
-test("DEL-16: removing a member asks what happens to their private items, then hands them over or deletes them", async ({
+// DEL-16
+test("removing a member asks what happens to their private items, then hands them over or deletes them", async ({
   browser,
 }) => {
   const [max, bea, cem] = await Promise.all(
@@ -522,7 +526,8 @@ test("DEL-16: removing a member asks what happens to their private items, then h
   await expect(page.getByText("maxprivateword")).toHaveCount(0);
 });
 
-test("DOC-11: Documents stays usable with 10,000 files", async ({ browser }) => {
+// DOC-11
+test("Documents stays usable with 10,000 files", async ({ browser }) => {
   const { page } = await live.open(browser, ana);
   live.readings.set("supplier.docx", {
     content: { pages: {}, texts: [read("The supplier ships on Fridays.", 1)] },
