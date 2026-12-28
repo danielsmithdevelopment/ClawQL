@@ -350,6 +350,10 @@ spec:
             - name: CLAWQL_PENDING_STORE
               value: "postgres"
             {{- end }}
+            {{- $wormPgEnv := include "clawql-mcp.wormPostgresUrlEnv" . }}
+            {{- if $wormPgEnv }}
+            {{- $wormPgEnv | nindent 12 }}
+            {{- end }}
             {{- if or .Values.pendingRequirePostgres (gt (int .Values.replicaCount) 1) .Values.managedGateway.enabled }}
             - name: CLAWQL_PENDING_REQUIRE_POSTGRES
               value: "1"

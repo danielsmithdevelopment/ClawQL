@@ -73,6 +73,11 @@ dashboard:
     erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
     erasureTombstonesExistingClaim: ""
     erasureTombstonesClaimAccessMode: "ReadWriteMany"
+# Shared WORM Postgres store (T35-5 cross-store lost-key guard). Set name once here so BOTH
+# gateway and console receive the exact same CLAWQL_WORM_POSTGRES_URL via secretKeyRef.
+wormPostgresUrlExistingSecret:
+  name: ""
+  key: wormPostgresUrl
 # Console image runs as 1000. Managed mode requires the gateway to use the
 # same runAsUser, runAsGroup, and fsGroup so 0600 CLAWQL_HOME files are shared.
 # Do not loosen those file modes.

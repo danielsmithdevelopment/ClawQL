@@ -6,6 +6,7 @@ import { isManagedConsole } from "@/lib/console-surface";
 import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import {
   applyRunnerEventsEffect,
+  authenticatePendingOrgWipeTokenEffect,
   bearerRunnerToken,
   readRunnerRequestBody,
   RUNNER_REQUEST_MAX_BYTES,
@@ -42,6 +43,23 @@ export async function POST(req: Request) {
   }
   const auth = await Effect.runPromiseExit(authenticateRunnerTokenEffect({ token }));
   if (auth._tag === "Failure") {
+    const pendingWipe = await Effect.runPromise(authenticatePendingOrgWipeTokenEffect({ token }));
+    if (pendingWipe) {
+      // Review Fix 2: accept and discard unsent outbox events while an org wipe is
+      // pending so the computer stays connected long enough to poll /commands,
+      // receive `org.purge_local`, wipe local files, and confirm `wipedCommandId`.
+      const rawDiscard = await readRunnerRequestBody(req, RUNNER_REQUEST_MAX_BYTES);
+      let discarded = 0;
+      if (rawDiscard.ok) {
+        try {
+          const parsed = JSON.parse(rawDiscard.text) as { envelopes?: unknown };
+          if (Array.isArray(parsed?.envelopes)) discarded = parsed.envelopes.length;
+        } catch {
+          discarded = 0;
+        }
+      }
+      return NextResponse.json({ applied: discarded, discardedForPendingWipe: true });
+    }
     const failure = runnerAuthFailure(firstEffectFailureError(auth.cause));
     recordRunnerEventMetric({
       eventType: "events",

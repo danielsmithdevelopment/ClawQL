@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { isManagedConsole } from "@/lib/console-surface";
 import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import {
+  authenticatePendingOrgWipeTokenEffect,
   bearerRunnerToken,
   parseRunnerCapabilities,
   readRunnerRequestBody,
@@ -44,6 +45,10 @@ export async function POST(req: Request) {
   }
   const auth = await Effect.runPromiseExit(authenticateRunnerTokenEffect({ token }));
   if (auth._tag === "Failure") {
+    const pendingWipe = await Effect.runPromise(authenticatePendingOrgWipeTokenEffect({ token }));
+    if (pendingWipe) {
+      return NextResponse.json({ ok: true, pendingWipe: true });
+    }
     const failure = runnerAuthFailure(firstEffectFailureError(auth.cause));
     recordRunnerEventMetric({
       eventType: "hello",

@@ -161,3 +161,56 @@
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{- /* T35-5 follow-up: CLAWQL_WORM_POSTGRES_URL must be configured from one shared value for BOTH gateway and console. */ -}}
+{{- $wormPgSecret := .Values.wormPostgresUrlExistingSecret | default dict -}}
+{{- $wormPgSecretName := trim ($wormPgSecret.name | default "") -}}
+{{- $dashManagedForWorm := (.Values.dashboard.managed | default dict) -}}
+{{- if trim (.Values.wormPostgresUrl | default "") -}}
+{{- fail "wormPostgresUrl plaintext is refused; set top-level wormPostgresUrlExistingSecret.name/key (secretKeyRef) so both gateway and console share CLAWQL_WORM_POSTGRES_URL" -}}
+{{- end -}}
+{{- if trim ($dashManagedForWorm.wormPostgresUrl | default "") -}}
+{{- fail "dashboard.managed.wormPostgresUrl plaintext is refused; set top-level wormPostgresUrlExistingSecret.name/key (secretKeyRef) so both gateway and console share CLAWQL_WORM_POSTGRES_URL" -}}
+{{- end -}}
+{{- if trim ((($dashManagedForWorm.wormPostgresUrlExistingSecret | default dict).name) | default "") -}}
+{{- fail "dashboard.managed.wormPostgresUrlExistingSecret is not supported; set the single top-level wormPostgresUrlExistingSecret so BOTH gateway and console share CLAWQL_WORM_POSTGRES_URL" -}}
+{{- end -}}
+{{- $gwExtraWormPg := false -}}
+{{- $gwExtraWormPgEntry := dict -}}
+{{- range (.Values.extraEnv | default list) -}}
+{{- if eq .name "CLAWQL_WORM_POSTGRES_URL" -}}
+{{- $gwExtraWormPg = true -}}
+{{- $gwExtraWormPgEntry = . -}}
+{{- end -}}
+{{- end -}}
+{{- range (.Values.extraEnvAppend | default list) -}}
+{{- if eq .name "CLAWQL_WORM_POSTGRES_URL" -}}
+{{- $gwExtraWormPg = true -}}
+{{- $gwExtraWormPgEntry = . -}}
+{{- end -}}
+{{- end -}}
+{{- $dashExtraWormPg := false -}}
+{{- $dashExtraWormPgEntry := dict -}}
+{{- range (.Values.dashboard.extraEnv | default list) -}}
+{{- if eq .name "CLAWQL_WORM_POSTGRES_URL" -}}
+{{- $dashExtraWormPg = true -}}
+{{- $dashExtraWormPgEntry = . -}}
+{{- end -}}
+{{- end -}}
+{{- if and $wormPgSecretName (or $gwExtraWormPg $dashExtraWormPg) -}}
+{{- fail "CLAWQL_WORM_POSTGRES_URL is already set from wormPostgresUrlExistingSecret; remove duplicate override from extraEnv, extraEnvAppend, or dashboard.extraEnv" -}}
+{{- end -}}
+{{- if .Values.dashboard.enabled -}}
+{{- if and ($dashManagedForWorm.enabled | default false) (or $gwExtraWormPg $dashExtraWormPg) -}}
+{{- fail "dashboard managed profile refuses CLAWQL_WORM_POSTGRES_URL in extraEnv, extraEnvAppend, or dashboard.extraEnv; set the single top-level wormPostgresUrlExistingSecret (secretKeyRef) so both gateway and console share it" -}}
+{{- end -}}
+{{- if and $gwExtraWormPg (not $dashExtraWormPg) -}}
+{{- fail "CLAWQL_WORM_POSTGRES_URL is set on the gateway only (via extraEnv/extraEnvAppend); configure the single top-level wormPostgresUrlExistingSecret so BOTH gateway and console receive it and the console lost-key check can see worm_entries" -}}
+{{- end -}}
+{{- if and $dashExtraWormPg (not $gwExtraWormPg) -}}
+{{- fail "CLAWQL_WORM_POSTGRES_URL is set on the console only (via dashboard.extraEnv); configure the single top-level wormPostgresUrlExistingSecret so BOTH gateway and console receive it" -}}
+{{- end -}}
+{{- if and $gwExtraWormPg $dashExtraWormPg (ne (toJson $gwExtraWormPgEntry) (toJson $dashExtraWormPgEntry)) -}}
+{{- fail "CLAWQL_WORM_POSTGRES_URL differs between gateway extraEnv/extraEnvAppend and dashboard.extraEnv; configure the single top-level wormPostgresUrlExistingSecret so both deployments share the exact same store" -}}
+{{- end -}}
+{{- end -}}

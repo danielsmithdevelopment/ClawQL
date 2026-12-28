@@ -7,12 +7,12 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 
 describe("launch journey README honesty", () => {
-  it("lists unwritten steps and does not claim Part 1 passed", async () => {
+  it("documents all 21 Stage 1 steps and never claims Part 1 passed", async () => {
     const readme = await readFile(join(here, "../README.md"), "utf8");
-    for (const id of ["13", "14", "16", "17", "20", "21"]) {
+    for (const id of ["7", "12", "13", "14", "16", "17", "20", "21"]) {
       assert.match(readme, new RegExp(`step ${id}`, "i"));
     }
-    assert.match(readme, /not written yet/i);
+    assert.doesNotMatch(readme, /not written yet/i);
     assert.doesNotMatch(readme, /Part 1 passed/i);
     assert.match(readme, /Part 1 is not claimed as passing/i);
   });
