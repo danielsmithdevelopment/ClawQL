@@ -7,8 +7,20 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Context, Data, Effect, Layer, Semaphore } from "effect";
 import { readJsonObjectFile, updateJsonObject } from "clawql-core";
+import type {
+  ScheduledComputerWipe,
+  UpstreamOAuthRevocationWarning,
+} from "./org-deletion-side-effects.js";
 
-export const ACCOUNT_DELETION_STEPS = ["keys", "org", "stripe", "vault", "supabase"] as const;
+export const ACCOUNT_DELETION_STEPS = [
+  "runners",
+  "oauth",
+  "keys",
+  "org",
+  "stripe",
+  "vault",
+  "supabase",
+] as const;
 export type AccountDeletionStepId = (typeof ACCOUNT_DELETION_STEPS)[number];
 
 export type AccountDeletionStepStatus = "pending" | "completed" | "skipped" | "failed";
@@ -17,6 +29,10 @@ export type AccountDeletionStepState = {
   readonly status: AccountDeletionStepStatus;
   readonly error?: string;
   readonly completedAt?: string;
+  readonly runnersRevoked?: number;
+  readonly scheduledComputers?: readonly ScheduledComputerWipe[];
+  readonly oauthTokensRevoked?: number;
+  readonly upstreamRevocationWarnings?: readonly UpstreamOAuthRevocationWarning[];
   readonly keysRevoked?: number;
   readonly orgsDeleted?: number;
   readonly stripeCustomersDeleted?: number;
@@ -99,6 +115,8 @@ export const emptyAccountDeletionStepsEffect = (): Effect.Effect<
   Record<AccountDeletionStepId, AccountDeletionStepState>
 > =>
   Effect.sync(() => ({
+    runners: emptyStep(),
+    oauth: emptyStep(),
     keys: emptyStep(),
     org: emptyStep(),
     stripe: emptyStep(),
@@ -141,11 +159,15 @@ function errMsg(cause: unknown): string {
 }
 
 function migrateJobSteps(job: AccountDeletionJob): AccountDeletionJob {
-  const steps = { ...job.steps };
+  const steps = { ...job.steps } as Record<AccountDeletionStepId, AccountDeletionStepState>;
   for (const id of ACCOUNT_DELETION_STEPS) {
-    steps[id] = migrateAccountDeletionStepState(
-      steps[id] as AccountDeletionStepState & LegacyVaultStepFields
-    );
+    if (!steps[id]) {
+      steps[id] = { status: job.status === "completed" ? "skipped" : "pending" };
+    } else {
+      steps[id] = migrateAccountDeletionStepState(
+        steps[id] as AccountDeletionStepState & LegacyVaultStepFields
+      );
+    }
   }
   return { ...job, steps };
 }

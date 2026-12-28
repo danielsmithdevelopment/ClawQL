@@ -54,6 +54,9 @@ dashboard:
     erasureTombstonesMountPath: "/var/lib/clawql-tombstones"
     erasureTombstonesExistingClaim: clawql-erasure-tombstones-staging
     erasureTombstonesClaimAccessMode: ReadWriteMany
+wormPostgresUrlExistingSecret:
+  name: clawql-staging-worm-postgres-url
+  key: wormPostgresUrl
 # Same identity as the console so 0600 CLAWQL_HOME files stay readable.
 podSecurityContext:
   runAsUser: 1000

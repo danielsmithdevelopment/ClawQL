@@ -2,21 +2,41 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  APPROVAL_AUDIT_FAILED_MESSAGE,
+  APPROVED_KEPT_AUDIT_TABLES,
   UNWRITTEN_STEPS,
   assertInternalPlanAvailable,
+  auditChainVerified,
+  auditFailureApprovalRefused,
+  auditFailureRejectSucceeded,
+  bothReplicasServed,
+  extractCheckpointRef,
+  haReplayPassed,
   hostedLockThreadId,
+  isApprovedKeptAuditDiskPath,
+  isApprovedKeptAuditTable,
+  isImageOnlyScanPdf,
   isRealDocx,
   localOnlyPrompt,
+  memberRemovalVerified,
   orgBRunnerListLeaksOrgA,
+  orgDeletionCanaryLeaks,
   page2AnswerAccepted,
   pairingUrlForRunner,
+  privateDocLeakFindings,
+  privateDocPrompt,
   recallOrHideError,
   recallTokenForOrgB,
+  resolveTeamMemberId,
+  rollingDeployVerified,
   runnerLockedOut,
+  scanAnswerAccepted,
   signupPlanUntilT48Approved,
+  t42Step7Accepted,
   wordAnswerAccepted,
 } from "./assertions.mjs";
 import { buildJourneyDocx } from "./docx.mjs";
+import { buildScanPdf, buildTwoPagePdf } from "./pdf.mjs";
 
 describe("T22 review assertions", () => {
   it("step 1 uses the internal plan until T48 is approved", () => {
@@ -45,10 +65,47 @@ describe("T22 review assertions", () => {
     assert.equal(page2AnswerAccepted(`{"page":2,"text":"${word}"}`, word), true);
   });
 
-  it("step 6 pairs the runner over https", () => {
+  it("step 6 pairs the runner over https (single-node and HA)", () => {
     const url = pairingUrlForRunner();
     assert.match(url, /^https:\/\//);
     assert.doesNotMatch(url, /^http:\/\//);
+    const haUrl = pairingUrlForRunner({ ha: true });
+    assert.match(haUrl, /^https:\/\/console-tls-ha$/);
+  });
+
+  it("step 7 validates T42 rewind, file edit, terminal, preview, and PR", () => {
+    assert.equal(
+      extractCheckpointRef({
+        checkpointRef: "cp_session",
+        activity: [{ checkpointRef: null }, { checkpointRef: "cp_activity_latest" }],
+      }),
+      "cp_activity_latest"
+    );
+    assert.equal(extractCheckpointRef({ checkpointRef: "cp_session", activity: [] }), "cp_session");
+    assert.equal(extractCheckpointRef({ activity: [] }), null);
+    assert.equal(
+      t42Step7Accepted({
+        previewRewindStatus: 200,
+        rewindStatus: 200,
+        fileWriteStatus: 200,
+        fileReadMatches: true,
+        terminalOutputMatches: true,
+        previewStatus: 200,
+        pullRequestUrl: "https://github.example/journey-org/journey-repo/pull/1",
+      }).ok,
+      true
+    );
+    const missingPr = t42Step7Accepted({
+      previewRewindStatus: 200,
+      rewindStatus: 200,
+      fileWriteStatus: 200,
+      fileReadMatches: true,
+      terminalOutputMatches: false,
+      previewStatus: 503,
+      pullRequestUrl: null,
+    });
+    assert.equal(missingPr.ok, false);
+    assert.equal(missingPr.failures.length, 3);
   });
 
   it("step 10 requires the real disconnected message, not any command failure", () => {
@@ -103,19 +160,96 @@ describe("T22 review assertions", () => {
     );
   });
 
-  it("step 12 builds a real docx and requires the answer word", () => {
-    const bytes = buildJourneyDocx("journey-docx-word");
+  it("step 12 builds a real docx + real image-only scan PDF and validates source citations", () => {
+    const bytes = buildJourneyDocx("journey-docx-word", "Journey Findings");
     assert.equal(isRealDocx(Buffer.from("PK fake-docx")), false);
     assert.equal(isRealDocx(bytes), true);
     assert.equal(bytes.includes(Buffer.from("journey-docx-word")), true);
+    assert.equal(bytes.includes(Buffer.from("Heading2")), true);
     assert.equal(wordAnswerAccepted('{"text":"a source on the page"}', "journey-docx-word"), false);
     assert.equal(
       wordAnswerAccepted(
-        '{"text":"journey-docx-word","source":{"heading":"Intro"}}',
-        "journey-docx-word"
+        '{"text":"journey-docx-word","sources":[{"heading":"Journey Findings"}]}',
+        "journey-docx-word",
+        "Journey Findings"
       ),
       true
     );
+
+    const scanBytes = buildScanPdf("SCAN9942");
+    const textPdfBytes = buildTwoPagePdf({ page1: "plain text", page2: "page two" });
+    assert.equal(isImageOnlyScanPdf(scanBytes), true);
+    assert.equal(isImageOnlyScanPdf(textPdfBytes), false);
+    assert.equal(scanAnswerAccepted('{"text":"no word here","page":1}', "SCAN9942"), false);
+    assert.equal(scanAnswerAccepted('{"text":"SCAN9942"}', "SCAN9942"), false);
+    assert.equal(
+      scanAnswerAccepted('{"text":"SCAN9942","sources":[{"page":1,"fromScan":true}]}', "SCAN9942"),
+      true
+    );
+  });
+
+  it("step 13 catches any Member B leak across chat, search, Documents page, original file, and MCP", () => {
+    assert.equal(privateDocPrompt().includes("priv123456"), false);
+    assert.deepEqual(
+      privateDocLeakFindings({
+        privateWord: "priv123456",
+        privateNotePath: "Uploads/member-a-private.md",
+        chatPayload: '{"text":"No matching documents found."}',
+        searchPayload: '{"notes":[]}',
+        documentsPayload: '{"documents":[]}',
+        originalStatus: 404,
+        mcpPayload: '{"results":[]}',
+      }),
+      []
+    );
+    const leaks = privateDocLeakFindings({
+      privateWord: "priv123456",
+      privateNotePath: "Uploads/member-a-private.md",
+      chatPayload: '{"text":"Found priv123456"}',
+      searchPayload: '{"notes":[{"path":"Uploads/member-a-private.md"}]}',
+      documentsPayload: '{"documents":[{"notePath":"Uploads/member-a-private.md"}]}',
+      originalStatus: 200,
+      mcpPayload: '{"content":[{"text":"priv123456"}]}',
+    });
+    assert.deepEqual(leaks, [
+      "chat",
+      "search",
+      "documents_page",
+      "documents_original(status=200)",
+      "mcp_memory_recall",
+    ]);
+  });
+
+  it("step 14 enforces T45 fail-closed approval while reject still succeeds during audit outage", () => {
+    assert.equal(
+      auditFailureApprovalRefused({
+        allowStatus: 400,
+        allowBody: JSON.stringify({ error: APPROVAL_AUDIT_FAILED_MESSAGE }),
+        stillPending: true,
+        sideEffectFilePresent: false,
+      }).ok,
+      true
+    );
+    assert.equal(
+      auditFailureApprovalRefused({
+        allowStatus: 200,
+        allowBody: "{}",
+        stillPending: false,
+        sideEffectFilePresent: true,
+      }).ok,
+      false
+    );
+    assert.equal(
+      auditFailureRejectSucceeded({ rejectStatus: 200, sideEffectFilePresent: false }).ok,
+      true
+    );
+    assert.equal(
+      auditFailureRejectSucceeded({ rejectStatus: 500, sideEffectFilePresent: false }).ok,
+      false
+    );
+    assert.equal(auditChainVerified(200, { chain: { status: "verified", entries: 5 } }), true);
+    assert.equal(auditChainVerified(200, { chain: { status: "failed", entries: 5 } }), false);
+    assert.equal(auditChainVerified(500, { chain: { status: "verified" } }), false);
   });
 
   it("step 15 uses a thread that never had a computer", () => {
@@ -132,6 +266,96 @@ describe("T22 review assertions", () => {
     );
   });
 
+  it("step 16 requires session, API key, and paired runner to all stop working on member removal", () => {
+    assert.equal(
+      resolveTeamMemberId(
+        {
+          people: [
+            { id: "member_u1", email: "owner@journey.example" },
+            { id: "member_u2", email: "Member-B@journey.example" },
+          ],
+        },
+        "member-b@journey.example"
+      ),
+      "member_u2"
+    );
+    assert.equal(resolveTeamMemberId({ people: [] }, "missing@journey.example"), null);
+    assert.equal(
+      memberRemovalVerified({
+        removeStatus: 200,
+        sessionStatus: 401,
+        keyStatus: 401,
+        runnerLocked: true,
+      }).ok,
+      true
+    );
+    const bad = memberRemovalVerified({
+      removeStatus: 200,
+      sessionStatus: 200,
+      keyStatus: 200,
+      runnerLocked: false,
+    });
+    assert.equal(bad.ok, false);
+    assert.equal(bad.failures.length, 3);
+  });
+
+  it("step 17 allows only canonical kept audit stores and rejects any disk or DB canary leak", () => {
+    for (const table of APPROVED_KEPT_AUDIT_TABLES) {
+      assert.equal(isApprovedKeptAuditTable(`public.${table}`), true);
+    }
+    assert.equal(isApprovedKeptAuditTable("public.clawql_state"), false);
+    assert.equal(isApprovedKeptAuditTable("public.clawql_document_staging"), false);
+    assert.equal(
+      isApprovedKeptAuditDiskPath(
+        "clawql-journey-console:/data/clawql/orgs/a/Dashboard/audit-chain.jsonl"
+      ),
+      true
+    );
+    assert.equal(
+      isApprovedKeptAuditDiskPath("clawql-journey-console:/data/clawql/orgs/a/Memory/note.md"),
+      false
+    );
+
+    assert.equal(
+      orgDeletionCanaryLeaks({
+        canary: "journeydeadbeef",
+        scannedDiskRoots: 4,
+        scannedDbTables: 10,
+        diskMatches: ["clawql-journey-console:/tmp/clawql-journey-erasure-tombstones.json"],
+        dbTableMatches: ["public.worm_entries"],
+      }).ok,
+      true
+    );
+
+    const leaked = orgDeletionCanaryLeaks({
+      canary: "journeydeadbeef",
+      scannedDiskRoots: 4,
+      scannedDbTables: 10,
+      diskMatches: ["clawql-journey-console:/data/clawql/orgs/a/Memory/memory.db"],
+      dbTableMatches: ["public.clawql_state", "public.clawql_document_staging"],
+    });
+    assert.equal(leaked.ok, false);
+    assert.deepEqual(leaked.unexpectedDisk, [
+      "clawql-journey-console:/data/clawql/orgs/a/Memory/memory.db",
+    ]);
+    assert.deepEqual(leaked.unexpectedDb, [
+      "public.clawql_state",
+      "public.clawql_document_staging",
+    ]);
+
+    // Fails closed if scan covered zero tables or zero disk roots.
+    assert.equal(
+      orgDeletionCanaryLeaks({
+        canary: "journeydeadbeef",
+        scannedDiskRoots: 0,
+        scannedDbTables: 0,
+        diskMatches: [],
+        dbTableMatches: [],
+      }).ok,
+      false
+    );
+  });
+
   it("step 19 keeps the secret word out of the prompt, uses org B's key, and does not hide errors", async () => {
     const word = "localonlyabc123";
     assert.equal(localOnlyPrompt(word).includes(word), false);
@@ -142,7 +366,60 @@ describe("T22 review assertions", () => {
     );
   });
 
-  it("lists steps 13, 14, 16, 17, 20 and 21 as not written yet", () => {
-    assert.deepEqual(UNWRITTEN_STEPS, ["13", "14", "16", "17", "20", "21"]);
+  it("step 20 verifies both console + gateway replicas served traffic and steps 1-18 passed", () => {
+    const consoleCheck = bothReplicasServed(
+      ["console:3040", "console-2:3040", "console:3040"],
+      ["console:3040", "console-2:3040"]
+    );
+    const gatewayCheck = bothReplicasServed(
+      ["gateway:8080", "gateway-2:8080"],
+      ["gateway:8080", "gateway-2:8080"]
+    );
+    const all18Pass = Array.from({ length: 18 }, (_, i) => ({
+      id: String(i + 1),
+      status: "pass",
+    }));
+    assert.equal(haReplayPassed({ consoleCheck, gatewayCheck, replaySteps: all18Pass }).ok, true);
+
+    const singleReplica = bothReplicasServed(["console:3040"], ["console:3040", "console-2:3040"]);
+    assert.equal(singleReplica.ok, false);
+    assert.equal(
+      haReplayPassed({
+        consoleCheck: singleReplica,
+        gatewayCheck,
+        replaySteps: all18Pass.slice(0, 17),
+      }).ok,
+      false
+    );
+  });
+
+  it("step 21 verifies zero-downtime rolling deploy cutover during steps 3-8", () => {
+    const steps3to8 = ["3", "4", "5", "6", "7", "8"].map((id) => ({ id, status: "pass" }));
+    assert.equal(
+      rollingDeployVerified({
+        preUpstreams: ["console:3040", "console:3040"],
+        postUpstreams: ["console-v2:3040", "console-v2:3040"],
+        oldUpstream: "console:3040",
+        newUpstream: "console-v2:3040",
+        steps3to8,
+        historyPreserved: true,
+      }).ok,
+      true
+    );
+    assert.equal(
+      rollingDeployVerified({
+        preUpstreams: ["console:3040"],
+        postUpstreams: ["console:3040", "console-v2:3040"],
+        oldUpstream: "console:3040",
+        newUpstream: "console-v2:3040",
+        steps3to8,
+        historyPreserved: false,
+      }).ok,
+      false
+    );
+  });
+
+  it("has all 21 Stage 1 steps written (UNWRITTEN_STEPS is empty)", () => {
+    assert.deepEqual(UNWRITTEN_STEPS, []);
   });
 });
