@@ -514,9 +514,13 @@ export const listDurableImpersonationAuditEffect = (input: {
       const records = yield* loadManagedAuditChainRecordsEffect({ orgId, env }).pipe(
         Effect.orElseSucceed(() => [])
       );
-      return records.filter((row) =>
-        row.action.startsWith("support.impersonation.")
-      ) as readonly DurableImpersonationAuditRecord[];
+      return records
+        .filter((row) => row.action.startsWith("support.impersonation."))
+        .map((row) => ({
+          ...row.details,
+          ...row,
+          type: row.action.replaceAll(".", "_").toUpperCase(),
+        }));
     }
     const jsonlPath = yield* resolveImpersonationAuditJsonlPathEffect({ orgId, env });
     const rawRows = yield* Effect.tryPromise({
