@@ -576,6 +576,8 @@ async function rewindCheckpoint(
   env: NodeJS.ProcessEnv
 ): Promise<{
   readonly paths: readonly string[];
+  readonly restored: number;
+  readonly removed: number;
   readonly sessionReset: true;
   readonly untrackedTruncated: boolean;
   readonly skippedPaths: readonly string[];
@@ -636,6 +638,8 @@ async function rewindCheckpoint(
 
   return {
     paths: applied.paths,
+    restored: applied.restored,
+    removed: applied.deleted,
     sessionReset: true,
     untrackedTruncated: row.untrackedTruncated,
     skippedPaths: row.skippedPaths,
