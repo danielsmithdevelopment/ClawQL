@@ -191,6 +191,7 @@ services:
   gateway:
     image: ${CLAWQL_JOURNEY_GATEWAY_IMAGE:-clawql-mcp:journey}
     container_name: clawql-journey-gateway
+    user: "1000:1000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -232,6 +233,7 @@ services:
   console:
     image: ${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dashboard:journey}
     container_name: clawql-journey-console
+    user: "1000:1000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -326,7 +328,24 @@ services:
     image: ${CLAWQL_JOURNEY_RUNNER_IMAGE:-clawql-runner:journey}
     container_name: clawql-journey-runner-member-b
     profiles: ["runner-member-b"]
-    # No ports: published or exposed. Used by step 16 to prove removed member's runner locks out.
+    # No ports: published or exposed. Used by step 16 to prove removed admin member's runner locks out.
+    volumes:
+      - ./tls/cert.pem:/etc/ssl/journey-ca.pem:ro
+    environment:
+      HOME: /home/runner
+      NODE_EXTRA_CA_CERTS: /etc/ssl/journey-ca.pem
+      SSL_CERT_FILE: /etc/ssl/journey-ca.pem
+      GIT_SSL_CAINFO: /etc/ssl/journey-ca.pem
+      CLAWQL_GITHUB_HOST: github.journey.local
+      CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
+      CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
+    command: ["sleep", "infinity"]
+
+  runner-member-c:
+    image: ${CLAWQL_JOURNEY_RUNNER_IMAGE:-clawql-runner:journey}
+    container_name: clawql-journey-runner-member-c
+    profiles: ["runner-member-c"]
+    # No ports: published or exposed. Used by step 16 to prove removed ordinary employee's runner locks out.
     volumes:
       - ./tls/cert.pem:/etc/ssl/journey-ca.pem:ro
     environment:

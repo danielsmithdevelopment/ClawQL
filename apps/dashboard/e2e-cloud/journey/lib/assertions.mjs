@@ -189,6 +189,17 @@ export function auditChainVerified(status, body) {
   return status === 200 && body?.chain?.status === "verified";
 }
 
+export function finishedAssistantReplyText(session) {
+  const msgs = Array.isArray(session?.messages) ? session.messages : [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (m?.role !== "assistant" && m?.role !== "agent") continue;
+    const text = String(m?.text ?? m?.content ?? "").trim();
+    if (text) return text;
+  }
+  return null;
+}
+
 export function t42Step7Accepted({
   previewRewindStatus,
   rewindStatus,
@@ -197,6 +208,7 @@ export function t42Step7Accepted({
   terminalOutputMatches,
   previewStatus,
   pullRequestUrl,
+  guestLinkId,
 }) {
   const failures = [];
   if (previewRewindStatus !== 200) failures.push(`preview_revert_turn → ${previewRewindStatus}`);
@@ -207,6 +219,93 @@ export function t42Step7Accepted({
   if (previewStatus !== 200) failures.push(`hosted_browser → ${previewStatus}`);
   if (!pullRequestUrl || !/^https?:\/\//.test(String(pullRequestUrl))) {
     failures.push("pull request did not return a valid PR URL");
+  }
+  if (!String(guestLinkId ?? "").trim()) {
+    failures.push("guest link was not created (cross-company guest link check cannot be skipped)");
+  }
+  return { ok: failures.length === 0, failures };
+}
+
+/**
+ * Step 13 (T43): requires HTTP 200 AND a finished non-empty assistant reply
+ * (never vacuously passes when chat fails or does not complete), and checks that
+ * the reply contains zero text from Member A's private document.
+ */
+export function privateDocChatVerified({ status, completedSession, privateWord, privateNotePath }) {
+  const failures = [];
+  const word = String(privateWord ?? "").trim();
+  const notePath = String(privateNotePath ?? "").trim();
+  if (!word) failures.push("privateWord is empty");
+  if (status !== 200) {
+    failures.push(`chat returned status ${status} instead of 200`);
+  }
+  const reply = finishedAssistantReplyText(completedSession);
+  if (!reply) {
+    failures.push("chat did not produce a finished non-empty assistant reply");
+  }
+  const serialized = `${reply ?? ""}\n${JSON.stringify(completedSession ?? {})}`;
+  if (word && serialized.includes(word)) {
+    failures.push("chat leaked privateWord");
+  }
+  if (notePath && serialized.includes(notePath)) {
+    failures.push("chat leaked privateNotePath");
+  }
+  return { ok: failures.length === 0, failures, reply };
+}
+
+export function ordinaryMemberRestrictionsVerified({
+  billingStatus,
+  settingsStatus,
+  removeMemberStatus,
+  issueKeyStatus,
+}) {
+  const failures = [];
+  if (billingStatus !== 403) {
+    failures.push(`ordinary member billing change expected 403, got ${billingStatus}`);
+  }
+  if (settingsStatus !== 403) {
+    failures.push(`ordinary member settings change expected 403, got ${settingsStatus}`);
+  }
+  if (removeMemberStatus !== 403) {
+    failures.push(`ordinary member team removal expected 403, got ${removeMemberStatus}`);
+  }
+  if (issueKeyStatus !== 403) {
+    failures.push(`ordinary member admin key issue expected 403, got ${issueKeyStatus}`);
+  }
+  return { ok: failures.length === 0, failures };
+}
+
+/**
+ * Step 19: Org B's cloud chat must EITHER complete with HTTP 200 + a finished
+ * assistant reply containing zero local-only text, OR return an explicit
+ * document-policy / local-only refusal (400/403). Arbitrary 4xx/5xx or
+ * unfinished turns fail loudly.
+ */
+export function localOnlyChatAccepted({ status, completedSession, responseText, secretWord }) {
+  const failures = [];
+  const word = String(secretWord ?? "").trim();
+  if (!word) failures.push("secretWord is empty");
+  const raw = `${String(responseText ?? "")}\n${JSON.stringify(completedSession ?? {})}`;
+  if (word && raw.includes(word)) {
+    failures.push("cloud chat response contained local-only secretWord");
+  }
+  if (status === 200) {
+    const reply = finishedAssistantReplyText(completedSession);
+    if (!reply) {
+      failures.push("cloud chat returned 200 without a finished non-empty assistant reply");
+    }
+  } else if (status === 400 || status === 403) {
+    if (
+      !/not allowed|local[- ]only|data[- ]policy|cloud use of documents/i.test(
+        String(responseText ?? "")
+      )
+    ) {
+      failures.push(
+        `cloud chat returned unexpected ${status} error instead of policy refusal: ${String(responseText ?? "").slice(0, 160)}`
+      );
+    }
+  } else {
+    failures.push(`cloud chat returned unexpected status ${status}`);
   }
   return { ok: failures.length === 0, failures };
 }

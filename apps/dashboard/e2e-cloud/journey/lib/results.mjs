@@ -3,9 +3,11 @@ import { dirname, join } from "node:path";
 
 /** @typedef {"pass" | "fail" | "not_run"} StepStatus */
 
-export function createResults(stage) {
+export function createResults(stage, meta = {}) {
   return {
     stage,
+    ...(meta.gitCommit ? { gitCommit: meta.gitCommit } : {}),
+    ...(meta.images ? { images: meta.images } : {}),
     startedAt: new Date().toISOString(),
     finishedAt: null,
     steps: [],

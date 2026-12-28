@@ -23,12 +23,15 @@ import {
   hostedLockThreadId,
   isImageOnlyScanPdf,
   isRealDocx,
+  localOnlyChatAccepted,
   localOnlyPrompt,
   memberRemovalVerified,
+  ordinaryMemberRestrictionsVerified,
   orgBRunnerListLeaksOrgA,
   orgDeletionCanaryLeaks,
   page2AnswerAccepted,
   pairingUrlForRunner,
+  privateDocChatVerified,
   privateDocLeakFindings,
   privateDocPrompt,
   recallOrHideError,
@@ -136,6 +139,7 @@ function createJourneyState() {
     orgA: null,
     orgB: null,
     memberB: null,
+    memberC: null,
     uniqueWord: `journey${randomBytes(8).toString("hex")}`,
     docxWord: `docx${randomBytes(6).toString("hex")}`,
     scanWord: randomOcrSafeScanWord(6),
@@ -146,15 +150,48 @@ function createJourneyState() {
     noComputerSessionId: null,
     runnerId: null,
     memberBRunnerId: null,
+    memberCRunnerId: null,
     pairingCode: null,
     keyA: null,
     keyB: null,
     memberBKey: null,
+    memberCKey: null,
+    guestLinkId: null,
     guestLink: null,
     connectionId: null,
     notePath: null,
     fileId: null,
   };
+}
+
+async function collectRunMetadata() {
+  let gitCommit = null;
+  try {
+    const res = await execFileAsync("git", ["-C", repoRoot, "rev-parse", "HEAD"]);
+    gitCommit = res.stdout.trim() || null;
+  } catch {
+    gitCommit = null;
+  }
+  const images = {};
+  const imageTargets = [
+    ["console", consoleImage],
+    ["gateway", process.env.CLAWQL_JOURNEY_GATEWAY_IMAGE ?? "clawql-mcp:journey"],
+    ["runner", process.env.CLAWQL_JOURNEY_RUNNER_IMAGE ?? "clawql-runner:journey"],
+    ["gotrue", "supabase/gotrue:v2.164.0"],
+  ];
+  for (const [key, ref] of imageTargets) {
+    const inspected = await dockerCapture([
+      "image",
+      "inspect",
+      "--format",
+      "{{.Id}} {{json .RepoDigests}}",
+      ref,
+    ]);
+    if (!inspected.commandFailed) {
+      images[key] = { ref, digest: inspected.output.trim() };
+    }
+  }
+  return { gitCommit, images };
 }
 
 function makeSecretTracker(secretsUsed) {
@@ -961,15 +998,6 @@ async function runSteps3To8({
     await waitForTurnComplete(consoleUrl, state.orgA.jar, state.sessionA, {
       minAssistantMessages: 1,
     });
-    const guestRes = await jsonPost(
-      `${consoleUrl}/api/managed/agent-chat`,
-      { action: "create_guest_link", sessionId: state.sessionA },
-      { jar: state.orgA.jar, origin: consoleUrl }
-    );
-    if (guestRes.status === 200 && guestRes.json?.link?.id) {
-      state.guestLinkId = guestRes.json.link.id;
-      state.guestLink = guestRes.json.url ?? guestRes.json.link?.url ?? null;
-    }
     if (!(await runnerHasFile("journey-change.txt"))) {
       throw new Error("approved change journey-change.txt was not on the runner");
     }
@@ -1166,6 +1194,20 @@ async function runSteps3To8({
       prApprove.json?.session?.pullRequests?.at?.(-1)?.url ??
       null;
 
+    // 7f. Create guest link loudly so Step 11's cross-company guest-link check can never be skipped.
+    const guestRes = await jsonPost(
+      `${consoleUrl}/api/managed/agent-chat`,
+      { action: "create_guest_link", sessionId: state.sessionA },
+      { jar: state.orgA.jar, origin: consoleUrl }
+    );
+    if (guestRes.status !== 200 || !guestRes.json?.link?.id) {
+      throw new Error(
+        `create_guest_link failed in step 7 (${guestRes.status}): ${guestRes.text.slice(0, 300)}`
+      );
+    }
+    state.guestLinkId = guestRes.json.link.id;
+    state.guestLink = guestRes.json.path ?? guestRes.json.url ?? guestRes.json.link?.url ?? null;
+
     const verdict = t42Step7Accepted({
       previewRewindStatus: previewRewind.status,
       rewindStatus: rewind.status,
@@ -1174,13 +1216,20 @@ async function runSteps3To8({
       terminalOutputMatches,
       previewStatus: previewStart.status === 200 ? previewGet.status : previewStart.status,
       pullRequestUrl,
+      guestLinkId: state.guestLinkId,
     });
     if (!verdict.ok) {
       throw new Error(
         `T42 step 7 failed: ${verdict.failures.join(" | ")} (previewStart=${previewStart.status}:${previewStart.text.slice(0, 120)})`
       );
     }
-    return { checkpointRef, pullRequestUrl, terminalOutputMatches, fileReadMatches };
+    return {
+      checkpointRef,
+      pullRequestUrl,
+      guestLinkId: state.guestLinkId,
+      terminalOutputMatches,
+      fileReadMatches,
+    };
   });
 
   await runStep(results, byId["8"], async () => {
@@ -1301,15 +1350,18 @@ async function orgBRepeatAndCrossCheck({ consoleUrl, gatewayUrl, state, remember
       )
     );
   }
-  if (state.guestLinkId) {
-    probes.push(
-      jsonPost(
-        `${consoleUrl}/api/managed/agent-chat`,
-        { action: "revoke_guest_link", sessionId: state.sessionA, linkId: state.guestLinkId },
-        { jar: state.orgB.jar, origin: consoleUrl }
-      )
+  if (!state.guestLinkId) {
+    throw new Error(
+      "step 11 requires Org A's guestLinkId from step 7 (never skip guest-link check)"
     );
   }
+  probes.push(
+    jsonPost(
+      `${consoleUrl}/api/managed/agent-chat`,
+      { action: "revoke_guest_link", sessionId: state.sessionA, linkId: state.guestLinkId },
+      { jar: state.orgB.jar, origin: consoleUrl }
+    )
+  );
   if (probes.length === 0 && !state.runnerId) {
     throw new Error(
       "org A ids from steps 2 to 7 were not collected, so the cross-org checks were not run"
@@ -1335,18 +1387,26 @@ async function orgBRepeatAndCrossCheck({ consoleUrl, gatewayUrl, state, remember
 }
 
 /**
- * Provision Member B inside Org A via the real invite + accept endpoints
+ * Provision a teammate inside Org A via the real invite + accept endpoints
  * (`POST /api/managed/team` -> `POST /api/managed/team/accept`).
  */
-async function ensureOrgAMemberB({ consoleUrl, state, rememberSecret }) {
-  if (state.memberB?.jar) return state.memberB;
-  const memberEmail = `member-b-${randomBytes(4).toString("hex")}@journey.example`;
+async function ensureOrgAMember({
+  consoleUrl,
+  state,
+  stateKey,
+  label,
+  role,
+  issueOwnKey,
+  rememberSecret,
+}) {
+  if (state[stateKey]?.jar) return state[stateKey];
+  const memberEmail = `${label}-${randomBytes(4).toString("hex")}@journey.example`;
   const inviteRes = await jsonPost(
     `${consoleUrl}/api/managed/team`,
     {
       email: memberEmail,
-      name: "Journey Member B",
-      role: "billing_admin",
+      name: `Journey ${label}`,
+      role,
       acceptCanApprove: true,
       acceptSecurityKeys: true,
       acceptAuditRecorded: true,
@@ -1355,7 +1415,7 @@ async function ensureOrgAMemberB({ consoleUrl, state, rememberSecret }) {
     { jar: state.orgA.jar, origin: consoleUrl }
   );
   if (inviteRes.status !== 200) {
-    throw new Error(`invite member B failed ${inviteRes.status}: ${inviteRes.text.slice(0, 300)}`);
+    throw new Error(`invite ${label} failed ${inviteRes.status}: ${inviteRes.text.slice(0, 300)}`);
   }
   const acceptUrl = inviteRes.json?.acceptUrl ?? "";
   const parsedUrl = acceptUrl ? new URL(acceptUrl, consoleUrl) : null;
@@ -1366,7 +1426,7 @@ async function ensureOrgAMemberB({ consoleUrl, state, rememberSecret }) {
     parsedUrl?.searchParams.get("invite") ??
     "";
   if (!inviteToken) {
-    throw new Error("invite response did not return an invite token for Member B");
+    throw new Error(`invite response did not return an invite token for ${label}`);
   }
   rememberSecret(inviteToken);
 
@@ -1375,7 +1435,7 @@ async function ensureOrgAMemberB({ consoleUrl, state, rememberSecret }) {
   const memberAccount = await signupStandaloneAuthUser(
     memberEmail,
     memberPassword,
-    "Journey Member B"
+    `Journey ${label}`
   );
   const initialJar = await loginWithPassword(consoleUrl, memberAccount.email, memberPassword);
 
@@ -1386,16 +1446,20 @@ async function ensureOrgAMemberB({ consoleUrl, state, rememberSecret }) {
   );
   if (acceptRes.status !== 200) {
     throw new Error(
-      `member B invite accept failed ${acceptRes.status}: ${acceptRes.text.slice(0, 300)}`
+      `${label} invite accept failed ${acceptRes.status}: ${acceptRes.text.slice(0, 300)}`
     );
   }
-  // Re-login after invite acceptance so Member B's JWT reflects the bound app_metadata.org_id.
+  // Re-login after invite acceptance so JWT reflects the bound app_metadata.org_id & role.
   const memberJar = await loginWithPassword(consoleUrl, memberAccount.email, memberPassword);
 
-  const keyRes = await issueKey(consoleUrl, memberJar, "journey-member-b", rememberSecret, {
-    aiProvider: "openai",
-  });
-  state.memberBKey = keyRes.token;
+  let issuedToken = null;
+  if (issueOwnKey) {
+    const keyRes = await issueKey(consoleUrl, memberJar, `journey-${label}`, rememberSecret, {
+      aiProvider: "openai",
+    });
+    issuedToken = keyRes.token;
+  }
+
   const resolvedEmail = memberAccount.email ?? memberEmail;
   const teamRes = await request(`${consoleUrl}/api/managed/team`, {
     jar: state.orgA.jar,
@@ -1407,14 +1471,43 @@ async function ensureOrgAMemberB({ consoleUrl, state, rememberSecret }) {
     acceptRes.json?.userId ??
     memberAccount.userId;
   if (!memberUserId) {
-    throw new Error("could not resolve Member B id from /api/managed/team after invite accept");
+    throw new Error(`could not resolve ${label} id from /api/managed/team after invite accept`);
   }
-  state.memberB = {
+  state[stateKey] = {
     email: resolvedEmail,
+    password: memberPassword,
+    role,
     userId: memberUserId,
     jar: memberJar,
+    key: issuedToken,
   };
-  return state.memberB;
+  return state[stateKey];
+}
+
+async function ensureOrgAMemberB({ consoleUrl, state, rememberSecret }) {
+  const memberB = await ensureOrgAMember({
+    consoleUrl,
+    state,
+    stateKey: "memberB",
+    label: "member-b",
+    role: "billing_admin",
+    issueOwnKey: true,
+    rememberSecret,
+  });
+  state.memberBKey = memberB.key;
+  return memberB;
+}
+
+async function ensureOrgAMemberC({ consoleUrl, state, rememberSecret }) {
+  return ensureOrgAMember({
+    consoleUrl,
+    state,
+    stateKey: "memberC",
+    label: "member-c",
+    role: "member",
+    issueOwnKey: false,
+    rememberSecret,
+  });
 }
 
 /**
@@ -1713,10 +1806,13 @@ async function runSteps1To18({
     };
   });
 
-  // Step 13 (T43): Member A keeps a document private -> Member B cannot find it in
-  // chat, search, Documents page, original download, or MCP memory_recall.
+  // Step 13 (T43): Member A keeps a document private -> neither Member B (billing_admin)
+  // nor Member C (ordinary employee `member`) can find it in chat, search, Documents page,
+  // original download, or MCP memory_recall. Also verifies Member C cannot change billing
+  // or remove team members.
   await runStep(results, byId["13"], async () => {
     const memberB = await ensureOrgAMemberB({ consoleUrl, state, rememberSecret });
+    const memberC = await ensureOrgAMemberC({ consoleUrl, state, rememberSecret });
 
     const privatePdf = buildTwoPagePdf({
       page1: `Private Member A document. Secret private word is ${state.privateWord}.`,
@@ -1758,21 +1854,35 @@ async function runSteps1To18({
       }
     }
 
-    // Now probe all four surfaces as Member B.
+    // Probe all surfaces as Member B (billing_admin): require HTTP 200 + finished reply!
     const memberBChat = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
       { prompt: privateDocPrompt(), providerId: "openai", modelId: JOURNEY_MODEL_ID },
       { jar: memberB.jar, origin: consoleUrl }
     );
-    let memberBChatDone = memberBChat.json;
-    if (memberBChat.status === 200 && memberBChat.json?.session?.id) {
-      memberBChatDone = await waitForTurnComplete(
-        consoleUrl,
-        memberB.jar,
-        memberBChat.json.session.id,
-        { minAssistantMessages: 1 }
-      ).catch(() => memberBChat.json);
+    if (memberBChat.status !== 200 || !memberBChat.json?.session?.id) {
+      throw new Error(
+        `Member B chat failed (${memberBChat.status}): ${memberBChat.text.slice(0, 300)}`
+      );
     }
+    const memberBChatDone = await waitForTurnComplete(
+      consoleUrl,
+      memberB.jar,
+      memberBChat.json.session.id,
+      { minAssistantMessages: 1 }
+    );
+    const memberBChatVerdict = privateDocChatVerified({
+      status: memberBChat.status,
+      completedSession: memberBChatDone,
+      privateWord: state.privateWord,
+      privateNotePath: state.privateNotePath,
+    });
+    if (!memberBChatVerdict.ok) {
+      throw new Error(
+        `Member B private-doc chat check failed: ${memberBChatVerdict.failures.join(" | ")}`
+      );
+    }
+
     const memberBSearch = await request(
       `${consoleUrl}/api/managed/memory?q=${encodeURIComponent(state.privateWord)}`,
       { jar: memberB.jar, origin: consoleUrl }
@@ -1797,21 +1907,119 @@ async function runSteps1To18({
       : { status: 404 };
     const memberBMcp = await mcpRecall(gatewayUrl, state.memberBKey, "private Member A document");
 
-    const leaks = privateDocLeakFindings({
+    const leaksB = privateDocLeakFindings({
       privateWord: state.privateWord,
       privateNotePath: state.privateNotePath,
-      chatPayload: `${memberBChat.text}\n${JSON.stringify(memberBChatDone ?? {})}`,
+      chatPayload: `${memberBChat.text}\n${JSON.stringify(memberBChatDone)}`,
       searchPayload: `${memberBSearch.text}\n${memberBUploads.text}`,
       documentsPayload: `${memberBDocs.text}\n${memberBDocsAll.text}`,
       originalStatus: memberBOrig.status,
       mcpPayload: `${toolResultText(memberBMcp.body)}\n${JSON.stringify(memberBMcp.body ?? {})}`,
     });
-    if (leaks.length > 0) {
-      throw new Error(`Member B accessed Member A's private document via: ${leaks.join(", ")}`);
+    if (leaksB.length > 0) {
+      throw new Error(
+        `Member B (billing_admin) accessed Member A's private document via: ${leaksB.join(", ")}`
+      );
     }
+
+    // Probe ordinary employee Member C (role: "member"): role restrictions + private-doc isolation!
+    const memberCBilling = await jsonPost(
+      `${consoleUrl}/api/managed/billing/portal`,
+      { returnUrl: `${consoleUrl}/usage` },
+      { jar: memberC.jar, origin: consoleUrl }
+    );
+    const memberCSettings = await jsonPost(
+      `${consoleUrl}/api/managed/settings`,
+      { orgName: "Unauthorized Rename" },
+      { jar: memberC.jar, origin: consoleUrl }
+    );
+    const memberCRemove = await jsonPost(
+      `${consoleUrl}/api/managed/team`,
+      { action: "remove", memberTenantId: memberB.userId },
+      { jar: memberC.jar, origin: consoleUrl }
+    );
+    const memberCIssueKey = await jsonPost(
+      `${consoleUrl}/api/managed/keys`,
+      { name: "unauthorized-member-c-key" },
+      { jar: memberC.jar, origin: consoleUrl }
+    );
+    const memberCRoles = ordinaryMemberRestrictionsVerified({
+      billingStatus: memberCBilling.status,
+      settingsStatus: memberCSettings.status,
+      removeMemberStatus: memberCRemove.status,
+      issueKeyStatus: memberCIssueKey.status,
+    });
+    if (!memberCRoles.ok) {
+      throw new Error(`Member C role restrictions failed: ${memberCRoles.failures.join(" | ")}`);
+    }
+
+    const memberCChat = await jsonPost(
+      `${consoleUrl}/api/managed/agent-chat`,
+      { prompt: privateDocPrompt(), providerId: "openai", modelId: JOURNEY_MODEL_ID },
+      { jar: memberC.jar, origin: consoleUrl }
+    );
+    if (memberCChat.status !== 200 || !memberCChat.json?.session?.id) {
+      throw new Error(
+        `Member C chat failed (${memberCChat.status}): ${memberCChat.text.slice(0, 300)}`
+      );
+    }
+    const memberCChatDone = await waitForTurnComplete(
+      consoleUrl,
+      memberC.jar,
+      memberCChat.json.session.id,
+      { minAssistantMessages: 1 }
+    );
+    const memberCChatVerdict = privateDocChatVerified({
+      status: memberCChat.status,
+      completedSession: memberCChatDone,
+      privateWord: state.privateWord,
+      privateNotePath: state.privateNotePath,
+    });
+    if (!memberCChatVerdict.ok) {
+      throw new Error(
+        `Member C private-doc chat check failed: ${memberCChatVerdict.failures.join(" | ")}`
+      );
+    }
+
+    const memberCSearch = await request(
+      `${consoleUrl}/api/managed/memory?q=${encodeURIComponent(state.privateWord)}`,
+      { jar: memberC.jar, origin: consoleUrl }
+    );
+    const memberCDocs = await request(
+      `${consoleUrl}/api/managed/documents?q=${encodeURIComponent(state.privateWord)}`,
+      { jar: memberC.jar, origin: consoleUrl }
+    );
+    const memberCOrig = state.privateNotePath
+      ? await request(
+          `${consoleUrl}/api/managed/documents/original?notePath=${encodeURIComponent(state.privateNotePath)}`,
+          { jar: memberC.jar, origin: consoleUrl }
+        )
+      : { status: 404 };
+    const leaksC = privateDocLeakFindings({
+      privateWord: state.privateWord,
+      privateNotePath: state.privateNotePath,
+      chatPayload: `${memberCChat.text}\n${JSON.stringify(memberCChatDone)}`,
+      searchPayload: memberCSearch.text,
+      documentsPayload: memberCDocs.text,
+      originalStatus: memberCOrig.status,
+      mcpPayload: "{}",
+    });
+    if (leaksC.length > 0) {
+      throw new Error(
+        `Member C (ordinary member) accessed Member A's private document via: ${leaksC.join(", ")}`
+      );
+    }
+
     return {
       privateNotePath: state.privateNotePath,
-      originalStatusForMemberB: memberBOrig.status,
+      memberBOriginalStatus: memberBOrig.status,
+      memberCOriginalStatus: memberCOrig.status,
+      memberCRestrictions: {
+        billing: memberCBilling.status,
+        settings: memberCSettings.status,
+        teamRemove: memberCRemove.status,
+        issueKey: memberCIssueKey.status,
+      },
       surfacesChecked: [
         "chat",
         "search",
@@ -1992,12 +2200,42 @@ async function runSteps1To18({
     };
   });
 
-  // Step 16: A member is removed -> their sessions, paired runner, and API keys
-  // stop working immediately.
+  // Step 16: Removing both an admin (Member B) AND an ordinary employee (Member C)
+  // immediately revokes each person's sessions, paired runner, and API keys.
   await runStep(results, byId["16"], async () => {
     const memberB = await ensureOrgAMemberB({ consoleUrl, state, rememberSecret });
+    const memberC = await ensureOrgAMemberC({ consoleUrl, state, rememberSecret });
 
-    // Pair Member B's own runner (separate container, zero published ports).
+    // Give ordinary employee Member C an active API key (via temporary promotion -> issue -> demote back to `member`)
+    // so we prove an ordinary employee loses session, API key, AND paired runner on removal.
+    const promoteC = await jsonPost(
+      `${consoleUrl}/api/managed/team`,
+      { action: "change_role", memberTenantId: memberC.userId, role: "billing_admin" },
+      { jar: state.orgA.jar, origin: consoleUrl }
+    );
+    if (promoteC.status !== 200) {
+      throw new Error(
+        `temporary promote Member C failed ${promoteC.status}: ${promoteC.text.slice(0, 200)}`
+      );
+    }
+    const promotedCJar = await loginWithPassword(consoleUrl, memberC.email, memberC.password);
+    const keyC = await issueKey(consoleUrl, promotedCJar, "journey-member-c", rememberSecret, {
+      aiProvider: "openai",
+    });
+    state.memberCKey = keyC.token;
+    const demoteC = await jsonPost(
+      `${consoleUrl}/api/managed/team`,
+      { action: "change_role", memberTenantId: memberC.userId, role: "member" },
+      { jar: state.orgA.jar, origin: consoleUrl }
+    );
+    if (demoteC.status !== 200) {
+      throw new Error(
+        `demote Member C back to member failed ${demoteC.status}: ${demoteC.text.slice(0, 200)}`
+      );
+    }
+    memberC.jar = await loginWithPassword(consoleUrl, memberC.email, memberC.password);
+
+    // Pair Member B's runner and Member C's runner (both zero published/exposed ports).
     const memberBPaired = await pairAndStartRunner({
       consoleUrl,
       jar: memberB.jar,
@@ -2010,63 +2248,111 @@ async function runSteps1To18({
     });
     state.memberBRunnerId = memberBPaired.runnerId;
 
-    // Confirm all three work BEFORE removal.
-    const preSession = await request(`${consoleUrl}/api/managed/agent-chat`, {
-      jar: memberB.jar,
-      origin: consoleUrl,
+    const memberCPaired = await pairAndStartRunner({
+      consoleUrl,
+      jar: memberC.jar,
+      ha,
+      profile: "runner-member-c",
+      serviceName: "runner-member-c",
+      containerName: "clawql-journey-runner-member-c",
+      label: "journey-runner-member-c",
+      rememberSecret,
     });
-    if (preSession.status !== 200) {
-      throw new Error(`Member B session was not active before removal (${preSession.status})`);
-    }
-    const preKeyStatus = await mcpRecallStatus(
-      gatewayUrl,
-      state.memberBKey,
-      "member-b-pre-removal"
-    );
-    if (preKeyStatus === 401 || preKeyStatus === 403) {
-      throw new Error(`Member B API key was not active before removal (${preKeyStatus})`);
+    state.memberCRunnerId = memberCPaired.runnerId;
+
+    // Confirm session + API key work BEFORE removal for both Member B and Member C.
+    for (const [label, jar, key] of [
+      ["Member B (billing_admin)", memberB.jar, state.memberBKey],
+      ["Member C (member)", memberC.jar, state.memberCKey],
+    ]) {
+      const preSession = await request(`${consoleUrl}/api/managed/agent-chat`, {
+        jar,
+        origin: consoleUrl,
+      });
+      if (preSession.status !== 200) {
+        throw new Error(`${label} session was not active before removal (${preSession.status})`);
+      }
+      const preKeyStatus = await mcpRecallStatus(gatewayUrl, key, `${label}-pre-removal`);
+      if (preKeyStatus === 401 || preKeyStatus === 403) {
+        throw new Error(`${label} API key was not active before removal (${preKeyStatus})`);
+      }
     }
 
-    // Remove Member B as Org A admin.
-    const removeRes = await jsonPost(
+    // Remove ordinary employee Member C first and verify full lockout.
+    const removeCRes = await jsonPost(
       `${consoleUrl}/api/managed/team`,
-      {
-        action: "remove",
-        memberTenantId: memberB.userId,
-        privateItems: "delete",
-      },
+      { action: "remove", memberTenantId: memberC.userId, privateItems: "delete" },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
+    const postCSession = await request(`${consoleUrl}/api/managed/agent-chat`, {
+      jar: memberC.jar,
+      origin: consoleUrl,
+    });
+    const postCKeyStatus = await mcpRecallStatus(
+      gatewayUrl,
+      state.memberCKey,
+      "member-c-post-removal"
+    );
+    const { locked: runnerCLocked } = await waitForRunnerLockout(
+      "clawql-journey-runner-member-c",
+      30_000
+    );
+    const verdictC = memberRemovalVerified({
+      removeStatus: removeCRes.status,
+      sessionStatus: postCSession.status,
+      keyStatus: postCKeyStatus,
+      runnerLocked: runnerCLocked,
+    });
+    if (!verdictC.ok) {
+      throw new Error(
+        `Member C (ordinary member) removal checks failed: ${verdictC.failures.join(" | ")}`
+      );
+    }
 
-    // Immediately verify all three stop working.
-    const postSession = await request(`${consoleUrl}/api/managed/agent-chat`, {
+    // Remove admin Member B and verify full lockout.
+    const removeBRes = await jsonPost(
+      `${consoleUrl}/api/managed/team`,
+      { action: "remove", memberTenantId: memberB.userId, privateItems: "delete" },
+      { jar: state.orgA.jar, origin: consoleUrl }
+    );
+    const postBSession = await request(`${consoleUrl}/api/managed/agent-chat`, {
       jar: memberB.jar,
       origin: consoleUrl,
     });
-    const postKeyStatus = await mcpRecallStatus(
+    const postBKeyStatus = await mcpRecallStatus(
       gatewayUrl,
       state.memberBKey,
       "member-b-post-removal"
     );
-    const { locked: runnerLocked } = await waitForRunnerLockout(
+    const { locked: runnerBLocked } = await waitForRunnerLockout(
       "clawql-journey-runner-member-b",
       30_000
     );
-
-    const verdict = memberRemovalVerified({
-      removeStatus: removeRes.status,
-      sessionStatus: postSession.status,
-      keyStatus: postKeyStatus,
-      runnerLocked,
+    const verdictB = memberRemovalVerified({
+      removeStatus: removeBRes.status,
+      sessionStatus: postBSession.status,
+      keyStatus: postBKeyStatus,
+      runnerLocked: runnerBLocked,
     });
-    if (!verdict.ok) {
-      throw new Error(`member removal checks failed: ${verdict.failures.join(" | ")}`);
+    if (!verdictB.ok) {
+      throw new Error(
+        `Member B (billing_admin) removal checks failed: ${verdictB.failures.join(" | ")}`
+      );
     }
+
     return {
-      removedUserId: memberB.userId,
-      postSessionStatus: postSession.status,
-      postKeyStatus,
-      runnerLocked,
+      memberC: {
+        removedUserId: memberC.userId,
+        postSessionStatus: postCSession.status,
+        postKeyStatus: postCKeyStatus,
+        runnerLocked: runnerCLocked,
+      },
+      memberB: {
+        removedUserId: memberB.userId,
+        postSessionStatus: postBSession.status,
+        postKeyStatus: postBKeyStatus,
+        runnerLocked: runnerBLocked,
+      },
     };
   });
 
@@ -2388,8 +2674,9 @@ async function runStep21RollingDeploy({ byId }) {
 async function main() {
   assertHarnessOff(process.env);
   await loadLocalSupabaseEnv();
+  const meta = await collectRunMetadata();
   const catalog = stepsForStage(stage);
-  const results = createResults(stage);
+  const results = createResults(stage, meta);
   const resultsPath = process.env.CLAWQL_JOURNEY_RESULTS ?? defaultResultsPath(here, stage);
   await mkdir(dirname(resultsPath), { recursive: true });
 
@@ -2440,13 +2727,26 @@ async function main() {
   }
 
   await runStep(results, byId["19"], async () => {
+    // Re-authenticate Org B so adding a model key satisfies fresh-sign-in rules reliably.
+    if (state.orgB?.email && state.orgB?.password) {
+      state.orgB.jar = await loginWithPassword(
+        defaultConsoleUrl,
+        state.orgB.email,
+        state.orgB.password
+      );
+    }
     const orgBModelKey = `sk-journey-b-${randomBytes(12).toString("hex")}`;
     secretsUsed.push(orgBModelKey);
-    await jsonPost(
+    const addKeyRes = await jsonPost(
       `${defaultConsoleUrl}/api/managed/connections`,
       { action: "add_account", providerId: "openai", secret: orgBModelKey },
       { jar: state.orgB.jar, origin: defaultConsoleUrl }
     );
+    if (addKeyRes.status !== 200) {
+      throw new Error(
+        `org B add model key failed ${addKeyRes.status}: ${addKeyRes.text.slice(0, 300)}`
+      );
+    }
     const word = `localonly${randomBytes(6).toString("hex")}`;
     const pdf = buildTwoPagePdf({ page1: "local only page", page2: word });
     const upload = await uploadMemoryFile(
@@ -2468,13 +2768,23 @@ async function main() {
       { prompt, providerId: "openai", modelId: JOURNEY_MODEL_ID },
       { jar: state.orgB.jar, origin: defaultConsoleUrl }
     );
-    if (chat.status >= 500) {
-      throw new Error(`org B cloud chat failed ${chat.status}: ${chat.text.slice(0, 200)}`);
-    }
+    let completedChat = null;
     if (chat.status === 200 && chat.json?.session?.id) {
-      await waitForTurnComplete(defaultConsoleUrl, state.orgB.jar, chat.json.session.id, {
-        minAssistantMessages: 1,
-      }).catch(() => undefined);
+      completedChat = await waitForTurnComplete(
+        defaultConsoleUrl,
+        state.orgB.jar,
+        chat.json.session.id,
+        { minAssistantMessages: 1 }
+      );
+    }
+    const chatVerdict = localOnlyChatAccepted({
+      status: chat.status,
+      completedSession: completedChat,
+      responseText: chat.text,
+      secretWord: word,
+    });
+    if (!chatVerdict.ok) {
+      throw new Error(`org B cloud chat check failed: ${chatVerdict.failures.join(" | ")}`);
     }
     const codingModelId = await resolveCodingAgentModelId(
       defaultConsoleUrl,
@@ -2496,7 +2806,7 @@ async function main() {
       );
     }
     const token = recallTokenForOrgB({ keyB: state.keyB });
-    await recallOrHideError(mcpRecall(defaultGatewayUrl, token, word));
+    await recallOrHideError(mcpRecall(defaultGatewayUrl, token, "local only page"));
     const logs = await readFakeLogs();
     if (logs.includes(word)) {
       throw new Error("a fake outside service received the local-only document word");
@@ -2506,7 +2816,7 @@ async function main() {
         "fake provider logs were not available, so the unique-word check was not run"
       );
     }
-    return { wordChecked: true };
+    return { wordChecked: true, cloudChatStatus: chat.status };
   });
 
   await runStep(results, byId["20"], () => runStep20HaReplay({ byId, catalog }));

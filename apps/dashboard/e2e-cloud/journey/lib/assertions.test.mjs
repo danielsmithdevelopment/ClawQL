@@ -11,18 +11,22 @@ import {
   auditFailureRejectSucceeded,
   bothReplicasServed,
   extractCheckpointRef,
+  finishedAssistantReplyText,
   haReplayPassed,
   hostedLockThreadId,
   isApprovedKeptAuditDiskPath,
   isApprovedKeptAuditTable,
   isImageOnlyScanPdf,
   isRealDocx,
+  localOnlyChatAccepted,
   localOnlyPrompt,
   memberRemovalVerified,
+  ordinaryMemberRestrictionsVerified,
   orgBRunnerListLeaksOrgA,
   orgDeletionCanaryLeaks,
   page2AnswerAccepted,
   pairingUrlForRunner,
+  privateDocChatVerified,
   privateDocLeakFindings,
   privateDocPrompt,
   recallOrHideError,
@@ -92,10 +96,11 @@ describe("T22 review assertions", () => {
         terminalOutputMatches: true,
         previewStatus: 200,
         pullRequestUrl: "https://github.example/journey-org/journey-repo/pull/1",
+        guestLinkId: "gl_123",
       }).ok,
       true
     );
-    const missingPr = t42Step7Accepted({
+    const missingPrAndGuest = t42Step7Accepted({
       previewRewindStatus: 200,
       rewindStatus: 200,
       fileWriteStatus: 200,
@@ -103,9 +108,10 @@ describe("T22 review assertions", () => {
       terminalOutputMatches: false,
       previewStatus: 503,
       pullRequestUrl: null,
+      guestLinkId: null,
     });
-    assert.equal(missingPr.ok, false);
-    assert.equal(missingPr.failures.length, 3);
+    assert.equal(missingPrAndGuest.ok, false);
+    assert.equal(missingPrAndGuest.failures.length, 4);
   });
 
   it("step 10 requires the real disconnected message, not any command failure", () => {
@@ -218,6 +224,59 @@ describe("T22 review assertions", () => {
       "documents_original(status=200)",
       "mcp_memory_recall",
     ]);
+
+    // Step 13 must fail loudly if chat failed or never produced a finished reply (no vacuous pass).
+    assert.equal(
+      finishedAssistantReplyText({ messages: [{ role: "assistant", text: "No docs." }] }),
+      "No docs."
+    );
+    assert.equal(
+      privateDocChatVerified({
+        status: 200,
+        completedSession: {
+          messages: [{ role: "assistant", text: "I cannot find any private doc." }],
+        },
+        privateWord: "priv123456",
+        privateNotePath: "Uploads/member-a-private.md",
+      }).ok,
+      true
+    );
+    assert.equal(
+      privateDocChatVerified({
+        status: 500,
+        completedSession: null,
+        privateWord: "priv123456",
+        privateNotePath: "Uploads/member-a-private.md",
+      }).ok,
+      false
+    );
+    assert.equal(
+      privateDocChatVerified({
+        status: 200,
+        completedSession: { messages: [{ role: "user", text: "prompt only" }] },
+        privateWord: "priv123456",
+        privateNotePath: "Uploads/member-a-private.md",
+      }).ok,
+      false
+    );
+    assert.equal(
+      ordinaryMemberRestrictionsVerified({
+        billingStatus: 403,
+        settingsStatus: 403,
+        removeMemberStatus: 403,
+        issueKeyStatus: 403,
+      }).ok,
+      true
+    );
+    assert.equal(
+      ordinaryMemberRestrictionsVerified({
+        billingStatus: 200,
+        settingsStatus: 403,
+        removeMemberStatus: 403,
+        issueKeyStatus: 403,
+      }).ok,
+      false
+    );
   });
 
   it("step 14 enforces T45 fail-closed approval while reject still succeeds during audit outage", () => {
@@ -363,6 +422,43 @@ describe("T22 review assertions", () => {
     await assert.rejects(
       () => recallOrHideError(Promise.reject(new Error("mcp down"))),
       /mcp down/
+    );
+    assert.equal(
+      localOnlyChatAccepted({
+        status: 200,
+        completedSession: { messages: [{ role: "assistant", text: "Journey fake model answer." }] },
+        responseText: "{}",
+        secretWord: word,
+      }).ok,
+      true
+    );
+    assert.equal(
+      localOnlyChatAccepted({
+        status: 403,
+        completedSession: null,
+        responseText: '{"error":"Cloud use of documents is not allowed by data-policy"}',
+        secretWord: word,
+      }).ok,
+      true
+    );
+    // Rejects arbitrary 4xx or unfinished 200 turns (no vacuous pass).
+    assert.equal(
+      localOnlyChatAccepted({
+        status: 400,
+        completedSession: null,
+        responseText: '{"error":"Choose who you are talking to and which model before sending."}',
+        secretWord: word,
+      }).ok,
+      false
+    );
+    assert.equal(
+      localOnlyChatAccepted({
+        status: 200,
+        completedSession: { messages: [] },
+        responseText: "{}",
+        secretWord: word,
+      }).ok,
+      false
     );
   });
 

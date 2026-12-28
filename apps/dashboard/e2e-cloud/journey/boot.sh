@@ -112,11 +112,11 @@ if [[ "${auth_ready}" != "1" ]]; then
   exit 1
 fi
 
-# Ensure the shared journey-home volume is writable by both non-root console (uid 1000)
-# and distroless gateway (uid 65532).
+# Initialize the shared journey-home volume with production UID 1000:1000 ownership
+# and non-world-writable permissions (both console and gateway run as UID 1000).
 docker run --rm -u 0 \
   -v clawql-launch-journey_journey-home:/data/clawql \
-  node:22-alpine sh -c 'mkdir -p /data/clawql/orgs && chmod -R 0777 /data/clawql'
+  node:22-alpine sh -c 'mkdir -p /data/clawql/orgs && chown -R 1000:1000 /data/clawql && chmod 0750 /data/clawql /data/clawql/orgs'
 
 "${COMPOSE[@]}" up -d gateway console console-tls
 

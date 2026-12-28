@@ -10,6 +10,7 @@ services:
   gateway-2:
     image: ${CLAWQL_JOURNEY_GATEWAY_IMAGE:-clawql-mcp:journey}
     container_name: clawql-journey-gateway-2
+    user: "1000:1000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -50,6 +51,7 @@ services:
   console-2:
     image: ${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dashboard:journey}
     container_name: clawql-journey-console-2
+    user: "1000:1000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -107,6 +109,7 @@ services:
   console-v2:
     image: ${CLAWQL_JOURNEY_CONSOLE_V2_IMAGE:-${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dashboard:journey}}
     container_name: clawql-journey-console-v2
+    user: "1000:1000"
     profiles: ["deploy"]
     depends_on:
       postgres:
