@@ -1,3 +1,4 @@
+import { estimateCostUsd } from "clawql-inference/keys";
 import { getOrg, getOrgUnifiedSpendSummaryEffect, resolveStripeApiBase } from "clawql-payments";
 import { Effect } from "effect";
 import { readFile } from "node:fs/promises";
@@ -13,6 +14,7 @@ import {
 import { loadManagedUsageLimitsEffect } from "@/lib/managed/live/usage-limits";
 import { readAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
 import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
+import { isManagedMultiTenantModeEffect } from "@/lib/managed/org-home";
 
 export type ManagedUsagePlan = {
   readonly planId: string;
@@ -66,6 +68,12 @@ export type ManagedUsageSnapshot = {
     readonly toolCalls: number;
     readonly alert?: string;
   }[];
+  /** Model calls through the gateway this calendar month (UTC). */
+  readonly modelCalls?: {
+    readonly calls: number;
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+  };
   readonly daily: readonly {
     readonly label: string;
     readonly amount: number;
@@ -278,10 +286,11 @@ export const loadManagedUsageEffect = (
           toolCalls: 0,
         };
       });
-      const inferenceSpent = yield* Effect.tryPromise({
-        try: () => inferenceSpendUsd(env),
-        catch: () => 0,
-      }).pipe(Effect.catch(() => Effect.succeed(0)));
+      const now = new Date();
+      const inference = yield* Effect.tryPromise({
+        try: () => inferenceUsageForOrg({ orgId, env, now }),
+        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+      }).pipe(Effect.orDie);
       const agentChatUsage = yield* Effect.tryPromise({
         try: () => readAgentChatUsage(orgId, env),
         catch: () => ({ sessions: [] }),
@@ -291,7 +300,8 @@ export const loadManagedUsageEffect = (
         (sum, row) => sum + row.promptTokens + row.completionTokens,
         0
       );
-      const monthSpent = (spentFromWorm > 0 ? spentFromWorm : 0) + inferenceSpent;
+      const monthSpent = roundCents(Math.max(spentFromWorm, 0) + inference.month.usd);
+      const forecast = forecastMonthUsd(monthSpent, now);
       const planId = org?.planId ?? "";
       const planName = titleCasePlan(planId);
       const memberCount = summary.members.length;
@@ -304,13 +314,18 @@ export const loadManagedUsageEffect = (
       const snapshot = {
         monthSpent,
         monthBudget: Math.max(creditsDollars, monthSpent, 0),
-        forecast: monthSpent > 0 ? Math.round(monthSpent * 2.5) : 0,
+        forecast,
         forecastNote:
-          spentFromWorm > 0
-            ? "Forecast is a rough projection from WORM spend until daily metering lands."
-            : "No WORM spend rows yet — showing credit balances by member.",
-        todaySpent: 0,
-        todayNote: "Daily spend series will appear when usage metering is connected.",
+          monthSpent > 0
+            ? "For the whole month, if spending continues at this month's rate."
+            : "No spend recorded this month.",
+        todaySpent: roundCents(inference.todayUsd),
+        todayNote: "Model calls since 00:00 UTC.",
+        modelCalls: {
+          calls: inference.month.calls,
+          inputTokens: inference.month.inputTokens,
+          outputTokens: inference.month.outputTokens,
+        },
         agentChatMeteringNote:
           agentChatTurns > 0
             ? `Agent Chat recorded ${agentChatTurns} turn${agentChatTurns === 1 ? "" : "s"}${
@@ -323,7 +338,7 @@ export const loadManagedUsageEffect = (
             : `${summary.displayName ?? summary.orgId} · credits live`,
         // Never fall back to Acme fixture rows for empty orgs.
         teamRows,
-        daily: [],
+        daily: inference.daily,
         plan: {
           planId,
           planName: planName || "—",
@@ -352,11 +367,11 @@ export const loadManagedUsageEffect = (
           invoiceEmail,
           taxId: "Not added",
           monthlyBudget: Math.max(creditsDollars, 0),
-          forecast: monthSpent > 0 ? Math.round(monthSpent * 2.5) : 0,
+          forecast,
           forecastNote:
             monthSpent > 0
-              ? `Projected from recent WORM spend (~$${Math.round(monthSpent * 2.5).toLocaleString()}).`
-              : "Forecasts appear once usage metering is connected.",
+              ? `At this month's rate, about $${forecast.toLocaleString()} for the whole month.`
+              : "The forecast appears after the first model calls this month.",
           alerts: "Not configured",
           at100: "alert" as const,
           teamBudgets: teamRows.map((row) => ({
@@ -416,10 +431,16 @@ export const loadManagedUsageEffect = (
         plan: {
           ...withLimits.plan,
           renews: billing.planRenews ?? withLimits.plan.renews,
+          ...(billing.seats === null
+            ? {}
+            : {
+                members: `${memberCount} of ${billing.seats} seat${billing.seats === 1 ? "" : "s"} used`,
+              }),
           invoices: billing.invoices,
         },
         payment: {
           ...withLimits.payment,
+          card: billing.card ?? withLimits.payment.card,
           alerts: billing.billingAlert ?? withLimits.payment.alerts,
           billingAlert: billing.billingAlert,
         },
@@ -428,41 +449,96 @@ export const loadManagedUsageEffect = (
   }).pipe(Effect.map(({ data, source }) => ({ usage: data, source })));
 };
 
-/** USD per 1M tokens — same published card as clawql-inference pricing. */
-const INFERENCE_RATES_PER_1M: Record<string, { input: number; output: number }> = {
-  "gpt-4o-mini": { input: 0.15, output: 0.6 },
-  "openai/gpt-4o-mini": { input: 0.15, output: 0.6 },
-  "gpt-4o": { input: 2.5, output: 10 },
-  "openai/gpt-4o": { input: 2.5, output: 10 },
+const DAILY_WINDOW_DAYS = 14;
+
+export type InferenceUsageRollup = {
+  /** This calendar month (UTC). */
+  readonly month: {
+    readonly calls: number;
+    readonly inputTokens: number;
+    readonly outputTokens: number;
+    readonly usd: number;
+  };
+  /** Dollars per UTC day for the last 14 days, oldest first. */
+  readonly daily: ManagedUsageSnapshot["daily"];
+  readonly todayUsd: number;
 };
 
-async function inferenceSpendUsd(env: NodeJS.ProcessEnv): Promise<number> {
-  const home = env.CLAWQL_HOME?.trim();
-  if (!home) return 0;
+/** One org's model calls, priced from the published token card. */
+export async function inferenceUsageForOrg(input: {
+  readonly orgId: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Promise<InferenceUsageRollup> {
+  const now = input.now ?? new Date();
+  const month = { calls: 0, inputTokens: 0, outputTokens: 0, usd: 0 };
+  const usdByDay = new Map<string, number>();
+  const home = input.env.CLAWQL_HOME?.trim();
   let raw = "";
-  try {
-    raw = await readFile(join(home, "Inference", "calls.jsonl"), "utf8");
-  } catch {
-    return 0;
-  }
-  let total = 0;
-  for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
+  if (home) {
     try {
-      const row = JSON.parse(line) as {
-        modelId?: string;
-        usage?: { inputTokens?: number; outputTokens?: number };
-      };
-      const rates = INFERENCE_RATES_PER_1M[String(row.modelId || "").toLowerCase()];
-      if (!rates) continue;
-      const input = row.usage?.inputTokens ?? 0;
-      const output = row.usage?.outputTokens ?? 0;
-      total += (input * rates.input + output * rates.output) / 1_000_000;
-    } catch {
-      /* skip damaged rows */
+      raw = await readFile(join(home, "Inference", "calls.jsonl"), "utf8");
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
     }
   }
-  return total;
+  const monthPrefix = now.toISOString().slice(0, 7);
+  const sharedHome = Effect.runSync(isManagedMultiTenantModeEffect(input.env));
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    let row: {
+      orgId?: string;
+      timestamp?: string;
+      modelId?: string;
+      usage?: { inputTokens?: number; outputTokens?: number };
+    };
+    try {
+      row = JSON.parse(line);
+    } catch {
+      continue; // A line cut short by a crash is not a call we can count.
+    }
+    // The file is shared by every org on this deployment.
+    if (row.orgId ? row.orgId !== input.orgId : sharedHome) continue;
+    const day = String(row.timestamp ?? "").slice(0, 10);
+    const inputTokens = row.usage?.inputTokens ?? 0;
+    const outputTokens = row.usage?.outputTokens ?? 0;
+    const usd = estimateCostUsd({ inputTokens, outputTokens }, row.modelId);
+    usdByDay.set(day, (usdByDay.get(day) ?? 0) + usd);
+    if (!day.startsWith(monthPrefix)) continue;
+    month.calls += 1;
+    month.inputTokens += inputTokens;
+    month.outputTokens += outputTokens;
+    month.usd += usd;
+  }
+  const today = now.toISOString().slice(0, 10);
+  const daily = Array.from({ length: DAILY_WINDOW_DAYS }, (_, index) => {
+    const date = new Date(now.getTime() - (DAILY_WINDOW_DAYS - 1 - index) * 86_400_000);
+    const day = date.toISOString().slice(0, 10);
+    return {
+      label: date.toLocaleString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }),
+      amount: roundCents(usdByDay.get(day) ?? 0),
+      ...([0, 6].includes(date.getUTCDay()) ? { weekend: true } : {}),
+      ...(day === today ? { today: true } : {}),
+    };
+  });
+  return {
+    month,
+    daily: daily.some((entry) => entry.amount > 0) ? daily : [],
+    todayUsd: usdByDay.get(today) ?? 0,
+  };
+}
+
+function roundCents(usd: number): number {
+  return Math.round(usd * 100) / 100;
+}
+
+/** Month-end spend if the rest of the month goes like the part so far (UTC). */
+export function forecastMonthUsd(monthSpent: number, now: Date): number {
+  const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+  const nextMonth = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+  // A first day that has just begun would multiply one call by a whole month.
+  const elapsedMs = Math.max(now.getTime() - monthStart, 86_400_000);
+  return roundCents((monthSpent * (nextMonth - monthStart)) / elapsedMs);
 }
 
 type StripeInvoiceRow = {
@@ -484,16 +560,39 @@ type StripeInvoiceRow = {
   };
 };
 
+type StripePaymentMethodRow = {
+  readonly card?: { readonly brand?: string; readonly last4?: string };
+};
+
 type StripeSubscriptionRow = {
   readonly id?: string;
   readonly status?: string;
   readonly current_period_end?: number;
+  readonly cancel_at_period_end?: boolean;
+  readonly default_payment_method?: StripePaymentMethodRow | string | null;
+  readonly items?: {
+    readonly data?: readonly {
+      readonly quantity?: number;
+      readonly current_period_end?: number;
+      readonly price?: { readonly recurring?: { readonly interval?: string } | null };
+    }[];
+  };
+};
+
+type StripeCustomerRow = {
+  readonly invoice_settings?: {
+    readonly default_payment_method?: StripePaymentMethodRow | string | null;
+  };
 };
 
 export type StripeBillingOverlay = {
   readonly invoices: ManagedUsagePlan["invoices"];
   readonly planRenews: string | null;
   readonly billingAlert: string | null;
+  /** Brand and last four digits, when Stripe has a default card. */
+  readonly card: string | null;
+  /** Seats on the subscription. */
+  readonly seats: number | null;
 };
 
 function stripeApiBase(env: NodeJS.ProcessEnv): string | null {
@@ -566,54 +665,90 @@ export function mapStripeInvoices(rows: readonly StripeInvoiceRow[]): ManagedUsa
   });
 }
 
+const usDate = (seconds: number): string =>
+  new Date(seconds * 1000).toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+
+function cardLabel(...candidates: readonly unknown[]): string | null {
+  for (const candidate of candidates) {
+    const card = (candidate as StripePaymentMethodRow | null | undefined)?.card;
+    if (!card?.last4) continue;
+    const brand = card.brand ? card.brand.charAt(0).toUpperCase() + card.brand.slice(1) : "Card";
+    return `${brand} ending in ${card.last4}`;
+  }
+  return null;
+}
+
+/**
+ * What Stripe says about one org's subscription. An org that Stripe does not know has
+ * no billing to show: never ask Stripe for a list without this org's customer id.
+ */
 async function loadStripeBillingOverlay(input: {
   env: NodeJS.ProcessEnv;
   customerId: string | null;
   subscriptionId: string | null;
 }): Promise<StripeBillingOverlay | null> {
   if (!stripeApiBase(input.env) || !input.env.STRIPE_SECRET_KEY?.trim()) return null;
-  const customer = input.customerId?.trim();
-  const invoiceQuery = customer
-    ? `/v1/invoices?customer=${encodeURIComponent(customer)}&limit=20`
-    : "/v1/invoices?limit=20";
-  const invoiceBody = (await stripeGetJson(input.env, invoiceQuery)) as {
-    data?: StripeInvoiceRow[];
-  } | null;
+  const customerId = input.customerId?.trim();
+  if (!customerId) return null;
+  const customerParam = encodeURIComponent(customerId);
+  const invoiceBody = (await stripeGetJson(
+    input.env,
+    `/v1/invoices?customer=${customerParam}&limit=20`
+  )) as { data?: StripeInvoiceRow[] } | null;
   const invoices = mapStripeInvoices(Array.isArray(invoiceBody?.data) ? invoiceBody.data : []);
 
   let subscription: StripeSubscriptionRow | null = null;
   if (input.subscriptionId?.trim()) {
     subscription = (await stripeGetJson(
       input.env,
-      `/v1/subscriptions/${encodeURIComponent(input.subscriptionId.trim())}`
+      `/v1/subscriptions/${encodeURIComponent(input.subscriptionId.trim())}?expand[]=default_payment_method`
     )) as StripeSubscriptionRow | null;
-  } else if (customer) {
+  } else {
     const listed = (await stripeGetJson(
       input.env,
-      `/v1/subscriptions?customer=${encodeURIComponent(customer)}&status=all&limit=5`
+      `/v1/subscriptions?customer=${customerParam}&status=all&limit=5&expand[]=data.default_payment_method`
     )) as { data?: StripeSubscriptionRow[] } | null;
     subscription = listed?.data?.[0] ?? null;
   }
+  const customer = (await stripeGetJson(
+    input.env,
+    `/v1/customers/${customerParam}?expand[]=invoice_settings.default_payment_method`
+  )) as StripeCustomerRow | null;
 
   const status = String(subscription?.status || "");
   const failed = status === "past_due" || status === "unpaid";
-  const renewsAt = subscription?.current_period_end
-    ? new Date(subscription.current_period_end * 1000).toLocaleDateString("en-US", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-        timeZone: "UTC",
-      })
-    : null;
+  const item = subscription?.items?.data?.[0];
+  // Newer Stripe API versions report the period on the item instead of the subscription.
+  const periodEnd = subscription?.current_period_end ?? item?.current_period_end;
+  const interval = item?.price?.recurring?.interval === "year" ? "yearly" : "monthly";
   const billingAlert =
     status === "unpaid"
       ? "Payment is unpaid. The organization is read-only until payment is recovered. Data is kept and export remains available."
       : failed
         ? "Payment failed at renewal. Stripe is retrying. Update the card in the billing portal."
         : null;
+  const planRenews = failed
+    ? billingAlert
+    : !periodEnd
+      ? null
+      : status === "canceled"
+        ? "Cancelled"
+        : subscription?.cancel_at_period_end
+          ? `Cancelled. Access lasts until ${usDate(periodEnd)}`
+          : `Billed ${interval}, renews ${usDate(periodEnd)}`;
   return {
     invoices,
-    planRenews: failed ? billingAlert : renewsAt ? `Billed monthly, renews ${renewsAt}` : null,
+    planRenews,
     billingAlert,
+    card: cardLabel(
+      subscription?.default_payment_method,
+      customer?.invoice_settings?.default_payment_method
+    ),
+    seats: typeof item?.quantity === "number" ? item.quantity : null,
   };
 }

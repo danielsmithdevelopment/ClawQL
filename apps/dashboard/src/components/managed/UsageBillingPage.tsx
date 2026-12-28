@@ -7,6 +7,7 @@ import {
   PageErrorState,
   PageLoadingState,
   formatActionableError,
+  type PageSource,
 } from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { TabBar } from "@/components/managed/TabBar";
@@ -72,7 +73,7 @@ const EMPTY_USAGE: ManagedUsageSnapshot = {
 export function UsageBillingPage() {
   const [tab, setTab] = useState<Tab>("usage");
   const [usage, setUsage] = useState<ManagedUsageSnapshot>(EMPTY_USAGE);
-  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [source, setSource] = useState<PageSource>("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalError, setPortalError] = useState<string | null>(null);
@@ -113,7 +114,7 @@ export function UsageBillingPage() {
       .catch((err: unknown) => {
         if (cancelled) return;
         setUsage(EMPTY_USAGE);
-        setSource("live");
+        setSource("failed");
         setLoadError(
           formatActionableError(
             "Could not load usage and billing data.",
@@ -176,9 +177,11 @@ export function UsageBillingPage() {
         Usage source:{" "}
         {source === "loading"
           ? "…"
-          : source === "live"
-            ? `Org spend (${usage.meta.orgId || "unscoped"})`
-            : "Sample data"}
+          : source === "failed"
+            ? "not loaded"
+            : source === "live"
+              ? `Org spend (${usage.meta.orgId || "unscoped"})`
+              : "Sample data"}
       </p>
 
       {loadError ? (
@@ -234,7 +237,7 @@ export function UsageBillingPage() {
         <PageLoadingState label="Loading usage and billing…" testId="usage-loading" />
       ) : null}
 
-      {tab === "plan" ? (
+      {tab === "plan" && source !== "failed" ? (
         <PlanCreditsPanel
           portalBusy={portalBusy}
           onOpenPortal={openPortal}
@@ -248,7 +251,7 @@ export function UsageBillingPage() {
         />
       ) : null}
 
-      {tab === "payment" ? (
+      {tab === "payment" && source !== "failed" ? (
         <PaymentLimitsPanel
           portalBusy={portalBusy}
           onOpenPortal={openPortal}
@@ -270,7 +273,7 @@ export function UsageBillingPage() {
         />
       ) : null}
 
-      {tab === "usage" ? (
+      {tab === "usage" && source !== "failed" ? (
         <div className="space-y-6">
           <section className="grid gap-3 md:grid-cols-3">
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-900/5">
@@ -290,6 +293,14 @@ export function UsageBillingPage() {
               <p className="mt-2 text-xs text-slate-500">
                 {pct}% of the {spendVsForecast.budgetLabel} budget
               </p>
+              {usage.modelCalls ? (
+                <p className="mt-1 text-xs text-slate-500" data-testid="usage-model-calls">
+                  {usage.modelCalls.calls.toLocaleString()} model{" "}
+                  {usage.modelCalls.calls === 1 ? "call" : "calls"} ·{" "}
+                  {usage.modelCalls.inputTokens.toLocaleString()} tokens in ·{" "}
+                  {usage.modelCalls.outputTokens.toLocaleString()} tokens out
+                </p>
+              ) : null}
             </div>
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 shadow-sm shadow-slate-900/5">
               <p className="text-xs font-medium text-amber-800">Forecast</p>
@@ -321,7 +332,8 @@ export function UsageBillingPage() {
             </div>
             {usage.daily.length === 0 ? (
               <p className="mt-4 rounded-lg border border-dashed border-slate-200 px-4 py-8 text-center text-sm text-slate-500">
-                Daily spend bars will appear here as your organization uses models and tools.
+                Daily spend bars appear here once your organization uses models and tools. Start a
+                chat in Agent Chat, or create a key in Connections & keys.
               </p>
             ) : (
               <div className="mt-4 flex h-44 items-end gap-1.5 sm:gap-2">
@@ -429,10 +441,6 @@ export function UsageBillingPage() {
               <li>
                 <strong className="text-slate-800">Team budgets:</strong> {usage.teamRows.length}{" "}
                 rows in the breakdown above.
-              </li>
-              <li>
-                <strong className="text-slate-800">Daily caps per key:</strong> Set per key when
-                creating keys in Connections & keys.
               </li>
             </ul>
           </section>
@@ -710,13 +718,6 @@ function PaymentLimitsPanel({
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <h2 className="text-sm font-semibold text-slate-900">Team budgets</h2>
-          <p className="text-xs text-slate-500">
-            Daily caps per key are set on each key in{" "}
-            <a href="/connections" className="text-sky-700 hover:underline">
-              Connections & keys
-            </a>
-            .
-          </p>
         </div>
         {payment.teamBudgets.length === 0 ? (
           <p className="mt-4 text-sm text-slate-500" data-testid="usage-team-budgets-empty">
