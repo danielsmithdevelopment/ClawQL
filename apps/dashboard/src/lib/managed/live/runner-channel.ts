@@ -855,25 +855,27 @@ export const enqueueRunnerCommandsEffect = (input: {
     if (input.envelopes.length === 0) return [];
     const env = input.env ?? process.env;
     yield* expireRunnerCommandsEffect(input);
-    const sessionId = input.envelopes[0]!.sessionId;
-    const session = yield* getAgentChatSessionEffect({
-      id: sessionId,
-      orgId: input.orgId,
-      env: input.env,
-      includeDeleted: true,
-    }).pipe(
-      Effect.mapError(
-        () =>
-          new RunnerChannelError({
-            status: 503,
-            body: { error: "The channel is temporarily unavailable" },
-          })
-      )
-    );
-    if (!session || session.runnerId !== input.runnerId) {
-      return yield* Effect.fail(
-        new RunnerChannelError({ status: 403, body: { error: "Forbidden" } })
+    const uniqueSessionIds = new Set(input.envelopes.map((env) => env.sessionId));
+    for (const sessionId of uniqueSessionIds) {
+      const session = yield* getAgentChatSessionEffect({
+        id: sessionId,
+        orgId: input.orgId,
+        env: input.env,
+        includeDeleted: true,
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            })
+        )
       );
+      if (!session || session.runnerId !== input.runnerId) {
+        return yield* Effect.fail(
+          new RunnerChannelError({ status: 403, body: { error: "Forbidden" } })
+        );
+      }
     }
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
     const now = input.now ?? new Date();

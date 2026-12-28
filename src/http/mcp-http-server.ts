@@ -326,6 +326,20 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
   const mcpPath = options.mcpPath?.trim() || process.env.MCP_PATH?.trim() || DEFAULT_MCP_PATH;
   const transports = new Map<string, StreamableHTTPServerTransport>();
+  const sessionOwners = new Map<string, string>();
+  const mcpOwnerKey = (claims?: { orgId?: string; tenantId?: string }): string | undefined => {
+    const raw = claims?.orgId?.trim() || claims?.tenantId?.trim() || "";
+    return raw || undefined;
+  };
+  const mcpSessionOwnedByCaller = (
+    sid: string,
+    claims?: { orgId?: string; tenantId?: string }
+  ): boolean => {
+    const expected = sessionOwners.get(sid);
+    if (!expected) return true;
+    const caller = mcpOwnerKey(claims);
+    return caller === expected;
+  };
   const sessionIdleMs = Effect.runSync(resolveSessionIdleMs());
   const sessionMax = Effect.runSync(resolveSessionMax());
   const sessionIdle = Effect.runSync(startSessionIdleWatcher(transports, sessionIdleMs));
@@ -985,6 +999,17 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       let transport: StreamableHTTPServerTransport | undefined;
 
       if (!useStateless && sessionId && transports.has(sessionId)) {
+        if (!mcpSessionOwnedByCaller(sessionId, billingClaims)) {
+          res.status(403).json({
+            jsonrpc: "2.0",
+            error: {
+              code: -32000,
+              message: "Forbidden: MCP session belongs to another organization.",
+            },
+            id: null,
+          });
+          return;
+        }
         transport = transports.get(sessionId);
         if (sessionId) sessionIdle?.touch(sessionId);
       } else if (useStateless) {
@@ -1019,6 +1044,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (sid) => {
             transports.set(sid, transport!);
+            const owner = mcpOwnerKey(billingClaims);
+            if (owner) sessionOwners.set(sid, owner);
             sessionIdle?.touch(sid);
             // 8.0 session-scope hooks (spec §5) — fire-and-forget; never block init.
             void import("../composition/clawql-api-adapters.js")
@@ -1039,6 +1066,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
           const sid = transport!.sessionId;
           if (sid) {
             transports.delete(sid);
+            sessionOwners.delete(sid);
             clearSessionLabelsSync(sid);
             void import("../composition/clawql-api-adapters.js")
               .then(({ getClawqlApi }) => {
@@ -1217,12 +1245,20 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       res.status(405).setHeader("Allow", "POST, DELETE").end();
       return;
     }
-    sessionIdle?.touch(sessionId);
     const getClaims = (
       req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; sessionId?: string; tokenUse?: string };
+        clawqlClaims?: { tenantId?: string; orgId?: string; sessionId?: string; tokenUse?: string };
       }
     ).clawqlClaims;
+    if (!mcpSessionOwnedByCaller(sessionId, getClaims)) {
+      res.status(403).json({
+        jsonrpc: "2.0",
+        error: { code: -32000, message: "Forbidden: MCP session belongs to another organization." },
+        id: null,
+      });
+      return;
+    }
+    sessionIdle?.touch(sessionId);
     await prefetchOrgConnectionSecrets(getClaims?.tenantId);
     await runWithOptionalX402Context(req, () =>
       runWithMcpRequestContext(
@@ -1232,6 +1268,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
             tokenUse: getClaims?.tokenUse,
             claimSessionId: getClaims?.sessionId,
           }),
+          tenantId: getClaims?.tenantId?.trim() || undefined,
+          orgId: getClaims?.orgId?.trim() || getClaims?.tenantId?.trim() || undefined,
         },
         () => transport.handleRequest(req, res)
       )
@@ -1251,9 +1289,17 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     }
     const deleteClaims = (
       req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; sessionId?: string; tokenUse?: string };
+        clawqlClaims?: { tenantId?: string; orgId?: string; sessionId?: string; tokenUse?: string };
       }
     ).clawqlClaims;
+    if (!mcpSessionOwnedByCaller(sessionId, deleteClaims)) {
+      res.status(403).json({
+        jsonrpc: "2.0",
+        error: { code: -32000, message: "Forbidden: MCP session belongs to another organization." },
+        id: null,
+      });
+      return;
+    }
     await prefetchOrgConnectionSecrets(deleteClaims?.tenantId);
     await runWithOptionalX402Context(req, () =>
       runWithMcpRequestContext(
@@ -1263,6 +1309,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
             tokenUse: deleteClaims?.tokenUse,
             claimSessionId: deleteClaims?.sessionId,
           }),
+          tenantId: deleteClaims?.tenantId?.trim() || undefined,
+          orgId: deleteClaims?.orgId?.trim() || deleteClaims?.tenantId?.trim() || undefined,
         },
         () => transport.handleRequest(req, res)
       )

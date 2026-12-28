@@ -186,7 +186,12 @@ export async function DELETE(req: Request) {
     return NextResponse.json(deleted);
   } catch (cause: unknown) {
     const msg = cause instanceof Error ? cause.message : String(cause);
-    const status = msg.includes("not_authorized") || msg.includes("not_billing_admin") ? 403 : 400;
+    const status =
+      msg.includes("erase_forbidden") ||
+      msg.includes("not_authorized") ||
+      msg.includes("not_billing_admin")
+        ? 403
+        : 400;
     return NextResponse.json({ error: msg }, { status });
   }
 }

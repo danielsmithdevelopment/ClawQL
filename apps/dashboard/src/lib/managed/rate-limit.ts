@@ -120,6 +120,7 @@ export type ManagedRateLimitRoute =
   | "session-control"
   | "memory"
   | "agent-chat"
+  | "agent-chat-guest"
   | "agent-chat-terminal"
   | "agent-chat-preview"
   | "secrets-manager"
@@ -173,6 +174,7 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "session-control": 10,
   memory: 10,
   "agent-chat": 30,
+  "agent-chat-guest": 30,
   "agent-chat-terminal": 2400,
   "agent-chat-preview": 1200,
   "secrets-manager": 20,
