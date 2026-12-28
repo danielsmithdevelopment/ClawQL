@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
@@ -40,6 +40,11 @@ function isLiveMemoryUploadRecord(
   return "notePath" in upload && typeof upload.notePath === "string";
 }
 
+function subscribeToHash(onChange: () => void): () => void {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+}
+
 export function MemoryPage() {
   const session = useManagedSession();
   const isAdmin = /admin|owner/i.test(session.role);
@@ -50,14 +55,15 @@ export function MemoryPage() {
   const initialPageRaw = Number.parseInt(searchParams.get("page")?.trim() ?? "", 10);
   const initialPage =
     Number.isFinite(initialPageRaw) && initialPageRaw >= 1 ? initialPageRaw : null;
-  const [hashPassage, setHashPassage] = useState<string>(() =>
-    typeof window !== "undefined" ? parsePassageFromHash(window.location.hash) : ""
+  // Opened from a chat citation, this renders before the address bar changes. The store
+  // hook reads the hash again once it has.
+  const hashPassage = parsePassageFromHash(
+    useSyncExternalStore(
+      subscribeToHash,
+      () => window.location.hash,
+      () => ""
+    )
   );
-  useEffect(() => {
-    const onHashChange = () => setHashPassage(parsePassageFromHash(window.location.hash));
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const firstUploadModalRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>("explorer");
