@@ -75,7 +75,7 @@ async function signIn(page: Page, email: string, destination: string): Promise<v
   await page.getByTestId('login-email').fill(email)
   await page.getByTestId('login-password').fill(PASSWORD)
   await page.getByTestId('login-submit').click()
-  await page.waitForURL(`${site.origin}${destination}`)
+  await page.waitForURL(`${site.origin}${destination}`, { timeout: 20_000 })
 }
 
 async function open(browser: Browser, email: string, destination: string, userAgent?: string): Promise<Page> {
