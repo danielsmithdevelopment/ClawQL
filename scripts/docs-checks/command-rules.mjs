@@ -5,6 +5,8 @@
  * The first match wins and the "not run" rules come first. A command that matches nothing
  * fails the check, so a new kind of command is never run or skipped without a decision here.
  */
+import { neutralName } from "./sites.mjs";
+
 export const DEPENDS = "It needs an earlier command on the page that is not run here.";
 
 const FILL_IN = [
@@ -19,7 +21,7 @@ export const NOT_RUN = [
     id: "destructive",
     reason: "It deletes data or removes an installation.",
     match: [
-      /\brm -rf\b|\bDROP DATABASE\b|\bhelm uninstall\b|\bkubectl\b.*\bdelete\b|-X DELETE\b/,
+      /\brm -rf\b|\bDROP DATABASE\b|\bhelm uninstall\b|\bnpm (?:uninstall|rm)\b|\bkubectl\b.*\bdelete\b|-X DELETE\b/,
       /\bgdpr\/erasure\b|\bmemory\/prune\b|\bpayments org (?:suspend|remove)\b/,
     ],
   },
@@ -34,7 +36,7 @@ export const NOT_RUN = [
       /https?:\/\/[\w-]+\.localhost\b/,
       /^npm run nats:/,
       /^bash scripts\/dev\/smoke-nats-idp-webhooks\.sh/,
-      /^(?:npx -p clawql-mcp )?(?:clawql|ontologiql) operator status/,
+      /^(?:npx -p clawql-mcp )?clawql operator status/,
     ],
   },
   {
@@ -47,15 +49,23 @@ export const NOT_RUN = [
     reason:
       "It calls a service that only the full Kubernetes or Docker setup on the same page provides.",
     page: /\/(?:design\/operator-target-architecture|deployment\/operations-guide|getting-started\/for-teams)\/$/,
-    match: [/^curl /, /\b(?:clawql|ontologiql) gateway status$/],
+    match: [/^curl /, /\bclawql gateway status$/],
   },
   {
     id: "production",
     reason: "It calls a live production address.",
+    match: [/\bcloud\.clawql\.com\b/, /\bclawql\.com\/install\b/, /\bcharts\.clawql\.com\b/],
+  },
+  {
+    id: "depends",
+    reason: DEPENDS,
     match: [
-      /\bcloud\.(?:clawql|ontologiql)\.com\b/,
-      /\b(?:clawql|ontologiql)\.com\/install\b/,
-      /\bcharts\.clawql\.com\b/,
+      /\b(?:127\.0\.0\.1|localhost):(?:8222|4222|8090|8787|9876)\b/,
+      /^\.\/my-cli /,
+      /^cd \/tmp\/celld-/,
+      /\bclawql sources remove\b/,
+      /\bclawql runner (?:up|unpair)\b/,
+      /\/flag_artifact_gold_keys\.py /,
     ],
   },
   {
@@ -84,17 +94,6 @@ export const NOT_RUN = [
     ],
   },
   {
-    id: "depends",
-    reason: DEPENDS,
-    match: [
-      /\b(?:127\.0\.0\.1|localhost):(?:8222|4222|8090|8787|9876)\b/,
-      /^\.\/my-cli /,
-      /^cd \/tmp\/celld-/,
-      /\b(?:clawql|ontologiql) sources remove\b/,
-      /\/flag_artifact_gold_keys\.py /,
-    ],
-  },
-  {
     id: "slow",
     reason: "It rebuilds the whole repository. The build jobs in CI cover that build.",
     match: [
@@ -106,16 +105,12 @@ export const NOT_RUN = [
   {
     id: "options",
     reason: "It lists the possible options. It is not one command to run.",
-    match: [/\[-{0,2}[a-z][^\]]*\]/, /^(?:clawql|ontologiql) .*\w ?\| ?\w/],
+    match: [/\[-{0,2}[a-z][^\]]*\]/, /^clawql .*\w ?\| ?\w/],
   },
   {
     id: "mac",
     reason: "It needs a Mac.",
-    match: [
-      /\b(?:clawql|ontologiql) sandbox\b/,
-      /^open http/,
-      /^(?:ifconfig|route -n|arp|ping|\/usr\/bin\/nc) ?/,
-    ],
+    match: [/\bclawql sandbox\b/, /^open http/, /^(?:ifconfig|route -n|arp|ping|\/usr\/bin\/nc) ?/],
   },
   {
     id: "own-machine",
@@ -126,10 +121,10 @@ export const NOT_RUN = [
     id: "account",
     reason: "It needs a real account or key with another company.",
     match: [
-      /\b(?:clawql|ontologiql) sync (?:push|pull|status)\b/,
-      /\b(?:clawql|ontologiql) payments stripe\b/,
-      /\b(?:clawql|ontologiql) payments org\b/,
-      /\b(?:clawql|ontologiql) inference (?:complete|finetune|pipeline run)\b/,
+      /\bclawql sync (?:push|pull|status)\b/,
+      /\bclawql payments stripe\b/,
+      /\bclawql payments org\b/,
+      /\bclawql inference (?:complete|finetune|pipeline run)\b/,
       /^curl .*\/v1\/chat\/completions\b/,
       /^(?:pulumi|packer) /,
       /\bcelld (?:deploy|diagnose|cell|kv|queue|--bucket)\b/,
@@ -140,7 +135,7 @@ export const NOT_RUN = [
     id: "agent-app",
     reason: "It opens another company's agent app, which must be installed and signed in.",
     match: [
-      /\b(?:clawql|ontologiql) (?:codex|claude|cursor|opencode)\b/,
+      /\bclawql (?:codex|claude|cursor|opencode)\b/,
       /^openclaw /,
       /^(?:CLAWQL_OPENCLAW_BOOTSTRAP_TOOLS_ONLY=1 )?npm run smoke:openclaw-bootstrap$/,
     ],
@@ -204,31 +199,31 @@ export const RUN = [
     // These ask questions. Answer them as a new user does, and require the closing message,
     // because a prompt that gets no answer can end the program with exit code 0.
     mode: "interactive",
-    match: [/\b(?:clawql|ontologiql) (?:init|onboard) --interactive$/],
+    match: [/\bclawql (?:init|onboard) --interactive$/],
     answers: [],
     expect: /init complete|smoke:execute/,
   },
   {
     mode: "interactive",
-    match: [/\b(?:clawql|ontologiql) sync init --interactive$/],
+    match: [/\bclawql sync init --interactive$/],
     answers: ["", "docs-check-bucket"],
     expect: /Team sync configured/,
   },
   {
     mode: "interactive",
-    match: [/\b(?:clawql|ontologiql) secrets set \w+$/],
+    match: [/\bclawql secrets set \w+$/],
     answers: ["docs-check-not-a-secret"],
     expect: /saved/,
   },
   {
     // These run until stopped, and have no address to ask.
     mode: "worker",
-    match: [/\b(?:clawql|ontologiql) inference pipeline worker$/],
+    match: [/\bclawql inference pipeline worker$/],
   },
   {
     mode: "run",
     match: [
-      /^(?:[A-Z_]+=\S+ )*(?:npx -p clawql-mcp )?(?:clawql|ontologiql) /,
+      /^(?:[A-Z_]+=\S+ )*(?:npx -p clawql-mcp )?clawql /,
       /^(?:npx )?clawql-release /,
       /^(?:CLAWQL_RELEASE_DRY_RUN=1 )?node /,
       /^npx vitest run /,
@@ -250,7 +245,9 @@ export const RUN = [
 const hits = (rule, page, text) =>
   (!rule.page || rule.page.test(page)) && rule.match.some((re) => re.test(text));
 
-export function decide(page, text) {
+export function decide(page, published) {
+  // The patterns use one product name, so the same rules work before and after the rename.
+  const text = neutralName(published);
   const skip = NOT_RUN.find((rule) => hits(rule, page, text));
   if (skip) return { mode: "not-run", reason: skip.reason, rule: skip.id };
   const run = RUN.find((rule) => hits(rule, page, text));

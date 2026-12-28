@@ -8,7 +8,14 @@ import { join } from "node:path";
 import { neutralName } from "./sites.mjs";
 
 export const KNOWN_ISSUES_PATH = "scripts/docs-checks/known-issues.json";
-export const SECTIONS = ["links", "externalLinks", "commands", "unprovenClaims", "unlistedClaims"];
+export const SECTIONS = [
+  "links",
+  "externalLinks",
+  "commands",
+  "unprovenClaims",
+  "unlistedClaims",
+  "launchPages",
+];
 
 const keyOf = (item) => `${neutralName(item.subject)}\n${neutralName(item.page)}`;
 

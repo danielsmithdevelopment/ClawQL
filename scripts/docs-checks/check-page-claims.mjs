@@ -12,6 +12,10 @@
  * It does not understand sentences. A new claim in other words ("the fastest gateway"), or a
  * second claim that reuses a term the page already lists, is not found. A person still has to
  * read page changes. It also cannot tell whether a listed proof really supports its claim.
+ *
+ * It cannot find a statement that was once true and is now outdated, such as a limit that the
+ * product no longer has. launch-pages.test.mjs compares a few such statements on the
+ * data-handling and privacy pages with the code. All others need a person.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";

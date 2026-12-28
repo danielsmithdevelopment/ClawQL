@@ -97,7 +97,11 @@ export function readResults(steps, output, errors = "") {
       problem = `it ended with exit code ${event.code}`;
     } else if (step.expect && !step.expect.test(event.output)) {
       problem = "it stopped before it finished";
-    } else if (step.mode === "run" && /^Usage: /.test(event.output.trimStart())) {
+    } else if (
+      step.mode === "run" &&
+      !/ --help$/.test(step.text) &&
+      /^Usage: /.test(event.output.trimStart())
+    ) {
       problem = "it printed its usage help instead of doing anything";
     }
     return { ...step, problem, output: event.output.replace(/^@@HTTP .*\n?/gm, "").trim() };
@@ -170,6 +174,9 @@ export function reportOf(steps) {
 }
 
 function buildImage(root) {
+  if (!existsSync(join(root, "dist/onboarding/cli.js"))) {
+    throw new Error("The checkout is not built. Run `npm ci` and `npm run build` first.");
+  }
   const result = spawnSync(
     "docker",
     [

@@ -1,12 +1,12 @@
 # T37: links, commands and claims on the public website and docs site.
 # Problems already found are in scripts/docs-checks/known-issues.json. That file can only shrink.
 # Kept out of ci.yml, and limited by path, because the command check takes several minutes.
+# Also runs on draft pull requests, so that a large page change is checked before it is ready.
 name: Public page checks
 
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "README.md"
       - "apps/www/**"
@@ -15,6 +15,9 @@ on:
       - "docs/launch/claims-list.md"
       - "bin/**"
       - "src/onboarding/**"
+      # The data-handling page describes these two.
+      - "apps/dashboard/src/lib/managed/live/org-export.ts"
+      - "apps/dashboard/src/lib/managed/live/org-delete.ts"
       - "scripts/docs-checks/**"
       - "scripts/check-launch-claims.mjs"
       - "scripts/launch-claims-limits.mjs"
@@ -39,7 +42,6 @@ env:
 jobs:
   pages:
     name: Links, commands and claims
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -100,6 +102,10 @@ jobs:
         run: |
           [ "$CACHE_HIT" = "true" ] || npm ci
           npm run build
+
+      - name: Website rows of the launch test plan
+        if: ${{ !cancelled() }}
+        run: node --test scripts/docs-checks/launch-pages.test.mjs
 
       - name: Commands, in containers with no network and no credentials
         if: ${{ !cancelled() }}
