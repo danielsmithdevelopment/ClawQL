@@ -241,12 +241,19 @@ export default function Page() {
 
       <h2>How export works</h2>
       <p>
-        <strong>Self-serve (managed console):</strong> Billing admins use Settings → Data &amp; privacy → Export org
-        data after a fresh sign-in (same 5-minute window as org delete). The download is a zip of that org&apos;s home
-        folder with secret fields removed (API key metadata includes id, prefix, scopes, and timestamps only — never raw
-        secrets, secretHash, or salt), plus the console audit log view. Unparseable JSON is skipped and listed in the
-        export manifest rather than copied raw. Path resolution uses the same org-id sanitization and containment checks
-        as deletion. Support-assisted export remains available by emailing{' '}
+        <strong>Self-serve (managed console):</strong> Any organization admin can use Settings → Data &amp; privacy →
+        Export org data. Any member can use Export my data on the same page to export their own private items and the
+        shared items they can read. Starting and downloading an export both require a sign-in within the last 5 minutes.
+        The organization export is a zip of an approved list of data, including notes, chat threads, documents,
+        settings, connection and API key details, and the console audit log view. It leaves out stored secrets, database
+        files, agent workspaces, terminal sessions, and other members&apos; private notes, chat threads, and documents.
+        Chat threads can still contain output from commands an agent ran, and the audit log view can still mention
+        private items, including who acted on them and when. API key details cover each key&apos;s ID, name, prefix,
+        role, scopes, and dates, and the related user, organization, and team IDs — never the key itself, its hash, or
+        its salt. If settings, connection, or API key data cannot be read, the organization export fails instead of
+        leaving it out. A chat thread that cannot be decrypted is left out and listed in the export report. Path
+        resolution uses the same org-id sanitization and containment checks as deletion. Support-assisted export remains
+        available by emailing{' '}
         <a href={site.urls.contactEmail}>hello@ontologiql.com</a>.
       </p>
 
