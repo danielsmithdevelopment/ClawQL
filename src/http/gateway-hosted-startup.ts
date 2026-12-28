@@ -64,6 +64,7 @@ function enforcementBypassSetting(env: NodeJS.ProcessEnv): string | undefined {
   if (envTruthy(env.CLAWQL_ALLOW_NO_ENFORCEMENT)) return "CLAWQL_ALLOW_NO_ENFORCEMENT";
   if (off(env.CLAWQL_OPERATION_RISK_ENFORCE)) return "CLAWQL_OPERATION_RISK_ENFORCE";
   if (off(env.CLAWQL_CAPABILITY_LIFECYCLE)) return "CLAWQL_CAPABILITY_LIFECYCLE";
+  if (off(env.CLAWQL_ENABLE_SESSION_IFC)) return "CLAWQL_ENABLE_SESSION_IFC";
   return undefined;
 }
 

@@ -70,6 +70,7 @@ describe("gateway hosted startup guards", () => {
       ["CLAWQL_ALLOW_NO_ENFORCEMENT", "1"],
       ["CLAWQL_OPERATION_RISK_ENFORCE", "0"],
       ["CLAWQL_CAPABILITY_LIFECYCLE", "off"],
+      ["CLAWQL_ENABLE_SESSION_IFC", "0"],
     ] as const) {
       await expect(
         assertGatewayHostedStartup({ ...production, [setting]: value })

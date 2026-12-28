@@ -213,6 +213,22 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
       expect(wrongAccount.logs).toContain("Vault Kubernetes login failed HTTP 403");
     }, 180_000);
 
+    it("SEC-10: a hosted production gateway boots without a security warning and refuses to run with enforcement off", async () => {
+      expect(gateway.logs()).toContain("Streamable HTTP MCP listening");
+      expect(gateway.logs()).not.toContain("SECURITY WARNING");
+      const refused = await startGateway({
+        env: { ...gatewayEnv, CLAWQL_ALLOW_NO_ENFORCEMENT: "1" },
+      }).then(
+        async (started) => {
+          await started.close();
+          return null;
+        },
+        (cause: unknown) => cause
+      );
+      expect(refused).toBeInstanceOf(GatewayBootError);
+      expect((refused as GatewayBootError).logs).toContain("CLAWQL_ALLOW_NO_ENFORCEMENT");
+    }, 60_000);
+
     it("VLT-02, VLT-04: tokens saved in Connections reach Vault only, and GitHub and Slack calls use them", async () => {
       const githubToken = `ghp_${randomBytes(12).toString("hex")}`;
       const slackToken = `xoxb-${randomBytes(12).toString("hex")}`;
