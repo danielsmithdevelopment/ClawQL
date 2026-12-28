@@ -10,14 +10,10 @@ import { validateAgentChatTurnTokenEffect } from "clawql-auth";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
-import {
-  governanceSummaryFromSession,
-  policyBadgeLabel,
-} from "@/lib/managed/agent-chat-governance-view";
-import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { flushMissedAgentChatAudit } from "@/lib/managed/live/agent-chat-turn/save";
 import { evaluateLaunchAlertsEffect } from "../../../../../../packages/clawql-observability/src/alerting/launch-alert-evaluator";
 import { loadObservabilityAlertRulesEffect } from "../../../../../../packages/clawql-observability/src/alerting/service";
+import { renderAgentChat } from "../../../../test-utils/agent-chat-screen";
 import {
   PUBLIC_GATEWAY_URL,
   startPairedConsole,
@@ -70,7 +66,7 @@ describe("T40 approvals and gateway tools on a customer's computer", () => {
       .filter((row) => row.event === "answer")
       .map((row) => row.option);
 
-  it("ACG-01 shows the gateway's own refusal, and never a decision the computer claims", async () => {
+  it("ACG-01 and ACG-02 show the gateway's own refusal, and never a decision the computer claims", async () => {
     cloud = await startPairedConsole({ orgId: ORG });
     await cloud.pairComputer({
       turns: {
@@ -95,13 +91,11 @@ describe("T40 approvals and gateway tools on a customer's computer", () => {
       ["Edit app.txt", null],
     ]);
     expect(tools[0]?.detail).toContain(REFUSAL.reason);
-    expect(policyBadgeLabel(tools[0]?.policyDecision ?? null)).toBe("Blocked");
     expect(JSON.stringify(thread)).not.toContain("FILE_CONTENT_STAYS_HERE");
-    expect(governanceSummaryFromSession(thread)).toMatchObject({
-      allowed: 0,
-      blocked: 1,
-      outsideGateway: 2,
-    });
+    const screen = renderAgentChat(thread);
+    expect(screen.text("agent-chat-policy-blocked")).toBe("Blocked");
+    expect(screen.text("agent-chat-outside-gateway-count")).toBe("2 Outside gateway");
+    expect(screen.html).not.toContain("agent-chat-policy-allowed");
   }, 60_000);
 
   it("ACG-01 ignores an allowed decision or an audit id that the computer sends", async () => {
@@ -188,7 +182,7 @@ describe("T40 approvals and gateway tools on a customer's computer", () => {
       { orgId: ORG, sessionId: second.id },
     ]);
     expect(first.id).not.toBe(second.id);
-    expect(formatAgentChatHostBadge(first)).toBe("Computer · Ana's MacBook");
+    expect(renderAgentChat(first).text("agent-chat-host")).toBe("Computer · Ana's MacBook");
   }, 60_000);
 
   it("ACG-16 records a reject on a customer's computer, also when the audit log was down, and raises the alert", async () => {

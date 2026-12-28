@@ -18,6 +18,7 @@ import { MarkdownMessage } from "@/components/managed/agent-chat/MarkdownMessage
 import {
   auditEntryHref,
   governanceSummaryFromSession,
+  heuristicTaintLabel,
   policyBadgeLabel,
   ruleHref,
   taintAlertCopy,
@@ -300,6 +301,7 @@ export function groupActivity(
 export function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
   const badge = policyBadgeLabel(row.policyDecision);
   const taintCopy = taintAlertCopy(row.taintLabels);
+  const heuristicLabel = heuristicTaintLabel(row.taintLabels);
   return (
     <div
       className="ml-auto flex shrink-0 items-center gap-2 text-xs"
@@ -344,6 +346,7 @@ export function ActivityGovernance({ row }: { row: ManagedAgentChatActivity }) {
         >
           <AlertTriangleIcon className="size-3.5" />
           {taintCopy}
+          {heuristicLabel ? <code>{heuristicLabel}</code> : null}
         </span>
       ) : null}
     </div>

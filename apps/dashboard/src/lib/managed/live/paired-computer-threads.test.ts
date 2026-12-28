@@ -56,7 +56,7 @@ describe("T40 credentials and child threads on a customer's computer", () => {
     await mkdir(vault, { recursive: true });
     await writeFile(
       join(vault, "providers.json"),
-      JSON.stringify({ openai_api_key: orgKey, OPENAI_API_KEY: orgKey, ANTHROPIC_API_KEY: orgKey })
+      JSON.stringify({ openaiApiKey: orgKey, anthropicApiKey: orgKey })
     );
     const onComputer = {
       GITHUB_TOKEN: "ghp_on_the_computer",
@@ -228,23 +228,24 @@ describe("T40 credentials and child threads on a customer's computer", () => {
         parent: `
           ${agentEnv(cloud.url)}
           const child = (await env({ operation: "start_child" })).body.child.id;
-          for (const prompt of ["run:ask", "after"]) {
+          for (const prompt of ["run:ask", "run:next"]) {
             await env({ operation: "prompt_child", childSessionId: child, prompt });
           }
           fs.writeFileSync("child-id", child);
           say("done");
         `,
         ask: `say("answer " + (await ask("Save notes.txt", { path: "notes.txt" })));`,
+        next: `say("done");`,
       },
     });
     const parent = await cloud.turn({ prompt: "run:parent" });
     const childId = readFileSync(join(computer.worktree(parent.id), "child-id"), "utf8");
     const byAgent = (await cloud.saved(childId)).queued;
-    expect(byAgent.map((row) => row.text)).toEqual(["after"]);
+    expect(byAgent.map((row) => row.text)).toEqual(["run:next"]);
     expect(byAgent[0]?.senderIsAdmin).toBeUndefined();
 
     // The same message from the admin does carry it, so the check above can fail.
-    await cloud.send({ prompt: "from the admin", sessionId: childId });
+    await cloud.send({ prompt: "run:next", sessionId: childId });
     const waiting = await waitFor("the child to ask", async () => {
       const row = await cloud.saved(childId);
       return row.pendingPermission && row.queued.length === 2 ? row : null;
