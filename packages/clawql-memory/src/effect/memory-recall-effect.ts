@@ -414,9 +414,13 @@ export function executeMemoryRecallCoreEffect(
               ? scoreWithVaultRanker(query, f.text, rankerStats)
               : 0;
           const relNorm = f.rel.replace(/\\/g, "/");
-          // Prefer OKF catalogs and ontology schema notes (essay Layer 6 / index-first recall).
-          if (/(^|\/)index\.md$/i.test(relNorm)) score += 8;
-          if (/ontology/i.test(relNorm) || /type:\s*["']?ontology_/i.test(f.text)) score += 5;
+          // Prefer OKF catalogs and ontology schema notes (essay Layer 6 / index-first recall),
+          // but only when they match: the catalog links to every note, so an unmatched one would
+          // answer any question with unrelated notes.
+          if (score > 0 && /(^|\/)index\.md$/i.test(relNorm)) score += 8;
+          if (score > 0 && (/ontology/i.test(relNorm) || /type:\s*["']?ontology_/i.test(f.text))) {
+            score += 5;
+          }
           // Catalog title match is a cheap relevance prior (index-first).
           const cat = catalogScoreByPath.get(relNorm);
           if (cat && cat > 0) score += cat * 2;
@@ -526,8 +530,13 @@ export function executeMemoryRecallCoreEffect(
                 ? scoreWithVaultRanker(query, f.text, stats2)
                 : 0;
             const relNorm = f.rel.replace(/\\/g, "/");
-            if (/(^|\/)index\.md$/i.test(relNorm)) score += 8;
-            if (/ontology/i.test(relNorm) || /type:\s*["']?ontology_/i.test(f.text)) score += 5;
+            if (score > 0 && /(^|\/)index\.md$/i.test(relNorm)) score += 8;
+            if (
+              score > 0 &&
+              (/ontology/i.test(relNorm) || /type:\s*["']?ontology_/i.test(f.text))
+            ) {
+              score += 5;
+            }
             if (isOkfStale(fm)) score = Math.max(0, score - 3);
             f.score = score;
           }

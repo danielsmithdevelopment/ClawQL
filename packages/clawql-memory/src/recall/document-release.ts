@@ -5,7 +5,7 @@
 import {
   DATA_LOCAL_ONLY_LABEL,
   DOCUMENT_AI_PROVIDER_UNSET_MESSAGE,
-  DOCUMENT_LOCAL_ONLY_MESSAGE,
+  documentWithheldMessage,
   decideDocumentRelease,
   destinationFromAiProvider,
   getMcpRequestContext,
@@ -27,7 +27,12 @@ import type { NormalizedRecallHit } from "./recall-sources.js";
 import type { ReadAroundResult } from "./read-around.js";
 import type { OkfIndexSurvey } from "./index-survey.js";
 
+/** Tells the model that memory has no answer, so it does not make one up. */
+export const MEMORY_NOTHING_FOUND_MESSAGE =
+  "Nothing in memory matches this. Say that nothing was found; do not guess an answer.";
+
 export type DocumentReleaseFilterMeta = {
+  readonly message?: string;
   readonly withheld: number;
   readonly withheldReason?: string;
   readonly withheldSetting?: string;
@@ -76,10 +81,7 @@ function withheldCopy(input: {
       withheldSetting: "aiProvider",
     };
   }
-  if (input.reason === "local_only") {
-    return { withheldReason: DOCUMENT_LOCAL_ONLY_MESSAGE };
-  }
-  return { withheldReason: `Documents were withheld (${input.reason}).` };
+  return { withheldReason: documentWithheldMessage(input.reason) };
 }
 
 async function pathVisibleToRequester(path: string | undefined): Promise<boolean> {
@@ -91,6 +93,24 @@ async function pathVisibleToRequester(path: string | undefined): Promise<boolean
     path,
     requesterUserId: requesterUserIdFromMcpContext(),
   });
+}
+
+/** Notes this requester may see whose titles may go to this requester's AI provider. */
+export async function filterReleasableNotePaths(input: {
+  readonly vault: string;
+  readonly paths: readonly string[];
+}): Promise<string[]> {
+  const destination = destinationFromAiProvider(getMcpRequestContext()?.aiProvider);
+  const requesterUserId = requesterUserIdFromMcpContext();
+  const policy = await loadPolicy();
+  const kept: string[] = [];
+  for (const path of input.paths) {
+    const markdown = await readVaultTextFile(input.vault, path).catch(() => null);
+    if (markdown === null || !canReadNoteMarkdown(markdown, requesterUserId)) continue;
+    const labels = readIfcLabelsFromMarkdown(markdown);
+    if (decideNote({ path, labels, policy, destination }).release) kept.push(path);
+  }
+  return kept;
 }
 
 export async function filterMemoryRecallResult(
@@ -152,6 +172,9 @@ export async function filterMemoryRecallResult(
     ...(sessionIfcLabels.length > 0 ? { sessionIfcLabels } : { sessionIfcLabels: undefined }),
     withheld,
     ...meta,
+    ...(withheld === 0 && results.length === 0 && hits.length === 0
+      ? { message: MEMORY_NOTHING_FOUND_MESSAGE }
+      : {}),
   };
 }
 
