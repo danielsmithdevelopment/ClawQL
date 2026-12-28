@@ -39,7 +39,6 @@ describe("mobile domain schemas", () => {
     const device = await Effect.runPromise(
       decodeUnknownEffect(PushDevice, {
         id: "push_ios_fixture",
-        token: "ExponentPushToken[fixture-abc]",
         platform: "ios",
         label: "This phone (fixture)",
         registeredAtMs: 1_700_000_000_000,

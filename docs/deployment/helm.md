@@ -529,7 +529,7 @@ Use this when `http://clawql.localhost` is failing, dashboard sync appears stuck
 1. Dashboard health:
 
 ```bash
-curl -sS http://clawql.localhost/api/k8s/health
+curl -sS http://clawql.localhost/api/healthz
 ```
 
 2. Dashboard workload objects:
@@ -584,7 +584,7 @@ When you use the local Helm flow (`make local-k8s-up`), the chart deploys both t
 Quick verify:
 
 ```bash
-curl -s http://clawql.localhost/api/k8s/health
+curl -s http://clawql.localhost/api/healthz
 curl -s http://docs.localhost/api/health
 ```
 
