@@ -281,7 +281,7 @@ describe("abuse protection", () => {
     const envWithSecret: NodeJS.ProcessEnv = {
       NODE_ENV: "production",
       CLAWQL_MANAGED_HOSTING: "1",
-      CLAWQL_RATE_LIMIT_HMAC_SECRET: "secret-alpha-0123456789abcdef",
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: "secret-alpha-0123456789abcdef0123456789",
     };
 
     await Effect.runPromise(
@@ -326,7 +326,10 @@ describe("abuse protection", () => {
         email: rawEmail,
         clientIp: rawIp,
         nowMs: now,
-        env: { ...envWithSecret, CLAWQL_RATE_LIMIT_HMAC_SECRET: "secret-beta-fedcba9876543210" },
+        env: {
+          ...envWithSecret,
+          CLAWQL_RATE_LIMIT_HMAC_SECRET: "secret-beta-fedcba9876543210fedcba987654",
+        },
         store: {
           ...inner,
           async increment(arg) {
@@ -339,14 +342,21 @@ describe("abuse protection", () => {
     expect(seenOther[0]).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
     expect(seenOther[0]).not.toBe(seenKeys[0]!.bucketKey);
 
-    // Hosted production without any server secret MUST fail closed.
+    // Hosted mode without CLAWQL_RATE_LIMIT_HMAC_SECRET MUST fail closed even if
+    // CLAWQL_CONNECTION_SECRETS_KEY, CLAWQL_SESSION_SECRET, or CLAWQL_SUPABASE_JWT_SECRET are set!
     await expect(
       Effect.runPromise(
         recordPasswordLoginFailureEffect({
           email: rawEmail,
           clientIp: rawIp,
           nowMs: now,
-          env: { NODE_ENV: "production", CLAWQL_MANAGED_HOSTING: "1" },
+          env: {
+            NODE_ENV: "production",
+            CLAWQL_MANAGED_MULTI_TENANT: "1",
+            CLAWQL_CONNECTION_SECRETS_KEY: "0".repeat(64),
+            CLAWQL_SESSION_SECRET: "s".repeat(64),
+            CLAWQL_SUPABASE_JWT_SECRET: "j".repeat(64),
+          },
           store: inner,
         })
       )

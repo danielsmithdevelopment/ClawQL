@@ -130,6 +130,11 @@ must_fail_managed "missing CLAWQL_CONSOLE_ORIGIN" \
   --set dashboard.managed.consoleOrigin=""
 must_fail_managed "missing CLAWQL_PASSKEY_RP_ID" \
   --set dashboard.managed.passkeyRpId=""
+must_fail_managed "missing CLAWQL_RATE_LIMIT_HMAC_SECRET secretKeyRef" \
+  --set dashboard.managed.rateLimitHmacSecretExistingSecret.name=""
+must_fail_managed "plaintext CLAWQL_RATE_LIMIT_HMAC_SECRET via extraEnv" \
+  --set "dashboard.extraEnv[0].name=CLAWQL_RATE_LIMIT_HMAC_SECRET" \
+  --set "dashboard.extraEnv[0].value=plaintext-secret-value-0123456789abcdef"
 must_fail_managed "CLAWQL_MANAGED_MULTI_TENANT unset" \
   --set dashboard.managed.multiTenant=false
 must_fail_managed "plaintext pending database URL" \
@@ -324,6 +329,7 @@ secret_envs = [
     "CLAWQL_WORM_POSTGRES_URL",
     "CLAWQL_SUPABASE_ANON_KEY",
     "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "CLAWQL_RATE_LIMIT_HMAC_SECRET",
     "CLAWQL_NATS_PASS",
 ]
 for name in secret_envs:
@@ -480,6 +486,18 @@ print(f"OK: distinct ServiceAccounts ({console_sa} vs {gateway_sa}) and Vault ro
 print(f"OK: shared CLAWQL_WORM_POSTGRES_URL secretKeyRef identical on gateway and console ({gw_worm_pg})")
 PY
 
+# Staging must also refuse to render if rateLimitHmacSecretExistingSecret is empty.
+if helm template test "${CHART}" --namespace clawql-staging \
+  "${_LINT_SECRET[@]}" \
+  -f "${STAGING}" \
+  -f "${CI_STAGING}" \
+  --set dashboard.managed.rateLimitHmacSecretExistingSecret.name="" \
+  --set kyverno.imageSignaturePolicy.enabled=false >/dev/null 2>&1; then
+  echo "FAIL: expected staging managed render to fail without rateLimitHmacSecretExistingSecret" >&2
+  exit 1
+fi
+echo "OK: staging managed render refused (missing CLAWQL_RATE_LIMIT_HMAC_SECRET secretKeyRef)"
+
 # T30b: staging overlay matches production architecture with isolated staging resources.
 helm lint "${CHART}" \
   "${_LINT_SECRET[@]}" \
@@ -556,6 +574,7 @@ for name in (
     "CLAWQL_WORM_POSTGRES_URL",
     "CLAWQL_SUPABASE_ANON_KEY",
     "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "CLAWQL_RATE_LIMIT_HMAC_SECRET",
     "CLAWQL_NATS_PASS",
 ):
     marker = f"name: {name}\n              valueFrom:\n                secretKeyRef:"

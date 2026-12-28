@@ -68,6 +68,10 @@ dashboard:
     supabaseJwtSecretExistingSecret:
       name: ""
       key: supabaseJwtSecret
+    # Dedicated staging >=32-char secret for keyed HMAC auth/failed-login rate-limit bucket keys.
+    rateLimitHmacSecretExistingSecret:
+      name: ""
+      key: rateLimitHmacSecret
     webPushExistingSecret:
       name: ""
       publicKey: publicKey
