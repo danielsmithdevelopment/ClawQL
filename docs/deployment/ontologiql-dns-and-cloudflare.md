@@ -156,4 +156,4 @@ bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
   --rollback /tmp/ontologiql-dns-backups/pre-cutover-<timestamp>.json
 ```
 
-`--rollback` deletes newly created DNS records by exact record ID, restores modified/deleted DNS records (including multiple records sharing the same name such as multiple `TXT`, `MX`, or `A` records), restores the snapshotted Cloudflare rulesets, and restores the snapshotted TLS/SSL/WebSockets settings.
+`--rollback` reverts **only** what this script changed: it deletes newly created DNS records by exact record ID, restores DNS records modified or deleted by this script, removes this script's managed Cloudflare rules (preserving pre-existing and later-added custom rules), and restores modified TLS/SSL/WebSockets settings. Any unrelated DNS changes made after `--apply` (such as newly added email SPF/DKIM/DMARC/MX records or external edits) are listed as differences and left untouched.
