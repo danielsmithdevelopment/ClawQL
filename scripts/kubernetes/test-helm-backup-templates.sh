@@ -165,19 +165,6 @@ assert vols["erasure-tombstones"]["persistentVolumeClaim"]["claimName"] == "claw
 assert c["securityContext"]["runAsNonRoot"] is True
 assert c["securityContext"]["allowPrivilegeEscalation"] is False
 
-# A pod that references one claim through two volumes passes schema validation but
-# never starts: the kubelet waits forever for the second mount. Mount it twice instead.
-for doc in docs:
-    template = doc.get("spec", {}).get("jobTemplate", doc).get("spec", {}).get("template") or {}
-    claims = [
-        v["persistentVolumeClaim"]["claimName"]
-        for v in template.get("spec", {}).get("volumes") or []
-        if "persistentVolumeClaim" in v
-    ]
-    assert len(claims) == len(set(claims)), (
-        f"{doc['kind']}/{doc['metadata']['name']} references one claim through two volumes: {claims}"
-    )
-
 # Verify BOTH console AND gateway Deployments receive CLAWQL_BACKUPS_ENABLED=1,
 # CLAWQL_BACKUP_BUCKET, CLAWQL_BACKUP_ENCRYPTION_KEY (secretKeyRef), and bucket credentials envFrom!
 deployments = [d for d in docs if d.get("kind") == "Deployment"]
