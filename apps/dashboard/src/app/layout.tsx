@@ -3,10 +3,12 @@ import type { ReactNode } from "react";
 import { cookies, headers } from "next/headers";
 import { Geist } from "next/font/google";
 
+import { DeletedOrgPage } from "@/components/managed/DeletedOrgPage";
 import { ManagedBareShell, ManagedShell } from "@/components/managed/ManagedShell";
 import { RegisterPwa } from "@/components/managed/RegisterPwa";
 import { isManagedConsole } from "@/lib/console-surface";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
+import { isDeletedOrg } from "@/lib/managed/deleted-org";
 import { MANAGED_PWA_MANIFEST_HREF } from "@/lib/managed/pwa";
 import { resolveManagedLayoutSession } from "@/lib/managed/session";
 import { cn } from "@/lib/utils";
@@ -79,7 +81,13 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
     // No token + mock disallowed → render children without resolving (404s must not 500).
     // Must await: token paths hit async Supabase user lookup (runSync → AsyncFiberError).
     const layoutSession = await resolveManagedLayoutSession({ accessToken });
-    if (layoutSession.kind === "session") {
+    if (
+      layoutSession.kind === "session" &&
+      layoutSession.session.orgId &&
+      (await isDeletedOrg(layoutSession.session.orgId))
+    ) {
+      body = <DeletedOrgPage orgName={layoutSession.session.orgName} />;
+    } else if (layoutSession.kind === "session") {
       const pairPage = pathname === "/local-inference/pair";
       body = pairPage ? (
         <ManagedBareShell session={layoutSession.session}>{children}</ManagedBareShell>

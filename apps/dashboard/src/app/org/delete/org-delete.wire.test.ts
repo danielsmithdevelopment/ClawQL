@@ -173,6 +173,7 @@ describe("POST /org/delete wire", () => {
 describe("DEL-06 and DEL-09: deleting an org with a passkey", () => {
   const GONE = "org_wire_gone";
   const STAYS = "org_wire_stays";
+  const REFUSED = "org_wire_refused";
   let world: WireWorld;
   let stripeCalls: string[];
   let stopStripe: () => Promise<void>;
@@ -187,7 +188,7 @@ describe("DEL-06 and DEL-09: deleting an org with a passkey", () => {
     await new Promise<void>((done) => stripe.listen(0, "127.0.0.1", done));
     stopStripe = () => new Promise((done) => stripe.close(() => done()));
     world = await startWireWorld({
-      orgIds: [GONE, STAYS],
+      orgIds: [GONE, STAYS, REFUSED],
       env: {
         STRIPE_SECRET_KEY: "sk_test_wire_delete",
         STRIPE_API_BASE: `http://127.0.0.1:${(stripe.address() as AddressInfo).port}`,
@@ -263,6 +264,12 @@ describe("DEL-06 and DEL-09: deleting an org with a passkey", () => {
   it("erases the org, its keys, documents and Stripe customer, issues a certificate, and leaves the admin's other org alone", async () => {
     const ana = await admin(GONE, "user-ana");
     const anaElsewhere = await admin(STAYS, "user-ana");
+    const max = await world.addPerson({
+      orgId: GONE,
+      userId: "user-max",
+      name: "Max",
+      role: "Member",
+    });
     const goneFile = await fillOrg(ana, "gonedocumentword");
     const staysFile = await fillOrg(anaElsewhere, "staysdocumentword");
     await runPaymentsEffect(
@@ -301,8 +308,20 @@ describe("DEL-06 and DEL-09: deleting an org with a passkey", () => {
     expect(recalled).not.toContain(goneFile.notePath);
 
     const { GET } = await import("@/app/api/managed/documents/route");
-    const locked = await GET(wireRequest(ana, "/api/managed/documents"));
-    expect(locked.status).toBe(403);
+    // DEL-08: a member's old sign-in is refused clearly and cannot store anything new.
+    for (const person of [ana, max]) {
+      const locked = await GET(wireRequest(person, "/api/managed/documents"));
+      expect(locked.status).toBe(410);
+      expect(await locked.json()).toMatchObject({ error: "This organization was deleted." });
+    }
+    const memory = await import("@/app/api/managed/memory/route");
+    const form = new FormData();
+    form.set("file", new File(["afterdeletionword"], "late.txt", { type: "text/plain" }));
+    const late = await memory.POST(
+      wireRequest(max, "/api/managed/memory", { method: "POST", body: form })
+    );
+    expect(late.status).toBe(410);
+    expect(await filesHolding(world.home, "afterdeletionword")).toEqual([]);
 
     expect(await getOrg(STAYS, process.env)).toBeDefined();
     const kept = (await (
@@ -317,7 +336,7 @@ describe("DEL-06 and DEL-09: deleting an org with a passkey", () => {
   }, 60_000);
 
   it("refuses an assertion signed for another challenge and deletes nothing", async () => {
-    const ana = await admin(GONE, "user-ana");
+    const ana = await admin(REFUSED, "user-ana");
     const { notePath } = await fillOrg(ana, "stillheredocumentword");
     const passkey = await enrollWirePasskey(ana);
     const { POST } = await import("./route");
@@ -334,7 +353,7 @@ describe("DEL-06 and DEL-09: deleting an org with a passkey", () => {
       wireJson(ana, "/org/delete", { approvalProof: { method: "webauthn", response } })
     );
     expect(res.status).toBe(403);
-    expect(await getOrg(GONE, process.env)).toBeDefined();
+    expect(await getOrg(REFUSED, process.env)).toBeDefined();
     expect(stripeCalls).toEqual([]);
     const { GET } = await import("@/app/api/managed/documents/route");
     const listed = (await (await GET(wireRequest(ana, "/api/managed/documents"))).json()) as {
