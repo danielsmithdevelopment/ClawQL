@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 
 import {
   UNWRITTEN_STEPS,
@@ -124,10 +124,9 @@ async function loadLocalSupabaseEnv() {
 const OCR_SAFE_ALPHABET = "CEFLRTXZ2379";
 
 function randomOcrSafeScanWord(len = 6) {
-  const bytes = randomBytes(len);
   let out = "QREF";
   for (let i = 0; i < len; i++) {
-    out += OCR_SAFE_ALPHABET[bytes[i] % OCR_SAFE_ALPHABET.length];
+    out += OCR_SAFE_ALPHABET[randomInt(OCR_SAFE_ALPHABET.length)];
   }
   return out;
 }
