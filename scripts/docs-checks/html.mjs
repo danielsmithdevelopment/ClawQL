@@ -27,34 +27,94 @@ export function decodeEntities(text) {
   });
 }
 
-/** Scripts, styles and comments can contain text that looks like markup. */
-export function stripNonContent(html) {
-  return html
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style)\b[^>]*?(?:\/>|>[\s\S]*?<\/\1\s*>)/gi, (whole, tag) => {
-      const src = /^<script\b[^>]*\bsrc=/i.test(whole)
-        ? whole.slice(0, whole.indexOf(">") + 1)
-        : "";
-      return src || `<${tag.toLowerCase()}>`;
-    });
+const SPACE = /\s/;
+
+/** Reads one tag that starts at `start`. A ">" inside a quoted value does not end it. */
+function readTag(html, start) {
+  let i = start + 1;
+  const closing = html[i] === "/";
+  if (closing) i += 1;
+  const nameStart = i;
+  while (i < html.length && !SPACE.test(html[i]) && html[i] !== ">" && html[i] !== "/") i += 1;
+  const name = html.slice(nameStart, i).toLowerCase();
+  const attrs = {};
+  while (i < html.length && html[i] !== ">") {
+    if (SPACE.test(html[i]) || html[i] === "/") {
+      i += 1;
+      continue;
+    }
+    const keyStart = i;
+    while (i < html.length && !SPACE.test(html[i]) && !"=>/".includes(html[i])) i += 1;
+    const key = html.slice(keyStart, i).toLowerCase();
+    while (i < html.length && SPACE.test(html[i])) i += 1;
+    let value = "";
+    if (html[i] === "=") {
+      i += 1;
+      while (i < html.length && SPACE.test(html[i])) i += 1;
+      const quote = html[i] === '"' || html[i] === "'" ? html[i] : "";
+      const valueStart = quote ? i + 1 : i;
+      if (quote) {
+        const end = html.indexOf(quote, valueStart);
+        i = end === -1 ? html.length : end;
+      } else {
+        while (i < html.length && !SPACE.test(html[i]) && html[i] !== ">") i += 1;
+      }
+      value = html.slice(valueStart, i);
+      if (quote) i += 1;
+    }
+    if (key) attrs[key] = decodeEntities(value);
+  }
+  const end = Math.min(i + 1, html.length);
+  return { name, closing, attrs, raw: html.slice(start, end), end };
 }
 
-const TAG =
-  /<([a-z][a-z0-9-]*)((?:\s+[^\s"'<>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?|\s*\/)*)\s*>/gi;
-const ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-
-export function* tags(html) {
-  for (const m of stripNonContent(html).matchAll(TAG)) {
-    const attrs = {};
-    for (const a of m[2].matchAll(ATTR)) {
-      attrs[a[1].toLowerCase()] = decodeEntities(a[2] ?? a[3] ?? a[4] ?? "");
+/** Yields text and tags in order. Comments, and the contents of scripts and styles, are left out. */
+function* tokens(html) {
+  let i = 0;
+  while (i < html.length) {
+    const open = html.indexOf("<", i);
+    if (open === -1) {
+      yield { text: html.slice(i) };
+      return;
     }
-    yield { name: m[1].toLowerCase(), attrs };
+    if (open > i) yield { text: html.slice(i, open) };
+    if (html.startsWith("<!--", open)) {
+      const end = html.indexOf("-->", open + 4);
+      i = end === -1 ? html.length : end + 3;
+      continue;
+    }
+    if (!/[a-z/!]/i.test(html[open + 1] ?? "")) {
+      yield { text: "<" };
+      i = open + 1;
+      continue;
+    }
+    const tag = readTag(html, open);
+    yield { tag };
+    i = tag.end;
+    const hidesText = tag.name === "script" || tag.name === "style";
+    if (hidesText && !tag.closing && !tag.raw.endsWith("/>")) {
+      const close = new RegExp(`</${tag.name}`, "gi");
+      close.lastIndex = i;
+      i = close.exec(html)?.index ?? html.length;
+    }
   }
 }
 
+/** Scripts, styles and comments can contain text that looks like markup. */
+export function stripNonContent(html) {
+  let out = "";
+  for (const { text, tag } of tokens(html)) out += text ?? tag.raw;
+  return out;
+}
+
+export function* tags(html) {
+  for (const { tag } of tokens(html)) if (tag && !tag.closing) yield tag;
+}
+
 export function textOf(fragment) {
-  return decodeEntities(fragment.replace(/<[^>]+>/g, ""));
+  let out = "";
+  for (const { text } of tokens(fragment)) out += text ?? "";
+  return decodeEntities(out);
 }
 
 export function anchorsOf(html) {

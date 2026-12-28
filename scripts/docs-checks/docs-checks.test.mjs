@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { findingsOf, planPage, readResults, reportOf } from "./check-commands.mjs";
 import { groupShared, probe } from "./check-links.mjs";
 import { decide, NOT_RUN } from "./command-rules.mjs";
+import { tags, textOf } from "./html.mjs";
 import { compareWithKnown, KNOWN_ISSUES_PATH, SECTIONS } from "./known-issues.mjs";
 import { commandsInHtml } from "./page-commands.mjs";
 import { splitStatements } from "./shell-text.mjs";
@@ -62,6 +63,24 @@ function run(script, root, ...args) {
 }
 
 const home = (body) => ({ "apps/www/out/index.html": `<main>${body}</main>` });
+
+describe("HTML reader", () => {
+  const html = `<!-- <a href="/c">c</a> --><script>"<a href='/s'>"</script><STYLE>a>b{}</STYLE>
+    <a title="1 > 0" data-x href='/one?a=1&amp;b=2'>1 &lt; 2</a><a href=/two>two</a>`;
+
+  it("reads tags and leaves out comments, scripts and styles", () => {
+    const links = [...tags(html)].filter(({ name }) => name === "a").map(({ attrs }) => attrs.href);
+    assert.deepEqual(links, ["/one?a=1&b=2", "/two"]);
+    assert.equal(textOf(html).trim(), "1 < 2two");
+  });
+
+  it("stays fast on input that never closes a tag", () => {
+    const started = Date.now();
+    textOf(`<a\t!=${"!/\t!=".repeat(50_000)}`);
+    textOf("<!--".repeat(50_000));
+    assert.ok(Date.now() - started < 2000);
+  });
+});
 
 describe("link checker", () => {
   it("passes on working links, redirects, function routes and repository files", () => {
