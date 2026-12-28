@@ -19,8 +19,13 @@ import {
   openFileToolMeta,
   settingsToolMeta,
 } from "./meta.js";
-import { demoMentionSources, loadVaultMentionSources, searchMentions } from "./mentions.js";
-import { readUserSettings, settingsReadPayload, updateUserSettings } from "./settings-store.js";
+import { loadVaultMentionSources, searchMentions } from "./mentions.js";
+import {
+  readUserSettings,
+  settingsReadPayload,
+  settingsUserId,
+  updateUserSettings,
+} from "./settings-store.js";
 import { MCP_APP_MIME, readUiResource, UI_RESOURCE_URIS } from "./ui-resources.js";
 
 export type AttachChatgptExtensionsOptions = {
@@ -103,7 +108,7 @@ function registerSettingsTools(server: McpServer): void {
       _meta: settingsToolMeta(),
     },
     governNativeHandler("clawql_settings_read", async () =>
-      textResult(settingsReadPayload("default"))
+      textResult(settingsReadPayload(settingsUserId()))
     )
   );
 
@@ -128,7 +133,10 @@ function registerSettingsTools(server: McpServer): void {
       if (Object.keys(set).length === 0) {
         return textResult({ error: "Set at least one setting." });
       }
-      const next = updateUserSettings("default", set as Parameters<typeof updateUserSettings>[1]);
+      const next = updateUserSettings(
+        settingsUserId(),
+        set as Parameters<typeof updateUserSettings>[1]
+      );
       return textResult({ values: next });
     })
   );
@@ -139,7 +147,7 @@ function registerUiTools(server: McpServer, env: NodeJS.ProcessEnv): void {
     "clawql_mentions_search",
     {
       title: "Search ClawQL mentions",
-      description: "Search vault notes, ontology entities, and processed documents for @-mentions.",
+      description: "Search memory notes and uploaded documents for @-mentions.",
       inputSchema: {
         query: z.string().describe("Search query; empty returns recent items"),
       },
@@ -148,8 +156,7 @@ function registerUiTools(server: McpServer, env: NodeJS.ProcessEnv): void {
     },
     governNativeHandler("clawql_mentions_search", async (args) => {
       const query = String((args as { query?: string }).query ?? "");
-      const sources = [...loadVaultMentionSources(env), ...demoMentionSources()];
-      return textResult(searchMentions(query, sources));
+      return textResult(searchMentions(query, await loadVaultMentionSources(env)));
     })
   );
 
@@ -167,7 +174,7 @@ function registerUiTools(server: McpServer, env: NodeJS.ProcessEnv): void {
     },
     governNativeHandler("clawql_evidence", async (args) => {
       const a = args as { action?: string; threadId?: string };
-      const userId = "default";
+      const userId = settingsUserId();
       const threadId = a.threadId?.trim() || "session";
       const detail = readUserSettings(userId).evidenceDetail;
       const entries = listEvidenceForThread({ threadId, userId, detail });
