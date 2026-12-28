@@ -18,6 +18,7 @@ import { runCloudClient, writeRunnerCredentials, writeRunnerProjects } from "cla
 import { Effect } from "effect";
 
 import { GET as getAgentChat, POST as postAgentChat } from "@/app/api/managed/agent-chat/route";
+import { POST as postAgentEnv } from "@/app/api/managed/agent-chat/env/route";
 import { GET as pollCommands } from "@/app/api/runner/v1/commands/route";
 import { POST as postEvents } from "@/app/api/runner/v1/events/route";
 import { POST as postHello } from "@/app/api/runner/v1/hello/route";
@@ -242,6 +243,8 @@ export type PairedConsole = {
   readonly orgId: string;
   readonly home: string;
   readonly ownerToken: string;
+  /** Address of the runner and agent API routes. */
+  readonly url: string;
   readonly post: (
     body: Record<string, unknown>,
     token?: string
@@ -394,6 +397,8 @@ export async function setUpComputer(input: {
 export async function startPairedConsole(input: {
   readonly orgId: string;
   readonly env?: Record<string, string | undefined>;
+  /** Console role of the person who owns the computer. */
+  readonly ownerRole?: "Member" | "Admin";
 }): Promise<PairedConsole> {
   const previous: Record<string, string | undefined> = {};
   const touched = [...new Set([...ENV_KEYS, ...Object.keys(input.env ?? {})])];
@@ -422,11 +427,12 @@ export async function startPairedConsole(input: {
     orgId: input.orgId,
     userId: "user-owner",
     email: "owner@example.test",
+    orgRole: input.ownerRole === "Admin" ? "manager" : "member",
   });
   stub.users.set(ownerToken, {
     id: "user-owner",
     email: "owner@example.test",
-    app_metadata: { role: "Member", org_id: input.orgId, org_name: "Paired" },
+    app_metadata: { role: input.ownerRole ?? "Member", org_id: input.orgId, org_name: "Paired" },
     user_metadata: {},
   });
   resetRunnerChannelTimersForTests();
@@ -477,6 +483,7 @@ export async function startPairedConsole(input: {
       response = await pollCommands(request);
       await noteDelivery(response);
     } else if (url.pathname === "/api/runner/v1/events") response = await postEvents(request);
+    else if (url.pathname === "/api/managed/agent-chat/env") response = await postAgentEnv(request);
     else response = new Response("missing", { status: 404 });
     res.writeHead(response.status, { "content-type": "application/json" });
     res.end(Buffer.from(await response.arrayBuffer()));
@@ -551,6 +558,7 @@ export async function startPairedConsole(input: {
     orgId: input.orgId,
     home,
     ownerToken,
+    url: cloudUrl,
     post,
     get,
     session,
