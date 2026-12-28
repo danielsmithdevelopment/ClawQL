@@ -18,6 +18,8 @@ export async function startPhoneApp(consoleUrl: string): Promise<{
     configFile: false,
     root: here,
     cacheDir: path.join(dashboard, "node_modules/.vite-phone-app"),
+    // The phone app's own file extends one from its packages, which CI does not install here.
+    tsconfig: path.join(here, "tsconfig.json"),
     define: {
       "process.env.EXPO_PUBLIC_CLAWQL_FIXTURE": JSON.stringify("0"),
       "process.env": "({})",
