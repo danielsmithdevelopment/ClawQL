@@ -19,6 +19,7 @@ import { Effect } from "effect";
 
 import { GET as getAgentChat, POST as postAgentChat } from "@/app/api/managed/agent-chat/route";
 import { POST as postAgentEnv } from "@/app/api/managed/agent-chat/env/route";
+import { GET as streamAgentChat } from "@/app/api/managed/agent-chat/stream/route";
 import { GET as pollCommands } from "@/app/api/runner/v1/commands/route";
 import { POST as postEvents } from "@/app/api/runner/v1/events/route";
 import { POST as postHello } from "@/app/api/runner/v1/hello/route";
@@ -254,6 +255,12 @@ export type PairedConsole = {
     token?: string
   ) => Promise<{ readonly status: number; readonly body: Record<string, unknown> }>;
   readonly session: (sessionId: string) => Promise<AgentChatSession>;
+  /** Opens the live updates of a thread, as one browser does. */
+  readonly watch: (sessionId: string) => Promise<{
+    /** Every update received so far. */
+    readonly updates: readonly Record<string, unknown>[];
+    readonly close: () => void;
+  }>;
   /** Sends a message as the owner and returns the thread. */
   readonly send: (input: {
     readonly prompt: string;
@@ -290,7 +297,7 @@ export type ComputerOptions = {
   readonly turns: ScriptedTurns;
   readonly label?: string;
   readonly files?: Readonly<Record<string, string | Buffer>>;
-  readonly env?: NodeJS.ProcessEnv;
+  readonly env?: Readonly<Record<string, string>>;
 };
 
 export const PROJECT_ID = "proj_app";
@@ -531,6 +538,32 @@ export async function startPairedConsole(input: {
     }
     return read.body.session as AgentChatSession;
   };
+  const watch: PairedConsole["watch"] = async (sessionId) => {
+    const abort = new AbortController();
+    const response = await streamAgentChat(
+      new Request(`http://127.0.0.1:3040/api/managed/agent-chat/stream?sessionId=${sessionId}`, {
+        headers: consoleHeaders(ownerToken),
+        signal: abort.signal,
+      })
+    );
+    if (response.status !== 200 || !response.body) throw new Error(`stream ${response.status}`);
+    const updates: Record<string, unknown>[] = [];
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    void (async () => {
+      let text = "";
+      for (let next = await reader.read(); !next.done; next = await reader.read()) {
+        text += next.value;
+        const events = text.split("\n\n");
+        text = events.pop() ?? "";
+        for (const event of events) {
+          if (event.startsWith("data: ")) {
+            updates.push(JSON.parse(event.slice(6)) as Record<string, unknown>);
+          }
+        }
+      }
+    })().catch(() => undefined);
+    return { updates, close: () => abort.abort() };
+  };
   const send: PairedConsole["send"] = async (message) => {
     const sent = await post({
       prompt: message.prompt,
@@ -562,6 +595,7 @@ export async function startPairedConsole(input: {
     post,
     get,
     session,
+    watch,
     send,
     turn: async (message) => settled((await send(message)).id),
     settled,
