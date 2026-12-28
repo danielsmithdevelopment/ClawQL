@@ -2157,11 +2157,89 @@ export type PostgresSystemOrgScrubResult = {
   readonly rowsScrubbed: number;
 };
 
+function stripScheduledComputerLabelsInPlace(rawList: unknown): {
+  readonly list: unknown;
+  readonly changed: boolean;
+} {
+  if (!Array.isArray(rawList)) return { list: rawList, changed: false };
+  let changed = false;
+  const next = rawList.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+    if (!("label" in entry)) return entry;
+    changed = true;
+    const { label: _dropLabel, ...rest } = entry as Record<string, unknown>;
+    return rest;
+  });
+  return { list: next, changed };
+}
+
+function scrubCompletedDeletionJobRecord(
+  rawJob: unknown,
+  orgId: string,
+  idLower: string
+): { readonly job: unknown; readonly changed: boolean } {
+  if (!rawJob || typeof rawJob !== "object" || Array.isArray(rawJob)) {
+    return { job: rawJob, changed: false };
+  }
+  const job = rawJob as Record<string, unknown>;
+  if (job.status !== "completed") return { job: rawJob, changed: false };
+
+  const orgIds = Array.isArray(job.orgIds)
+    ? job.orgIds.filter((v): v is string => typeof v === "string")
+    : [];
+  const matchesTargetOrg = orgIds.some((o) => o === orgId || o.trim().toLowerCase() === idLower);
+
+  // Strip computer labels from ALL already-saved completed jobs (legacy cleanup),
+  // and strip Stripe/Supabase/email PII for the target erased org.
+  let changed = false;
+  const nextJob: Record<string, unknown> = { ...job };
+
+  if (job.steps && typeof job.steps === "object" && !Array.isArray(job.steps)) {
+    const steps = { ...(job.steps as Record<string, unknown>) };
+    const runners = steps.runners;
+    if (runners && typeof runners === "object" && !Array.isArray(runners)) {
+      const runnersRec = runners as Record<string, unknown>;
+      const stripped = stripScheduledComputerLabelsInPlace(runnersRec.scheduledComputers);
+      if (stripped.changed) {
+        steps.runners = { ...runnersRec, scheduledComputers: stripped.list };
+        nextJob.steps = steps;
+        changed = true;
+      }
+    }
+  }
+  if ("scheduledComputers" in job) {
+    const strippedTop = stripScheduledComputerLabelsInPlace(job.scheduledComputers);
+    if (strippedTop.changed) {
+      nextJob.scheduledComputers = strippedTop.list;
+      changed = true;
+    }
+  }
+
+  if (matchesTargetOrg) {
+    const hasStripe = Array.isArray(job.stripeCustomerIds) && job.stripeCustomerIds.length > 0;
+    const hasSub = Array.isArray(job.supabaseSubjects) && job.supabaseSubjects.length > 0;
+    const hasEmail = "email" in job || "emails" in job || "userEmail" in job;
+    if (hasStripe || hasSub || hasEmail) {
+      delete nextJob.email;
+      delete nextJob.emails;
+      delete nextJob.userEmail;
+      nextJob.stripeCustomerIds = [];
+      nextJob.supabaseSubjects = [];
+      changed = true;
+    }
+  }
+
+  return { job: changed ? nextJob : rawJob, changed };
+}
+
 /**
  * Remove org-specific system rows and scrub references to an erased org from
  * shared system JSON stores (`Payments/org-credits.json`, `Auth/identities.json`,
- * `Auth/issued-api-key-orgs.json`) using `clawql_state_system`.
- * Never touches `clawql_audit_chain`.
+ * `Auth/issued-api-key-orgs.json`, `Dashboard/agent-chat-automation-index.json`,
+ * `Payments/org-team-invites.json`, `Payments/usage.json`,
+ * `Payments/cancelled-org-reminder-claims.json`, `Auth/account-deletion-jobs.json`,
+ * and legacy `label` fields on `Dashboard/runner-pending-org-wipe/*`) using
+ * `clawql_state_system`. Never touches `clawql_audit_chain`.
  */
 export async function scrubPostgresSystemStateForErasedOrg(
   orgId: string,
@@ -2512,7 +2590,7 @@ export async function scrubPostgresSystemStateForErasedOrg(
         }
       }
 
-      // 8. Auth/account-deletion-jobs.json — scrub PII fields on completed jobs for the erased org
+      // 8. Auth/account-deletion-jobs.json — scrub PII and computer labels on completed jobs
       const deletionJobsRes = await client.query<{ body: unknown }>(
         `SELECT body FROM ${CLAWQL_STATE_TABLE}
          WHERE home = $1 AND org_id IS NULL AND path = 'Auth/account-deletion-jobs.json'`,
@@ -2523,27 +2601,9 @@ export async function scrubPostgresSystemStateForErasedOrg(
         if (Array.isArray(body.jobs)) {
           let changed = false;
           const nextJobs = body.jobs.map((rawJob) => {
-            if (!rawJob || typeof rawJob !== "object" || Array.isArray(rawJob)) return rawJob;
-            const job = rawJob as Record<string, unknown>;
-            if (job.status !== "completed") return rawJob;
-            const orgIds = Array.isArray(job.orgIds)
-              ? job.orgIds.filter((v): v is string => typeof v === "string")
-              : [];
-            if (!orgIds.some((o) => o === id || o.trim().toLowerCase() === idLower)) {
-              return rawJob;
-            }
-            const hasStripe =
-              Array.isArray(job.stripeCustomerIds) && job.stripeCustomerIds.length > 0;
-            const hasSub = Array.isArray(job.supabaseSubjects) && job.supabaseSubjects.length > 0;
-            const hasEmail = "email" in job || "emails" in job || "userEmail" in job;
-            if (!hasStripe && !hasSub && !hasEmail) return rawJob;
-            changed = true;
-            const { email: _e, emails: _es, userEmail: _ue, ...rest } = job;
-            return {
-              ...rest,
-              stripeCustomerIds: [],
-              supabaseSubjects: [],
-            };
+            const scrubbed = scrubCompletedDeletionJobRecord(rawJob, id, idLower);
+            if (scrubbed.changed) changed = true;
+            return scrubbed.job;
           });
           if (changed) {
             const nextBody = { ...body, jobs: nextJobs };
@@ -2557,6 +2617,18 @@ export async function scrubPostgresSystemStateForErasedOrg(
           }
         }
       }
+
+      // 9. Dashboard/runner-pending-org-wipe/* — strip any legacy `label` from already-saved records
+      const scrubbedPendingWipes = await client.query(
+        `UPDATE ${CLAWQL_STATE_TABLE}
+         SET body = body - 'label', version = version + 1, updated_at = now()
+         WHERE home = $1
+           AND org_id IS NULL
+           AND path LIKE 'Dashboard/runner-pending-org-wipe/%'
+           AND (body ? 'label')`,
+        [homeKey]
+      );
+      rowsScrubbed += scrubbedPendingWipes.rowCount ?? 0;
 
       return { rowsDeleted, rowsScrubbed };
     });
