@@ -95,6 +95,13 @@ createServer(async (req, res) => {
           choices: [{ delta: { content: text }, index: 0 }],
         })}\n\n`
       );
+      // OpenAI ends a complete reply with a finish reason. Without it the console says "Cut off".
+      res.write(
+        `data: ${JSON.stringify({
+          id: "chatcmpl-journey",
+          choices: [{ delta: {}, index: 0, finish_reason: "stop" }],
+        })}\n\n`
+      );
       res.write("data: [DONE]\n\n");
       res.end();
       return;

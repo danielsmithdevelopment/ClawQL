@@ -166,9 +166,14 @@ function createJourneyState() {
   };
 }
 
+/** Every secret from every org and replay, kept out of the results file and the output. */
+const runSecrets = [];
+
 function makeSecretTracker(secretsUsed) {
   return function rememberSecret(value) {
-    if (value && String(value).length >= 8) secretsUsed.push(String(value));
+    if (!value || String(value).length < 8) return;
+    secretsUsed.push(String(value));
+    runSecrets.push(String(value));
   };
 }
 
@@ -441,7 +446,7 @@ async function waitForDocumentJobReady(consoleUrl, jar, jobId, timeoutMs = 120_0
 async function runStep(results, spec, fn, resultsPath = null) {
   const started = Date.now();
   try {
-    const evidence = await fn();
+    const evidence = JSON.parse(redactSecrets(JSON.stringify((await fn()) ?? null), runSecrets));
     const durationMs = Date.now() - started;
     recordStep(results, {
       id: spec.id,
@@ -449,14 +454,14 @@ async function runStep(results, spec, fn, resultsPath = null) {
       status: "pass",
       durationMs,
       detail: "assertions succeeded",
-      evidence: evidence ?? null,
+      evidence,
     });
     process.stderr.write(`[journey] step ${spec.id} PASS (${durationMs}ms)\n`);
     if (resultsPath) await writeResults(results, resultsPath).catch(() => undefined);
     return true;
   } catch (err) {
     const durationMs = Date.now() - started;
-    const detail = err instanceof Error ? err.message : String(err);
+    const detail = redactSecrets(err instanceof Error ? err.message : String(err), runSecrets);
     recordStep(results, {
       id: spec.id,
       title: spec.title,
@@ -1186,13 +1191,13 @@ async function runSteps3To8({
       { action: "create_guest_link", sessionId: state.sessionA },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
-    if (guestRes.status !== 200 || !guestRes.json?.link?.id) {
+    rememberSecret(guestRes.json?.token);
+    if (guestRes.status !== 200 || !guestRes.json?.link?.linkId) {
       throw new Error(
         `create_guest_link failed in step 7 (${guestRes.status}): ${guestRes.text.slice(0, 300)}`
       );
     }
-    state.guestLinkId = guestRes.json.link.id;
-    if (guestRes.json.token) rememberSecret(guestRes.json.token);
+    state.guestLinkId = guestRes.json.link.linkId;
 
     const verdict = t42Step7Accepted({
       previewRewindStatus: previewRewind.status,
@@ -1401,12 +1406,12 @@ async function orgBRepeatAndCrossCheck({
       asOrgA
     ),
   ]);
-  const guestLink = (guestLinks.json?.links ?? []).find((row) => row?.id === state.guestLinkId);
+  const guestLink = (guestLinks.json?.links ?? []).find((row) => row?.linkId === state.guestLinkId);
   if (original.status !== 200) throw new Error(`org A's file is gone (${original.status})`);
   if (!connections.text.includes(state.connectionId)) {
     throw new Error("org A's connection is gone");
   }
-  if (!guestLink || guestLink.revokedAt) throw new Error("org A's guest link was revoked");
+  if (guestLink?.status !== "active") throw new Error("org A's guest link was revoked");
 
   // Also confirm Org B's memory search never returns Org A's note or unique word.
   const crossSearch = await request(
@@ -2708,6 +2713,7 @@ async function main() {
   }
 
   await runStep(results, byId["19"], async () => {
+    const rememberSecret = makeSecretTracker(secretsUsed);
     // Re-authenticate Org B so adding a model key satisfies fresh-sign-in rules reliably.
     if (state.orgB?.email && state.orgB?.password) {
       state.orgB.jar = await loginWithPassword(
@@ -2717,7 +2723,7 @@ async function main() {
       );
     }
     const orgBModelKey = `sk-journey-b-${randomBytes(12).toString("hex")}`;
-    secretsUsed.push(orgBModelKey);
+    rememberSecret(orgBModelKey);
     const addKeyRes = await jsonPost(
       `${defaultConsoleUrl}/api/managed/connections`,
       { action: "add_account", providerId: "openai", secret: orgBModelKey },
@@ -2779,7 +2785,7 @@ async function main() {
     const paired = await pairAndStartRunner({
       consoleUrl: defaultConsoleUrl,
       jar: state.orgB.jar,
-      rememberSecret: (value) => secretsUsed.push(String(value)),
+      rememberSecret,
       label: "journey-runner-local-only",
     });
     const coding = await jsonPost(
@@ -2811,7 +2817,7 @@ async function main() {
       defaultConsoleUrl,
       state.orgB.jar,
       "journey-b-openai",
-      (value) => secretsUsed.push(String(value)),
+      rememberSecret,
       { aiProvider: "openai" }
     );
     const recall = await mcpRecall(defaultGatewayUrl, markedKey.token, "local only page");
