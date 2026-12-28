@@ -299,3 +299,4 @@ export {
   type OrgAuditKeyReadResult,
   type SealedEncryptedAuditRecord,
 } from "./audit-crypto.js";
+export { trustedClientIpFromHeaders } from "./trusted-client-ip.js";

@@ -632,4 +632,47 @@ describe("attachMcpOAuthRoutes", () => {
       resetMcpOAuthRateLimitBucketsForTests();
     }
   });
+
+  it("counts one caller once, whatever X-Forwarded-For it sends", async () => {
+    const { resetMcpOAuthRateLimitBucketsForTests } = await import("./oauth-rate-limit.js");
+    const saved = { ...process.env };
+    process.env.CLAWQL_MCP_OAUTH_RATE_LIMIT_PER_MIN = "2";
+    const statuses = async (header: string, value: (i: number) => string): Promise<number[]> => {
+      resetMcpOAuthRateLimitBucketsForTests();
+      const out: number[] = [];
+      await withTestApp(async (baseUrl) => {
+        for (let i = 0; i < 5; i += 1) {
+          const res = await fetch(`${baseUrl}/oauth/token`, {
+            method: "POST",
+            headers: { [header]: value(i) },
+            body: new URLSearchParams({
+              grant_type: "client_credentials",
+              client_id: "cursor-desktop",
+            }),
+          });
+          out.push(res.status);
+        }
+      });
+      return out;
+    };
+    try {
+      delete process.env.CLAWQL_CLIENT_IP_SOURCE;
+      const limited = [200, 200, 429, 429, 429];
+      expect(await statuses("x-forwarded-for", (i) => `203.0.113.${i}`)).toEqual(limited);
+      expect(await statuses("cf-connecting-ip", (i) => `203.0.113.${i}`)).toEqual(limited);
+
+      // One trusted proxy: it appends the real peer last, and the caller invents the rest.
+      process.env.CLAWQL_CLIENT_IP_SOURCE = "xff:1";
+      expect(await statuses("x-forwarded-for", (i) => `203.0.113.${i}, 198.51.100.7`)).toEqual(
+        limited
+      );
+      // Two real callers behind that proxy do not share one allowance.
+      expect(await statuses("x-forwarded-for", (i) => `198.51.100.${i % 2 === 0 ? 7 : 8}`)).toEqual(
+        [200, 200, 200, 200, 429]
+      );
+    } finally {
+      process.env = saved;
+      resetMcpOAuthRateLimitBucketsForTests();
+    }
+  });
 });
