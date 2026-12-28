@@ -436,6 +436,15 @@ function resolveZipRelativePath(baseDir: string, target: string): string {
 }
 
 /**
+ * Lower-case A–Z only. `String.prototype.toLowerCase()` can change the length
+ * (Turkish "İ" becomes two UTF-16 units), so offsets found in its result do not
+ * point at the same place in the original XML.
+ */
+function asciiLowerCase(text: string): string {
+  return text.replace(/[A-Z]+/g, (run) => run.toLowerCase());
+}
+
+/**
  * Linear-time XML element block scanner (`<tag ...>...</tag>`).
  * Avoids quadratic regex backtracking when untrusted XML contains thousands of
  * unclosed opening tags with no matching closing tag.
@@ -446,7 +455,7 @@ function forEachXmlElementBlock(
   visit: (openAttrs: string, innerXml: string, fullXml: string) => boolean | void,
   checkDeadline?: () => void
 ): void {
-  const lower = xml.toLowerCase();
+  const lower = asciiLowerCase(xml);
   const openToken = `<${tagName.toLowerCase()}`;
   const closeToken = `</${tagName.toLowerCase()}>`;
   const openLen = openToken.length;
@@ -497,7 +506,7 @@ function replaceXmlElementBlocks(
   replacer: (fullXml: string) => string,
   checkDeadline?: () => void
 ): string {
-  const lower = xml.toLowerCase();
+  const lower = asciiLowerCase(xml);
   const openToken = `<${tagName.toLowerCase()}`;
   const closeToken = `</${tagName.toLowerCase()}>`;
   const openLen = openToken.length;
