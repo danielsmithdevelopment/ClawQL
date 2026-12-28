@@ -32,7 +32,12 @@ import {
   priceIdFromSubscription,
 } from "./apply-subscription-billing.js";
 import { applyBillingFromCheckoutSession } from "./checkout-session-apply.js";
-import { hasProcessedStripeEvent, markStripeEventProcessed } from "./webhook-event-store.js";
+import { recordWebhookMetric } from "clawql-api";
+import {
+  hasProcessedStripeEvent,
+  markStripeEventProcessed,
+  recordStripeWebhookFailure,
+} from "./webhook-event-store.js";
 
 export type StripeWebhookVerifyResult =
   { ok: true; event: Stripe.Event } | { ok: false; reason: string };
@@ -537,12 +542,28 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
         env?: NodeJS.ProcessEnv;
       }) =>
         Effect.gen(function* () {
-          const event = yield* verifySignature(input.payload, input.signature, input.secret);
-          return yield* processEvent(event, {
+          const runEnv = input.env ?? process.env;
+          const event = yield* verifySignature(input.payload, input.signature, input.secret).pipe(
+            Effect.tapError(() =>
+              Effect.sync(() =>
+                recordWebhookMetric({ provider: "stripe", outcome: "invalid_signature" })
+              )
+            )
+          );
+          const result = yield* processEvent(event, {
             tenantId: input.tenantId,
             correlationId: input.correlationId,
-            env: input.env,
-          });
+            env: runEnv,
+          }).pipe(
+            Effect.tapError(() =>
+              Effect.promise(async () => {
+                recordWebhookMetric({ provider: "stripe", outcome: "error" });
+                await recordStripeWebhookFailure(event.id, runEnv).catch(() => undefined);
+              })
+            )
+          );
+          recordWebhookMetric({ provider: "stripe", outcome: "ok" });
+          return result;
         });
 
       return StripeWebhookService.of({

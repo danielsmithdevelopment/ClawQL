@@ -2,7 +2,7 @@
  * Org-scoped local-inference registration under Dashboard/local-inference.json.
  * Never persists a tailnet auth key, prompt, or model completion text.
  */
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 
 import { isManagedConsole } from "@/lib/console-surface";
@@ -287,8 +287,11 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredLocal
   };
 }
 
-async function readStored(path: string): Promise<StoredLocalInference | null> {
-  const parsed = await readJsonObjectFile(path);
+async function readStored(
+  path: string,
+  env?: NodeJS.ProcessEnv
+): Promise<StoredLocalInference | null> {
+  const parsed = await readJsonObjectFile(path, env);
   if (!parsed) return null;
   return parseStored(path, parsed);
 }
@@ -308,9 +311,10 @@ export const loadLocalInferenceEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<StoredLocalInference, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* resolveLocalInferencePathEffect(input);
     const stored = yield* Effect.tryPromise({
-      try: () => readStored(path),
+      try: () => readStored(path, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return stored ?? EMPTY_LOCAL_INFERENCE;
@@ -322,14 +326,41 @@ export const saveLocalInferenceEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<StoredLocalInference, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* resolveLocalInferencePathEffect(input);
     const next: StoredLocalInference = { ...input.next, version: 1 };
     const payload = stripSecrets(next);
     yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, payload, { mode: 0o600 }),
+      try: () => writeJsonObjectFileAtomic(path, payload, { mode: 0o600, env }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return next;
+  });
+
+export const updateLocalInferenceEffect = (input: {
+  readonly orgId: string;
+  readonly change: (current: StoredLocalInference) => StoredLocalInference;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<StoredLocalInference, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const path = yield* resolveLocalInferencePathEffect(input);
+    return yield* Effect.tryPromise({
+      try: async () => {
+        let saved!: StoredLocalInference;
+        await updateJsonObject(
+          path,
+          (parsed) => {
+            const current = parsed ? parseStored(path, parsed) : EMPTY_LOCAL_INFERENCE;
+            saved = { ...input.change(current), version: 1 };
+            return stripSecrets(saved);
+          },
+          env
+        );
+        return saved;
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
   });
 
 export function withCompletedStep(

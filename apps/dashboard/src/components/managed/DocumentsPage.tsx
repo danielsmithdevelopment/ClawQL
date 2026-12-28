@@ -4,6 +4,11 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -385,12 +390,13 @@ export function DocumentsPage() {
         ) : null}
 
         {errorMessage ? (
-          <div
-            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900"
-            role="alert"
-          >
-            {errorMessage}
-          </div>
+          <PageErrorState
+            title="Could not complete document request"
+            detail={formatActionableError(errorMessage)}
+            nextStep="Check your connection and file format, then try again."
+            onRetry={() => void reloadNow()}
+            testId="documents-error"
+          />
         ) : null}
 
         {/* Search & filter controls */}
@@ -407,7 +413,7 @@ export function DocumentsPage() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search documents by name, type, or status…"
             aria-label="Search documents"
-            className="max-w-md bg-white"
+            className="min-h-11 max-w-md bg-white"
             data-testid="documents-search-input"
           />
           <select
@@ -417,7 +423,7 @@ export function DocumentsPage() {
               setStatusFilter(e.target.value);
             }}
             aria-label="Filter by status"
-            className="h-9 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-800"
+            className="min-h-11 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-800"
             data-testid="documents-status-filter"
           >
             <option value="all">All statuses</option>
@@ -440,9 +446,7 @@ export function DocumentsPage() {
 
         {/* Table / Empty state */}
         {loading ? (
-          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-            Loading documents…
-          </div>
+          <PageLoadingState label="Loading documents…" testId="documents-loading" />
         ) : data.documents.length === 0 ? (
           <div
             className="rounded-xl border border-slate-200 bg-white p-8 text-center"
@@ -530,14 +534,14 @@ export function DocumentsPage() {
                           <>
                             <Link
                               href={`/memory?note=${encodeURIComponent(doc.notePath)}&page=1`}
-                              className="rounded border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                              className="inline-flex min-h-11 items-center rounded border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-100"
                               data-testid="documents-open-link"
                             >
                               Open
                             </Link>
                             <Link
                               href={`/agent-chat?attachNote=${encodeURIComponent(doc.notePath)}&attachName=${encodeURIComponent(doc.name)}`}
-                              className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-900 hover:bg-sky-100"
+                              className="inline-flex min-h-11 items-center rounded border border-sky-200 bg-sky-50 px-3 text-xs font-medium text-sky-900 hover:bg-sky-100"
                               data-testid="documents-ask-link"
                             >
                               Ask about this

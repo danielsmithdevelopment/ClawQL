@@ -16,7 +16,7 @@ import { CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION, type SessionEnvelope } from "c
 describe("agent chat runner host (Track D2)", () => {
   it("formats remote and local fallback badges", () => {
     expect(formatAgentChatHostBadge({ runnerKind: "remote", hostLabel: "runner-host-1" })).toBe(
-      "Runner · runner-host-1"
+      "Computer · runner-host-1"
     );
     expect(
       formatAgentChatHostBadge({

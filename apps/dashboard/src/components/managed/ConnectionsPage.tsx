@@ -7,7 +7,13 @@ import { AddConnectionModal } from "@/components/managed/AddConnectionModal";
 import { CreateKeyModal } from "@/components/managed/CreateKeyModal";
 import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
+import { TabBar } from "@/components/managed/TabBar";
 import { Button } from "@/components/ui/button";
 import {
   fetchManagedConnections,
@@ -41,6 +47,7 @@ export function ConnectionsPage() {
   const [rotateAccountId, setRotateAccountId] = useState<string | null>(null);
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
   const [keysSource, setKeysSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [gatewayBase, setGatewayBase] = useState(PRODUCT_CLOUD_ORIGIN);
   const selected = useMemo(
     () => connections.find((c) => c.id === selectedId) ?? connections[0] ?? null,
@@ -49,19 +56,49 @@ export function ConnectionsPage() {
   const keyGroups = useMemo(() => buildKeyGroupMatrix({ keys, connections }), [keys, connections]);
 
   const reloadConnections = useCallback(() => {
+    setConnectionsSource("loading");
     return fetchManagedConnections()
       .then((res) => {
         const next = Array.isArray(res.connections) ? res.connections : [];
         setConnections(next);
         setConnectionsSource(res.source ?? "live");
+        setLoadError(null);
         setSelectedId((prev) => {
           if (prev && next.some((c) => c.id === prev)) return prev;
           return next[0]?.id ?? null;
         });
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         setConnections([]);
         setConnectionsSource("live");
+        setLoadError(
+          formatActionableError(
+            "Could not load connections.",
+            err,
+            "Check your connection and try again."
+          )
+        );
+      });
+  }, []);
+
+  const reloadKeys = useCallback(() => {
+    setKeysSource("loading");
+    return fetchManagedKeys()
+      .then((res) => {
+        setKeys(Array.isArray(res.keys) ? res.keys : []);
+        setKeysSource(res.source ?? "live");
+        setLoadError(null);
+      })
+      .catch((err: unknown) => {
+        setKeys([]);
+        setKeysSource("live");
+        setLoadError(
+          formatActionableError(
+            "Could not load API keys.",
+            err,
+            "Check your connection and try again."
+          )
+        );
       });
   }, []);
 
@@ -73,14 +110,41 @@ export function ConnectionsPage() {
         setKeys(Array.isArray(res.keys) ? res.keys : []);
         setKeysSource(res.source ?? "live");
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (cancelled) return;
         setKeys([]);
         setKeysSource("live");
+        setLoadError(
+          formatActionableError(
+            "Could not load API keys.",
+            err,
+            "Check your connection and try again."
+          )
+        );
       });
-    void reloadConnections().finally(() => {
-      /* source set inside */
-    });
+    void fetchManagedConnections()
+      .then((res) => {
+        if (cancelled) return;
+        const next = Array.isArray(res.connections) ? res.connections : [];
+        setConnections(next);
+        setConnectionsSource(res.source ?? "live");
+        setSelectedId((prev) => {
+          if (prev && next.some((c) => c.id === prev)) return prev;
+          return next[0]?.id ?? null;
+        });
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setConnections([]);
+        setConnectionsSource("live");
+        setLoadError(
+          formatActionableError(
+            "Could not load connections.",
+            err,
+            "Check your connection and try again."
+          )
+        );
+      });
     void fetchManagedGateway()
       .then((res) => {
         if (cancelled || !res?.base) return;
@@ -92,7 +156,7 @@ export function ConnectionsPage() {
     return () => {
       cancelled = true;
     };
-  }, [reloadConnections]);
+  }, []);
 
   return (
     <>
@@ -129,47 +193,53 @@ export function ConnectionsPage() {
         {tab === "keys" ? (
           <p className="mb-3 text-xs text-slate-500" data-testid="keys-data-source">
             Keys source:{" "}
-            {keysSource === "live"
-              ? "IssuedApiKeyStore ($CLAWQL_HOME)"
-              : "Demo fixture (local UI only)"}
+            {keysSource === "loading"
+              ? "…"
+              : keysSource === "live"
+                ? "Organization keys"
+                : "Sample data"}
           </p>
         ) : null}
         {tab === "connections" ? (
           <p className="mb-3 text-xs text-slate-500" data-testid="connections-data-source">
             Connections source:{" "}
-            {connectionsSource === "live"
-              ? "sources.json + pending proposals ($CLAWQL_HOME)"
-              : "Demo fixture — empty sources.json falls back here (local UI only)"}
+            {connectionsSource === "loading"
+              ? "…"
+              : connectionsSource === "live"
+                ? "Organization connections"
+                : "Sample data"}
           </p>
         ) : null}
 
-        <div className="mb-5 flex gap-4 border-b border-slate-200 text-sm">
-          {(
-            [
-              ["connections", `Connections ${connections.length}`],
-              ["keys", `Keys ${keys.length}`],
-              ["groups", `Key groups ${keyGroups.columns.length}`],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={cn(
-                "border-b-2 px-0.5 pb-2 font-medium transition-colors",
-                tab === id
-                  ? "border-slate-900 text-slate-900"
-                  : "border-transparent text-slate-500 hover:text-slate-800"
-              )}
-              data-testid={`connections-tab-${id}`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {loadError ? (
+          <PageErrorState
+            title="Could not load Connections & keys"
+            detail={loadError}
+            nextStep="Check your connection and try again, or sign in again if your session expired."
+            onRetry={() => {
+              void reloadConnections();
+              void reloadKeys();
+            }}
+            testId="connections-load-error"
+          />
+        ) : null}
+
+        <TabBar
+          testIdPrefix="connections-tab"
+          ariaLabel="Connections and keys sections"
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { id: "connections", label: "Connections", count: connections.length },
+            { id: "keys", label: "Keys", count: keys.length },
+            { id: "groups", label: "Key groups", count: keyGroups.columns.length },
+          ]}
+        />
 
         {tab === "connections" ? (
-          connections.length === 0 ? (
+          connectionsSource === "loading" ? (
+            <PageLoadingState label="Loading connections…" testId="connections-loading" />
+          ) : connections.length === 0 ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="connections-empty"
@@ -295,8 +365,14 @@ export function ConnectionsPage() {
                                   }
                                   void removeManagedConnectionAccount({ accountId: account.id })
                                     .then(() => reloadConnections())
-                                    .catch(() => {
-                                      /* keep list; user can retry */
+                                    .catch((err: unknown) => {
+                                      setLoadError(
+                                        formatActionableError(
+                                          "Could not remove account.",
+                                          err,
+                                          "Sign in again if prompted and try again."
+                                        )
+                                      );
                                     });
                                 }}
                               >
@@ -370,7 +446,9 @@ export function ConnectionsPage() {
         ) : null}
 
         {tab === "keys" ? (
-          keys.length === 0 ? (
+          keysSource === "loading" ? (
+            <PageLoadingState label="Loading API keys…" testId="keys-loading" />
+          ) : keys.length === 0 ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="keys-empty"
@@ -522,7 +600,7 @@ function KeyGroupsMatrix({
         className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
         data-testid="key-groups-empty"
       >
-        No key groups yet. Groups appear from the teamId on issued keys.
+        No key groups yet. Groups appear when issued keys are assigned to a team.
       </p>
     );
   }

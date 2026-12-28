@@ -8,7 +8,7 @@ import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import type { AgentLaunch } from "@/lib/managed/live/agent-chat-inventory";
@@ -137,8 +137,7 @@ export const resolveAgentChatAcpHatchPathEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
-async function readHatch(path: string): Promise<HatchFile> {
-  const parsed = await readJsonObjectFile(path);
+function parseHatch(parsed: Record<string, unknown> | null, path: string): HatchFile {
   if (!parsed) return emptyHatch();
   if (parsed.version !== AGENT_CHAT_ACP_HATCH_VERSION || !Array.isArray(parsed.agents)) {
     throw new Error(`corrupt ACP agent registry: ${path}`);
@@ -151,8 +150,8 @@ async function readHatch(path: string): Promise<HatchFile> {
   };
 }
 
-async function writeHatch(path: string, file: HatchFile): Promise<void> {
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+async function readHatch(path: string, env: NodeJS.ProcessEnv): Promise<HatchFile> {
+  return parseHatch(await readJsonObjectFile(path, env), path);
 }
 
 async function findExecutable(name: string, pathEnv: string): Promise<string | null> {
@@ -202,7 +201,7 @@ export const listAgentChatRegisteredAcpAgentsEffect = (input: {
     if (!input.orgId?.trim()) return [];
     const path = yield* resolveAgentChatAcpHatchPathEffect(input);
     const file = yield* Effect.tryPromise({
-      try: () => readHatch(path),
+      try: () => readHatch(path, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (isHostedExecutionBlocked(env)) {
@@ -248,14 +247,6 @@ export const registerAgentChatAcpAgentEffect = (input: {
       orgId: input.orgId,
       env,
     });
-    const file = yield* Effect.tryPromise({
-      try: () => readHatch(path),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    const duplicate = file.agents.find((row) => row.name.toLowerCase() === name.toLowerCase());
-    if (duplicate) {
-      return yield* Effect.fail(new Error("An ACP agent with that name is already registered."));
-    }
     const created: AgentChatRegisteredAcpAgent = {
       id: newAgentId(),
       name,
@@ -265,7 +256,24 @@ export const registerAgentChatAcpAgentEffect = (input: {
       addedAt: new Date().toISOString(),
     };
     yield* Effect.tryPromise({
-      try: () => writeHatch(path, { ...file, agents: [...file.agents, created] }),
+      try: () =>
+        updateJsonObject(
+          path,
+          (current) => {
+            const file = parseHatch(current, path);
+            const duplicate = file.agents.find(
+              (row) => row.name.toLowerCase() === name.toLowerCase()
+            );
+            if (duplicate) {
+              throw new Error("An ACP agent with that name is already registered.");
+            }
+            return { ...file, agents: [...file.agents, created] } as unknown as Record<
+              string,
+              unknown
+            >;
+          },
+          env
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     yield* appendManagedAuditRuntimeEffect(

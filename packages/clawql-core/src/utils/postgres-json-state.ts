@@ -9,8 +9,11 @@
  * system role. A query made for an org never returns those rows.
  */
 
+import { createHmac } from "node:crypto";
+import { access } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Context, Data, Effect, Layer } from "effect";
 import pg from "pg";
 
@@ -223,6 +226,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/support-impersonation.json",
   "Dashboard/managed-audit-runtime.json",
   "Dashboard/local-inference.json",
+  "Dashboard/onboarding-dismissed.json",
   "Dashboard/passkey-recovery.json",
   "Dashboard/webauthn-credentials.json",
   "Dashboard/chats/index.json",
@@ -257,6 +261,7 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^network\/registry\/orgs\/[^/]+\/gateways\.json$/.test(rel)) return true;
   if (/^Dashboard\/runner-channel\/[^/]+\/(commands|events-cursor)\.json$/.test(rel)) return true;
   if (/^Dashboard\/runner-channel-watch\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/runner-pending-org-wipe\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-partials\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-cloud-turn\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-control-results\/[^/]+\.json$/.test(rel)) return true;
@@ -266,6 +271,7 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^Dashboard\/agent-chat-terminal-cleanup-index\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-chat-previews\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/agent-sessions\/[^/]+\.json$/.test(rel)) return true;
+  if (/^Dashboard\/console-sessions\/[^/]+\.json$/.test(rel)) return true;
   if (/^Dashboard\/org-exports\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/org-credits\.json$/.test(rel)) return true;
   if (/^Payments\/credits-balances\/[^/]+\.json$/.test(rel)) return true;
@@ -372,13 +378,21 @@ async function runStatePromise<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const STATE_POOL_MAX = 8;
+const DEFAULT_STATE_POOL_MAX = 16;
 const STATE_CONNECTION_TIMEOUT_MS = 5_000;
 
-function makePool(url: string): PgPool {
+function resolveStatePoolMax(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number.parseInt(env.CLAWQL_STATE_PG_POOL_MAX?.trim() ?? "", 10);
+  if (Number.isFinite(raw) && raw >= 4) {
+    return Math.min(100, raw);
+  }
+  return DEFAULT_STATE_POOL_MAX;
+}
+
+function makePool(url: string, env: NodeJS.ProcessEnv = process.env): PgPool {
   const next = new Pool({
     connectionString: url,
-    max: STATE_POOL_MAX,
+    max: resolveStatePoolMax(env),
     connectionTimeoutMillis: STATE_CONNECTION_TIMEOUT_MS,
   });
   next.on("error", () => {
@@ -395,7 +409,7 @@ function getPool(env: NodeJS.ProcessEnv = process.env): PgPool {
     });
   }
   if (!pool || poolUrl !== url) {
-    pool = makePool(url);
+    pool = makePool(url, env);
     poolUrl = url;
     schemaReady = false;
   }
@@ -411,7 +425,7 @@ function getSystemPool(env: NodeJS.ProcessEnv = process.env): PgPool {
     });
   }
   if (!systemPool || systemPoolUrl !== url) {
-    systemPool = makePool(url);
+    systemPool = makePool(url, env);
     systemPoolUrl = url;
   }
   return systemPool;
@@ -709,7 +723,7 @@ CREATE INDEX IF NOT EXISTS idx_clawql_erasure_tombstones_erased_at
   ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} (home, erased_at);
 
 REVOKE ALL ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} FROM PUBLIC;
-GRANT SELECT, INSERT, UPDATE ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} TO ${CLAWQL_STATE_SYSTEM_ROLE};
+GRANT SELECT, INSERT, UPDATE, DELETE ON ${CLAWQL_ERASURE_TOMBSTONES_TABLE} TO ${CLAWQL_STATE_SYSTEM_ROLE};
 
 DO $$
 BEGIN
@@ -997,6 +1011,23 @@ async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
       reason: "CLAWQL_STATE_DATABASE_URL login role must not be a superuser or BYPASSRLS role",
     });
   }
+}
+
+const LOGIN_ROLE_VERIFY_TTL_MS = 30_000;
+const verifiedLoginRoles = new Map<string, number>();
+
+async function assertLoginCannotOwnOrAssumeSystemCached(
+  client: PgClient,
+  kind: "app" | "system",
+  url: string
+): Promise<void> {
+  const key = `${kind}:${url}`;
+  const verifiedAt = verifiedLoginRoles.get(key);
+  if (verifiedAt !== undefined && Date.now() - verifiedAt < LOGIN_ROLE_VERIFY_TTL_MS) {
+    return;
+  }
+  await assertLoginCannotOwnOrAssumeSystem(client, kind);
+  verifiedLoginRoles.set(key, Date.now());
 }
 
 async function assertLoginCannotOwnOrAssumeSystem(
@@ -1346,9 +1377,11 @@ async function withRoleTransaction<T>(
   let client: PgClient | undefined;
   try {
     await ensureSchema(env);
+    const kind = orgId ? "app" : "system";
     const p = orgId ? getPool(env) : getSystemPool(env);
+    const activeUrl = orgId ? (poolUrl ?? "") : (systemPoolUrl ?? "");
     client = await p.connect();
-    await assertLoginCannotOwnOrAssumeSystem(client, orgId ? "app" : "system");
+    await assertLoginCannotOwnOrAssumeSystemCached(client, kind, activeUrl);
     await client.query("BEGIN");
     if (orgId) {
       await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_TENANT_ROLE}`);
@@ -1888,6 +1921,7 @@ export async function queryStateAsRoleForTests(input: {
 }
 
 export async function resetStatePostgresPoolForTests(): Promise<void> {
+  verifiedLoginRoles.clear();
   if (pool) {
     await pool.end().catch(() => undefined);
     pool = null;
@@ -2151,11 +2185,89 @@ export type PostgresSystemOrgScrubResult = {
   readonly rowsScrubbed: number;
 };
 
+function stripScheduledComputerLabelsInPlace(rawList: unknown): {
+  readonly list: unknown;
+  readonly changed: boolean;
+} {
+  if (!Array.isArray(rawList)) return { list: rawList, changed: false };
+  let changed = false;
+  const next = rawList.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+    if (!("label" in entry)) return entry;
+    changed = true;
+    const { label: _dropLabel, ...rest } = entry as Record<string, unknown>;
+    return rest;
+  });
+  return { list: next, changed };
+}
+
+function scrubCompletedDeletionJobRecord(
+  rawJob: unknown,
+  orgId: string,
+  idLower: string
+): { readonly job: unknown; readonly changed: boolean } {
+  if (!rawJob || typeof rawJob !== "object" || Array.isArray(rawJob)) {
+    return { job: rawJob, changed: false };
+  }
+  const job = rawJob as Record<string, unknown>;
+  if (job.status !== "completed") return { job: rawJob, changed: false };
+
+  const orgIds = Array.isArray(job.orgIds)
+    ? job.orgIds.filter((v): v is string => typeof v === "string")
+    : [];
+  const matchesTargetOrg = orgIds.some((o) => o === orgId || o.trim().toLowerCase() === idLower);
+
+  // Strip computer labels from ALL already-saved completed jobs (legacy cleanup),
+  // and strip Stripe/Supabase/email PII for the target erased org.
+  let changed = false;
+  const nextJob: Record<string, unknown> = { ...job };
+
+  if (job.steps && typeof job.steps === "object" && !Array.isArray(job.steps)) {
+    const steps = { ...(job.steps as Record<string, unknown>) };
+    const runners = steps.runners;
+    if (runners && typeof runners === "object" && !Array.isArray(runners)) {
+      const runnersRec = runners as Record<string, unknown>;
+      const stripped = stripScheduledComputerLabelsInPlace(runnersRec.scheduledComputers);
+      if (stripped.changed) {
+        steps.runners = { ...runnersRec, scheduledComputers: stripped.list };
+        nextJob.steps = steps;
+        changed = true;
+      }
+    }
+  }
+  if ("scheduledComputers" in job) {
+    const strippedTop = stripScheduledComputerLabelsInPlace(job.scheduledComputers);
+    if (strippedTop.changed) {
+      nextJob.scheduledComputers = strippedTop.list;
+      changed = true;
+    }
+  }
+
+  if (matchesTargetOrg) {
+    const hasStripe = Array.isArray(job.stripeCustomerIds) && job.stripeCustomerIds.length > 0;
+    const hasSub = Array.isArray(job.supabaseSubjects) && job.supabaseSubjects.length > 0;
+    const hasEmail = "email" in job || "emails" in job || "userEmail" in job;
+    if (hasStripe || hasSub || hasEmail) {
+      delete nextJob.email;
+      delete nextJob.emails;
+      delete nextJob.userEmail;
+      nextJob.stripeCustomerIds = [];
+      nextJob.supabaseSubjects = [];
+      changed = true;
+    }
+  }
+
+  return { job: changed ? nextJob : rawJob, changed };
+}
+
 /**
  * Remove org-specific system rows and scrub references to an erased org from
  * shared system JSON stores (`Payments/org-credits.json`, `Auth/identities.json`,
- * `Auth/issued-api-key-orgs.json`) using `clawql_state_system`.
- * Never touches `clawql_audit_chain`.
+ * `Auth/issued-api-key-orgs.json`, `Dashboard/agent-chat-automation-index.json`,
+ * `Payments/org-team-invites.json`, `Payments/usage.json`,
+ * `Payments/cancelled-org-reminder-claims.json`, `Auth/account-deletion-jobs.json`,
+ * and legacy `label` fields on `Dashboard/runner-pending-org-wipe/*`) using
+ * `clawql_state_system`. Never touches `clawql_audit_chain`.
  */
 export async function scrubPostgresSystemStateForErasedOrg(
   orgId: string,
@@ -2186,6 +2298,8 @@ export async function scrubPostgresSystemStateForErasedOrg(
         `agents/registry/orgs/${escapeLikePattern(idLower)}/%`,
         `network/registry/orgs/${escapeLikePattern(id)}/%`,
         `network/registry/orgs/${escapeLikePattern(idLower)}/%`,
+        `idp-archive/${escapeLikePattern(id)}/%`,
+        `idp-archive/${escapeLikePattern(idLower)}/%`,
       ])
     );
 
@@ -2216,6 +2330,17 @@ export async function scrubPostgresSystemStateForErasedOrg(
         [homeKey, idLower]
       );
       rowsDeleted += deletedTerminalCleanupIndex.rowCount ?? 0;
+
+      // System-level runner command expiry watch rows (`org_id IS NULL`) carrying `body->>'orgId'`.
+      const deletedRunnerChannelWatch = await client.query(
+        `DELETE FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1
+           AND org_id IS NULL
+           AND path LIKE 'Dashboard/runner-channel-watch/%'
+           AND lower(COALESCE(body->>'orgId', '')) = $2`,
+        [homeKey, idLower]
+      );
+      rowsDeleted += deletedRunnerChannelWatch.rowCount ?? 0;
 
       let rowsScrubbed = 0;
 
@@ -2332,6 +2457,206 @@ export async function scrubPostgresSystemStateForErasedOrg(
           }
         }
       }
+
+      // 4. Dashboard/agent-chat-automation-index.json
+      const automationIdxRes = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = 'Dashboard/agent-chat-automation-index.json'`,
+        [homeKey]
+      );
+      if (automationIdxRes.rows[0]) {
+        const body = parseBody(
+          "Dashboard/agent-chat-automation-index.json",
+          automationIdxRes.rows[0].body
+        );
+        if (Array.isArray(body.entries)) {
+          const nextEntries = body.entries.filter((entry) => {
+            if (!entry || typeof entry !== "object" || Array.isArray(entry)) return true;
+            const recOrg =
+              typeof (entry as { orgId?: unknown }).orgId === "string"
+                ? (entry as { orgId: string }).orgId.trim().toLowerCase()
+                : "";
+            return recOrg !== idLower;
+          });
+          if (nextEntries.length !== body.entries.length) {
+            const nextBody = { ...body, entries: nextEntries };
+            await client.query(
+              `UPDATE ${CLAWQL_STATE_TABLE}
+               SET body = $2::jsonb, version = version + 1, updated_at = now()
+               WHERE home = $1 AND org_id IS NULL AND path = 'Dashboard/agent-chat-automation-index.json'`,
+              [homeKey, JSON.stringify(nextBody)]
+            );
+            rowsScrubbed += 1;
+          }
+        }
+      }
+
+      // 5. Payments/org-team-invites.json (remove pending/historical invitee emails for erased org)
+      const invitesRes = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = 'Payments/org-team-invites.json'`,
+        [homeKey]
+      );
+      if (invitesRes.rows[0]) {
+        const body = parseBody("Payments/org-team-invites.json", invitesRes.rows[0].body);
+        const invites = body.invites;
+        if (invites && typeof invites === "object" && !Array.isArray(invites)) {
+          const nextInvites: Record<string, unknown> = {};
+          let changed = false;
+          for (const [inviteKey, val] of Object.entries(invites as Record<string, unknown>)) {
+            const recOrg =
+              val &&
+              typeof val === "object" &&
+              !Array.isArray(val) &&
+              typeof (val as { orgId?: unknown }).orgId === "string"
+                ? (val as { orgId: string }).orgId.trim().toLowerCase()
+                : "";
+            if (recOrg === idLower) {
+              changed = true;
+            } else {
+              nextInvites[inviteKey] = val;
+            }
+          }
+          if (changed) {
+            const nextBody = { ...body, invites: nextInvites };
+            await client.query(
+              `UPDATE ${CLAWQL_STATE_TABLE}
+               SET body = $2::jsonb, version = version + 1, updated_at = now()
+               WHERE home = $1 AND org_id IS NULL AND path = 'Payments/org-team-invites.json'`,
+              [homeKey, JSON.stringify(nextBody)]
+            );
+            rowsScrubbed += 1;
+          }
+        }
+      }
+
+      // 6. Payments/usage.json (remove erased org's usage records & memoryStoredMb entry)
+      const usageRes = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = 'Payments/usage.json'`,
+        [homeKey]
+      );
+      if (usageRes.rows[0]) {
+        const body = parseBody("Payments/usage.json", usageRes.rows[0].body);
+        let changed = false;
+        const nextBody: Record<string, unknown> = { ...body };
+        if (Array.isArray(body.records)) {
+          const nextRecords = body.records.filter((rec) => {
+            if (!rec || typeof rec !== "object" || Array.isArray(rec)) return true;
+            const tenant =
+              typeof (rec as { tenantId?: unknown }).tenantId === "string"
+                ? (rec as { tenantId: string }).tenantId.trim().toLowerCase()
+                : "";
+            return tenant !== idLower;
+          });
+          if (nextRecords.length !== body.records.length) {
+            nextBody.records = nextRecords;
+            changed = true;
+          }
+        }
+        if (
+          body.memoryStoredMb &&
+          typeof body.memoryStoredMb === "object" &&
+          !Array.isArray(body.memoryStoredMb)
+        ) {
+          const nextMem: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(body.memoryStoredMb as Record<string, unknown>)) {
+            if (k === id || k.trim().toLowerCase() === idLower) {
+              changed = true;
+            } else {
+              nextMem[k] = v;
+            }
+          }
+          if (changed) {
+            nextBody.memoryStoredMb = nextMem;
+          }
+        }
+        if (changed) {
+          await client.query(
+            `UPDATE ${CLAWQL_STATE_TABLE}
+             SET body = $2::jsonb, version = version + 1, updated_at = now()
+             WHERE home = $1 AND org_id IS NULL AND path = 'Payments/usage.json'`,
+            [homeKey, JSON.stringify(nextBody)]
+          );
+          rowsScrubbed += 1;
+        }
+      }
+
+      // 7. Payments/cancelled-org-reminder-claims.json
+      const reminderClaimsRes = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = 'Payments/cancelled-org-reminder-claims.json'`,
+        [homeKey]
+      );
+      if (reminderClaimsRes.rows[0]) {
+        const body = parseBody(
+          "Payments/cancelled-org-reminder-claims.json",
+          reminderClaimsRes.rows[0].body
+        );
+        const claims = body.claims;
+        if (claims && typeof claims === "object" && !Array.isArray(claims)) {
+          const nextClaims: Record<string, unknown> = {};
+          let changed = false;
+          const keyPrefix = `${idLower}:`;
+          for (const [k, v] of Object.entries(claims as Record<string, unknown>)) {
+            if (k.trim().toLowerCase().startsWith(keyPrefix)) {
+              changed = true;
+            } else {
+              nextClaims[k] = v;
+            }
+          }
+          if (changed) {
+            const nextBody = { ...body, claims: nextClaims };
+            await client.query(
+              `UPDATE ${CLAWQL_STATE_TABLE}
+               SET body = $2::jsonb, version = version + 1, updated_at = now()
+               WHERE home = $1 AND org_id IS NULL AND path = 'Payments/cancelled-org-reminder-claims.json'`,
+              [homeKey, JSON.stringify(nextBody)]
+            );
+            rowsScrubbed += 1;
+          }
+        }
+      }
+
+      // 8. Auth/account-deletion-jobs.json — scrub PII and computer labels on completed jobs
+      const deletionJobsRes = await client.query<{ body: unknown }>(
+        `SELECT body FROM ${CLAWQL_STATE_TABLE}
+         WHERE home = $1 AND org_id IS NULL AND path = 'Auth/account-deletion-jobs.json'`,
+        [homeKey]
+      );
+      if (deletionJobsRes.rows[0]) {
+        const body = parseBody("Auth/account-deletion-jobs.json", deletionJobsRes.rows[0].body);
+        if (Array.isArray(body.jobs)) {
+          let changed = false;
+          const nextJobs = body.jobs.map((rawJob) => {
+            const scrubbed = scrubCompletedDeletionJobRecord(rawJob, id, idLower);
+            if (scrubbed.changed) changed = true;
+            return scrubbed.job;
+          });
+          if (changed) {
+            const nextBody = { ...body, jobs: nextJobs };
+            await client.query(
+              `UPDATE ${CLAWQL_STATE_TABLE}
+               SET body = $2::jsonb, version = version + 1, updated_at = now()
+               WHERE home = $1 AND org_id IS NULL AND path = 'Auth/account-deletion-jobs.json'`,
+              [homeKey, JSON.stringify(nextBody)]
+            );
+            rowsScrubbed += 1;
+          }
+        }
+      }
+
+      // 9. Dashboard/runner-pending-org-wipe/* — strip any legacy `label` from already-saved records
+      const scrubbedPendingWipes = await client.query(
+        `UPDATE ${CLAWQL_STATE_TABLE}
+         SET body = body - 'label', version = version + 1, updated_at = now()
+         WHERE home = $1
+           AND org_id IS NULL
+           AND path LIKE 'Dashboard/runner-pending-org-wipe/%'
+           AND (body ? 'label')`,
+        [homeKey]
+      );
+      rowsScrubbed += scrubbedPendingWipes.rowCount ?? 0;
 
       return { rowsDeleted, rowsScrubbed };
     });
@@ -2508,6 +2833,76 @@ export type PostgresRateLimitConsumeResult = {
 
 let rateLimitConsumeCount = 0;
 const RATE_LIMIT_OPPORTUNISTIC_PRUNE_EVERY = 64;
+const DEV_FALLBACK_RATE_LIMIT_HMAC_SECRET = "clawql-dev-rate-limit-hmac-fallback-v1";
+const MIN_RATE_LIMIT_HMAC_SECRET_LENGTH = 32;
+const PLACEHOLDER_HMAC_SECRET_RE =
+  /^(?:changeme|change-me|placeholder|replace-me|replace_me|your-secret|example-secret|todo|fixme)(?:[-_:\s].*)?$/i;
+
+function isRateLimitEnvTruthy(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const v = raw.trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+function isHostedRateLimitEnv(env: NodeJS.ProcessEnv): boolean {
+  if (isRateLimitEnvTruthy(env.CLAWQL_MANAGED_MULTI_TENANT)) return true;
+  const isProd = (env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+  if (!isProd) return false;
+  return (
+    isRateLimitEnvTruthy(env.CLAWQL_MANAGED_HOSTING) ||
+    isRateLimitEnvTruthy(env.CLAWQL_HOSTED_MODE) ||
+    Boolean(stateDatabaseUrl(env) && stateSystemDatabaseUrl(env))
+  );
+}
+
+/**
+ * Resolve the dedicated server HMAC secret (`CLAWQL_RATE_LIMIT_HMAC_SECRET`) used
+ * to hash sensitive rate-limit bucket keys (emails, IPs, and `(email, IP)` pairs)
+ * before storage in `clawql_rate_limits`.
+ *
+ * In hosted mode (`CLAWQL_MANAGED_MULTI_TENANT=1` or hosted production), ONLY
+ * `CLAWQL_RATE_LIMIT_HMAC_SECRET` is accepted (minimum 32 chars, non-placeholder) —
+ * connection secrets, session secrets, and Supabase JWT secrets are NEVER reused.
+ */
+export function resolveRateLimitHmacSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const secret = env.CLAWQL_RATE_LIMIT_HMAC_SECRET?.trim() ?? "";
+  if (isHostedRateLimitEnv(env)) {
+    if (!secret) {
+      throw new Error(
+        "CLAWQL_RATE_LIMIT_HMAC_SECRET is required in hosted mode for keyed HMAC rate-limit bucket keys (never reuse CLAWQL_CONNECTION_SECRETS_KEY, CLAWQL_SESSION_SECRET, or CLAWQL_SUPABASE_JWT_SECRET)"
+      );
+    }
+    if (secret.length < MIN_RATE_LIMIT_HMAC_SECRET_LENGTH) {
+      throw new Error(
+        `CLAWQL_RATE_LIMIT_HMAC_SECRET must be at least ${MIN_RATE_LIMIT_HMAC_SECRET_LENGTH} characters in hosted mode`
+      );
+    }
+    if (PLACEHOLDER_HMAC_SECRET_RE.test(secret)) {
+      throw new Error(
+        "CLAWQL_RATE_LIMIT_HMAC_SECRET must not be a placeholder value in hosted mode"
+      );
+    }
+    return secret;
+  }
+  return secret || DEV_FALLBACK_RATE_LIMIT_HMAC_SECRET;
+}
+
+/**
+ * Compute a keyed HMAC-SHA256 digest (`hmac_v1:<64-hex>`) for sensitive rate-limit
+ * bucket keys so plaintext emails and IP addresses are never written to `clawql_rate_limits`.
+ */
+export function hashRateLimitBucketKey(
+  rawKey: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const normalized = rawKey.trim();
+  if (!normalized) {
+    throw new Error("rate limit bucketKey is required for HMAC hashing");
+  }
+  const secret = resolveRateLimitHmacSecret(env);
+  const digest = createHmac("sha256", secret).update(normalized, "utf8").digest("hex");
+  return `hmac_v1:${digest}`;
+}
 
 /**
  * Atomically increment one per-key fixed-window bucket in `clawql_rate_limits`
@@ -2631,6 +3026,66 @@ export async function pruneExpiredPostgresRateLimits(input?: {
   });
 }
 
+export type PostgresRateLimitReadResult = {
+  readonly count: number;
+  readonly windowStartMs: number;
+  readonly expiresAtMs: number;
+};
+
+/**
+ * Read a single per-key bucket in `clawql_rate_limits` without incrementing it.
+ * Returns `null` when absent or already expired at `nowMs`.
+ */
+export async function readPostgresRateLimit(input: {
+  readonly scope: string;
+  readonly bucketKey: string;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PostgresRateLimitReadResult | null> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const scope = input.scope.trim();
+    const bucketKey = input.bucketKey.trim();
+    if (!scope || !bucketKey) {
+      throw new StateDatabaseError({ reason: "rate limit scope and bucketKey are required" });
+    }
+    const nowMs = Math.floor(input.nowMs ?? Date.now());
+    return withRoleTransaction(env, null, async (client) => {
+      const result = await client.query<{
+        count: number;
+        window_start_ms: string;
+        expires_at_ms: string;
+      }>(
+        `SELECT count, window_start_ms, expires_at_ms
+         FROM ${CLAWQL_RATE_LIMITS_TABLE}
+         WHERE home = $1 AND scope = $2 AND bucket_key = $3 AND expires_at_ms > $4::bigint`,
+        [homeKey, scope, bucketKey, String(nowMs)]
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        count: Number(row.count),
+        windowStartMs: Number(row.window_start_ms),
+        expiresAtMs: Number(row.expires_at_ms),
+      };
+    });
+  });
+}
+
+export function readPostgresRateLimitEffect(input: {
+  readonly scope: string;
+  readonly bucketKey: string;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<PostgresRateLimitReadResult | null, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => readPostgresRateLimit(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "rate-limit-read"),
+  });
+}
+
 export function consumePostgresRateLimitEffect(
   input: PostgresRateLimitConsumeInput
 ): Effect.Effect<PostgresRateLimitConsumeResult, StateDatabaseError> {
@@ -2644,9 +3099,20 @@ export function consumePostgresRateLimitEffect(
 export class RateLimitStoreService extends Context.Service<
   RateLimitStoreService,
   {
+    readonly read: (input: {
+      readonly scope: string;
+      readonly bucketKey: string;
+      readonly nowMs?: number;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => Effect.Effect<PostgresRateLimitReadResult | null, StateDatabaseError>;
     readonly consume: (
       input: PostgresRateLimitConsumeInput
     ) => Effect.Effect<PostgresRateLimitConsumeResult, StateDatabaseError>;
+    readonly reset: (input: {
+      readonly scope: string;
+      readonly bucketKey: string;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => Effect.Effect<void, StateDatabaseError>;
     readonly pruneExpired: (input?: {
       readonly nowMs?: number;
       readonly env?: NodeJS.ProcessEnv;
@@ -2655,7 +3121,14 @@ export class RateLimitStoreService extends Context.Service<
 >()("clawql/RateLimitStoreService") {}
 
 export const RateLimitStoreLive = Layer.succeed(RateLimitStoreService, {
+  read: readPostgresRateLimitEffect,
   consume: consumePostgresRateLimitEffect,
+  reset: (input) =>
+    Effect.tryPromise({
+      try: () => resetPostgresRateLimitKey(input),
+      catch: (cause) =>
+        cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "rate-limit-reset"),
+    }),
   pruneExpired: (input) =>
     Effect.tryPromise({
       try: () => pruneExpiredPostgresRateLimits(input),
@@ -2833,6 +3306,167 @@ export function listPostgresErasureTombstonesEffect(
     try: () => listPostgresErasureTombstones(env),
     catch: (cause) =>
       cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "erasure-tombstone-list"),
+  });
+}
+
+/**
+ * Prune expired erasure tombstones (`erased_at < olderThanIso`) from
+ * `clawql_erasure_tombstones` using the `clawql_state_system` role (T35 Decision 10).
+ * Never touches tombstones whose `erased_at >= olderThanIso`.
+ */
+export async function prunePostgresErasureTombstones(
+  olderThanIso: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<number> {
+  return runStatePromise(async () => {
+    const homeKey = resolveStateNamespace(env);
+    return withRoleTransaction(env, null, async (client) => {
+      const result = await client.query(
+        `DELETE FROM ${CLAWQL_ERASURE_TOMBSTONES_TABLE}
+         WHERE home = $1 AND erased_at < $2::timestamptz`,
+        [homeKey, olderThanIso]
+      );
+      return result.rowCount ?? 0;
+    });
+  });
+}
+
+export function prunePostgresErasureTombstonesEffect(
+  olderThanIso: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<number, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => prunePostgresErasureTombstones(olderThanIso, env),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "erasure-tombstone-prune"),
+  });
+}
+
+export type PendingExecutionsOrgDeleteResult = {
+  readonly postgresDeleted: number;
+  readonly sqliteDeleted: number;
+};
+
+type SqliteSyncDb = {
+  prepare(sql: string): {
+    get(...params: unknown[]): unknown;
+    run(...params: unknown[]): { changes?: number | bigint } | undefined;
+  };
+  close(): void;
+};
+
+function openSqliteSyncIfAvailable(dbPath: string): SqliteSyncDb | null {
+  try {
+    const req = createRequire(import.meta.url);
+    const mod = req("node:sqlite") as { DatabaseSync: new (path: string) => SqliteSyncDb };
+    return new mod.DatabaseSync(dbPath);
+  } catch {
+    try {
+      const req = createRequire(import.meta.url);
+      const mod = req("sqlite") as { DatabaseSync: new (path: string) => SqliteSyncDb };
+      return new mod.DatabaseSync(dbPath);
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * Delete all `pending_executions` rows belonging to an erased organization
+ * across both Postgres (`CLAWQL_PENDING_DATABASE_URL` and/or `CLAWQL_STATE_DATABASE_URL`)
+ * and SQLite (`$CLAWQL_HOME/pending-executions.sqlite`).
+ */
+export async function deletePendingExecutionsForOrg(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PendingExecutionsOrgDeleteResult> {
+  const env = input.env ?? process.env;
+  const id = input.orgId.trim();
+  if (!orgIdLooksValid(id)) {
+    throw new StateDatabaseError({
+      reason: `invalid org id for pending_executions delete: ${input.orgId}`,
+    });
+  }
+  const idLower = id.toLowerCase();
+  let postgresDeleted = 0;
+  let sqliteDeleted = 0;
+
+  const pgUrls = Array.from(
+    new Set(
+      [env.CLAWQL_PENDING_DATABASE_URL?.trim(), env.CLAWQL_STATE_DATABASE_URL?.trim()].filter(
+        (u): u is string => Boolean(u)
+      )
+    )
+  );
+  for (const url of pgUrls) {
+    const tempPool = new Pool({ connectionString: url, max: 2 });
+    try {
+      const existsRes = await tempPool.query<{ exists: boolean }>(
+        `SELECT to_regclass('public.pending_executions') IS NOT NULL AS exists`
+      );
+      if (existsRes.rows[0]?.exists) {
+        const deleted = await tempPool.query(
+          `DELETE FROM pending_executions WHERE org_id = $1 OR lower(org_id) = $2`,
+          [id, idLower]
+        );
+        postgresDeleted += deleted.rowCount ?? 0;
+      }
+    } catch (cause) {
+      // If pending_executions only lives on CLAWQL_PENDING_DATABASE_URL and the state DB role
+      // lacks access to an unrelated table, only fail closed for the explicit pending DB URL.
+      if (url === env.CLAWQL_PENDING_DATABASE_URL?.trim()) {
+        throw wrapDbError(cause, "pending-executions-org-delete");
+      }
+      const code =
+        cause && typeof cause === "object" && "code" in cause
+          ? String((cause as { code?: unknown }).code ?? "")
+          : "";
+      if (code !== "42501" && code !== "42P01") {
+        throw wrapDbError(cause, "pending-executions-org-delete");
+      }
+    } finally {
+      await tempPool.end().catch(() => undefined);
+    }
+  }
+
+  const sqlitePath = join(resolveStateHome(env), "pending-executions.sqlite");
+  const sqliteExists = await access(sqlitePath)
+    .then(() => true)
+    .catch(() => false);
+  if (sqliteExists) {
+    const db = openSqliteSyncIfAvailable(sqlitePath);
+    if (db) {
+      try {
+        const tableRow = db
+          .prepare(
+            `SELECT name FROM sqlite_master WHERE type='table' AND name='pending_executions'`
+          )
+          .get();
+        if (tableRow) {
+          const res = db
+            .prepare(`DELETE FROM pending_executions WHERE org_id = ? OR lower(org_id) = ?`)
+            .run(id, idLower);
+          sqliteDeleted += Number(res?.changes ?? 0);
+        }
+      } finally {
+        db.close();
+      }
+    }
+  }
+
+  return { postgresDeleted, sqliteDeleted };
+}
+
+export function deletePendingExecutionsForOrgEffect(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<PendingExecutionsOrgDeleteResult, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => deletePendingExecutionsForOrg(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError
+        ? cause
+        : wrapDbError(cause, "pending-executions-org-delete"),
   });
 }
 

@@ -3,10 +3,9 @@
  * A second process that sees a live or completed claim skips the send.
  */
 import { Effect } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { updateJsonObject } from "clawql-core";
 import { join } from "node:path";
 import { resolvePaymentsDir } from "../config/paths.js";
-import { withPaymentsJsonFileLock } from "./payments-json-file-lock.js";
 
 const CLAIM_STALE_SECONDS = 10 * 60;
 
@@ -37,12 +36,11 @@ function emptyFile(): ReminderClaimFile {
   return { version: 1, claims: {} };
 }
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<ReminderClaimFile> {
-  const parsed = await readJsonObjectFile(cancelledOrgReminderClaimPath(env));
+function parseClaimFile(parsed: Record<string, unknown> | null): ReminderClaimFile {
   if (!parsed || parsed.version !== 1) return emptyFile();
   const claims =
     parsed.claims && typeof parsed.claims === "object" && !Array.isArray(parsed.claims)
-      ? (parsed.claims as Record<string, ReminderClaim>)
+      ? { ...(parsed.claims as Record<string, ReminderClaim>) }
       : {};
   return { version: 1, claims };
 }
@@ -75,17 +73,26 @@ export async function claimCancelledOrgReminder(input: {
   const env = input.env ?? process.env;
   const path = cancelledOrgReminderClaimPath(env);
   const key = cancelledOrgReminderClaimKey(input.orgId, input.readOnlySinceUnix, input.day);
-  return withPaymentsJsonFileLock(path, async () => {
-    const file = await loadFile(env);
-    if (claimIsLive(file.claims[key], input.nowUnix)) return false;
-    file.claims[key] = {
-      claimedAtUnix: input.nowUnix,
-      pid: process.pid,
-      sent: false,
-    };
-    await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
-    return true;
-  });
+  let claimed = false;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseClaimFile(current);
+      if (claimIsLive(file.claims[key], input.nowUnix)) {
+        claimed = false;
+        return file as unknown as Record<string, unknown>;
+      }
+      file.claims[key] = {
+        claimedAtUnix: input.nowUnix,
+        pid: process.pid,
+        sent: false,
+      };
+      claimed = true;
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return claimed;
 }
 
 export const markCancelledOrgReminderSentEffect = (input: {
@@ -110,15 +117,19 @@ export async function markCancelledOrgReminderSent(input: {
   const env = input.env ?? process.env;
   const path = cancelledOrgReminderClaimPath(env);
   const key = cancelledOrgReminderClaimKey(input.orgId, input.readOnlySinceUnix, input.day);
-  await withPaymentsJsonFileLock(path, async () => {
-    const file = await loadFile(env);
-    file.claims[key] = {
-      claimedAtUnix: file.claims[key]?.claimedAtUnix ?? input.nowUnix,
-      pid: process.pid,
-      sent: true,
-    };
-    await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
-  });
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseClaimFile(current);
+      file.claims[key] = {
+        claimedAtUnix: file.claims[key]?.claimedAtUnix ?? input.nowUnix,
+        pid: process.pid,
+        sent: true,
+      };
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
 }
 
 export const releaseCancelledOrgReminderClaimEffect = (input: {
@@ -141,11 +152,15 @@ export async function releaseCancelledOrgReminderClaim(input: {
   const env = input.env ?? process.env;
   const path = cancelledOrgReminderClaimPath(env);
   const key = cancelledOrgReminderClaimKey(input.orgId, input.readOnlySinceUnix, input.day);
-  await withPaymentsJsonFileLock(path, async () => {
-    const file = await loadFile(env);
-    const current = file.claims[key];
-    if (!current || current.sent) return;
-    delete file.claims[key];
-    await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
-  });
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseClaimFile(current);
+      const existing = file.claims[key];
+      if (!existing || existing.sent) return file as unknown as Record<string, unknown>;
+      delete file.claims[key];
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
 }

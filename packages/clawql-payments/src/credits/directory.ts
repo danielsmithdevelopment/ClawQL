@@ -7,7 +7,7 @@
 
 import { join } from "node:path";
 import { normalizeEmailIdentity } from "clawql-auth";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import { resolvePaymentsDir } from "../config/paths.js";
 
@@ -228,9 +228,8 @@ function migrateV2(parsed: {
   return file;
 }
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<DirectoryFile> {
-  const path = resolveDirectoryPath(env);
-  const parsed = (await readJsonObjectFile(path)) as {
+function parseDirectoryFile(raw: Record<string, unknown> | null, path: string): DirectoryFile {
+  const parsed = raw as {
     version?: number;
     emails?: Record<string, DirectoryEntry>;
     handles?: Record<string, DirectoryEntry>;
@@ -244,19 +243,19 @@ async function loadFile(env: NodeJS.ProcessEnv): Promise<DirectoryFile> {
       version: 3,
       emails:
         parsed.emails && typeof parsed.emails === "object" && !Array.isArray(parsed.emails)
-          ? parsed.emails
+          ? { ...parsed.emails }
           : {},
       handles:
         parsed.handles && typeof parsed.handles === "object" && !Array.isArray(parsed.handles)
-          ? parsed.handles
+          ? { ...parsed.handles }
           : {},
       phones:
         parsed.phones && typeof parsed.phones === "object" && !Array.isArray(parsed.phones)
-          ? parsed.phones
+          ? { ...parsed.phones }
           : {},
       byTenant:
         parsed.byTenant && typeof parsed.byTenant === "object" && !Array.isArray(parsed.byTenant)
-          ? parsed.byTenant
+          ? { ...parsed.byTenant }
           : {},
     };
   }
@@ -270,9 +269,27 @@ async function loadFile(env: NodeJS.ProcessEnv): Promise<DirectoryFile> {
   throw new Error(`corrupt credits directory (unrecognized shape): ${path}`);
 }
 
-async function saveFile(file: DirectoryFile, env: NodeJS.ProcessEnv): Promise<void> {
+async function loadFile(env: NodeJS.ProcessEnv): Promise<DirectoryFile> {
   const path = resolveDirectoryPath(env);
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+  return parseDirectoryFile(await readJsonObjectFile(path, env), path);
+}
+
+async function mutateDirectoryFile<T>(
+  env: NodeJS.ProcessEnv,
+  change: (file: DirectoryFile) => T
+): Promise<T> {
+  const path = resolveDirectoryPath(env);
+  let result!: T;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseDirectoryFile(current, path);
+      result = change(file);
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return result;
 }
 
 function indexEntry(file: DirectoryFile, entry: DirectoryEntry): void {
@@ -376,55 +393,55 @@ async function claimDirectoryImpl(
     );
   }
 
-  const file = await loadFile(env);
-  const existing = file.byTenant[tenantId];
+  return mutateDirectoryFile(env, (file) => {
+    const existing = file.byTenant[tenantId];
 
-  if (email) {
-    const taken = file.emails[email];
-    if (taken && taken.tenantId !== tenantId) {
-      throw new Error(`Email ${email} is already claimed by another tenant`);
+    if (email) {
+      const taken = file.emails[email];
+      if (taken && taken.tenantId !== tenantId) {
+        throw new Error(`Email ${email} is already claimed by another tenant`);
+      }
     }
-  }
-  if (handle) {
-    const taken = file.handles[handle];
-    if (taken && taken.tenantId !== tenantId) {
-      throw new Error(`Username @${handle} is already claimed by another tenant`);
+    if (handle) {
+      const taken = file.handles[handle];
+      if (taken && taken.tenantId !== tenantId) {
+        throw new Error(`Username @${handle} is already claimed by another tenant`);
+      }
     }
-  }
-  if (phone) {
-    const taken = file.phones[phone];
-    if (taken && taken.tenantId !== tenantId) {
-      throw new Error(`Phone ${phone} is already claimed by another tenant`);
+    if (phone) {
+      const taken = file.phones[phone];
+      if (taken && taken.tenantId !== tenantId) {
+        throw new Error(`Phone ${phone} is already claimed by another tenant`);
+      }
     }
-  }
 
-  if (existing) unindexEntry(file, existing);
+    if (existing) unindexEntry(file, existing);
 
-  const now = new Date().toISOString();
-  let phoneVerifiedAt = existing?.phoneVerifiedAt;
-  if (phone) {
-    if (input.phoneVerified) phoneVerifiedAt = now;
-    else if (phone !== existing?.phone) phoneVerifiedAt = undefined;
-  }
+    const now = new Date().toISOString();
+    let phoneVerifiedAt = existing?.phoneVerifiedAt;
+    if (phone) {
+      if (input.phoneVerified) phoneVerifiedAt = now;
+      else if (phone !== existing?.phone) phoneVerifiedAt = undefined;
+    }
 
-  const entry: DirectoryEntry = {
-    tenantId,
-    email: email ?? existing?.email,
-    handle: handle ?? existing?.handle,
-    phone: phone ?? existing?.phone,
-    phoneVerifiedAt: phone || existing?.phone ? phoneVerifiedAt : undefined,
-    displayName: input.displayName?.trim() || existing?.displayName,
-    claimedAt: existing?.claimedAt ?? now,
-    updatedAt: now,
-  };
+    const entry: DirectoryEntry = {
+      tenantId,
+      email: email ?? existing?.email,
+      handle: handle ?? existing?.handle,
+      phone: phone ?? existing?.phone,
+      phoneVerifiedAt: phone || existing?.phone ? phoneVerifiedAt : undefined,
+      displayName: input.displayName?.trim() || existing?.displayName,
+      claimedAt: existing?.claimedAt ?? now,
+      updatedAt: now,
+    };
 
-  if (!entry.email && !entry.handle && !entry.phone) {
-    throw new Error("Directory entry must have an email, username, and/or phone");
-  }
+    if (!entry.email && !entry.handle && !entry.phone) {
+      throw new Error("Directory entry must have an email, username, and/or phone");
+    }
 
-  indexEntry(file, entry);
-  await saveFile(file, env);
-  return { entry, created: !existing };
+    indexEntry(file, entry);
+    return { entry, created: !existing };
+  });
 }
 
 export function claimDirectoryEffect(
@@ -455,51 +472,51 @@ async function releaseHandle(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<boolean> {
   const key = normalizeHandle(handle);
-  const file = await loadFile(env);
-  const entry = file.handles[key];
-  if (!entry) return false;
-  unindexEntry(file, entry);
-  const next = keepEntryIfAddressable({
-    ...entry,
-    handle: undefined,
-    updatedAt: new Date().toISOString(),
+  return mutateDirectoryFile(env, (file) => {
+    const entry = file.handles[key];
+    if (!entry) return false;
+    unindexEntry(file, entry);
+    const next = keepEntryIfAddressable({
+      ...entry,
+      handle: undefined,
+      updatedAt: new Date().toISOString(),
+    });
+    if (next) indexEntry(file, next);
+    return true;
   });
-  if (next) indexEntry(file, next);
-  await saveFile(file, env);
-  return true;
 }
 
 async function releaseEmail(email: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   const key = normalizeEmail(email);
-  const file = await loadFile(env);
-  const entry = file.emails[key];
-  if (!entry) return false;
-  unindexEntry(file, entry);
-  const next = keepEntryIfAddressable({
-    ...entry,
-    email: undefined,
-    updatedAt: new Date().toISOString(),
+  return mutateDirectoryFile(env, (file) => {
+    const entry = file.emails[key];
+    if (!entry) return false;
+    unindexEntry(file, entry);
+    const next = keepEntryIfAddressable({
+      ...entry,
+      email: undefined,
+      updatedAt: new Date().toISOString(),
+    });
+    if (next) indexEntry(file, next);
+    return true;
   });
-  if (next) indexEntry(file, next);
-  await saveFile(file, env);
-  return true;
 }
 
 async function releasePhone(phone: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   const key = normalizePhone(phone, env);
-  const file = await loadFile(env);
-  const entry = file.phones[key];
-  if (!entry) return false;
-  unindexEntry(file, entry);
-  const next = keepEntryIfAddressable({
-    ...entry,
-    phone: undefined,
-    phoneVerifiedAt: undefined,
-    updatedAt: new Date().toISOString(),
+  return mutateDirectoryFile(env, (file) => {
+    const entry = file.phones[key];
+    if (!entry) return false;
+    unindexEntry(file, entry);
+    const next = keepEntryIfAddressable({
+      ...entry,
+      phone: undefined,
+      phoneVerifiedAt: undefined,
+      updatedAt: new Date().toISOString(),
+    });
+    if (next) indexEntry(file, next);
+    return true;
   });
-  if (next) indexEntry(file, next);
-  await saveFile(file, env);
-  return true;
 }
 
 /**
@@ -582,7 +599,7 @@ async function resolveRecipient(
 
 /** Reset directory file. Internal helper used by the service `reset` op. */
 async function resetDirectoryForTestsImpl(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await saveFile(emptyFile(), env);
+  await writeJsonObjectFileAtomic(resolveDirectoryPath(env), emptyFile(), { mode: 0o600, env });
 }
 
 export function resetDirectoryForTestsEffect(

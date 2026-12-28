@@ -449,4 +449,139 @@ describe("org team invites", () => {
       )
     ).rejects.toThrow(/invite_revoked|invite_not_pending/);
   });
+
+  it("normalizes mixed-case emails on invite creation and acceptance", async () => {
+    const created = await createTeamInvite(
+      {
+        orgId: "acme",
+        actorTenantId: "cfo",
+        actorEmail: "CFO@ACME.COM",
+        email: "Alice.Smith@ACME.COM",
+        orgRole: "member",
+      },
+      process.env
+    );
+    expect(created.invite.email).toBe("alice.smith@acme.com");
+
+    const accepted = await acceptTeamInvite(
+      {
+        token: created.token,
+        inviteId: created.invite.inviteId,
+        acceptorTenantId: "alice-1",
+        acceptorEmail: "ALICE.SMITH@acme.com",
+      },
+      process.env
+    );
+    expect(accepted.invite.email).toBe("alice.smith@acme.com");
+    expect(accepted.invite.status).toBe("accepted");
+
+    // Reusing the same invite link fails with invite_already_used.
+    await expect(
+      acceptTeamInvite(
+        {
+          token: created.token,
+          inviteId: created.invite.inviteId,
+          acceptorTenantId: "alice-1",
+          acceptorEmail: "alice.smith@acme.com",
+        },
+        process.env
+      )
+    ).rejects.toThrow(/invite_already_used/);
+  });
+
+  it("blocks disposable email domains and enforces invite-spam caps", async () => {
+    await createOrg(
+      {
+        orgId: "openorg",
+        billingAdminTenantId: "owner-1",
+        billingAdminEmail: "owner@openorg.io",
+        planId: "team",
+      },
+      process.env
+    );
+
+    await expect(
+      createTeamInvite(
+        {
+          orgId: "openorg",
+          actorTenantId: "owner-1",
+          actorEmail: "owner@openorg.io",
+          email: "spammer@MAILINATOR.COM",
+        },
+        process.env
+      )
+    ).rejects.toThrow(/disposable_email_blocked/);
+
+    const spamEnv = {
+      ...process.env,
+      CLAWQL_TEAM_INVITE_MAX_PENDING: "2",
+    };
+    await createTeamInvite(
+      {
+        orgId: "openorg",
+        actorTenantId: "owner-1",
+        email: "one@openorg.io",
+      },
+      spamEnv
+    );
+    await createTeamInvite(
+      {
+        orgId: "openorg",
+        actorTenantId: "owner-1",
+        email: "two@openorg.io",
+      },
+      spamEnv
+    );
+    await expect(
+      createTeamInvite(
+        {
+          orgId: "openorg",
+          actorTenantId: "owner-1",
+          email: "three@openorg.io",
+        },
+        spamEnv
+      )
+    ).rejects.toThrow(/invite_spam_limit/);
+  });
+
+  it("derives pending invite cap from org plan seat limit so a 100-seat plan allows >25 pending invites while keeping hourly spam protection", async () => {
+    await createOrg(
+      {
+        orgId: "bigco",
+        billingAdminTenantId: "owner-big",
+        billingAdminEmail: "owner@bigco.io",
+        planId: "team",
+        seatLimit: 100,
+      },
+      process.env
+    );
+
+    // Send 30 (>25) pending invites without hitting a hardcoded 25-invite cap.
+    for (let i = 1; i <= 30; i += 1) {
+      const res = await createTeamInvite(
+        {
+          orgId: "bigco",
+          actorTenantId: "owner-big",
+          email: `member${i}@bigco.io`,
+        },
+        process.env
+      );
+      expect(res.invite.status).toBe("pending");
+    }
+
+    const pending = await listTeamInvites({ orgId: "bigco", status: "pending" }, process.env);
+    expect(pending).toHaveLength(30);
+
+    // Hourly invite-spam rate limit remains enforced even on large plans.
+    await expect(
+      createTeamInvite(
+        {
+          orgId: "bigco",
+          actorTenantId: "owner-big",
+          email: "member31@bigco.io",
+        },
+        { ...process.env, CLAWQL_TEAM_INVITE_ORG_MAX_PER_HOUR: "30" }
+      )
+    ).rejects.toThrow(/invite_spam_limit/);
+  });
 });

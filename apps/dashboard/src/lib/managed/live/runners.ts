@@ -5,7 +5,17 @@
  * Codes and tokens are stored only as SHA-256 hex hashes.
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readJsonObjectFile, updateJsonObject } from "clawql-core";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import { setConnectedRunnersMetric } from "clawql-api";
+import {
+  listPostgresJsonStatePaths,
+  readJsonObjectFile,
+  resolveStateHome,
+  stateDatabaseUrl,
+  stateSystemDatabaseUrl,
+  updateJsonObject,
+} from "clawql-core";
 import { getOrg } from "clawql-payments";
 import { Data, Effect } from "effect";
 
@@ -413,6 +423,59 @@ export const consumePairingCodeEffect = (input: {
     return { runnerId, token, orgId };
   });
 
+const RUNNER_TOUCH_COALESCE_MS = 40;
+type PendingTouchBatch = {
+  readonly updates: Map<string, { readonly tokenHash: string; readonly seen: string }>;
+  readonly promise: Promise<Map<string, RunnerRecord>>;
+};
+const pendingRunnerTouchBatches = new Map<string, PendingTouchBatch>();
+
+function coalesceRunnerTouch(input: {
+  readonly orgId: string;
+  readonly runnerId: string;
+  readonly tokenHash: string;
+  readonly seen: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<RunnerRecord | null> {
+  const key = `${resolveStateHome(input.env)}:${input.orgId}`;
+  let batch = pendingRunnerTouchBatches.get(key);
+  if (!batch) {
+    const updates = new Map<string, { readonly tokenHash: string; readonly seen: string }>();
+    const promise = new Promise<Map<string, RunnerRecord>>((resolve, reject) => {
+      setTimeout(() => {
+        pendingRunnerTouchBatches.delete(key);
+        const foundMap = new Map<string, RunnerRecord>();
+        void Effect.runPromise(
+          updateStoreEffect({
+            orgId: input.orgId,
+            env: input.env,
+            change: (current) => {
+              foundMap.clear();
+              const nextRunners = current.runners.map((row) => {
+                const req = updates.get(row.id);
+                if (!req || row.revokedAt || !hashesEqual(row.tokenHash, req.tokenHash)) {
+                  return row;
+                }
+                const updated = { ...row, lastSeenAt: req.seen };
+                foundMap.set(row.id, updated);
+                return updated;
+              });
+              return { pairingCodes: current.pairingCodes, runners: nextRunners };
+            },
+          })
+        ).then(
+          () => resolve(foundMap),
+          (err) => reject(err)
+        );
+      }, RUNNER_TOUCH_COALESCE_MS);
+    });
+    batch = { updates, promise };
+    pendingRunnerTouchBatches.set(key, batch);
+  }
+  batch.updates.set(input.runnerId, { tokenHash: input.tokenHash, seen: input.seen });
+  return batch.promise.then((foundMap) => foundMap.get(input.runnerId) ?? null);
+}
+
 export const authenticateRunnerTokenEffect = (input: {
   readonly token: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -438,27 +501,41 @@ export const authenticateRunnerTokenEffect = (input: {
     if (!ownerActive) return yield* Effect.fail(pairingFailed());
 
     const touch = input.touch !== false;
-    if (touch) {
-      let found: RunnerRecord | null = null;
-      yield* updateStoreEffect({
-        orgId,
-        env: input.env,
-        change: (current) => {
-          found = null;
-          const match = findRunnerByToken(current, parsed.runnerId, presentedHash);
-          if (!match || match.revokedAt) return current;
-          const seen = nowIso(now);
-          found = { ...match, lastSeenAt: seen };
-          return {
-            pairingCodes: current.pairingCodes,
-            runners: current.runners.map((row) =>
-              row.id === match.id ? { ...row, lastSeenAt: seen } : row
-            ),
-          };
-        },
-      });
-      if (!found) return yield* Effect.fail(pairingFailed());
+    if (!touch) {
+      return { orgId, runner: previewMatch };
     }
+    const seen = nowIso(now);
+    if (!input.now) {
+      const updated = yield* Effect.promise(() =>
+        coalesceRunnerTouch({
+          orgId,
+          runnerId: parsed.runnerId,
+          tokenHash: presentedHash,
+          seen,
+          env: input.env,
+        })
+      );
+      if (!updated) return yield* Effect.fail(pairingFailed());
+      return { orgId, runner: updated };
+    }
+    let found: RunnerRecord | null = null;
+    yield* updateStoreEffect({
+      orgId,
+      env: input.env,
+      change: (current) => {
+        found = null;
+        const match = findRunnerByToken(current, parsed.runnerId, presentedHash);
+        if (!match || match.revokedAt) return current;
+        found = { ...match, lastSeenAt: seen };
+        return {
+          pairingCodes: current.pairingCodes,
+          runners: current.runners.map((row) =>
+            row.id === match.id ? { ...row, lastSeenAt: seen } : row
+          ),
+        };
+      },
+    });
+    if (!found) return yield* Effect.fail(pairingFailed());
     const stored = yield* readStoreEffect({ orgId, env: input.env });
     const saved = stored.runners.find(
       (row) =>
@@ -740,3 +817,46 @@ export const assertActorMayRunCodingAgentOnRunnerEffect = (input: {
     }
     return runner;
   });
+
+/**
+ * T31 Step 1 — Count online non-revoked runners across all orgs and update
+ * the `clawql_runners_connected` Prometheus gauge.
+ */
+export function refreshConnectedRunnersMetricEffect(
+  env: NodeJS.ProcessEnv = process.env,
+  now: Date = new Date()
+): Effect.Effect<number> {
+  return Effect.tryPromise({
+    try: async () => {
+      const orgIds = new Set<string>();
+      if (stateDatabaseUrl(env) && stateSystemDatabaseUrl(env)) {
+        const paths = await listPostgresJsonStatePaths(env).catch(() => [] as string[]);
+        for (const p of paths) {
+          const match = /^orgs\/([^/]+)\/Dashboard\/runners\.json$/.exec(p);
+          if (match?.[1]) orgIds.add(match[1]);
+        }
+      } else {
+        const home = resolveStateHome(env);
+        const entries = await readdir(join(home, "orgs"), { withFileTypes: true }).catch(() => []);
+        for (const ent of entries) {
+          if (ent.isDirectory()) orgIds.add(ent.name);
+        }
+      }
+
+      let connected = 0;
+      for (const orgId of orgIds) {
+        const rows = await Effect.runPromise(listRunnersEffect({ orgId, env })).catch(
+          () => [] as readonly RunnerRecord[]
+        );
+        for (const row of rows) {
+          if (!row.revokedAt && isRunnerOnline(row, now)) {
+            connected += 1;
+          }
+        }
+      }
+      setConnectedRunnersMetric(connected);
+      return connected;
+    },
+    catch: () => 0,
+  }).pipe(Effect.orElseSucceed(() => 0));
+}

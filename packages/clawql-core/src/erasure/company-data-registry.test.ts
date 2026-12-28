@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
@@ -13,12 +13,16 @@ import {
   COMPANY_DATA_REGISTRY_VERSION,
   assertRegisteredCompanyDataStoreIds,
   findCompanyDataStoreForStatePath,
+  getApprovedKeptOrgDeletePostgresTables,
   getCompanyDataStoreEntry,
   getExportAllowedStatePrefixes,
   getKeptOnOrgDeleteDisclosureItems,
+  getRegisteredDatabaseTables,
+  getRegisteredVaultOrgSecretNames,
   getRegistryCoverageForMemberRemoval,
   getRegistryCoverageForNoteErasure,
   getRegistryCoverageForOrgDelete,
+  isOrgIdAllowedInStatePathAfterOrgDelete,
   isPathAllowedForCompanyExport,
   renderCompanyDataInventoryMarkdown,
   type CompanyDataStorageKind,
@@ -508,5 +512,458 @@ describe("COMPANY_DATA_REGISTRY integrity (T35-2)", () => {
   it("keeps docs/privacy/company-data-inventory.md synchronized with COMPANY_DATA_REGISTRY", () => {
     const onDisk = readFileSync(INVENTORY_DOC_PATH, "utf8");
     expect(onDisk).toBe(renderCompanyDataInventoryMarkdown());
+  });
+});
+
+// =============================================================================
+// T35-4: Repo-Wide Static & Runtime "New Store Without Registry Entry" Gate
+// =============================================================================
+
+type ScannedSourceFile = {
+  readonly relPath: string;
+  readonly content: string;
+};
+
+const REPO_SCAN_ROOTS = ["packages", "src", "apps/dashboard/src"] as const;
+const REPO_SCAN_SKIP_DIRS = new Set([
+  "node_modules",
+  "dist",
+  ".next",
+  "coverage",
+  ".turbo",
+  "artifacts",
+  "testdata",
+]);
+const MANAGED_STATE_PREFIX_ROOTS = new Set([
+  "Dashboard",
+  "Auth",
+  "Connections",
+  "Documents",
+  "Payments",
+  "Memory",
+  "vault",
+]);
+
+function collectRepoProductionSources(
+  repoRoot: string,
+  extraDirs: readonly string[] = []
+): readonly ScannedSourceFile[] {
+  const out: ScannedSourceFile[] = [];
+  const walk = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (REPO_SCAN_SKIP_DIRS.has(entry.name)) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (
+        entry.isFile() &&
+        /\.(ts|tsx|mjs|js|sql|hcl)$/.test(entry.name) &&
+        !/\.(test|spec)\.(ts|tsx|mjs|js)$/.test(entry.name) &&
+        !entry.name.endsWith(".d.ts")
+      ) {
+        out.push({
+          relPath: relative(repoRoot, full).split("\\").join("/"),
+          content: readFileSync(full, "utf8"),
+        });
+      }
+    }
+  };
+  for (const relDir of [...REPO_SCAN_ROOTS, ...extraDirs]) {
+    walk(join(repoRoot, relDir));
+  }
+  return out;
+}
+
+function findUnregisteredCreateTables(
+  sources: readonly ScannedSourceFile[],
+  registeredTables: ReadonlySet<string>
+): {
+  readonly discovered: ReadonlyMap<string, readonly string[]>;
+  readonly unregistered: readonly { readonly table: string; readonly files: readonly string[] }[];
+} {
+  const tableConsts = new Map<string, string>();
+  for (const file of sources) {
+    for (const m of file.content.matchAll(
+      /(?:export\s+)?const\s+([A-Z0-9_]+_TABLE)\s*=\s*["']([^"']+)["']/g
+    )) {
+      if (m[1] && m[2]) tableConsts.set(m[1], m[2]);
+    }
+  }
+
+  const discovered = new Map<string, Set<string>>();
+  for (const file of sources) {
+    for (const m of file.content.matchAll(
+      /CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:\$\{([A-Z0-9_]+)\}|(?:public\.)?([a-z][a-z0-9_]*))/gi
+    )) {
+      const table = m[1] ? (tableConsts.get(m[1]) ?? `UNRESOLVED_CONST:${m[1]}`) : m[2]!;
+      let files = discovered.get(table);
+      if (!files) {
+        files = new Set<string>();
+        discovered.set(table, files);
+      }
+      files.add(file.relPath);
+    }
+  }
+
+  const discoveredMap = new Map<string, readonly string[]>(
+    [...discovered.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([table, files]) => [table, [...files].sort()])
+  );
+  const unregistered = [...discoveredMap.entries()]
+    .filter(([table]) => !registeredTables.has(table))
+    .map(([table, files]) => ({ table, files }));
+
+  return { discovered: discoveredMap, unregistered };
+}
+
+function resolveSegmentExpr(
+  rawExpr: string,
+  stringConsts: ReadonlyMap<string, string>
+): { readonly value: string; readonly isLiteral: boolean } | null {
+  const expr = rawExpr.trim();
+  if (!expr || expr.startsWith("...")) return null;
+  const lit = expr.match(/^["']([^"']+)["']$/);
+  if (lit?.[1]) return { value: lit[1], isLiteral: true };
+  if (/^[A-Z][A-Z0-9_]*$/.test(expr) && stringConsts.has(expr)) {
+    return { value: stringConsts.get(expr)!, isLiteral: true };
+  }
+  const tpl = expr.match(/^`([^`]+)`$/);
+  if (tpl?.[1]) {
+    const replaced = tpl[1].replace(/\$\{[^}]+\}/g, "sample_id");
+    return { value: replaced, isLiteral: false };
+  }
+  if (expr.includes(".json")) return { value: "sample_id.json", isLiteral: false };
+  if (expr.includes(".jsonl")) return { value: "sample_id.jsonl", isLiteral: false };
+  if (expr.includes(".md")) return { value: "sample_id.md", isLiteral: false };
+  if (expr.includes(".png")) return { value: "page-1.png", isLiteral: false };
+  return { value: "sample_id", isLiteral: false };
+}
+
+function normalizeCandidateStateSample(rawPath: string): string {
+  const clean = rawPath.replace(/\/+/g, "/").replace(/^\/+/, "");
+  if (/\.[a-z0-9][a-z0-9_-]{0,12}$/i.test(clean) && !clean.endsWith("/")) return clean;
+  const base = clean.replace(/\/+$/, "");
+  if (base === "Memory" || base.startsWith("Memory/")) return `${base}/sample_id.md`;
+  if (base === "Documents") return `Documents/${"a".repeat(64)}.pdf`;
+  if (base === "Payments/credits-history") {
+    return "Payments/credits-history/sample_id/sample_id.json";
+  }
+  if (base === "Payments/tax-evidence/sample_id") {
+    return "Payments/tax-evidence/sample_id/evidence.json";
+  }
+  if (base === "Dashboard/agent-chat-terminal-chunks/sample_id") {
+    return "Dashboard/agent-chat-terminal-chunks/sample_id/pty1_1.json";
+  }
+  if (base === "Dashboard/runner-channel/sample_id/sample_id") {
+    return "Dashboard/runner-channel/sample_id/commands.json";
+  }
+  if (
+    base === "Dashboard/agent-workspaces/sample_id" ||
+    base === "Dashboard/repo-bases/sample_id"
+  ) {
+    return `${base}/README.md`;
+  }
+  return `${base}/sample_id.json`;
+}
+
+function findUnregisteredManagedStatePaths(sources: readonly ScannedSourceFile[]): {
+  readonly discovered: ReadonlyMap<string, readonly string[]>;
+  readonly unregistered: readonly { readonly path: string; readonly files: readonly string[] }[];
+} {
+  const stringConsts = new Map<string, string>([
+    ["PRIVATE_THREAD_FILE", "agent-chat-private-threads.json"],
+  ]);
+  for (const file of sources) {
+    for (const m of file.content.matchAll(
+      /(?:export\s+)?const\s+([A-Z][A-Z0-9_]+)\s*=\s*["']([A-Za-z0-9._/-]+)["']/g
+    )) {
+      if (m[1] && m[2]) stringConsts.set(m[1], m[2]);
+    }
+  }
+
+  const discovered = new Map<string, Set<string>>();
+  const record = (candidate: string, relPath: string): void => {
+    const sample = normalizeCandidateStateSample(candidate);
+    let files = discovered.get(sample);
+    if (!files) {
+      files = new Set<string>();
+      discovered.set(sample, files);
+    }
+    files.add(relPath);
+  };
+
+  for (const file of sources) {
+    const usesStateWriteHelper =
+      /(resolveManagedStorePathEffect|writeJsonObjectFileAtomic|updateJsonObject)/.test(
+        file.content
+      ) || file.relPath === "packages/clawql-payments/src/config/paths.ts";
+    if (!usesStateWriteHelper) continue;
+
+    // 1. `resolveManagedStorePathEffect({ ..., segments: [...] })`
+    for (const m of file.content.matchAll(
+      /resolveManagedStorePathEffect\s*\(\s*\{[\s\S]*?segments\s*:\s*\[([\s\S]*?)\]/g
+    )) {
+      const rawSegs = (m[1] ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (rawSegs.length === 0) continue;
+      const first = resolveSegmentExpr(rawSegs[0]!, stringConsts);
+      if (!first || !first.isLiteral || !MANAGED_STATE_PREFIX_ROOTS.has(first.value)) continue;
+      const resolved = rawSegs
+        .map((s) => resolveSegmentExpr(s, stringConsts))
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      if (resolved.length === 2 && !resolved[1]!.isLiteral && resolved[1]!.value === "sample_id") {
+        // Generic helper like `segments: ["Dashboard", relPath]` has no concrete store prefix.
+        continue;
+      }
+      record(resolved.map((r) => r.value).join("/"), file.relPath);
+    }
+
+    // 2. `join(..., "Dashboard" | "Auth" | ... , ...)` and `join(resolvePaymentsDir(...), ...)`
+    for (const m of file.content.matchAll(/\bjoin\s*\(([^()]*?(?:\([^()]*\)[^()]*?)*)\)/g)) {
+      const args = (m[1] ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (args.length < 2) continue;
+
+      if (/^resolvePaymentsDir\s*\(/.test(args[0]!)) {
+        const tail = args
+          .slice(1)
+          .map((s) => resolveSegmentExpr(s, stringConsts))
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        if (tail.length > 0 && tail[0]!.isLiteral) {
+          record(["Payments", ...tail.map((r) => r.value)].join("/"), file.relPath);
+        }
+        continue;
+      }
+
+      for (let i = 0; i < args.length; i++) {
+        const seg = resolveSegmentExpr(args[i]!, stringConsts);
+        if (!seg || !seg.isLiteral || !MANAGED_STATE_PREFIX_ROOTS.has(seg.value)) continue;
+        const tail = args
+          .slice(i)
+          .map((s) => resolveSegmentExpr(s, stringConsts))
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        if (tail.length < 2) break;
+        if (tail.length === 2 && !tail[1]!.isLiteral && tail[1]!.value === "sample_id") {
+          break;
+        }
+        record(tail.map((r) => r.value).join("/"), file.relPath);
+        break;
+      }
+    }
+
+    // 3. Literal relative paths under the 7 managed roots
+    for (const m of file.content.matchAll(
+      /["'`]((?:Dashboard|Auth|Connections|Documents|Payments|Memory|vault)\/[A-Za-z0-9._/-]+(?:\.json|\.jsonl|\.md|\/))["'`]/g
+    )) {
+      if (m[1]) record(m[1], file.relPath);
+    }
+  }
+
+  const discoveredMap = new Map<string, readonly string[]>(
+    [...discovered.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([path, files]) => [path, [...files].sort()])
+  );
+  const unregistered = [...discoveredMap.entries()]
+    .filter(([path]) => !findCompanyDataStoreForStatePath(path))
+    .map(([path, files]) => ({ path, files }));
+
+  return { discovered: discoveredMap, unregistered };
+}
+
+function findUnregisteredVaultOrgSecrets(
+  sources: readonly ScannedSourceFile[],
+  registeredSecretNames: ReadonlySet<string>
+): {
+  readonly discovered: ReadonlyMap<string, readonly string[]>;
+  readonly unregistered: readonly {
+    readonly secretName: string;
+    readonly files: readonly string[];
+  }[];
+} {
+  const discovered = new Map<string, Set<string>>();
+  for (const file of sources) {
+    for (const m of file.content.matchAll(
+      /secret\/(?:data|metadata)\/clawql\/orgs\/[^/"'`\s]+\/([a-z0-9][a-z0-9_-]*)/gi
+    )) {
+      const secretName = m[1]!;
+      let files = discovered.get(secretName);
+      if (!files) {
+        files = new Set<string>();
+        discovered.set(secretName, files);
+      }
+      files.add(file.relPath);
+    }
+  }
+
+  const discoveredMap = new Map<string, readonly string[]>(
+    [...discovered.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([secretName, files]) => [secretName, [...files].sort()])
+  );
+  const unregistered = [...discoveredMap.entries()]
+    .filter(([secretName]) => !registeredSecretNames.has(secretName))
+    .map(([secretName, files]) => ({ secretName, files }));
+
+  return { discovered: discoveredMap, unregistered };
+}
+
+describe("COMPANY_DATA_REGISTRY repo-wide new-store gate (T35-4)", () => {
+  const repoSources = collectRepoProductionSources(REPO_ROOT, ["manifests/vault/policies"]);
+
+  it("registers EVERY CREATE [UNLOGGED] TABLE across packages/, src/, and apps/dashboard/src/", () => {
+    const registeredTables = getRegisteredDatabaseTables();
+    const { discovered, unregistered } = findUnregisteredCreateTables(
+      repoSources,
+      registeredTables
+    );
+
+    expect(discovered.size).toBeGreaterThanOrEqual(40);
+    expect(
+      unregistered,
+      `Unregistered CREATE TABLE statement(s) — add each table to COMPANY_DATA_REGISTRY:\n${unregistered
+        .map((u) => `  - ${u.table} (${u.files.join(", ")})`)
+        .join("\n")}`
+    ).toEqual([]);
+  });
+
+  it("registers EVERY Dashboard/, Auth/, Connections/, Documents/, Payments/, Memory/, and vault/ managed state path written across the repo", () => {
+    const { discovered, unregistered } = findUnregisteredManagedStatePaths(repoSources);
+
+    expect(discovered.size).toBeGreaterThanOrEqual(60);
+    expect(
+      unregistered,
+      `Unregistered managed state path(s) — add each store to COMPANY_DATA_REGISTRY:\n${unregistered
+        .map((u) => `  - ${u.path} (${u.files.join(", ")})`)
+        .join("\n")}`
+    ).toEqual([]);
+  });
+
+  it("registers EVERY HashiCorp Vault secret path under secret/data/clawql/orgs/ across code and Vault policies", () => {
+    const registeredNames = getRegisteredVaultOrgSecretNames();
+    const { discovered, unregistered } = findUnregisteredVaultOrgSecrets(
+      repoSources,
+      registeredNames
+    );
+
+    expect([...discovered.keys()].sort()).toEqual(["audit-key", "connection-secrets"]);
+    expect(
+      unregistered,
+      `Unregistered Vault org secret name(s) — add each secret to COMPANY_DATA_REGISTRY:\n${unregistered
+        .map((u) => `  - secret/data/clawql/orgs/<orgId>/${u.secretName} (${u.files.join(", ")})`)
+        .join("\n")}`
+    ).toEqual([]);
+  });
+
+  it("exposes dynamic approved-kept Postgres table & state path helpers for post-deletion canary scans", () => {
+    const keptTables = getApprovedKeptOrgDeletePostgresTables();
+    expect(keptTables.has("clawql_audit_chain")).toBe(true);
+    expect(keptTables.has("clawql_erasure_tombstones")).toBe(true);
+    expect(keptTables.has("worm_entries")).toBe(true);
+    expect(keptTables.has("clawql_payments_audit")).toBe(true);
+    expect(keptTables.has("clawql_state")).toBe(false);
+    expect(keptTables.has("clawql_document_jobs")).toBe(false);
+    expect(keptTables.has("clawql_document_staging")).toBe(false);
+    expect(keptTables.has("clawql_preview_frames")).toBe(false);
+    expect(keptTables.has("pending_executions")).toBe(false);
+
+    expect(isOrgIdAllowedInStatePathAfterOrgDelete("Auth/account-deletion-jobs.json")).toBe(true);
+    expect(
+      isOrgIdAllowedInStatePathAfterOrgDelete(
+        "Dashboard/runner-pending-org-wipe/rnr_0123456789abcdef.json"
+      )
+    ).toBe(true);
+    expect(getCompanyDataStoreEntry("state.sys.runner_pending_org_wipe")?.retention).toBe(
+      "12m_ttl"
+    );
+    expect(getCompanyDataStoreEntry("state.sys.runner_pending_org_wipe")?.containsDocText).toBe(
+      false
+    );
+    expect(
+      getCompanyDataStoreEntry("state.sys.runner_pending_org_wipe")?.containsPersonalOrDocText
+    ).toBe(false);
+    expect(isOrgIdAllowedInStatePathAfterOrgDelete("Dashboard/audit-chain.jsonl")).toBe(true);
+    expect(isOrgIdAllowedInStatePathAfterOrgDelete("Dashboard/settings.json")).toBe(false);
+    expect(isOrgIdAllowedInStatePathAfterOrgDelete("Auth/identities.json")).toBe(false);
+    expect(isOrgIdAllowedInStatePathAfterOrgDelete("Dashboard/unregistered-store.json")).toBe(
+      false
+    );
+  });
+
+  it("SELF-TEST: fails closed when a synthetic unregistered table, state path, or Vault secret is injected", () => {
+    const syntheticSources: readonly ScannedSourceFile[] = [
+      {
+        relPath: "packages/clawql-future/src/db.ts",
+        content: `
+          const SQL = \`
+            CREATE TABLE IF NOT EXISTS clawql_future_unregistered (id TEXT PRIMARY KEY);
+            CREATE UNLOGGED TABLE clawql_future_ephemeral_cache (k TEXT PRIMARY KEY);
+          \`;
+        `,
+      },
+      {
+        relPath: "apps/dashboard/src/lib/managed/live/future-feature.ts",
+        content: `
+          import { writeJsonObjectFileAtomic, updateJsonObject } from "clawql-core";
+          import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
+          const p1 = resolveManagedStorePathEffect({
+            orgId,
+            segments: ["Dashboard", "future-unregistered-store.json"],
+          });
+          await writeJsonObjectFileAtomic(join(home, "Auth", "future-unregistered-tokens.json"), {});
+          await updateJsonObject(join(home, "Connections", "future-webhooks", \`\${id}.json\`), (c) => c);
+        `,
+      },
+      {
+        relPath: "src/provider-vault/future-vault-secret.ts",
+        content: `
+          export function path(orgId: string) {
+            return \`secret/data/clawql/orgs/\${encodeURIComponent(orgId)}/future-signing-key\`;
+          }
+        `,
+      },
+    ];
+
+    const tableCheck = findUnregisteredCreateTables(
+      syntheticSources,
+      getRegisteredDatabaseTables()
+    );
+    expect(tableCheck.unregistered.map((u) => u.table).sort()).toEqual([
+      "clawql_future_ephemeral_cache",
+      "clawql_future_unregistered",
+    ]);
+
+    const stateCheck = findUnregisteredManagedStatePaths(syntheticSources);
+    expect(stateCheck.unregistered.map((u) => u.path).sort()).toEqual([
+      "Auth/future-unregistered-tokens.json",
+      "Connections/future-webhooks/sample_id.json",
+      "Dashboard/future-unregistered-store.json",
+    ]);
+
+    const vaultCheck = findUnregisteredVaultOrgSecrets(
+      syntheticSources,
+      getRegisteredVaultOrgSecretNames()
+    );
+    expect(vaultCheck.unregistered.map((u) => u.secretName)).toEqual(["future-signing-key"]);
+
+    // Runtime gate self-test
+    expect(() => assertRegisteredCompanyDataStoreIds(["pg.clawql_future_unregistered"])).toThrow(
+      /Unregistered company data store/
+    );
+    expect(
+      findCompanyDataStoreForStatePath("Dashboard/future-unregistered-store.json")
+    ).toBeUndefined();
+    expect(isPathAllowedForCompanyExport("Dashboard/future-unregistered-store.json")).toBe(false);
   });
 });

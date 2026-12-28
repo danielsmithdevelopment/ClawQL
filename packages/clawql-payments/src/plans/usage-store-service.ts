@@ -1,5 +1,5 @@
 import { Context, Effect, Layer } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolveUsagePath } from "../config/paths.js";
 import { PaymentError } from "../errors/payment-errors.js";
 import type { ClawqlPlanId } from "../plans/tiers.js";
@@ -24,20 +24,26 @@ function defaultPlanId(env: NodeJS.ProcessEnv): ClawqlPlanId {
   return loadStripePrices(env).internalPlan.id;
 }
 
+function parseUsageFile(parsed: Record<string, unknown> | null, path: string): UsageFile {
+  if (!parsed) return { records: [], memoryStoredMb: {} };
+  if (!Array.isArray(parsed.records)) {
+    throw new Error(`corrupt usage store (expected records array): ${path}`);
+  }
+  const memoryStoredMb =
+    parsed.memoryStoredMb && typeof parsed.memoryStoredMb === "object"
+      ? { ...(parsed.memoryStoredMb as Record<string, number>) }
+      : {};
+  return {
+    records: (parsed.records as UsageFile["records"]).map((row) => ({ ...row })),
+    memoryStoredMb,
+  };
+}
+
 function loadUsageFileEffect(env: NodeJS.ProcessEnv): Effect.Effect<UsageFile, PaymentError> {
   return Effect.tryPromise({
     try: async () => {
       const path = resolveUsagePath(env);
-      const parsed = await readJsonObjectFile(path);
-      if (!parsed) return { records: [], memoryStoredMb: {} };
-      if (!Array.isArray(parsed.records)) {
-        throw new Error(`corrupt usage store (expected records array): ${path}`);
-      }
-      const memoryStoredMb =
-        parsed.memoryStoredMb && typeof parsed.memoryStoredMb === "object"
-          ? (parsed.memoryStoredMb as Record<string, number>)
-          : {};
-      return { records: parsed.records as UsageFile["records"], memoryStoredMb };
+      return parseUsageFile(await readJsonObjectFile(path, env), path);
     },
     catch: (cause) =>
       new PaymentError({
@@ -47,14 +53,24 @@ function loadUsageFileEffect(env: NodeJS.ProcessEnv): Effect.Effect<UsageFile, P
   });
 }
 
-function saveUsageFileEffect(
-  file: UsageFile,
-  env: NodeJS.ProcessEnv
-): Effect.Effect<void, PaymentError> {
+function mutateUsageFileEffect<T>(
+  env: NodeJS.ProcessEnv,
+  change: (file: UsageFile) => T
+): Effect.Effect<T, PaymentError> {
   return Effect.tryPromise({
     try: async () => {
       const path = resolveUsagePath(env);
-      await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+      let result!: T;
+      await updateJsonObject(
+        path,
+        (current) => {
+          const file = parseUsageFile(current, path);
+          result = change(file);
+          return file as unknown as Record<string, unknown>;
+        },
+        env
+      );
+      return result;
     },
     catch: (cause) =>
       new PaymentError({
@@ -118,9 +134,8 @@ export function usageStoreLiveLayer(
           return withStoredMemory(base, stored);
         }),
       increment: (tenantId, metric, amount = 1, planId) =>
-        Effect.gen(function* () {
+        mutateUsageFileEffect(env, (file) => {
           const month = currentMonth();
-          const file = yield* loadUsageFileEffect(env);
           const key = usageKey(tenantId, month);
           let record = file.records.find((r) => usageKey(r.tenantId, r.month) === key);
           if (!record) {
@@ -152,15 +167,12 @@ export function usageStoreLiveLayer(
           const stored = file.memoryStoredMb[tenantId] ?? 0;
           record.memoryMbStored = stored;
           record.memoryMbPeak = stored;
-          yield* saveUsageFileEffect(file, env);
           return withStoredMemory(record, stored);
         }),
       decrementMemory: (tenantId, amountMb) =>
-        Effect.gen(function* () {
-          const file = yield* loadUsageFileEffect(env);
+        mutateUsageFileEffect(env, (file) => {
           const next = Math.max(0, (file.memoryStoredMb[tenantId] ?? 0) - Math.max(0, amountMb));
           file.memoryStoredMb[tenantId] = next;
-          yield* saveUsageFileEffect(file, env);
           const month = currentMonth();
           const record = file.records.find((r) => r.tenantId === tenantId && r.month === month);
           const base =

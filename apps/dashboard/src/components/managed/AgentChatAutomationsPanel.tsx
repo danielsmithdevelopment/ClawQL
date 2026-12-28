@@ -48,6 +48,9 @@ export function AgentChatAutomationsPanel(props: {
         if (cancelled) return;
         setAutomations([]);
         setTriggers([]);
+        setError(
+          "Could not load schedules and webhooks. Check your connection and reload the page to try again."
+        );
       });
     return () => {
       cancelled = true;

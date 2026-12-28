@@ -7,9 +7,7 @@
  * Supabase revocation uses logout `scope=others` (GoTrue has no per-session
  * revoke API yet) — ending one other device therefore ends all other devices.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
-
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { decodeJwtPayload } from "@/lib/managed/access-token-lifetime";
@@ -158,21 +156,43 @@ export function clearDeviceSessionCookie(
   });
 }
 
-async function readStore(path: string): Promise<ConsoleSessionStore | null> {
-  try {
-    const raw = await readFile(path, "utf8");
-    const parsed = JSON.parse(raw) as ConsoleSessionStore;
-    if (parsed?.version !== 1 || !Array.isArray(parsed.sessions)) return null;
-    return parsed;
-  } catch (e: unknown) {
-    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    throw e;
-  }
+function parseConsoleSessionStore(
+  parsed: Record<string, unknown> | null
+): ConsoleSessionStore | null {
+  if (!parsed) return null;
+  const raw = parsed as Partial<ConsoleSessionStore>;
+  if (raw.version !== 1 || !Array.isArray(raw.sessions)) return null;
+  return {
+    version: 1,
+    userId: String(raw.userId ?? ""),
+    orgId: String(raw.orgId ?? ""),
+    idleTimeoutMinutes:
+      typeof raw.idleTimeoutMinutes === "number" ? raw.idleTimeoutMinutes : DEFAULT_IDLE_MINUTES,
+    maxSessionMinutes:
+      typeof raw.maxSessionMinutes === "number" ? raw.maxSessionMinutes : DEFAULT_MAX_MINUTES,
+    sessions: raw.sessions.map((s) => ({ ...s })),
+  };
 }
 
-async function writeStore(path: string, store: ConsoleSessionStore): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(store, null, 2)}\n`, "utf8");
+function emptyConsoleSessionStore(session: {
+  readonly userId: string;
+  readonly orgId: string;
+}): ConsoleSessionStore {
+  return {
+    version: 1,
+    userId: session.userId,
+    orgId: session.orgId,
+    idleTimeoutMinutes: DEFAULT_IDLE_MINUTES,
+    maxSessionMinutes: DEFAULT_MAX_MINUTES,
+    sessions: [],
+  };
+}
+
+async function readStore(
+  path: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ConsoleSessionStore | null> {
+  return parseConsoleSessionStore(await readJsonObjectFile(path, env));
 }
 
 function ensureCurrentSession(
@@ -251,31 +271,28 @@ export const loadOrInitConsoleSessionsEffect = (input: {
       userId: input.session.userId,
       env,
     });
-    const existing = yield* Effect.tryPromise({
-      try: () => readStore(path),
+    const updated = yield* Effect.tryPromise({
+      try: async () => {
+        let out!: { store: ConsoleSessionStore; currentId: string };
+        await updateJsonObject(
+          path,
+          (parsed) => {
+            const base = parseConsoleSessionStore(parsed) ?? emptyConsoleSessionStore(input.session);
+            out = ensureCurrentSession(
+              base,
+              input.req,
+              input.returnPath ?? "/home",
+              input.session.accessToken
+            );
+            return out.store as unknown as Record<string, unknown>;
+          },
+          env
+        );
+        return out;
+      },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    const base: ConsoleSessionStore =
-      existing ??
-      ({
-        version: 1,
-        userId: input.session.userId,
-        orgId: input.session.orgId,
-        idleTimeoutMinutes: DEFAULT_IDLE_MINUTES,
-        maxSessionMinutes: DEFAULT_MAX_MINUTES,
-        sessions: [],
-      } satisfies ConsoleSessionStore);
-    const { store, currentId } = ensureCurrentSession(
-      base,
-      input.req,
-      input.returnPath ?? "/home",
-      input.session.accessToken
-    );
-    yield* Effect.tryPromise({
-      try: () => writeStore(path, store),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    return { store, path, currentId };
+    return { store: updated.store, path, currentId: updated.currentId };
   });
 
 /**
@@ -298,7 +315,7 @@ export const assertConsoleDeviceSessionNotRevokedEffect = (input: {
       env,
     });
     const store = yield* Effect.tryPromise({
-      try: () => readStore(path),
+      try: () => readStore(path, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (!store) return;
@@ -339,33 +356,62 @@ export const enforceConsoleSessionsEffect = (input: {
   Error
 > =>
   Effect.gen(function* () {
-    const loaded = yield* loadOrInitConsoleSessionsEffect(input);
-    const { path, currentId } = loaded;
-    let { store } = loaded;
-    const now = Date.now();
-    const idleMs = store.idleTimeoutMinutes * 60_000;
-    const maxMs = store.maxSessionMinutes * 60_000;
-    let reason: "idle" | "max" | null = null;
-    let returnPath = "/home";
+    const env = input.env ?? process.env;
+    const path = yield* resolveStorePathEffect({
+      orgId: input.session.orgId,
+      userId: input.session.userId,
+      env,
+    });
+    const outcome = yield* Effect.tryPromise({
+      try: async () => {
+        let store!: ConsoleSessionStore;
+        let currentId = "";
+        let reason: "idle" | "max" | null = null;
+        let returnPath = "/home";
+        await updateJsonObject(
+          path,
+          (parsed) => {
+            const base = parseConsoleSessionStore(parsed) ?? emptyConsoleSessionStore(input.session);
+            const ensured = ensureCurrentSession(
+              base,
+              input.req,
+              "/home",
+              input.session.accessToken
+            );
+            store = ensured.store;
+            currentId = ensured.currentId;
+            const now = Date.now();
+            const idleMs = store.idleTimeoutMinutes * 60_000;
+            const maxMs = store.maxSessionMinutes * 60_000;
+            reason = null;
+            returnPath = "/home";
 
-    for (const s of store.sessions) {
-      if (s.ended) continue;
-      const lastActive = Date.parse(s.lastActiveAt);
-      const signedInAt = Date.parse(s.signedInAt);
-      if (Number.isFinite(signedInAt) && now - signedInAt > maxMs) {
-        s.ended = true;
-        reason = "max";
-        returnPath = s.path;
-        continue;
-      }
-      if (Number.isFinite(lastActive) && now - lastActive > idleMs) {
-        s.ended = true;
-        reason = reason ?? "idle";
-        returnPath = s.path;
-      }
-    }
+            for (const s of store.sessions) {
+              if (s.ended) continue;
+              const lastActive = Date.parse(s.lastActiveAt);
+              const signedInAt = Date.parse(s.signedInAt);
+              if (Number.isFinite(signedInAt) && now - signedInAt > maxMs) {
+                s.ended = true;
+                reason = "max";
+                returnPath = s.path;
+                continue;
+              }
+              if (Number.isFinite(lastActive) && now - lastActive > idleMs) {
+                s.ended = true;
+                reason = reason ?? "idle";
+                returnPath = s.path;
+              }
+            }
+            return store as unknown as Record<string, unknown>;
+          },
+          env
+        );
+        return { store, currentId, reason, returnPath };
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
 
-    if (reason === "idle") {
+    if (outcome.reason === "idle") {
       yield* appendManagedAuditRuntimeEffect({
         orgId: input.session.orgId,
         actor: input.session.displayName || input.session.email,
@@ -373,7 +419,7 @@ export const enforceConsoleSessionsEffect = (input: {
         outcome: "Signed out — idle timeout",
         tone: "warn",
       });
-    } else if (reason === "max") {
+    } else if (outcome.reason === "max") {
       yield* appendManagedAuditRuntimeEffect({
         orgId: input.session.orgId,
         actor: input.session.displayName || input.session.email,
@@ -383,17 +429,12 @@ export const enforceConsoleSessionsEffect = (input: {
       });
     }
 
-    yield* Effect.tryPromise({
-      try: () => writeStore(path, store),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-
-    const snap = snapshot(store, currentId);
+    const snap = snapshot(outcome.store, outcome.currentId);
     return {
       ok: true as const,
-      enforced: reason,
+      enforced: outcome.reason,
       signedIn: snap.signedIn,
-      returnPath: reason ? returnPath : snap.returnPath,
+      returnPath: outcome.reason ? outcome.returnPath : snap.returnPath,
       sessions: snap.sessions,
       currentId: snap.currentId,
       source: "live" as const,
@@ -425,33 +466,59 @@ export const endOtherConsoleSessionsEffect = (input: {
   Error
 > =>
   Effect.gen(function* () {
-    const { store, path, currentId } = yield* loadOrInitConsoleSessionsEffect(input);
-    let ended = 0;
-    for (const s of store.sessions) {
-      if (s.ended || s.id === currentId) continue;
-      s.ended = true;
-      ended += 1;
-    }
+    const env = input.env ?? process.env;
+    const path = yield* resolveStorePathEffect({
+      orgId: input.session.orgId,
+      userId: input.session.userId,
+      env,
+    });
     // Server-side refresh-token revoke for every other Supabase session.
-    yield* revokeOthersAtSupabase(input.session, input.req, input.env);
+    yield* revokeOthersAtSupabase(input.session, input.req, env);
+    const outcome = yield* Effect.tryPromise({
+      try: async () => {
+        let store!: ConsoleSessionStore;
+        let currentId = "";
+        let ended = 0;
+        await updateJsonObject(
+          path,
+          (parsed) => {
+            const base = parseConsoleSessionStore(parsed) ?? emptyConsoleSessionStore(input.session);
+            const ensured = ensureCurrentSession(
+              base,
+              input.req,
+              "/home",
+              input.session.accessToken
+            );
+            store = ensured.store;
+            currentId = ensured.currentId;
+            ended = 0;
+            for (const s of store.sessions) {
+              if (s.ended || s.id === currentId) continue;
+              s.ended = true;
+              ended += 1;
+            }
+            return store as unknown as Record<string, unknown>;
+          },
+          env
+        );
+        return { store, currentId, ended };
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.session.orgId,
       actor: input.session.displayName || input.session.email,
       action: "session.end_others",
       outcome:
-        ended > 0
-          ? `Signed out everywhere else (${ended} session${ended === 1 ? "" : "s"})`
+        outcome.ended > 0
+          ? `Signed out everywhere else (${outcome.ended} session${outcome.ended === 1 ? "" : "s"})`
           : "Signed out everywhere else (no other sessions)",
       tone: "warn",
     });
-    yield* Effect.tryPromise({
-      try: () => writeStore(path, store),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    const snap = snapshot(store, currentId);
+    const snap = snapshot(outcome.store, outcome.currentId);
     return {
       ok: true as const,
-      ended,
+      ended: outcome.ended,
       signedIn: snap.signedIn,
       sessions: snap.sessions,
       currentId: snap.currentId,
@@ -483,14 +550,15 @@ export const endSingleConsoleSessionEffect = (input: {
   Error
 > =>
   Effect.gen(function* () {
-    const { store, path, currentId } = yield* loadOrInitConsoleSessionsEffect({
+    const env = input.env ?? process.env;
+    const { store: initialStore, path, currentId } = yield* loadOrInitConsoleSessionsEffect({
       session: input.session,
       req: input.req,
-      env: input.env,
+      env,
     });
-    const target = store.sessions.find((s) => s.id === input.sessionId);
+    const target = initialStore.sessions.find((s) => s.id === input.sessionId);
     if (!target || target.ended) {
-      const snap = snapshot(store, currentId);
+      const snap = snapshot(initialStore, currentId);
       return {
         ok: true as const,
         ended: false,
@@ -505,36 +573,48 @@ export const endSingleConsoleSessionEffect = (input: {
       return yield* Effect.fail(new Error("Cannot end the current device session — use Sign out"));
     }
 
-    let endedCount = 0;
     const focusDevice = target.device;
-    for (const s of store.sessions) {
-      if (s.ended || s.id === currentId) continue;
-      s.ended = true;
-      endedCount += 1;
-    }
-
-    yield* revokeOthersAtSupabase(input.session, input.req, input.env);
+    yield* revokeOthersAtSupabase(input.session, input.req, env);
+    const outcome = yield* Effect.tryPromise({
+      try: async () => {
+        let store!: ConsoleSessionStore;
+        let endedCount = 0;
+        await updateJsonObject(
+          path,
+          (parsed) => {
+            const base = parseConsoleSessionStore(parsed) ?? initialStore;
+            store = { ...base, sessions: base.sessions.map((s) => ({ ...s })) };
+            endedCount = 0;
+            for (const s of store.sessions) {
+              if (s.ended || s.id === currentId) continue;
+              s.ended = true;
+              endedCount += 1;
+            }
+            return store as unknown as Record<string, unknown>;
+          },
+          env
+        );
+        return { store, endedCount };
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     yield* appendManagedAuditRuntimeEffect({
       orgId: input.session.orgId,
       actor: input.session.displayName || input.session.email,
       action: "session.end",
       outcome:
-        endedCount > 1
-          ? `Signed out device: ${focusDevice} (and ${endedCount - 1} other session${
-              endedCount - 1 === 1 ? "" : "s"
+        outcome.endedCount > 1
+          ? `Signed out device: ${focusDevice} (and ${outcome.endedCount - 1} other session${
+              outcome.endedCount - 1 === 1 ? "" : "s"
             })`
           : `Signed out device: ${focusDevice}`,
       tone: "warn",
     });
-    yield* Effect.tryPromise({
-      try: () => writeStore(path, store),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
-    const snap = snapshot(store, currentId);
+    const snap = snapshot(outcome.store, currentId);
     return {
       ok: true as const,
-      ended: endedCount > 0,
-      endedCount,
+      ended: outcome.endedCount > 0,
+      endedCount: outcome.endedCount,
       signedIn: snap.signedIn,
       sessions: snap.sessions,
       currentId: snap.currentId,
@@ -560,19 +640,38 @@ export const endAllConsoleSessionsForUserEffect = (input: {
       userId: input.userId,
       env,
     });
-    const store = yield* Effect.tryPromise({
-      try: () => readStore(path),
+    const existing = yield* Effect.tryPromise({
+      try: () => readStore(path, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    if (!store) {
+    if (!existing) {
       return { ended: 0 };
     }
-    let ended = 0;
-    for (const s of store.sessions) {
-      if (s.ended) continue;
-      s.ended = true;
-      ended += 1;
-    }
+    const ended = yield* Effect.tryPromise({
+      try: async () => {
+        let count = 0;
+        await updateJsonObject(
+          path,
+          (parsed) => {
+            count = 0;
+            const store = parseConsoleSessionStore(parsed);
+            if (!store) {
+              return existing as unknown as Record<string, unknown>;
+            }
+            count = 0;
+            for (const s of store.sessions) {
+              if (s.ended) continue;
+              s.ended = true;
+              count += 1;
+            }
+            return store as unknown as Record<string, unknown>;
+          },
+          env
+        );
+        return count;
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     if (ended === 0) {
       return { ended: 0 };
     }
@@ -585,9 +684,5 @@ export const endAllConsoleSessionsForUserEffect = (input: {
         tone: "warn",
       });
     }
-    yield* Effect.tryPromise({
-      try: () => writeStore(path, store),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
     return { ended };
   });

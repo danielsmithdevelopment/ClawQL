@@ -12,7 +12,7 @@ import {
 import {
   loadLocalInferenceEffect,
   registeredLocalInferenceUrl,
-  saveLocalInferenceEffect,
+  updateLocalInferenceEffect,
   withCompletedStep,
   type StoredLocalInference,
 } from "@/lib/managed/live/local-inference-store";
@@ -120,15 +120,20 @@ export const applyLocalInferenceVerifyReportEffect = (input: {
         : (diagnosis?.detail ??
           "Verify: the browser report did not include a successful completion."),
     };
-    const nextBase: StoredLocalInference = {
-      ...stored,
-      lastVerify: reporter === "desktop" ? verifyRecord : stored.lastVerify,
-      phoneVerify: reporter === "phone" ? verifyRecord : stored.phoneVerify,
-    };
-    const next = advanced
-      ? withCompletedStep(nextBase, reporter === "phone" ? "phone-verify" : "verify")
-      : nextBase;
-    const saved = yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+    const saved = yield* updateLocalInferenceEffect({
+      orgId: input.orgId,
+      env,
+      change: (current) => {
+        const base: StoredLocalInference = {
+          ...current,
+          lastVerify: reporter === "desktop" ? verifyRecord : current.lastVerify,
+          phoneVerify: reporter === "phone" ? verifyRecord : current.phoneVerify,
+        };
+        return advanced
+          ? withCompletedStep(base, reporter === "phone" ? "phone-verify" : "verify")
+          : base;
+      },
+    });
     if (advanced) {
       yield* recordLocalInferenceFunnelEventEffect({
         orgId: input.orgId,

@@ -28,10 +28,33 @@ export async function GET(req: Request) {
   }
 
   const url = new URL(req.url);
-  const next = safeNextPath(url.searchParams.get("next"), "/agent-chat", url.origin);
+  const rawNext = url.searchParams.get("next")?.trim() ?? "";
+  const type = (url.searchParams.get("type")?.trim() ?? "").toLowerCase();
+  const next =
+    rawNext === "/auth/reset" && (!type || type === "recovery")
+      ? "/auth/reset"
+      : safeNextPath(rawNext, "/agent-chat", url.origin);
+  const oauthError =
+    url.searchParams.get("error_description")?.trim() ||
+    url.searchParams.get("error")?.trim() ||
+    "";
+  if (oauthError) {
+    const fail = new URL("/login", url.origin);
+    fail.searchParams.set("error", oauthError);
+    fail.searchParams.set("next", next);
+    return NextResponse.redirect(fail);
+  }
+
   const code = url.searchParams.get("code")?.trim() ?? "";
   const tokenHash = url.searchParams.get("token_hash")?.trim() ?? "";
-  const type = url.searchParams.get("type")?.trim() ?? "";
+  const ALLOWED_VERIFY_TYPES = new Set([
+    "recovery",
+    "magiclink",
+    "signup",
+    "invite",
+    "email",
+    "email_change",
+  ]);
 
   if (!code && !tokenHash) {
     // Implicit / hash redirect — client page reads the fragment.
@@ -60,14 +83,19 @@ export async function GET(req: Request) {
       );
     }
   } else {
-    result = await Effect.runPromise(
-      verifyRecoveryTokenEffect({ tokenHash, type: type || "recovery" }).pipe(
-        Effect.map((tokens) => ({ ok: true as const, tokens })),
-        Effect.catchTag("SupabaseClientError", (e: SupabaseClientError) =>
-          Effect.succeed({ ok: false as const, error: e.reason })
+    const verifyType = type || "recovery";
+    if (!ALLOWED_VERIFY_TYPES.has(verifyType)) {
+      result = { ok: false, error: `Unsupported verification link type "${verifyType}"` };
+    } else {
+      result = await Effect.runPromise(
+        verifyRecoveryTokenEffect({ tokenHash, type: verifyType }).pipe(
+          Effect.map((tokens) => ({ ok: true as const, tokens })),
+          Effect.catchTag("SupabaseClientError", (e: SupabaseClientError) =>
+            Effect.succeed({ ok: false as const, error: e.reason })
+          )
         )
-      )
-    );
+      );
+    }
   }
 
   if (!result.ok) {

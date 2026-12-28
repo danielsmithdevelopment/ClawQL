@@ -202,6 +202,29 @@ export type {
   ObservabilityAlertRulesFile,
   ObservabilityAlertSeverity,
 } from "./alerting/service.js";
+export {
+  parsePrometheusExposition,
+  evaluateLaunchAlertRule,
+  evaluateLaunchAlertsEffect,
+} from "./alerting/launch-alert-evaluator.js";
+export type { PrometheusSample, AlertFiringResult } from "./alerting/launch-alert-evaluator.js";
+export {
+  buildDefaultStatusProbes,
+  probeStatusComponentEffect,
+  computeOverallStatus,
+  collectStatusPageSnapshotEffect,
+  renderStatusPageHtml,
+  createIndependentStatusPageServer,
+} from "./status-page/server.js";
+export type {
+  StatusComponentId,
+  ComponentHealthState,
+  OverallStatusState,
+  StatusProbeConfig,
+  ComponentStatusResult,
+  StatusPageSnapshot,
+  StatusPageConfig,
+} from "./status-page/server.js";
 
 export type {
   FederatedQueryMode,

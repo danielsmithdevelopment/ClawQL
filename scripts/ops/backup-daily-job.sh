@@ -101,4 +101,18 @@ if [[ -n "${CLAWQL_ERASURE_TOMBSTONES_PATH:-}" && -f "${CLAWQL_ERASURE_TOMBSTONE
   node scripts/ops/backup-object-store.mjs upload-and-verify "${CLAWQL_ERASURE_TOMBSTONES_PATH}" "${TOMB_KEY}" >/dev/null
 fi
 
+if [[ "${CLAWQL_BACKUP_PRUNE_TOMBSTONES:-1}" == "1" ]]; then
+  log "Pruning expired erasure tombstones older than longest backup retention + 7 days..."
+  PRUNE_JSON="$(node scripts/ops/prune-erasure-tombstones.mjs)"
+  log "Erasure tombstone TTL pruning completed: ${PRUNE_JSON}"
+fi
+
+STATUS_PATH="${CLAWQL_BACKUP_STATUS_PATH:-${HOME_SRC}/Ops/last-backup-status.json}"
+mkdir -p "$(dirname "${STATUS_PATH}")" || die "Cannot create backup status directory for ${STATUS_PATH}"
+NOW_EPOCH="$(date -u +%s)"
+TMP_STATUS="${STATUS_PATH}.tmp.$$"
+printf '{"version":1,"ok":true,"lastSuccessTimestampSeconds":%s,"createdAt":"%s","objectKey":"%s"}\n' \
+  "${NOW_EPOCH}" "${CREATED_AT}" "${OBJECT_KEY}" >"${TMP_STATUS}" || die "Failed to write backup status file ${TMP_STATUS}"
+mv -f "${TMP_STATUS}" "${STATUS_PATH}" || { rm -f "${TMP_STATUS}"; die "Failed to finalize backup status file ${STATUS_PATH}"; }
+
 log "DAILY BACKUP PASSED (${OBJECT_KEY}, createdAt=${CREATED_AT})"

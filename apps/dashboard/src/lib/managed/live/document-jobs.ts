@@ -23,6 +23,8 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promise
 import { hostname } from "node:os";
 import { join, resolve, sep } from "node:path";
 
+import { recordDocumentJobFailureMetric, setDocumentJobQueueMetrics } from "clawql-api";
+
 import {
   claimNextFairPostgresDocumentJob,
   deletePostgresDocumentJob,
@@ -809,6 +811,7 @@ export const recoverInterruptedDocumentJobsEffect = (input: {
                 error: "Interrupted after maximum retries (lease expired).",
               };
               await writeJobFileAtomic(dir, failedJob);
+              recordDocumentJobFailureMetric("extract");
               newlyFailed.push(failedJob);
             }
           }
@@ -1230,6 +1233,9 @@ export const processNextDocumentJobEffect = (
               updatedAt: now,
             };
           }
+          recordDocumentJobFailureMetric(
+            cur.ext === ".pdf" ? "ocr" : "office"
+          );
           return {
             ...cur,
             status: "failed",
@@ -1270,6 +1276,9 @@ export const processNextDocumentJobEffect = (
           if (!cur || cur.status === "cancelled") return cur;
           if (cur.status !== "reading" || cur.leaseOwner !== leaseOwner) return null;
           const now = new Date().toISOString();
+          if (!controller.signal.aborted) {
+            recordDocumentJobFailureMetric(cur.ext === ".pdf" ? "ocr" : "office");
+          }
           return {
             ...cur,
             status: controller.signal.aborted ? "cancelled" : "failed",
@@ -1731,6 +1740,67 @@ export async function runDocumentJobSweepOnce(input?: {
   }
 
   return { orgsResumed, failedStagingPruned };
+}
+
+/**
+ * T31 Step 1 — Refresh Prometheus gauges for waiting jobs, failed jobs, and
+ * age in seconds of the oldest waiting T44 document conversion job across all orgs.
+ */
+export function refreshDocumentJobQueueMetricsEffect(
+  env: NodeJS.ProcessEnv = process.env,
+  nowMs: number = Date.now()
+): Effect.Effect<{
+  readonly waiting: number;
+  readonly failed: number;
+  readonly oldestWaitingAgeSeconds: number;
+}> {
+  return Effect.tryPromise({
+    try: async () => {
+      const orgIds = new Set<string>();
+      if (isPostgresJobsEnabled(env)) {
+        const pgOrgs = await listPostgresOrgsWithPendingDocumentJobs(env).catch(
+          () => [] as string[]
+        );
+        for (const id of pgOrgs) orgIds.add(id);
+      } else {
+        const home = resolveStateHome(env);
+        const entries = await readdir(join(home, "orgs"), { withFileTypes: true }).catch(() => []);
+        for (const ent of entries) {
+          if (ent.isDirectory()) orgIds.add(ent.name);
+        }
+      }
+
+      let waiting = 0;
+      let failed = 0;
+      let oldestWaitingMs = Number.POSITIVE_INFINITY;
+
+      for (const orgId of orgIds) {
+        const jobs = await Effect.runPromise(readDocumentJobsEffect({ orgId, env })).catch(
+          () => [] as DocumentConversionJob[]
+        );
+        for (const job of jobs) {
+          if (job.status === "waiting") {
+            waiting += 1;
+            const ts = Date.parse(job.createdAt);
+            if (Number.isFinite(ts) && ts < oldestWaitingMs) {
+              oldestWaitingMs = ts;
+            }
+          } else if (job.status === "failed") {
+            failed += 1;
+          }
+        }
+      }
+
+      const oldestWaitingAgeSeconds =
+        waiting > 0 && Number.isFinite(oldestWaitingMs)
+          ? Math.max(0, (nowMs - oldestWaitingMs) / 1000)
+          : 0;
+
+      setDocumentJobQueueMetrics({ waiting, failed, oldestWaitingAgeSeconds });
+      return { waiting, failed, oldestWaitingAgeSeconds };
+    },
+    catch: () => ({ waiting: 0, failed: 0, oldestWaitingAgeSeconds: 0 }),
+  }).pipe(Effect.orElseSucceed(() => ({ waiting: 0, failed: 0, oldestWaitingAgeSeconds: 0 })));
 }
 
 let activeSweeperTimer: ReturnType<typeof setInterval> | null = null;

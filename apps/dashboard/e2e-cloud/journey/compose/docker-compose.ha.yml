@@ -75,6 +75,7 @@ services:
       CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_JOURNEY_HA_CONSOLE_URL:-http://127.0.0.1:23042}
       CLAWQL_DASHBOARD_ALLOWED_HOSTS: "127.0.0.1,localhost,console-tls,console-tls-ha,console,console-2,console-v2,caddy-lb"
       CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
       CLAWQL_STATE_HOME: /data/clawql
@@ -131,6 +132,7 @@ services:
       CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_JOURNEY_HA_CONSOLE_URL:-http://127.0.0.1:23042}
       CLAWQL_DASHBOARD_ALLOWED_HOSTS: "127.0.0.1,localhost,console-tls,console-tls-ha,console,console-2,console-v2,caddy-lb"
       CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
       CLAWQL_STATE_HOME: /data/clawql

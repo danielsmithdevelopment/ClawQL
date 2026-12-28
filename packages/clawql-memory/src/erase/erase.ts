@@ -331,6 +331,30 @@ async function eraseUnderVaultLock(
     state.ontologyErased = false;
   }
 
+  // Drop rebuildable local derived search/catalog caches & WAL/SHM sidecars so
+  // pre-erasure pages cannot linger in ontology.db-wal/shm or catalog.sqlite*.
+  // NEVER unlink schedule.db or lab/matters.duckdb on single-note erase — those
+  // hold live company schedules and matter records and are wiped only on full
+  // organization deletion.
+  const derivedCleanupCandidates = [
+    join(vault, "ontology.db-wal"),
+    join(vault, "ontology.db-shm"),
+    join(vault, "Memory", "ontology.db-wal"),
+    join(vault, "Memory", "ontology.db-shm"),
+    join(vault, "catalog.sqlite"),
+    join(vault, "catalog.sqlite-wal"),
+    join(vault, "catalog.sqlite-shm"),
+  ];
+  for (const candidate of derivedCleanupCandidates) {
+    try {
+      await unlink(candidate);
+    } catch (e: unknown) {
+      if ((e as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        // Best-effort cleanup of optional derived caches; do not abort primary erasure.
+      }
+    }
+  }
+
   // C6 / DD4: scrub + rebuild always when files exist (off flags gate new writes only).
   try {
     const { redactOkfMemoryLogForPath } = await import("../okf/log.js");

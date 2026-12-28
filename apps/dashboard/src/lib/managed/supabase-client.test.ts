@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   buildSsoAuthorizeUrl,
+  isSupabaseInvalidCredentialsResponse,
   listSsoProviders,
   requestMagicLinkEffect,
   signInWithPasswordEffect,
@@ -206,5 +207,35 @@ describe("supabase-client", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(String(fetchMock.mock.calls[0]![0])).toContain("/auth/v1/logout?scope=global");
+  });
+
+  it("classifies ONLY explicit invalid-credentials 400/401 responses as wrong password (never 503/500/429)", () => {
+    expect(
+      isSupabaseInvalidCredentialsResponse(400, {
+        error: "invalid_grant",
+        error_code: "invalid_credentials",
+        error_description: "Invalid login credentials",
+      })
+    ).toBe(true);
+    expect(
+      isSupabaseInvalidCredentialsResponse(400, {
+        error_description: "Invalid login credentials",
+      })
+    ).toBe(true);
+    expect(
+      isSupabaseInvalidCredentialsResponse(503, {
+        msg: "Service unavailable",
+      })
+    ).toBe(false);
+    expect(
+      isSupabaseInvalidCredentialsResponse(500, {
+        error_description: "Internal server error",
+      })
+    ).toBe(false);
+    expect(
+      isSupabaseInvalidCredentialsResponse(429, {
+        error_description: "Rate limit exceeded",
+      })
+    ).toBe(false);
   });
 });

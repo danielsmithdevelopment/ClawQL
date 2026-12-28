@@ -1,8 +1,19 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
 import { ShieldIcon } from "lucide-react";
 
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
+import {
+  createInitialChatAutoScrollState,
+  reduceChatAutoScrollOnScroll,
+  resumeChatAutoScroll,
+} from "@/lib/managed/chat-auto-scroll";
 import { threadDisplayTitle, threadPromptText } from "@/lib/managed/agent-chat-thread-title";
 import { formatAgentChatHostBadge } from "@/lib/managed/agent-chat-host-view";
 import { isHighTierAgentChatPermission } from "@/lib/managed/agent-chat-high-tier";
@@ -158,13 +169,34 @@ export function AgentChatMessageList() {
     onToggleMemory,
     onOpenSaveToMemory,
   } = useAgentChatPageModel();
+  const [stickyState, setStickyState] = useState<{
+    sessionId: string | null;
+    follow: boolean;
+  }>({ sessionId: selected?.id ?? null, follow: true });
+  const stickyFollow =
+    stickyState.sessionId === (selected?.id ?? null) ? stickyState.follow : true;
+  const setStickyFollow = (follow: boolean) => {
+    setStickyState({ sessionId: selected?.id ?? null, follow });
+  };
+  const scrollStateRef = useRef(createInitialChatAutoScrollState());
+  const userScrollActiveRef = useRef(false);
+
+  useEffect(() => {
+    scrollStateRef.current = createInitialChatAutoScrollState();
+    userScrollActiveRef.current = false;
+  }, [selected?.id]);
+
   return (
     <>
       <div
         className="flex min-h-0 flex-1 flex-col overflow-y-auto"
         data-testid="agent-chat-transcript"
       >
-        {!selected ? (
+        {loading && !selected ? (
+          <div className="p-4">
+            <PageLoadingState label="Loading conversation…" testId="agent-chat-loading" />
+          </div>
+        ) : !selected ? (
           <Empty className="flex-1 border-0" data-testid="agent-chat-start">
             <EmptyHeader>
               <EmptyTitle>
@@ -172,21 +204,25 @@ export function AgentChatMessageList() {
               </EmptyTitle>
               <EmptyDescription>
                 {anyProviderAvailable
-                  ? "Choose a provider and model, then send. Add a model key to chat, or connect a computer to run a coding agent."
+                  ? /admin|owner|billing|manager/i.test(managedSession.role)
+                    ? "Choose a provider and model, then send. Add a model key to chat, or connect a computer to run a coding agent."
+                    : "Your organization already has a model key — type a message below to start chatting right away."
                   : "Add a model key to chat with a cloud model, or connect a computer to run a coding agent."}
               </EmptyDescription>
             </EmptyHeader>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-              <Link
-                href="/connections"
-                className="inline-flex h-8 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground"
-                data-testid="agent-chat-add-model-key"
-              >
-                Add a model key
-              </Link>
+              {!anyProviderAvailable || /admin|owner|billing|manager/i.test(managedSession.role) ? (
+                <Link
+                  href="/connections"
+                  className="inline-flex min-h-11 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground"
+                  data-testid="agent-chat-add-model-key"
+                >
+                  Add a model key
+                </Link>
+              ) : null}
               <Link
                 href="/agent-chat/setup"
-                className="inline-flex h-8 items-center rounded-md border px-3 text-sm font-medium"
+                className="inline-flex min-h-11 items-center rounded-md border px-4 text-sm font-medium"
                 data-testid="agent-chat-connect-computer-choice"
                 onClick={() => {
                   document
@@ -396,9 +432,39 @@ export function AgentChatMessageList() {
                 )}
               </div>
             </details>
-            <MessageScrollerProvider autoScroll defaultScrollPosition="end">
+            <MessageScrollerProvider autoScroll={stickyFollow} defaultScrollPosition="end">
               <MessageScroller className="h-auto min-h-0 flex-1">
-                <MessageScrollerViewport className="px-4 py-5">
+                <MessageScrollerViewport
+                  className="px-4 py-5"
+                  data-testid="agent-chat-scroll-viewport"
+                  data-following-bottom={stickyFollow ? "true" : "false"}
+                  onPointerDown={() => {
+                    userScrollActiveRef.current = true;
+                  }}
+                  onWheel={() => {
+                    userScrollActiveRef.current = true;
+                  }}
+                  onTouchMove={() => {
+                    userScrollActiveRef.current = true;
+                  }}
+                  onScroll={(event) => {
+                    const el = event.currentTarget;
+                    const next = reduceChatAutoScrollOnScroll(
+                      scrollStateRef.current,
+                      {
+                        scrollTop: el.scrollTop,
+                        scrollHeight: el.scrollHeight,
+                        clientHeight: el.clientHeight,
+                      },
+                      { userInitiated: userScrollActiveRef.current }
+                    );
+                    scrollStateRef.current = next;
+                    userScrollActiveRef.current = false;
+                    if (next.followingBottom !== stickyFollow) {
+                      setStickyFollow(next.followingBottom);
+                    }
+                  }}
+                >
                   <MessageScrollerContent className="gap-5">
                     {selected.messages.map((message) => (
                       <MessageScrollerItem
@@ -438,7 +504,22 @@ export function AgentChatMessageList() {
                     ) : null}
                   </MessageScrollerContent>
                 </MessageScrollerViewport>
-                <MessageScrollerButton className="bottom-3" />
+                <MessageScrollerButton
+                  className="bottom-3"
+                  onClick={() => {
+                    const viewport = document.querySelector<HTMLElement>(
+                      "[data-testid='agent-chat-scroll-viewport']"
+                    );
+                    if (viewport) {
+                      scrollStateRef.current = resumeChatAutoScroll({
+                        scrollTop: viewport.scrollTop,
+                        scrollHeight: viewport.scrollHeight,
+                        clientHeight: viewport.clientHeight,
+                      });
+                    }
+                    setStickyFollow(true);
+                  }}
+                />
               </MessageScroller>
             </MessageScrollerProvider>
           </>
@@ -583,9 +664,16 @@ export function AgentChatMessageList() {
       ) : null}
 
       {error ? (
-        <p className="px-4 pb-2 text-sm text-destructive" data-testid="agent-chat-error">
-          {error}
-        </p>
+        <div className="px-3 pb-2">
+          <PageErrorState
+            title="Agent Chat error"
+            detail={formatActionableError(error)}
+            nextStep="Check your connection or computer status, then try again."
+            onRetry={() => setError(null)}
+            testId="agent-chat-error"
+            className="mb-0"
+          />
+        </div>
       ) : null}
     </>
   );

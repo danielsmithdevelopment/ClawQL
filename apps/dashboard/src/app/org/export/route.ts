@@ -13,6 +13,7 @@ import {
   type OrgExportScope,
 } from "@/lib/managed/live/org-export";
 import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
+import { refuseCrossOrgRequestParam } from "@/lib/managed/org-scope";
 
 import {
   extractOrgExportError,
@@ -46,6 +47,13 @@ export async function POST(req: Request) {
 
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return withNoStore(auth.response);
+
+  const crossOrg = refuseCrossOrgRequestParam({
+    req,
+    trustedOrgId: auth.session.orgId,
+    surface: "export",
+  });
+  if (crossOrg) return withNoStore(crossOrg);
 
   let scope: OrgExportScope = "org";
   try {
@@ -125,6 +133,13 @@ export async function GET(req: Request) {
 
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return withNoStore(auth.response);
+
+  const crossOrg = refuseCrossOrgRequestParam({
+    req,
+    trustedOrgId: auth.session.orgId,
+    surface: "export",
+  });
+  if (crossOrg) return withNoStore(crossOrg);
 
   const url = new URL(req.url);
   const mode = url.searchParams.get("mode");
