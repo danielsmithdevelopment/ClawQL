@@ -182,7 +182,7 @@ async function main() {
   passIf("BILL-08", budget.status === 200 && Number(usage.json?.usage?.monthBudget) === 50, `save ${budget.status} budget=${usage.json?.usage?.monthBudget}`, [
     evid("BILL-08", "budget.json", { save: budget.json ?? budget.text.slice(0, 300), usage: usage.json }),
   ]);
-  passIf("INF-11", usage.status === 200 && usage.json?.usage, `usage forecast fields ${JSON.stringify(usage.json?.usage).slice(0, 240)}`, [
+  passIf("INF-11", usage.status === 200 && usage.json?.usage, `usage forecast fields ${usage.status} ${JSON.stringify(usage.json?.usage ?? null).slice(0, 240)}`, [
     evid("INF-11", "usage.json", usage.json),
   ]);
 
