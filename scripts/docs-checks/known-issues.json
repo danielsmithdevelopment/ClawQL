@@ -1,0 +1,1231 @@
+{
+  "links": [
+    {
+      "pages": [
+        "website:/404",
+        "website:/404/",
+        "website:/_not-found/",
+        "website:/enterprise/gtm/",
+        "website:/idp/gtm/",
+        "website:/inference/gtm/",
+        "website:/privacy/"
+      ],
+      "items": [
+        "https://clawql.com/.well-known/ai-catalog.json/",
+        "https://clawql.com/.well-known/mcp/server-card.json/"
+      ],
+      "problem": "Website has no page or file at /.well-known/ai-catalog.json/.",
+      "fix": "Next adds a slash to the address in the page metadata. Write these two links in `apps/www/src/app/layout.tsx` as plain `<link>` tags without the final slash."
+    },
+    {
+      "pages": ["website:/about/"],
+      "items": [
+        "https://docs.clawql.com/case-studies/github-provider-danielsmithdevelopment-clawql"
+      ],
+      "problem": "Docs has no page or file at /case-studies/github-provider-danielsmithdevelopment-clawql.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/case_studies/github-provider-danielsmithdevelopment-clawql.md, or publish that page."
+    },
+    {
+      "pages": ["website:/benchmarks/"],
+      "items": ["https://docs.clawql.com/benchmarks/gateway-multi-comparison"],
+      "problem": "Docs has no page or file at /benchmarks/gateway-multi-comparison.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/benchmarks/gateway-multi-comparison/README.md, or publish that page."
+    },
+    {
+      "pages": [
+        "website:/idp/",
+        "website:/industries/lending/",
+        "website:/industries/real-estate/"
+      ],
+      "items": ["https://docs.clawql.com/providers/idp-pipeline"],
+      "problem": "Docs has no page or file at /providers/idp-pipeline.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/providers/idp-pipeline.md, or publish that page."
+    },
+    {
+      "pages": ["website:/industries/government/", "website:/industries/surveillance/"],
+      "items": ["https://docs.clawql.com/security/audit-trail"],
+      "problem": "Docs has no page or file at /security/audit-trail.",
+      "fix": "Link to https://docs.clawql.com/audit."
+    },
+    {
+      "pages": ["website:/industries/government/"],
+      "items": ["https://docs.clawql.com/plugins?kind=vertical&q=government#registry"],
+      "problem": "Docs:/plugins has no section #registry.",
+      "fix": "Link to https://docs.clawql.com/plugins. The page has no filter and no registry section."
+    },
+    {
+      "pages": ["website:/mcp-ui/trace/compare/executor/"],
+      "items": [
+        "/mcp-ui/trace/demo-executor-cmp-clawql",
+        "/mcp-ui/trace/demo-executor-cmp-executor",
+        "/mcp-ui/trace/compare"
+      ],
+      "problem": "Website has no page or file at /mcp-ui/trace/demo-executor-cmp-clawql.",
+      "fix": "Remove these links. The pages exist only on a running gateway, not on the website."
+    },
+    {
+      "pages": ["website:/signup/"],
+      "items": ["https://docs.clawql.com/deployment/clawql-idp-helm"],
+      "problem": "Docs has no page or file at /deployment/clawql-idp-helm.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/deployment/clawql-idp-helm.md, or publish that page."
+    },
+    {
+      "pages": ["docs:(header, menu or footer)"],
+      "items": ["/getting-started/migrate-to-8.0"],
+      "problem": "Docs has no page or file at /getting-started/migrate-to-8.0.",
+      "fix": "The site drops the dot, so the page is at /getting-started/migrate-to-80. Link to that address, or add a redirect for the old one."
+    },
+    {
+      "pages": ["docs:/agent-setup/"],
+      "items": ["#desktop-stdio-recommended"],
+      "problem": "Docs:/agent-setup/ has no section #desktop-stdio-recommended.",
+      "fix": "Use #desktop--stdio-recommended."
+    },
+    {
+      "pages": ["docs:/agent-setup/"],
+      "items": ["#cursor-ios-cloud-agent"],
+      "problem": "Docs:/agent-setup/ has no section #cursor-ios-cloud-agent.",
+      "fix": "Use #cursor-ios--cloud-agent."
+    },
+    {
+      "pages": ["docs:/agent-setup/"],
+      "items": ["/getting-started/for-teams#memory-sync-mcp-tool"],
+      "problem": "Docs:/getting-started/for-teams has no section #memory-sync-mcp-tool.",
+      "fix": "Use /getting-started/for-teams#memory_sync-mcp-tool."
+    },
+    {
+      "pages": ["docs:/agent-setup/", "docs:/getting-started/for-teams/"],
+      "items": ["/getting-started/for-teams#team-vault-sync#troubleshooting"],
+      "problem": "Docs:/getting-started/for-teams has no section #team-vault-sync#troubleshooting.",
+      "fix": "Use one section name: /getting-started/for-teams#team-vault-sync."
+    },
+    {
+      "pages": ["docs:/agents/clawql-agents/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/hermes/personal-agent-setup.md"
+      ],
+      "problem": "Docs/hermes/personal-agent-setup.md is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/homelab/personal-agent-hermes-cline.md if that is the replacement, or remove the link."
+    },
+    {
+      "pages": ["docs:/architecture/agentic-fabric/"],
+      "items": ["https://clawql.com/inference/gtm/#security-dossier"],
+      "problem": "Website:/inference/gtm/ has no section #security-dossier.",
+      "fix": "Link to https://clawql.com/inference/gtm/ without the section, or give that section an id."
+    },
+    {
+      "pages": ["docs:/benchmarks/executor-comparison/"],
+      "items": ["/mcp-ui/trace/compare/executor"],
+      "problem": "Docs has no page or file at /mcp-ui/trace/compare/executor.",
+      "fix": "The page is on the website. Link to https://clawql.com/mcp-ui/trace/compare/executor/."
+    },
+    {
+      "pages": ["docs:/case-studies/cloudflare-docs-mcp/"],
+      "items": ["https://github.com/danielsmithdevelopment/ClawQL/blob/main/src/auth-headers.ts"],
+      "problem": "Src/auth-headers.ts is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/packages/clawql-api/src/auth/auth-headers.ts."
+    },
+    {
+      "pages": ["docs:/case-studies/docs-clawql-worker-1102-mcp-memory-2026-04/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/.github/workflows/website-lighthouse.yml"
+      ],
+      "problem": ".github/workflows/website-lighthouse.yml is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/.github/workflows/landing-page-lighthouse.yml, or remove the link."
+    },
+    {
+      "pages": [
+        "docs:/case-studies/slide-deck-github-parity-cache-memory-recall-2026-04/",
+        "docs:/case-studies/truenas-scale-corgicave-homelab/",
+        "docs:/case-studies/vault-memory-github-session-2026-04/"
+      ],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/.cursor/skills/clawql-vault-memory/SKILL.md"
+      ],
+      "problem": ".cursor/skills/clawql-vault-memory/SKILL.md is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/skills/product/clawql-vault-memory/SKILL.md."
+    },
+    {
+      "pages": [
+        "docs:/case-studies/vault-memory-github-session-2026-04/",
+        "docs:/learn/audit-tool-and-observability/"
+      ],
+      "items": ["https://github.com/danielsmithdevelopment/ClawQL/blob/main/src/clawql-audit.ts"],
+      "problem": "Src/clawql-audit.ts is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/src/mcp/clawql-audit.ts."
+    },
+    {
+      "pages": ["docs:/case-studies/vault-memory-github-session-2026-04/"],
+      "items": ["https://github.com/danielsmithdevelopment/ClawQL/blob/main/src/tools.ts"],
+      "problem": "Src/tools.ts is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/src/mcp/tools.ts."
+    },
+    {
+      "pages": ["docs:/case-studies/vault-memory-github-session-2026-04/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/src/clawql-optional-flags.ts"
+      ],
+      "problem": "Src/clawql-optional-flags.ts is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/packages/clawql-api/src/config/optional-flags.ts."
+    },
+    {
+      "pages": ["docs:/case-studies/vault-memory-github-session-2026-04/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/apps/docs/src/app/tools/page.mdx"
+      ],
+      "problem": "Apps/docs/src/app/tools/page.mdx is not in the repository.",
+      "fix": "Link to /tools."
+    },
+    {
+      "pages": ["docs:/contributing/technical-specification/"],
+      "items": ["/plugins#plugin-model"],
+      "problem": "Docs:/plugins has no section #plugin-model.",
+      "fix": "Link to /plugins without the section. The old plugin list with sections was not moved to this site."
+    },
+    {
+      "pages": ["docs:/deployment/operations-guide/"],
+      "items": ["/learn/document-pipeline#helm-enable-the-full-stack"],
+      "problem": "Docs:/learn/document-pipeline has no section #helm-enable-the-full-stack.",
+      "fix": "Link to /learn/document-pipeline#documents-feature-flag-and-environment, or remove the section name."
+    },
+    {
+      "pages": ["docs:/deployment/operations-guide/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/docker/docker-desktop-observability.md"
+      ],
+      "problem": "Docs/docker/docker-desktop-observability.md is not in the repository.",
+      "fix": "Link to /docker-desktop-observability."
+    },
+    {
+      "pages": ["docs:/deployment/operations-guide/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/readme/troubleshooting.md"
+      ],
+      "problem": "Docs/readme/troubleshooting.md is not in the repository.",
+      "fix": "Link to /troubleshooting."
+    },
+    {
+      "pages": ["docs:/design/operator-target-architecture/"],
+      "items": ["https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/design/helm.md"],
+      "problem": "Docs/design/helm.md is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/deployment/helm.md, or to /helm."
+    },
+    {
+      "pages": [
+        "docs:/getting-started/custom-sources/",
+        "docs:/learn/sandbox-exec/",
+        "docs:/plugins/sandbox/"
+      ],
+      "items": ["/agent-setup#local-agent-sandbox-mac-os-seatbelt"],
+      "problem": "Docs:/agent-setup has no section #local-agent-sandbox-mac-os-seatbelt.",
+      "fix": "Use /agent-setup#local-agent-sandbox-macos-seatbelt."
+    },
+    {
+      "pages": ["docs:/getting-started/for-teams/"],
+      "items": ["/agent-setup#cursor-ios-cloud-agent"],
+      "problem": "Docs:/agent-setup has no section #cursor-ios-cloud-agent.",
+      "fix": "Use /agent-setup#cursor-ios--cloud-agent."
+    },
+    {
+      "pages": ["docs:/getting-started/migrate-to-80/"],
+      "items": ["/docker-desktop-observability#one-instrumentation-layer-80"],
+      "problem": "Docs:/docker-desktop-observability has no section #one-instrumentation-layer-80.",
+      "fix": "Link to /docker-desktop-observability without the section."
+    },
+    {
+      "pages": ["docs:/inference/clawql-inference/"],
+      "items": ["/learn/memory#erasure-crypto-shredding"],
+      "problem": "Docs:/learn/memory has no section #erasure-crypto-shredding.",
+      "fix": "Link to /learn/memory without the section, or add that section."
+    },
+    {
+      "pages": ["docs:/learn/audit-tool-and-observability/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/src/clawql-audit-loki.ts"
+      ],
+      "problem": "Src/clawql-audit-loki.ts is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/src/observability/clawql-audit-loki.ts."
+    },
+    {
+      "pages": ["docs:/learn/audit-tool-and-observability/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/.cursor/skills/clawql-audit-workflows/SKILL.md"
+      ],
+      "problem": ".cursor/skills/clawql-audit-workflows/SKILL.md is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/skills/product/clawql-audit-workflows/SKILL.md."
+    },
+    {
+      "pages": [
+        "docs:/learn/cache-handoff-between-chats/",
+        "docs:/learn/search-and-execute-mcp/",
+        "docs:/openclaw/"
+      ],
+      "items": ["/quickstart#install-options"],
+      "problem": "Docs:/quickstart has no section #install-options.",
+      "fix": "Link to /quickstart without the section, or to /quickstart#1-start-the-mcp-server."
+    },
+    {
+      "pages": ["docs:/learn/knowledge-search-onyx/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/src/knowledge-search-onyx.ts"
+      ],
+      "problem": "Src/knowledge-search-onyx.ts is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/packages/clawql-documents/src/plugin/knowledge-search-onyx.ts."
+    },
+    {
+      "pages": ["docs:/llms-full.txt", "docs:/llms.txt"],
+      "items": ["https://docs.clawql.com/getting-started/migrate-to-8.0"],
+      "problem": "Docs has no page or file at /getting-started/migrate-to-8.0.",
+      "fix": "Use https://docs.clawql.com/getting-started/migrate-to-80."
+    },
+    {
+      "pages": ["docs:/plugins/inference-providers/"],
+      "items": ["/inference/clawql-inference#upgrade-vs-openrouter--litellm"],
+      "problem": "Docs:/inference/clawql-inference has no section #upgrade-vs-openrouter--litellm.",
+      "fix": "Use /inference/clawql-inference#differentiation-vs-litellm."
+    },
+    {
+      "pages": ["docs:/plugins/payments/", "docs:/surveillance/clawql-surveillance/"],
+      "items": ["/plugins#registry"],
+      "problem": "Docs:/plugins has no section #registry.",
+      "fix": "Link to /plugins without the section. The old plugin list with sections was not moved to this site."
+    },
+    {
+      "pages": ["docs:/plugins/third-party/"],
+      "items": ["/plugins#verticals"],
+      "problem": "Docs:/plugins has no section #verticals.",
+      "fix": "Link to /plugins without the section. The old plugin list with sections was not moved to this site."
+    },
+    {
+      "pages": ["docs:/streams/clawql-streams/"],
+      "items": ["../ouroboros/"],
+      "problem": "Docs has no page or file at /streams/ouroboros/.",
+      "fix": "Link to /ouroboros."
+    },
+    {
+      "pages": ["docs:/streams/clawql-streams/"],
+      "items": ["/streams/clawql-cellrt#10-effect-ts--wasm-build-path"],
+      "problem": "Docs:/streams/clawql-cellrt has no section #10-effect-ts--wasm-build-path.",
+      "fix": "The page is now a short historical note. Link to /streams/clawql-cellrt without the section."
+    },
+    {
+      "pages": ["docs:/vision/slide-deck/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/providers/idp-pipeline.md"
+      ],
+      "problem": "Providers/idp-pipeline.md is not in the repository.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/providers/idp-pipeline.md."
+    },
+    {
+      "pages": ["website:/durability/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/vision/clawql-network-whitepaper-v0.2.md#10-the-decentralized-path-the-provider-network",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/vision/clawql-network-whitepaper-v0.2.md#11-clawql-cellrt-the-runtime-substrate",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/vision/clawql-network-whitepaper-v0.2.md#28a-governed-on-chain-actions"
+      ],
+      "problem": "docs/vision/clawql-network-whitepaper-v0.2.md is not in the repository.",
+      "fix": "Remove these links, or publish the paper and link to it."
+    },
+    {
+      "pages": ["docs:/case-studies/cross-thread-vault-recall/"],
+      "items": [
+        "/case-studies/cross-thread-vault-recall/before-repo-only-no-cuckoo-context.png",
+        "/case-studies/cross-thread-vault-recall/obsidian-graph-week-of-ingest.png",
+        "/case-studies/cross-thread-vault-recall/after-memory-recall-cuckoo-plans.png",
+        "/case-studies/cross-thread-vault-recall/after-recall-search-execute-github-issues.png"
+      ],
+      "problem": "The four pictures are not on the site. They are in docs/case_studies/images/cross-thread-vault-recall/.",
+      "fix": "Copy the pictures to apps/docs-astro/public/case-studies/cross-thread-vault-recall/."
+    },
+    {
+      "pages": ["docs:/AGENTS.md"],
+      "items": [
+        "docs/security/mcp-proxy-jwt-atr.md",
+        ".cursor/rules/effect-ts-everywhere.mdc",
+        "docs/security/clawql-comprehensive-defense-in-depth-mcp-k3s-may-2026.md"
+      ],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/getting-started/for-teams/"],
+      "items": [
+        "/.github/workflows/packer-publish.yml",
+        "/grafana/clawql-core-observability.json",
+        "/grafana/clawql-idp-observability.json"
+      ],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/getting-started/immutable-releases/"],
+      "items": ["/.github/workflows/clawql-release-pipeline.yml"],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/getting-started/inference/"],
+      "items": ["../../docs/examples/managed-gateway/"],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/inference/clawql-inference/"],
+      "items": ["/packages/clawql-inference"],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/mcp/mcp-api-adapter/"],
+      "items": [
+        "../../packages/mcp-api-adapter/",
+        "../../docs/examples/mcp-api-adapter/",
+        "../../packages/mcp-grpc-transport/",
+        "../../scripts/dev/smoke-mcp-api-adapter.sh",
+        "../../scripts/dev/smoke-protocol-fabric-loop.sh"
+      ],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/mcp/protocol-fabric/"],
+      "items": [
+        "../../packages/mcp-grpc-transport/",
+        "../../scripts/dev/smoke-protocol-fabric-loop.sh"
+      ],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/payments/clawql-payments/"],
+      "items": [
+        "../../packages/clawql-payments",
+        "../../packages/clawql-inference/src/entitlements/",
+        "../../packages/clawql-payments/src/stripe/webhook.ts",
+        "../../packages/clawql-inference/src/api/server.ts"
+      ],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/specs/classifier/fast-decision-routing-closeout/"],
+      "items": [
+        "../../../packages/clawql-core/src/classifier/held-out/fixtures/frontier-runs/v0.4-stock-vs-decide-gha-36165019073-report.json"
+      ],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/specs/cq-extensions/cqe/"],
+      "items": [
+        "../../../packages/clawql-ontology/schemas/ontology/entity.schema.json",
+        "../../../docs/examples/ontology/entities/Contract.cqe"
+      ],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/specs/ontology/legal-domain/"],
+      "items": ["../../../packages/clawql-ontology/packs/legal/"],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/streams/aws-celld-burst/"],
+      "items": [
+        "../../docs/examples/streams-celld/",
+        "../../infra/aws-celld-burst/manifests/priority-classes.yaml",
+        "../../infra/aws-celld-burst/loadtest/"
+      ],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/streams/clawql-celld/"],
+      "items": ["../../docs/examples/streams-celld/", "../../packages/clawql-sandbox/"],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/streams/clawql-durable-objects/"],
+      "items": ["../../docs/examples/streams-celld/"],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/streams/clawql-streams/"],
+      "items": ["../../docs/examples/streams-celld/"],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/streams/streams-celld-evidence/"],
+      "items": [
+        "../benchmarks/program-cell-fleet-kill/evidence.json",
+        "../benchmarks/program-cell-fleet-kill/phased-evidence.json",
+        "../../.github/workflows/streams-celld.yml",
+        "../../docs/examples/streams-celld/docker-compose.full.yml"
+      ],
+      "problem": "These are paths in the repository, but the site reads them as addresses on the docs site, where they do not exist.",
+      "fix": "Use the full address of each file: https://github.com/danielsmithdevelopment/ClawQL/blob/main/<path from the repository root>."
+    },
+    {
+      "pages": ["docs:/plugins/bundled-providers/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/../providers/README.md",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/readme/configuration.md"
+      ],
+      "problem": "The page builder adds \"docs/plugins/\" to links that point elsewhere in the repository, so GitHub has no such file.",
+      "fix": "Fix `rewritePluginLinks` in apps/docs-astro/scripts/sync-docs-sources.mjs. A path such as `../payments/org-credits.md` must become `docs/payments/org-credits.md`."
+    },
+    {
+      "pages": ["docs:/plugins/codegraph/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/releases/8.0.0-purge-inventory-spec-v0.1.md",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/backlog/post-8.0-codegraph-revisit.md"
+      ],
+      "problem": "The page builder adds \"docs/plugins/\" to links that point elsewhere in the repository, so GitHub has no such file.",
+      "fix": "Fix `rewritePluginLinks` in apps/docs-astro/scripts/sync-docs-sources.mjs. A path such as `../payments/org-credits.md` must become `docs/payments/org-credits.md`."
+    },
+    {
+      "pages": ["docs:/plugins/memory/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/releases/8.0.0-purge-inventory-spec-v0.1.md",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/backlog/post-8.0-codegraph-revisit.md",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/backlog/post-8.0-vectify-pageindex.md"
+      ],
+      "problem": "The page builder adds \"docs/plugins/\" to links that point elsewhere in the repository, so GitHub has no such file.",
+      "fix": "Fix `rewritePluginLinks` in apps/docs-astro/scripts/sync-docs-sources.mjs. A path such as `../payments/org-credits.md` must become `docs/payments/org-credits.md`."
+    },
+    {
+      "pages": ["docs:/plugins/documents/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/../docker/compose/lending.compose.yml",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/../docker/compose/docling-classifier.compose.yml"
+      ],
+      "problem": "The page builder adds \"docs/plugins/\" to links that point elsewhere in the repository, so GitHub has no such file.",
+      "fix": "Fix `rewritePluginLinks` in apps/docs-astro/scripts/sync-docs-sources.mjs. A path such as `../payments/org-credits.md` must become `docs/payments/org-credits.md`."
+    },
+    {
+      "pages": ["docs:/plugins/hitl-label-studio/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/mcp/hitl-label-studio.md"
+      ],
+      "problem": "The page builder adds \"docs/plugins/\" to links that point elsewhere in the repository, so GitHub has no such file.",
+      "fix": "Fix `rewritePluginLinks` in apps/docs-astro/scripts/sync-docs-sources.mjs. A path such as `../payments/org-credits.md` must become `docs/payments/org-credits.md`."
+    },
+    {
+      "pages": ["docs:/plugins/payments/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/../packages/clawql-payments",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/hosted-vs-self-hosted-compliance.md",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/org-credits.md",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/clawql-payments.md",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/clawql-payments.md#accounting--tax",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/cloudflare-wallets.md",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/payments/accounting-and-tax.md",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/inference/clawql-inference.md#plan-entitlements-and-payments-clawql-payments"
+      ],
+      "problem": "The page builder adds \"docs/plugins/\" to links that point elsewhere in the repository, so GitHub has no such file.",
+      "fix": "Fix `rewritePluginLinks` in apps/docs-astro/scripts/sync-docs-sources.mjs. A path such as `../payments/org-credits.md` must become `docs/payments/org-credits.md`."
+    },
+    {
+      "pages": ["docs:/plugins/toolkits/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/specs/toolkits/toolkits-v0.1.md"
+      ],
+      "problem": "The page builder adds \"docs/plugins/\" to links that point elsewhere in the repository, so GitHub has no such file.",
+      "fix": "Fix `rewritePluginLinks` in apps/docs-astro/scripts/sync-docs-sources.mjs. A path such as `../payments/org-credits.md` must become `docs/payments/org-credits.md`."
+    },
+    {
+      "pages": ["docs:/plugins/web/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/../packages/clawql-web",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/plugins/web/clawql-web.md"
+      ],
+      "problem": "The page builder adds \"docs/plugins/\" to links that point elsewhere in the repository, so GitHub has no such file.",
+      "fix": "Fix `rewritePluginLinks` in apps/docs-astro/scripts/sync-docs-sources.mjs. A path such as `../payments/org-credits.md` must become `docs/payments/org-credits.md`."
+    },
+    {
+      "pages": ["docs:/case-studies/cloudflare-docs-mcp/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/tree/main/website",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/apps/docs/scripts/generate-doc-layout-sections.mjs",
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/apps/docs/src/lib/doc-layout-sections.ts"
+      ],
+      "problem": "These files are no longer in the repository.",
+      "fix": "Remove the links, or link to the commit that still had the files."
+    },
+    {
+      "pages": ["docs:/case-studies/slide-deck-github-parity-cache-memory-recall-2026-04/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/presentations/archive/clawql-slides-transcript.md"
+      ],
+      "problem": "These files are no longer in the repository.",
+      "fix": "Remove the links, or link to the commit that still had the files."
+    },
+    {
+      "pages": ["docs:/learn/schedule-notify-workflows/"],
+      "items": [
+        "https://github.com/danielsmithdevelopment/ClawQL/blob/main/src/clawql-schedule.ts"
+      ],
+      "problem": "These files are no longer in the repository.",
+      "fix": "Remove the links, or link to the commit that still had the files."
+    },
+    {
+      "pages": ["docs:/security/"],
+      "items": ["https://github.com/danielsmithdevelopment/ClawQL/blob/main/apps/docs/Dockerfile"],
+      "problem": "These files are no longer in the repository.",
+      "fix": "Remove the links, or link to the commit that still had the files."
+    }
+  ],
+  "externalLinks": [
+    {
+      "pages": ["docs:/contributing/technical-specification/"],
+      "items": ["https://github.com/clawql/clawql"],
+      "problem": "Answers 404.",
+      "fix": "Link to https://github.com/danielsmithdevelopment/ClawQL."
+    },
+    {
+      "pages": ["docs:/mcp/mcp-api-adapter/"],
+      "items": ["https://pragmaticvectors.com/posts/mcp-tools-as-apis/"],
+      "problem": "Answers 404.",
+      "fix": "Link to https://pragmaticvectors.com/posts/mcp-api-adapter/, which works and is on the same page, or remove the link."
+    },
+    {
+      "pages": ["docs:/streams/clawql-durable-objects/", "docs:/streams/clawql-streams/"],
+      "items": ["https://pragmaticvectors.com/posts/openbench-rtp-relationship/"],
+      "problem": "Answers 404.",
+      "fix": "Publish the post, or remove the link."
+    }
+  ],
+  "commands": [
+    {
+      "pages": ["docs:/government/clawql-government/"],
+      "items": [
+        "clawql government program create --name \"CA Water Infrastructure Bond 2024\" --bond-id PROP-3",
+        "clawql government program authorize --program-id PROG-001 --authority \"State Treasurer\"",
+        "clawql government program status --program-id PROG-001",
+        "clawql government outcome define --program-id PROG-001 --metric \"system_failure_events_per_year\" --baseline 847 --target 593 --direction decrease --by 2029-12-31 --measured-by \"DWR Independent Auditor\"",
+        "clawql government outcome record --program-id PROG-001 --metric \"system_failure_events_per_year\" --value 721 --measured-by \"DWR Independent Auditor\"",
+        "clawql government outcome compare --program-id PROG-001",
+        "clawql government outcome report --program-id PROG-001 --publish-arweave",
+        "clawql government baseline anchor --program-id PROG-001",
+        "clawql government baseline verify --program-id PROG-001",
+        "clawql government baseline status --program-id PROG-001",
+        "clawql government document ingest --program-id PROG-001 --file ./flock-contract-2022.pdf --type contract --classification internal",
+        "clawql government document export-foia --program-id PROG-001 --request-id FOIA-2026-1847",
+        "clawql government bond validate --measure-text ./prop3-full-text.txt",
+        "clawql government bond authorize --measure-id PROP-3",
+        "clawql government spending record --program-id PROG-001 --amount 47500000 --period \"FY2025-Q2\" --category \"construction\"",
+        "clawql government spending correlate --program-id PROG-001",
+        "clawql government audit query --program-id PROG-001 --date-from 2024-01-01",
+        "clawql government audit verify --program-id PROG-001",
+        "clawql government auditor export --program-id PROG-001 --format state-auditor",
+        "clawql government dashboard publish --program-id PROG-001",
+        "clawql government dashboard status"
+      ],
+      "problem": "The program has no \"government\" command. Each line prints the help text and ends with an error.",
+      "fix": "Mark this section as planned and not available, or remove it."
+    },
+    {
+      "pages": ["docs:/surveillance/clawql-surveillance/"],
+      "items": [
+        "clawql surveillance fleet register --camera-id CAM-001 --hse-pubkey ./cam001.pub",
+        "clawql surveillance fleet list",
+        "clawql surveillance fleet revoke --camera-id CAM-001",
+        "clawql surveillance footage ingest --file ./segment.mp4 --attestation ./segment.attest",
+        "clawql surveillance footage export --case-number 24-CR-00123 --output ./export/",
+        "clawql surveillance audit verify",
+        "clawql surveillance audit query --camera-id CAM-001 --date-from 2026-07-01",
+        "clawql surveillance audit query --officer-id OFF-042 --no-case-number",
+        "clawql surveillance audit query --agency federal --date-from 2026-01-01",
+        "clawql surveillance anchor status",
+        "clawql surveillance anchor history --date-from 2026-07-01",
+        "clawql surveillance accuracy ingest --report ./certification-report.json",
+        "clawql surveillance accuracy status",
+        "clawql surveillance accuracy history",
+        "clawql surveillance compliance report",
+        "clawql surveillance compliance report --publish-arweave"
+      ],
+      "problem": "The program has no \"surveillance\" command. Each line prints the help text and ends with an error.",
+      "fix": "Mark this section as planned and not available, or remove it."
+    },
+    {
+      "pages": ["docs:/contributing/technical-specification/"],
+      "items": ["cp -r tools/vertical-template verticals/my-vertical", "cd verticals/my-vertical"],
+      "problem": "The folder tools/vertical-template does not exist, so there is nothing to copy or open.",
+      "fix": "Remove this step, or add the template."
+    },
+    {
+      "pages": ["docs:/contributing/technical-specification/"],
+      "items": [
+        "pnpm chaos:presidio-kill",
+        "pnpm chaos:cuckoo-fill",
+        "pnpm chaos:memory-kill",
+        "pnpm ci:local",
+        "pnpm test:unit",
+        "pnpm arch:check",
+        "pnpm test:integration",
+        "pnpm arch:view"
+      ],
+      "problem": "The root package.json has no script with this name. (The command was not run. The missing script was found by reading package.json.)",
+      "fix": "Replace with scripts that exist, such as `npm test`, `npm run typecheck` and `npm run lint`, or remove them."
+    },
+    {
+      "pages": ["docs:/getting-started/for-teams/"],
+      "items": ["clawql sync init --interactive"],
+      "problem": "On a new computer this ends with \"ENOENT: no such file or directory, open ~/.ClawQL/sync.json\", because the folder does not exist yet.",
+      "fix": "Make `sync init` create the folder, or tell the reader to run `clawql init` first."
+    },
+    {
+      "pages": ["docs:/getting-started/migrate-to-80/"],
+      "items": [
+        "python3 docs/benchmarks/archive/pageindex-ab/scripts/flag_artifact_gold_keys.py --vault \"$CLAWQL_OBSIDIAN_VAULT_PATH\""
+      ],
+      "problem": "The script is not in the repository. (The command was not run.)",
+      "fix": "Keep only if the `git checkout` line above it still restores the script. Otherwise remove both lines."
+    },
+    {
+      "pages": [
+        "docs:/inference/clawql-inference/",
+        "docs:/learn/payments-and-entitlements/",
+        "docs:/payments/clawql-payments/"
+      ],
+      "items": ["clawql payments plan show"],
+      "problem": "With no plan set, this ends with the error \"price file is missing plan\".",
+      "fix": "Make the command say that no plan is set, or show the reader how to set one first."
+    },
+    {
+      "pages": ["docs:/learn/payments-and-entitlements/"],
+      "items": [
+        "clawql payments x402 gate add --path \"/v1/chat/completions\" --price-usdc 0.001",
+        "clawql payments x402 gate add --tool search --price-usdc 0.0001"
+      ],
+      "problem": "The program has no `gate add`, `--path` or `--price-usdc`. It prints its usage and ends with an error.",
+      "fix": "Use `clawql payments x402 gate --resource /v1/chat/completions --price 0.001` and `clawql payments x402 gate --tool search --price 0.0001`."
+    },
+    {
+      "pages": ["docs:/payments/clawql-payments/"],
+      "items": ["clawql payments credits pay --to @bob --amount 10"],
+      "problem": "It ends with \"Credits P2P disabled — set CLAWQL_CREDITS_P2P_ENABLED=1\". The page does not mention that setting.",
+      "fix": "Add `export CLAWQL_CREDITS_P2P_ENABLED=1` before this line."
+    },
+    {
+      "pages": ["docs:/nats-jetstream/"],
+      "items": [
+        "helm template test ./manifests/charts/clawql-mcp -n clawql --set nats.enabled=true | rg \"nats|jetstream\" -n"
+      ],
+      "problem": "The chart refuses to render with these settings: stores.postgres.auth.existingSecret is required.",
+      "fix": "Add the settings that the chart needs to this line. The `helm upgrade --install` lines for the same chart on other pages probably need them too. Those need a cluster, so they were not run."
+    },
+    {
+      "pages": ["docs:/vision/immutable-releases/"],
+      "items": ["clawql-release pull --rift"],
+      "problem": "`pull` needs the name of a release. It prints its usage and ends with an error.",
+      "fix": "Write `clawql-release pull <release> --rift`."
+    },
+    {
+      "pages": ["docs:/security/defense-in-depth/"],
+      "items": [
+        "helm upgrade --install clawql-full-stack ./clawql-full-stack --namespace clawql --create-namespace --set security.fullBundle=true --set security.kata.enabled=true --set security.panguard.enabled=true --set security.panguard.failureMode=closed --set security.wazuh.enabled=true --set security.presidio.enabled=true --set security.weightVerification.enabled=true --set gpu.quota.max=4"
+      ],
+      "problem": "The chart clawql-full-stack is not in the repository. (The command was not run.)",
+      "fix": "Use ./manifests/charts/clawql-mcp or ./manifests/charts/clawql-idp, with settings that exist there."
+    },
+    {
+      "pages": ["docs:/vision/slide-deck/"],
+      "items": ["helm install clawql manifests/charts/clawql-full-stack --namespace clawql"],
+      "problem": "The chart clawql-full-stack is not in the repository. (The command was not run.)",
+      "fix": "Use manifests/charts/clawql-mcp or manifests/charts/clawql-idp."
+    }
+  ],
+  "unprovenClaims": [
+    {
+      "pages": ["apps/www/src/lib/pricing.ts"],
+      "items": ["U5"],
+      "problem": "No test, code or measurement proves: Email support (72 hr / 48 hr / 24 hr).",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. No measured support clock. Daniel confirms response time (Part E 12) before any support page ships."
+    },
+    {
+      "pages": ["README.md"],
+      "items": ["R1"],
+      "problem": "No test, code or measurement proves: Hash-chained WORM audit; local trail on by default.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Cite C1."
+    },
+    {
+      "pages": ["README.md"],
+      "items": ["R2"],
+      "problem": "No test, code or measurement proves: Remote durable copies default on Cloud paid tiers and the regulated profile.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Cite C2 limits."
+    },
+    {
+      "pages": ["README.md"],
+      "items": ["R5"],
+      "problem": "No test, code or measurement proves: A person confirms scope before destructive or high-risk writes.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Cite C3."
+    },
+    {
+      "pages": ["README.md"],
+      "items": ["R8"],
+      "problem": "No test, code or measurement proves: audit is the agent's view over WORM; clear empties only that view.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page."
+    },
+    {
+      "pages": ["README.md"],
+      "items": ["R9"],
+      "problem": "No test, code or measurement proves: Panguard fail-closed enforcement is opt-in.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page."
+    },
+    {
+      "pages": ["apps/www/src/app/page.tsx"],
+      "items": ["R10"],
+      "problem": "No test, code or measurement proves: WORM audit trail on every action.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. With C1 limit: every action through the gateway."
+    },
+    {
+      "pages": ["apps/www/src/app/about/page.tsx"],
+      "items": ["R12"],
+      "problem": "No test, code or measurement proves: Regional Hubs, Dedicated Virtual Gateways, and Edge swarm as current product.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. For the later page pass. Cloud page still labels dedicated isolation planned."
+    },
+    {
+      "pages": ["apps/www/src/app/data-handling/page.tsx"],
+      "items": ["D4"],
+      "problem": "No test, code or measurement proves: Cards are handled by Stripe, never stored by us.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page."
+    },
+    {
+      "pages": ["apps/www/src/app/data-handling/page.tsx"],
+      "items": ["D6"],
+      "problem": "No test, code or measurement proves: Credentials encrypted in the vault; never shown to the agent.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Cite C17."
+    },
+    {
+      "pages": ["apps/www/src/app/data-handling/page.tsx"],
+      "items": ["D7"],
+      "problem": "No test, code or measurement proves: Paid tiers store data under the tenant key.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. No single repo-wide proof for every paid path. Match T29/T30 evidence before restating."
+    },
+    {
+      "pages": ["apps/www/src/app/data-handling/page.tsx"],
+      "items": ["D9"],
+      "problem": "No test, code or measurement proves: 5 business days acknowledgment target is pending Human confirmation.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Do not turn into an SLA."
+    },
+    {
+      "pages": ["apps/www/src/app/privacy-policy/page.tsx"],
+      "items": ["D11"],
+      "problem": "No test, code or measurement proves: Waitlist retention until delete or 24 months after last contact.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Until Daniel confirms retention. No retention job measurement in this pass."
+    },
+    {
+      "pages": ["apps/www/src/app/privacy-policy/page.tsx"],
+      "items": ["D12"],
+      "problem": "No test, code or measurement proves: Pageview aggregates retained up to 13 months.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Until Daniel confirms retention."
+    },
+    {
+      "pages": ["apps/www/src/app/privacy-policy/page.tsx"],
+      "items": ["D13"],
+      "problem": "No test, code or measurement proves: No third-party marketing pixels by default; analytics only after consent; ids are pseudonymous.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Later quality pass checks trackers against this page."
+    },
+    {
+      "pages": ["apps/www/src/app/cloud/page.tsx"],
+      "items": ["D15"],
+      "problem": "No test, code or measurement proves: Bring your own model keys.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Launch still uses customer keys."
+    },
+    {
+      "pages": ["apps/www/src/app/security/page.tsx"],
+      "items": ["D18"],
+      "problem": "No test, code or measurement proves: Defense-in-depth controls as listed on the security landing.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Later page pass re-checks each security sentence."
+    },
+    {
+      "pages": ["apps/www/src/app/pricing/page.tsx"],
+      "items": ["P1"],
+      "problem": "No test, code or measurement proves: Hosted tiers include unlimited MCP executions.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. As a pricing rule, not an availability SLA."
+    },
+    {
+      "pages": ["apps/www/src/app/contact/page.tsx"],
+      "items": ["P2"],
+      "problem": "No test, code or measurement proves: Contact is email-first at hello@clawql.com.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Support page waits for Daniel's contact and T41b."
+    },
+    {
+      "pages": ["apps/www/src/lib/gateway-benchmarks.ts"],
+      "items": ["P4"],
+      "problem": "No test, code or measurement proves: BENCHMARK_VIDEO_SRC is null.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Unpublished."
+    },
+    {
+      "pages": ["apps/www/src/app/durability/page.tsx"],
+      "items": ["P5"],
+      "problem": "No test, code or measurement proves: Crash durability figures cite lab boards.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Later pass: quarantined boards stay off current claims."
+    },
+    {
+      "pages": ["apps/www/src/app/industries/healthcare/page.tsx"],
+      "items": ["P6"],
+      "problem": "No test, code or measurement proves: PHI never enters vault notes without Stirling redaction.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page."
+    },
+    {
+      "pages": ["apps/www/src/app/industries/surveillance/page.tsx"],
+      "items": ["P7"],
+      "problem": "No test, code or measurement proves: Footage independently authenticated under FRE 901; chain of custody survives court scrutiny.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page."
+    },
+    {
+      "pages": ["apps/www/src/app/agents/page.tsx"],
+      "items": ["P10"],
+      "problem": "No test, code or measurement proves: Unsigned images never run; GPU confidential computing never exposes weights.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. The GPU sentence; keep C11 with its limits."
+    },
+    {
+      "pages": ["apps/www/src/app/signup/page.tsx"],
+      "items": ["P11"],
+      "problem": "No test, code or measurement proves: Sign-up is early access / waitlist unless self-serve checkout is configured.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Until T34."
+    },
+    {
+      "pages": ["apps/www/src/app/audit/page.tsx"],
+      "items": ["P12"],
+      "problem": "No test, code or measurement proves: Audit narrative page.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Later pass maps sentences to C1."
+    },
+    {
+      "pages": ["apps/www/src/app/auth/page.tsx"],
+      "items": ["P13"],
+      "problem": "No test, code or measurement proves: Auth narrative page.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Later pass maps sentences to C6/C13."
+    },
+    {
+      "pages": ["apps/www/src/app/idp/page.tsx"],
+      "items": ["P14"],
+      "problem": "No test, code or measurement proves: IDP (intelligent document processing) landing.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. IDP meaning."
+    },
+    {
+      "pages": ["docs/getting-started/cloud.md"],
+      "items": ["G2"],
+      "problem": "No test, code or measurement proves: ClawQL is not an identity provider; agents use API keys.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Spell identity provider."
+    },
+    {
+      "pages": ["apps/docs-astro/src/content/docs/getting-started/cloud.mdx"],
+      "items": ["G3"],
+      "problem": "No test, code or measurement proves: Same Cloud getting-started claims as the docs source.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page. Keep in sync with docs/ sources."
+    },
+    {
+      "pages": ["docs/getting-started/custom-sources.md"],
+      "items": ["G4"],
+      "problem": "No test, code or measurement proves: sources_approve is not an MCP tool; the proposing agent cannot approve.",
+      "fix": "Name a proof in the claims list, or remove the claim from the page."
+    }
+  ],
+  "unlistedClaims": [
+    {
+      "pages": ["website:/audit/"],
+      "items": ["guarantee"],
+      "problem": "No row in the claims list names this. The page says: \"How integrity is guaranteed\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/benchmarks/executor-comparison/"],
+      "items": ["158×", "111×", "110×", "100%", "70%", "862×"],
+      "problem": "No row in the claims list names these figures for this page.",
+      "fix": "Add rows that name each figure and the evidence file it comes from. Remove any figure without evidence."
+    },
+    {
+      "pages": ["website:/benchmarks/executor-comparison/latency-10k"],
+      "items": [
+        "0.6ms",
+        "0.9ms",
+        "1.7ms",
+        "5.1ms",
+        "3.06×",
+        "0.643ms",
+        "1.965ms",
+        "0.7ms",
+        "100ms"
+      ],
+      "problem": "No row in the claims list names these figures for this page.",
+      "fix": "Add rows that name each figure and the evidence file it comes from. Remove any figure without evidence."
+    },
+    {
+      "pages": ["website:/benchmarks/executor-comparison/latency"],
+      "items": [
+        "1.3ms",
+        "2.1ms",
+        "3.4ms",
+        "5.9ms",
+        "2.26×",
+        "1.341ms",
+        "3.032ms",
+        "1.8ms",
+        "100ms"
+      ],
+      "problem": "No row in the claims list names these figures for this page.",
+      "fix": "Add rows that name each figure and the evidence file it comes from. Remove any figure without evidence."
+    },
+    {
+      "pages": ["website:/benchmarks/"],
+      "items": [
+        "29%",
+        "95%",
+        "0.3%",
+        "0.6%",
+        "0.9%",
+        "48%",
+        "0%",
+        "96.8%",
+        "96.0%",
+        "3.4%",
+        "2×",
+        "1.10×",
+        "1.04×",
+        "0.93×",
+        "1.69×",
+        "0.10ms",
+        "0.27ms",
+        "0.20ms",
+        "0.96ms",
+        "5×",
+        "3×",
+        "24.6ms",
+        "11.8ms",
+        "46.8ms",
+        "58.9ms",
+        "218ms",
+        "84ms",
+        "50.5ms",
+        "49.3ms",
+        "40.0ms",
+        "500ms",
+        "100ms",
+        "250ms",
+        "4×",
+        "2.25×",
+        "3.38×",
+        "6×",
+        "75%",
+        "1.02ms",
+        "0.70ms",
+        "92.8%",
+        "4ms",
+        "3.95×",
+        "7×",
+        "2.04×",
+        "110ms",
+        "16.0ms",
+        "138ms",
+        "42%"
+      ],
+      "problem": "No row in the claims list names these figures for this page.",
+      "fix": "Add rows that name each figure and the evidence file it comes from. Remove any figure without evidence."
+    },
+    {
+      "pages": ["website:/data-handling/"],
+      "items": ["FedRAMP"],
+      "problem": "No row in the claims list names this. The page says: \"ClawQL holds no FedRAMP authorization today.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/demo/cost-plus-drugs/"],
+      "items": ["HIPAA"],
+      "problem": "No row in the claims list names this. The page says: \"No real patient data — synthetic fields only until BAAs and HIPAA safeguards exist\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/demo/cost-plus-drugs/"],
+      "items": ["certified"],
+      "problem": "No row in the claims list names this. The page says: \"No “HIPAA certified” marketing (HIPAA is about safeguards + BAAs, not a product badge)\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/demo/cost-plus-drugs/"],
+      "items": ["950×"],
+      "problem": "No row in the claims list names this. The page says: \"Targeted drug search is ~950× smaller than dumping the full CPD catalog — the gateway prefers compact tools for price questions.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/durability/"],
+      "items": ["1.8%", "2%"],
+      "problem": "No row in the claims list names this. The page says: \"18 of 1,000 (1.8%, under our 2% limit)\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/durability/"],
+      "items": ["0.3%", "95%"],
+      "problem": "No row in the claims list names this. The page says: \"Zero wrong outcomes in 1,000 trials means the true rate is at most about 0.3%, with 95% confidence.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/enterprise/"],
+      "items": ["certified"],
+      "problem": "No row in the claims list names this. The page says: \"Agentic infrastructure for teams that need governed tool calls, structured memory, and a checkable audit trail — without waiting for a certified checkbox we do not hold yet.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/governance/"],
+      "items": ["guarantee"],
+      "problem": "No row in the claims list names this. The page says: \"The guarantees apply to the enforced path regardless of which model you use or how it was prompted.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/industries/education/"],
+      "items": ["FERPA"],
+      "problem": "No row in the claims list names this. The page says: \"Faculty and instructional designers repeat the same semester setup — syllabi, rubrics, module scaffolding, and LMS publishing — while FERPA constraints limit what can live in chat logs or third-party SaaS.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/industries/government/"],
+      "items": ["FedRAMP"],
+      "problem": "No row in the claims list names this. The page says: \"These are the structural gaps the vertical targets — on top of ClawQL Core Merkle-chained WORM audit, document IDP, FOIA-oriented redaction, clawql-release Arweave permanence for release artifacts, and self-hosted deploy\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/industries/government/"],
+      "items": ["30%"],
+      "problem": "No row in the claims list names this. The page says: \"\"Reduce system failure events 30% within five years against a defined baseline\" is.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/industries/"],
+      "items": ["HIPAA"],
+      "problem": "No row in the claims list names this. The page says: \"HIPAA-aware clinical document processing.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/industries/"],
+      "items": ["FERPA"],
+      "problem": "No row in the claims list names this. The page says: \"Faculty and instructional designers repeat the same semester setup — syllabi, rubrics, module scaffolding, and LMS publishing — while FERPA constraints limit what can live in chat logs or third-party SaaS.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/industries/"],
+      "items": ["10%"],
+      "problem": "No row in the claims list names this. The page says: \"Public defenders equipped with Daubert motions citing the industry's documented ~10% misidentification error rate are challenging footage reliability in volume.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/industries/insurance/"],
+      "items": ["HIPAA"],
+      "problem": "No row in the claims list names this. The page says: \"The planned clawql-insurance vertical targets carriers, brokers, and MGAs: claim extraction, policy analysis, loss-run reconciliation, and fraud signals — with HIPAA/SOC2-friendly redaction and Merkle audit trails on the\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/industries/surveillance/"],
+      "items": ["10%"],
+      "problem": "No row in the claims list names this. The page says: \"Public defenders equipped with Daubert motions citing the industry's documented ~10% misidentification error rate are challenging footage reliability in volume.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/industries/surveillance/"],
+      "items": ["0.1%"],
+      "problem": "No row in the claims list names this. The page says: \"The appropriate standard for evidence used to initiate stops, detentions, and arrests is 0.1% or better — two orders of magnitude below current documented performance.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/integrations/"],
+      "items": ["certified"],
+      "problem": "No row in the claims list names this. The page says: \"This is not a competitor comparison and not a promise of certified production deployments.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["website:/mcp-ui/trace/compare/executor/"],
+      "items": ["100%", "70%", "110×", "111×", "158×"],
+      "problem": "No row in the claims list names these figures for this page.",
+      "fix": "Add rows that name each figure and the evidence file it comes from. Remove any figure without evidence."
+    },
+    {
+      "pages": ["website:/privacy-policy/"],
+      "items": ["guarantee"],
+      "problem": "No row in the claims list names this. The page says: \"No method of transmission over the internet is completely secure; we cannot guarantee absolute security.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/design/operator-target-architecture/"],
+      "items": ["GDPR"],
+      "problem": "No row in the claims list names this. The page says: \"7.7 GDPR Erasure Request Workflow\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/security/best-practices/compliance-regulatory-mapping/"],
+      "items": ["SOC 2", "HIPAA", "GDPR"],
+      "problem": "No row in the claims list names this. The page says: \"Compliance and Regulatory Mapping: GDPR, HIPAA, SOC 2 Type II, and EU AI Act\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/security/best-practices/compliance-regulatory-mapping/"],
+      "items": ["FedRAMP"],
+      "problem": "No row in the claims list names this. The page says: \"ClawQL holds no SOC 2 Type II report and no FedRAMP authorization today.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/security/best-practices/data-classification-pii-redaction-residency/"],
+      "items": ["HIPAA", "GDPR"],
+      "problem": "No row in the claims list names this. The page says: \"Certain data must remain in a specific geographic region (EU data under GDPR, PHI under HIPAA).\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/security/best-practices/memory-context-poisoning-prevention/"],
+      "items": ["GDPR"],
+      "problem": "No row in the claims list names this. The page says: \"In this module we make memory tamper-evident, GDPR-compliant, and poisoning-resistant using redaction at source, Merkle-tree integrity, append-only semantics, WORM storage, and per-subject encryption.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/security/best-practices/owasp-agentic-top-10-mitigations/"],
+      "items": ["SOC 2"],
+      "problem": "No row in the claims list names this. The page says: \"This package is stored in WORM and used for SOC 2, EU AI Act, and other compliance audits (Module 29).\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/security/best-practices/quarterly-security-review-checklist/"],
+      "items": ["SOC 2", "HIPAA", "GDPR"],
+      "problem": "No row in the claims list names this. The page says: \"It is also shared with the compliance team for SOC 2, HIPAA, GDPR, and EU AI Act evidence collection.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/security/best-practices/secrets-at-rest-vault-hsm-audit/"],
+      "items": ["tamper-proof"],
+      "problem": "No row in the claims list names this. The page says: \"Secrets at Rest: Vault Integration, HSM Backing, and Tamper-Proof Audit Logging\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/security/best-practices/secure-multi-tenancy-isolation/"],
+      "items": ["HIPAA", "PCI DSS"],
+      "problem": "No row in the claims list names this. The page says: \"For high-security tenants (HIPAA, PCI, etc.): dedicated node pools with taints and tolerations — no shared nodes.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/tailscale/"],
+      "items": ["SOC 2", "HIPAA", "GDPR"],
+      "problem": "No row in the claims list names this. The page says: \"HIPAA, SOC 2, GDPR / CCPA (how this pattern helps)\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/vision/idp-platform/"],
+      "items": ["SOC 2", "FedRAMP"],
+      "problem": "No row in the claims list names this. The page says: \"Compliance reports (SOC 2, FedRAMP)\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/vision/slide-deck/"],
+      "items": ["SOC 2", "HIPAA"],
+      "problem": "No row in the claims list names this. The page says: \"Private / regulated — Air-gapped options, SOC2/HIPAA-style packaging goals, multi-org Fabric where required.\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    },
+    {
+      "pages": ["docs:/vision/slide-deck/"],
+      "items": ["tamper-proof"],
+      "problem": "No row in the claims list names this. The page says: \"Tamper-proof record of AI decisions + Onyx citations (hashed)\"",
+      "fix": "Add a row with its proof or its stated limit. If the sentence promises something without proof, reword or remove it."
+    }
+  ]
+}
