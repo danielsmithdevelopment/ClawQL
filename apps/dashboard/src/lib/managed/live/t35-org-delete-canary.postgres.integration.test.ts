@@ -33,6 +33,8 @@ import {
 import { createIssuedApiKeyStore, IdentityStoreService } from "clawql-auth";
 import {
   acquireStatePostgresTestLock,
+  appendErasureDenyRecordEffect,
+  appendErasureTombstoneRecordEffect,
   bootstrapStateSchemaAsAdmin,
   createConsoleAuditEncryptedEntriesChecker,
   decryptConnectionSecret,
@@ -40,6 +42,8 @@ import {
   getApprovedKeptOrgDeletePostgresTables,
   getCompanyDataStoreEntry,
   isOrgIdAllowedInStatePathAfterOrgDelete,
+  readErasureDenyRecordsEffect,
+  readErasureTombstoneRecordsEffect,
   releaseStatePostgresTestLock,
   resetOrgAuditKeyCacheForTests,
   resetStatePostgresPoolForTests,
@@ -1135,6 +1139,24 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
         { env }
       );
 
+      // Deleted-note records: the path still names the person, so they must go with the company.
+      for (const [root, word] of [
+        [orgARoot, canaryWord],
+        [orgBRoot, orgBWord],
+      ] as const) {
+        const contentHash = createHash("sha256").update(`deleted ${word}`).digest("hex");
+        await Effect.runPromise(
+          appendErasureTombstoneRecordEffect(
+            root,
+            { path: `Memory/deleted-${word}.md`, contentHash },
+            env
+          )
+        );
+        await Effect.runPromise(
+          appendErasureDenyRecordEffect(root, { contentHash, pathId: `path-${word}` }, env)
+        );
+      }
+
       // 2h. Connections (`oauth_code`) + HashiCorp Vault & disk `connection-secrets`
       await writeJsonObjectFileAtomic(
         join(orgARoot, "Connections", "accounts.json"),
@@ -1729,6 +1751,19 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
       expect(
         postPgRows.filter((r) => r.table === "clawql_state" && r.row.org_id === orgB).length
       ).toBeGreaterThanOrEqual(4);
+
+      // Org B's deleted-note records survive. Org A's are gone, covered by the scans above.
+      const tombstonesB = await Effect.runPromise(
+        readErasureTombstoneRecordsEffect(orgBRoot, env)
+      );
+      expect(tombstonesB.entries.map((entry) => entry.path)).toEqual([
+        `Memory/deleted-${orgBWord}.md`,
+      ]);
+      const deniedB = await Effect.runPromise(readErasureDenyRecordsEffect(orgBRoot, env));
+      expect(deniedB.entries).toHaveLength(1);
+      expect(deleted.registryCoverage.executedStoreIds).toContain(
+        "state.org.vault_erasure_and_sync_plumbing"
+      );
 
       // Org B API key still active
       const activeKeysB = await Effect.runPromise(keyStoreB.listActive({ orgId: orgB }));
