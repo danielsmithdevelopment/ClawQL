@@ -48,6 +48,9 @@ dashboard:
     rateLimitHmacSecretExistingSecret:
       name: clawql-dashboard-staging-hosted
       key: rateLimitHmacSecret
+    connectionSecretsKeyExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: connectionSecretsKey
     natsExistingSecret:
       name: clawql-dashboard-staging-hosted
       userKey: natsUser
