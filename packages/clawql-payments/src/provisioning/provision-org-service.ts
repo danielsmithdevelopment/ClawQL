@@ -123,7 +123,7 @@ function mapOrgCreditsError(cause: OrgCreditsError, fallback: string): Provision
 
 /**
  * Let the buyer into the console: it reads the organization from their Supabase account.
- * A failure fails provisioning, so Stripe sends the webhook again and this runs again.
+ * A failure fails provisioning, so the caller knows to send the finished checkout again.
  */
 function bindBuyerToOrgEffect(
   input: ProvisionOrgInput,

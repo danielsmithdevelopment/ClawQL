@@ -388,7 +388,7 @@ describe("buyer is linked to the organization a checkout creates", () => {
     });
   });
 
-  it("fails so Stripe retries, and the retry links the same organization", async () => {
+  it("a failed link fails provisioning, and a retry links the same organization", async () => {
     failNext = true;
     await expect(provision("cs_2")).rejects.toMatchObject({
       reason: expect.stringMatching(/was not linked to it/),
