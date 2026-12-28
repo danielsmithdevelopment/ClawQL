@@ -311,10 +311,27 @@ export {
   sendTeamInviteEmail,
   sendTeamInviteEmailEffect,
   shouldSendTeamInviteEmail,
+  teamInviteEmailFrom,
   teamInviteEmailLiveLayer,
   teamInviteEmailProvider,
   type TeamInviteEmailInput,
 } from "./team-invite-email.js";
+export {
+  DEFAULT_TRANSACTIONAL_EMAIL_FROM,
+  TransactionalEmailError,
+  TransactionalEmailService,
+  buildTransactionalEmail,
+  isTransactionalEmailDryRun,
+  sendTransactionalEmail,
+  sendTransactionalEmailEffect,
+  transactionalEmailFrom,
+  transactionalEmailLiveLayer,
+  transactionalEmailProvider,
+  type SendTransactionalEmailOptions,
+  type TransactionalEmailInput,
+  type TransactionalEmailKind,
+  type TransactionalEmailPayload,
+} from "./transactional-email.js";
 export {
   OrgSpendError,
   OrgSpendService,

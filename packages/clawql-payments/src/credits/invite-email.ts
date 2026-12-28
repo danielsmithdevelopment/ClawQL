@@ -6,7 +6,7 @@
  * Invite tokens / emails are never written to payment WORM.
  */
 
-import { PRODUCT_NAME, PRODUCT_NOREPLY_EMAIL } from "clawql-core";
+import { PRODUCT_NAME } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 
 function parseTruthy(value: string | undefined): boolean {
@@ -53,7 +53,8 @@ export function creditsInviteEmailProvider(
 export function creditsInviteEmailFrom(env: NodeJS.ProcessEnv = process.env): string {
   return (
     env.CLAWQL_CREDITS_INVITE_EMAIL_FROM?.trim() ||
-    `${PRODUCT_NAME} Payments <${PRODUCT_NOREPLY_EMAIL}>`
+    env.CLAWQL_EMAIL_FROM?.trim() ||
+    `${PRODUCT_NAME} <noreply@ontologiql.com>`
   );
 }
 

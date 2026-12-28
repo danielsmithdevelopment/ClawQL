@@ -9,6 +9,7 @@
  * system role. A query made for an org never returns those rows.
  */
 
+import { createHmac } from "node:crypto";
 import { access } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -225,6 +226,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/support-impersonation.json",
   "Dashboard/managed-audit-runtime.json",
   "Dashboard/local-inference.json",
+  "Dashboard/onboarding-dismissed.json",
   "Dashboard/passkey-recovery.json",
   "Dashboard/webauthn-credentials.json",
   "Dashboard/chats/index.json",
@@ -2731,6 +2733,62 @@ export type PostgresRateLimitConsumeResult = {
 
 let rateLimitConsumeCount = 0;
 const RATE_LIMIT_OPPORTUNISTIC_PRUNE_EVERY = 64;
+const DEV_FALLBACK_RATE_LIMIT_HMAC_SECRET = "clawql-dev-rate-limit-hmac-fallback-v1";
+
+function isRateLimitEnvTruthy(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const v = raw.trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes" || v === "on";
+}
+
+function isHostedProductionRateLimitEnv(env: NodeJS.ProcessEnv): boolean {
+  const isProd = (env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+  if (!isProd) return false;
+  return (
+    isRateLimitEnvTruthy(env.CLAWQL_MANAGED_HOSTING) ||
+    isRateLimitEnvTruthy(env.CLAWQL_HOSTED_MODE) ||
+    Boolean(stateDatabaseUrl(env) && stateSystemDatabaseUrl(env))
+  );
+}
+
+/**
+ * Resolve the server HMAC secret used to hash sensitive rate-limit bucket keys
+ * (emails, IPs, and `(email, IP)` pairs) before storage in `clawql_rate_limits`.
+ * Fails closed in hosted production when no server secret is configured.
+ */
+export function resolveRateLimitHmacSecret(env: NodeJS.ProcessEnv = process.env): string {
+  const secret =
+    env.CLAWQL_RATE_LIMIT_HMAC_SECRET?.trim() ||
+    env.CLAWQL_SECRET_RATE_LIMIT_HMAC_SECRET?.trim() ||
+    env.CLAWQL_CONNECTION_SECRETS_KEY?.trim() ||
+    env.CLAWQL_SECRET_CONNECTION_SECRETS_KEY?.trim() ||
+    env.CLAWQL_SESSION_SECRET?.trim() ||
+    env.CLAWQL_SUPABASE_JWT_SECRET?.trim();
+  if (secret) return secret;
+  if (isHostedProductionRateLimitEnv(env)) {
+    throw new Error(
+      "CLAWQL_RATE_LIMIT_HMAC_SECRET (or CLAWQL_CONNECTION_SECRETS_KEY / CLAWQL_SESSION_SECRET) is required in hosted production for keyed HMAC rate-limit bucket keys"
+    );
+  }
+  return DEV_FALLBACK_RATE_LIMIT_HMAC_SECRET;
+}
+
+/**
+ * Compute a keyed HMAC-SHA256 digest (`hmac_v1:<64-hex>`) for sensitive rate-limit
+ * bucket keys so plaintext emails and IP addresses are never written to `clawql_rate_limits`.
+ */
+export function hashRateLimitBucketKey(
+  rawKey: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const normalized = rawKey.trim();
+  if (!normalized) {
+    throw new Error("rate limit bucketKey is required for HMAC hashing");
+  }
+  const secret = resolveRateLimitHmacSecret(env);
+  const digest = createHmac("sha256", secret).update(normalized, "utf8").digest("hex");
+  return `hmac_v1:${digest}`;
+}
 
 /**
  * Atomically increment one per-key fixed-window bucket in `clawql_rate_limits`
@@ -2854,6 +2912,66 @@ export async function pruneExpiredPostgresRateLimits(input?: {
   });
 }
 
+export type PostgresRateLimitReadResult = {
+  readonly count: number;
+  readonly windowStartMs: number;
+  readonly expiresAtMs: number;
+};
+
+/**
+ * Read a single per-key bucket in `clawql_rate_limits` without incrementing it.
+ * Returns `null` when absent or already expired at `nowMs`.
+ */
+export async function readPostgresRateLimit(input: {
+  readonly scope: string;
+  readonly bucketKey: string;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<PostgresRateLimitReadResult | null> {
+  return runStatePromise(async () => {
+    const env = input.env ?? process.env;
+    const homeKey = resolveStateNamespace(env);
+    const scope = input.scope.trim();
+    const bucketKey = input.bucketKey.trim();
+    if (!scope || !bucketKey) {
+      throw new StateDatabaseError({ reason: "rate limit scope and bucketKey are required" });
+    }
+    const nowMs = Math.floor(input.nowMs ?? Date.now());
+    return withRoleTransaction(env, null, async (client) => {
+      const result = await client.query<{
+        count: number;
+        window_start_ms: string;
+        expires_at_ms: string;
+      }>(
+        `SELECT count, window_start_ms, expires_at_ms
+         FROM ${CLAWQL_RATE_LIMITS_TABLE}
+         WHERE home = $1 AND scope = $2 AND bucket_key = $3 AND expires_at_ms > $4::bigint`,
+        [homeKey, scope, bucketKey, String(nowMs)]
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      return {
+        count: Number(row.count),
+        windowStartMs: Number(row.window_start_ms),
+        expiresAtMs: Number(row.expires_at_ms),
+      };
+    });
+  });
+}
+
+export function readPostgresRateLimitEffect(input: {
+  readonly scope: string;
+  readonly bucketKey: string;
+  readonly nowMs?: number;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<PostgresRateLimitReadResult | null, StateDatabaseError> {
+  return Effect.tryPromise({
+    try: () => readPostgresRateLimit(input),
+    catch: (cause) =>
+      cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "rate-limit-read"),
+  });
+}
+
 export function consumePostgresRateLimitEffect(
   input: PostgresRateLimitConsumeInput
 ): Effect.Effect<PostgresRateLimitConsumeResult, StateDatabaseError> {
@@ -2867,9 +2985,20 @@ export function consumePostgresRateLimitEffect(
 export class RateLimitStoreService extends Context.Service<
   RateLimitStoreService,
   {
+    readonly read: (input: {
+      readonly scope: string;
+      readonly bucketKey: string;
+      readonly nowMs?: number;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => Effect.Effect<PostgresRateLimitReadResult | null, StateDatabaseError>;
     readonly consume: (
       input: PostgresRateLimitConsumeInput
     ) => Effect.Effect<PostgresRateLimitConsumeResult, StateDatabaseError>;
+    readonly reset: (input: {
+      readonly scope: string;
+      readonly bucketKey: string;
+      readonly env?: NodeJS.ProcessEnv;
+    }) => Effect.Effect<void, StateDatabaseError>;
     readonly pruneExpired: (input?: {
       readonly nowMs?: number;
       readonly env?: NodeJS.ProcessEnv;
@@ -2878,7 +3007,14 @@ export class RateLimitStoreService extends Context.Service<
 >()("clawql/RateLimitStoreService") {}
 
 export const RateLimitStoreLive = Layer.succeed(RateLimitStoreService, {
+  read: readPostgresRateLimitEffect,
   consume: consumePostgresRateLimitEffect,
+  reset: (input) =>
+    Effect.tryPromise({
+      try: () => resetPostgresRateLimitKey(input),
+      catch: (cause) =>
+        cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "rate-limit-reset"),
+    }),
   pruneExpired: (input) =>
     Effect.tryPromise({
       try: () => pruneExpiredPostgresRateLimits(input),

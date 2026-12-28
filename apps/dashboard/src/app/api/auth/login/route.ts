@@ -1,3 +1,8 @@
+import {
+  checkPasswordLoginProtectionEffect,
+  clearPasswordLoginFailuresEffect,
+  recordPasswordLoginFailureEffect,
+} from "clawql-auth";
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
@@ -10,6 +15,12 @@ import {
   applyDeviceSessionCookie,
   loadOrInitConsoleSessionsEffect,
 } from "@/lib/managed/live/console-sessions";
+import {
+  clientIpFromRequest,
+  enforceManagedRateLimitAsync,
+  rateLimitedResponse,
+  UNKNOWN_CLIENT_IP,
+} from "@/lib/managed/rate-limit";
 import { signInWithPasswordEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
 import { requireManagedOrgSession } from "@/lib/api-auth";
 
@@ -28,24 +39,64 @@ export async function POST(req: Request) {
     password?: string;
     next?: string;
   };
-  const email = body.email?.trim() ?? "";
+  const email = (body.email?.trim() ?? "").toLowerCase();
   const password = body.password ?? "";
   if (!email || !password) {
     return NextResponse.json({ error: "Email and password are required" }, { status: 400 });
+  }
+
+  const rawIp = clientIpFromRequest(req);
+  const clientIp = rawIp !== UNKNOWN_CLIENT_IP ? rawIp : null;
+
+  // Scope request-rate limit to `(email, ip)` when IP is known so targeted traffic
+  // from an attacker IP never rate-limits the real account owner from their own IP.
+  const limited = await enforceManagedRateLimitAsync({
+    req,
+    route: "auth-login",
+    userId: clientIp ? `pair:${email}|${clientIp}` : undefined,
+  });
+  if (limited) return limited;
+
+  const protection = await Effect.runPromise(
+    checkPasswordLoginProtectionEffect({ email, clientIp }).pipe(
+      Effect.match({
+        onFailure: (e) => ({ ok: false as const, retryAfterSec: e.retryAfterSec ?? 30 }),
+        onSuccess: (state) => ({ ok: true as const, slowdownMs: state.slowdownMs }),
+      })
+    )
+  );
+  if (!protection.ok) {
+    return rateLimitedResponse("auth-login", protection.retryAfterSec);
+  }
+  if (protection.slowdownMs > 0) {
+    await new Promise<void>((resolve) => setTimeout(resolve, protection.slowdownMs));
   }
 
   const result = await Effect.runPromise(
     signInWithPasswordEffect({ email, password }).pipe(
       Effect.map((tokens) => ({ ok: true as const, tokens })),
       Effect.catchTag("SupabaseClientError", (e: SupabaseClientError) =>
-        Effect.succeed({ ok: false as const, error: e.reason })
+        Effect.succeed({
+          ok: false as const,
+          error: e.reason,
+          status: e.status,
+          invalidCredentials: e.invalidCredentials === true,
+        })
       )
     )
   );
 
   if (!result.ok) {
-    return NextResponse.json({ error: result.error }, { status: 401 });
+    // Count ONLY explicit invalid-credentials rejections; never penalize users for IdP 5xx / outages.
+    if (result.invalidCredentials) {
+      await Effect.runPromise(recordPasswordLoginFailureEffect({ email, clientIp }));
+    }
+    const httpStatus =
+      result.status === undefined || result.status >= 500 ? 503 : 401;
+    return NextResponse.json({ error: result.error }, { status: httpStatus });
   }
+
+  await Effect.runPromise(clearPasswordLoginFailuresEffect({ email, clientIp }));
 
   const tokens = result.tokens;
   const lifetime = accessTokenLifetimeFromJwt(tokens.accessToken);

@@ -67,10 +67,45 @@
  * needed so spoofed IPs cannot grow memory unboundedly. Per-user buckets still apply
  * on signed-in routes when `userId` is passed.
  */
-import { consumePostgresRateLimit, stateDatabaseUrl, stateSystemDatabaseUrl } from "clawql-core";
+import {
+  consumePostgresRateLimit,
+  hashRateLimitBucketKey,
+  stateDatabaseUrl,
+  stateSystemDatabaseUrl,
+} from "clawql-core";
 import { Data, Effect } from "effect";
 
+const HMAC_HASHED_AUTH_ROUTES: ReadonlySet<ManagedRateLimitRoute> = new Set([
+  "auth-login",
+  "auth-magic",
+  "auth-reset",
+  "auth-signup",
+]);
+
+export function isHmacHashedRateLimitRoute(route: ManagedRateLimitRoute): boolean {
+  return HMAC_HASHED_AUTH_ROUTES.has(route);
+}
+
+/**
+ * Auth routes (`auth-login`, `auth-magic`, `auth-reset`, `auth-signup`) store
+ * keyed HMAC-SHA256 digests so plaintext emails and IPs never enter `clawql_rate_limits`.
+ */
+export function rateLimitBucketKeyForRoute(
+  route: ManagedRateLimitRoute,
+  rawKey: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  if (HMAC_HASHED_AUTH_ROUTES.has(route)) {
+    return hashRateLimitBucketKey(rawKey, env);
+  }
+  return rawKey;
+}
+
 export type ManagedRateLimitRoute =
+  | "auth-login"
+  | "auth-magic"
+  | "auth-reset"
+  | "auth-signup"
   | "org-export"
   | "audit-export"
   | "audit-verify"
@@ -120,6 +155,10 @@ type BucketSpec = {
 };
 
 const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
+  "auth-login": 15,
+  "auth-magic": 5,
+  "auth-reset": 5,
+  "auth-signup": 3,
   "org-export": 3,
   "audit-export": 3,
   "audit-verify": 10,
@@ -199,6 +238,11 @@ export function managedRateLimitMaxBuckets(env: NodeJS.ProcessEnv = process.env)
   );
 }
 
+const DEFAULT_IP_PER_MIN_OVERRIDES: Partial<Record<ManagedRateLimitRoute, number>> = {
+  // High per-IP request budget so shared office NATs are never blocked by normal sign-ins.
+  "auth-login": 120,
+};
+
 /** Resolve per-minute budgets for a route (user + IP). */
 export function managedRateLimitBudgets(
   route: ManagedRateLimitRoute,
@@ -213,6 +257,10 @@ export function managedRateLimitBudgets(
   if (ipExplicit !== undefined && ipExplicit.trim() !== "") {
     // Explicit IP budget is absolute (not multiplied again).
     return { userPerMin, ipPerMin: Math.max(1, parsePositiveInt(ipExplicit, userPerMin * 2)) };
+  }
+  const baseIp = DEFAULT_IP_PER_MIN_OVERRIDES[route];
+  if (baseIp !== undefined) {
+    return { userPerMin, ipPerMin: Math.max(1, Math.floor(baseIp * mult)) };
   }
   return { userPerMin, ipPerMin: Math.max(1, userPerMin * 2) };
 }
@@ -381,8 +429,9 @@ export function enforceManagedRateLimit(input: EnforceManagedRateLimitInput): Re
   const ip = clientIpFromRequest(input.req, env);
 
   if (ip !== UNKNOWN_CLIENT_IP) {
+    const ipBucketKey = rateLimitBucketKeyForRoute(input.route, `ip:${ip}`, env);
     const ipResult = takeTokenBucket(
-      `${input.route}:ip:${ip}`,
+      `${input.route}:ip:${ipBucketKey}`,
       perMinuteToSpec(budgets.ipPerMin),
       now,
       env
@@ -393,8 +442,9 @@ export function enforceManagedRateLimit(input: EnforceManagedRateLimitInput): Re
   }
 
   if (input.userId?.trim()) {
+    const userBucketKey = rateLimitBucketKeyForRoute(input.route, input.userId.trim(), env);
     const userResult = takeTokenBucket(
-      `${input.route}:user:${input.userId.trim()}`,
+      `${input.route}:user:${userBucketKey}`,
       perMinuteToSpec(budgets.userPerMin),
       now,
       env
@@ -451,11 +501,19 @@ export async function enforceManagedRateLimitAsync(
   const userId = input.userId?.trim() || null;
   if (ip === UNKNOWN_CLIENT_IP && !userId) return null;
 
+  // Compute keyed HMAC bucket keys before DB IO so missing HMAC secret in hosted
+  // production fails closed instead of silently writing plaintext to Postgres.
+  const ipBucketKey =
+    ip !== UNKNOWN_CLIENT_IP
+      ? rateLimitBucketKeyForRoute(input.route, `ip:${ip}`, env)
+      : null;
+  const userBucketKey = userId ? rateLimitBucketKeyForRoute(input.route, userId, env) : null;
+
   try {
-    if (ip !== UNKNOWN_CLIENT_IP) {
+    if (ipBucketKey) {
       const ipRes = await consumePostgresRateLimit({
         scope: `console:${input.route}:ip`,
-        bucketKey: ip,
+        bucketKey: ipBucketKey,
         windowMs: RATE_LIMIT_WINDOW_MS,
         limit: budgets.ipPerMin,
         nowMs: now,
@@ -466,10 +524,10 @@ export async function enforceManagedRateLimitAsync(
       }
     }
 
-    if (userId) {
+    if (userBucketKey) {
       const userRes = await consumePostgresRateLimit({
         scope: `console:${input.route}:user`,
-        bucketKey: userId,
+        bucketKey: userBucketKey,
         windowMs: RATE_LIMIT_WINDOW_MS,
         limit: budgets.userPerMin,
         nowMs: now,
@@ -516,4 +574,9 @@ export function resetManagedRateLimitBucketsForTests(): void {
 /** @internal test helper — current distinct bucket key count. */
 export function managedRateLimitBucketCountForTests(): number {
   return buckets.size;
+}
+
+/** @internal test helper — current bucket keys in memory. */
+export function managedRateLimitBucketKeysForTests(): string[] {
+  return [...buckets.keys()];
 }

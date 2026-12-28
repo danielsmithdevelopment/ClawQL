@@ -48,6 +48,7 @@ export async function supabaseSignUpWithPassword(input: {
   if (!url || !anonKey) {
     throw new Error('Supabase Auth is not configured (NEXT_PUBLIC_SUPABASE_URL / ANON_KEY)')
   }
+  const normalizedEmail = input.email.trim().toLowerCase()
   const res = await fetch(`${url}/auth/v1/signup`, {
     method: 'POST',
     headers: {
@@ -55,7 +56,7 @@ export async function supabaseSignUpWithPassword(input: {
       Authorization: `Bearer ${anonKey}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ email: input.email.trim(), password: input.password }),
+    body: JSON.stringify({ email: normalizedEmail, password: input.password }),
   })
   const body = (await res.json().catch(() => ({}))) as AuthRestBody
   if (!res.ok) {
@@ -74,6 +75,6 @@ export async function supabaseSignUpWithPassword(input: {
     accessToken,
     refreshToken: body.refresh_token,
     userId,
-    email: body.user?.email ?? input.email.trim(),
+    email: (body.user?.email ?? normalizedEmail).trim().toLowerCase(),
   }
 }
