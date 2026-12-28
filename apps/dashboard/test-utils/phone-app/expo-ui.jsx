@@ -1,5 +1,5 @@
 /** The `@expo/ui` pieces the Agent Chat screen uses, drawn as plain HTML. */
-import { Pressable, View } from "react-native";
+import { flat, Pressable, View } from "react-native";
 
 export const Host = ({ children, testID }) => <View testID={testID}>{children}</View>;
 export const ScrollView = Host;
@@ -21,7 +21,7 @@ export const Row = ({ children, testID, spacing, style }) => (
   </View>
 );
 export const Text = ({ children, testID, textStyle }) => (
-  <span data-testid={testID} style={textStyle}>
+  <span data-testid={testID} style={flat(textStyle)}>
     {children}
   </span>
 );

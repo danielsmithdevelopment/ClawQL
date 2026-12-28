@@ -2,7 +2,11 @@
  * The React Native pieces the Agent Chat screen uses, drawn as plain HTML.
  * The CI job that has a browser does not install the phone app's packages.
  */
-const flat = (style) => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+/** A React Native line height is in points. In CSS a bare number is a multiplier. */
+export const flat = (style) => {
+  const all = Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+  return typeof all.lineHeight === "number" ? { ...all, lineHeight: `${all.lineHeight}px` } : all;
+};
 const box = (style) => {
   const { paddingHorizontal, paddingVertical, ...rest } = flat(style);
   return {
