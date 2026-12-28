@@ -30,6 +30,12 @@ import {
   ConnectionAccountsError,
   upsertOAuthConnectionAccountEffect,
 } from "@/lib/managed/live/connection-accounts";
+import {
+  revokeOrgUpstreamOAuthTokensBestEffortEffect,
+  revokeUpstreamOAuthTokenBestEffortEffect,
+  type UpstreamOAuthRevocationResult,
+  type UpstreamOAuthRevocationWarning,
+} from "clawql-payments";
 import { findConnectionCatalogEntry } from "@/lib/managed/live/connection-catalog";
 import {
   GOOGLE_CONNECT_UNAVAILABLE_CODE,
@@ -435,3 +441,40 @@ export const completeConnectionOAuthEffect = (input: {
 export function opaqueOAuthStateNonce(): string {
   return randomBytes(16).toString("hex");
 }
+
+export type { UpstreamOAuthRevocationResult, UpstreamOAuthRevocationWarning };
+
+/**
+ * Best-effort upstream OAuth token revocation for Google, GitHub, and Slack
+ * (delegates to the canonical safe implementation in `clawql-payments`:
+ * `authMethod === "oauth_code"` only, GitHub `/token` never `/grant`, Google
+ * multi-org account check).
+ */
+export const revokeUpstreamOAuthTokensBestEffortEffect = (input: {
+  readonly orgId?: string;
+  readonly providerId: string;
+  readonly accountId: string;
+  readonly authMethod?: string;
+  readonly handle?: string | null;
+  readonly providerAccountId?: string | null;
+  readonly email?: string | null;
+  readonly plaintextSecret: string | null;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
+}): Effect.Effect<UpstreamOAuthRevocationResult, never> =>
+  revokeUpstreamOAuthTokenBestEffortEffect(input);
+
+/**
+ * Best-effort upstream OAuth revocation for every `oauth_code` connection in an org.
+ */
+export const revokeAllOrgUpstreamOAuthTokensBestEffortEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly fetchImpl?: typeof fetch;
+}): Effect.Effect<
+  {
+    readonly revokedCount: number;
+    readonly warnings: readonly UpstreamOAuthRevocationWarning[];
+  },
+  never
+> => revokeOrgUpstreamOAuthTokensBestEffortEffect(input);

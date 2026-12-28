@@ -684,4 +684,237 @@ describe.skipIf(!dbUrl)("T32 backup erasure tombstones Postgres post-restore rep
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("T35-3: scrubs Postgres system-state gaps, deletes Postgres pending_executions, and prunes >42d Postgres tombstones", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-t35-3-pg-"));
+    const home = join(dir, "home");
+    const tombstonesPath = join(dir, "tombstones.enc.json");
+    const pgEnv: NodeJS.ProcessEnv = {
+      CLAWQL_HOME: home,
+      CLAWQL_STATE_DATABASE_URL:
+        process.env.CLAWQL_STATE_DATABASE_URL ??
+        "postgres://clawql_state_app:clawql_state_app@127.0.0.1:5432/clawql_state",
+      CLAWQL_STATE_SYSTEM_DATABASE_URL:
+        process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL ??
+        "postgres://clawql_state_system_login:clawql_state_system_login@127.0.0.1:5432/clawql_state",
+      CLAWQL_STATE_DATABASE_ADMIN_URL:
+        process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ??
+        "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state",
+      CLAWQL_PENDING_DATABASE_URL:
+        process.env.CLAWQL_STATE_DATABASE_ADMIN_URL ??
+        "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state",
+      CLAWQL_ERASURE_TOMBSTONES_PATH: tombstonesPath,
+      CLAWQL_ERASURE_TOMBSTONES_KEY: randomBytes(32).toString("base64"),
+    };
+
+    const {
+      deletePendingExecutionsForOrg,
+      pruneExpiredErasureTombstones,
+      readJsonObjectFile,
+      scrubPostgresSystemStateForErasedOrg,
+      writeJsonObjectFileAtomic,
+    } = await import("../index.js");
+    const pgMod = await import("pg");
+    const adminPool = new pgMod.default.Pool({
+      connectionString: pgEnv.CLAWQL_STATE_DATABASE_ADMIN_URL,
+    });
+
+    try {
+      await resetStatePostgresPoolForTests();
+      await truncateStateTableForTests(pgEnv);
+
+      // 1. Seed system-level Postgres JSON stores for org_pg_gone and org_pg_keep.
+      await writeJsonObjectFileAtomic(
+        join(home, "Dashboard", "runner-channel-watch", "rnr_aaaaaaaaaaaaaaaa.json"),
+        {
+          orgId: "org_pg_gone",
+          runnerId: "rnr_aaaaaaaaaaaaaaaa",
+          nextExpiresAt: "2026-12-30T00:00:00.000Z",
+        },
+        { env: pgEnv }
+      );
+      await writeJsonObjectFileAtomic(
+        join(home, "Dashboard", "runner-channel-watch", "rnr_bbbbbbbbbbbbbbbb.json"),
+        {
+          orgId: "org_pg_keep",
+          runnerId: "rnr_bbbbbbbbbbbbbbbb",
+          nextExpiresAt: "2026-12-30T00:00:00.000Z",
+        },
+        { env: pgEnv }
+      );
+      await writeJsonObjectFileAtomic(
+        join(home, "Dashboard", "agent-chat-automation-index.json"),
+        {
+          version: 1,
+          entries: [
+            { tokenHash: "t1", orgId: "org_pg_gone", automationId: "aut_1" },
+            { tokenHash: "t2", orgId: "org_pg_keep", automationId: "aut_2" },
+          ],
+        },
+        { env: pgEnv }
+      );
+      await writeJsonObjectFileAtomic(
+        join(home, "idp-archive", "org_pg_gone", "objects", "obj1", "meta.json"),
+        { orgId: "org_pg_gone", doc: "secret" },
+        { env: pgEnv }
+      );
+      await writeJsonObjectFileAtomic(
+        join(home, "idp-archive", "org_pg_keep", "objects", "obj2", "meta.json"),
+        { orgId: "org_pg_keep", doc: "keep" },
+        { env: pgEnv }
+      );
+      await writeJsonObjectFileAtomic(
+        join(home, "Payments", "org-team-invites.json"),
+        {
+          version: 1,
+          invites: {
+            inv1: { inviteId: "inv1", orgId: "org_pg_gone", email: "gone@example.com" },
+            inv2: { inviteId: "inv2", orgId: "org_pg_keep", email: "keep@example.com" },
+          },
+        },
+        { env: pgEnv }
+      );
+      await writeJsonObjectFileAtomic(
+        join(home, "Payments", "usage.json"),
+        {
+          records: [
+            { tenantId: "org_pg_gone", month: "2026-12", inferenceCalls: 11 },
+            { tenantId: "org_pg_keep", month: "2026-12", inferenceCalls: 3 },
+          ],
+          memoryStoredMb: { org_pg_gone: 50, org_pg_keep: 10 },
+        },
+        { env: pgEnv }
+      );
+      await writeJsonObjectFileAtomic(
+        join(home, "Payments", "cancelled-org-reminder-claims.json"),
+        {
+          version: 1,
+          claims: {
+            "org_pg_gone:1700000000:1": { claimedAtUnix: 1700000001, pid: 1, sent: true },
+            "org_pg_keep:1700000000:1": { claimedAtUnix: 1700000001, pid: 1, sent: true },
+          },
+        },
+        { env: pgEnv }
+      );
+      await writeJsonObjectFileAtomic(
+        join(home, "Auth", "account-deletion-jobs.json"),
+        {
+          version: 1,
+          jobs: [
+            {
+              jobId: "adj_pg_gone",
+              status: "completed",
+              orgIds: ["org_pg_gone"],
+              stripeCustomerIds: ["cus_pg_pii"],
+              supabaseSubjects: ["sub_pg_pii"],
+            },
+          ],
+        },
+        { env: pgEnv }
+      );
+
+      const scrubbed = await scrubPostgresSystemStateForErasedOrg("org_pg_gone", pgEnv);
+      expect(scrubbed.rowsDeleted).toBeGreaterThanOrEqual(2);
+      expect(scrubbed.rowsScrubbed).toBeGreaterThanOrEqual(5);
+
+      expect(
+        await readJsonObjectFile(
+          join(home, "Dashboard", "runner-channel-watch", "rnr_aaaaaaaaaaaaaaaa.json"),
+          pgEnv
+        )
+      ).toBeNull();
+      expect(
+        await readJsonObjectFile(
+          join(home, "Dashboard", "runner-channel-watch", "rnr_bbbbbbbbbbbbbbbb.json"),
+          pgEnv
+        )
+      ).toBeTruthy();
+      expect(
+        await readJsonObjectFile(
+          join(home, "idp-archive", "org_pg_gone", "objects", "obj1", "meta.json"),
+          pgEnv
+        )
+      ).toBeNull();
+      expect(
+        await readJsonObjectFile(
+          join(home, "idp-archive", "org_pg_keep", "objects", "obj2", "meta.json"),
+          pgEnv
+        )
+      ).toBeTruthy();
+
+      const invitesAfter = await readJsonObjectFile(
+        join(home, "Payments", "org-team-invites.json"),
+        pgEnv
+      );
+      expect(Object.keys((invitesAfter?.invites as Record<string, unknown>) ?? {})).toEqual([
+        "inv2",
+      ]);
+
+      const jobsAfter = await readJsonObjectFile(
+        join(home, "Auth", "account-deletion-jobs.json"),
+        pgEnv
+      );
+      const job0 = ((jobsAfter?.jobs as Array<Record<string, unknown>>) ?? [])[0]!;
+      expect(job0.stripeCustomerIds).toEqual([]);
+      expect(job0.supabaseSubjects).toEqual([]);
+
+      // 2. Live Postgres pending_executions delete scoped strictly by org_id.
+      await adminPool.query(`
+        CREATE TABLE IF NOT EXISTS pending_executions (
+          execution_id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL DEFAULT '',
+          payload_json JSONB NOT NULL,
+          status TEXT NOT NULL,
+          args_hash TEXT NOT NULL,
+          expires_at TIMESTAMPTZ NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      await adminPool.query(
+        `INSERT INTO pending_executions (execution_id, org_id, payload_json, status, args_hash, expires_at)
+         VALUES ('pe_gone_1', 'org_pg_gone', '{}'::jsonb, 'pending', 'h1', NOW() + interval '1 hour'),
+                ('pe_keep_1', 'org_pg_keep', '{}'::jsonb, 'pending', 'h2', NOW() + interval '1 hour')
+         ON CONFLICT (execution_id) DO NOTHING`
+      );
+      const peRes = await deletePendingExecutionsForOrg({ orgId: "org_pg_gone", env: pgEnv });
+      expect(peRes.postgresDeleted).toBeGreaterThanOrEqual(1);
+      const peRows = await adminPool.query<{ execution_id: string }>(
+        `SELECT execution_id FROM pending_executions WHERE execution_id IN ('pe_gone_1', 'pe_keep_1')`
+      );
+      expect(peRows.rows.map((r) => r.execution_id)).toEqual(["pe_keep_1"]);
+      await adminPool.query(`DELETE FROM pending_executions WHERE execution_id = 'pe_keep_1'`);
+
+      // 3. Postgres clawql_erasure_tombstones TTL pruning (>42d pruned, <42d kept).
+      const nowMs = Date.parse("2026-12-27T12:00:00.000Z");
+      await recordErasedOrgTombstone({
+        orgId: "org_tomb_old",
+        erasedAt: new Date(nowMs - 45 * 86_400_000).toISOString(),
+        env: pgEnv,
+      });
+      await recordErasedOrgTombstone({
+        orgId: "org_tomb_young",
+        erasedAt: new Date(nowMs - 20 * 86_400_000).toISOString(),
+        env: pgEnv,
+      });
+
+      const pruneReport = await pruneExpiredErasureTombstones({
+        tombstonesPath,
+        maxBackupRetentionDays: 35,
+        graceDays: 7,
+        nowMs,
+        env: pgEnv,
+      });
+      expect(pruneReport.localPruned).toBe(1);
+      expect(pruneReport.localKept).toBe(1);
+      expect(pruneReport.postgresPruned).toBe(1);
+
+      const remaining = await readBackupErasureTombstones({ tombstonesPath, env: pgEnv });
+      expect(remaining.entries.map((e) => (e.kind === "org" ? e.orgId : e.notePath))).toEqual([
+        "org_tomb_young",
+      ]);
+    } finally {
+      await adminPool.end().catch(() => undefined);
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

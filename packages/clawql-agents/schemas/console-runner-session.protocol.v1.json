@@ -301,6 +301,23 @@
                 "properties": {
                   "type": {
                     "type": "string",
+                    "enum": ["org.purge_local"]
+                  },
+                  "orgId": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": ["type", "orgId"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
                     "enum": ["control.invoke"]
                   },
                   "requestId": {

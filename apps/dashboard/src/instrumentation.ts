@@ -44,6 +44,13 @@ export async function register(): Promise<void> {
     } catch (err) {
       console.error("[dashboard] org export cleanup sweeper failed to start:", err);
     }
+    try {
+      const { ensureDeletedAgentSessionsSweeperStarted } =
+        await import("@/lib/managed/live/agent-chat-session-lifecycle");
+      ensureDeletedAgentSessionsSweeperStarted();
+    } catch (err) {
+      console.error("[dashboard] deleted agent sessions sweeper failed to start:", err);
+    }
   }
 }
 
