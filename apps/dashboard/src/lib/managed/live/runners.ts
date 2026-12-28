@@ -21,6 +21,7 @@ import { Data, Effect } from "effect";
 
 import { resolveConsoleOrigin } from "@/lib/managed/console-origin";
 import { resolveManagedStorePathEffect, sanitizeManagedOrgIdEffect } from "@/lib/managed/org-home";
+import { resolveOrgMemberAliasesEffect } from "@/lib/managed/org-actor";
 import type { PairingCode, RunnerRecord } from "@/lib/managed/live/runner-types";
 
 export type { PairingCode, RunnerRecord };
@@ -222,18 +223,19 @@ const ownerIsActiveMemberEffect = (input: {
   readonly ownerUserId: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<boolean, RunnerStoreError> =>
-  Effect.tryPromise({
-    try: () => getOrg(input.orgId, input.env ?? process.env),
-    catch: () => pairingFailed(),
-  }).pipe(
-    Effect.map((org) =>
-      Boolean(
-        org?.members.some(
-          (member) => member.memberTenantId === input.ownerUserId && member.status === "active"
-        )
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const org = yield* Effect.tryPromise({
+      try: () => getOrg(input.orgId, env),
+      catch: () => pairingFailed(),
+    });
+    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.ownerUserId, env);
+    return Boolean(
+      org?.members.some(
+        (member) => aliases.includes(member.memberTenantId) && member.status === "active"
       )
-    )
-  );
+    );
+  });
 
 export function pairingCommand(input: {
   readonly code: string;
@@ -740,7 +742,8 @@ export const revokeRunnersForUserEffect = (input: {
     const orgId = yield* sanitizeManagedOrgIdEffect(input.orgId).pipe(
       Effect.mapError(() => new RunnerStoreError({ reason: "org_invalid", message: "org invalid" }))
     );
-    const ownerUserId = input.ownerUserId.trim();
+    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.ownerUserId, input.env);
+    const aliasSet = new Set(aliases);
     let count = 0;
     yield* updateStoreEffect({
       orgId,
@@ -749,13 +752,13 @@ export const revokeRunnersForUserEffect = (input: {
         count = 0;
         const revokedAt = nowIso(input.now);
         const runners = current.runners.map((row) => {
-          if (row.ownerUserId !== ownerUserId || row.revokedAt) return row;
+          if (!aliasSet.has(row.ownerUserId) || row.revokedAt) return row;
           count += 1;
           return { ...row, revokedAt };
         });
         return {
           runners,
-          pairingCodes: current.pairingCodes.filter((row) => row.ownerUserId !== ownerUserId),
+          pairingCodes: current.pairingCodes.filter((row) => !aliasSet.has(row.ownerUserId)),
         };
       },
     });
@@ -803,7 +806,8 @@ export const assertActorMayRunCodingAgentOnRunnerEffect = (input: {
         new RunnerStoreError({ reason: "not_found", message: "Computer not found" })
       );
     }
-    if (runner.ownerUserId !== input.actorUserId.trim()) {
+    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.actorUserId, input.env);
+    if (!aliases.includes(runner.ownerUserId)) {
       return yield* Effect.fail(
         new RunnerStoreError({
           reason: "forbidden",

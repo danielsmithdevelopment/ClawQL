@@ -18,6 +18,7 @@ import { getOrg } from "clawql-payments";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { resolveOrgMemoryRootEffect } from "@/lib/managed/live/memory-vault";
+import { resolveOrgMemberAliasesEffect } from "@/lib/managed/org-actor";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
@@ -184,13 +185,16 @@ export const applyRemovedMemberPrivateItemsEffect = (input: {
         try: () => assertTransferTargetIsMember({ orgId: input.orgId, transferToUserId: to, env }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
+      // Reading a note compares the sign-in id, so that is the owner to write.
+      const { supabaseUserId } = yield* resolveOrgMemberAliasesEffect(to, env);
+      const newOwner = supabaseUserId ?? to;
       for (const item of items) {
         const raw = yield* Effect.tryPromise({
           try: () => readVaultTextFile(home, item.path),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
         yield* Effect.tryPromise({
-          try: () => writeVaultTextFileAtomic(home, item.path, rewriteOwner(raw, to)),
+          try: () => writeVaultTextFileAtomic(home, item.path, rewriteOwner(raw, newOwner)),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
       }

@@ -1560,8 +1560,10 @@ async function setMemberStatus(
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-    assertBillingAdmin(org, input.actorTenantId);
     const memberId = input.memberTenantId.trim();
+    // Anyone may leave. Everything else about membership needs a billing admin.
+    const leavingOnTheirOwn = input.status === "left" && input.actorTenantId.trim() === memberId;
+    if (!leavingOnTheirOwn) assertBillingAdmin(org, input.actorTenantId);
     const member = org.members.find((m) => m.memberTenantId === memberId);
     if (!member) throw new Error(`Unknown member: ${memberId}`);
     if (
