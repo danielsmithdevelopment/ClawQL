@@ -222,6 +222,15 @@ export async function assertActiveOrgMembership(
   const aliasMatch = org.members.some(
     (m) => m.status === "active" && actor.aliases.includes(m.memberTenantId)
   );
+  if (!aliasMatch && actor.lookupFailed) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        { error: "Organization membership check unavailable" },
+        { status: 503 }
+      ),
+    };
+  }
   if (!aliasMatch) {
     const sessionEmail = session.email.trim().toLowerCase();
     const unbound = org.members.filter(
