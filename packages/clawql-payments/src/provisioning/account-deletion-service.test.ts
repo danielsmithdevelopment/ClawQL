@@ -42,6 +42,7 @@ import {
   sweepExpiredPendingOrgWipesEffect,
 } from "./index.js";
 import {
+  AccountDeletionJobStoreError,
   AccountDeletionJobStoreService,
   accountDeletionJobStoreLiveLayer,
 } from "./account-deletion-job-store.js";
@@ -1117,5 +1118,157 @@ describe("AccountDeletionService", () => {
     expect(await readFile(join(wipeDir, "rnr_2222222222222222.json"), "utf8")).toContain(
       "org_young"
     );
+  });
+
+  it("#1961 follow-up: persists paired computer list before revoking so retry after crash-before-step-save still returns all computers and their wipe statuses", async () => {
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const { userId, orgId } = await provisionUser();
+
+    const runnersDir = join(home, "orgs", orgId, "Dashboard");
+    await mkdir(runnersDir, { recursive: true });
+    const runnersPath = join(runnersDir, "runners.json");
+    const onlineRunnerId = "rnr_aaaa1111bbbb2222";
+    const offlineRunnerId = "rnr_cccc3333dddd4444";
+    const nowIso = new Date().toISOString();
+    const offlineSeenIso = new Date(Date.now() - 20 * 60_000).toISOString();
+    await writeFile(
+      runnersPath,
+      JSON.stringify({
+        runners: [
+          {
+            id: onlineRunnerId,
+            ownerUserId: userId,
+            label: "Online Mac Studio",
+            platform: "darwin",
+            tokenHash: "1".repeat(64),
+            createdAt: nowIso,
+            lastSeenAt: nowIso,
+            revokedAt: null,
+            capabilities: null,
+          },
+          {
+            id: offlineRunnerId,
+            ownerUserId: userId,
+            label: "Offline Laptop",
+            platform: "darwin",
+            tokenHash: "2".repeat(64),
+            createdAt: nowIso,
+            lastSeenAt: offlineSeenIso,
+            revokedAt: null,
+            capabilities: null,
+          },
+        ],
+        pairingCodes: [],
+      }),
+      "utf8"
+    );
+
+    // Build a test layer whose job store simulates a server crash RIGHT AFTER
+    // revoking computers and BEFORE saving the completed `runners` step!
+    const env = process.env;
+    const baseJobsLayer = accountDeletionJobStoreLiveLayer(env);
+    let crashedOnRunnersComplete = false;
+    const crashingJobsLayer = Layer.effect(
+      AccountDeletionJobStoreService,
+      Effect.gen(function* () {
+        const inner = yield* AccountDeletionJobStoreService;
+        return AccountDeletionJobStoreService.of({
+          ...inner,
+          save: (job) => {
+            if (!crashedOnRunnersComplete && job.steps.runners.status === "completed") {
+              crashedOnRunnersComplete = true;
+              return Effect.fail(
+                new AccountDeletionJobStoreError({
+                  reason: "simulated server crash after revoking computers before saving step",
+                })
+              );
+            }
+            return inner.save(job);
+          },
+        });
+      })
+    ).pipe(Layer.provide(baseJobsLayer));
+
+    const audit = paymentAuditLiveLayer(env).pipe(
+      Layer.provide(Layer.mergeAll(AuditLive, lokiPushLiveLayer(env)))
+    );
+    const crashingDeps = Layer.mergeAll(
+      identityStoreLiveLayer(env),
+      orgCreditsLiveLayer(env),
+      issuedApiKeyStoreLiveLayer(env),
+      audit,
+      stripeDeleteLayer(() => Effect.void),
+      supabaseDeleteStubLayer(),
+      crashingJobsLayer
+    );
+    const crashingLayer = Layer.mergeAll(
+      accountDeletionLiveLayer().pipe(Layer.provide(crashingDeps)),
+      crashingDeps
+    );
+
+    // Attempt 1: crashes AFTER revoking computers and BEFORE saving `steps.runners = completed`.
+    const crashExit = await Effect.runPromiseExit(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteOrg({ clawqlUserId: userId, orgId });
+      }).pipe(Effect.provide(crashingLayer))
+    );
+    expect(Exit.isFailure(crashExit)).toBe(true);
+    expect(crashedOnRunnersComplete).toBe(true);
+
+    // Verify both computers were ALREADY revoked on disk (0 non-revoked runners left!)
+    // and both pending wipe records exist.
+    const runnersAfterCrash = JSON.parse(await readFile(runnersPath, "utf8")) as {
+      runners: Array<{ id: string; revokedAt: string | null }>;
+    };
+    expect(runnersAfterCrash.runners.every((r) => Boolean(r.revokedAt))).toBe(true);
+    const onlinePendingPath = join(
+      home,
+      "Dashboard",
+      "runner-pending-org-wipe",
+      `${onlineRunnerId}.json`
+    );
+    const offlinePendingPath = join(
+      home,
+      "Dashboard",
+      "runner-pending-org-wipe",
+      `${offlineRunnerId}.json`
+    );
+    const offlinePendingBeforeRetry = JSON.parse(await readFile(offlinePendingPath, "utf8")) as {
+      commandId: string;
+    };
+    expect(offlinePendingBeforeRetry.commandId).toMatch(/^cmd_wipe_/);
+
+    // Simulate the online computer wiping and confirming its commandId while the server was down.
+    await rm(onlinePendingPath, { force: true });
+
+    // Attempt 2 (server restarts and retries deleteOrg): MUST NOT return an empty computer list!
+    const retried = await runDeletion(
+      Effect.gen(function* () {
+        const del = yield* AccountDeletionService;
+        return yield* del.deleteOrg({ clawqlUserId: userId, orgId });
+      }),
+      stripeDeleteLayer(() => Effect.void)
+    );
+    expect(retried.status).toBe("completed");
+    expect(retried.runnersRevoked).toBe(2);
+    expect(retried.computers).toEqual([
+      { runnerId: onlineRunnerId, label: "Online Mac Studio", status: "wiped" },
+      { runnerId: offlineRunnerId, label: "Offline Laptop", status: "waiting to connect" },
+    ]);
+    expect(retried.onlineComputersNotified).toEqual([
+      { runnerId: onlineRunnerId, label: "Online Mac Studio" },
+    ]);
+    expect(retried.offlineComputersNotifiedOnReconnect).toEqual([
+      { runnerId: offlineRunnerId, label: "Offline Laptop" },
+    ]);
+
+    // Confirmed online computer's pending wipe was NOT recreated, and offline computer kept its exact commandId.
+    await expect(readFile(onlinePendingPath, "utf8")).rejects.toThrow();
+    const offlinePendingAfterRetry = JSON.parse(await readFile(offlinePendingPath, "utf8")) as {
+      commandId: string;
+    };
+    expect(offlinePendingAfterRetry.commandId).toBe(offlinePendingBeforeRetry.commandId);
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 });

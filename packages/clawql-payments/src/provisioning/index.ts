@@ -70,6 +70,7 @@ export {
 export {
   PENDING_ORG_WIPE_TTL_MS,
   RUNNER_PENDING_WIPE_PREFIX,
+  discoverOrgRunnersForDeletionEffect,
   isGoogleAccountConnectedInAnotherOrg,
   pendingOrgWipeFilePath,
   resolveOrgComputerWipeStatusesEffect,
