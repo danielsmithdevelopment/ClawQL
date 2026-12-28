@@ -9,6 +9,8 @@ Part 1 is not claimed as passing. Unrun steps stay `not_run`. Failed steps stay 
 - `CLAWQL_E2E_HARNESS`, `CLAWQL_MANAGED_AUTH_MOCK` and `CLAWQL_DESKTOP_MANAGED_FIXTURE` must be unset.
 - `/api/e2e/*` must return 404.
 - Only the model provider, GitHub, Google and the push service are faked.
+- The fakes refuse what the real services refuse: the model provider needs a journey API key and a known model, GitHub needs a token for the API and a login for git, and a pull request needs a pushed branch with new commits. The Google and push fakes are not reached by any Stage 1 step.
+- Every step that needs a chat reply uses one check, `finishedReplyVerified`: the turn finished, the reply was not cut off, it has the expected text, and any page or heading comes from a source the product attached.
 - The runner containers (`runner`, `runner-member-b`, and `runner-member-c`) have **no published or exposed ports**. Pairing uses `https://console-tls` (or `https://console-tls-ha` in HA mode) because T09 refuses `http://` cloud addresses.
 - Both `console` and `gateway` containers run as production UID `1000:1000` with non-world-writable permissions (`0750`) on `/data/clawql`.
 - Until T48 is approved, sign-up uses the **internal** plan via the test-only CLI `scripts/ops/create-test-internal-org.mjs` (strictly refused in production and never exposed as an HTTP route) against the local Supabase Auth (`supabase/gotrue`) container in `compose/docker-compose.yml`. The journey does not invent a customer-facing free plan.

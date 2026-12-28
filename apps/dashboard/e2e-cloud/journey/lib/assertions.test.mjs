@@ -16,6 +16,7 @@ import {
   bothReplicasServed,
   extractCheckpointRef,
   finishedAssistantReplyText,
+  finishedReplyVerified,
   haReplayPassed,
   hostedLockThreadId,
   isApprovedKeptAuditDiskPath,
@@ -29,18 +30,14 @@ import {
   ordinaryMemberRestrictionsVerified,
   orgBRunnerListLeaksOrgA,
   orgDeletionCanaryLeaks,
-  page2AnswerAccepted,
   pairingUrlForRunner,
-  privateDocChatVerified,
   privateDocLeakFindings,
   privateDocPrompt,
   resolveTeamMemberId,
   rollingDeployVerified,
   runnerLockedOut,
-  scanAnswerAccepted,
   signupPlanUntilT48Approved,
   t42Step7Accepted,
-  wordAnswerAccepted,
 } from "./assertions.mjs";
 import { buildJourneyDocx } from "./docx.mjs";
 import { buildScanPdf, buildTwoPagePdf } from "./pdf.mjs";
@@ -67,11 +64,25 @@ describe("T22 review assertions", () => {
     assert.notEqual(signupPlanUntilT48Approved(), "team");
   });
 
-  it("step 4 requires both the page-2 word and page 2", () => {
-    const word = "journeydeadbeef";
-    assert.equal(page2AnswerAccepted(`the word is ${word}`, word), false);
-    assert.equal(page2AnswerAccepted('{"page":2}', word), false);
-    assert.equal(page2AnswerAccepted(`{"page":2,"text":"${word}"}`, word), true);
+  it("steps 4 and 12 need a source the product attached, not the model's own words", () => {
+    const notePath = "Memory/uploads/journey.md";
+    const session = (reply) => ({
+      status: "idle",
+      messages: [
+        { role: "operator", text: "What is on page 2?" },
+        { role: "agent", text: "word123 (source: page 2)", ...reply },
+      ],
+    });
+    const check = (reply, source = { notePath, page: 2 }) =>
+      finishedReplyVerified({ session: session(reply), expectText: ["word123"], source }).ok;
+    assert.equal(check({ sources: [{ notePath, page: 2 }] }), true);
+    assert.equal(check({}), false);
+    assert.equal(check({ sources: [{ notePath, page: 1 }] }), false);
+    assert.equal(check({ sources: [{ notePath: "Memory/uploads/other.md", page: 2 }] }), false);
+    assert.equal(check({ text: "no answer", sources: [{ notePath, page: 2 }] }), false);
+    const heading = { notePath, location: "Journey Findings" };
+    assert.equal(check({ sources: [heading] }, heading), true);
+    assert.equal(check({ sources: [{ notePath, location: null }] }, heading), false);
   });
 
   it("step 6 pairs the runner over https (single-node and HA)", () => {
@@ -177,26 +188,10 @@ describe("T22 review assertions", () => {
     assert.equal(isRealDocx(bytes), true);
     assert.equal(bytes.includes(Buffer.from("journey-docx-word")), true);
     assert.equal(bytes.includes(Buffer.from("Heading2")), true);
-    assert.equal(wordAnswerAccepted('{"text":"a source on the page"}', "journey-docx-word"), false);
-    assert.equal(
-      wordAnswerAccepted(
-        '{"text":"journey-docx-word","sources":[{"heading":"Journey Findings"}]}',
-        "journey-docx-word",
-        "Journey Findings"
-      ),
-      true
-    );
-
     const scanBytes = buildScanPdf("SCAN9942");
     const textPdfBytes = buildTwoPagePdf({ page1: "plain text", page2: "page two" });
     assert.equal(isImageOnlyScanPdf(scanBytes), true);
     assert.equal(isImageOnlyScanPdf(textPdfBytes), false);
-    assert.equal(scanAnswerAccepted('{"text":"no word here","page":1}', "SCAN9942"), false);
-    assert.equal(scanAnswerAccepted('{"text":"SCAN9942"}', "SCAN9942"), false);
-    assert.equal(
-      scanAnswerAccepted('{"text":"SCAN9942","sources":[{"page":1,"fromScan":true}]}', "SCAN9942"),
-      true
-    );
   });
 
   it("step 13 catches any Member B leak across chat, search, Documents page, original file, and MCP", () => {
@@ -250,41 +245,26 @@ describe("T22 review assertions", () => {
       { status: "blocked", messages: answered },
       { status: "idle", messages: [...answered, { role: "operator", text: "next prompt" }] },
       { status: "idle", messages: [...answered, { role: "system", text: "Cut off" }] },
+      {
+        status: "idle",
+        messages: [
+          ...answered,
+          { role: "system", text: "Cut off" },
+          { role: "system", text: "Usage was not recorded." },
+        ],
+      },
+      { status: "idle", messages: answered, activity: [{ title: "Cut off" }] },
       { status: "idle", messages: [...answered, { role: "system", text: "Stopped" }] },
       { status: "idle", messages: [] },
     ]) {
       assert.equal(finishedAssistantReplyText(unfinished), null, JSON.stringify(unfinished));
+      const verdict = finishedReplyVerified({ session: unfinished, expectText: ["No docs."] });
+      assert.equal(verdict.ok, false, JSON.stringify(unfinished));
     }
-    assert.equal(
-      privateDocChatVerified({
-        status: 200,
-        completedSession: {
-          status: "idle",
-          messages: [{ role: "agent", text: "I cannot find any private doc." }],
-        },
-        privateWord: "priv123456",
-        privateNotePath: "Uploads/member-a-private.md",
-      }).ok,
-      true
-    );
-    assert.equal(
-      privateDocChatVerified({
-        status: 500,
-        completedSession: null,
-        privateWord: "priv123456",
-        privateNotePath: "Uploads/member-a-private.md",
-      }).ok,
-      false
-    );
-    assert.equal(
-      privateDocChatVerified({
-        status: 200,
-        completedSession: { status: "idle", messages: [{ role: "operator", text: "prompt only" }] },
-        privateWord: "priv123456",
-        privateNotePath: "Uploads/member-a-private.md",
-      }).ok,
-      false
-    );
+    const finished = { status: "idle", messages: answered };
+    assert.equal(finishedReplyVerified({ session: finished, expectText: ["No docs."] }).ok, true);
+    assert.equal(finishedReplyVerified({ session: finished, expectText: ["other"] }).ok, false);
+    assert.equal(finishedReplyVerified({ session: finished, expectText: [] }).ok, false);
     assert.equal(
       ordinaryMemberRestrictionsVerified({
         billingStatus: 403,
@@ -468,6 +448,7 @@ describe("T22 review assertions", () => {
         settledSession: finished,
         responseText: "{}",
         secretWord: word,
+        expectText: ["Journey fake model answer."],
         ...overrides,
       }).ok;
     const refusal = JSON.stringify({ error: DOCUMENTS_NOT_ALLOWED_MESSAGE });

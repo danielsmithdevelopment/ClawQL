@@ -20,6 +20,7 @@ import {
   bothReplicasServed,
   extractCheckpointRef,
   finishedAssistantReplyText,
+  finishedReplyVerified,
   haReplayPassed,
   hostedLockThreadId,
   isImageOnlyScanPdf,
@@ -31,18 +32,14 @@ import {
   ordinaryMemberRestrictionsVerified,
   orgBRunnerListLeaksOrgA,
   orgDeletionCanaryLeaks,
-  page2AnswerAccepted,
   pairingUrlForRunner,
-  privateDocChatVerified,
   privateDocLeakFindings,
   privateDocPrompt,
   resolveTeamMemberId,
   rollingDeployVerified,
   runnerLockedOut,
-  scanAnswerAccepted,
   signupPlanUntilT48Approved,
   t42Step7Accepted,
-  wordAnswerAccepted,
 } from "./lib/assertions.mjs";
 import { buildJourneyDocx } from "./lib/docx.mjs";
 import { assertHarnessOff, redactSecrets } from "./lib/guards.mjs";
@@ -615,6 +612,53 @@ async function waitForTurnComplete(consoleUrl, jar, sessionId, options) {
   return session;
 }
 
+/** Wait for the reply to the newest prompt and require `expectText` (and `source`) in it. */
+async function requireFinishedReply(consoleUrl, jar, sessionId, { expectText, source, ...wait }) {
+  const session = await waitForTurnComplete(consoleUrl, jar, sessionId, wait);
+  const verdict = finishedReplyVerified({ session, expectText, source });
+  if (!verdict.ok) throw new Error(`chat reply check failed: ${verdict.failures.join(" | ")}`);
+  return session;
+}
+
+function promptWithReference(prompt) {
+  const reference = `ref${randomBytes(6).toString("hex")}`;
+  return { reference, prompt: `${prompt} Repeat reference ${reference}.` };
+}
+
+/**
+ * Send a prompt to the cloud model and require a finished, uncut reply to that exact
+ * prompt. HTTP 200 only means the turn started.
+ */
+async function askCloudModel({
+  consoleUrl,
+  jar,
+  prompt,
+  sessionId = null,
+  attachedNotePaths = null,
+  expectText = [],
+  source = null,
+}) {
+  const asked = promptWithReference(prompt);
+  const sent = await jsonPost(
+    `${consoleUrl}/api/managed/agent-chat`,
+    {
+      prompt: asked.prompt,
+      providerId: "openai",
+      modelId: JOURNEY_MODEL_ID,
+      ...(sessionId ? { sessionId } : {}),
+      ...(attachedNotePaths ? { attachedNotePaths } : {}),
+    },
+    { jar, origin: consoleUrl }
+  );
+  if (sent.status !== 200 || !sent.json?.session?.id) {
+    throw new Error(`cloud chat failed ${sent.status}: ${sent.text.slice(0, 300)}`);
+  }
+  return requireFinishedReply(consoleUrl, jar, sent.json.session.id, {
+    expectText: [asked.reference, ...expectText],
+    source,
+  });
+}
+
 async function waitForPending(
   consoleUrl,
   jar,
@@ -697,18 +741,25 @@ async function pairAndStartRunner({
   await execFileAsync("docker", composeArgs, { env: process.env });
   await dockerCapture(["network", "connect", "clawql-launch-journey_default", containerName]);
 
+  // The person's own GitHub login on their computer. Pushes use it, not the console's token.
+  const gitLogin = `ghp_journey_${randomBytes(12).toString("hex")}`;
+  rememberSecret(gitLogin);
   await docker([
     "exec",
+    "-e",
+    `GIT_LOGIN=${gitLogin}`,
     containerName,
     "sh",
     "-c",
     [
       "set -eu",
+      "git config --global credential.helper store",
+      `umask 077 && printf 'https://journey:%s@github.journey.local\\n' "$GIT_LOGIN" > /home/runner/.git-credentials && umask 022`,
       'if [ -f /home/runner/.ClawQL/runner/runner.pid ]; then kill "$(cat /home/runner/.ClawQL/runner/runner.pid)" 2>/dev/null || true; rm -f /home/runner/.ClawQL/runner/runner.pid; fi',
       "mkdir -p /home/runner/journey-project",
       "cd /home/runner/journey-project",
       "if [ ! -d .git ]; then git init -b main && git config user.email journey@journey.local && git config user.name 'Journey Runner' && echo 'journey base' > README.md && git add README.md && git commit -m 'init' && git remote add origin https://github.journey.local/journey-org/journey-repo.git; else git remote set-url origin https://github.journey.local/journey-org/journey-repo.git; fi",
-      "GIT_TERMINAL_PROMPT=0 git push -u origin main >/dev/null 2>&1 || true",
+      "GIT_TERMINAL_PROMPT=0 git push -u origin main 2>&1",
       "if ! grep -q '/home/runner/journey-project' /home/runner/.ClawQL/runner/projects.json 2>/dev/null; then ontologiql runner projects add /home/runner/journey-project; fi",
     ].join(" && "),
   ]);
@@ -801,29 +852,15 @@ async function runSteps3To8({
     }
     state.connectionId = add.json?.account?.id ?? null;
     if (typeof onStep3Started === "function") onStep3Started();
-    const turn = await jsonPost(
-      `${consoleUrl}/api/managed/agent-chat`,
-      {
-        prompt: "Say hello in one short sentence.",
-        providerId: "openai",
-        modelId: JOURNEY_MODEL_ID,
-      },
-      { jar: state.orgA.jar, origin: consoleUrl }
-    );
-    if (turn.status !== 200) {
-      throw new Error(`cloud chat turn failed ${turn.status}: ${turn.text.slice(0, 300)}`);
-    }
-    const session = turn.json?.session;
-    state.sessionA = session?.id ?? session?.sessionId ?? null;
-    state.noComputerSessionId = state.sessionA;
-    const completed = await waitForTurnComplete(consoleUrl, state.orgA.jar, state.sessionA, {
-      minAssistantMessages: 1,
+    const completed = await askCloudModel({
+      consoleUrl,
+      jar: state.orgA.jar,
+      prompt: "Say hello in one short sentence.",
+      expectText: ["Journey fake model answer."],
     });
-    return {
-      sessionId: state.sessionA,
-      status: turn.status,
-      messages: completed.messages?.length ?? 0,
-    };
+    state.sessionA = completed.id;
+    state.noComputerSessionId = state.sessionA;
+    return { sessionId: state.sessionA, reply: finishedAssistantReplyText(completed) };
   });
 
   await runStep(results, byId["4"], async () => {
@@ -854,34 +891,27 @@ async function runSteps3To8({
     }
     state.fileId = upload.json?.id ?? upload.json?.documentId ?? state.fileId;
     state.notePath = upload.json?.notePath ?? state.notePath;
-    const prevSession = await request(`${consoleUrl}/api/managed/agent-chat`, {
+    if (!state.notePath) throw new Error("PDF upload did not return a note path");
+    const completed = await askCloudModel({
+      consoleUrl,
       jar: state.orgA.jar,
-      origin: consoleUrl,
+      sessionId: state.sessionA,
+      prompt: "What is on page 2 of the uploaded PDF?",
+      expectText: [state.uniqueWord],
+      source: { notePath: state.notePath, page: 2 },
     });
-    const prevCount = countAssistantMessages(
-      (prevSession.json?.sessions ?? []).find((r) => r?.id === state.sessionA)
-    );
-    const ask = await jsonPost(
-      `${consoleUrl}/api/managed/agent-chat`,
-      {
-        prompt: "What is on page 2 of the uploaded PDF?",
-        sessionId: state.sessionA,
-        providerId: "openai",
-        modelId: JOURNEY_MODEL_ID,
-      },
+    const original = await request(
+      `${consoleUrl}/api/managed/documents/original?notePath=${encodeURIComponent(state.notePath)}`,
       { jar: state.orgA.jar, origin: consoleUrl }
     );
-    if (ask.status !== 200) {
-      throw new Error(`page-2 question failed ${ask.status}: ${ask.text.slice(0, 300)}`);
+    if (original.status !== 200 || !original.text.startsWith("%PDF-")) {
+      throw new Error(`the source did not open the PDF (${original.status})`);
     }
-    const completed = await waitForTurnComplete(consoleUrl, state.orgA.jar, state.sessionA, {
-      minAssistantMessages: prevCount + 1,
-    });
-    const payload = JSON.stringify(completed);
-    if (!page2AnswerAccepted(payload, state.uniqueWord)) {
-      throw new Error("answer did not include both the page-2 word and page 2");
-    }
-    return { upload: upload.status, ask: ask.status };
+    return {
+      upload: upload.status,
+      reply: finishedAssistantReplyText(completed),
+      source: { notePath: state.notePath, page: 2, opens: original.status },
+    };
   });
 
   await runStep(results, byId["5"], async () => {
@@ -986,8 +1016,8 @@ async function runSteps3To8({
     if (reject.status !== 200) {
       throw new Error(`reject failed ${reject.status}: ${reject.text.slice(0, 300)}`);
     }
-    await waitForTurnComplete(consoleUrl, state.orgA.jar, state.sessionA, {
-      minAssistantMessages: 1,
+    await requireFinishedReply(consoleUrl, state.orgA.jar, state.sessionA, {
+      expectText: ["created journey-change.txt", "rejected journey-reject.txt"],
     });
     if (!(await runnerHasFile("journey-change.txt", { newerThan: turnStartMark }))) {
       throw new Error("approved change journey-change.txt was not on the runner");
@@ -1637,24 +1667,11 @@ async function removeMemberAndVerify({
 /** Look for Member A's private document as a teammate, on every surface. */
 async function probePrivateDocAs({ consoleUrl, gatewayUrl, state, member, label }) {
   const as = { jar: member.jar, origin: consoleUrl };
-  const chat = await jsonPost(
-    `${consoleUrl}/api/managed/agent-chat`,
-    { prompt: privateDocPrompt(), providerId: "openai", modelId: JOURNEY_MODEL_ID },
-    as
-  );
-  if (chat.status !== 200 || !chat.json?.session?.id) {
-    throw new Error(`${label} chat failed (${chat.status}): ${chat.text.slice(0, 300)}`);
-  }
-  const chatDone = await waitForTurnComplete(consoleUrl, member.jar, chat.json.session.id);
-  const chatVerdict = privateDocChatVerified({
-    status: chat.status,
-    completedSession: chatDone,
-    privateWord: state.privateWord,
-    privateNotePath: state.privateNotePath,
+  const chatDone = await askCloudModel({
+    consoleUrl,
+    jar: member.jar,
+    prompt: privateDocPrompt(),
   });
-  if (!chatVerdict.ok) {
-    throw new Error(`${label} private-doc chat check failed: ${chatVerdict.failures.join(" | ")}`);
-  }
 
   const word = encodeURIComponent(state.privateWord);
   const pages = {
@@ -1681,7 +1698,7 @@ async function probePrivateDocAs({ consoleUrl, gatewayUrl, state, member, label 
   const leaks = privateDocLeakFindings({
     privateWord: state.privateWord,
     privateNotePath: state.privateNotePath,
-    chatPayload: `${chat.text}\n${JSON.stringify(chatDone)}`,
+    chatPayload: JSON.stringify(chatDone),
     searchPayload: `${pages.search.text}\n${pages.uploads.text}`,
     documentsPayload: `${pages.documentSearch.text}\n${pages.documents.text}`,
     originalStatus: original.status,
@@ -1690,7 +1707,12 @@ async function probePrivateDocAs({ consoleUrl, gatewayUrl, state, member, label 
   if (leaks.length > 0) {
     throw new Error(`${label} reached Member A's private document via: ${leaks.join(", ")}`);
   }
-  return { chat: chat.status, original: original.status, mcp: mcp.status, sharedPdfFound: true };
+  return {
+    chatReply: finishedAssistantReplyText(chatDone),
+    original: original.status,
+    mcp: mcp.status,
+    sharedPdfFound: true,
+  };
 }
 
 /**
@@ -1914,7 +1936,7 @@ async function runSteps1To18({
       );
     }
     const scanNotePath = scanJob.notePath;
-    if (scanNotePath) {
+    {
       const pageImg = await request(
         `${consoleUrl}/api/managed/documents/original?notePath=${encodeURIComponent(scanNotePath)}&pageImage=1`,
         { jar: state.orgA.jar, origin: consoleUrl }
@@ -1925,62 +1947,25 @@ async function runSteps1To18({
     }
 
     const cloudSessionId = state.noComputerSessionId ?? state.sessionA;
-    const preWordList = await request(`${consoleUrl}/api/managed/agent-chat`, {
+    if (!wordJob.notePath || !scanJob.notePath) throw new Error("document job has no note path");
+    await askCloudModel({
+      consoleUrl,
       jar: state.orgA.jar,
-      origin: consoleUrl,
+      sessionId: cloudSessionId,
+      prompt: "What does the Word file say under Journey Findings? Quote the answer word.",
+      attachedNotePaths: [wordJob.notePath],
+      expectText: [state.docxWord],
+      source: { notePath: wordJob.notePath, location: docxHeading },
     });
-    const preWordCount = countAssistantMessages(
-      (preWordList.json?.sessions ?? []).find((r) => r?.id === cloudSessionId)
-    );
-    const wordAsk = await jsonPost(
-      `${consoleUrl}/api/managed/agent-chat`,
-      {
-        prompt:
-          "What does the Word file say under Journey Findings? Quote the answer word and cite the source.",
-        sessionId: cloudSessionId,
-        providerId: "openai",
-        modelId: JOURNEY_MODEL_ID,
-        ...(wordJob.notePath ? { attachedNotePaths: [wordJob.notePath] } : {}),
-      },
-      { jar: state.orgA.jar, origin: consoleUrl }
-    );
-    if (wordAsk.status !== 200) {
-      throw new Error(`Word question failed ${wordAsk.status}: ${wordAsk.text.slice(0, 300)}`);
-    }
-    const wordDone = await waitForTurnComplete(consoleUrl, state.orgA.jar, cloudSessionId, {
-      minAssistantMessages: preWordCount + 1,
+    await askCloudModel({
+      consoleUrl,
+      jar: state.orgA.jar,
+      sessionId: cloudSessionId,
+      prompt: "What text was read from the uploaded scanned PDF? Quote it.",
+      attachedNotePaths: [scanJob.notePath],
+      expectText: [state.scanWord],
+      source: { notePath: scanJob.notePath, page: 1 },
     });
-    const wordPayload = JSON.stringify(wordDone);
-    if (!wordAnswerAccepted(wordPayload, state.docxWord, docxHeading)) {
-      throw new Error("Word answer did not include the document word and a heading source");
-    }
-
-    const preScanCount = countAssistantMessages(wordDone);
-    const scanAsk = await jsonPost(
-      `${consoleUrl}/api/managed/agent-chat`,
-      {
-        prompt:
-          "What text was read from the uploaded scanned PDF on page 1? Quote it and cite the source.",
-        sessionId: cloudSessionId,
-        providerId: "openai",
-        modelId: JOURNEY_MODEL_ID,
-        ...(scanJob.notePath ? { attachedNotePaths: [scanJob.notePath] } : {}),
-      },
-      { jar: state.orgA.jar, origin: consoleUrl }
-    );
-    if (scanAsk.status !== 200) {
-      throw new Error(`scan question failed ${scanAsk.status}: ${scanAsk.text.slice(0, 300)}`);
-    }
-    const scanDone = await waitForTurnComplete(consoleUrl, state.orgA.jar, cloudSessionId, {
-      minAssistantMessages: preScanCount + 1,
-    });
-    const scanPayload = JSON.stringify(scanDone);
-    if (!scanAnswerAccepted(scanPayload, state.scanWord)) {
-      const lastMsg = scanDone?.messages?.at?.(-1)?.text ?? "";
-      throw new Error(
-        `scan answer did not include expected word ${state.scanWord} and page-1 source citation (reply=${lastMsg.slice(0, 200)})`
-      );
-    }
     return {
       scanJobId,
       wordJobId,
@@ -2756,12 +2741,12 @@ async function main() {
       throw new Error(`org B PDF upload failed ${upload.status}: ${upload.text.slice(0, 200)}`);
     }
     // The fakes must receive these references, or a missing word would prove nothing.
-    const chatRef = `chatref${randomBytes(6).toString("hex")}`;
-    const codingRef = `codingref${randomBytes(6).toString("hex")}`;
+    const chatAsked = promptWithReference(localOnlyPrompt());
+    const codingAsked = promptWithReference(localOnlyPrompt());
     const chat = await jsonPost(
       `${defaultConsoleUrl}/api/managed/agent-chat`,
       {
-        prompt: `${localOnlyPrompt()} Reference ${chatRef}.`,
+        prompt: chatAsked.prompt,
         providerId: "openai",
         modelId: JOURNEY_MODEL_ID,
       },
@@ -2776,6 +2761,7 @@ async function main() {
       settledSession: settledChat,
       responseText: chat.text,
       secretWord: word,
+      expectText: [chatAsked.reference],
     });
     if (!chatVerdict.ok) {
       throw new Error(`org B cloud chat check failed: ${chatVerdict.failures.join(" | ")}`);
@@ -2791,7 +2777,7 @@ async function main() {
     const coding = await jsonPost(
       `${defaultConsoleUrl}/api/managed/agent-chat`,
       {
-        prompt: `${localOnlyPrompt()} Reference ${codingRef}.`,
+        prompt: codingAsked.prompt,
         providerId: "claude",
         modelId: await resolveCodingAgentModelId(defaultConsoleUrl, state.orgB.jar, "claude"),
         runnerId: paired.runnerId,
@@ -2804,10 +2790,11 @@ async function main() {
         `org B coding-agent turn failed ${coding.status}: ${coding.text.slice(0, 200)}`
       );
     }
-    const codingDone = await waitForTurnComplete(
+    const codingDone = await requireFinishedReply(
       defaultConsoleUrl,
       state.orgB.jar,
-      coding.json?.session?.id
+      coding.json?.session?.id,
+      { expectText: [codingAsked.reference] }
     );
     if (JSON.stringify(codingDone).includes(word)) {
       throw new Error("the coding-agent thread contains the local-only document word");
@@ -2832,10 +2819,10 @@ async function main() {
     if (logs.includes(word)) {
       throw new Error("a fake outside service received the local-only document word");
     }
-    if (chatFinished && !logs.includes(chatRef)) {
+    if (chatFinished && !logs.includes(chatAsked.reference)) {
       throw new Error("the fake model has no record of the cloud chat, so the search was empty");
     }
-    if (!logs.includes(codingRef)) {
+    if (!logs.includes(codingAsked.reference)) {
       throw new Error("the fake model has no record of the coding-agent turn");
     }
     return {

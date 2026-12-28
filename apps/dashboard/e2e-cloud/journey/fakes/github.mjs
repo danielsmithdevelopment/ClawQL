@@ -10,6 +10,27 @@ import { json, readBody, recordFake } from "./record.mjs";
 
 const port = Number(process.env.CLAWQL_JOURNEY_GITHUB_PORT ?? "28083");
 const refsByRepo = new Map();
+const pullsByRepo = new Map();
+
+/** GitHub refuses requests without a valid token. Every journey token starts like this. */
+const TOKEN_PREFIX = "ghp_journey_";
+
+function apiTokenOk(req) {
+  const header = String(req.headers.authorization ?? "");
+  return header.replace(/^(?:Bearer|token) /i, "").startsWith(TOKEN_PREFIX);
+}
+
+function gitLoginOk(req) {
+  const [scheme, value = ""] = String(req.headers.authorization ?? "").split(" ");
+  if (scheme.toLowerCase() !== "basic") return false;
+  const login = Buffer.from(value, "base64").toString("utf8");
+  return login.slice(login.indexOf(":") + 1).startsWith(TOKEN_PREFIX);
+}
+
+function refuseGitLogin(res) {
+  res.writeHead(401, { "www-authenticate": 'Basic realm="GitHub"' });
+  res.end("Authentication required");
+}
 
 function pktLine(str) {
   const buf = Buffer.from(str, "utf8");
@@ -47,6 +68,7 @@ createServer(async (req, res) => {
   // Git Smart HTTP endpoints: /:owner/:repo(.git)?/info/refs, /git-receive-pack, /git-upload-pack
   const gitInfoMatch = /^\/([^/]+\/[^/]+?)(?:\.git)?\/info\/refs$/.exec(url.pathname);
   if (req.method === "GET" && gitInfoMatch) {
+    if (!gitLoginOk(req)) return refuseGitLogin(res);
     const repoKey = gitInfoMatch[1].toLowerCase();
     const service = url.searchParams.get("service") ?? "git-upload-pack";
     const refs = repoRefs(repoKey);
@@ -93,6 +115,7 @@ createServer(async (req, res) => {
 
   const gitUploadMatch = /^\/([^/]+\/[^/]+?)(?:\.git)?\/git-upload-pack$/.exec(url.pathname);
   if (req.method === "POST" && gitUploadMatch) {
+    if (!gitLoginOk(req)) return refuseGitLogin(res);
     const raw = await readRawBody(req);
     await recordFake("github", { method: req.method, path: url.pathname, bytes: raw.length });
     res.writeHead(200, { "content-type": "application/x-git-upload-pack-result" });
@@ -102,6 +125,7 @@ createServer(async (req, res) => {
 
   const gitReceiveMatch = /^\/([^/]+\/[^/]+?)(?:\.git)?\/git-receive-pack$/.exec(url.pathname);
   if (req.method === "POST" && gitReceiveMatch) {
+    if (!gitLoginOk(req)) return refuseGitLogin(res);
     const repoKey = gitReceiveMatch[1].toLowerCase();
     const raw = await readRawBody(req);
     const refs = repoRefs(repoKey);
@@ -146,35 +170,84 @@ createServer(async (req, res) => {
   }
 
   const body = await readBody(req);
-  await recordFake("github", { method: req.method, path: url.pathname, body });
-  const token = String(req.headers.authorization ?? "");
-  if (!token) {
-    json(res, 401, { message: "Requires authentication" });
+  await recordFake("github", {
+    method: req.method,
+    path: `${url.pathname}${url.search}`,
+    body,
+  });
+  if (!apiTokenOk(req)) {
+    json(res, 401, { message: "Bad credentials" });
     return;
   }
-  if (req.method === "GET" && (url.pathname === "/user" || url.pathname === "/user/")) {
+  if (req.method === "GET" && /^\/user\/?$/.test(url.pathname)) {
     json(res, 200, { login: "journey-org", id: 1, type: "User" });
     return;
   }
-  if (req.method === "GET" && url.pathname.endsWith("/pulls")) {
-    json(res, 200, []);
-    return;
-  }
-  if (req.method === "GET" && url.pathname.includes("/repos")) {
+  if (req.method === "GET" && url.pathname === "/user/repos") {
     json(res, 200, [
       { full_name: "journey-org/journey-repo", default_branch: "main", private: true },
     ]);
     return;
   }
-  if (req.method === "POST" && url.pathname.endsWith("/pulls")) {
-    json(res, 201, {
-      number: 1,
-      html_url: "https://github.example/journey-org/journey-repo/pull/1",
-      title: "Journey pull request",
-    });
+
+  const repoMatch = /^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(url.pathname);
+  const repoKey = repoMatch?.[1].toLowerCase();
+  const rest = repoMatch?.[2] ?? "";
+  const refs = repoKey ? repoRefs(repoKey) : new Map();
+  const pulls = pullsByRepo.get(repoKey) ?? [];
+  const view = (pull) => ({
+    ...pull,
+    head: { ref: pull.head, sha: refs.get(`refs/heads/${pull.head}`) ?? null },
+    base: { ref: pull.base },
+  });
+  if (req.method === "GET" && rest === "/pulls") {
+    const head = url.searchParams.get("head")?.split(":").at(-1);
+    json(res, 200, pulls.filter((pull) => !head || pull.head === head).map(view));
     return;
   }
-  json(res, 200, { ok: true });
+  if (req.method === "POST" && rest === "/pulls") {
+    const input = JSON.parse(body || "{}");
+    const refusal = !refs.has(`refs/heads/${input.head}`)
+      ? "head is not a pushed branch"
+      : !refs.has(`refs/heads/${input.base}`)
+        ? "base is not a pushed branch"
+        : refs.get(`refs/heads/${input.head}`) === refs.get(`refs/heads/${input.base}`)
+          ? `No commits between ${input.base} and ${input.head}`
+          : pulls.some((pull) => pull.head === input.head)
+            ? "A pull request already exists"
+            : null;
+    if (refusal) {
+      json(res, 422, { message: "Validation Failed", errors: [{ message: refusal }] });
+      return;
+    }
+    const number = pulls.length + 1;
+    const pull = {
+      number,
+      html_url: `https://github.example/${repoMatch[1]}/pull/${number}`,
+      title: input.title,
+      state: "open",
+      head: input.head,
+      base: input.base,
+    };
+    pullsByRepo.set(repoKey, [...pulls, pull]);
+    json(res, 201, view(pull));
+    return;
+  }
+  const onePull = /^\/pulls\/(\d+)$/.exec(rest);
+  const pull = onePull && pulls.find((row) => row.number === Number(onePull[1]));
+  if (req.method === "GET" && pull) {
+    json(res, 200, view(pull));
+    return;
+  }
+  if (req.method === "GET" && /^\/commits\/[0-9a-f]{40}\/check-runs$/.test(rest)) {
+    json(res, 200, { total_count: 0, check_runs: [] });
+    return;
+  }
+  if (req.method === "GET" && /^\/commits\/[0-9a-f]{40}\/status$/.test(rest)) {
+    json(res, 200, { state: "pending", total_count: 0, statuses: [] });
+    return;
+  }
+  json(res, 404, { message: "Not Found" });
 }).listen(port, "0.0.0.0", () => {
   process.stdout.write(`github fake listening on ${port}\n`);
 });

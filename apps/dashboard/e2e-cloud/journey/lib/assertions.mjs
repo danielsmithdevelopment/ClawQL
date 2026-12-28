@@ -55,18 +55,6 @@ export function assertInternalPlanAvailable(planIds) {
   }
 }
 
-export function page2AnswerAccepted(payload, uniqueWord) {
-  const text = String(payload ?? "");
-  const word = String(uniqueWord ?? "");
-  if (!word) return false;
-  const hasWord = text.includes(word);
-  const hasPage2 =
-    /"page"\s*:\s*2\b/.test(text) ||
-    /\bpage\s*2\b/i.test(text) ||
-    /\bpageNumber"\s*:\s*2\b/.test(text);
-  return hasWord && hasPage2;
-}
-
 export function pairingUrlForRunner({ ha = false } = {}) {
   return ha ? HA_PAIRING_CONSOLE_URL : PAIRING_CONSOLE_URL;
 }
@@ -126,33 +114,6 @@ export function isImageOnlyScanPdf(bytes) {
   return hasImageXObject && !hasTextOperator;
 }
 
-export function wordAnswerAccepted(payload, word, heading = null) {
-  const text = String(payload ?? "");
-  const expected = String(word ?? "");
-  if (!expected || !text.includes(expected)) return false;
-  const hasSource = /source|heading|notePath|section/i.test(text);
-  if (!hasSource) return false;
-  if (heading && !text.includes(String(heading))) {
-    return /"heading"\s*:/i.test(text) || /"sources"\s*:\s*\[/.test(text);
-  }
-  return true;
-}
-
-export function scanAnswerAccepted(payload, scanWord) {
-  const text = String(payload ?? "");
-  const expected = String(scanWord ?? "").trim();
-  if (!expected) return false;
-  const hasWord = text.toUpperCase().includes(expected.toUpperCase());
-  const hasSource =
-    /"page"\s*:\s*1\b/.test(text) ||
-    /\bpage\s*1\b/i.test(text) ||
-    /"sources"\s*:\s*\[/.test(text) ||
-    /"notePath"\s*:/.test(text) ||
-    /"fromScan"\s*:\s*true\b/.test(text) ||
-    /\bpageImage\b/.test(text);
-  return hasWord && hasSource;
-}
-
 export function extractCheckpointRef(sessionRow) {
   const activity = Array.isArray(sessionRow?.activity) ? sessionRow.activity : [];
   for (let i = activity.length - 1; i >= 0; i--) {
@@ -193,23 +154,63 @@ export function auditChainVerified(status, body) {
 }
 
 const FINISHED_TURN_STATUSES = new Set(["idle", "done"]);
-/** System notes the product adds after a reply that did not run to its end. */
+/** `CUT_OFF_LABEL` in the console, and the note it adds when someone presses Stop. */
 const UNFINISHED_REPLY_NOTES = new Set(["Cut off", "Stopped"]);
 
 /**
- * The reply to the newest prompt, or null when that turn did not finish.
- * A running or blocked turn, a cut-off reply and an unanswered prompt are all null.
+ * The agent message that answers the newest prompt, or null when that turn did not
+ * finish. A running or blocked turn, a cut-off reply and an unanswered prompt are null.
  */
-export function finishedAssistantReplyText(session) {
+export function finishedAssistantReply(session) {
   if (!FINISHED_TURN_STATUSES.has(String(session?.status ?? ""))) return null;
   const msgs = Array.isArray(session?.messages) ? session.messages : [];
-  for (let i = msgs.length - 1; i >= 0; i--) {
-    const role = msgs[i]?.role;
-    const text = String(msgs[i]?.text ?? "").trim();
-    if (role === "agent") return text || null;
-    if (role !== "system" || UNFINISHED_REPLY_NOTES.has(text)) return null;
+  const promptIndex = msgs.findLastIndex((m) => m?.role === "operator");
+  const turn = msgs.slice(promptIndex + 1);
+  const noted = (text) => UNFINISHED_REPLY_NOTES.has(String(text ?? "").trim());
+  if (turn.some((m) => m?.role === "system" && noted(m?.text))) return null;
+  const since = String(msgs[promptIndex]?.at ?? "");
+  const activity = Array.isArray(session?.activity) ? session.activity : [];
+  if (activity.some((row) => String(row?.at ?? "") >= since && noted(row?.title))) return null;
+  const reply = turn.findLast((m) => m?.role === "agent");
+  return String(reply?.text ?? "").trim() ? reply : null;
+}
+
+export function finishedAssistantReplyText(session) {
+  return finishedAssistantReply(session)?.text.trim() ?? null;
+}
+
+/**
+ * The one check for every step that needs a chat reply: the turn finished, was not cut
+ * off, and the reply has the expected text. `source` must match a source the product
+ * attached to the reply. Text such as "page 2" in the reply is only the model's word.
+ */
+export function finishedReplyVerified({ session, expectText, source = null }) {
+  const failures = [];
+  if (!Array.isArray(expectText) || expectText.length === 0) {
+    failures.push("no expected text was given, so the reply was not checked");
   }
-  return null;
+  const reply = finishedAssistantReply(session);
+  if (!reply) {
+    failures.push(
+      `turn did not finish with a reply (status=${session?.status}, last=${JSON.stringify(session?.messages?.at?.(-1)?.text ?? null)})`
+    );
+    return { ok: false, failures, reply: null };
+  }
+  for (const text of expectText ?? []) {
+    if (!text || !reply.text.includes(text)) {
+      failures.push(`reply did not contain "${text}": ${reply.text.slice(0, 200)}`);
+    }
+  }
+  if (source) {
+    const sources = Array.isArray(reply.sources) ? reply.sources : [];
+    const matches = (row) => Object.entries(source).every(([key, value]) => row?.[key] === value);
+    if (!sources.some(matches)) {
+      failures.push(
+        `no source matched ${JSON.stringify(source)}: ${JSON.stringify(sources.map(({ notePath, page, location }) => ({ notePath, page, location })))}`
+      );
+    }
+  }
+  return { ok: failures.length === 0, failures, reply };
 }
 
 /** Step 8: one prompt, one new reply, and each half of the agent's text exactly once. */
@@ -255,33 +256,6 @@ export function t42Step7Accepted({
   return { ok: failures.length === 0, failures };
 }
 
-/**
- * Step 13 (T43): requires HTTP 200 AND a finished non-empty assistant reply
- * (never vacuously passes when chat fails or does not complete), and checks that
- * the reply contains zero text from Member A's private document.
- */
-export function privateDocChatVerified({ status, completedSession, privateWord, privateNotePath }) {
-  const failures = [];
-  const word = String(privateWord ?? "").trim();
-  const notePath = String(privateNotePath ?? "").trim();
-  if (!word) failures.push("privateWord is empty");
-  if (status !== 200) {
-    failures.push(`chat returned status ${status} instead of 200`);
-  }
-  const reply = finishedAssistantReplyText(completedSession);
-  if (!reply) {
-    failures.push("chat did not produce a finished non-empty assistant reply");
-  }
-  const serialized = `${reply ?? ""}\n${JSON.stringify(completedSession ?? {})}`;
-  if (word && serialized.includes(word)) {
-    failures.push("chat leaked privateWord");
-  }
-  if (notePath && serialized.includes(notePath)) {
-    failures.push("chat leaked privateNotePath");
-  }
-  return { ok: failures.length === 0, failures, reply };
-}
-
 export function ordinaryMemberRestrictionsVerified({
   billingStatus,
   settingsStatus,
@@ -309,7 +283,13 @@ export function ordinaryMemberRestrictionsVerified({
  * finish with a reply that has none of the document's text, or stop with the
  * product's exact "not allowed" message. Any other outcome fails.
  */
-export function localOnlyChatAccepted({ status, settledSession, responseText, secretWord }) {
+export function localOnlyChatAccepted({
+  status,
+  settledSession,
+  responseText,
+  secretWord,
+  expectText,
+}) {
   const failures = [];
   const word = String(secretWord ?? "").trim();
   if (!word) failures.push("secretWord is empty");
@@ -321,10 +301,8 @@ export function localOnlyChatAccepted({ status, settledSession, responseText, se
     const refused =
       settledSession?.status === "blocked" &&
       settledSession?.reason === DOCUMENTS_NOT_ALLOWED_MESSAGE;
-    if (!refused && !finishedAssistantReplyText(settledSession)) {
-      failures.push(
-        `cloud chat neither finished nor gave the not-allowed message (status=${settledSession?.status}, reason=${settledSession?.reason})`
-      );
+    if (!refused) {
+      failures.push(...finishedReplyVerified({ session: settledSession, expectText }).failures);
     }
   } else {
     let error = null;
