@@ -197,6 +197,15 @@ async function workspaceHasGit(workspace: string): Promise<boolean> {
   return pathExists(join(workspace, ".git"));
 }
 
+/**
+ * Threads keep their checkpoints in per-worktree refs, and `git gc` in the base
+ * does not look at those. Every fetch into the base may start an automatic gc,
+ * so tell it to pack unreachable objects but never delete them.
+ */
+async function keepUnreachableObjects(baseDir: string, env: NodeJS.ProcessEnv): Promise<void> {
+  await runGit(["config", "gc.pruneExpire", "never"], baseDir, env);
+}
+
 async function ensureBaseCheckout(input: {
   readonly baseDir: string;
   readonly registered: AgentChatRegisteredRepository;
@@ -217,6 +226,7 @@ async function ensureBaseCheckout(input: {
     }
     const askEnv = askPass ? { GIT_ASKPASS: askPass } : {};
     if (await workspaceHasGit(baseDir)) {
+      await keepUnreachableObjects(baseDir, env);
       try {
         await runGit(["fetch", "origin", registered.defaultRef], baseDir, env, askEnv, token);
         await runGit(
@@ -260,6 +270,7 @@ async function ensureBaseCheckout(input: {
         askEnv,
         token
       );
+      await keepUnreachableObjects(baseDir, env);
     }
   } finally {
     if (askPass) await rm(askPass, { force: true }).catch(() => undefined);
