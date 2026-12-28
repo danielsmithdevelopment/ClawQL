@@ -102,6 +102,7 @@ export async function injectAuditLogFailure({
         FOR EACH ROW
         EXECUTE FUNCTION journey_fail_audit_insert_fn();
     `);
+    return { mode: "postgres" };
   }
 
   for (const ctr of consoleContainers) {
@@ -115,7 +116,7 @@ export async function injectAuditLogFailure({
       'for f in /data/clawql/orgs/*/Dashboard/audit-chain.jsonl; do [ -e "$f" ] && chmod 0444 "$f"; done; for d in /data/clawql/orgs/*/Dashboard; do [ -d "$d" ] && chmod 0555 "$d"; done; true',
     ]);
   }
-  return { mode: hasPgAudit ? "postgres+fs" : "fs" };
+  return { mode: "fs" };
 }
 
 export async function restoreAuditLog({ consoleContainers = ["clawql-journey-console"] } = {}) {
@@ -263,7 +264,12 @@ export async function scanContainersDiskForCanary(
       }
       process.stdout.write(JSON.stringify({ rootCount, hits }));
     `;
-    const res = await docker(["exec", ctr, "node", "-e", scanner]);
+    let res;
+    try {
+      res = await docker(["exec", ctr, "node", "-e", scanner]);
+    } catch {
+      res = await docker(["exec", ctr, "/usr/local/bin/bun", "-e", scanner]);
+    }
     const parsed = JSON.parse(String(res.stdout).trim());
     scannedRoots += Number(parsed.rootCount ?? 0);
     for (const hit of parsed.hits ?? []) {

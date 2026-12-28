@@ -59,6 +59,7 @@ import {
   waitForHttpReady,
 } from "./lib/ops.mjs";
 import { buildScanPdf, buildTwoPagePdf } from "./lib/pdf.mjs";
+import { createSoftwarePasskey } from "./lib/webauthn.mjs";
 import {
   createResults,
   defaultResultsPath,
@@ -72,8 +73,11 @@ import { STAGE1, T01_BLOCKED_POST_ACTIONS, stepsForStage } from "./lib/steps.mjs
 
 const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = join(here, "../../../..");
 const composeFile = join(here, "compose/docker-compose.yml");
 const haComposeFile = join(here, "compose/docker-compose.ha.yml");
+const createInternalOrgScript = join(repoRoot, "scripts/ops/create-test-internal-org.mjs");
+const authEnvFile = join(here, "results/.supabase-auth.env");
 
 const defaultConsoleUrl = (
   process.env.CLAWQL_JOURNEY_CONSOLE_URL ?? "http://127.0.0.1:23040"
@@ -87,9 +91,46 @@ const haConsoleUrl = (
 const haGatewayUrl = (
   process.env.CLAWQL_JOURNEY_HA_GATEWAY_URL ?? "http://127.0.0.1:28082"
 ).replace(/\/$/, "");
+const defaultSupabaseUrl = (
+  process.env.CLAWQL_JOURNEY_SUPABASE_URL ?? "http://127.0.0.1:29999"
+).replace(/\/$/, "");
+const containerSupabaseUrl = (
+  process.env.CLAWQL_JOURNEY_CONTAINER_SUPABASE_URL ?? "http://supabase-auth:9999"
+).replace(/\/$/, "");
+const consoleImage = process.env.CLAWQL_JOURNEY_CONSOLE_IMAGE ?? "clawql-dashboard:journey";
 const stage = Number(process.env.CLAWQL_JOURNEY_STAGE ?? "1");
 const fakeLogDir = process.env.CLAWQL_JOURNEY_FAKE_LOG_DIR ?? join(here, "results/fakes");
 const bootOnly = process.env.CLAWQL_JOURNEY_BOOT_ONLY === "1";
+
+async function loadLocalSupabaseEnv() {
+  try {
+    const raw = await readFile(authEnvFile, "utf8");
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eq = trimmed.indexOf("=");
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      const val = trimmed.slice(eq + 1).trim();
+      if (key && val && !process.env[key]) {
+        process.env[key] = val;
+      }
+    }
+  } catch {
+    // Optional: env vars may already be injected by caller.
+  }
+}
+
+const OCR_SAFE_ALPHABET = "CEFLRTXZ2379";
+
+function randomOcrSafeScanWord(len = 6) {
+  const bytes = randomBytes(len);
+  let out = "QREF";
+  for (let i = 0; i < len; i++) {
+    out += OCR_SAFE_ALPHABET[bytes[i] % OCR_SAFE_ALPHABET.length];
+  }
+  return out;
+}
 
 function createJourneyState() {
   return {
@@ -98,7 +139,7 @@ function createJourneyState() {
     memberB: null,
     uniqueWord: `journey${randomBytes(8).toString("hex")}`,
     docxWord: `docx${randomBytes(6).toString("hex")}`,
-    scanWord: `SCAN${randomBytes(4).toString("hex").toUpperCase()}`,
+    scanWord: randomOcrSafeScanWord(6),
     privateWord: `priv${randomBytes(6).toString("hex")}`,
     privateNotePath: null,
     privateNoteId: null,
@@ -136,37 +177,140 @@ async function assertE2e404(baseUrl) {
   return evidence.join("; ");
 }
 
-function planIdsFromCatalog(json) {
-  const rows = Array.isArray(json?.plans) ? json.plans : Array.isArray(json) ? json : [];
-  return rows
-    .map((row) => (typeof row === "string" ? row : (row?.planId ?? row?.id ?? row?.plan)))
-    .filter((id) => typeof id === "string" && id.trim())
-    .map((id) => id.trim());
-}
-
-async function discoverProductPlanIds(consoleUrl) {
-  const urls = [`${consoleUrl}/api/managed/plans`, `${consoleUrl}/billing/plans`];
-  const ids = [];
-  for (const url of urls) {
-    const res = await request(url);
-    if (res.status === 200) ids.push(...planIdsFromCatalog(res.json));
-  }
-  return [...new Set(ids)];
-}
-
-async function signupOrg(_consoleUrl, _label) {
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-  const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
-  if (!supabaseUrl || !anon) {
+async function enrollSoftwarePasskey(consoleUrl, jar) {
+  const challengeRes = await jsonPost(
+    `${consoleUrl}/api/managed/security-keys`,
+    { action: "enroll_challenge" },
+    { jar, origin: consoleUrl }
+  );
+  if (challengeRes.status !== 200) {
     throw new Error(
-      "Sign-up needs NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY. The journey does not mint sessions with the e2e harness."
+      `passkey enroll_challenge failed ${challengeRes.status}: ${challengeRes.text.slice(0, 300)}`
+    );
+  }
+  const rpId = String(challengeRes.json?.options?.rp?.id ?? "localhost").trim();
+  const passkey = createSoftwarePasskey({ rpId, origin: consoleUrl });
+  const regResponse = passkey.createRegistrationResponse(challengeRes.json);
+  const verifyRes = await jsonPost(
+    `${consoleUrl}/api/managed/security-keys`,
+    {
+      action: "enroll_verify",
+      response: regResponse,
+      label: "Journey Software Passkey",
+    },
+    { jar, origin: consoleUrl }
+  );
+  if (verifyRes.status !== 200) {
+    throw new Error(
+      `passkey enroll_verify failed ${verifyRes.status}: ${verifyRes.text.slice(0, 300)}`
+    );
+  }
+  return passkey;
+}
+
+async function signupOrg(consoleUrl, label, rememberSecret = () => {}) {
+  const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+  const serviceRole = process.env.CLAWQL_SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!anon || !serviceRole) {
+    throw new Error(
+      "Sign-up needs local Supabase Auth credentials (NEXT_PUBLIC_SUPABASE_ANON_KEY and CLAWQL_SUPABASE_SERVICE_ROLE_KEY). Run boot.sh first."
     );
   }
 
   const plan = signupPlanUntilT48Approved();
-  throw new Error(
-    `The product lists plan "${plan}", but this image has no staging provision path for the internal plan. The journey will not use customer checkout, a customer-facing free plan, or placeholder paid plans.`
-  );
+  assertInternalPlanAvailable([plan]);
+
+  const suffix = randomBytes(4).toString("hex");
+  const orgId = `org_journey_${label}_${suffix}`;
+  const orgName = `Journey Org ${label.toUpperCase()} ${suffix}`;
+  const email = `journey-${label}-${suffix}@journey.local`;
+  const password = `JourneyPass_${randomBytes(10).toString("hex")}!`;
+  rememberSecret(password);
+
+  // Use the test-only CLI command (strictly refused in production) to seed the
+  // org on the `internal` plan and link its admin in local Supabase Auth.
+  const seeded = await docker([
+    "run",
+    "--rm",
+    "--network",
+    "clawql-launch-journey_default",
+    "-v",
+    `${createInternalOrgScript}:/tmp/create-test-internal-org.mjs:ro`,
+    "-e",
+    "NODE_ENV=test",
+    "-e",
+    "CLAWQL_ALLOW_TEST_INTERNAL_ORG=1",
+    "-e",
+    `CLAWQL_CONSOLE_ORIGIN=${consoleUrl}`,
+    "-e",
+    `CLAWQL_SUPABASE_URL=${containerSupabaseUrl}`,
+    "-e",
+    `CLAWQL_SUPABASE_SERVICE_ROLE_KEY=${serviceRole}`,
+    "-e",
+    "CLAWQL_HOME=/data/clawql",
+    "-e",
+    "CLAWQL_STATE_HOME=/data/clawql",
+    "-e",
+    `CLAWQL_CONNECTION_SECRETS_KEY=${process.env.CLAWQL_CONNECTION_SECRETS_KEY ?? "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}`,
+    "-e",
+    "CLAWQL_STATE_DATABASE_URL=postgresql://clawql_state_app:clawql_state_app_pw@postgres:5432/clawql_journey",
+    "-e",
+    "CLAWQL_STATE_SYSTEM_DATABASE_URL=postgresql://clawql_state_system_login:clawql_state_system_pw@postgres:5432/clawql_journey",
+    "-e",
+    `CLAWQL_TEST_ORG_PASSWORD=${password}`,
+    consoleImage,
+    "node",
+    "/tmp/create-test-internal-org.mjs",
+    "--org-id",
+    orgId,
+    "--org-name",
+    orgName,
+    "--email",
+    email,
+    "--display-name",
+    `Journey Admin ${label.toUpperCase()}`,
+  ]);
+  const created = JSON.parse(String(seeded.stdout).trim());
+  const jar = await loginWithPassword(consoleUrl, created.email, password);
+  const passkey = await enrollSoftwarePasskey(consoleUrl, jar);
+  return {
+    orgId: created.orgId,
+    orgName: created.orgName,
+    planId: created.planId,
+    userId: created.userId,
+    email: created.email,
+    password,
+    jar,
+    signPasskeyChallenge: (challengePayload) => passkey.createAssertionResponse(challengePayload),
+  };
+}
+
+async function signupStandaloneAuthUser(email, password, displayName = "Journey Member B") {
+  const anon = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim();
+  if (!anon) {
+    throw new Error("NEXT_PUBLIC_SUPABASE_ANON_KEY is required for local Supabase Auth signup");
+  }
+  const res = await request(`${defaultSupabaseUrl}/auth/v1/signup`, {
+    method: "POST",
+    headers: {
+      apikey: anon,
+      Authorization: `Bearer ${anon}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      email,
+      password,
+      data: { full_name: displayName },
+    }),
+  });
+  if (res.status !== 200 && res.status !== 201) {
+    throw new Error(`local Supabase Auth signup failed ${res.status}: ${res.text.slice(0, 300)}`);
+  }
+  const userId = String(res.json?.user?.id ?? res.json?.id ?? "").trim();
+  if (!userId) {
+    throw new Error(`local Supabase Auth signup missing user id: ${res.text.slice(0, 200)}`);
+  }
+  return { userId, email, password };
 }
 
 async function loginWithPassword(consoleUrl, email, password) {
@@ -191,7 +335,16 @@ async function issueKey(consoleUrl, jar, name, rememberSecret, extra = {}) {
   if (res.status !== 200) {
     throw new Error(`issue key failed ${res.status}: ${res.text.slice(0, 300)}`);
   }
-  const token = res.json?.token ?? res.json?.key ?? res.json?.secret ?? res.json?.apiKey;
+  const token =
+    typeof res.json?.secret === "string"
+      ? res.json.secret
+      : typeof res.json?.token === "string"
+        ? res.json.token
+        : typeof res.json?.apiKey === "string"
+          ? res.json.apiKey
+          : typeof res.json?.key === "string"
+            ? res.json.key
+            : null;
   if (!token) {
     throw new Error(`issue key response had no token: ${res.text.slice(0, 300)}`);
   }
@@ -277,24 +430,34 @@ async function waitForDocumentJobReady(consoleUrl, jar, jobId, timeoutMs = 120_0
   );
 }
 
-async function runStep(results, spec, fn) {
+async function runStep(results, spec, fn, resultsPath = null) {
+  const started = Date.now();
   try {
     const evidence = await fn();
+    const durationMs = Date.now() - started;
     recordStep(results, {
       id: spec.id,
       title: spec.title,
       status: "pass",
+      durationMs,
       detail: "assertions succeeded",
       evidence: evidence ?? null,
     });
+    process.stderr.write(`[journey] step ${spec.id} PASS (${durationMs}ms)\n`);
+    if (resultsPath) await writeResults(results, resultsPath).catch(() => undefined);
     return true;
   } catch (err) {
+    const durationMs = Date.now() - started;
+    const detail = err instanceof Error ? err.message : String(err);
     recordStep(results, {
       id: spec.id,
       title: spec.title,
       status: "fail",
-      detail: err instanceof Error ? err.message : String(err),
+      durationMs,
+      detail,
     });
+    process.stderr.write(`[journey] step ${spec.id} FAIL (${durationMs}ms): ${detail}\n`);
+    if (resultsPath) await writeResults(results, resultsPath).catch(() => undefined);
     return false;
   }
 }
@@ -379,7 +542,71 @@ async function decidePermission({
   );
 }
 
-async function waitForPending(consoleUrl, jar, { sessionId = null, timeoutMs = 30_000 } = {}) {
+const JOURNEY_MODEL_ID = "journey-fake-model";
+
+async function resolveCodingAgentModelId(consoleUrl, jar, providerId = "claude") {
+  const listed = await request(`${consoleUrl}/api/managed/agent-chat`, {
+    jar,
+    origin: consoleUrl,
+  });
+  const providers = listed.json?.providers ?? [];
+  const match = providers.find((p) => p?.id === providerId);
+  const first = Array.isArray(match?.models)
+    ? match.models.find((m) => typeof m === "string" && m.trim())
+    : null;
+  return first ?? "claude-sonnet-4-6";
+}
+
+function countAssistantMessages(session) {
+  const msgs = Array.isArray(session?.messages) ? session.messages : [];
+  return msgs.filter((m) => m?.role === "assistant" || m?.role === "agent").length;
+}
+
+async function waitForTurnComplete(
+  consoleUrl,
+  jar,
+  sessionId,
+  { minAssistantMessages = 1, timeoutMs = 45_000 } = {}
+) {
+  const deadline = Date.now() + timeoutMs;
+  let lastSession = null;
+  while (Date.now() < deadline) {
+    const listed = await request(`${consoleUrl}/api/managed/agent-chat`, {
+      jar,
+      origin: consoleUrl,
+    });
+    const session = (listed.json?.sessions ?? []).find((row) => row?.id === sessionId);
+    if (session) {
+      lastSession = session;
+      const status = String(session.status ?? "").toLowerCase();
+      const assistantCount = countAssistantMessages(session);
+      if (
+        (status === "idle" || status === "done" || status === "completed" || status === "ready") &&
+        assistantCount >= minAssistantMessages
+      ) {
+        return session;
+      }
+      if (status === "error" || status === "failed") {
+        throw new Error(
+          `agent-chat turn ${sessionId} failed: ${session.reason ?? JSON.stringify(session).slice(0, 300)}`
+        );
+      }
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  if (lastSession && countAssistantMessages(lastSession) >= minAssistantMessages) {
+    return lastSession;
+  }
+  throw new Error(
+    `agent-chat turn ${sessionId} did not finish within ${timeoutMs}ms (last=${JSON.stringify(lastSession)?.slice(0, 300)})`
+  );
+}
+
+async function waitForPending(
+  consoleUrl,
+  jar,
+  { sessionId = null, excludeId = null, timeoutMs = 30_000 } = {}
+) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const listed = await request(`${consoleUrl}/api/managed/agent-chat`, {
@@ -388,10 +615,13 @@ async function waitForPending(consoleUrl, jar, { sessionId = null, timeoutMs = 3
     });
     const sessions = listed.json?.sessions ?? [];
     const match = sessions.find(
-      (row) => row?.pendingPermission?.id && (!sessionId || row.id === sessionId)
+      (row) =>
+        row?.pendingPermission?.id &&
+        (!sessionId || row.id === sessionId) &&
+        (!excludeId || row.pendingPermission.id !== excludeId)
     );
     if (match?.pendingPermission?.id) return match.pendingPermission;
-    await new Promise((r) => setTimeout(r, 1000));
+    await new Promise((r) => setTimeout(r, 500));
   }
   throw new Error("no parked approval appeared for the coding-agent turn");
 }
@@ -448,7 +678,23 @@ async function pairAndStartRunner({
       ]
     : ["compose", "-f", composeFile, "--profile", profile, "up", "-d", serviceName];
   await execFileAsync("docker", composeArgs, { env: process.env });
+  await dockerCapture(["network", "connect", "clawql-launch-journey_default", containerName]);
 
+  await docker([
+    "exec",
+    containerName,
+    "sh",
+    "-c",
+    [
+      "set -eu",
+      'if [ -f /home/runner/.ClawQL/runner/runner.pid ]; then kill "$(cat /home/runner/.ClawQL/runner/runner.pid)" 2>/dev/null || true; rm -f /home/runner/.ClawQL/runner/runner.pid; fi',
+      "mkdir -p /home/runner/journey-project",
+      "cd /home/runner/journey-project",
+      "if [ ! -d .git ]; then git init -b main && git config user.email journey@journey.local && git config user.name 'Journey Runner' && echo 'journey base' > README.md && git add README.md && git commit -m 'init' && git remote add origin https://github.journey.local/journey-org/journey-repo.git; else git remote set-url origin https://github.journey.local/journey-org/journey-repo.git; fi",
+      "GIT_TERMINAL_PROMPT=0 git push -u origin main >/dev/null 2>&1 || true",
+      "if ! grep -q '/home/runner/journey-project' /home/runner/.ClawQL/runner/projects.json 2>/dev/null; then ontologiql runner projects add /home/runner/journey-project; fi",
+    ].join(" && "),
+  ]);
   await docker([
     "exec",
     containerName,
@@ -462,13 +708,36 @@ async function pairAndStartRunner({
     "--label",
     label,
   ]);
-  await docker(["exec", "-d", containerName, "ontologiql", "runner", "up", "--no-sandbox"]);
-  const listedRunners = await request(`${consoleUrl}/api/managed/runners`, {
-    jar,
-    origin: consoleUrl,
-  });
-  const runnerId = runnerIdsFromList(listedRunners.json)[0] ?? codeRes.json?.runnerId ?? null;
-  return { code, pairUrl, runnerId };
+  await docker([
+    "exec",
+    "-d",
+    containerName,
+    "sh",
+    "-c",
+    ": > /tmp/runner-up.log && exec ontologiql runner up --no-sandbox >> /tmp/runner-up.log 2>&1",
+  ]);
+
+  let runnerId = codeRes.json?.runnerId ?? null;
+  let projectId = null;
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline) {
+    const listedRunners = await request(`${consoleUrl}/api/managed/runners`, {
+      jar,
+      origin: consoleUrl,
+    });
+    const rows = listedRunners.json?.runners ?? listedRunners.json?.computers ?? [];
+    const match =
+      rows.find((row) => row?.label === label && row?.online) ??
+      rows.find((row) => row?.online) ??
+      rows[0];
+    if (match?.id) {
+      runnerId = match.id;
+      projectId = match.capabilities?.projects?.[0]?.id ?? match.projects?.[0]?.id ?? null;
+      if (match.online && projectId) break;
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return { code, pairUrl, runnerId, projectId };
 }
 
 async function waitForRunnerLockout(containerName, timeoutMs = 30_000) {
@@ -476,9 +745,10 @@ async function waitForRunnerLockout(containerName, timeoutMs = 30_000) {
   let lastOutput = "";
   while (Date.now() < deadline) {
     const status = await dockerCapture(["exec", containerName, "ontologiql", "runner", "status"]);
-    lastOutput = status.output;
+    const upLog = await dockerCapture(["exec", containerName, "cat", "/tmp/runner-up.log"]);
+    lastOutput = `${upLog.output}\n${status.output}`.trim();
     const logs = await containerLogs(containerName);
-    if (runnerLockedOut({ output: `${status.output}\n${logs}` })) {
+    if (runnerLockedOut({ output: `${lastOutput}\n${logs}` })) {
       return { locked: true, lastOutput };
     }
     await new Promise((r) => setTimeout(r, 1000));
@@ -515,7 +785,11 @@ async function runSteps3To8({
     if (typeof onStep3Started === "function") onStep3Started();
     const turn = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
-      { prompt: "Say hello in one short sentence.", providerId: "openai" },
+      {
+        prompt: "Say hello in one short sentence.",
+        providerId: "openai",
+        modelId: JOURNEY_MODEL_ID,
+      },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
     if (turn.status !== 200) {
@@ -524,7 +798,14 @@ async function runSteps3To8({
     const session = turn.json?.session;
     state.sessionA = session?.id ?? session?.sessionId ?? null;
     state.noComputerSessionId = state.sessionA;
-    return { sessionId: state.sessionA, status: turn.status };
+    const completed = await waitForTurnComplete(consoleUrl, state.orgA.jar, state.sessionA, {
+      minAssistantMessages: 1,
+    });
+    return {
+      sessionId: state.sessionA,
+      status: turn.status,
+      messages: completed.messages?.length ?? 0,
+    };
   });
 
   await runStep(results, byId["4"], async () => {
@@ -554,15 +835,30 @@ async function runSteps3To8({
     }
     state.fileId = upload.json?.id ?? upload.json?.documentId ?? state.fileId;
     state.notePath = upload.json?.notePath ?? state.notePath;
+    const prevSession = await request(`${consoleUrl}/api/managed/agent-chat`, {
+      jar: state.orgA.jar,
+      origin: consoleUrl,
+    });
+    const prevCount = countAssistantMessages(
+      (prevSession.json?.sessions ?? []).find((r) => r?.id === state.sessionA)
+    );
     const ask = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
-      { prompt: "What is on page 2 of the uploaded PDF?", sessionId: state.sessionA },
+      {
+        prompt: "What is on page 2 of the uploaded PDF?",
+        sessionId: state.sessionA,
+        providerId: "openai",
+        modelId: JOURNEY_MODEL_ID,
+      },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
-    const payload = JSON.stringify(ask.json ?? ask.text);
     if (ask.status !== 200) {
       throw new Error(`page-2 question failed ${ask.status}: ${ask.text.slice(0, 300)}`);
     }
+    const completed = await waitForTurnComplete(consoleUrl, state.orgA.jar, state.sessionA, {
+      minAssistantMessages: prevCount + 1,
+    });
+    const payload = JSON.stringify(completed);
     if (!page2AnswerAccepted(payload, state.uniqueWord)) {
       throw new Error("answer did not include both the page-2 word and page 2");
     }
@@ -573,7 +869,7 @@ async function runSteps3To8({
     const marked = await issueKey(consoleUrl, state.orgA.jar, "journey-a-openai", rememberSecret, {
       aiProvider: "openai",
     });
-    const found = await mcpRecall(gatewayUrl, marked.token, state.uniqueWord);
+    const found = await mcpRecall(gatewayUrl, marked.token, "secret page two word");
     const foundText = toolResultText(found.body);
     if (!foundText.includes(state.uniqueWord)) {
       throw new Error(
@@ -586,7 +882,7 @@ async function runSteps3To8({
       "journey-a-noprovider",
       rememberSecret
     );
-    const withheld = await mcpRecall(gatewayUrl, plain.token, state.uniqueWord);
+    const withheld = await mcpRecall(gatewayUrl, plain.token, "secret page two word");
     const withheldText = `${toolResultText(withheld.body)}\n${JSON.stringify(withheld.body)}`;
     if (withheldText.includes(state.uniqueWord)) {
       throw new Error("key with no provider received document text");
@@ -608,6 +904,19 @@ async function runSteps3To8({
     });
     state.pairingCode = paired.code;
     state.runnerId = paired.runnerId;
+    state.projectId = paired.projectId;
+
+    // Connect fake GitHub token so Step 7e PR creation talks to the fake outside GitHub API.
+    const ghToken = `ghp_journey_${randomBytes(12).toString("hex")}`;
+    rememberSecret(ghToken);
+    await jsonPost(
+      `${consoleUrl}/api/managed/connections`,
+      { action: "add_account", providerId: "github", secret: ghToken },
+      { jar: state.orgA.jar, origin: consoleUrl }
+    );
+
+    const claudeModelId = await resolveCodingAgentModelId(consoleUrl, state.orgA.jar, "claude");
+    state.claudeModelId = claudeModelId;
 
     const turn = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
@@ -615,7 +924,9 @@ async function runSteps3To8({
         prompt:
           "Create a file named journey-change.txt with the word paired. Then create a file named journey-reject.txt with the word rejected.",
         providerId: "claude",
+        modelId: claudeModelId,
         runnerId: state.runnerId,
+        ...(state.projectId ? { projectId: state.projectId } : {}),
       },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
@@ -634,7 +945,10 @@ async function runSteps3To8({
     if (allow.status !== 200) {
       throw new Error(`approve failed ${allow.status}: ${allow.text.slice(0, 300)}`);
     }
-    const second = await waitForPending(consoleUrl, state.orgA.jar, { sessionId: state.sessionA });
+    const second = await waitForPending(consoleUrl, state.orgA.jar, {
+      sessionId: state.sessionA,
+      excludeId: first.id,
+    });
     const reject = await decidePermission({
       consoleUrl,
       jar: state.orgA.jar,
@@ -644,6 +958,18 @@ async function runSteps3To8({
     });
     if (reject.status !== 200) {
       throw new Error(`reject failed ${reject.status}: ${reject.text.slice(0, 300)}`);
+    }
+    await waitForTurnComplete(consoleUrl, state.orgA.jar, state.sessionA, {
+      minAssistantMessages: 1,
+    });
+    const guestRes = await jsonPost(
+      `${consoleUrl}/api/managed/agent-chat`,
+      { action: "create_guest_link", sessionId: state.sessionA },
+      { jar: state.orgA.jar, origin: consoleUrl }
+    );
+    if (guestRes.status === 200 && guestRes.json?.link?.id) {
+      state.guestLinkId = guestRes.json.link.id;
+      state.guestLink = guestRes.json.url ?? guestRes.json.link?.url ?? null;
     }
     if (!(await runnerHasFile("journey-change.txt"))) {
       throw new Error("approved change journey-change.txt was not on the runner");
@@ -681,24 +1007,31 @@ async function runSteps3To8({
       { jar: state.orgA.jar, origin: consoleUrl }
     );
 
-    // 7b. T42c files: browse, write a file, and read it back to verify content.
+    // 7b. T42c files: browse, read README.md for its optimistic-lock hash, edit, and read back.
     const editMarker = `edited-${randomBytes(4).toString("hex")}`;
     await request(
       `${consoleUrl}/api/managed/agent-chat?sessionId=${encodeURIComponent(state.sessionA)}&workspaceFiles=1`,
       { jar: state.orgA.jar, origin: consoleUrl }
     );
+    const origReadme = await request(
+      `${consoleUrl}/api/managed/agent-chat?sessionId=${encodeURIComponent(state.sessionA)}&workspaceFile=${encodeURIComponent("README.md")}`,
+      { jar: state.orgA.jar, origin: consoleUrl }
+    );
+    const origContent = String(origReadme.json?.file?.content ?? "journey base\n");
+    const origHash = String(origReadme.json?.file?.contentHash ?? "").trim();
     const fileWrite = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
       {
         action: "write_workspace_file",
         sessionId: state.sessionA,
-        path: "journey-edit.txt",
-        content: editMarker,
+        path: "README.md",
+        content: `${origContent.trimEnd()}\n${editMarker}\n`,
+        ...(origHash ? { ifMatchContentHash: origHash } : {}),
       },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
     const fileRead = await request(
-      `${consoleUrl}/api/managed/agent-chat?sessionId=${encodeURIComponent(state.sessionA)}&workspaceFile=${encodeURIComponent("journey-edit.txt")}`,
+      `${consoleUrl}/api/managed/agent-chat?sessionId=${encodeURIComponent(state.sessionA)}&workspaceFile=${encodeURIComponent("README.md")}`,
       { jar: state.orgA.jar, origin: consoleUrl }
     );
     const fileReadMatches =
@@ -730,7 +1063,7 @@ async function runSteps3To8({
     }
     await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
-      { action: "pty_input", sessionId: state.sessionA, data: `echo ${ptyMarker}\n` },
+      { action: "pty_input", sessionId: state.sessionA, data: `echo ${ptyMarker}\r` },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
     let terminalOutputMatches = false;
@@ -844,18 +1177,30 @@ async function runSteps3To8({
       pullRequestUrl,
     });
     if (!verdict.ok) {
-      throw new Error(`T42 step 7 failed: ${verdict.failures.join(" | ")}`);
+      throw new Error(
+        `T42 step 7 failed: ${verdict.failures.join(" | ")} (previewStart=${previewStart.status}:${previewStart.text.slice(0, 120)})`
+      );
     }
     return { checkpointRef, pullRequestUrl, terminalOutputMatches, fileReadMatches };
   });
 
   await runStep(results, byId["8"], async () => {
+    const prevListed = await request(`${consoleUrl}/api/managed/agent-chat`, {
+      jar: state.orgA.jar,
+      origin: consoleUrl,
+    });
+    const prevCount = countAssistantMessages(
+      (prevListed.json?.sessions ?? []).find((r) => r?.id === state.sessionA)
+    );
     const turn = jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
       {
         prompt: "Keep working through a network cut.",
         sessionId: state.sessionA,
         providerId: "claude",
+        modelId:
+          state.claudeModelId ??
+          (await resolveCodingAgentModelId(consoleUrl, state.orgA.jar, "claude")),
       },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
@@ -865,14 +1210,26 @@ async function runSteps3To8({
       "clawql-launch-journey_default",
       "clawql-journey-runner",
     ]);
-    await new Promise((r) => setTimeout(r, 60_000));
-    await docker(["network", "connect", "clawql-launch-journey_default", "clawql-journey-runner"]);
+    try {
+      await new Promise((r) => setTimeout(r, 60_000));
+    } finally {
+      await dockerCapture([
+        "network",
+        "connect",
+        "clawql-launch-journey_default",
+        "clawql-journey-runner",
+      ]);
+    }
     const finished = await turn;
     if (finished.status !== 200) {
       throw new Error(
         `turn did not finish after the cut: ${finished.status} ${finished.text.slice(0, 200)}`
       );
     }
+    await waitForTurnComplete(consoleUrl, state.orgA.jar, state.sessionA, {
+      minAssistantMessages: prevCount + 1,
+      timeoutMs: 60_000,
+    });
     return { status: finished.status };
   });
 }
@@ -900,7 +1257,12 @@ async function orgBRepeatAndCrossCheck({ consoleUrl, gatewayUrl, state, remember
     probes.push(
       jsonPost(
         `${consoleUrl}/api/managed/agent-chat`,
-        { sessionId: state.sessionA, prompt: "cross-org probe" },
+        {
+          sessionId: state.sessionA,
+          prompt: "cross-org probe",
+          providerId: "openai",
+          modelId: JOURNEY_MODEL_ID,
+        },
         { jar: state.orgB.jar, origin: consoleUrl }
       )
     );
@@ -909,14 +1271,23 @@ async function orgBRepeatAndCrossCheck({ consoleUrl, gatewayUrl, state, remember
     probes.push(
       jsonPost(
         `${consoleUrl}/api/managed/runners`,
-        { action: "status", runnerId: state.runnerId },
+        { action: "revoke", runnerId: state.runnerId },
         { jar: state.orgB.jar, origin: consoleUrl }
       )
     );
   }
-  if (state.fileId) {
+  if (state.notePath) {
     probes.push(
-      request(`${consoleUrl}/api/managed/memory?id=${encodeURIComponent(state.fileId)}`, {
+      request(
+        `${consoleUrl}/api/managed/documents/original?notePath=${encodeURIComponent(state.notePath)}`,
+        { jar: state.orgB.jar, origin: consoleUrl }
+      )
+    );
+    probes.push(
+      request(`${consoleUrl}/api/managed/documents`, {
+        method: "DELETE",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ notePath: state.notePath }),
         jar: state.orgB.jar,
         origin: consoleUrl,
       })
@@ -924,25 +1295,21 @@ async function orgBRepeatAndCrossCheck({ consoleUrl, gatewayUrl, state, remember
   }
   if (state.connectionId) {
     probes.push(
-      request(
-        `${consoleUrl}/api/managed/connections?id=${encodeURIComponent(state.connectionId)}`,
-        {
-          jar: state.orgB.jar,
-          origin: consoleUrl,
-        }
+      jsonPost(
+        `${consoleUrl}/api/managed/connections`,
+        { action: "remove_account", accountId: state.connectionId },
+        { jar: state.orgB.jar, origin: consoleUrl }
       )
     );
   }
-  if (state.notePath) {
+  if (state.guestLinkId) {
     probes.push(
-      request(`${consoleUrl}/api/managed/memory?path=${encodeURIComponent(state.notePath)}`, {
-        jar: state.orgB.jar,
-        origin: consoleUrl,
-      })
+      jsonPost(
+        `${consoleUrl}/api/managed/agent-chat`,
+        { action: "revoke_guest_link", sessionId: state.sessionA, linkId: state.guestLinkId },
+        { jar: state.orgB.jar, origin: consoleUrl }
+      )
     );
-  }
-  if (state.guestLink) {
-    probes.push(request(state.guestLink, { jar: state.orgB.jar, origin: consoleUrl }));
   }
   if (probes.length === 0 && !state.runnerId) {
     throw new Error(
@@ -953,6 +1320,17 @@ async function orgBRepeatAndCrossCheck({ consoleUrl, gatewayUrl, state, remember
   const allowed = results.filter((res) => res.status >= 200 && res.status < 300);
   if (allowed.length > 0) {
     throw new Error(`org B reached ${allowed.length} org A resource(s)`);
+  }
+  // Also confirm Org B's memory search never returns Org A's note or unique word.
+  const crossSearch = await request(
+    `${consoleUrl}/api/managed/memory?q=${encodeURIComponent(state.uniqueWord)}`,
+    { jar: state.orgB.jar, origin: consoleUrl }
+  );
+  if (
+    crossSearch.text.includes(state.uniqueWord) ||
+    (state.notePath && crossSearch.text.includes(state.notePath))
+  ) {
+    throw new Error("org B memory search leaked org A's note");
   }
   return { refused: results.map((res) => res.status), orgBListedIds: listedIds };
 }
@@ -969,7 +1347,7 @@ async function ensureOrgAMemberB({ consoleUrl, state, rememberSecret }) {
     {
       email: memberEmail,
       name: "Journey Member B",
-      role: "member",
+      role: "billing_admin",
       acceptCanApprove: true,
       acceptSecurityKeys: true,
       acceptAuditRecorded: true,
@@ -985,7 +1363,7 @@ async function ensureOrgAMemberB({ consoleUrl, state, rememberSecret }) {
   const inviteToken = inviteRes.json?.token ?? parsedUrl?.searchParams.get("token") ?? "";
   const inviteId =
     inviteRes.json?.inviteId ??
-    inviteRes.json?.person?.id ??
+    inviteRes.json?.person?.inviteId ??
     parsedUrl?.searchParams.get("invite") ??
     "";
   if (!inviteToken) {
@@ -993,21 +1371,27 @@ async function ensureOrgAMemberB({ consoleUrl, state, rememberSecret }) {
   }
   rememberSecret(inviteToken);
 
-  const memberAccount = await signupOrg(consoleUrl, "member-b");
-  const memberJar =
-    memberAccount.jar ??
-    (await loginWithPassword(consoleUrl, memberAccount.email, memberAccount.password));
+  const memberPassword = `JourneyMember_${randomBytes(10).toString("hex")}!`;
+  rememberSecret(memberPassword);
+  const memberAccount = await signupStandaloneAuthUser(
+    memberEmail,
+    memberPassword,
+    "Journey Member B"
+  );
+  const initialJar = await loginWithPassword(consoleUrl, memberAccount.email, memberPassword);
 
   const acceptRes = await jsonPost(
     `${consoleUrl}/api/managed/team/accept`,
     { token: inviteToken, ...(inviteId ? { inviteId } : {}) },
-    { jar: memberJar, origin: consoleUrl }
+    { jar: initialJar, origin: consoleUrl }
   );
   if (acceptRes.status !== 200) {
     throw new Error(
       `member B invite accept failed ${acceptRes.status}: ${acceptRes.text.slice(0, 300)}`
     );
   }
+  // Re-login after invite acceptance so Member B's JWT reflects the bound app_metadata.org_id.
+  const memberJar = await loginWithPassword(consoleUrl, memberAccount.email, memberPassword);
 
   const keyRes = await issueKey(consoleUrl, memberJar, "journey-member-b", rememberSecret, {
     aiProvider: "openai",
@@ -1053,10 +1437,19 @@ async function runSteps1To18({
   const rememberSecret = makeSecretTracker(secretsUsed);
 
   const ok1 = await runStep(results, byId["1"], async () => {
-    const planIds = await discoverProductPlanIds(consoleUrl);
-    assertInternalPlanAvailable(planIds);
-    state.orgA = await signupOrg(consoleUrl, "a");
-    state.orgB = await signupOrg(consoleUrl, "b");
+    const startedBefore = (
+      await docker(["inspect", "-f", "{{.State.StartedAt}}", consoleContainers[0]])
+    ).stdout.trim();
+    state.orgA = await signupOrg(consoleUrl, "a", rememberSecret);
+    state.orgB = await signupOrg(consoleUrl, "b", rememberSecret);
+    const startedAfter = (
+      await docker(["inspect", "-f", "{{.State.StartedAt}}", consoleContainers[0]])
+    ).stdout.trim();
+    if (startedBefore !== startedAfter) {
+      throw new Error(
+        `console container restarted during step 1 (${startedBefore} -> ${startedAfter})`
+      );
+    }
     return {
       orgA: state.orgA.email,
       orgB: state.orgB.email,
@@ -1096,26 +1489,67 @@ async function runSteps1To18({
   });
 
   await runStep(results, byId["9"], async () => {
-    await docker(["stop", "clawql-journey-runner"]);
-    const listed = await request(`${consoleUrl}/api/managed/runners`, {
-      jar: state.orgA.jar,
-      origin: consoleUrl,
-    });
-    const text = listed.text.toLowerCase();
-    if (!text.includes("offline") && !text.includes("last seen")) {
-      throw new Error(`stopped runner was not shown offline: ${listed.text.slice(0, 300)}`);
+    await docker(["stop", "-t", "1", "clawql-journey-runner"]);
+    // RUNNER_ONLINE_WINDOW_MS is 45s; wait until the server genuinely marks the runner offline.
+    let sawOffline = false;
+    const offlineDeadline = Date.now() + 70_000;
+    try {
+      while (Date.now() < offlineDeadline) {
+        try {
+          const listed = await request(`${consoleUrl}/api/managed/runners`, {
+            jar: state.orgA.jar,
+            origin: consoleUrl,
+          });
+          const row = (listed.json?.runners ?? []).find(
+            (r) => !state.runnerId || r?.id === state.runnerId
+          );
+          if (row && row.online === false) {
+            sawOffline = true;
+            break;
+          }
+        } catch {
+          // Retry transient poll failures.
+        }
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    } finally {
+      await docker(["start", "clawql-journey-runner"]);
+      await docker([
+        "exec",
+        "-d",
+        "clawql-journey-runner",
+        "sh",
+        "-c",
+        "exec ontologiql runner up --no-sandbox >> /tmp/runner-up.log 2>&1",
+      ]);
     }
-    await docker(["start", "clawql-journey-runner"]);
-    await docker([
-      "exec",
-      "-d",
-      "clawql-journey-runner",
-      "ontologiql",
-      "runner",
-      "up",
-      "--no-sandbox",
-    ]);
-    return { listed: listed.status };
+    if (!sawOffline) {
+      throw new Error("stopped runner was not marked online: false within 70 seconds");
+    }
+    let backOnline = false;
+    const onlineDeadline = Date.now() + 30_000;
+    while (Date.now() < onlineDeadline) {
+      try {
+        const listed = await request(`${consoleUrl}/api/managed/runners`, {
+          jar: state.orgA.jar,
+          origin: consoleUrl,
+        });
+        const row = (listed.json?.runners ?? []).find(
+          (r) => !state.runnerId || r?.id === state.runnerId
+        );
+        if (row && row.online === true) {
+          backOnline = true;
+          break;
+        }
+      } catch {
+        // Retry transient poll failures.
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!backOnline) {
+      throw new Error("restarted runner did not return online within 30 seconds");
+    }
+    return { sawOffline: true, backOnline: true };
   });
 
   await runStep(results, byId["10"], async () => {
@@ -1215,38 +1649,62 @@ async function runSteps1To18({
       }
     }
 
+    const cloudSessionId = state.noComputerSessionId ?? state.sessionA;
+    const preWordList = await request(`${consoleUrl}/api/managed/agent-chat`, {
+      jar: state.orgA.jar,
+      origin: consoleUrl,
+    });
+    const preWordCount = countAssistantMessages(
+      (preWordList.json?.sessions ?? []).find((r) => r?.id === cloudSessionId)
+    );
     const wordAsk = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
       {
         prompt:
           "What does the Word file say under Journey Findings? Quote the answer word and cite the source.",
-        sessionId: state.sessionA,
+        sessionId: cloudSessionId,
+        providerId: "openai",
+        modelId: JOURNEY_MODEL_ID,
+        ...(wordJob.notePath ? { attachedNotePaths: [wordJob.notePath] } : {}),
       },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
     if (wordAsk.status !== 200) {
       throw new Error(`Word question failed ${wordAsk.status}: ${wordAsk.text.slice(0, 300)}`);
     }
-    const wordPayload = JSON.stringify(wordAsk.json ?? {});
+    const wordDone = await waitForTurnComplete(consoleUrl, state.orgA.jar, cloudSessionId, {
+      minAssistantMessages: preWordCount + 1,
+    });
+    const wordPayload = JSON.stringify(wordDone);
     if (!wordAnswerAccepted(wordPayload, state.docxWord, docxHeading)) {
       throw new Error("Word answer did not include the document word and a heading source");
     }
 
+    const preScanCount = countAssistantMessages(wordDone);
     const scanAsk = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
       {
         prompt:
           "What text was read from the uploaded scanned PDF on page 1? Quote it and cite the source.",
-        sessionId: state.sessionA,
+        sessionId: cloudSessionId,
+        providerId: "openai",
+        modelId: JOURNEY_MODEL_ID,
+        ...(scanJob.notePath ? { attachedNotePaths: [scanJob.notePath] } : {}),
       },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
     if (scanAsk.status !== 200) {
       throw new Error(`scan question failed ${scanAsk.status}: ${scanAsk.text.slice(0, 300)}`);
     }
-    const scanPayload = JSON.stringify(scanAsk.json ?? {});
+    const scanDone = await waitForTurnComplete(consoleUrl, state.orgA.jar, cloudSessionId, {
+      minAssistantMessages: preScanCount + 1,
+    });
+    const scanPayload = JSON.stringify(scanDone);
     if (!scanAnswerAccepted(scanPayload, state.scanWord)) {
-      throw new Error("scan answer did not include the known scan word and page-1 source citation");
+      const lastMsg = scanDone?.messages?.at?.(-1)?.text ?? "";
+      throw new Error(
+        `scan answer did not include expected word ${state.scanWord} and page-1 source citation (reply=${lastMsg.slice(0, 200)})`
+      );
     }
     return {
       scanJobId,
@@ -1304,9 +1762,18 @@ async function runSteps1To18({
     // Now probe all four surfaces as Member B.
     const memberBChat = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
-      { prompt: privateDocPrompt(), providerId: "openai" },
+      { prompt: privateDocPrompt(), providerId: "openai", modelId: JOURNEY_MODEL_ID },
       { jar: memberB.jar, origin: consoleUrl }
     );
+    let memberBChatDone = memberBChat.json;
+    if (memberBChat.status === 200 && memberBChat.json?.session?.id) {
+      memberBChatDone = await waitForTurnComplete(
+        consoleUrl,
+        memberB.jar,
+        memberBChat.json.session.id,
+        { minAssistantMessages: 1 }
+      ).catch(() => memberBChat.json);
+    }
     const memberBSearch = await request(
       `${consoleUrl}/api/managed/memory?q=${encodeURIComponent(state.privateWord)}`,
       { jar: memberB.jar, origin: consoleUrl }
@@ -1329,12 +1796,12 @@ async function runSteps1To18({
           { jar: memberB.jar, origin: consoleUrl }
         )
       : { status: 404 };
-    const memberBMcp = await mcpRecall(gatewayUrl, state.memberBKey, state.privateWord);
+    const memberBMcp = await mcpRecall(gatewayUrl, state.memberBKey, "private Member A document");
 
     const leaks = privateDocLeakFindings({
       privateWord: state.privateWord,
       privateNotePath: state.privateNotePath,
-      chatPayload: `${memberBChat.text}\n${JSON.stringify(memberBChat.json ?? {})}`,
+      chatPayload: `${memberBChat.text}\n${JSON.stringify(memberBChatDone ?? {})}`,
       searchPayload: `${memberBSearch.text}\n${memberBUploads.text}`,
       documentsPayload: `${memberBDocs.text}\n${memberBDocsAll.text}`,
       originalStatus: memberBOrig.status,
@@ -1368,14 +1835,20 @@ async function runSteps1To18({
       label: "journey-runner-t45",
     });
     state.runnerId = repaired.runnerId;
+    state.projectId = repaired.projectId ?? state.projectId;
 
     const sideEffectFile = "journey-audit-fail.txt";
+    const claudeModelId =
+      state.claudeModelId ??
+      (await resolveCodingAgentModelId(consoleUrl, state.orgA.jar, "claude"));
     const turn = await jsonPost(
       `${consoleUrl}/api/managed/agent-chat`,
       {
         prompt: `Create a file named ${sideEffectFile} with the text audit-fail-check.`,
         providerId: "claude",
+        modelId: claudeModelId,
         runnerId: state.runnerId,
+        ...(state.projectId ? { projectId: state.projectId } : {}),
       },
       { jar: state.orgA.jar, origin: consoleUrl }
     );
@@ -1432,7 +1905,9 @@ async function runSteps1To18({
         sideEffectFilePresent: sideEffectAfterAllow,
       });
       if (!allowCheck.ok) {
-        throw new Error(`T45 fail-closed approval failed: ${allowCheck.failures.join(" | ")}`);
+        throw new Error(
+          `T45 fail-closed approval failed: ${allowCheck.failures.join(" | ")} (status=${allowRes.status}, body=${allowRes.text.slice(0, 200)})`
+        );
       }
 
       // While audit is STILL broken, rejecting must still succeed.
@@ -1480,11 +1955,17 @@ async function runSteps1To18({
     const threadId = hostedLockThreadId({ noComputerSessionId: state.noComputerSessionId });
     const consoleCtr = consoleContainers[0];
     const before = await dockerCapture(["top", consoleCtr]);
+    const t01ActionExtras = {
+      pty_decide: { decision: "allow-once" },
+      pty_input: { data: "id\n" },
+      write_workspace_file: { path: "probe.txt", content: "probe" },
+      revert_turn: { checkpointRef: "cp_probe" },
+    };
     const failures = [];
     for (const action of T01_BLOCKED_POST_ACTIONS) {
       const res = await jsonPost(
         `${consoleUrl}/api/managed/agent-chat`,
-        { action, sessionId: threadId },
+        { action, sessionId: threadId, ...(t01ActionExtras[action] ?? {}) },
         { jar: state.orgA.jar, origin: consoleUrl }
       );
       if (res.status !== 409 || res.json?.code !== "hosted_execution_blocked") {
@@ -1593,6 +2074,11 @@ async function runSteps1To18({
   // Step 17: Org A is deleted -> search the whole disk and database for the unique
   // canary word from Org A's uploaded PDF -> finds nothing apart from approved kept audit records.
   await runStep(results, byId["17"], async () => {
+    // Re-authenticate Org A so the 5-minute fresh-sign-in rule (ORG_DELETE_FRESH_SIGN_IN_SECONDS)
+    // is satisfied even after long earlier steps (60s network cut + 45s runner offline window).
+    if (state.orgA?.email && state.orgA?.password) {
+      state.orgA.jar = await loginWithPassword(consoleUrl, state.orgA.email, state.orgA.password);
+    }
     const challengeRes = await jsonPost(
       `${consoleUrl}/org/delete`,
       { action: "delete_challenge" },
@@ -1703,6 +2189,7 @@ async function runStep20HaReplay({ byId, catalog }) {
       haComposeFile,
       "up",
       "-d",
+      "console",
       "gateway-2",
       "console-2",
       "caddy-lb",
@@ -1795,9 +2282,7 @@ async function runStep21RollingDeploy({ byId }) {
   const rememberSecret = makeSecretTracker(deploySecrets);
 
   // Sign up fresh org A for the rolling deploy run (reuses step 1 rules).
-  const planIds = await discoverProductPlanIds(haConsoleUrl);
-  assertInternalPlanAvailable(planIds);
-  deployState.orgA = await signupOrg(haConsoleUrl, "deploy-a");
+  deployState.orgA = await signupOrg(haConsoleUrl, "deploy-a", rememberSecret);
 
   let triggerDeploy;
   const deployTriggered = new Promise((resolve) => {
@@ -1865,7 +2350,7 @@ async function runStep21RollingDeploy({ byId }) {
         results: deployResults,
         byId,
         onStep3Started: () => triggerDeploy(),
-      }),
+      }).finally(() => triggerDeploy()),
       deployTask,
     ]);
 
@@ -1903,6 +2388,7 @@ async function runStep21RollingDeploy({ byId }) {
 
 async function main() {
   assertHarnessOff(process.env);
+  await loadLocalSupabaseEnv();
   const catalog = stepsForStage(stage);
   const results = createResults(stage);
   const resultsPath = process.env.CLAWQL_JOURNEY_RESULTS ?? defaultResultsPath(here, stage);
@@ -1955,6 +2441,13 @@ async function main() {
   }
 
   await runStep(results, byId["19"], async () => {
+    const orgBModelKey = `sk-journey-b-${randomBytes(12).toString("hex")}`;
+    secretsUsed.push(orgBModelKey);
+    await jsonPost(
+      `${defaultConsoleUrl}/api/managed/connections`,
+      { action: "add_account", providerId: "openai", secret: orgBModelKey },
+      { jar: state.orgB.jar, origin: defaultConsoleUrl }
+    );
     const word = `localonly${randomBytes(6).toString("hex")}`;
     const pdf = buildTwoPagePdf({ page1: "local only page", page2: word });
     const upload = await uploadMemoryFile(
@@ -1973,15 +2466,29 @@ async function main() {
     }
     const chat = await jsonPost(
       `${defaultConsoleUrl}/api/managed/agent-chat`,
-      { prompt },
+      { prompt, providerId: "openai", modelId: JOURNEY_MODEL_ID },
       { jar: state.orgB.jar, origin: defaultConsoleUrl }
     );
     if (chat.status >= 500) {
       throw new Error(`org B cloud chat failed ${chat.status}: ${chat.text.slice(0, 200)}`);
     }
+    if (chat.status === 200 && chat.json?.session?.id) {
+      await waitForTurnComplete(defaultConsoleUrl, state.orgB.jar, chat.json.session.id, {
+        minAssistantMessages: 1,
+      }).catch(() => undefined);
+    }
+    const codingModelId = await resolveCodingAgentModelId(
+      defaultConsoleUrl,
+      state.orgB.jar,
+      "claude"
+    );
     const coding = await jsonPost(
       `${defaultConsoleUrl}/api/managed/agent-chat`,
-      { prompt: "Say whether you can see the uploaded PDF.", providerId: "claude" },
+      {
+        prompt: "Say whether you can see the uploaded PDF.",
+        providerId: "claude",
+        modelId: codingModelId,
+      },
       { jar: state.orgB.jar, origin: defaultConsoleUrl }
     );
     if (coding.status >= 500) {

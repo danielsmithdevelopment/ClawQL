@@ -10,7 +10,7 @@ Part 1 is not claimed as passing. Unrun steps stay `not_run`. Failed steps stay 
 - `/api/e2e/*` must return 404.
 - Only the model provider, GitHub, Google and the push service are faked.
 - The runner containers (`runner` and `runner-member-b`) have **no published or exposed ports**. Pairing uses `https://console-tls` (or `https://console-tls-ha` in HA mode) because T09 refuses `http://` cloud addresses.
-- Until T48 is approved, sign-up uses the **internal** plan. If the product has no internal plan, step 1 fails closed. The journey does not invent a customer-facing free plan.
+- Until T48 is approved, sign-up uses the **internal** plan via the test-only CLI `scripts/ops/create-test-internal-org.mjs` (strictly refused in production and never exposed as an HTTP route) against the local Supabase Auth (`supabase/gotrue`) container in `compose/docker-compose.yml`. The journey does not invent a customer-facing free plan.
 - A step is `pass` only when its assertions ran and succeeded. This suite never records a pass for a step it did not execute.
 
 ## CI
@@ -46,10 +46,7 @@ Boot check only:
 CLAWQL_JOURNEY_BOOT_ONLY=1 node apps/dashboard/e2e-cloud/journey/run.mjs
 ```
 
-Sign-up needs a real identity provider. The internal plan does not exist on current `main`; step 1 then fails closed and later steps stay `not_run`.
-
-- `NEXT_PUBLIC_SUPABASE_URL`
-- `NEXT_PUBLIC_SUPABASE_ANON_KEY`
+Local identity provider: `boot.sh` starts a pinned `supabase/gotrue` container backed by the journey Postgres `auth` schema (proxied at `/auth/v1/*` on `http://127.0.0.1:29999`) with ephemeral runtime-minted HS256 keys saved to `results/.supabase-auth.env` (gitignored). Step 1 creates organizations on the `internal` plan via the test-only CLI `scripts/ops/create-test-internal-org.mjs` (refused in production), signs in through `POST /api/auth/login`, and enrolls a real P-256 WebAuthn passkey via `/api/managed/security-keys`.
 
 Results: `apps/dashboard/e2e-cloud/journey/results/stage-1.json`.
 

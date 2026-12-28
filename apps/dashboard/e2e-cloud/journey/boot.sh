@@ -13,19 +13,56 @@ fi
 
 export CLAWQL_JOURNEY_CONSOLE_URL="${CLAWQL_JOURNEY_CONSOLE_URL:-http://127.0.0.1:23040}"
 export CLAWQL_JOURNEY_GATEWAY_URL="${CLAWQL_JOURNEY_GATEWAY_URL:-http://127.0.0.1:28080}"
+export CLAWQL_JOURNEY_SUPABASE_URL="${CLAWQL_JOURNEY_SUPABASE_URL:-http://127.0.0.1:29999}"
+export CLAWQL_JOURNEY_CONTAINER_SUPABASE_URL="${CLAWQL_JOURNEY_CONTAINER_SUPABASE_URL:-http://supabase-auth:9999}"
 export CLAWQL_JOURNEY_CONSOLE_IMAGE="${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dashboard:journey}"
 export CLAWQL_JOURNEY_GATEWAY_IMAGE="${CLAWQL_JOURNEY_GATEWAY_IMAGE:-clawql-mcp:journey}"
 export CLAWQL_JOURNEY_RUNNER_IMAGE="${CLAWQL_JOURNEY_RUNNER_IMAGE:-clawql-runner:journey}"
 export CLAWQL_JOURNEY_FAKE_LOG_DIR="${CLAWQL_JOURNEY_FAKE_LOG_DIR:-${JOURNEY}/results/fakes}"
 mkdir -p "${CLAWQL_JOURNEY_FAKE_LOG_DIR}" "${JOURNEY}/compose/tls"
 
+# Mint ephemeral local HS256 JWT credentials for the journey GoTrue container at runtime
+# so no static tokens are ever committed to the repository.
+AUTH_ENV_FILE="${JOURNEY}/results/.supabase-auth.env"
+if [[ -z "${GOTRUE_JWT_SECRET:-}" || -z "${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}" || -z "${CLAWQL_SUPABASE_SERVICE_ROLE_KEY:-}" ]]; then
+  if [[ -f "${AUTH_ENV_FILE}" ]]; then
+    # shellcheck disable=SC1090
+    source "${AUTH_ENV_FILE}"
+  fi
+fi
+if [[ -z "${GOTRUE_JWT_SECRET:-}" || -z "${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}" || -z "${CLAWQL_SUPABASE_SERVICE_ROLE_KEY:-}" ]]; then
+  # shellcheck disable=SC2016
+  node --input-type=module -e '
+    import { createHmac, randomBytes } from "node:crypto";
+    import { writeFileSync } from "node:fs";
+    const secret = randomBytes(32).toString("hex");
+    const now = Math.floor(Date.now() / 1000);
+    const exp = now + 86400 * 7;
+    const sign = (role) => {
+      const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+      const p = Buffer.from(JSON.stringify({ role, iss: "supabase", iat: now, exp })).toString("base64url");
+      const s = createHmac("sha256", secret).update(`${h}.${p}`).digest("base64url");
+      return `${h}.${p}.${s}`;
+    };
+    const out = [
+      `GOTRUE_JWT_SECRET=${secret}`,
+      `NEXT_PUBLIC_SUPABASE_ANON_KEY=${sign("anon")}`,
+      `CLAWQL_SUPABASE_SERVICE_ROLE_KEY=${sign("service_role")}`,
+    ].join("\n") + "\n";
+    writeFileSync(process.argv[1], out, { mode: 0o600 });
+  ' "${AUTH_ENV_FILE}"
+  # shellcheck disable=SC1090
+  source "${AUTH_ENV_FILE}"
+fi
+export GOTRUE_JWT_SECRET NEXT_PUBLIC_SUPABASE_ANON_KEY CLAWQL_SUPABASE_SERVICE_ROLE_KEY
+
 if [[ ! -f "${JOURNEY}/compose/tls/cert.pem" || ! -f "${JOURNEY}/compose/tls/key.pem" ]] \
-  || ! openssl x509 -in "${JOURNEY}/compose/tls/cert.pem" -noout -text 2>/dev/null | grep -q 'DNS:console-tls-ha'; then
+  || ! openssl x509 -in "${JOURNEY}/compose/tls/cert.pem" -noout -text 2>/dev/null | grep -q 'DNS:github.journey.local'; then
   openssl req -x509 -newkey rsa:2048 -sha256 -days 2 -nodes \
     -keyout "${JOURNEY}/compose/tls/key.pem" \
     -out "${JOURNEY}/compose/tls/cert.pem" \
     -subj "/CN=console-tls" \
-    -addext "subjectAltName=DNS:console-tls,DNS:console-tls-ha,DNS:localhost"
+    -addext "subjectAltName=DNS:console-tls,DNS:console-tls-ha,DNS:github.journey.local,DNS:localhost"
 fi
 
 if [[ "${CLAWQL_JOURNEY_SKIP_BUILD:-}" != "1" ]]; then
@@ -50,8 +87,36 @@ docker run --rm \
 
 if [[ "${CLAWQL_JOURNEY_DOCLING:-}" == "1" ]]; then
   export DOCLING_BASE_URL="${DOCLING_BASE_URL:-http://docling:5001}"
+  if ! grep -q '^DOCLING_BASE_URL=' "${AUTH_ENV_FILE}" 2>/dev/null; then
+    printf 'DOCLING_BASE_URL=%s\n' "${DOCLING_BASE_URL}" >> "${AUTH_ENV_FILE}"
+  fi
   "${COMPOSE[@]}" --profile docling up -d docling
 fi
+
+"${COMPOSE[@]}" up -d gotrue supabase-auth
+
+echo "waiting for local Supabase Auth ${CLAWQL_JOURNEY_SUPABASE_URL}/auth/v1/health"
+auth_ready=0
+for _ in $(seq 1 45); do
+  code="$(curl -s -o /dev/null -w '%{http_code}' "${CLAWQL_JOURNEY_SUPABASE_URL}/auth/v1/health" || true)"
+  if [[ "${code}" == "200" ]]; then
+    auth_ready=1
+    break
+  fi
+  sleep 1
+done
+if [[ "${auth_ready}" != "1" ]]; then
+  echo "local Supabase Auth (GoTrue) did not become ready" >&2
+  docker logs clawql-journey-gotrue >&2 || true
+  docker logs clawql-journey-supabase-auth >&2 || true
+  exit 1
+fi
+
+# Ensure the shared journey-home volume is writable by both non-root console (uid 1000)
+# and distroless gateway (uid 65532).
+docker run --rm -u 0 \
+  -v clawql-launch-journey_journey-home:/data/clawql \
+  node:22-alpine sh -c 'mkdir -p /data/clawql/orgs && chmod -R 0777 /data/clawql'
 
 "${COMPOSE[@]}" up -d gateway console console-tls
 

@@ -7,6 +7,7 @@ on:
   pull_request:
     paths:
       - "apps/dashboard/e2e-cloud/journey/**"
+      - "scripts/ops/create-test-internal-org.*"
       - "docs/release/launch-journey-manual.md"
       - ".github/workflows/launch-journey.yml"
       - "apps/dashboard/Dockerfile"
@@ -33,7 +34,7 @@ jobs:
         with:
           node-version: "22"
       - name: Journey unit tests
-        run: node --test apps/dashboard/e2e-cloud/journey/lib/*.test.mjs
+        run: node --test apps/dashboard/e2e-cloud/journey/lib/*.test.mjs scripts/ops/create-test-internal-org.test.mjs
       - name: Manual checklist results stay blank
         run: |
           set -euo pipefail
@@ -73,6 +74,7 @@ jobs:
           node-version: "22"
       - name: Boot production images
         env:
+          CLAWQL_JOURNEY_DOCLING: "1"
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
         run: bash apps/dashboard/e2e-cloud/journey/boot.sh

@@ -67,7 +67,7 @@ const FONT_5X7 = {
   K: ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
   L: ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
   M: ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
-  N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
+  N: ["10001", "11001", "11001", "10101", "10011", "10011", "10001"],
   O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
   P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
   Q: ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
@@ -82,31 +82,37 @@ const FONT_5X7 = {
   Z: ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
 };
 
-function renderGrayscaleTextImage(label, scale = 4, margin = 20) {
-  const chars = String(label || "SCAN")
-    .toUpperCase()
-    .split("");
+function renderGrayscaleTextImage(lines, scale = 6, margin = 48) {
+  const rowStrings = (Array.isArray(lines) ? lines : [String(lines || "SCAN")]).map((line) =>
+    String(line).toUpperCase()
+  );
   const glyphW = 5;
   const glyphH = 7;
-  const gap = 2;
-  const contentW = Math.max(1, chars.length * (glyphW + gap) - gap) * scale;
-  const contentH = glyphH * scale;
+  const gap = 3;
+  const lineGap = 6;
+  const maxChars = Math.max(1, ...rowStrings.map((s) => s.length));
+  const contentW = (maxChars * (glyphW + gap) - gap) * scale;
+  const contentH = (rowStrings.length * (glyphH + lineGap) - lineGap) * scale;
   const width = contentW + margin * 2;
   const height = contentH + margin * 2;
   const pixels = Buffer.alloc(width * height, 0xff); // white background
 
-  for (let ci = 0; ci < chars.length; ci++) {
-    const glyph = FONT_5X7[chars[ci]] ?? FONT_5X7[" "];
-    const baseX = margin + ci * (glyphW + gap) * scale;
-    for (let gy = 0; gy < glyphH; gy++) {
-      const row = glyph[gy];
-      for (let gx = 0; gx < glyphW; gx++) {
-        if (row[gx] !== "1") continue;
-        for (let sy = 0; sy < scale; sy++) {
-          const py = margin + gy * scale + sy;
-          const rowOff = py * width;
-          for (let sx = 0; sx < scale; sx++) {
-            pixels[rowOff + baseX + gx * scale + sx] = 0x00; // crisp black stroke
+  for (let li = 0; li < rowStrings.length; li++) {
+    const chars = rowStrings[li].split("");
+    const baseY = margin + li * (glyphH + lineGap) * scale;
+    for (let ci = 0; ci < chars.length; ci++) {
+      const glyph = FONT_5X7[chars[ci]] ?? FONT_5X7[" "];
+      const baseX = margin + ci * (glyphW + gap) * scale;
+      for (let gy = 0; gy < glyphH; gy++) {
+        const row = glyph[gy];
+        for (let gx = 0; gx < glyphW; gx++) {
+          if (row[gx] !== "1") continue;
+          for (let sy = 0; sy < scale; sy++) {
+            const py = baseY + gy * scale + sy;
+            const rowOff = py * width;
+            for (let sx = 0; sx < scale; sx++) {
+              pixels[rowOff + baseX + gx * scale + sx] = 0x00; // crisp black stroke
+            }
           }
         }
       }
@@ -118,13 +124,17 @@ function renderGrayscaleTextImage(label, scale = 4, margin = 20) {
 /**
  * One-page image-only PDF with ZERO PDF text operators (`BT`/`Tj`).
  * Embeds an uncompressed DeviceGray raster `/Subtype /Image` XObject rendering
- * `scanWord` so an OCR pipeline (Docling) can read the known word while native
- * PDF text extraction sees zero characters.
+ * multiple readable lines including `scanWord` (>32 chars so OCR exceeds
+ * PDF_MIN_READABLE_CHARS while native PDF text extraction sees zero characters).
  */
 export function buildScanPdf(scanWord = "SCAN 2026") {
-  const { width, height, pixels } = renderGrayscaleTextImage(`SCAN ${scanWord}`);
+  const { width, height, pixels } = renderGrayscaleTextImage([
+    "QUARTERLY AUDIT REPORT PAGE ONE",
+    `SCAN REFERENCE ${scanWord}`,
+    "VERIFIED BY OPERATIONS TEAM",
+  ]);
   const drawW = 540;
-  const drawH = Math.max(40, Math.round((drawW * height) / width));
+  const drawH = Math.max(80, Math.round((drawW * height) / width));
   const drawY = Math.max(72, 720 - drawH);
   const content = `q ${drawW} 0 0 ${drawH} 36 ${drawY} cm /Im0 Do Q`;
 
