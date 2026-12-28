@@ -1,0 +1,24 @@
+# Added on top of ../journey/compose/docker-compose.yml. Production images only.
+services:
+  gotrue:
+    environment:
+      # Hosted Supabase's API gateway allows this header from browsers. Plain GoTrue needs it set.
+      GOTRUE_CORS_ALLOWED_HEADERS: "apikey"
+
+  model:
+    volumes:
+      - ../../website-walk/fakes:/walk:ro
+    command: ["node", "/walk/model-provider.mjs"]
+
+  # The gateway serves checkout and turns a finished checkout into an organization.
+  # The price file in the image still has no paid plans, so it refuses to sell one.
+  gateway:
+    environment:
+      CLAWQL_CREDITS_ENABLED: "1"
+      CLAWQL_SELF_SERVE_CHECKOUT: "1"
+      CLAWQL_CPC_PROVISION_TOKEN: ${CLAWQL_WALK_PROVISION_TOKEN:?run website-walk/boot.sh}
+      CLAWQL_SUPABASE_URL: http://supabase-auth:9999
+      CLAWQL_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+      CLAWQL_SUPABASE_SERVICE_ROLE_KEY: ${CLAWQL_SUPABASE_SERVICE_ROLE_KEY}
+      CLAWQL_SUPABASE_JWT_SECRET: ${GOTRUE_JWT_SECRET}
+      CLAWQL_SUPABASE_JWKS_URL: ""

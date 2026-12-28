@@ -1,0 +1,116 @@
+# T34: a new person goes to a cited answer about their own PDF, in a real browser on
+# production builds. It builds two images, so it runs only where it can break.
+#
+# Pull requests and main run the console part: sign-in to cited answer. They do NOT cover
+# website sign-up, which cannot work yet (see website-walk/README.md). Run this by hand
+# with start = website for the whole walk.
+name: Website to cited answer
+
+on:
+  pull_request:
+    paths:
+      # Sign-up
+      - "apps/dashboard/src/app/api/auth/**"
+      - "apps/dashboard/src/app/login/**"
+      - "apps/dashboard/src/components/managed/Login*"
+      - "apps/dashboard/src/lib/api-auth.ts"
+      - "apps/dashboard/src/lib/managed/session.ts"
+      - "packages/clawql-payments/src/provisioning/**"
+      - "packages/clawql-supabase/src/**"
+      # First run
+      - "apps/dashboard/src/components/managed/FirstRunChecklist.tsx"
+      - "apps/dashboard/src/components/managed/HomePage.tsx"
+      - "apps/dashboard/src/components/managed/*Connection*"
+      - "apps/dashboard/src/components/managed/AddAccountModal.tsx"
+      - "apps/dashboard/src/lib/managed/live/connection*"
+      - "apps/dashboard/src/lib/managed/live/onboarding-checklist.ts"
+      # Documents
+      - "apps/dashboard/src/app/api/managed/documents/**"
+      - "apps/dashboard/src/components/managed/Document*"
+      - "apps/dashboard/src/components/managed/MemoryPage.tsx"
+      - "apps/dashboard/src/components/managed/PdfSourceViewer.tsx"
+      - "apps/dashboard/src/lib/managed/live/data-policy.ts"
+      - "apps/dashboard/src/lib/managed/live/document*"
+      - "apps/dashboard/src/lib/managed/live/memory-upload.ts"
+      # Chat
+      - "apps/dashboard/src/components/managed/AgentChatPage.tsx"
+      - "apps/dashboard/src/components/managed/agent-chat/**"
+      - "apps/dashboard/src/lib/managed/agent-chat-sources-view.ts"
+      - "apps/dashboard/src/lib/managed/live/agent-chat-cloud-model.ts"
+      - "apps/dashboard/src/lib/managed/live/agent-chat-context.ts"
+      # The walk itself
+      - "apps/dashboard/e2e-cloud/website-walk/**"
+      - "apps/dashboard/e2e-cloud/journey/compose/**"
+      - "apps/dashboard/e2e-cloud/journey/boot.sh"
+      - "scripts/ops/create-test-internal-org.mjs"
+      - ".github/workflows/website-walk.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/dashboard/**"
+      - "packages/**"
+      - "docker/Dockerfile"
+      - ".github/workflows/website-walk.yml"
+  workflow_dispatch:
+    inputs:
+      start:
+        description: Where the walk starts
+        type: choice
+        options: [website, console]
+        default: website
+
+permissions:
+  contents: read
+
+concurrency:
+  group: website-walk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  walk:
+    name: ${{ inputs.start == 'website' && 'Website to cited answer' || 'Console sign-in to cited answer (website not covered)' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            apps/www/package-lock.json
+            apps/dashboard/package-lock.json
+      - name: Check the walk's own guards
+        run: node --test apps/dashboard/e2e-cloud/website-walk/lib/walk.test.mjs
+      - name: Install website dependencies
+        if: inputs.start == 'website'
+        run: npm ci
+        working-directory: apps/www
+      - name: Install dashboard dependencies and Chromium
+        run: npm ci && npx playwright install --with-deps chromium
+        working-directory: apps/dashboard
+      - name: Build and start the production images
+        run: bash apps/dashboard/e2e-cloud/website-walk/boot.sh
+      - name: Walk to a cited answer
+        env:
+          CLAWQL_ALLOW_TEST_INTERNAL_ORG: "1"
+        run: node apps/dashboard/e2e-cloud/website-walk/run.mjs ${{ inputs.start != 'website' && '--console' || '' }}
+      - name: Container logs
+        if: failure()
+        run: |
+          for name in console gateway gotrue docling model; do
+            echo "::group::${name}"
+            docker logs --tail 200 "clawql-journey-${name}" 2>&1 || true
+            echo "::endgroup::"
+          done
+      - name: Upload the recording and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: website-walk
+          path: |
+            apps/dashboard/e2e-cloud/website-walk/results/walk.json
+            apps/dashboard/e2e-cloud/website-walk/results/walk.webm
+            apps/dashboard/e2e-cloud/website-walk/results/*.png
+            apps/dashboard/e2e-cloud/website-walk/results/*.pdf
+          if-no-files-found: ignore
