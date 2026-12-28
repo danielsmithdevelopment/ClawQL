@@ -8,9 +8,11 @@
 # Rulesets are always fetched first and merged non-destructively so unrelated
 # pre-existing rules are preserved verbatim; only rules tagged with
 # `ontologiql_managed_*` / `[ontologiql-managed:*]` are added or updated.
-# --rollback <snapshot.json> deletes newly created DNS records by exact ID,
-# restores modified/deleted DNS records (supporting multiple records sharing
-# the same name), and restores prior rulesets and TLS/SSL settings.
+# --rollback <snapshot.json> rolls back ONLY what this script changed: deletes
+# newly created DNS records by exact ID, restores modified/deleted DNS records
+# from `.changes`, restores modified TLS/SSL settings and managed rulesets, and
+# lists any other DNS differences added/modified/removed externally since the
+# snapshot without touching them.
 #
 # Env:
 #   CLOUDFLARE_API_TOKEN (required) — Zone Read, Zone DNS Edit, Zone Settings Edit,
@@ -593,25 +595,27 @@ if [[ "${MODE}" == "rollback" ]]; then
     echo "ERROR: snapshot file not found: ${ROLLBACK_FILE}" >&2
     exit 1
   fi
-  echo "==> Rolling back Cloudflare DNS records, rulesets, and TLS settings from ${ROLLBACK_FILE}"
+  echo "==> Rolling back ONLY changes made by this script from ${ROLLBACK_FILE}"
 
-  # 1. Delete newly created DNS records by exact Cloudflare record ID
-  created_count="$(jq '(.changes.created_dns_records // []) | length' "${ROLLBACK_FILE}")"
+  # 1. Delete ONLY DNS records newly created by this script (by exact record ID)
+  created_records_json="$(jq -c '(.changes.created_dns_records // .changes.dns_created // [])' "${ROLLBACK_FILE}")"
+  created_count="$(printf '%s' "${created_records_json}" | jq 'length')"
   for ((i = 0; i < created_count; i++)); do
-    z_id="$(jq -r ".changes.created_dns_records[${i}].zone_id" "${ROLLBACK_FILE}")"
-    rec_id="$(jq -r ".changes.created_dns_records[${i}].id" "${ROLLBACK_FILE}")"
-    rname="$(jq -r ".changes.created_dns_records[${i}].name" "${ROLLBACK_FILE}")"
-    rtype="$(jq -r ".changes.created_dns_records[${i}].type" "${ROLLBACK_FILE}")"
+    z_id="$(printf '%s' "${created_records_json}" | jq -r ".[${i}].zone_id")"
+    rec_id="$(printf '%s' "${created_records_json}" | jq -r ".[${i}].id")"
+    rname="$(printf '%s' "${created_records_json}" | jq -r ".[${i}].name")"
+    rtype="$(printf '%s' "${created_records_json}" | jq -r ".[${i}].type")"
     echo "  delete created DNS record ${rec_id} (${rtype} ${rname})"
     cf_delete_dns_if_exists "${z_id}" "${rec_id}"
   done
 
-  # 2. Restore modified DNS records by exact Cloudflare record ID
-  mod_count="$(jq '(.changes.modified_dns_records // []) | length' "${ROLLBACK_FILE}")"
+  # 2. Restore ONLY DNS records modified by this script (by exact record ID)
+  modified_records_json="$(jq -c '(.changes.modified_dns_records // .changes.dns_updated // [])' "${ROLLBACK_FILE}")"
+  mod_count="$(printf '%s' "${modified_records_json}" | jq 'length')"
   for ((i = 0; i < mod_count; i++)); do
-    z_id="$(jq -r ".changes.modified_dns_records[${i}].zone_id" "${ROLLBACK_FILE}")"
-    rec_id="$(jq -r ".changes.modified_dns_records[${i}].id" "${ROLLBACK_FILE}")"
-    prev_json="$(jq -c ".changes.modified_dns_records[${i}].previous" "${ROLLBACK_FILE}")"
+    z_id="$(printf '%s' "${modified_records_json}" | jq -r ".[${i}].zone_id")"
+    rec_id="$(printf '%s' "${modified_records_json}" | jq -r ".[${i}].id")"
+    prev_json="$(printf '%s' "${modified_records_json}" | jq -c ".[${i}].previous")"
     payload="$(dns_record_write_payload "${prev_json}")"
     rname="$(printf '%s' "${prev_json}" | jq -r '.name')"
     rtype="$(printf '%s' "${prev_json}" | jq -r '.type')"
@@ -619,80 +623,161 @@ if [[ "${MODE}" == "rollback" ]]; then
     cf_write PUT "/zones/${z_id}/dns_records/${rec_id}" "${payload}" >/dev/null
   done
 
-  # 3. Re-create deleted DNS records from changes.deleted_dns_records
-  del_count="$(jq '(.changes.deleted_dns_records // []) | length' "${ROLLBACK_FILE}")"
+  # 3. Re-create ONLY DNS records deleted by this script (track new IDs so the
+  #    external-diff report below does not flag our own restored records)
+  recreated_ids_file="${TMP_DIR}/recreated-ids.json"
+  printf '[]\n' >"${recreated_ids_file}"
+  deleted_records_json="$(jq -c '(.changes.deleted_dns_records // .changes.dns_deleted // [])' "${ROLLBACK_FILE}")"
+  del_count="$(printf '%s' "${deleted_records_json}" | jq 'length')"
   for ((i = 0; i < del_count; i++)); do
-    z_id="$(jq -r ".changes.deleted_dns_records[${i}].zone_id" "${ROLLBACK_FILE}")"
-    prev_json="$(jq -c ".changes.deleted_dns_records[${i}].previous" "${ROLLBACK_FILE}")"
+    z_id="$(printf '%s' "${deleted_records_json}" | jq -r ".[${i}].zone_id")"
+    prev_json="$(printf '%s' "${deleted_records_json}" | jq -c ".[${i}].previous")"
     payload="$(dns_record_write_payload "${prev_json}")"
     rname="$(printf '%s' "${prev_json}" | jq -r '.name')"
     rtype="$(printf '%s' "${prev_json}" | jq -r '.type')"
     rcontent="$(printf '%s' "${prev_json}" | jq -r '.content')"
     echo "  re-create deleted DNS record (${rtype} ${rname} -> ${rcontent})"
-    cf_write POST "/zones/${z_id}/dns_records" "${payload}" >/dev/null
+    resp="$(cf_write POST "/zones/${z_id}/dns_records" "${payload}")"
+    new_id="$(printf '%s' "${resp}" | jq -r '.result.id // empty')"
+    if [[ -n "${new_id}" ]]; then
+      tmp_ids="${recreated_ids_file}.tmp"
+      jq --arg zid "${z_id}" --arg id "${new_id}" '. + [{zone_id:$zid, id:$id}]' "${recreated_ids_file}" >"${tmp_ids}"
+      mv "${tmp_ids}" "${recreated_ids_file}"
+    fi
   done
 
-  # 4. Reconcile full zone snapshot (handles multi-record sets sharing the same name,
-  #    restores any record whose live ID differs or is missing, restores TLS settings,
-  #    and restores pre-existing rulesets).
+  # 4. Restore TLS/SSL settings modified by this script, restore managed rulesets,
+  #    and report (WITHOUT touching) any external DNS differences since snapshot.
   zone_count="$(jq '(.zones // []) | length' "${ROLLBACK_FILE}")"
   for ((i = 0; i < zone_count; i++)); do
     z_domain="$(jq -r ".zones[${i}].domain" "${ROLLBACK_FILE}")"
     z_id="$(jq -r ".zones[${i}].zone_id" "${ROLLBACK_FILE}")"
     echo "Zone ${z_domain} (${z_id}):"
 
-    live_records="$(list_zone_dns_records "${z_id}")"
-    rec_count="$(jq "(.zones[${i}].records // []) | length" "${ROLLBACK_FILE}")"
-    for ((j = 0; j < rec_count; j++)); do
-      snap_rec="$(jq -c ".zones[${i}].records[${j}]" "${ROLLBACK_FILE}")"
-      snap_id="$(printf '%s' "${snap_rec}" | jq -r '.id // empty')"
-      snap_payload="$(dns_record_write_payload "${snap_rec}")"
-      rtype="$(printf '%s' "${snap_rec}" | jq -r '.type')"
-      rname="$(printf '%s' "${snap_rec}" | jq -r '.name')"
-      rcontent="$(printf '%s' "${snap_rec}" | jq -r '.content')"
+    # Restore ONLY TLS/SSL/WebSockets settings recorded as modified by this script
+    # (fallback to snapshotted settings only if .changes.modified_settings is absent).
+    mod_settings_for_zone="$(jq -c --arg zid "${z_id}" '
+      [(.changes.modified_settings // [])[] | select(.zone_id == $zid)]
+    ' "${ROLLBACK_FILE}")"
+    mod_settings_count="$(printf '%s' "${mod_settings_for_zone}" | jq 'length')"
+    if [[ "${mod_settings_count}" -gt 0 ]]; then
+      for ((s_idx = 0; s_idx < mod_settings_count; s_idx++)); do
+        skey="$(printf '%s' "${mod_settings_for_zone}" | jq -r ".[${s_idx}].key")"
+        sval="$(printf '%s' "${mod_settings_for_zone}" | jq -c ".[${s_idx}].previous_value")"
+        [[ "${sval}" == "null" ]] && continue
+        echo "  restore setting ${skey}=${sval}"
+        cf_write PATCH "/zones/${z_id}/settings/${skey}" "$(jq -cn --argjson v "${sval}" '{value:$v}')" >/dev/null
+      done
+    else
+      setting_keys="$(jq -r "(.zones[${i}].settings // {}) | keys[]" "${ROLLBACK_FILE}")"
+      while IFS= read -r skey; do
+        [[ -z "${skey}" ]] && continue
+        sval="$(jq -c ".zones[${i}].settings[\"${skey}\"]" "${ROLLBACK_FILE}")"
+        echo "  restore setting ${skey}=${sval}"
+        cf_write PATCH "/zones/${z_id}/settings/${skey}" "$(jq -cn --argjson v "${sval}" '{value:$v}')" >/dev/null
+      done <<<"${setting_keys}"
+    fi
 
-      live_by_id=""
-      if [[ -n "${snap_id}" ]]; then
-        live_by_id="$(printf '%s' "${live_records}" | jq -c --arg id "${snap_id}" '.[] | select(.id == $id)' | head -n1)"
-      fi
-
-      if [[ -n "${live_by_id}" ]]; then
-        live_payload="$(dns_record_write_payload "${live_by_id}")"
-        if [[ "${live_payload}" != "${snap_payload}" ]]; then
-          echo "  restore DNS record ${snap_id} (${rtype} ${rname} -> ${rcontent})"
-          cf_write PUT "/zones/${z_id}/dns_records/${snap_id}" "${snap_payload}" >/dev/null
-        fi
-      else
-        # Check if an exact (type, name, content) match already exists (e.g. re-created in step 3)
-        exact_match="$(printf '%s' "${live_records}" | jq -r \
-          --arg t "${rtype}" --arg n "${rname}" --arg c "${rcontent}" \
-          '[.[] | select(.type == $t and .name == $n and .content == $c)] | length')"
-        if [[ "${exact_match}" == "0" ]]; then
-          echo "  re-create missing DNS record (${rtype} ${rname} -> ${rcontent})"
-          cf_write POST "/zones/${z_id}/dns_records" "${snap_payload}" >/dev/null
-        fi
-      fi
-    done
-
-    # Restore TLS / SSL / WebSockets / Enterprise zone settings
-    setting_keys="$(jq -r "(.zones[${i}].settings // {}) | keys[]" "${ROLLBACK_FILE}")"
-    while IFS= read -r skey; do
-      [[ -z "${skey}" ]] && continue
-      sval="$(jq -c ".zones[${i}].settings[\"${skey}\"]" "${ROLLBACK_FILE}")"
-      echo "  restore setting ${skey}=${sval}"
-      cf_write PATCH "/zones/${z_id}/settings/${skey}" "$(jq -cn --argjson v "${sval}" '{value:$v}')" >/dev/null
-    done <<<"${setting_keys}"
-
-    # Restore rulesets for every snapshotted phase
-    phase_keys="$(jq -r "(.zones[${i}].rulesets // {}) | keys[]" "${ROLLBACK_FILE}")"
+    # Restore rulesets for phases modified by this script by removing only our
+    # managed rules from the live ruleset (and restoring any pre-existing managed
+    # rules from the snapshot), so any unrelated custom rules added after --apply
+    # are also preserved.
+    managed_phases="$(jq -r --arg zid "${z_id}" '
+      ([(.changes.managed_rules // [])[] | select(.zone_id == $zid) | .phase]
+       + ((.zones[] | select(.zone_id == $zid) | .rulesets // {}) | keys))
+      | unique[]
+    ' "${ROLLBACK_FILE}")"
     while IFS= read -r phase; do
       [[ -z "${phase}" ]] && continue
-      orig_rules="$(jq -c ".zones[${i}].rulesets[\"${phase}\"].rules // []" "${ROLLBACK_FILE}")"
-      orig_count="$(printf '%s' "${orig_rules}" | jq 'length')"
-      echo "  restore ruleset ${phase} (${orig_count} rule(s))"
+      live_rs="$(cf_get_ruleset_or_empty "${z_id}" "${phase}")"
+      live_rules="$(printf '%s' "${live_rs}" | jq -c '.rules')"
+      snap_managed_rules="$(jq -c --arg p "${phase}" '
+        [
+          (.zones['"${i}"'].rulesets[$p].rules // [])[]
+          | select(
+              ((.ref // "") | startswith("ontologiql_managed_"))
+              or ((.description // "") | startswith("[ontologiql-managed:"))
+            )
+        ]
+      ' "${ROLLBACK_FILE}")"
+      restored_rules="$(jq -cn \
+        --argjson live "${live_rules}" \
+        --argjson snap_managed "${snap_managed_rules}" '
+        [
+          $live[]
+          | select(
+              (((.ref // "") | startswith("ontologiql_managed_")) | not)
+              and (((.description // "") | startswith("[ontologiql-managed:")) | not)
+            )
+        ] + $snap_managed
+      ')"
+      restored_count="$(printf '%s' "${restored_rules}" | jq 'length')"
+      echo "  restore ruleset ${phase} (${restored_count} rule(s))"
       cf_write PUT "/zones/${z_id}/rulesets/phases/${phase}/entrypoint" \
-        "$(jq -cn --argjson rules "${orig_rules}" '{rules:$rules}')" >/dev/null
-    done <<<"${phase_keys}"
+        "$(jq -cn --argjson rules "${restored_rules}" '{rules:$rules}')" >/dev/null
+    done <<<"${managed_phases}"
+
+    # Read-only comparison: list any other DNS differences since the snapshot
+    # (records added, modified, or removed externally) WITHOUT touching them!
+    live_records="$(list_zone_dns_records "${z_id}")"
+    snap_records="$(jq -c ".zones[${i}].records // []" "${ROLLBACK_FILE}")"
+    touched_ids="$(jq -cn \
+      --arg zid "${z_id}" \
+      --argjson created "${created_records_json}" \
+      --argjson modified "${modified_records_json}" \
+      --argjson deleted "${deleted_records_json}" \
+      --slurpfile recreated "${recreated_ids_file}" '
+      (
+        [$created[] | select(.zone_id == $zid) | .id]
+        + [$modified[] | select(.zone_id == $zid) | .id]
+        + [$deleted[] | select(.zone_id == $zid) | .previous.id]
+        + [($recreated[0] // [])[] | select(.zone_id == $zid) | .id]
+      ) | map(select(. != null and . != "")) | unique
+    ')"
+
+    diff_lines="$(jq -rn \
+      --argjson snap "${snap_records}" \
+      --argjson live "${live_records}" \
+      --argjson touched "${touched_ids}" '
+      def norm:
+        {type, name, content, ttl, proxied, priority, comment, tags}
+        | with_entries(select(.value != null));
+      ($touched | map({(.): true}) | add // {}) as $tmap
+      | ($snap | map({(.id): .}) | add // {}) as $smap
+      | ($live | map({(.id): .}) | add // {}) as $lmap
+      | (
+          # External additions: present in live, absent from snapshot, not created by rollback
+          [
+            $live[]
+            | select(($tmap[.id] // false) | not)
+            | select($smap[.id] == null)
+            | "  [external-added] \(.id) \(.type) \(.name) -> \(.content) (untouched)"
+          ]
+          # External modifications: present in both snapshot and live, not touched by script, payload differs
+          + [
+            $snap[]
+            | select(($tmap[.id] // false) | not)
+            | . as $s
+            | ($lmap[$s.id]) as $l
+            | select($l != null and (($s | norm) != ($l | norm)))
+            | "  [external-modified] \($s.id) \($s.type) \($s.name): snapshot=\($s.content) | live=\($l.content) (untouched)"
+          ]
+          # External removals: present in snapshot, not touched by script, absent from live
+          + [
+            $snap[]
+            | select(($tmap[.id] // false) | not)
+            | select($lmap[.id] == null)
+            | "  [external-removed] \(.id) \(.type) \(.name) -> \(.content) (untouched)"
+          ]
+        )[]
+    ')"
+
+    if [[ -n "${diff_lines}" ]]; then
+      echo "  Other DNS differences since snapshot (left untouched):"
+      printf '%s\n' "${diff_lines}"
+    else
+      echo "  No other DNS differences since snapshot."
+    fi
   done
 
   echo "Rollback complete. Verify propagation with scripts/deploy/verify-ontologiql-edge.sh."

@@ -294,6 +294,6 @@ bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
   --rollback "${DNS_SNAPSHOT}"
 ```
 
-**Expected healthy output:** Deletes newly created DNS records by exact ID, restores modified/deleted DNS records (including multi-record sets sharing the same name), and restores the snapshotted Cloudflare rulesets and TLS/SSL settings across `ontologiql.com` and `clawql.com`, ending with `Rollback complete`.
+**Expected healthy output:** Reverts only what this script changed (deletes created DNS records by exact ID, restores DNS records modified/deleted by this script, restores managed rulesets and modified TLS/SSL settings across `ontologiql.com` and `clawql.com`) and lists any unrelated external DNS differences without touching them, ending with `Rollback complete`.
 
 3. Expect propagation within one TTL window (5 minutes for DNS-only `ttl=300`, near-immediate for proxied records) and verify traffic resolves back to the previous target before closing the incident.
