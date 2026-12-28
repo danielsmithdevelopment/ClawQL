@@ -123,4 +123,48 @@ describe("POST /api/auth/session wire", () => {
     expect(Number(maxAge)).toBeGreaterThan(0);
     expect(Number(maxAge)).toBeLessThan(99999999);
   });
+
+  describe("a link that carries a stranger's sign-in", () => {
+    const signedIn = (userId: string) => {
+      const token = mintAccessTokenJwt({
+        sub: userId,
+        jti: Math.random(),
+        exp: Math.floor(Date.now() / 1000) + 600,
+      });
+      stub!.users.set(token, { id: userId, email: `${userId}@b.co` });
+      return token;
+    };
+    const cookiesAfter = (res: Response) =>
+      res.headers.getSetCookie().filter((c) => /access-token=[^;]/.test(c));
+
+    async function openLink(link: string, current?: string) {
+      const { POST } = await import("./route");
+      return POST(
+        new Request("https://cloud.ontologiql.com/api/auth/session", {
+          method: "POST",
+          headers: {
+            host: "cloud.ontologiql.com",
+            origin: "https://cloud.ontologiql.com",
+            "content-type": "application/json",
+            ...(current ? { cookie: `clawql-supabase-access-token=${current}` } : {}),
+          },
+          body: JSON.stringify({ accessToken: link }),
+        })
+      );
+    }
+
+    it("does not replace the person who is signed in", async () => {
+      const res = await openLink(signedIn("stranger"), signedIn("me"));
+      expect(res.status).toBe(409);
+      expect(cookiesAfter(res)).toEqual([]);
+    });
+
+    it("still signs in the same person, a signed-out person, and one whose sign-in ended", async () => {
+      for (const current of [signedIn("me"), undefined, "ended-token"]) {
+        const res = await openLink(signedIn("me"), current);
+        expect(res.status).toBe(200);
+        expect(cookiesAfter(res)).not.toEqual([]);
+      }
+    });
+  });
 });
