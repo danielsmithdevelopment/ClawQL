@@ -5,6 +5,7 @@ import { Geist } from "next/font/google";
 
 import { ManagedBareShell, ManagedShell } from "@/components/managed/ManagedShell";
 import { RegisterPwa } from "@/components/managed/RegisterPwa";
+import { managedPageSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
 import { MANAGED_PWA_MANIFEST_HREF } from "@/lib/managed/pwa";
@@ -80,11 +81,12 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
     // Must await: token paths hit async Supabase user lookup (runSync → AsyncFiberError).
     const layoutSession = await resolveManagedLayoutSession({ accessToken });
     if (layoutSession.kind === "session") {
+      const session = await managedPageSession(layoutSession.session);
       const pairPage = pathname === "/local-inference/pair";
       body = pairPage ? (
-        <ManagedBareShell session={layoutSession.session}>{children}</ManagedBareShell>
+        <ManagedBareShell session={session}>{children}</ManagedBareShell>
       ) : (
-        <ManagedShell session={layoutSession.session}>{children}</ManagedShell>
+        <ManagedShell session={session}>{children}</ManagedShell>
       );
     }
   }

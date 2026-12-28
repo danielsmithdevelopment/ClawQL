@@ -22,6 +22,11 @@ import { managedOrgId } from "@/lib/managed/data-source";
 import { assertConsoleDeviceSessionNotRevokedEffect } from "@/lib/managed/live/console-sessions";
 import { isProdManagedConsole } from "@/lib/managed/prod-harness-refuse";
 import { resolveManagedOrgActor } from "@/lib/managed/org-actor";
+import {
+  activeOrgMember,
+  sessionRoleFromOrgMember,
+  sessionRoleWithoutOrgRecord,
+} from "@/lib/managed/org-role";
 import { type ManagedSession, resolveManagedSessionEffect } from "@/lib/managed/session";
 
 /** Prefer Response over NextResponse so unit tests do not need the Next package. */
@@ -189,8 +194,10 @@ export async function requireManagedApiSession(req: Request): Promise<ApiSession
 
 /**
  * TEAM-14: JWT / app_metadata.org_id can outlive member removal. When the org
- * store has a record, require an **active** membership for session.userId.
- * Missing org store → allow (fixture / pre-provision paths).
+ * store has a record, require an **active** membership for session.userId, and put that
+ * member's role on the returned session. Callers must use the returned session: the one
+ * passed in still carries the role from the sign-in token.
+ * Missing org store → allow (fixture / pre-provision paths), never as admin when hosted.
  */
 export async function assertActiveOrgMembership(
   session: ManagedSession,
@@ -216,7 +223,12 @@ export async function assertActiveOrgMembership(
     };
   }
 
-  if (!org) return { ok: true, session };
+  if (!org) {
+    return {
+      ok: true,
+      session: { ...session, role: sessionRoleWithoutOrgRecord(session.role, env) },
+    };
+  }
 
   const actor = await resolveManagedOrgActor(session, env);
   const aliasMatch = org.members.some(
@@ -251,10 +263,8 @@ export async function assertActiveOrgMembership(
   }
 
   const refreshed = aliasMatch ? org : ((await getOrg(orgId, env)) ?? org);
-  const active = refreshed.members.some(
-    (m) => m.status === "active" && actor.aliases.includes(m.memberTenantId)
-  );
-  if (!active) {
+  const member = activeOrgMember(refreshed, actor.aliases);
+  if (!member) {
     return {
       ok: false,
       response: jsonResponse(
@@ -266,7 +276,20 @@ export async function assertActiveOrgMembership(
       ),
     };
   }
-  return { ok: true, session };
+  return {
+    ok: true,
+    session: { ...session, role: sessionRoleFromOrgMember(member, session.role) },
+  };
+}
+
+/**
+ * Session for rendering a page. A page never refuses (the API does), so a person whose
+ * membership cannot be confirmed sees the page as a plain member.
+ */
+export async function managedPageSession(session: ManagedSession): Promise<ManagedSession> {
+  if (session.mode !== "supabase" || !session.orgId.trim()) return session;
+  const membership = await assertActiveOrgMembership(session);
+  return membership.ok ? membership.session : { ...session, role: "Member" };
 }
 
 /**

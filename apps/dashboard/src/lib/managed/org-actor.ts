@@ -65,3 +65,44 @@ export function matchingOrgActorId(
   );
   return match ?? actor.stableId;
 }
+
+/**
+ * Resolve every stored identifier for an org member (both their `usr_*` ClawQL
+ * identity and any linked Supabase subject UUID) so runner pairing, ownership
+ * checks, and member offboarding always match regardless of which ID was recorded.
+ */
+export const resolveOrgMemberAliasesEffect = (
+  memberId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<{ readonly aliases: readonly string[]; readonly supabaseUserId: string | null }> =>
+  Effect.gen(function* () {
+    const id = memberId.trim();
+    const aliases = new Set<string>();
+    if (id) aliases.add(id);
+    let supabaseUserId: string | null = null;
+    if (!id) return { aliases: [], supabaseUserId };
+
+    const record = yield* Effect.gen(function* () {
+      const store = yield* IdentityStoreService;
+      const byUser = yield* store.getByUserId(id);
+      if (byUser) return byUser;
+      return yield* store.getByLinkedIdentity("supabase", id);
+    }).pipe(
+      Effect.provide(identityStoreLiveLayer(env)),
+      Effect.catch(() => Effect.succeed(undefined))
+    );
+
+    if (record) {
+      if (record.userId.trim()) aliases.add(record.userId.trim());
+      for (const linked of record.identities) {
+        const sub = linked.subject.trim();
+        if (!sub) continue;
+        aliases.add(sub);
+        if (linked.provider === "supabase" && !supabaseUserId) {
+          supabaseUserId = sub;
+        }
+      }
+    }
+
+    return { aliases: [...aliases], supabaseUserId };
+  });

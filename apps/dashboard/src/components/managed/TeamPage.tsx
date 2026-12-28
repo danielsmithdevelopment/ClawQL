@@ -200,11 +200,15 @@ export function TeamPage() {
     setInviteError(null);
     setInviteNotice(null);
     try {
-      await changeManagedTeamMemberRole({
+      const changed = await changeManagedTeamMemberRole({
         memberTenantId: person.id,
         role: manageRole,
       });
-      setInviteNotice(`Updated role for ${person.email}.`);
+      setInviteNotice(
+        changed.identitySync === "failed"
+          ? `Updated role for ${person.email}. The new role applies now, but our sign-in service did not record it. Save the role again later to retry.`
+          : `Updated role for ${person.email}.`
+      );
       setManagePersonId(null);
       reload();
     } catch (err) {

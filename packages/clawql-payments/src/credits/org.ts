@@ -46,6 +46,8 @@ export type OrgMembership = {
   allocationRoleId: OrgRoleId;
   /** Capability role within the org. */
   orgRole: OrgMemberRole;
+  /** Set when an admin chose this role. From then on no outside role claim is honored. */
+  roleChangedAt?: string;
   status: "active" | "suspended" | "left";
   displayName?: string;
   /** Work email used for SSO / invites (must match allowedEmailDomains when set). */
@@ -1467,6 +1469,7 @@ async function changeOrgMemberRoleImpl(
 
     member.orgRole = newRole;
     org.updatedAt = new Date().toISOString();
+    member.roleChangedAt = org.updatedAt;
     file.orgs[key] = org;
     return {
       org,
