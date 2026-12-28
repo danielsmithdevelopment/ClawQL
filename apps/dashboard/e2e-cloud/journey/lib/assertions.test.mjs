@@ -25,6 +25,7 @@ import {
   isRealDocx,
   localOnlyChatAccepted,
   localOnlyPrompt,
+  mcpSessionsShared,
   memberRemovalVerified,
   networkCutTurnVerified,
   ordinaryMemberRestrictionsVerified,
@@ -501,6 +502,29 @@ describe("T22 review assertions", () => {
       check([...before, asked, { role: "agent", text: "Starting. Starting. Finished." }]),
       false
     );
+  });
+
+  it("step 20 needs a working session on both gateways and refusals for everyone else", () => {
+    const gateways = ["gateway:8080", "gateway-2:8080"];
+    const calls = (status, extra = {}) =>
+      gateways.map((upstream) => ({ upstream, status, ...extra }));
+    const good = {
+      gateways,
+      ownerCalls: calls(200),
+      strangerCalls: [...calls(403, { who: "colleague" }), ...calls(400, { who: "org C" })],
+      afterClose: calls(400),
+    };
+    assert.equal(mcpSessionsShared(good).ok, true);
+    for (const bad of [
+      { ownerCalls: [calls(200)[0], calls(400)[1]] },
+      { ownerCalls: [calls(200)[0], calls(200)[0]] },
+      { strangerCalls: calls(200, { who: "colleague" }) },
+      { strangerCalls: [calls(403, { who: "colleague" })[0]] },
+      { strangerCalls: [] },
+      { afterClose: calls(200) },
+    ]) {
+      assert.equal(mcpSessionsShared({ ...good, ...bad }).ok, false, JSON.stringify(bad));
+    }
   });
 
   it("step 20 verifies both console + gateway replicas served traffic and steps 1-18 passed", () => {

@@ -690,6 +690,27 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     containsPersonalOrDocText: false,
   },
   {
+    id: "state.org.mcp_sessions",
+    name: "Open MCP sessions shared by the gateways",
+    category: "auth_and_security",
+    storageKind: "clawql_state_org",
+    location: "orgs/<orgId>/Dashboard/mcp-sessions.json",
+    statePathRegexes: [/^Dashboard\/mcp-sessions\.json$/],
+    exportPolicy: "never_export",
+    privateVisibility: "not_applicable",
+    retention: "until_consumed_or_ttl",
+    retentionDescription:
+      "Hashes of the session id and its owner, the session's data labels and its last use. Dropped when the client closes the session, and on the next write after the idle limit (30 minutes by default).",
+    onOrgDelete: "delete",
+    onMemberRemoval: {
+      action: "revoke_member_credentials",
+      detail: "The removed member's API keys are revoked, so their sessions can no longer be used.",
+    },
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: false,
+    containsPersonalOrDocText: false,
+  },
+  {
     id: "state.org.agent_chat_control_results",
     name: "Encrypted single-read runner control results",
     category: "agent_chat",
