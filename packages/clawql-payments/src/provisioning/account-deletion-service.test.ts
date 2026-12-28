@@ -45,6 +45,7 @@ import {
   AccountDeletionJobStoreError,
   AccountDeletionJobStoreService,
   accountDeletionJobStoreLiveLayer,
+  emptyAccountDeletionStepsEffect,
 } from "./account-deletion-job-store.js";
 import { issuedApiKeyStoreLiveLayer, ProvisionOrgService } from "./provision-org-service.js";
 
@@ -502,6 +503,81 @@ describe("AccountDeletionService", () => {
     expect(Exit.isFailure(exit)).toBe(true);
   });
 
+  it("DEL-12: a deletion job that holds a path-escape org id is refused and touches nothing outside its folder", async () => {
+    const { userId } = await provisionUser();
+    // The home sits in its own parent, so files next to it can be watched as well.
+    const parent = await mkdtemp(join(tmpdir(), "clawql-del-escape-"));
+    process.env.CLAWQL_HOME = join(parent, "home");
+    const watched = [
+      join(parent, "victim", "keep.txt"),
+      join(parent, "home", "orgs", "sibling", "Memory", "keep.md"),
+      join(parent, "home", "agents", "registry", "keep.json"),
+      join(parent, "home", "network", "registry", "keep.json"),
+      join(parent, "home", "vault", "keep.json"),
+    ];
+    for (const file of watched) {
+      await mkdir(join(file, ".."), { recursive: true });
+      await writeFile(file, "must stay", "utf8");
+    }
+
+    const now = new Date().toISOString();
+    const escapes = [
+      "../../victim",
+      "..",
+      "../sibling",
+      "sibling/Memory",
+      "/etc",
+      "a/../../../victim",
+      join(parent, "victim"),
+    ];
+    for (const [i, orgId] of escapes.entries()) {
+      const jobId = `adj_${String(i).padStart(32, "0")}`;
+      const outcome = await runDeletion(
+        Effect.gen(function* () {
+          const jobs = yield* AccountDeletionJobStoreService;
+          yield* jobs.create({
+            jobId,
+            clawqlUserId: userId,
+            status: "pending",
+            scope: "org",
+            orgIds: [orgId],
+            leaveOrgIds: [],
+            stripeCustomerIds: [],
+            supabaseSubjects: [],
+            // Everything before the wipe is done, so the job goes straight to it.
+            steps: {
+              ...(yield* emptyAccountDeletionStepsEffect()),
+              runners: { status: "completed" },
+              oauth: { status: "completed" },
+              keys: { status: "completed" },
+              org: { status: "completed" },
+              stripe: { status: "completed" },
+            },
+            identityDeleted: false,
+            wormWritten: false,
+            createdAt: now,
+            updatedAt: now,
+          });
+          const del = yield* AccountDeletionService;
+          const result = yield* Effect.result(del.resumeDeletion(jobId));
+          return { result, job: yield* jobs.get(jobId) };
+        })
+      );
+      expect(outcome.result._tag, orgId).toBe("Failure");
+      const failure = (outcome.result as { failure: { reason: string } }).failure;
+      expect(failure.reason, orgId).toMatch(/orgId must|org id/i);
+      expect(outcome.job, orgId).toMatchObject({
+        status: "failed",
+        wormWritten: false,
+        steps: { vault: { status: "failed" } },
+      });
+      for (const file of watched) {
+        expect(await readFile(file, "utf8"), `${orgId} -> ${file}`).toBe("must stay");
+      }
+    }
+    await rm(parent, { recursive: true, force: true });
+  });
+
   it("after org delete, no org id remains under CLAWQL_HOME (except retained WORM/job metadata)", async () => {
     process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
     const { userId, orgId } = await provisionUser();
@@ -928,6 +1004,18 @@ describe("AccountDeletionService", () => {
     expect(ok.purgedCount).toBeGreaterThanOrEqual(6);
     expect(calls[0]?.subject).toBe("$JS.API.STREAM.PURGE.CLAWQL_EVENTS");
     expect(calls.some((c) => c.filter === "clawql.events.*.org_nats_1")).toBe(true);
+
+    // The filters must match the subjects the gateway really uses, and only for this org.
+    const matched = (subject: string) =>
+      calls.some(({ filter }) =>
+        new RegExp(
+          `^${filter.replaceAll(".", "\\.").replaceAll("*", "[^.]+").replace(/>$/, ".+")}$`
+        ).test(subject)
+      );
+    for (const event of ["notification.sent", "document.processed", "stream.changed"]) {
+      expect(matched(`clawql.events.${event}.org_nats_1`), event).toBe(true);
+      expect(matched(`clawql.events.${event}.org_nats_10`), event).toBe(false);
+    }
 
     const unavailable = await Effect.runPromise(
       purgeNatsOrgEventsBestEffortEffect({

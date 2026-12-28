@@ -54,6 +54,7 @@ import {
 import {
   AccountDeletionService,
   ProvisionOrgService,
+  purgeNatsOrgEventsBestEffortEffect,
 } from "clawql-payments";
 import { runPaymentsEffect } from "clawql-payments/plugin";
 import { Effect } from "effect";
@@ -1696,9 +1697,17 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
         }
       }
 
-      // Subject-filtered purge for Org A removes 100% of Org A events while preserving Org B!
-      const purgedCount = natsStream.purgeByFilter(`clawql.events.*.*.${orgA}`);
-      expect(purgedCount).toBe(1);
+      // The filters the deletion job uses remove every Org A event and keep Org B's.
+      const purge = await Effect.runPromise(
+        purgeNatsOrgEventsBestEffortEffect({
+          orgId: orgA,
+          requestPurge: async (_subject, { filter }) => ({
+            success: true,
+            purged: natsStream.purgeByFilter(filter),
+          }),
+        })
+      );
+      expect(purge).toMatchObject({ status: "purged", purgedCount: 1 });
       const remainingNats = natsStream.listMessages();
       expect(remainingNats.some((m) => m.subject.includes(orgA) || m.payload.includes(orgA))).toBe(
         false

@@ -98,7 +98,7 @@ export type NatsOrgPurgeResult = {
  * Best-effort JetStream purge of an erased organization's subjects in
  * `CLAWQL_EVENTS` via `$JS.API.STREAM.PURGE.<stream>` (T35 step 9).
  *
- * When `CLAWQL_NATS_URL` is unset, returns `status: "skipped"`.
+ * When `NATS_URL` and `CLAWQL_NATS_URL` are unset, returns `status: "skipped"`.
  * When NATS or the stream is unreachable, returns `status: "unavailable"` with
  * an accurate 7-day retention disclosure warning instead of blocking deletion.
  */
@@ -114,11 +114,16 @@ export const purgeNatsOrgEventsBestEffortEffect = (input: {
     const env = input.env ?? process.env;
     const stream = env.CLAWQL_EVENTS_NATS_STREAM?.trim() || "CLAWQL_EVENTS";
     const root = env.CLAWQL_EVENTS_NATS_ROOT?.trim() || "clawql.events";
-    const url = env.CLAWQL_NATS_URL?.trim();
+    // Same order as the publisher in `src/mcp/mcp-events-jetstream.ts`.
+    const url = env.NATS_URL?.trim() || env.CLAWQL_NATS_URL?.trim();
     const orgId = input.orgId.trim();
     const orgLower = orgId.toLowerCase();
+    // Subjects are `<root>.<event name>.<org>`, and event names have two parts, for example
+    // `notification.sent`. A `*` matches one part only.
     const filters = Array.from(
       new Set([
+        `${root}.*.*.${orgId}`,
+        `${root}.*.*.${orgLower}`,
         `${root}.*.${orgId}`,
         `${root}.*.${orgLower}`,
         `${root}.${orgId}.>`,
@@ -149,8 +154,20 @@ export const purgeNatsOrgEventsBestEffortEffect = (input: {
       }
 
       const nats = await import("nats");
+      const user = env.CLAWQL_NATS_USER?.trim();
+      const pass = env.CLAWQL_NATS_PASS?.trim();
+      const token = env.CLAWQL_NATS_TOKEN?.trim();
+      const credsFile = env.CLAWQL_NATS_CREDS_FILE?.trim();
       const nc = await nats.connect({
         servers: url!,
+        ...(user && pass
+          ? { user, pass }
+          : token
+            ? { token }
+            : credsFile
+              ? { authenticator: nats.credsAuthenticator(await readFile(credsFile)) }
+              : {}),
+        ...(/^(tls|wss):/.test(url!) ? { tls: {} } : {}),
         timeout: 5_000,
         maxReconnectAttempts: 0,
       });
