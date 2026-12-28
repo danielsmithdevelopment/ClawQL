@@ -785,6 +785,12 @@ export const removeManagedTeamMemberEffect = (input: {
       try: () => getOrg(input.orgId, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    // Fail closed BEFORE removing the member if identity aliases cannot be read,
+    // so credentials/runners/sessions under a linked alias can never stay active silently.
+    const { aliases: memberAliases, supabaseUserId } = yield* resolveOrgMemberAliasesEffect(
+      memberTenantId,
+      env
+    ).pipe(Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`)));
     const { listPrivateNoteMetaForAdmin } = yield* Effect.promise(
       () => import("clawql-memory/visibility/admin-private")
     );
@@ -792,15 +798,19 @@ export const removeManagedTeamMemberEffect = (input: {
       () => import("@/lib/managed/live/memory-vault")
     );
     const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env });
-    // Items carry the id the person signs in with, which is not always the id on the org record.
-    const owner = yield* resolveOrgMemberAliasesEffect(memberTenantId, env);
-    const privateItems = yield* Effect.tryPromise({
-      try: async () =>
-        (await listPrivateNoteMetaForAdmin({ memoryRoot })).filter(
-          (item) => item.ownerUserId !== null && owner.aliases.includes(item.ownerUserId)
+    const privateItemsNested = yield* Effect.tryPromise({
+      try: () =>
+        Promise.all(
+          memberAliases.map((aliasId) =>
+            listPrivateNoteMetaForAdmin({
+              memoryRoot,
+              ownerUserId: aliasId,
+            })
+          )
         ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    const privateItems = privateItemsNested.flat();
     if (
       privateItems.length > 0 &&
       input.privateItems !== "delete" &&
@@ -811,7 +821,7 @@ export const removeManagedTeamMemberEffect = (input: {
     if (input.privateItems === "transfer") {
       const to = memberTenantIdFromPersonId(input.transferToUserId ?? "");
       if (!to) return yield* Effect.fail(new Error("transfer_target_required"));
-      if (to === memberTenantId) {
+      if (memberAliases.includes(to)) {
         return yield* Effect.fail(new Error("transfer_target_invalid"));
       }
       const target = current?.members.find((m) => m.memberTenantId === to && m.status === "active");
@@ -826,11 +836,6 @@ export const removeManagedTeamMemberEffect = (input: {
       },
       env
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
-
-    const { aliases: memberAliases, supabaseUserId } = yield* resolveOrgMemberAliasesEffect(
-      memberTenantId,
-      env
-    );
 
     if (
       privateItems.length > 0 ||
@@ -883,7 +888,7 @@ export const removeManagedTeamMemberEffect = (input: {
 
     const runnerRevoke: RunnerRevokeResult = yield* revokeRunnersForUserEffect({
       orgId: input.orgId,
-      ownerUserId: memberTenantId,
+      ownerUserIds: memberAliases,
       env,
     }).pipe(
       Effect.map((revoked) => ({ status: "ok" as const, revoked })),
