@@ -56,6 +56,7 @@ import {
   type AccountDeletionStepState,
 } from "./account-deletion-job-store.js";
 import {
+  discoverOrgRunnersForDeletionEffect,
   resolveOrgComputerWipeStatusesEffect,
   revokeOrgUpstreamOAuthTokensBestEffortEffect,
   scheduleAndRevokeOrgRunnersEffect,
@@ -824,23 +825,75 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             );
           }
           const runnerEnv = env ?? process.env;
+          const previouslySaved = job.steps.runners.scheduledComputers ?? [];
+
+          // Phase 1 (#1961 follow-up): discover all paired computers across job.orgIds
+          // and persist the merged list onto the deletion job STRICTLY BEFORE writing
+          // pending wipes or revoking runners. If the server crashes after revoking
+          // computers and before marking the step complete, retry reads this persisted
+          // list instead of finding 0 non-revoked runners.
+          const discoveredByOrg = new Map<string, readonly ScheduledComputerWipe[]>();
+          const mergedDiscovered: ScheduledComputerWipe[] = [];
+          for (const orgId of job.orgIds) {
+            const existingForOrg = previouslySaved.filter(
+              (c) => !c.orgId || c.orgId === orgId || job.orgIds.length === 1
+            );
+            const discovered = yield* Effect.result(
+              discoverOrgRunnersForDeletionEffect({
+                orgId,
+                existing: existingForOrg,
+                env: runnerEnv,
+              })
+            );
+            if (discovered._tag === "Failure") {
+              const reason =
+                discovered.failure instanceof Error
+                  ? discovered.failure.message
+                  : String(discovered.failure);
+              return yield* failStep(job, "runners", reason);
+            }
+            discoveredByOrg.set(orgId, discovered.success);
+            mergedDiscovered.push(...discovered.success);
+          }
+
+          let currentJob = job;
+          if (mergedDiscovered.length > 0 || previouslySaved.length > 0) {
+            const updatedAt = yield* nowIsoEffect();
+            currentJob = yield* persist({
+              ...job,
+              updatedAt,
+              steps: {
+                ...job.steps,
+                runners: {
+                  ...job.steps.runners,
+                  scheduledComputers: mergedDiscovered,
+                },
+              },
+            });
+          }
+
+          // Phase 2: schedule pending wipes and revoke runners using the persisted list.
           let runnersRevoked = 0;
           const scheduledComputers: ScheduledComputerWipe[] = [];
-          for (const orgId of job.orgIds) {
+          for (const orgId of currentJob.orgIds) {
             const res = yield* Effect.result(
-              scheduleAndRevokeOrgRunnersEffect({ orgId, env: runnerEnv })
+              scheduleAndRevokeOrgRunnersEffect({
+                orgId,
+                prediscoveredComputers: discoveredByOrg.get(orgId) ?? [],
+                env: runnerEnv,
+              })
             );
             if (res._tag === "Failure") {
               const reason =
                 res.failure instanceof Error ? res.failure.message : String(res.failure);
-              return yield* failStep(job, "runners", reason);
+              return yield* failStep(currentJob, "runners", reason);
             }
             runnersRevoked += res.success.revokedCount;
             scheduledComputers.push(...res.success.scheduledComputers);
           }
           const completedAt = yield* nowIsoEffect();
           return yield* persist(
-            yield* patchStep(job, "runners", {
+            yield* patchStep(currentJob, "runners", {
               status: "completed",
               runnersRevoked,
               scheduledComputers,
