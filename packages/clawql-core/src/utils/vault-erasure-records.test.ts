@@ -25,7 +25,7 @@ describe("vault deletion records in files", () => {
 
   beforeEach(async () => {
     vault = await mkdtemp(join(tmpdir(), "clawql-erasure-records-"));
-    env = { PATH: process.env.PATH, CLAWQL_HOME: vault };
+    env = { PATH: process.env.PATH, CLAWQL_HOME: vault, CLAWQL_STATE_DATABASE_URL: "" };
   });
   afterEach(() => rm(vault, { recursive: true, force: true }));
 
