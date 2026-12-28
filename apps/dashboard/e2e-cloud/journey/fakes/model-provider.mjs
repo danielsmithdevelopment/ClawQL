@@ -60,8 +60,16 @@ function answerFromRequestContext(rawBody) {
     hits.push(`Local-only word: ${localOnlyMatch[0]}.`);
   }
 
-  if (hits.length > 0) return hits.join(" ");
-  return "Journey fake model answer.";
+  // The newest prompt asks for its reference back, which ties each reply to its prompt.
+  const reference = [...allText.matchAll(/\bRepeat reference (ref[a-f0-9]{12})\b/g)].at(-1)?.[1];
+  const answer = hits.length > 0 ? hits.join(" ") : "Journey fake model answer.";
+  return reference ? `${answer} ${reference}` : answer;
+}
+
+/** Real providers refuse a missing or unknown key. Every journey model key starts like this. */
+function hasJourneyKey(req) {
+  const bearer = String(req.headers.authorization ?? "").replace(/^Bearer /, "");
+  return /^sk-journey-/.test(bearer || String(req.headers["x-api-key"] ?? ""));
 }
 
 createServer(async (req, res) => {
@@ -73,9 +81,15 @@ createServer(async (req, res) => {
   const body = await readBody(req);
   await recordFake("model-provider", {
     method: req.method,
-    path: url.pathname,
+    path: `${url.pathname}${url.search}`,
     body,
   });
+  if (!hasJourneyKey(req)) {
+    json(res, 401, {
+      error: { message: "Incorrect API key provided", type: "invalid_request_error" },
+    });
+    return;
+  }
 
   if (req.method === "GET" && (url.pathname === "/v1/models" || url.pathname === "/models")) {
     json(res, 200, {
@@ -85,6 +99,10 @@ createServer(async (req, res) => {
   }
 
   if (url.pathname.includes("/messages") || url.pathname.includes("/chat/completions")) {
+    if (!body.includes('"journey-fake-model"')) {
+      json(res, 404, { error: { message: "The model does not exist", code: "model_not_found" } });
+      return;
+    }
     const streamed = body.includes('"stream":true') || body.includes('"stream": true');
     const text = answerFromRequestContext(body);
     if (streamed && url.pathname.includes("/chat/completions")) {
@@ -105,6 +123,11 @@ createServer(async (req, res) => {
       );
       res.write("data: [DONE]\n\n");
       res.end();
+      return;
+    }
+    if (streamed) {
+      // Answering a stream request with plain JSON would hide a broken stream reader.
+      json(res, 501, { error: { message: "This fake does not stream Anthropic replies" } });
       return;
     }
     if (url.pathname.includes("/messages")) {

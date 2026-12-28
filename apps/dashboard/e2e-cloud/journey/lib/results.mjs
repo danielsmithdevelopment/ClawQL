@@ -3,9 +3,10 @@ import { dirname, join } from "node:path";
 
 /** @typedef {"pass" | "fail" | "not_run"} StepStatus */
 
-export function createResults(stage) {
+export function createResults(stage, meta = {}) {
   return {
     stage,
+    ...meta,
     startedAt: new Date().toISOString(),
     finishedAt: null,
     steps: [],

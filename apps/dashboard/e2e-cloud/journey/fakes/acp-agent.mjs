@@ -53,21 +53,22 @@ function requestPermission({ prompt, toolTitle, path }) {
   });
 }
 
+/** The coding agent's own login. It is not a key that the console or the runner holds. */
+const AGENT_LOGIN = "sk-journey-coding-agent-login";
+
 async function callFakeModel(promptText) {
-  try {
-    const res = await fetch(`${modelBase}/messages`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "journey-fake-model",
-        messages: [{ role: "user", content: promptText }],
-      }),
-    });
-    const body = await res.json().catch(() => null);
-    return body?.content?.[0]?.text ?? "Journey ACP answer.";
-  } catch {
-    return "Journey ACP answer.";
-  }
+  const res = await fetch(`${modelBase}/messages`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": AGENT_LOGIN },
+    body: JSON.stringify({
+      model: "journey-fake-model",
+      messages: [{ role: "user", content: promptText }],
+    }),
+  });
+  const body = await res.json();
+  const text = body?.content?.[0]?.text;
+  if (!res.ok || !text) throw new Error(`model request failed (${res.status})`);
+  return text;
 }
 
 function extractPromptText(params) {
@@ -167,7 +168,9 @@ process.stdin.on("data", (chunk) => {
         result: { sessionId: msg.params?.sessionId ?? `acp_journey_${Date.now()}` },
       });
     } else if (msg.method === "session/prompt") {
-      void handlePrompt(msg);
+      handlePrompt(msg).catch((err) => {
+        send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(err.message) } });
+      });
     } else if (msg.method === "session/cancel") {
       send({ jsonrpc: "2.0", id: msg.id, result: {} });
     } else if (msg.id != null && pendingPermissions.has(msg.id)) {
