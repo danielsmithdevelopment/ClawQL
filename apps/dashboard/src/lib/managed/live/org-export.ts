@@ -61,7 +61,7 @@ import {
 import { PRIVATE_THREAD_FILE } from "clawql-memory/visibility/private-thread";
 import { getOrg, type OrgRecord } from "clawql-payments";
 import { Effect } from "effect";
-import { strToU8, Zip, ZipDeflate, ZipPassThrough } from "fflate";
+import { strToU8, Zip, ZipDeflate, ZipPassThrough, type ZipInputFile } from "fflate";
 
 import { sessionIsAdmin } from "@/lib/api-auth";
 import { accessTokenAuthTimeSec, recentAuthSatisfied } from "@/lib/managed/approve-webauthn";
@@ -1124,6 +1124,29 @@ function sha256FromUploadRow(row: Record<string, unknown>): string | null {
   return m?.[1] ? m[1].toLowerCase() : null;
 }
 
+/** fflate writes `flag << 1`, so this is general purpose bit 3: sizes follow the file data. */
+const ZIP_SIZES_FOLLOW_DATA_FLAG = 4;
+
+/**
+ * fflate 0.8.4 sets bit 3 in the local header but not in the central directory, and 7-Zip
+ * reports "Headers Error" for every file when the two differ. Setting it here covers both.
+ */
+function createZipEntry(entryName: string, compress: boolean): ZipDeflate | ZipPassThrough {
+  const entry = compress
+    ? new ZipDeflate(entryName, { level: 6 })
+    : new ZipPassThrough(entryName);
+  (entry as ZipInputFile).flag = ZIP_SIZES_FOLLOW_DATA_FLAG;
+  return entry;
+}
+
+/** Node cannot hold a string over about 512 MB, which bounds one text file or the file list. */
+function isStringTooLongError(cause: unknown): boolean {
+  return (
+    (cause as NodeJS.ErrnoException)?.code === "ERR_STRING_TOO_LONG" ||
+    (cause instanceof RangeError && cause.message === "Invalid string length")
+  );
+}
+
 /**
  * Streaming encrypted ZIP writer: pipes `fflate` zip chunks directly through
  * chunked authenticated AES-256-GCM into a disk `WriteStream` (`.zip.enc.tmp-*`).
@@ -1276,9 +1299,7 @@ class StreamingEncryptedZipArchive {
   ): Promise<number> {
     this.assertOpen();
     const compress = options?.compress ?? !ALREADY_COMPRESSED_EXT_RE.test(entryName);
-    const entry = compress
-      ? new ZipDeflate(entryName, { level: 6 })
-      : new ZipPassThrough(entryName);
+    const entry = createZipEntry(entryName, compress);
     this.zip.add(entry);
     const CHUNK = 64 * 1024;
     if (data.byteLength === 0) {
@@ -1306,9 +1327,7 @@ class StreamingEncryptedZipArchive {
   async addFileStream(entryName: string, absPath: string): Promise<number> {
     this.assertOpen();
     const compress = !ALREADY_COMPRESSED_EXT_RE.test(entryName);
-    const entry = compress
-      ? new ZipDeflate(entryName, { level: 6 })
-      : new ZipPassThrough(entryName);
+    const entry = createZipEntry(entryName, compress);
     this.zip.add(entry);
     let totalBytes = 0;
     const reader = createReadStream(absPath, { highWaterMark: 64 * 1024 });
@@ -2944,11 +2963,17 @@ export const runOrgExportJobEffect = (input: {
       catch: (cause) =>
         cause instanceof OrgExportError
           ? cause
-          : new OrgExportError(
-              cause instanceof Error ? cause.message : "export build failed",
-              500,
-              "export_zip_failed"
-            ),
+          : isStringTooLongError(cause)
+            ? new OrgExportError(
+                "Export failed because one text file, or the list of files, is over the 512 MB limit. No export file was saved.",
+                500,
+                "export_text_too_large"
+              )
+            : new OrgExportError(
+                cause instanceof Error ? cause.message : "export build failed",
+                500,
+                "export_zip_failed"
+              ),
     }).pipe(Effect.result);
 
     jobFinalized = true;
