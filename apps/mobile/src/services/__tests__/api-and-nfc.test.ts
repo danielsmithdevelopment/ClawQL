@@ -592,6 +592,40 @@ describe("mobile API fixture mode", () => {
     }
   });
 
+  it("keeps the console's reason when it refuses an Agent Chat request", async () => {
+    process.env.EXPO_PUBLIC_CLAWQL_FIXTURE = "0";
+    const session = { ...FIXTURE_SESSION, accessToken: "live-access-token" };
+    const refusal = "This thread stays with its provider. Choose Change agent to switch.";
+    const requests = [
+      sendAgentChatTurnEffect({
+        session,
+        sessionId: "acs_live",
+        prompt: "Carry on",
+        providerId: "cursor",
+        modelId: "composer",
+      }),
+      decideAgentChatPermissionEffect({ session, permissionId: "perm_1", decision: "allow-once" }),
+      stopAgentChatTurnEffect({ session, sessionId: "acs_live" }),
+      getAgentChatSessionEffect(session, "acs_live"),
+    ];
+    try {
+      for (const request of requests) {
+        vi.stubGlobal("fetch", async () => Response.json({ error: refusal }, { status: 400 }));
+        await expect(Effect.runPromise(request)).rejects.toMatchObject({
+          reason: refusal,
+          status: 400,
+        });
+        vi.stubGlobal("fetch", async () => new Response("<html>", { status: 502 }));
+        await expect(Effect.runPromise(request)).rejects.toMatchObject({
+          reason: "http_502",
+          status: 502,
+        });
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("parses surface deep links for inbox digest agents policies", async () => {
     const cases: Array<[string, string]> = [
       ["clawql://inbox", "/inbox"],

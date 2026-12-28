@@ -1817,6 +1817,13 @@ function normalizeMobileAgentChatSession(raw: unknown): MobileAgentChatSession |
   };
 }
 
+/** Keeps the console's own words, such as "Add your API key", so the phone can show them. */
+async function agentChatHttpError(r: Response): Promise<Error> {
+  const body = (await r.json().catch(() => null)) as { error?: unknown } | null;
+  const message = typeof body?.error === "string" ? body.error.trim() : "";
+  return Object.assign(new Error(message || `http_${r.status}`), { status: r.status });
+}
+
 export function getAgentChatSessionEffect(
   session: MobileSession,
   sessionId: string
@@ -1836,7 +1843,7 @@ export function getAgentChatSessionEffect(
           { headers: authHeaders(session) }
         );
         if (r.status === 404) return null;
-        if (!r.ok) throw Object.assign(new Error(`http_${r.status}`), { status: r.status });
+        if (!r.ok) throw await agentChatHttpError(r);
         const body = (await r.json()) as { session?: unknown };
         return normalizeMobileAgentChatSession(body.session);
       },
@@ -1876,7 +1883,7 @@ export function decideAgentChatPermissionEffect(input: {
             decision: input.decision,
           }),
         });
-        if (!r.ok) throw Object.assign(new Error(`http_${r.status}`), { status: r.status });
+        if (!r.ok) throw await agentChatHttpError(r);
         const body = (await r.json()) as { session?: unknown };
         const next = normalizeMobileAgentChatSession(body.session);
         if (!next) throw new Error("missing_session");
@@ -1933,7 +1940,7 @@ export function sendAgentChatTurnEffect(input: {
             modelId: input.modelId,
           }),
         });
-        if (!r.ok) throw Object.assign(new Error(`http_${r.status}`), { status: r.status });
+        if (!r.ok) throw await agentChatHttpError(r);
         const body = (await r.json()) as { session?: unknown };
         const next = normalizeMobileAgentChatSession(body.session);
         if (!next) throw new Error("missing_session");
@@ -1983,7 +1990,7 @@ export function stopAgentChatTurnEffect(input: {
             sessionId: input.sessionId,
           }),
         });
-        if (!r.ok) throw Object.assign(new Error(`http_${r.status}`), { status: r.status });
+        if (!r.ok) throw await agentChatHttpError(r);
         const body = (await r.json()) as { session?: unknown };
         const next = normalizeMobileAgentChatSession(body.session);
         if (!next) throw new Error("missing_session");
