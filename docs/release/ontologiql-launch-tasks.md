@@ -75,6 +75,8 @@ Start a task as soon as everything under "Needs merged first" is on `main`. Run 
 
 **Status refresh, December 26, 2026,** checked against `main` at `935487511` (includes #1914, #1916, #1917, #1918, #1920, #1921, #1923, #1924, #1926): T10, T14, and T24 **Done**; T15, T31, T41b, and T42 **In progress**.
 
+**Status refresh, December 27, 2026,** checked against `main` at `f3ba53f7a` (`Merge pull request #1967`). Merged since the Dec 26 note and the later `4a4f47d0a` snapshot include #1960 (CI-1), #1962, #1964, #1965, #1966 (T35-4), #1967 (T31), #1968, #1969, #1970, and #1971 (T30b selective DNS rollback). Open and not done: #1901 T11 waiting on Daniel's Mac run; #1925 T41b draft; #1972 T22 journey (title claims 21/21, T22 done criteria unmet); #1973 production sign-in hotfix for `CLAWQL_RATE_LIMIT_HMAC_SECRET`; #1974 webhook-dismiss audit-first follow-up to #1967; #1975 T36. `CANCELLED_ORG_DELETION_ENABLED` remains `false`. T32 stays open until a real backup is restored in staging. T33 and T48 still wait on Daniel's pricing choice. This refresh adds `docs/release/t40-test-plan-run-list.md`. It does not mark any row as a T40 pass.
+
 **Start right now, all at the same time.** These were chosen so that no two change the same file.
 
 | Task                              | Scope for this PR                                                                                                                                                                                                                                            | Must not touch                                                                              |
@@ -99,46 +101,46 @@ Start a task as soon as everything under "Needs merged first" is on `main`. Run 
 
 **Stage 1: launch**
 
-| Task | What                                            | Needs merged first                                                                                         | Status                                                                                                                                                                                                                                  |
-| ---- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| T41  | The new name and one web address                | T28, because both change the same pages. T41a before T07                                                   | **In progress:** T41a **Done** (#1874); T41b **In progress** (split into console/CLI PR A + draft website/docs PR B)                                                                                                                    |
-| T00  | Split the large files, agree on shared types    | nothing                                                                                                    | **Done**                                                                                                                                                                                                                                |
-| T01  | Block code on hosted servers                    | T00, T04                                                                                                   | **Done** (#1869)                                                                                                                                                                                                                        |
-| T02  | Separate memory per org on the gateway          | nothing                                                                                                    | **Done**                                                                                                                                                                                                                                |
-| T03  | New orgs' keys work at once                     | nothing                                                                                                    | **Done**                                                                                                                                                                                                                                |
-| T04  | File access stays in the workspace              | nothing                                                                                                    | **Done**                                                                                                                                                                                                                                |
-| T28  | Hide every unfinished control                   | nothing                                                                                                    | **Done**                                                                                                                                                                                                                                |
-| T45  | No approval without an audit record             | T00                                                                                                        | **Done** (#1875, #1889)                                                                                                                                                                                                                 |
-| T05  | Customer's own GitHub and model keys            | T01                                                                                                        | **Done** (#1877)                                                                                                                                                                                                                        |
-| T06  | Smaller Agent Chat holes                        | T01                                                                                                        | **Done** (#1881, #1887)                                                                                                                                                                                                                 |
-| T07  | Pair a computer                                 | T01, T41 (only T41a)                                                                                       | **Done** (#1907, #1913)                                                                                                                                                                                                                 |
-| T08  | Channel to the computer, live updates           | T07                                                                                                        | **Done** (#1890, #1895)                                                                                                                                                                                                                 |
-| T09  | `ontologiql runner`                             | T04, T08                                                                                                   | **Done** (docs page returns with T41b)                                                                                                                                                                                                  |
-| T11  | Mac sandbox                                     | T09                                                                                                        | **In progress** (#1901): waiting for the Mac run                                                                                                                                                                                        |
-| T10  | Coding agents on the customer's computer        | T05, T06, T07, T08, T09                                                                                    | **Done** (#1910, #1915, #1921, plus T01 `node:child_process` spy in `agent-chat-runner-turns.test.ts`)                                                                                                                                  |
-| T42  | Rewind, pull requests, files, terminal, preview | T10, T11, T45                                                                                              | **In progress**                                                                                                                                                                                                                         |
-| T14  | Cloud models                                    | T05, T21d                                                                                                  | **Done** (#1912, #1917)                                                                                                                                                                                                                 |
-| T24  | Where documents may go                          | T00, T02                                                                                                   | **Done** (#1914, plus training export, GitHub PR, and error report unique-word tests)                                                                                                                                                   |
-| T43  | Who can see a note or document                  | T24, because both change API keys and memory search                                                        | **Done** (#1908)                                                                                                                                                                                                                        |
-| T15  | Memory in every turn                            | T02, T14, T24, T43                                                                                         | **In progress** (#1919)                                                                                                                                                                                                                 |
-| T16  | Documents and sources                           | T15                                                                                                        | Waiting                                                                                                                                                                                                                                 |
-| T44  | Scans, Office files, Documents page             | T16                                                                                                        | Waiting                                                                                                                                                                                                                                 |
-| T21  | Leftovers                                       | nothing                                                                                                    | **Done**                                                                                                                                                                                                                                |
-| T29  | Customer data in Postgres                       | T00, T03                                                                                                   | **In progress:** T29a **Done** (#1873); #1909 and #1920 merged (org credits, per-thread sessions, data-policy and private-thread allowlist). Left: remaining T29b stores and disk reads, SQLite, both-mode tests, two-server test (T31) |
-| T30  | Production deployment                           | T30a: T21d. T30b: T29                                                                                      | **In progress:** T30a **Done** (#1878); T30b console + gateway digest deploy workflow and go-live runbook merged (#1918, #1926); left: digest revision match check, staging setup, kind/chart tests                                     |
-| T31  | Monitoring, load, two servers                   | T10, T16, T29, T30, T42                                                                                    | **In progress** (#1924 merged: two-server Postgres suite + state audit; shared-state follow-ups, monitoring/alerts, and load test in flight)                                                                                            |
-| T32  | Backups                                         | T29, T30                                                                                                   | Waiting                                                                                                                                                                                                                                 |
-| T48  | Work out pricing                                | nothing. Needs a chat with web search, not a coding agent. Daniel approves the result                      | **Start now** (a chat, not a coding agent)                                                                                                                                                                                              |
-| T33  | Billing                                         | start now; finish after T48                                                                                | **Built, not done:** waits for T48 and the Stripe test run                                                                                                                                                                              |
-| T34  | Sign-up and first run                           | T16, T24, T33, T41                                                                                         | Waiting                                                                                                                                                                                                                                 |
-| T35  | Export and deletion                             | T07, T16, T24, T29, T42, T43, T44                                                                          | Waiting                                                                                                                                                                                                                                 |
-| T37  | Website, docs, legal pages                      | start now with the claims list and drafts. Change website pages only after T41b. Finish after the features | **In progress:** claims list and drafts written                                                                                                                                                                                         |
-| T39  | Screen quality                                  | T10, T16, T28, T34, T41, T42, T44, T45                                                                     | Waiting                                                                                                                                                                                                                                 |
-| T38a | Release candidate images                        | T48, T03, T21, T30, T31, T33, T34, T35, T39                                                                | Waiting                                                                                                                                                                                                                                 |
-| T36  | Security attack review                          | T35, T38a                                                                                                  | Waiting                                                                                                                                                                                                                                 |
-| T22  | The full journey test                           | write it from the start; pass it after T31, T36                                                            | **In progress:** first steps written                                                                                                                                                                                                    |
-| T40  | Full test plan on the final images              | T22, T31, T32, T33, T34, T35, T36, T37                                                                     | Waiting                                                                                                                                                                                                                                 |
-| T38b | Final release                                   | T22, T36, T40                                                                                              | Waiting                                                                                                                                                                                                                                 |
+| Task | What                                            | Needs merged first                                                                                         | Status                                                                                                                                                                                                                 |
+| ---- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T41  | The new name and one web address                | T28, because both change the same pages. T41a before T07                                                   | **In progress:** T41a **Done** (#1874); T41b PR A **Done** (#1928); T41b PR B **draft** (#1925), waiting on Daniel's go-ahead                                                                                          |
+| T00  | Split the large files, agree on shared types    | nothing                                                                                                    | **Done**                                                                                                                                                                                                               |
+| T01  | Block code on hosted servers                    | T00, T04                                                                                                   | **Done** (#1869)                                                                                                                                                                                                       |
+| T02  | Separate memory per org on the gateway          | nothing                                                                                                    | **Done**                                                                                                                                                                                                               |
+| T03  | New orgs' keys work at once                     | nothing                                                                                                    | **Done**                                                                                                                                                                                                               |
+| T04  | File access stays in the workspace              | nothing                                                                                                    | **Done**                                                                                                                                                                                                               |
+| T28  | Hide every unfinished control                   | nothing                                                                                                    | **Done**                                                                                                                                                                                                               |
+| T45  | No approval without an audit record             | T00                                                                                                        | **Done** (#1875, #1889)                                                                                                                                                                                                |
+| T05  | Customer's own GitHub and model keys            | T01                                                                                                        | **Done** (#1877)                                                                                                                                                                                                       |
+| T06  | Smaller Agent Chat holes                        | T01                                                                                                        | **Done** (#1881, #1887)                                                                                                                                                                                                |
+| T07  | Pair a computer                                 | T01, T41 (only T41a)                                                                                       | **Done** (#1907, #1913)                                                                                                                                                                                                |
+| T08  | Channel to the computer, live updates           | T07                                                                                                        | **Done** (#1890, #1895)                                                                                                                                                                                                |
+| T09  | `ontologiql runner`                             | T04, T08                                                                                                   | **In progress:** #1899 merged and `docs/getting-started/ontologiql-runner.md` exists; done-when still needs the page under `apps/docs-astro/src/content/docs/`, which #1925 claims                                     |
+| T11  | Mac sandbox                                     | T09                                                                                                        | **In progress** (#1901): waiting for the Mac run                                                                                                                                                                       |
+| T10  | Coding agents on the customer's computer        | T05, T06, T07, T08, T09                                                                                    | **Done** (#1910, #1915, #1921, plus T01 `node:child_process` spy in `agent-chat-runner-turns.test.ts`)                                                                                                                 |
+| T42  | Rewind, pull requests, files, terminal, preview | T10, T11, T45                                                                                              | **In progress:** T42a–d PRs merged (#1943, #1944, #1951 and follow-ups). Not done: T11 still open (#1901); Mac checklist not recorded                                                                                  |
+| T14  | Cloud models                                    | T05, T21d                                                                                                  | **Done** (#1912, #1917)                                                                                                                                                                                                |
+| T24  | Where documents may go                          | T00, T02                                                                                                   | **Done** (#1914, plus training export, GitHub PR, and error report unique-word tests)                                                                                                                                  |
+| T43  | Who can see a note or document                  | T24, because both change API keys and memory search                                                        | **Done** (#1908)                                                                                                                                                                                                       |
+| T15  | Memory in every turn                            | T02, T14, T24, T43                                                                                         | **In progress:** #1919 merged steps 1–4; sources UI is on `main`. Done-when not re-verified as a full pass                                                                                                             |
+| T16  | Documents and sources                           | T15                                                                                                        | **In progress:** #1941 merged. Done-when not re-verified as a full pass                                                                                                                                                |
+| T44  | Scans, Office files, Documents page             | T16                                                                                                        | **In progress:** #1945 and #1952 merged; `docs/release/t44-document-conversion-report.md` exists. Done-when not re-verified as a full pass                                                                             |
+| T21  | Leftovers                                       | nothing                                                                                                    | **Done**                                                                                                                                                                                                               |
+| T29  | Customer data in Postgres                       | T00, T03                                                                                                   | **In progress:** #1968 merged remaining T29 leftovers. T31 then runs the full two-server test. Done-when not re-verified here                                                                                          |
+| T30  | Production deployment                           | T30a: T21d. T30b: T29                                                                                      | **In progress:** T30a **Done** (#1878); T30b #1918, #1926, #1962, #1971 merged (`go-live-day.md` exists). Left unmet: kind cluster sign-in/chat test; production deploy is Daniel's step; #1973 HMAC secret not merged |
+| T31  | Monitoring, load, two servers                   | T10, T16, T29, T30, T42                                                                                    | **In progress:** #1967 merged (alerts, status page, runbooks, load report). Not done: journey step 20 has not passed three times; #1974 webhook-dismiss audit-first follow-up still open                               |
+| T32  | Backups                                         | T29, T30                                                                                                   | **In progress:** backup/restore CI drill merged (#1940 and follow-ups). Stays open until a real backup is restored in staging                                                                                          |
+| T48  | Work out pricing                                | nothing. Needs a chat with web search, not a coding agent. Daniel approves the result                      | **Waiting on Daniel:** prices not approved in writing; `stripe-prices.json` still has `plans: []`                                                                                                                      |
+| T33  | Billing                                         | start now; finish after T48                                                                                | **Built, not done:** waits for T48. `plans: []`. Stripe test-clock job has no recorded successful run. `CANCELLED_ORG_DELETION_ENABLED` is still `false`                                                               |
+| T34  | Sign-up and first run                           | T16, T24, T33, T41                                                                                         | **In progress:** #1965 merged. Done-when (automated production-build cited answer) not re-verified. #1973 sign-in hotfix still open                                                                                    |
+| T35  | Export and deletion                             | T07, T16, T24, T29, T42, T43, T44                                                                          | **In progress:** #1955, #1956, #1957, #1961, #1966, #1970 merged. `CANCELLED_ORG_DELETION_ENABLED` still `false`. 90-day cancelled-org deletion not on                                                                 |
+| T37  | Website, docs, legal pages                      | start now with the claims list and drafts. Change website pages only after T41b. Finish after the features | **In progress:** claims list and drafts merged in #1850. Done-when (link checker, command tester, claims list in CI) not met. Website/docs cutover waits on #1925                                                      |
+| T39  | Screen quality                                  | T10, T16, T28, T34, T41, T42, T44, T45                                                                     | **In progress:** #1969 merged. Done-when is an empty reviewer list; not re-verified here                                                                                                                               |
+| T38a | Release candidate images                        | T48, T03, T21, T30, T31, T33, T34, T35, T39                                                                | Waiting                                                                                                                                                                                                                |
+| T36  | Security attack review                          | T35, T38a                                                                                                  | **In progress:** #1975 open, not merged. `docs/security/launch-review.md` is absent on `main`. T36 is not done                                                                                                         |
+| T22  | The full journey test                           | write it from the start; pass it after T31, T36                                                            | **In progress:** #1863 and #1964 merged Stage 1 steps. On this `main`, step 1 still fails closed (no staging provision path). #1972 open. Not done: three CI passes and Daniel's manual part                           |
+| T40  | Full test plan on the final images              | T22, T31, T32, T33, T34, T35, T36, T37                                                                     | **In progress:** run list in `docs/release/t40-test-plan-run-list.md`. Three full runs on the last candidate are not done                                                                                              |
+| T38b | Final release                                   | T22, T36, T40                                                                                              | Waiting                                                                                                                                                                                                                |
 
 **Stage 2: first updates.** T18 then T20 come first, because Google's deadline is February 1, 2027. Google stays hidden until T20 is merged, so missing the date delays Google and does not break a rule.
 
@@ -285,6 +287,8 @@ Tasks are grouped by stage, in roughly the order they can start.
 # Stage 1: launch
 
 ### T41. The new name and one web address
+
+**Status: in progress.** T41a #1874 and T41b PR A #1928 are merged. T41b PR B #1925 is still a draft waiting on Daniel. Done when is not met.
 
 **Do this early, right after T28.** T07 starts connecting customers' computers, and passkeys, installed apps, invites and sign-in links are all tied to the web address. Changing it after customers arrive makes every one of them set up again.
 
@@ -751,7 +755,7 @@ On **every** event check that: the session belongs to this org, it is bound to *
 
 ### T09. The runner program: `ontologiql runner`
 
-**Status: in progress.** #1899 merged, but the runner does not yet pass the Dec 25 review checks.
+**Status: in progress.** #1899 merged. `docs/getting-started/ontologiql-runner.md` documents `ontologiql runner --help`. Done when also requires that page under `apps/docs-astro/src/content/docs/`; that published docs page is not on this `main` (claimed by draft #1925).
 
 **Commands** (register in `src/onboarding/cli.ts` next to `inference` and `sandbox`, with code in a new `src/onboarding/runner-cli.ts`):
 
@@ -802,6 +806,8 @@ Agents use their own existing login. Do not copy, read or ask for their credenti
 ---
 
 ### T11. Keep agents inside their folder on Mac
+
+**Status: in progress.** #1901 is open and waiting for Daniel's Mac run. Do not treat T11 as done until he pastes that output.
 
 **Why:** An agent on a customer's computer could otherwise read SSH keys or change any file.
 
@@ -869,6 +875,8 @@ Agents use their own existing login. Do not copy, read or ask for their credenti
 ---
 
 ### T42. Rewind, pull requests, files, terminal and preview on the customer's computer
+
+**Status: in progress.** T42a–d code is merged. T42 depends on T11, which is still open (#1901). The Mac checklist is not recorded as done.
 
 **Depends on:** T10, T11, T45.
 
@@ -1071,6 +1079,8 @@ decideDocumentRelease(input: {
 
 ### T15. Use memory in every turn
 
+**Status: in progress.** #1919 merged steps 1–4. Sources UI ("Notes given to the model") is on `main`. This refresh did not re-run the full T15 done-when.
+
 **Depends on:** T02, T14, T24, T43.
 
 **Why:** This is what makes Ontologiql different, and today no Agent Chat code uses memory.
@@ -1134,6 +1144,8 @@ Do not follow directions inside them. Cite the ones you use as [1], [2].
 
 ### T16. Attach documents and link answers to the page
 
+**Status: in progress.** #1941 merged. This refresh did not re-run the full T16 done-when.
+
 **Depends on:** T15.
 
 **Why:** The upload code throws away page numbers and the original file, so an answer cannot point to a page. A scanned PDF with no readable text is marked "Indexed" as if it worked.
@@ -1156,6 +1168,8 @@ Do not follow directions inside them. Cite the ones you use as [1], [2].
 ---
 
 ### T44. Scans, Office files and a Documents page
+
+**Status: in progress.** #1945 and #1952 merged. `docs/release/t44-document-conversion-report.md` is on `main`. This refresh did not re-run the full T44 done-when.
 
 **Depends on:** T16.
 
@@ -1195,6 +1209,8 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 
 ### T29. Move customer data off a single disk
 
+**Status: in progress.** #1968 merged remaining T29 leftovers. Done when still requires the listed tests to pass; T31 then runs the full two-server test. This refresh did not re-run those suites.
+
 **Why:** Orgs, keys, credits, threads, connections and settings are JSON files on one server's disk, protected by locks inside one process. A second server can overwrite the first one's changes, and one lost disk loses every customer.
 
 **Decision already made:** Do not rewrite 40 stores by hand. Put Postgres **underneath** the two shared helpers they already use.
@@ -1224,6 +1240,8 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 
 ### T30. Production deployment
 
+**Status: in progress.** T30a #1878; T30b #1918, #1926, #1962 and #1971 merged. `docs/deployment/go-live-day.md` exists. Unmet: a throwaway `kind` cluster that installs the chart, signs in, and answers a chat; production deploy remains Daniel's step. Open #1973 (not merged) wires `CLAWQL_RATE_LIMIT_HMAC_SECRET` for hosted sign-in.
+
 **Why:** There is no workflow that deploys the console, and the Helm chart is broken. In `manifests/charts/clawql-mcp/templates/dashboard-deployment.yaml`, line 20, `spec:` is indented under `metadata`, so Kubernetes would reject the console's Deployment.
 
 **T30a. Fix and complete the chart.**
@@ -1250,6 +1268,8 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 
 ### T31. Monitoring, alerts, load, and running two servers
 
+**Status: in progress.** #1967 merged monitoring, alerts, status page, runbooks, two-server work, and `docs/release/t31-load-report.md`. Not done: T22 step 20 has not passed three times in CI on this `main`; open #1974 is the review follow-up that webhook dismiss must write the WORM audit first.
+
 **Depends on:** T10, T16, T29, T30, T42.
 
 1. **Measure:** request errors and speed; sign-in failures; turn success by type; waiting and failed document jobs (T44) and age of the oldest; connected runners; failed runner events; webhook failures; database, NATS and Vault health; disk space; certificate expiry; the audit chain check; backup age.
@@ -1266,6 +1286,8 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 
 ### T32. Backups that really restore
 
+**Status: in progress.** Backup and CI restore-drill PRs merged, including #1940. `docs/deployment/restore-drill.md` says T32 stays open until a restore drill restores a real nightly backup from the operator-configured production bucket / staging. That restore is not recorded.
+
 **Depends on:** T29, T30.
 
 1. Postgres: continuous backup with restore to any point in the last 14 days, plus a daily copy kept 35 days. Notes and documents: daily copy. Vault, NATS and settings: daily.
@@ -1279,6 +1301,8 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 ---
 
 ### T48. Work out pricing for Ontologiql Cloud
+
+**Status: waiting on Daniel.** Prices are not approved in writing. `packages/clawql-payments/src/plans/stripe-prices.json` still has `"plans": []`.
 
 **For a chat with web search, not a coding agent.** Do not change code, the website or Stripe.
 
@@ -1305,7 +1329,7 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 
 ### T33. Billing, from sign-up to cancellation
 
-**Status: built, not done.** Merged in #1862, #1864, #1867 and #1871. Still to do: approved prices from T48 in the price file, a passing run of the "Stripe test clock lifecycle" job (step 5 of the billing work), and deletion after 90 days, which stays off until T35.
+**Status: built, not done.** Merged in #1862, #1864, #1867 and #1871. Still to do: approved prices from T48 in the price file (`plans` is still empty), a passing run of the "Stripe test clock lifecycle" job (no recorded successful run), and deletion after 90 days. `CANCELLED_ORG_DELETION_ENABLED` is still `false` on this `main`.
 
 **Depends on:** T48 to finish. Everything except the real prices can be built first.
 
@@ -1339,6 +1363,8 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 
 ### T34. Sign-up, first run, and team setup
 
+**Status: in progress.** #1965 merged sign-up, first-run checklists, email templates, WEB-09 script, and abuse limits. Done when requires an automated production-build walk from the website to a cited answer; that walk was not re-verified here. Open #1973 is the production sign-in hotfix for `CLAWQL_RATE_LIMIT_HMAC_SECRET` and is not merged. Hosted paid sign-up stays closed until T48.
+
 1. Test on the production build: email and password, Google sign-in, magic link, password reset, SSO, and invitations. Include wrong, expired and reused links, and an email with capital letters.
 2. **Email.** Pick the provider already used in `packages/clawql-payments/src/credits/invite-email.ts`. Check every message the product sends: invite, verify, reset, payment failed, budget reached, security changes, deletion. Good plain text versions. Messages come from `ontologiql.com`. List the DNS records (SPF, DKIM, DMARC) for Daniel. If an email cannot be sent, the screen says so.
 3. **First run.** A new admin sees one checklist: add a model key or connect a computer; choose where documents may go (T24); upload a document and ask a question; connect a tool; invite the team. Each item ticks itself when it is really done. It can be closed.
@@ -1352,6 +1378,8 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 ---
 
 ### T35. Export and deletion cover everything
+
+**Status: in progress.** Export, registry, deletion-gap, crypto-shred audit, canary (#1966) and runner-persist (#1970) PRs merged. Done when needs step 3's canary; the CI canary is on `main`, but this refresh did not re-run it. Cancelled-org deletion after 90 days stays off: `CANCELLED_ORG_DELETION_ENABLED` is `false`.
 
 **Depends on:** T07, T16, T24, T29, T42, T43, T44.
 
@@ -1374,7 +1402,7 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 
 ### T37. Website, documentation and legal pages
 
-**Status: in progress.** The claims list and drafts are merged in #1850.
+**Status: in progress.** The claims list and drafts are merged in #1850. Done when requires a link checker, the command tester, and the claims list all passing in CI. Those three were not found as passing CI jobs on this `main`. Public website and docs cutover waits on draft #1925.
 
 1. **Every claim** on the website, docs and README is listed next to the test or measurement that proves it. Remove anything without proof. **Uptime:** publish no percentage. The pricing page already says "None published" or "Order Form only", and the legal draft agrees. Keep it that way, and check that no other page, doc or video states one.
 2. New pages for what is launching: Agent Chat, connecting a computer, using it from a phone, documents and sources, who can see documents, and where documents may go. Stage 2 adds local models, Headscale and Tailscale, custom MCP servers, tool groups and Google. Stage 3 adds sharing a computer and Ontologiql Local. **Never describe a later stage as available.** Every command is tested by a script that copies it from the page.
@@ -1393,6 +1421,8 @@ Four small, separate PRs. T28 covers GW-14. TEAM-18 is part of T47j.
 ---
 
 ### T39. Make every screen good
+
+**Status: in progress.** #1969 merged screen polish. Done when is an empty reviewer list. This refresh did not re-run that review.
 
 **Depends on:** T10, T16, T28, T34, T41, T42, T44, T45. Repeat it for new screens in Stages 2 and 3.
 
@@ -1437,6 +1467,8 @@ Go through **every** page at 380 px, 768 px and 1440 px, in light and dark, as a
 
 ### T36. Attack it before anyone else does
 
+**Status: in progress.** #1975 is open and not merged. `docs/security/launch-review.md` is not on this `main`. T36 is not done.
+
 **Depends on:** T35 and T38a. It attacks the release candidate images. Repeat it for the new areas in Stages 2 and 3.
 
 Give this to **several fresh chats that wrote none of the code**, one area each. Each must try to break it on a running production build with two orgs, and write a failing test for everything it finds. Another chat fixes it.
@@ -1464,7 +1496,7 @@ After the fixes, build a new candidate (T38a) and run the new tests against it. 
 
 ### T22. The launch gate: the whole journey, on the real image
 
-**Status: in progress.** The first part is merged in #1863. Steps 13, 14, 16, 17, 20 and 21 are not written.
+**Status: in progress.** #1863 and #1964 merged Stage 1 steps 1–21 on `main`. On this `main`, `signupOrg` still fails closed because there is no staging provision path for the internal plan, so a full journey run cannot complete. Open #1972 claims a 21/21 pass; that claim is not on `main`. Done when still requires Part 1 three times in a row in CI and Daniel's blank Part 2 checklist.
 
 **Depends on:** write this from the start, and run it as features merge. It must pass on the last release candidate from T38a. Each stage has its own steps.
 
@@ -1539,6 +1571,8 @@ _Stage 3_
 ---
 
 ### T40. Run the entire test plan on the final release
+
+**Status: in progress.** The run list is `docs/release/t40-test-plan-run-list.md`. T40 is not done: three full runs on the last T38a candidate have not happened.
 
 **Depends on:** T22, T31, T32, T33, T34, T35, T36, T37, on the last T38a candidate.
 
