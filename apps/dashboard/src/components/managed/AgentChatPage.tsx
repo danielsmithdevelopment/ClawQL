@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangleIcon,
@@ -210,9 +211,9 @@ export function AgentChatPage() {
   const [newThreadMemoryEnabled, setNewThreadMemoryEnabled] = useState(true);
   const [saveMemoryDraft, setSaveMemoryDraft] = useState<AgentChatSaveMemoryDraft>(null);
   const [savedMemoryNotice, setSavedMemoryNotice] = useState<AgentChatSavedMemoryNotice>(null);
+  // Not window.location: after a click on a link it still holds the previous page's address.
+  const params = useSearchParams();
   const [attachments, setAttachments] = useState<AgentChatAttachment[]>(() => {
-    if (typeof window === "undefined") return [];
-    const params = new URLSearchParams(window.location.search);
     const notePath = params.get("attachNote")?.trim() ?? "";
     if (!notePath) return [];
     const filename = params.get("attachName")?.trim() || notePath.split("/").pop() || "Document";
@@ -231,10 +232,9 @@ export function AgentChatPage() {
   const [computers, setComputers] = useState<readonly ManagedPairedComputer[]>([]);
   const [runnerId, setRunnerId] = useState("");
   const [projectId, setProjectId] = useState("");
-  const [composingNew, setComposingNew] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    return Boolean(new URLSearchParams(window.location.search).get("attachNote")?.trim());
-  });
+  const [composingNew, setComposingNew] = useState<boolean>(() =>
+    Boolean(params.get("attachNote")?.trim())
+  );
   const [openChange, setOpenChange] = useState<string | null>(null);
   const [checkpointView, setCheckpointView] = useState<string | "latest">("latest");
   const [diffScope, setDiffScope] = useState<ManagedAgentChatDiffScope>("turn");
@@ -298,7 +298,9 @@ export function AgentChatPage() {
           const rest = prev.filter((session) => session.id !== res.session?.id);
           return sortAgentChatSessionsByAttention(res.session ? [res.session, ...rest] : rest);
         });
-        setSelectedId(res.session.id);
+        // Only fills an empty selection: a poll can finish after the person moved to another thread.
+        const loadedId = res.session.id;
+        setSelectedId((current) => current ?? loadedId);
         if (res.browserComplete && localCompleteInFlight.current !== res.session.id) {
           localCompleteInFlight.current = res.session.id;
           void completeBrowserLocalHandoff({
@@ -365,7 +367,8 @@ export function AgentChatPage() {
           if (current && listed.some((session) => session.id === current)) return current;
           return listed[0]?.id ?? null;
         });
-        setComposingNew(listed.length === 0);
+        // Keep a new thread that "Ask about this" already opened.
+        setComposingNew((composing) => composing || listed.length === 0);
         setLoading(false);
       })
       .catch(() => {

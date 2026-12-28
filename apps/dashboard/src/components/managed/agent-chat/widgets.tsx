@@ -110,6 +110,8 @@ export const ThreadMessage = memo(function ThreadMessage({
   }
 
   const sources = message.sources ?? [];
+  const cited = sources.filter((source) => message.text.includes(`[${source.n}]`));
+  const readFromScan = (cited.length > 0 ? cited : sources).some((source) => source.fromScan);
 
   return (
     <Message align="start" className="max-w-[min(100%,42rem)]">
@@ -136,7 +138,7 @@ export const ThreadMessage = memo(function ThreadMessage({
             >
               {sourcesToggleLabel(sources.length)}
             </button>
-            {sources.some((source) => source.fromScan) ? (
+            {readFromScan ? (
               <p className="text-xs text-amber-900" data-testid="agent-chat-scan-notice">
                 Read from a scan. Check the original.
               </p>

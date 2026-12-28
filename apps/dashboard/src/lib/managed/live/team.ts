@@ -761,8 +761,9 @@ export const removeManagedTeamMemberEffect = (input: {
     ) {
       return yield* Effect.fail(new Error("private_items_choice_required"));
     }
+    // The Team page sends the row id (`member_<user id>`), as it does for the person being removed.
+    const to = memberTenantIdFromPersonId(input.transferToUserId ?? "");
     if (input.privateItems === "transfer") {
-      const to = input.transferToUserId?.trim() || "";
       if (!to) return yield* Effect.fail(new Error("transfer_target_required"));
       if (to === memberTenantId) {
         return yield* Effect.fail(new Error("transfer_target_invalid"));
@@ -790,7 +791,7 @@ export const removeManagedTeamMemberEffect = (input: {
         orgId: input.orgId,
         memberUserId: memberTenantId,
         disposition: input.privateItems === "transfer" ? "transfer" : "delete",
-        transferToUserId: input.transferToUserId,
+        transferToUserId: to,
         env,
       });
     }
