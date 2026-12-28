@@ -486,7 +486,7 @@ export const sendAgentChatTurnEffect = (input: {
       const reason = provider.reason ?? `${provider.label} is not available on this server.`;
       const wormEntryId = savedAuditId(
         yield* Effect.promise(() =>
-          audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
+          audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn", env)
         )
       );
       const blocked = {

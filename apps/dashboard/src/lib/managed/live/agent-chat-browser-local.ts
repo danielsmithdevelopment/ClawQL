@@ -104,10 +104,14 @@ const updateHandoffFileEffect = (input: {
     const path = yield* resolveHandoffPathEffect(input);
     const next = yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => {
-          const file = input.change(parseHandoffFile(current));
-          return serializeHandoffFile(file);
-        }),
+        updateJsonObject(
+          path,
+          (current) => {
+            const file = input.change(parseHandoffFile(current));
+            return serializeHandoffFile(file);
+          },
+          input.env
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return parseHandoffFile(next);
@@ -120,7 +124,7 @@ const readHandoffFileEffect = (input: {
   Effect.gen(function* () {
     const path = yield* resolveHandoffPathEffect(input);
     const parsed = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return parseHandoffFile(parsed);

@@ -177,8 +177,11 @@ function parseGuestLinksFile(raw: unknown): GuestLinksFile {
   return { version: 1, links };
 }
 
-async function readGuestLinks(path: string): Promise<GuestLinksFile> {
-  const parsed = await readJsonObjectFile(path);
+async function readGuestLinks(
+  path: string,
+  env: NodeJS.ProcessEnv | undefined
+): Promise<GuestLinksFile> {
+  const parsed = await readJsonObjectFile(path, env);
   if (!parsed) return emptyFile();
   return parseGuestLinksFile(parsed);
 }
@@ -470,7 +473,7 @@ export const listAgentChatGuestLinksEffect = (input: {
   Effect.gen(function* () {
     const path = yield* resolveAgentChatGuestLinkPathEffect(input);
     const file = yield* Effect.tryPromise({
-      try: () => readGuestLinks(path),
+      try: () => readGuestLinks(path, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const now = input.now ?? new Date();
@@ -509,6 +512,7 @@ const refuseGuestLinkIfPrivateNoteUsed = (input: {
     const usedPrivate = yield* agentChatThreadUsedPrivateNoteEffect({
       vault,
       sessionId: input.session.id,
+      env: input.env,
     }).pipe(Effect.mapError(() => new AgentChatGuestLinkError(PRIVATE_GUEST_LINK_REFUSED, 403)));
     if (usedPrivate) {
       return yield* Effect.fail(new AgentChatGuestLinkError(PRIVATE_GUEST_LINK_REFUSED, 403));
@@ -591,11 +595,15 @@ export const createAgentChatGuestLinkEffect = (input: {
     const path = yield* resolveAgentChatGuestLinkPathEffect(input);
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => {
-          const file = parseGuestLinksFile(current);
-          file.links[record.linkId] = record;
-          return { version: 1, links: file.links };
-        }),
+        updateJsonObject(
+          path,
+          (current) => {
+            const file = parseGuestLinksFile(current);
+            file.links[record.linkId] = record;
+            return { version: 1, links: file.links };
+          },
+          input.env
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
@@ -662,20 +670,24 @@ export const revokeAgentChatGuestLinkEffect = (input: {
     let revokedRecord: AgentChatGuestLinkRecord | null = null;
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => {
-          const file = parseGuestLinksFile(current);
-          const record = file.links[input.linkId];
-          if (!record || record.orgId !== input.orgId || record.sessionId !== input.sessionId) {
-            throw new AgentChatGuestLinkError("Guest link not found", 404);
-          }
-          if (!record.revokedAt) {
-            record.revokedAt = nowIso(now);
-            record.revokedByUserId = input.actorUserId;
-            file.links[input.linkId] = record;
-          }
-          revokedRecord = record;
-          return { version: 1, links: file.links };
-        }),
+        updateJsonObject(
+          path,
+          (current) => {
+            const file = parseGuestLinksFile(current);
+            const record = file.links[input.linkId];
+            if (!record || record.orgId !== input.orgId || record.sessionId !== input.sessionId) {
+              throw new AgentChatGuestLinkError("Guest link not found", 404);
+            }
+            if (!record.revokedAt) {
+              record.revokedAt = nowIso(now);
+              record.revokedByUserId = input.actorUserId;
+              file.links[input.linkId] = record;
+            }
+            revokedRecord = record;
+            return { version: 1, links: file.links };
+          },
+          input.env
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (!revokedRecord) {
@@ -728,7 +740,7 @@ export const readAgentChatGuestViewEffect = (input: {
       env: input.env,
     });
     const file = yield* Effect.tryPromise({
-      try: () => readGuestLinks(path),
+      try: () => readGuestLinks(path, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const record = findLinkByTokenHash(file, hashAgentChatGuestToken(token));

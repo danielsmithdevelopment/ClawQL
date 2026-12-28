@@ -439,6 +439,7 @@ export const buildTurnContextEffect = (
               vault,
               sessionId,
               notes: allowed.map((n) => ({ markdown: n.markdown })),
+              env: input.env,
             }),
           catch: () => new Error("private_thread_mark_failed"),
         }).pipe(Effect.result);

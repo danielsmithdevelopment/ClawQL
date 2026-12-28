@@ -368,6 +368,7 @@ export function issuedApiKeyStoreLiveLayer(
 ): Layer.Layer<IssuedApiKeyStoreService> {
   return createIssuedApiKeyStoreLayer({
     path: resolveIssuedApiKeysPath(env),
+    env,
   });
 }
 
@@ -375,5 +376,6 @@ export function issuedApiKeyStoreLiveLayer(
 export function issuedApiKeyStoreForHomeLayer(home: string): Layer.Layer<IssuedApiKeyStoreService> {
   return createIssuedApiKeyStoreLayer({
     path: join(home, "Auth", "api-keys.json"),
+    env: { ...process.env, CLAWQL_HOME: home },
   });
 }
