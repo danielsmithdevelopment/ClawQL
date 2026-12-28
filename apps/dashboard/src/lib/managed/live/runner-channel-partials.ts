@@ -4,7 +4,7 @@
  * Deltas land here instead of rewriting the session journal. The file is
  * cleared when `message.append` delivers the full text.
  */
-import { readJsonObjectFile, updateJsonObject } from "clawql-core";
+import { deleteJsonObjectFile, readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -205,6 +205,31 @@ export const clearAgentChatPartialEffect = (input: {
             seq: Math.max(currentSeq, targetSeq),
           };
         }).then(() => undefined),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+/**
+ * Permanently delete `Dashboard/agent-chat-partials/<sessionId>.json` (both
+ * Postgres `clawql_state` and disk) and drop any buffered in-memory deltas.
+ */
+export const deleteAgentChatPartialEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const key = partialKey(input.orgId, input.sessionId);
+    pending.delete(key);
+    lastWriteAt.delete(key);
+    const timer = flushTimers.get(key);
+    if (timer) clearTimeout(timer);
+    flushTimers.delete(key);
+    flushPaths.delete(key);
+    const path = yield* partialPathEffect(input);
+    const env = input.env ?? process.env;
+    yield* Effect.tryPromise({
+      try: () => deleteJsonObjectFile(path, env).then(() => undefined),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });

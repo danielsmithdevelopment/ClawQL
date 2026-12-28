@@ -813,7 +813,20 @@ export const removeConnectionAccountEffect = (input: {
   readonly session: ManagedSession;
   readonly accountId: string;
   readonly env?: NodeJS.ProcessEnv;
-}): Effect.Effect<{ readonly ok: true; readonly accountId: string }, ConnectionAccountsError> =>
+  readonly fetchImpl?: typeof fetch;
+}): Effect.Effect<
+  {
+    readonly ok: true;
+    readonly accountId: string;
+    readonly upstreamRevocationWarnings?: readonly {
+      readonly accountId: string;
+      readonly providerId: string;
+      readonly reason: string;
+      readonly actionRequired: string;
+    }[];
+  },
+  ConnectionAccountsError
+> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     if (readManagedDataSource(env) === "fixture") {
@@ -850,6 +863,37 @@ export const removeConnectionAccountEffect = (input: {
       );
     }
 
+    // T35 Decision 11: best-effort upstream OAuth revocation BEFORE deleting local/Vault copies.
+    // Failure to revoke upstream NEVER blocks deleting our local and Vault secrets.
+    let plaintextSecret: string | null = null;
+    const secretsSnapshot = yield* readSecretsFileEffect(home, env).pipe(
+      Effect.catch(() => Effect.succeed(emptySecrets()))
+    );
+    const cipher = secretsSnapshot.secrets[input.accountId];
+    if (cipher) {
+      try {
+        plaintextSecret = decryptConnectionSecret(cipher, env, {
+          orgId: input.session.orgId,
+          accountId: input.accountId,
+        });
+      } catch {
+        plaintextSecret = null;
+      }
+    }
+    const { revokeUpstreamOAuthTokensBestEffortEffect } = yield* Effect.promise(
+      () => import("@/lib/managed/live/connection-oauth")
+    );
+    const revocation = yield* revokeUpstreamOAuthTokensBestEffortEffect({
+      orgId: input.session.orgId,
+      providerId: existing.providerId,
+      accountId: existing.id,
+      authMethod: existing.authMethod,
+      handle: existing.handle,
+      plaintextSecret,
+      env,
+      fetchImpl: input.fetchImpl,
+    });
+
     yield* updateSecretsEffect(
       home,
       (current) => {
@@ -872,18 +916,89 @@ export const removeConnectionAccountEffect = (input: {
     // Generation bump ensures gateway in-memory cache drops this secret immediately (VLT-11).
     yield* bumpSecretsGenerationEffect(home, env);
 
+    const revokeSuffix =
+      revocation.warnings.length > 0
+        ? ` (upstream revoke warning: ${revocation.warnings.map((w) => w.reason).join("; ")})`
+        : revocation.revoked
+          ? " (revoked upstream)"
+          : "";
+
     yield* appendManagedAuditRuntimeEffect(
       {
         orgId: input.session.orgId,
         actor: input.session.displayName || input.session.email,
         action: "connection.remove_account",
-        outcome: `Removed ${removed.providerId} account (…${removed.lastFour})`,
+        outcome: `Removed ${removed.providerId} account (…${removed.lastFour})${revokeSuffix}`,
         tone: "warn",
       },
       env
     );
 
-    return { ok: true as const, accountId: input.accountId };
+    return {
+      ok: true as const,
+      accountId: input.accountId,
+      ...(revocation.warnings.length > 0
+        ? { upstreamRevocationWarnings: revocation.warnings }
+        : {}),
+    };
+  });
+
+/**
+ * Read decrypted connection secrets for an org solely so org deletion can
+ * perform best-effort upstream OAuth revocation before wiping local/Vault stores.
+ */
+export const readOrgConnectionSecretsForRevocationEffect = (input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<
+  readonly {
+    readonly accountId: string;
+    readonly providerId: string;
+    readonly authMethod: ConnectionCatalogAuthMethod;
+    readonly plaintextSecret: string | null;
+  }[],
+  never
+> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    if (readManagedDataSource(env) === "fixture") return [];
+    const home = yield* resolveHomeEffect({ orgId: input.orgId, env }).pipe(
+      Effect.catch(() => Effect.succeed(""))
+    );
+    if (!home) return [];
+    const accountsFile = yield* Effect.tryPromise({
+      try: () =>
+        readStateJsonFile<AccountsFile>(
+          join(home, "Connections", "accounts.json"),
+          emptyAccounts(),
+          env
+        ),
+      catch: () => emptyAccounts(),
+    }).pipe(Effect.catch(() => Effect.succeed(emptyAccounts())));
+    if (accountsFile.accounts.length === 0) return [];
+    const secretsFile = yield* readSecretsFileEffect(home, env).pipe(
+      Effect.catch(() => Effect.succeed(emptySecrets()))
+    );
+    return accountsFile.accounts.map((account) => {
+      const cipher = secretsFile.secrets[account.id];
+      let plaintextSecret: string | null = null;
+      if (cipher) {
+        try {
+          plaintextSecret = decryptConnectionSecret(cipher, env, {
+            orgId: input.orgId,
+            accountId: account.id,
+          });
+        } catch {
+          plaintextSecret = null;
+        }
+      }
+      return {
+        accountId: account.id,
+        providerId: account.providerId,
+        authMethod: account.authMethod,
+        plaintextSecret,
+      };
+    });
   });
 
 /**

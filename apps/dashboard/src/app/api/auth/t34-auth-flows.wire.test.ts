@@ -66,6 +66,7 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
     "CLAWQL_DASHBOARD_ALLOWED_HOSTS",
     "NEXT_PUBLIC_CLAWQL_SSO_PROVIDERS",
     "CLAWQL_CLIENT_IP_SOURCE",
+    "CLAWQL_RATE_LIMIT_HMAC_SECRET",
     "CLAWQL_PASSWORD_THROTTLE_MAX_FAILURES",
     "CLAWQL_PASSWORD_THROTTLE_IP_MAX_FAILURES",
     "CLAWQL_PASSWORD_THROTTLE_BASE_SEC",
@@ -113,6 +114,7 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
     process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,cloud.ontologiql.com";
     process.env.NEXT_PUBLIC_CLAWQL_SSO_PROVIDERS = "google,azure,okta";
     process.env.CLAWQL_CLIENT_IP_SOURCE = "cloudflare";
+    process.env.CLAWQL_RATE_LIMIT_HMAC_SECRET = "t34-wire-test-hmac-secret-0123456789abcdef";
 
     await resetOrgCreditsForTests(process.env);
     await resetOrgTeamInvitesForTests(process.env);

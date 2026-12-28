@@ -33,10 +33,12 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const ackRaw = url.searchParams.get("ack");
   const ack = ackRaw == null || ackRaw === "" ? null : Number(ackRaw);
+  const wipedCommandId = url.searchParams.get("wipedCommandId")?.trim() || null;
   const exit = await Effect.runPromiseExit(
     waitForRunnerCommandsEffect({
       token,
       ack: ack != null && Number.isFinite(ack) ? ack : null,
+      wipedCommandId,
     })
   );
   if (exit._tag === "Failure") {

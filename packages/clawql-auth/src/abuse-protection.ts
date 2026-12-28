@@ -15,6 +15,7 @@
  */
 import {
   consumePostgresRateLimit,
+  hashRateLimitBucketKey,
   readPostgresRateLimit,
   resetPostgresRateLimitKey,
   stateDatabaseUrl,
@@ -539,8 +540,16 @@ function normalizeClientIp(raw: string | null | undefined): string | null {
   return cleaned;
 }
 
-function pairBucketKey(email: string, ip: string): string {
-  return `${email}|${ip}`;
+function hashedPairBucketKey(email: string, ip: string, env: NodeJS.ProcessEnv): string {
+  return hashRateLimitBucketKey(`pair:${email}|${ip}`, env);
+}
+
+function hashedIpBucketKey(ip: string, env: NodeJS.ProcessEnv): string {
+  return hashRateLimitBucketKey(`ip:${ip}`, env);
+}
+
+function hashedEmailBucketKey(email: string, env: NodeJS.ProcessEnv): string {
+  return hashRateLimitBucketKey(`email:${email}`, env);
 }
 
 export type PasswordLoginProtectionCheckResult = {
@@ -577,12 +586,24 @@ export const checkPasswordLoginProtectionEffect = (input: {
 
     const [pairRow, ipRow, emailRow] = yield* Effect.promise(() =>
       Promise.all([
-        ip
-          ? store.read({ scope: SCOPE_PAIR, bucketKey: pairBucketKey(email, ip), nowMs, env })
+        ip && email
+          ? store.read({
+              scope: SCOPE_PAIR,
+              bucketKey: hashedPairBucketKey(email, ip, env),
+              nowMs,
+              env,
+            })
           : Promise.resolve(null),
-        ip ? store.read({ scope: SCOPE_IP, bucketKey: ip, nowMs, env }) : Promise.resolve(null),
+        ip
+          ? store.read({ scope: SCOPE_IP, bucketKey: hashedIpBucketKey(ip, env), nowMs, env })
+          : Promise.resolve(null),
         email
-          ? store.read({ scope: SCOPE_EMAIL, bucketKey: email, nowMs, env })
+          ? store.read({
+              scope: SCOPE_EMAIL,
+              bucketKey: hashedEmailBucketKey(email, env),
+              nowMs,
+              env,
+            })
           : Promise.resolve(null),
       ])
     );
@@ -660,7 +681,7 @@ export const recordPasswordLoginFailureEffect = (input: {
       ip && email
         ? store.increment({
             scope: SCOPE_PAIR,
-            bucketKey: pairBucketKey(email, ip),
+            bucketKey: hashedPairBucketKey(email, ip, env),
             windowMs: cfg.windowMs,
             limit: cfg.maxPairFailuresBeforeLockout,
             nowMs,
@@ -670,7 +691,7 @@ export const recordPasswordLoginFailureEffect = (input: {
       ip
         ? store.increment({
             scope: SCOPE_IP,
-            bucketKey: ip,
+            bucketKey: hashedIpBucketKey(ip, env),
             windowMs: cfg.windowMs,
             limit: cfg.maxIpFailuresBeforeLockout,
             nowMs,
@@ -680,7 +701,7 @@ export const recordPasswordLoginFailureEffect = (input: {
       email
         ? store.increment({
             scope: SCOPE_EMAIL,
-            bucketKey: email,
+            bucketKey: hashedEmailBucketKey(email, env),
             windowMs: cfg.windowMs,
             limit: cfg.emailSlowdownThreshold,
             nowMs,
@@ -709,9 +730,19 @@ export const clearPasswordLoginFailuresEffect = (input: {
     const email = input.email.trim().toLowerCase();
     const ip = normalizeClientIp(input.clientIp);
     await Promise.all([
-      email ? store.reset({ scope: SCOPE_EMAIL, bucketKey: email, env }) : Promise.resolve(),
+      email
+        ? store.reset({
+            scope: SCOPE_EMAIL,
+            bucketKey: hashedEmailBucketKey(email, env),
+            env,
+          })
+        : Promise.resolve(),
       ip && email
-        ? store.reset({ scope: SCOPE_PAIR, bucketKey: pairBucketKey(email, ip), env })
+        ? store.reset({
+            scope: SCOPE_PAIR,
+            bucketKey: hashedPairBucketKey(email, ip, env),
+            env,
+          })
         : Promise.resolve(),
     ]);
   });

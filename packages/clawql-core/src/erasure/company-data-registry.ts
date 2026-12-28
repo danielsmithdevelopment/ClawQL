@@ -83,6 +83,7 @@ export type CompanyDataRetentionCode =
   | "14d_pitr"
   | "7d_nats_stream"
   | "30d_soft_deleted_thread"
+  | "12m_ttl"
   | "pending_legal_audit_retention"
   | "statutory_financial_retention"
   | "until_backup_window_expires"
@@ -246,13 +247,14 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     privateVisibility: "not_applicable",
     retention: "short_ttl_rate_limit",
     retentionDescription:
-      "Short-lived sliding-window counters (~1 minute windows) pruned by expires_at_ms.",
+      "Short-lived rate-limit and failed-login windows (1 minute for route budgets; up to 15 minutes for failed sign-in counters), pruned automatically by expires_at_ms.",
     onOrgDelete: "delete",
     onMemberRemoval: NOT_APPLICABLE_MEMBER,
     onNoteErasure: NOT_APPLICABLE_NOTE,
     containsDocText: false,
     containsPersonalOrDocText: true,
-    personalDataNote: "Bucket keys may briefly contain user:<userId> or ip:<ip> until TTL expiry.",
+    personalDataNote:
+      "Auth and failed sign-in bucket keys (auth-login, auth-magic, auth-reset, auth:pw-fail:*) store keyed HMAC-SHA256 digests only (zero plaintext email or IP); other signed-in console routes may briefly hold opaque userId or ip keys until TTL expiry.",
   },
   {
     id: "pg.clawql_erasure_tombstones",
@@ -1228,6 +1230,24 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
       action: "revoke_member_credentials",
       detail: "Watch entries for the removed member's revoked runners are cleared.",
     },
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: false,
+    containsPersonalOrDocText: false,
+  },
+  {
+    id: "state.sys.runner_pending_org_wipe",
+    name: "Pending paired-computer local wipe commands",
+    category: "agent_chat",
+    storageKind: "clawql_state_system",
+    location: "Dashboard/runner-pending-org-wipe/<runnerId>.json (org_id IS NULL)",
+    statePathRegexes: [/^Dashboard\/runner-pending-org-wipe\/[^/]+\.json$/],
+    exportPolicy: "never_export",
+    privateVisibility: "not_applicable",
+    retention: "12m_ttl",
+    retentionDescription:
+      "Holds one-time org.purge_local wipe command + hashed runner token until an offline paired computer reconnects and confirms the exact commandId, or expires automatically after 12 months (365 days) via the hourly cleanup sweep (T35 step 4).",
+    onOrgDelete: "send_runner_command",
+    onMemberRemoval: NOT_APPLICABLE_MEMBER,
     onNoteErasure: NOT_APPLICABLE_NOTE,
     containsDocText: false,
     containsPersonalOrDocText: false,

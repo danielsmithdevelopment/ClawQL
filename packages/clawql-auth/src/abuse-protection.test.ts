@@ -257,6 +257,102 @@ describe("abuse protection", () => {
     expect(blockedOnServerA.code).toBe("password_throttled");
   });
 
+  it("stores ONLY keyed HMAC-SHA256 bucket keys (zero plaintext email or IP) and fails closed in hosted production without a server secret", async () => {
+    const now = 1_700_000_000_000;
+    const rawEmail = "sensitive.alice@company.example";
+    const rawIp = "198.51.100.88";
+    const seenKeys: Array<{ scope: string; bucketKey: string }> = [];
+    const inner = createInMemoryPasswordThrottleStore();
+    const spyStore = {
+      kind: "custom" as const,
+      async read(arg: Parameters<typeof inner.read>[0]) {
+        seenKeys.push({ scope: arg.scope, bucketKey: arg.bucketKey });
+        return inner.read(arg);
+      },
+      async increment(arg: Parameters<typeof inner.increment>[0]) {
+        seenKeys.push({ scope: arg.scope, bucketKey: arg.bucketKey });
+        return inner.increment(arg);
+      },
+      async reset(arg: Parameters<typeof inner.reset>[0]) {
+        seenKeys.push({ scope: arg.scope, bucketKey: arg.bucketKey });
+        return inner.reset(arg);
+      },
+    };
+    const envWithSecret: NodeJS.ProcessEnv = {
+      NODE_ENV: "production",
+      CLAWQL_MANAGED_HOSTING: "1",
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: "secret-alpha-0123456789abcdef",
+    };
+
+    await Effect.runPromise(
+      recordPasswordLoginFailureEffect({
+        email: rawEmail,
+        clientIp: rawIp,
+        nowMs: now,
+        env: envWithSecret,
+        store: spyStore,
+      })
+    );
+    await Effect.runPromise(
+      checkPasswordLoginProtectionEffect({
+        email: rawEmail,
+        clientIp: rawIp,
+        nowMs: now + 100,
+        env: envWithSecret,
+        store: spyStore,
+      })
+    );
+    await Effect.runPromise(
+      clearPasswordLoginFailuresEffect({
+        email: rawEmail,
+        clientIp: rawIp,
+        env: envWithSecret,
+        store: spyStore,
+      })
+    );
+
+    expect(seenKeys.length).toBeGreaterThanOrEqual(8);
+    for (const row of seenKeys) {
+      expect(row.bucketKey).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
+      expect(row.bucketKey).not.toContain(rawEmail);
+      expect(row.bucketKey).not.toContain(rawIp);
+      expect(row.bucketKey).not.toContain("sensitive.alice");
+    }
+
+    // Different server secret produces a different keyed HMAC digest.
+    const seenOther: string[] = [];
+    await Effect.runPromise(
+      recordPasswordLoginFailureEffect({
+        email: rawEmail,
+        clientIp: rawIp,
+        nowMs: now,
+        env: { ...envWithSecret, CLAWQL_RATE_LIMIT_HMAC_SECRET: "secret-beta-fedcba9876543210" },
+        store: {
+          ...inner,
+          async increment(arg) {
+            seenOther.push(arg.bucketKey);
+            return inner.increment(arg);
+          },
+        },
+      })
+    );
+    expect(seenOther[0]).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
+    expect(seenOther[0]).not.toBe(seenKeys[0]!.bucketKey);
+
+    // Hosted production without any server secret MUST fail closed.
+    await expect(
+      Effect.runPromise(
+        recordPasswordLoginFailureEffect({
+          email: rawEmail,
+          clientIp: rawIp,
+          nowMs: now,
+          env: { NODE_ENV: "production", CLAWQL_MANAGED_HOSTING: "1" },
+          store: inner,
+        })
+      )
+    ).rejects.toThrow(/CLAWQL_RATE_LIMIT_HMAC_SECRET/);
+  });
+
   it("provides AbuseProtectionService Live layer", async () => {
     const normalized = await Effect.runPromise(
       Effect.gen(function* () {
