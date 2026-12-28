@@ -73,7 +73,8 @@ dashboard:
     rateLimitHmacSecretExistingSecret:
       name: ""
       key: rateLimitHmacSecret
-    # AES-256 key (64 hex characters) that encrypts saved connections such as model keys.
+    # Encrypts saved connections such as model keys. 64 hex characters, or base64 of exactly
+    # 32 bytes. REUSE the current key if there are saved connections: a new key makes them unreadable.
     connectionSecretsKeyExistingSecret:
       name: ""
       key: connectionSecretsKey

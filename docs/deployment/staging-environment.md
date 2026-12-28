@@ -12,10 +12,38 @@ Base chart values: `manifests/charts/clawql-mcp/values-managed-staging.yaml` (va
 - Dedicated staging Supabase project (`dashboard.managed.supabaseUrl` + `supabaseAnonKeyExistingSecret`)
 - Dedicated staging `CLAWQL_RATE_LIMIT_HMAC_SECRET` via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, >=32-character dedicated secret used only for keyed HMAC auth/failed-login rate-limit bucket keys — never reuse connection or JWT secrets, and never share with production)
 - Dedicated staging Vault instance (`dashboard.managed.vaultAddr` + `gatewayVault.kubernetesAuth.role: clawql-gateway-staging`)
-- Dedicated staging `CLAWQL_CONNECTION_SECRETS_KEY` via `dashboard.managed.connectionSecretsKeyExistingSecret` (`secretKeyRef`, 64 hex characters from `openssl rand -hex 32`). It encrypts saved connections such as model keys. The chart gives the same key to the console and the gateway. Never share it with production, and keep a backup: without it, saved connections cannot be read
+- Dedicated staging `CLAWQL_CONNECTION_SECRETS_KEY` via `dashboard.managed.connectionSecretsKeyExistingSecret` (`secretKeyRef`). Required before the next deploy. See [Connection secrets key](#connection-secrets-key)
 - Shared persistent staging `CLAWQL_HOME` volume (`dashboard.home.existingClaim`) and out-of-band erasure tombstones RWX volume (`dashboard.managed.erasureTombstonesExistingClaim`) mountable by both console and gateway pods with matching UID/GID `1000`
 - NATS over TLS (`tls://` or `wss://`) with credentials via `secretKeyRef` (never plain `nats://` and never `CLAWQL_NATS_ALLOW_INSECURE=1`)
 - Stripe **test mode** keys (`sk_test_...`) and staging webhook secret injected via Vault/Secrets only (never live keys)
+
+## Connection secrets key
+
+`CLAWQL_CONNECTION_SECRETS_KEY` encrypts every saved connection, such as customers' model keys. The chart gives the same key to the console and the gateway from one Secret.
+
+- **Both staging and production need this Secret before their next deploy.** Helm refuses to render without `dashboard.managed.connectionSecretsKeyExistingSecret.name`.
+- **If the environment already has saved connections, reuse its current key.** A new key makes every saved connection unreadable, and customers would have to enter them again.
+- **Create a new key only for an environment with no saved connections.** Use a different key for staging and production, and keep a backup.
+- **Format:** 64 hex characters, or base64 of exactly 32 bytes. Any other value is refused when a connection is saved or read.
+
+To create the Secret with a new key, without printing the key:
+
+```bash
+openssl rand -hex 32 | tr -d '\n' | kubectl -n clawql create secret generic clawql-connection-secrets-key \
+  --from-file=connectionSecretsKey=/dev/stdin
+```
+
+Then set it in the environment's Helm values:
+
+```yaml
+dashboard:
+  managed:
+    connectionSecretsKeyExistingSecret:
+      name: clawql-connection-secrets-key
+      key: connectionSecretsKey
+```
+
+If the key was set before through `dashboard.extraEnv`, `extraEnv` or `extraEnvAppend`, remove it there. Helm refuses to render with both.
 
 ## GitHub Environments (`staging` and `production`)
 

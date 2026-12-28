@@ -1557,9 +1557,10 @@ dashboard:
     rateLimitHmacSecretExistingSecret:
       name: ""
       key: rateLimitHmacSecret
-    # Required in managed mode: AES-256 key (64 hex characters, or base64 of 32 bytes) that
-    # encrypts saved connections such as model keys. The console and the gateway both get it.
-    # Losing or changing it makes every saved connection unreadable.
+    # Required in managed mode: the key that encrypts saved connections such as model keys.
+    # Format: 64 hex characters, or base64 of exactly 32 bytes. The console and the gateway
+    # both get it. If the environment already has saved connections, REUSE its current key:
+    # a new key makes them unreadable.
     connectionSecretsKeyExistingSecret:
       name: ""
       key: connectionSecretsKey

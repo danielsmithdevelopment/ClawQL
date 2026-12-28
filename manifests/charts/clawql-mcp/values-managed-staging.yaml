@@ -75,7 +75,8 @@ dashboard:
     rateLimitHmacSecretExistingSecret:
       name: ""
       key: rateLimitHmacSecret
-    # Dedicated staging AES-256 key (64 hex characters) that encrypts saved connections.
+    # Dedicated staging key that encrypts saved connections. 64 hex characters, or base64 of exactly
+    # 32 bytes. REUSE the current key if there are saved connections: a new key makes them unreadable.
     connectionSecretsKeyExistingSecret:
       name: ""
       key: connectionSecretsKey
