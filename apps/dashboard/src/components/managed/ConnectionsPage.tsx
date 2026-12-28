@@ -474,7 +474,12 @@ export function ConnectionsPage() {
             </p>
           ) : (
             <div className="space-y-3" data-testid="keys-table">
-              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-900/5">
+              <div
+                role="region"
+                aria-label="API keys"
+                tabIndex={0}
+                className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm shadow-slate-900/5"
+              >
                 <table className="w-full min-w-[48rem] text-left text-sm">
                   <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                     <tr>

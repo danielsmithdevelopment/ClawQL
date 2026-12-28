@@ -470,7 +470,12 @@ export function AuditPage() {
       {source === "loading" ? (
         <PageLoadingState label="Loading audit log…" testId="audit-loading" />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div
+          role="region"
+          aria-label="Audit entries"
+          tabIndex={0}
+          className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm"
+        >
           <table className="w-full min-w-[38rem] text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
               <tr>
