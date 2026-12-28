@@ -1,9 +1,11 @@
 export {
   assertInferenceEntitlementEffect,
+  claimInferenceCallEffect,
   recordInferenceBillingEffect,
   recordInferenceUsageEffect,
   resolveInferenceTenantIdEffect,
   type AssertInferenceEntitlementInput,
+  type InferenceCallClaim,
   type InferenceTenantContext,
   type RecordInferenceBillingInput,
 } from "./entitlement-programs.js";
