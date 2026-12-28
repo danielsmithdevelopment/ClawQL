@@ -4,18 +4,18 @@
  *
  * @see https://chromedevtools.github.io/devtools-protocol/tot/WebAuthn/
  */
-import type { CDPSession, Page } from "@playwright/test";
+import type { CDPSession, Page } from '@playwright/test'
 
 export type VirtualAuthenticatorOptions = {
   /** CTAP2 protocol (default). */
-  protocol?: "ctap2" | "u2f";
-  transport?: "usb" | "nfc" | "ble" | "internal";
-  hasResidentKey?: boolean;
-  hasUserVerification?: boolean;
-  isUserVerified?: boolean;
+  protocol?: 'ctap2' | 'u2f'
+  transport?: 'usb' | 'nfc' | 'ble' | 'internal'
+  hasResidentKey?: boolean
+  hasUserVerification?: boolean
+  isUserVerified?: boolean
   /** Synced passkey / multi-device. */
-  automaticPresenceSimulation?: boolean;
-};
+  automaticPresenceSimulation?: boolean
+}
 
 /**
  * Enable WebAuthn domain and add a virtual authenticator on the page's CDP session.
@@ -23,21 +23,21 @@ export type VirtualAuthenticatorOptions = {
  */
 export async function attachVirtualAuthenticator(
   page: Page,
-  opts: VirtualAuthenticatorOptions = {}
+  opts: VirtualAuthenticatorOptions = {},
 ): Promise<{ cdp: CDPSession; authenticatorId: string }> {
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("WebAuthn.enable");
-  const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('WebAuthn.enable')
+  const { authenticatorId } = await cdp.send('WebAuthn.addVirtualAuthenticator', {
     options: {
-      protocol: opts.protocol ?? "ctap2",
-      transport: opts.transport ?? "usb",
+      protocol: opts.protocol ?? 'ctap2',
+      transport: opts.transport ?? 'usb',
       hasResidentKey: opts.hasResidentKey ?? true,
       hasUserVerification: opts.hasUserVerification ?? true,
       isUserVerified: opts.isUserVerified ?? true,
       automaticPresenceSimulation: opts.automaticPresenceSimulation ?? true,
     },
-  });
-  return { cdp, authenticatorId };
+  })
+  return { cdp, authenticatorId }
 }
 
 /**
@@ -47,15 +47,15 @@ export async function addCredential(
   cdp: CDPSession,
   authenticatorId: string,
   input: {
-    credentialId: string;
-    isResidentCredential?: boolean;
-    rpId: string;
-    privateKey: string;
-    signCount: number;
-    userHandle?: string;
-  }
+    credentialId: string
+    isResidentCredential?: boolean
+    rpId: string
+    privateKey: string
+    signCount: number
+    userHandle?: string
+  },
 ): Promise<void> {
-  await cdp.send("WebAuthn.addCredential", {
+  await cdp.send('WebAuthn.addCredential', {
     authenticatorId,
     credential: {
       credentialId: input.credentialId,
@@ -63,15 +63,15 @@ export async function addCredential(
       rpId: input.rpId,
       privateKey: input.privateKey,
       signCount: input.signCount,
-      userHandle: input.userHandle ?? "",
+      userHandle: input.userHandle ?? '',
     },
-  });
+  })
 }
 
 export async function setUserVerified(
   cdp: CDPSession,
   authenticatorId: string,
-  isUserVerified: boolean
+  isUserVerified: boolean,
 ): Promise<void> {
-  await cdp.send("WebAuthn.setUserVerified", { authenticatorId, isUserVerified });
+  await cdp.send('WebAuthn.setUserVerified', { authenticatorId, isUserVerified })
 }
