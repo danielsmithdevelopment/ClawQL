@@ -42,7 +42,6 @@ export type PendingOrgWipeRecord = {
   readonly version: 1;
   readonly runnerId: string;
   readonly orgId: string;
-  readonly label: string;
   readonly tokenHash: string;
   readonly seq: number;
   readonly commandId: string;
@@ -53,7 +52,8 @@ export type PendingOrgWipeRecord = {
 
 export type ScheduledComputerWipe = {
   readonly runnerId: string;
-  readonly label: string;
+  /** Present while the deletion job is in flight and in the completion response; omitted from saved completed jobs. */
+  readonly label?: string;
   readonly commandId: string;
   readonly online: boolean;
 };
@@ -195,7 +195,6 @@ export const scheduleAndRevokeOrgRunnersEffect = (input: {
         version: 1,
         runnerId,
         orgId: input.orgId,
-        label,
         tokenHash,
         seq,
         commandId,
@@ -304,7 +303,7 @@ export const resolveOrgComputerWipeStatusesEffect = (input: {
       }
       out.push({
         runnerId: computer.runnerId,
-        label: computer.label,
+        label: computer.label ?? computer.runnerId,
         status: stillPending ? "waiting to connect" : "wiped",
       });
     }
@@ -353,8 +352,17 @@ export const sweepExpiredPendingOrgWipesEffect = (input?: {
           env,
         });
         for (const row of rows) {
-          if (!isRecordExpired(row.body)) continue;
-          const deleted = await deleteJsonObjectFile(join(home, row.path), env);
+          const absPath = join(home, row.path);
+          if (!isRecordExpired(row.body)) {
+            if ("label" in row.body) {
+              const { label: _dropLabel, ...cleanBody } = row.body;
+              await writeJsonObjectFileAtomic(absPath, cleanBody, { env, mode: 0o600 }).catch(
+                () => undefined
+              );
+            }
+            continue;
+          }
+          const deleted = await deleteJsonObjectFile(absPath, env);
           if (deleted) {
             const runnerId =
               typeof row.body.runnerId === "string"
@@ -385,7 +393,15 @@ export const sweepExpiredPendingOrgWipesEffect = (input?: {
         } catch {
           continue;
         }
-        if (!isRecordExpired(raw)) continue;
+        if (!isRecordExpired(raw)) {
+          if (raw && "label" in raw) {
+            const { label: _dropLabel, ...cleanBody } = raw;
+            await writeJsonObjectFileAtomic(abs, cleanBody, { env, mode: 0o600 }).catch(
+              () => undefined
+            );
+          }
+          continue;
+        }
         const deleted = await deleteJsonObjectFile(abs, env);
         if (deleted) {
           const runnerId =

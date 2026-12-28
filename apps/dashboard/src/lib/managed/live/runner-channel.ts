@@ -1222,7 +1222,6 @@ export type PendingOrgWipeRecord = {
   readonly version: 1;
   readonly runnerId: string;
   readonly orgId: string;
-  readonly label: string;
   readonly tokenHash: string;
   readonly seq: number;
   readonly commandId: string;
@@ -1297,7 +1296,6 @@ function asPendingOrgWipeRecord(raw: Record<string, unknown> | null): PendingOrg
     version: 1,
     runnerId: raw.runnerId,
     orgId: raw.orgId,
-    label: typeof raw.label === "string" ? raw.label : "Computer",
     tokenHash: raw.tokenHash,
     seq: raw.seq,
     commandId: raw.commandId,
@@ -1343,7 +1341,6 @@ export const recordPendingOrgWipeEffect = (input: {
       version: 1,
       runnerId: input.runner.id,
       orgId: input.orgId,
-      label: input.runner.label,
       tokenHash: input.runner.tokenHash,
       seq,
       commandId: `cmd_wipe_${randomBytes(8).toString("hex")}`,
@@ -1376,13 +1373,20 @@ export const authenticatePendingOrgWipeTokenEffect = (input: {
     const parsed = parseRunnerTokenForWipe(input.token);
     if (!parsed) return null;
     try {
-      const raw = await readJsonObjectFile(pendingOrgWipePath(parsed.runnerId, env), env);
+      const wipePath = pendingOrgWipePath(parsed.runnerId, env);
+      const raw = await readJsonObjectFile(wipePath, env);
       const record = asPendingOrgWipeRecord(raw);
       if (!record) return null;
       if (record.orgId.toLowerCase() !== parsed.orgId.toLowerCase()) return null;
       if (!timingSafeHexEqual(record.tokenHash, parsed.hashHex)) return null;
       const expMs = Date.parse(record.expiresAt);
       if (Number.isFinite(expMs) && nowMs >= expMs) return null;
+      // Clean legacy already-saved pending wipe records carrying `label`.
+      if (raw && "label" in raw) {
+        await writeJsonObjectFileAtomic(wipePath, record, { env, mode: 0o600 }).catch(
+          () => undefined
+        );
+      }
       return record;
     } catch {
       return null;

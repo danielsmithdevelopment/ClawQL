@@ -465,6 +465,9 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
     const adminSub = "sub_t35_multi_org_admin";
     const runnerIdA = "rnr_a1b2c3d4e5f60708";
     const runnerIdB = "rnr_b1b2c3d4e5f60708";
+    const runnerLabelA = `${personName}'s MacBook (${canaryWord})`;
+    const legacyRunnerId = "rnr_deadbeefcafebabe";
+    const legacyLabel = `${personName}'s Legacy MacBook (${canaryWord})`;
     const oauthClientId = "gh_t35_canary_client";
     const oauthClientSecret = "gh_t35_canary_secret";
     const oauthAccessTokenA = `gho_${canaryWord}`;
@@ -934,7 +937,7 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
             {
               id: runnerIdA,
               ownerUserId: adminUser.userId,
-              label: "Build Mac Mini",
+              label: runnerLabelA,
               platform: "darwin",
               tokenHash: createHash("sha256").update(`clrnr_token_${orgA}`).digest("hex"),
               createdAt: "2026-12-27T00:00:00.000Z",
@@ -944,6 +947,78 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
             },
           ],
           pairingCodes: [],
+        },
+        { env }
+      );
+      // Seed already-saved legacy records carrying personal computer `label`s
+      // (both a prior completed deletion job AND a prior pending wipe record)
+      // to prove deletion/scrub cleans `label` out of already-saved records too!
+      await writeJsonObjectFileAtomic(
+        join(home, "Auth", "account-deletion-jobs.json"),
+        {
+          version: 1,
+          jobs: [
+            {
+              jobId: "adj_00000000000000000000000000000001",
+              clawqlUserId: "usr_legacy_prior",
+              status: "completed",
+              scope: "org",
+              orgIds: ["org_legacy_prior"],
+              stripeCustomerIds: [],
+              supabaseSubjects: [],
+              steps: {
+                runners: {
+                  status: "completed",
+                  runnersRevoked: 1,
+                  scheduledComputers: [
+                    {
+                      runnerId: legacyRunnerId,
+                      label: legacyLabel,
+                      commandId: "cmd_wipe_legacy0001",
+                      online: false,
+                    },
+                  ],
+                },
+                oauth: { status: "completed" },
+                keys: { status: "completed" },
+                org: { status: "completed" },
+                stripe: { status: "skipped" },
+                vault: { status: "completed" },
+                supabase: { status: "skipped" },
+              },
+              identityDeleted: true,
+              wormWritten: true,
+              createdAt: "2026-12-20T00:00:00.000Z",
+              updatedAt: "2026-12-20T00:00:05.000Z",
+            },
+          ],
+        },
+        { env }
+      );
+      await writeJsonObjectFileAtomic(
+        join(home, "Dashboard", "runner-pending-org-wipe", `${legacyRunnerId}.json`),
+        {
+          version: 1,
+          runnerId: legacyRunnerId,
+          orgId: "org_legacy_prior",
+          label: legacyLabel,
+          tokenHash: createHash("sha256").update("legacy-token").digest("hex"),
+          seq: 1,
+          commandId: "cmd_wipe_legacy0001",
+          createdAt: "2026-12-20T00:00:00.000Z",
+          expiresAt: new Date(Date.now() + 350 * 86_400_000).toISOString(),
+          envelope: {
+            protocolVersion: 1,
+            direction: "console_to_runner",
+            sessionId: "__org_purge__",
+            seq: 1,
+            at: "2026-12-20T00:00:00.000Z",
+            event: {
+              type: "org.purge_local",
+              orgId: "org_legacy_prior",
+              reason: "Organization deleted.",
+            },
+          },
         },
         { env }
       );
@@ -1368,15 +1443,16 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
       expect(deleted.status).toBe("completed");
       expect(deleted.deletionCertificate).toBeTruthy();
 
-      // Verify durable `"runners"` step (#1961): runner revoked + pending wipe record scheduled
+      // Verify durable `"runners"` step (#1961): runner revoked + pending wipe record scheduled,
+      // and the completion response STILL returns the personal computer label to the admin!
       expect(deleted.steps.runners.status).toBe("completed");
       expect(deleted.runnerRevoke.status).toBe("ok");
       expect(deleted.runnerRevoke.revoked).toBe(1);
       expect(deleted.computers).toEqual([
-        { runnerId: runnerIdA, label: "Build Mac Mini", status: "waiting to connect" },
+        { runnerId: runnerIdA, label: runnerLabelA, status: "waiting to connect" },
       ]);
       expect(deleted.offlineComputersNotifiedOnReconnect).toEqual([
-        { runnerId: runnerIdA, label: "Build Mac Mini" },
+        { runnerId: runnerIdA, label: runnerLabelA },
       ]);
 
       // Verify durable `"oauth"` step (#1961): upstream GitHub `/token` (NEVER `/grant`) revoked for Org A only
@@ -1483,11 +1559,54 @@ describe.skipIf(!dbUrl)("T35-4 Post-Deletion Full-Stack Canary Search (LIVE Post
       expect(pendingWipeBody?.orgId).toBe(orgA);
       expect(pendingWipeBody?.commandId).toMatch(/^cmd_wipe_/);
       expect(pendingWipeBody?.envelope?.event?.type).toBe("org.purge_local");
+      expect("label" in (pendingWipeBody ?? {})).toBe(false);
       expect(Date.parse(pendingWipeBody?.expiresAt ?? "")).toBeGreaterThan(
         Date.now() + 300 * 86_400_000
       );
-      for (const needle of contentNeedles) {
+      for (const needle of [...contentNeedles, runnerLabelA, legacyLabel]) {
         expect(containsNeedleCaseInsensitive(pendingWipeRows[0]!.serialized, needle)).toBe(false);
+      }
+
+      // Confirm already-saved legacy pending wipe record ALSO had `label` stripped!
+      const legacyPendingWipeRows = postPgRows.filter(
+        (r) =>
+          r.table === "clawql_state" &&
+          r.row.org_id === null &&
+          r.row.path === `Dashboard/runner-pending-org-wipe/${legacyRunnerId}.json`
+      );
+      expect(legacyPendingWipeRows).toHaveLength(1);
+      expect("label" in ((legacyPendingWipeRows[0]?.row.body as Record<string, unknown>) ?? {})).toBe(
+        false
+      );
+      expect(containsNeedleCaseInsensitive(legacyPendingWipeRows[0]!.serialized, legacyLabel)).toBe(
+        false
+      );
+
+      // Confirm `Auth/account-deletion-jobs.json` stripped `label` from BOTH the newly completed
+      // Org A job AND the pre-existing legacy completed job!
+      const deletionJobsRow = postPgRows.find(
+        (r) =>
+          r.table === "clawql_state" &&
+          r.row.org_id === null &&
+          r.row.path === "Auth/account-deletion-jobs.json"
+      );
+      expect(deletionJobsRow).toBeDefined();
+      expect(containsNeedleCaseInsensitive(deletionJobsRow!.serialized, runnerLabelA)).toBe(false);
+      expect(containsNeedleCaseInsensitive(deletionJobsRow!.serialized, legacyLabel)).toBe(false);
+      const savedJobs = ((deletionJobsRow?.row.body as { jobs?: unknown[] })?.jobs ?? []) as Array<{
+        readonly status?: string;
+        readonly steps?: {
+          readonly runners?: {
+            readonly scheduledComputers?: ReadonlyArray<Record<string, unknown>>;
+          };
+        };
+      }>;
+      expect(savedJobs.length).toBeGreaterThanOrEqual(2);
+      for (const savedJob of savedJobs) {
+        expect(savedJob.status).toBe("completed");
+        for (const comp of savedJob.steps?.runners?.scheduledComputers ?? []) {
+          expect("label" in comp).toBe(false);
+        }
       }
 
       // Confirm `clawql_audit_chain` rows for Org A are encrypted & unreadable, and hash chain STILL VERIFIES!

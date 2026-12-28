@@ -886,13 +886,25 @@ export async function scrubDiskSystemJsonForErasedOrg(
     }
   }
 
-  // 8. Auth/account-deletion-jobs.json — scrub PII fields on completed jobs for erased org
+  // 8. Auth/account-deletion-jobs.json — scrub PII and computer labels on completed jobs
   const deletionJobsPath = join(targetHome, "Auth", "account-deletion-jobs.json");
   if (await pathExists(deletionJobsPath)) {
     const raw = await readFile(deletionJobsPath, "utf8");
     const body = JSON.parse(raw) as Record<string, unknown>;
     if (Array.isArray(body.jobs)) {
       let changed = false;
+      const stripLabels = (rawList: unknown): { list: unknown; stripped: boolean } => {
+        if (!Array.isArray(rawList)) return { list: rawList, stripped: false };
+        let stripped = false;
+        const list = rawList.map((entry) => {
+          if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+          if (!("label" in entry)) return entry;
+          stripped = true;
+          const { label: _dropLabel, ...rest } = entry as Record<string, unknown>;
+          return rest;
+        });
+        return { list, stripped };
+      };
       const nextJobs = body.jobs.map((rawJob) => {
         if (!rawJob || typeof rawJob !== "object" || Array.isArray(rawJob)) return rawJob;
         const job = rawJob as Record<string, unknown>;
@@ -900,20 +912,48 @@ export async function scrubDiskSystemJsonForErasedOrg(
         const orgIds = Array.isArray(job.orgIds)
           ? job.orgIds.filter((v): v is string => typeof v === "string")
           : [];
-        if (!orgIds.some((o) => o === orgId || o.trim().toLowerCase() === idLower)) {
-          return rawJob;
+        const matchesOrg = orgIds.some((o) => o === orgId || o.trim().toLowerCase() === idLower);
+
+        let jobChanged = false;
+        const nextJob: Record<string, unknown> = { ...job };
+
+        if (job.steps && typeof job.steps === "object" && !Array.isArray(job.steps)) {
+          const steps = { ...(job.steps as Record<string, unknown>) };
+          const runners = steps.runners;
+          if (runners && typeof runners === "object" && !Array.isArray(runners)) {
+            const runnersRec = runners as Record<string, unknown>;
+            const { list, stripped } = stripLabels(runnersRec.scheduledComputers);
+            if (stripped) {
+              steps.runners = { ...runnersRec, scheduledComputers: list };
+              nextJob.steps = steps;
+              jobChanged = true;
+            }
+          }
         }
-        const hasStripe = Array.isArray(job.stripeCustomerIds) && job.stripeCustomerIds.length > 0;
-        const hasSub = Array.isArray(job.supabaseSubjects) && job.supabaseSubjects.length > 0;
-        const hasEmail = "email" in job || "emails" in job || "userEmail" in job;
-        if (!hasStripe && !hasSub && !hasEmail) return rawJob;
+        if ("scheduledComputers" in job) {
+          const { list, stripped } = stripLabels(job.scheduledComputers);
+          if (stripped) {
+            nextJob.scheduledComputers = list;
+            jobChanged = true;
+          }
+        }
+
+        if (matchesOrg) {
+          const hasStripe = Array.isArray(job.stripeCustomerIds) && job.stripeCustomerIds.length > 0;
+          const hasSub = Array.isArray(job.supabaseSubjects) && job.supabaseSubjects.length > 0;
+          const hasEmail = "email" in job || "emails" in job || "userEmail" in job;
+          if (hasStripe || hasSub || hasEmail) {
+            delete nextJob.email;
+            delete nextJob.emails;
+            delete nextJob.userEmail;
+            nextJob.stripeCustomerIds = [];
+            nextJob.supabaseSubjects = [];
+            jobChanged = true;
+          }
+        }
+        if (!jobChanged) return rawJob;
         changed = true;
-        const { email: _e, emails: _es, userEmail: _ue, ...rest } = job;
-        return {
-          ...rest,
-          stripeCustomerIds: [],
-          supabaseSubjects: [],
-        };
+        return nextJob;
       });
       if (changed) {
         await writeFile(
@@ -921,6 +961,29 @@ export async function scrubDiskSystemJsonForErasedOrg(
           `${JSON.stringify({ ...body, jobs: nextJobs }, null, 2)}\n`,
           { encoding: "utf8", mode: 0o600 }
         );
+      }
+    }
+  }
+
+  // 9. Dashboard/runner-pending-org-wipe/*.json — strip any legacy `label` from already-saved records
+  const pendingWipeDir = join(targetHome, "Dashboard", "runner-pending-org-wipe");
+  if (await pathExists(pendingWipeDir)) {
+    const entries = await readdir(pendingWipeDir).catch(() => [] as string[]);
+    for (const name of entries) {
+      if (!name.endsWith(".json")) continue;
+      const abs = join(pendingWipeDir, name);
+      try {
+        const raw = await readFile(abs, "utf8");
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        if (!("label" in parsed)) continue;
+        const { label: _dropLabel, ...rest } = parsed;
+        await writeFile(abs, `${JSON.stringify(rest, null, 2)}\n`, {
+          encoding: "utf8",
+          mode: 0o600,
+        });
+      } catch {
+        // Ignore unreadable/corrupt legacy file here; sweep/auth fail-closes on it.
       }
     }
   }
