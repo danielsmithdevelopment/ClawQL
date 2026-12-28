@@ -64,9 +64,19 @@ export {
 } from "./webhook.js";
 export {
   getStripeWebhookBacklogCount,
+  listFailedStripeWebhookEvents,
   recordStripeWebhookFailure,
   refreshBillingWebhookBacklogMetricEffect,
+  removeFailedStripeWebhookEvent,
 } from "./webhook-event-store.js";
+export {
+  dismissFailedStripeWebhookEventEffect,
+  retryFailedStripeWebhookEventEffect,
+  type DismissFailedStripeWebhookInput,
+  type DismissFailedStripeWebhookResult,
+  type RetryFailedStripeWebhookInput,
+  type RetryFailedStripeWebhookResult,
+} from "./webhook-backlog-ops.js";
 export { StripeNotConfiguredError, StripeWebhookVerificationError } from "./errors.js";
 export {
   classifyFailedInvoiceEffect,

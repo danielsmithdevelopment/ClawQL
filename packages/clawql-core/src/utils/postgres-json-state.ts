@@ -375,7 +375,7 @@ async function runStatePromise<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const DEFAULT_STATE_POOL_MAX = 32;
+const DEFAULT_STATE_POOL_MAX = 16;
 const STATE_CONNECTION_TIMEOUT_MS = 5_000;
 
 function resolveStatePoolMax(env: NodeJS.ProcessEnv = process.env): number {

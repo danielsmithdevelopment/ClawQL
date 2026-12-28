@@ -8,6 +8,7 @@ import {
   AuditExportError,
   buildOrgAuditExportEffect,
 } from "@/lib/managed/live/audit-export";
+import { refuseCrossOrgRequestParam } from "@/lib/managed/org-scope";
 import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -49,6 +50,13 @@ export async function GET(req: Request) {
 
   const auth = await requireManagedAdminSession(req);
   if (!auth.ok) return withNoStore(auth.response);
+
+  const crossOrg = refuseCrossOrgRequestParam({
+    req,
+    trustedOrgId: auth.session.orgId,
+    surface: "audit",
+  });
+  if (crossOrg) return withNoStore(crossOrg);
 
   const limited = await enforceManagedRateLimitAsync({
     req,

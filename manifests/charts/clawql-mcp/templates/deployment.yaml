@@ -536,6 +536,8 @@ spec:
               value: {{ $gwTombPath | quote }}
             - name: CLAWQL_BACKUP_STATUS_PATH
               value: "/var/lib/clawql-backup-status/last-backup-status.json"
+            - name: CLAWQL_STATE_PG_POOL_MAX
+              value: {{ ($dashManaged.gatewayStatePgPoolMax | default 8) | quote }}
             {{- $gwMetricsSecret := ((.Values.metrics | default dict).tokenExistingSecret | default dict) }}
             {{- if trim ($gwMetricsSecret.name | default "") }}
             - name: CLAWQL_METRICS_TOKEN

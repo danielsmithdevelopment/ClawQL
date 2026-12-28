@@ -217,6 +217,12 @@ async function runOps09LoadTest(opts) {
   const userId = `usr_ops09_${randomBytes(4).toString("hex")}`;
   const userEmail = "ops09@load.ontologiql.test";
 
+  // Match exact Helm chart per-service Postgres pool caps (`values-managed-production.yaml`):
+  //   console: CLAWQL_STATE_PG_POOL_MAX=16, gateway: CLAWQL_STATE_PG_POOL_MAX=8
+  //   -> 2 consoles × 2 pools × 16 + 2 gateways × 2 pools × 8 = 96 total connections.
+  const consolePgPoolMax = Number.parseInt(process.env.OPS09_CONSOLE_PG_POOL_MAX?.trim() || "16", 10);
+  const gatewayPgPoolMax = Number.parseInt(process.env.OPS09_GATEWAY_PG_POOL_MAX?.trim() || "8", 10);
+
   const sharedEnv = {
     ...process.env,
     NODE_ENV: "production",
@@ -224,6 +230,7 @@ async function runOps09LoadTest(opts) {
     CLAWQL_STATE_HOME: clusterKey,
     CLAWQL_STATE_DATABASE_URL: dbUrl,
     CLAWQL_STATE_SYSTEM_DATABASE_URL: systemDbUrl,
+    CLAWQL_STATE_PG_POOL_MAX: String(gatewayPgPoolMax),
     CLAWQL_CONNECTION_SECRETS_KEY: encKey,
     CLAWQL_SUPABASE_JWT_SECRET: jwtSecret,
     CLAWQL_CONSOLE_SURFACE: "managed",
@@ -355,6 +362,7 @@ async function runOps09LoadTest(opts) {
       cwd: dashboardDir,
       env: {
         ...sharedEnv,
+        CLAWQL_STATE_PG_POOL_MAX: String(consolePgPoolMax),
         PORT: String(consolePort),
         HOSTNAME: "127.0.0.1",
         CLAWQL_PUBLIC_GATEWAY_URL: gatewayUrl,
@@ -782,6 +790,8 @@ async function runOps09LoadTest(opts) {
         platform: process.platform,
         arch: process.arch,
         postgres: "postgres:16-alpine (127.0.0.1:5432)",
+        consolePgPoolMax,
+        gatewayPgPoolMax,
         consoleBuild: "apps/dashboard Next.js production (next start)",
         gatewayBuild: "dist/http/mcp-http-server.js (createMcpHttpApp)",
       },

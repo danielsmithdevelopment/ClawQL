@@ -308,6 +308,8 @@ spec:
               value: {{ $tombstonesEnvPath | quote }}
             - name: CLAWQL_BACKUP_STATUS_PATH
               value: "/var/lib/clawql-backup-status/last-backup-status.json"
+            - name: CLAWQL_STATE_PG_POOL_MAX
+              value: {{ ($managed.statePgPoolMax | default 16) | quote }}
             {{- $dashMetricsSecret := ((.Values.metrics | default dict).tokenExistingSecret | default dict) }}
             {{- if trim ($dashMetricsSecret.name | default "") }}
             - name: CLAWQL_METRICS_TOKEN

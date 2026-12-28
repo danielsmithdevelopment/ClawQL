@@ -1539,6 +1539,12 @@ dashboard:
     stateSystemDatabaseUrlExistingSecret:
       name: ""
       key: stateSystemDatabaseUrl
+    # Per-pool Postgres connection cap for the console (`CLAWQL_STATE_PG_POOL_MAX`).
+    # Each replica holds 2 pools (tenant + system), so 2 consoles × 2 × 16 = 64 connections.
+    statePgPoolMax: 16
+    # Per-pool Postgres connection cap for the MCP gateway (`CLAWQL_STATE_PG_POOL_MAX`).
+    # Each replica holds 2 pools (tenant + system), so 2 gateways × 2 × 8 = 32 connections.
+    gatewayStatePgPoolMax: 8
     vaultAddr: ""
     supabaseAnonKeyExistingSecret:
       name: ""

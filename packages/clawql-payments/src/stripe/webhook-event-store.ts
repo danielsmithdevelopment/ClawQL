@@ -93,12 +93,46 @@ export async function recordStripeWebhookFailure(
   return backlog;
 }
 
+/** Return the current list of failed/unreplayed Stripe webhook event IDs. */
+export async function listFailedStripeWebhookEvents(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<readonly string[]> {
+  const file = await loadFile(env);
+  return [...file.failedEventIds];
+}
+
 /** Return the current count of failed/unreplayed Stripe webhook events. */
 export async function getStripeWebhookBacklogCount(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<number> {
   const file = await loadFile(env);
   return file.failedEventIds.length;
+}
+
+/**
+ * Remove a stuck Stripe webhook event ID from `failedEventIds` and update the
+ * Prometheus backlog gauge. Callers should use {@link dismissFailedStripeWebhookEventEffect}
+ * so operator dismissals are durably audited in WORM.
+ */
+export async function removeFailedStripeWebhookEvent(
+  eventId: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{ readonly removed: boolean; readonly remainingBacklog: number }> {
+  const trimmed = eventId.trim();
+  const path = stripeWebhookEventStorePath(env);
+  let removed = false;
+  let remainingBacklog = 0;
+  await withPaymentsJsonFileLock(path, async () => {
+    const file = await loadFile(env);
+    if (file.failedEventIds.includes(trimmed)) {
+      file.failedEventIds = file.failedEventIds.filter((id) => id !== trimmed);
+      removed = true;
+      await writeJsonObjectFileAtomic(path, file, env);
+    }
+    remainingBacklog = file.failedEventIds.length;
+    setBillingWebhookBacklogMetric(remainingBacklog);
+  });
+  return { removed, remainingBacklog };
 }
 
 /** Refresh `clawql_billing_webhook_backlog` from durable Stripe webhook event state. */

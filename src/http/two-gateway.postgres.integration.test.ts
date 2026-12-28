@@ -175,6 +175,15 @@ describe.skipIf(!dbUrl)(
         const unauthMetrics = await fetch(`${gatewayA.baseUrl}/metrics`);
         expect(unauthMetrics.status).toBe(401);
 
+        // Verify gateway cross-org refusal increments clawql_cross_org_refusals_total{surface="gateway"}
+        const crossOrgGw = await fetch(`${gatewayA.baseUrl}/health`, {
+          headers: {
+            Authorization: `Bearer ${issued.secret}`,
+            "x-clawql-org-id": "org_foreign_attacker",
+          },
+        });
+        expect(crossOrgGw.status).toBe(403);
+
         // Verify both gateways expose T31 Prometheus metrics when authenticated
         const [metricsA, metricsB] = await Promise.all([
           fetch(`${gatewayA.baseUrl}/metrics`, {
@@ -192,6 +201,7 @@ describe.skipIf(!dbUrl)(
         ]);
         expect(metricsA).toContain("clawql_http_requests_total");
         expect(metricsB).toContain("clawql_http_requests_total");
+        expect(metricsA).toContain('clawql_cross_org_refusals_total{surface="gateway"} 1');
 
         // Revoke the key -> BOTH Gateway A and Gateway B refuse immediately
         await Effect.runPromise(store.revoke(issued.record.id));

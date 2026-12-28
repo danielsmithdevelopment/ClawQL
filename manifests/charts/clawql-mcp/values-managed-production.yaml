@@ -55,6 +55,14 @@ dashboard:
     stateSystemDatabaseUrlExistingSecret:
       name: ""
       key: stateSystemDatabaseUrl
+    # Postgres connection budget (T31):
+    #   (console_replicas × 2 pools × statePgPoolMax)
+    #   + (gateway_replicas × 2 pools × gatewayStatePgPoolMax)
+    #   + backup/migration/admin headroom <= Postgres max_connections
+    # With 2 consoles (16) + 2 gateways (8): (2×2×16) + (2×2×8) = 64 + 32 = 96 connections,
+    # leaving 24–54 connections of headroom on a 120–150 max_connections managed Postgres.
+    statePgPoolMax: 16
+    gatewayStatePgPoolMax: 8
     supabaseAnonKeyExistingSecret:
       name: ""
       key: supabaseAnonKey

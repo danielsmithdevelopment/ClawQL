@@ -32,9 +32,26 @@
 - **Case B: `reason="rate_limited"` (`429`)**
   1. Check `webhook-rate-limit.ts` (`clawql_rate_limits` in Postgres) and ingress rate limits for Stripe webhook source IPs during billing cycle bursts.
   2. Raise the webhook IP budget via `CLAWQL_WEBHOOK_RATE_LIMIT_PER_MIN` if legitimate Stripe bursts are hitting 429.
-- **Case C: `reason="error"` (`500` / `503`)**
+- **Case C: `reason="error"` (`500` / `503`) or permanently unrecoverable event stuck in `failedEventIds`**
   1. Check Postgres health (`clawql_dependency_up{dependency="postgres"}`) and audit chain write health (Stripe webhook processing writes durable WORM audit entries).
-  2. Once the underlying store recovers, replay the failed webhook events from Stripe Dashboard in chronological order.
+  2. List failed event IDs currently in the backlog:
+     ```bash
+     ontologiql payments stripe webhook list --json
+     ```
+  3. Once the underlying store recovers, retry a failed event (fetches from Stripe API or reads `--payload`, processes it, removes it from `failedEventIds`, clears `clawql_billing_webhook_backlog`, and writes a `STRIPE_WEBHOOK_RETRIED` WORM audit record):
+     ```bash
+     ontologiql payments stripe webhook retry <evt_id> --principal operator:<your-name>
+     ```
+  4. If a specific event is permanently unrecoverable (e.g., deleted test customer or obsolete malformed payload) and verified safe to drop, dismiss it with an explicit reason so `ClawQLBillingWebhooksFailing` clears cleanly (writes a `STRIPE_WEBHOOK_DISMISSED` WORM audit record with operator, event ID, and reason):
+     ```bash
+     ontologiql payments stripe webhook dismiss <evt_id> \
+       --reason "Verified obsolete test event; subscription state reconciled manually" \
+       --principal operator:<your-name>
+     ```
+  5. Confirm the operator action was sealed into the WORM payment audit log:
+     ```bash
+     ontologiql payments audit --correlation-id <evt_id>
+     ```
 
 ## Verification
 

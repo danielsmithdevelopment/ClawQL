@@ -6,7 +6,10 @@
  * `GET /api/metrics` and asserts Prometheus exposition values reflect real traffic.
  */
 
+import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -20,8 +23,11 @@ import {
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { GET as getAudit } from "@/app/api/managed/audit/route";
+import { GET as getOriginalDocument } from "@/app/api/managed/documents/original/route";
 import { GET as getMetrics } from "@/app/api/metrics/route";
 import { POST as postRunnerEvents } from "@/app/api/runner/v1/events/route";
+import { GET as getOrgExportById } from "@/app/org/export/[exportId]/route";
 import {
   AGENT_CHAT_WAITING_FOR_LOCAL_REPLY,
   recordBrowserLocalFailureEffect,
@@ -54,6 +60,9 @@ describe("T31 real-route metrics and hosted /api/metrics auth", () => {
     "CLAWQL_STATE_DATABASE_URL",
     "CLAWQL_STATE_SYSTEM_DATABASE_URL",
     "CLAWQL_CONNECTION_SECRETS_KEY",
+    "CLAWQL_SUPABASE_URL",
+    "CLAWQL_SUPABASE_ANON_KEY",
+    "CLAWQL_INTERNAL_PLAN_ORG_IDS",
   ] as const;
 
   beforeEach(async () => {
@@ -384,5 +393,104 @@ describe("T31 real-route metrics and hosted /api/metrics auth", () => {
       'clawql_webhook_failures_total{provider="stripe",reason="invalid_signature"} 1'
     );
     expect(text).toContain("clawql_billing_webhook_backlog 1");
+  });
+
+  it("increments clawql_cross_org_refusals_total across documents, audit, and export real routes", async () => {
+    const orgA = "org_xorg_a";
+    const orgB = "org_xorg_b";
+    const userA = "usr_xorg_a";
+    const accessToken = "tok_xorg_user_a";
+
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    process.env.CLAWQL_CONSOLE_ORIGIN = "https://cloud.ontologiql.com";
+    process.env.CLAWQL_METRICS_TOKEN = "xorg_metrics_tok";
+    process.env.CLAWQL_INTERNAL_PLAN_ORG_IDS = orgA;
+
+    await createOrg(
+      {
+        orgId: orgA,
+        billingAdminTenantId: userA,
+        billingAdminEmail: "admin-a@xorg.test",
+        planId: "internal",
+      },
+      process.env
+    );
+
+    const authStub: Server = createServer((req, res) => {
+      if (req.url === "/auth/v1/user" && req.headers.authorization === `Bearer ${accessToken}`) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: userA,
+            email: "admin-a@xorg.test",
+            email_confirmed_at: new Date().toISOString(),
+            app_metadata: { org_id: orgA, role: "admin" },
+          })
+        );
+        return;
+      }
+      res.writeHead(401).end();
+    });
+    authStub.listen(0, "127.0.0.1");
+    await once(authStub, "listening");
+    const addr = authStub.address() as AddressInfo;
+    process.env.CLAWQL_SUPABASE_URL = `http://127.0.0.1:${addr.port}`;
+    process.env.CLAWQL_SUPABASE_ANON_KEY = "anon_xorg_test";
+
+    try {
+      const authHeaders = {
+        Authorization: `Bearer ${accessToken}`,
+        Host: "127.0.0.1:3040",
+      };
+
+      // 1. Documents cross-org refusal (via ?orgId= and via foreign orgs/<orgB>/... notePath)
+      const docRes1 = await getOriginalDocument(
+        new Request(
+          `http://127.0.0.1:3040/api/managed/documents/original?orgId=${orgB}&notePath=Memory/uploads/a.md`,
+          { headers: authHeaders }
+        )
+      );
+      expect(docRes1.status).toBe(403);
+
+      const docRes2 = await getOriginalDocument(
+        new Request(
+          `http://127.0.0.1:3040/api/managed/documents/original?notePath=orgs/${orgB}/Memory/uploads/secret.md`,
+          { headers: authHeaders }
+        )
+      );
+      expect(docRes2.status).toBe(404);
+
+      // 2. Audit cross-org refusal
+      const auditRes = await getAudit(
+        new Request(`http://127.0.0.1:3040/api/managed/audit?orgId=${orgB}`, {
+          headers: authHeaders,
+        })
+      );
+      expect(auditRes.status).toBe(403);
+
+      // 3. Export cross-org refusal
+      const exportRes = await getOrgExportById(
+        new Request(`http://127.0.0.1:3040/org/export/exp_foreign_1234?orgId=${orgB}`, {
+          headers: authHeaders,
+        }),
+        { params: Promise.resolve({ exportId: "exp_foreign_1234" }) }
+      );
+      expect(exportRes.status).toBe(403);
+
+      // Scrape REAL GET /api/metrics and assert all 3 cross-org surfaces incremented!
+      const metricsRes = await getMetrics(
+        new Request("http://127.0.0.1:3040/api/metrics", {
+          headers: { Authorization: "Bearer xorg_metrics_tok" },
+        })
+      );
+      expect(metricsRes.status).toBe(200);
+      const body = await metricsRes.text();
+      expect(body).toContain('clawql_cross_org_refusals_total{surface="documents"} 2');
+      expect(body).toContain('clawql_cross_org_refusals_total{surface="audit"} 1');
+      expect(body).toContain('clawql_cross_org_refusals_total{surface="export"} 1');
+    } finally {
+      authStub.closeAllConnections?.();
+      await new Promise<void>((resolve) => authStub.close(() => resolve()));
+    }
   });
 });

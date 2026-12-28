@@ -50,6 +50,7 @@ import { resolvePluginCompositionFlags } from "../composition/resolve-plugin-fla
 import { getNativeProtocolMetricsSnapshot, nativeProtocolMetricsEnabled } from "clawql-api";
 import {
   httpMetricsEnabledForHttp,
+  recordCrossOrgRefusalMetric,
   recordHttpRequestMetric,
   refreshOperationalMetricsFromEnvEffect,
   renderPrometheusMetrics,
@@ -551,6 +552,24 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         }
         res.status(401).json({ error: result.error });
         return;
+      }
+      const trustedOrg = result.claims.orgId?.trim() || result.claims.tenantId?.trim() || "";
+      if (trustedOrg) {
+        const claimedOrg =
+          (typeof req.headers["x-clawql-org-id"] === "string"
+            ? req.headers["x-clawql-org-id"].trim()
+            : "") ||
+          (typeof req.headers["x-clawql-tenant-id"] === "string"
+            ? req.headers["x-clawql-tenant-id"].trim()
+            : "") ||
+          (typeof req.query?.orgId === "string" ? req.query.orgId.trim() : "");
+        if (claimedOrg && claimedOrg !== trustedOrg) {
+          recordCrossOrgRefusalMetric("gateway");
+          res
+            .status(403)
+            .json({ error: "Cross-organization access refused", code: "org_mismatch" });
+          return;
+        }
       }
       (req as import("express").Request & { clawqlClaims?: typeof result.claims }).clawqlClaims =
         result.claims;
