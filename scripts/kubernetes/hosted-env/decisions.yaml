@@ -102,12 +102,6 @@ not_needed:
       CLAWQL_CLIENT_IP_SOURCE CLAWQL_CONSOLE_ORIGIN CLAWQL_PASSKEY_RP_ID
       CLAWQL_SUPABASE_ANON_KEY CLAWQL_SUPABASE_URL
   - reason: >-
-      The gateway gets it with #1975. Until then its webhook limiter stores addresses
-      without a keyed hash.
-    pods: gateway
-    names: >-
-      CLAWQL_RATE_LIMIT_HMAC_SECRET
-  - reason: >-
       Gateway composition. The console does not load gateway plugins.
     pods: console
     names: >-
