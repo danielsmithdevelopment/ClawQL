@@ -100,6 +100,8 @@ export function SettingsPage() {
     };
   }, [reloadTick]);
 
+  // Anything typed before the saved settings arrive would be overwritten by them.
+  const locked = memberReadOnly || source === "loading";
   const org = settings?.org ?? {
     name: orgName,
     consoleAddress: PRODUCT_CLOUD_HOST,
@@ -181,7 +183,7 @@ export function SettingsPage() {
                   type="text"
                   value={nameDraft}
                   onChange={(e) => setNameDraft(e.target.value)}
-                  disabled={memberReadOnly}
+                  disabled={locked}
                   readOnly={memberReadOnly}
                   className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-3 disabled:bg-slate-50"
                   data-testid="settings-org-name"
@@ -205,7 +207,7 @@ export function SettingsPage() {
                   type="text"
                   value={timeZoneDraft}
                   onChange={(e) => setTimeZoneDraft(e.target.value)}
-                  disabled={memberReadOnly}
+                  disabled={locked}
                   readOnly={memberReadOnly}
                   className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-3 disabled:bg-slate-50"
                   data-testid="settings-org-timezone"
@@ -217,7 +219,7 @@ export function SettingsPage() {
                   type="email"
                   value={securityContactDraft}
                   onChange={(e) => setSecurityContactDraft(e.target.value)}
-                  disabled={memberReadOnly}
+                  disabled={locked}
                   readOnly={memberReadOnly}
                   placeholder="Not set"
                   className="mt-1.5 h-9 w-full max-w-md rounded-lg border border-slate-200 px-3 disabled:bg-slate-50"
@@ -238,7 +240,7 @@ export function SettingsPage() {
               ) : null}
               <Button
                 type="button"
-                disabled={memberReadOnly || saveBusy}
+                disabled={locked || saveBusy}
                 data-testid="settings-save"
                 onClick={() => {
                   setSaveBusy(true);
@@ -342,7 +344,7 @@ export function SettingsPage() {
                     max={3650}
                     step={1}
                     placeholder="Not set"
-                    disabled={memberReadOnly || auditRetentionBusy}
+                    disabled={locked || auditRetentionBusy}
                     value={auditRetentionDaysDraft}
                     onChange={(e) => setAuditRetentionDaysDraft(e.target.value)}
                     data-testid="settings-audit-retention-days"
@@ -351,7 +353,7 @@ export function SettingsPage() {
                   <Button
                     type="button"
                     variant="outline"
-                    disabled={memberReadOnly || auditRetentionBusy}
+                    disabled={locked || auditRetentionBusy}
                     data-testid="settings-save-audit-retention"
                     onClick={() => {
                       setAuditRetentionBusy(true);
@@ -472,7 +474,7 @@ export function SettingsPage() {
                 setSaveBusy(false);
               }
             }}
-            saveBusy={saveBusy}
+            saveBusy={saveBusy || source === "loading"}
             saveMessage={saveMessage}
             saveError={saveError}
           />

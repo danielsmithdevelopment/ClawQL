@@ -302,6 +302,27 @@ test.describe('launch rows on a production build', () => {
     ).toEqual(chosen)
   })
 
+  test('settings that are still loading cannot be edited, so no choice is lost', async ({ page }) => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    await page.route(/\/api\/managed\/(settings|data-policy)$/, async (route) => {
+      await held
+      await route.continue()
+    })
+    await page.goto('/settings', { waitUntil: 'load' })
+    const name = page.getByTestId('settings-org-name')
+    const local = page.getByTestId('document-data-policy-local')
+    await expect(name).toBeDisabled()
+    await page.getByTestId('settings-nav-privacy').click()
+    await expect(local).toBeDisabled()
+    await expect(page.getByTestId('document-data-policy')).toContainText('Loading')
+    release()
+    await expect(local).toBeEnabled()
+    await page.getByTestId('settings-nav-general').click()
+    await expect(name).toBeEnabled()
+    await expect(name).not.toHaveValue('')
+  })
+
   test('the gateway address copies, a key is shown once, and its hostile name stays text (GW-01, GW-02, SEC-04)', async ({
     page,
     context,

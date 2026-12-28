@@ -36,9 +36,7 @@ export function DocumentDataPolicySection(input: {
       .then((bundle) => {
         if (bundle.policyLoadFailed) {
           setPolicy(null);
-          setError(
-            "Could not load the document policy. Check your connection and try again."
-          );
+          setError("Could not load the document policy. Check your connection and try again.");
           return;
         }
         setError(null);
@@ -70,7 +68,15 @@ export function DocumentDataPolicySection(input: {
       data-testid="document-data-policy"
     >
       <h2 className="text-sm font-semibold text-slate-900">Where documents may go</h2>
-      <p className="mt-2 text-sm text-slate-600">{managedDocumentPolicySummary(summaryPolicy)}</p>
+      <p className="mt-2 text-sm text-slate-600">
+        {policy
+          ? managedDocumentPolicySummary(summaryPolicy)
+          : !error
+            ? "Loading…"
+            : input.readOnly
+              ? error
+              : null}
+      </p>
       {managedDocumentPolicyChangedLine(summaryPolicy) ? (
         <p className="mt-1 text-xs text-slate-500">
           {managedDocumentPolicyChangedLine(summaryPolicy)}
@@ -83,7 +89,8 @@ export function DocumentDataPolicySection(input: {
 
       {input.readOnly ? null : (
         <div className="mt-4 space-y-4">
-          <fieldset className="space-y-2">
+          {/* A choice made before the saved policy arrives would be overwritten by it. */}
+          <fieldset className="space-y-2" disabled={!policy}>
             <legend className="text-sm font-medium text-slate-900">
               Can cloud AI models read your documents?
             </legend>
@@ -121,9 +128,7 @@ export function DocumentDataPolicySection(input: {
                         checked={checked}
                         onChange={() => {
                           setProviders((current) =>
-                            checked
-                              ? current.filter((id) => id !== row.id)
-                              : [...current, row.id]
+                            checked ? current.filter((id) => id !== row.id) : [...current, row.id]
                           );
                         }}
                       />
@@ -140,6 +145,19 @@ export function DocumentDataPolicySection(input: {
               {error}
             </p>
           ) : null}
+          {error && !policy ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setError(null);
+                reload();
+              }}
+            >
+              Try again
+            </Button>
+          ) : null}
           {message ? (
             <p className="text-sm text-muted-foreground" data-testid="document-data-policy-saved">
               {message}
@@ -149,7 +167,7 @@ export function DocumentDataPolicySection(input: {
           <Button
             type="button"
             size="sm"
-            disabled={busy || documents === "not_chosen"}
+            disabled={busy || !policy || documents === "not_chosen"}
             data-testid="document-data-policy-save"
             onClick={() => {
               setBusy(true);
@@ -180,8 +198,8 @@ export function DocumentDataPolicySection(input: {
 
       {input.compact ? null : (
         <p className="mt-4 text-xs text-slate-500">
-          Uploaded files are stored on Ontologiql&apos;s servers. &quot;Keep them on our computers&quot;
-          means Ontologiql does not send document text to cloud AI providers.
+          Uploaded files are stored on Ontologiql&apos;s servers. &quot;Keep them on our
+          computers&quot; means Ontologiql does not send document text to cloud AI providers.
         </p>
       )}
     </section>
