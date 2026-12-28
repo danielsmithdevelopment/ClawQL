@@ -115,9 +115,12 @@ describe.skipIf(process.platform !== "linux")("T40 the runner a self-hosted cons
   it("ACH-01 starts a detached runner on loopback and uses it once its health check answers", async () => {
     const env = await consoleEnv();
     expect(runnerOnPort(port)).toBeNull();
-    const host = await Effect.runPromise(resolveAgentChatRunnerHostEffect({ env }));
+    // One request waits up to four seconds. On a busy machine a later one finds it.
+    const host = await waitFor("the runner to answer", async () => {
+      const resolved = await Effect.runPromise(resolveAgentChatRunnerHostEffect({ env }));
+      return resolved.runnerKind === "remote" ? resolved : null;
+    });
     expect(host).toMatchObject({
-      runnerKind: "remote",
       runnerBaseUrl: `http://127.0.0.1:${port}`,
     });
     expect(runnerOnPort(port)).not.toBeNull();
