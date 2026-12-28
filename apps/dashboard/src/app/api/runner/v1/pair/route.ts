@@ -2,7 +2,9 @@ import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
 import { isManagedConsole } from "@/lib/console-surface";
+import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
+import { runnerAuthFailure } from "@/lib/managed/live/runner-channel";
 import { consumePairingCodeEffect, PAIRING_FAILED_BODY } from "@/lib/managed/live/runners";
 import {
   clientIpFromRequest,
@@ -46,7 +48,10 @@ export async function POST(req: Request) {
   const paired = await Effect.runPromiseExit(
     consumePairingCodeEffect({ code, label, platform, runnerVersion })
   );
-  if (paired._tag === "Failure") return pairingFailed();
+  if (paired._tag === "Failure") {
+    const failure = runnerAuthFailure(firstEffectFailureError(paired.cause));
+    return NextResponse.json(failure.body, { status: failure.status });
+  }
 
   await Effect.runPromise(
     appendManagedAuditRuntimeEffect({

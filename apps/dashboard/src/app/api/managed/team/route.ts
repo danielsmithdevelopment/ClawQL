@@ -24,6 +24,9 @@ function guard() {
 }
 
 function mapTeamMutationError(msg: string): { error: string; status: number } {
+  if (msg.includes("identity_store_unavailable")) {
+    return { error: "identity_store_unavailable", status: 503 };
+  }
   if (msg.includes("not_billing_admin")) return { error: "not_billing_admin", status: 403 };
   if (msg.includes("last billing admin") || msg.includes("Cannot demote the last")) {
     return { error: "last_billing_admin", status: 400 };

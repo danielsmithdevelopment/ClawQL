@@ -3,9 +3,14 @@
  * Membership matches the Supabase subject or the ClawQL user derived from it.
  */
 import { IdentityStoreService, identityStoreLiveLayer } from "clawql-auth";
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
 
 import type { ManagedSession } from "@/lib/managed/session";
+
+export class IdentityAliasLookupError extends Data.TaggedError("IdentityAliasLookupError")<{
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
 
 export type ManagedOrgActor = {
   readonly stableId: string;
@@ -70,11 +75,18 @@ export function matchingOrgActorId(
  * Resolve every stored identifier for an org member (both their `usr_*` ClawQL
  * identity and any linked Supabase subject UUID) so runner pairing, ownership
  * checks, and member offboarding always match regardless of which ID was recorded.
+ *
+ * Fails loudly with {@link IdentityAliasLookupError} when the identity store
+ * cannot be read — callers must NEVER silently swallow store failures, or a
+ * removed member's credentials under an alias could remain active.
  */
 export const resolveOrgMemberAliasesEffect = (
   memberId: string,
   env: NodeJS.ProcessEnv = process.env
-): Effect.Effect<{ readonly aliases: readonly string[]; readonly supabaseUserId: string | null }> =>
+): Effect.Effect<
+  { readonly aliases: readonly string[]; readonly supabaseUserId: string | null },
+  IdentityAliasLookupError
+> =>
   Effect.gen(function* () {
     const id = memberId.trim();
     const aliases = new Set<string>();
@@ -89,7 +101,18 @@ export const resolveOrgMemberAliasesEffect = (
       return yield* store.getByLinkedIdentity("supabase", id);
     }).pipe(
       Effect.provide(identityStoreLiveLayer(env)),
-      Effect.catch(() => Effect.succeed(undefined))
+      Effect.mapError(
+        (cause) =>
+          new IdentityAliasLookupError({
+            message:
+              cause && typeof cause === "object" && "reason" in cause
+                ? String((cause as { reason: unknown }).reason)
+                : cause instanceof Error
+                  ? cause.message
+                  : "Identity store lookup failed",
+            cause,
+          })
+      )
     );
 
     if (record) {

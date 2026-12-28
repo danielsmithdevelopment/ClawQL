@@ -677,8 +677,12 @@ export const changeManagedTeamMemberRoleEffect = (input: {
     const member = org.members.find((m) => m.memberTenantId === memberTenantId);
     const role = member?.orgRole ?? parseOrgMemberRole(input.role);
 
+    const { supabaseUserId } = yield* resolveOrgMemberAliasesEffect(memberTenantId, env).pipe(
+      Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`))
+    );
+
     yield* bindSupabaseOrgMembershipEffect({
-      userId: memberTenantId,
+      userId: supabaseUserId ?? memberTenantId,
       orgId: input.orgId,
       orgName: input.session.orgName || input.orgId,
       role,
@@ -737,6 +741,12 @@ export const removeManagedTeamMemberEffect = (input: {
       try: () => getOrg(input.orgId, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    // Fail closed BEFORE removing the member if identity aliases cannot be read,
+    // so credentials/runners/sessions under a linked alias can never stay active silently.
+    const { aliases: memberAliases, supabaseUserId } = yield* resolveOrgMemberAliasesEffect(
+      memberTenantId,
+      env
+    ).pipe(Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`)));
     const { listPrivateNoteMetaForAdmin } = yield* Effect.promise(
       () => import("clawql-memory/visibility/admin-private")
     );
@@ -744,14 +754,19 @@ export const removeManagedTeamMemberEffect = (input: {
       () => import("@/lib/managed/live/memory-vault")
     );
     const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env });
-    const privateItems = yield* Effect.tryPromise({
+    const privateItemsNested = yield* Effect.tryPromise({
       try: () =>
-        listPrivateNoteMetaForAdmin({
-          memoryRoot,
-          ownerUserId: memberTenantId,
-        }),
+        Promise.all(
+          memberAliases.map((aliasId) =>
+            listPrivateNoteMetaForAdmin({
+              memoryRoot,
+              ownerUserId: aliasId,
+            })
+          )
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    const privateItems = privateItemsNested.flat();
     if (
       privateItems.length > 0 &&
       input.privateItems !== "delete" &&
@@ -777,11 +792,6 @@ export const removeManagedTeamMemberEffect = (input: {
       },
       env
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
-
-    const { aliases: memberAliases, supabaseUserId } = yield* resolveOrgMemberAliasesEffect(
-      memberTenantId,
-      env
-    );
 
     if (
       privateItems.length > 0 ||

@@ -24,6 +24,7 @@ export const PAIRING_FAILED_BODY = { error: "Pairing failed" } as const;
 export class RunnerStoreError extends Data.TaggedError("RunnerStoreError")<{
   readonly reason:
     | "pairing_failed"
+    | "unavailable"
     | "not_found"
     | "forbidden"
     | "invalid_label"
@@ -208,6 +209,10 @@ function findRunnerByToken(
   return match;
 }
 
+function storeUnavailable(message = "Authentication is temporarily unavailable"): RunnerStoreError {
+  return new RunnerStoreError({ reason: "unavailable", message });
+}
+
 const ownerIsActiveMemberEffect = (input: {
   readonly orgId: string;
   readonly ownerUserId: string;
@@ -217,9 +222,11 @@ const ownerIsActiveMemberEffect = (input: {
     const env = input.env ?? process.env;
     const org = yield* Effect.tryPromise({
       try: () => getOrg(input.orgId, env),
-      catch: () => pairingFailed(),
+      catch: () => storeUnavailable(),
     });
-    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.ownerUserId, env);
+    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.ownerUserId, env).pipe(
+      Effect.mapError((err) => storeUnavailable(err.message))
+    );
     return Boolean(
       org?.members.some(
         (member) => aliases.includes(member.memberTenantId) && member.status === "active"
@@ -665,7 +672,9 @@ export const revokeRunnersForUserEffect = (input: {
     const orgId = yield* sanitizeManagedOrgIdEffect(input.orgId).pipe(
       Effect.mapError(() => new RunnerStoreError({ reason: "org_invalid", message: "org invalid" }))
     );
-    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.ownerUserId, input.env);
+    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.ownerUserId, input.env).pipe(
+      Effect.mapError((err) => storeUnavailable(err.message))
+    );
     const aliasSet = new Set(aliases);
     let count = 0;
     yield* updateStoreEffect({
@@ -729,7 +738,9 @@ export const assertActorMayRunCodingAgentOnRunnerEffect = (input: {
         new RunnerStoreError({ reason: "not_found", message: "Computer not found" })
       );
     }
-    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.actorUserId, input.env);
+    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.actorUserId, input.env).pipe(
+      Effect.mapError((err) => storeUnavailable(err.message))
+    );
     if (!aliases.includes(runner.ownerUserId)) {
       return yield* Effect.fail(
         new RunnerStoreError({
