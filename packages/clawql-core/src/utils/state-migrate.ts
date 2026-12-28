@@ -319,6 +319,25 @@ export async function migrateJsonStateFromFiles(options?: {
   await walkJsonFiles(home, home, files);
   files.sort();
 
+  // Pre-flight parse & validate every allowlisted file before writing any row or
+  // marking any file read-only so a corrupt file aborts cleanly with zero partial writes.
+  if (!dryRun) {
+    for (const file of files) {
+      const name = basename(file);
+      if (name === "org-credits.json") {
+        await migrateOrgCreditsFile(file, home, env, true);
+        continue;
+      }
+      if (name === "agent-sessions.json") {
+        await migrateAgentSessionsFile(file, home, env, true);
+        continue;
+      }
+      if (!isPostgresAllowlistedStatePath(file, home)) continue;
+      const raw = await readFile(file, "utf8");
+      parseStoreObject(file, raw);
+    }
+  }
+
   const stores: StateMigrateStoreResult[] = [];
   for (const file of files) {
     const reportPath = resolve(file);

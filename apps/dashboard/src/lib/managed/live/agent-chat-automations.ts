@@ -13,7 +13,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { firstEffectFailureError } from "@/lib/effect-exit-message";
@@ -243,8 +243,7 @@ function resolveIndexPath(env: NodeJS.ProcessEnv): string {
   return join(home, "Dashboard", "agent-chat-automation-index.json");
 }
 
-async function readAutomations(path: string): Promise<AutomationsFile> {
-  const parsed = await readJsonObjectFile(path);
+function parseAutomations(parsed: Record<string, unknown> | null, path: string): AutomationsFile {
   if (!parsed) return emptyFile();
   if (parsed.version !== AGENT_CHAT_AUTOMATIONS_VERSION || !Array.isArray(parsed.automations)) {
     throw new Error(`corrupt agent chat automations: ${path}`);
@@ -261,12 +260,11 @@ async function readAutomations(path: string): Promise<AutomationsFile> {
   };
 }
 
-async function writeAutomations(path: string, file: AutomationsFile): Promise<void> {
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+async function readAutomations(path: string, env: NodeJS.ProcessEnv): Promise<AutomationsFile> {
+  return parseAutomations(await readJsonObjectFile(path, env), path);
 }
 
-async function readIndex(path: string): Promise<IndexFile> {
-  const parsed = await readJsonObjectFile(path);
+function parseIndex(parsed: Record<string, unknown> | null, path: string): IndexFile {
   if (!parsed) return emptyIndex();
   if (parsed.version !== AGENT_CHAT_AUTOMATIONS_VERSION || !Array.isArray(parsed.entries)) {
     throw new Error(`corrupt agent chat automation index: ${path}`);
@@ -287,8 +285,8 @@ async function readIndex(path: string): Promise<IndexFile> {
   };
 }
 
-async function writeIndex(path: string, file: IndexFile): Promise<void> {
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+async function readIndex(path: string, env: NodeJS.ProcessEnv): Promise<IndexFile> {
+  return parseIndex(await readJsonObjectFile(path, env), path);
 }
 
 export const listAgentChatAutomationsEffect = (input: {
@@ -302,9 +300,10 @@ export const listAgentChatAutomationsEffect = (input: {
   Error
 > =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* resolveAgentChatAutomationsPathEffect(input);
     const file = yield* Effect.tryPromise({
-      try: () => readAutomations(path),
+      try: () => readAutomations(path, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return { automations: file.automations, triggers: file.triggers };
@@ -397,19 +396,31 @@ export const createAgentChatAutomationEffect = (input: {
     const path = yield* resolveAgentChatAutomationsPathEffect({ orgId: input.orgId, env });
     yield* Effect.tryPromise({
       try: async () => {
-        const file = await readAutomations(path);
-        file.automations.push(created);
-        await writeAutomations(path, file);
+        await updateJsonObject(
+          path,
+          (current) => {
+            const file = parseAutomations(current, path);
+            file.automations.push(created);
+            return file as unknown as Record<string, unknown>;
+          },
+          env
+        );
         if (webhookTokenHash) {
           const indexPath = resolveIndexPath(env);
-          const index = await readIndex(indexPath);
-          index.entries = index.entries.filter((row) => row.automationId !== created.id);
-          index.entries.push({
-            tokenHash: webhookTokenHash,
-            orgId: input.orgId,
-            automationId: created.id,
-          });
-          await writeIndex(indexPath, index);
+          await updateJsonObject(
+            indexPath,
+            (current) => {
+              const index = parseIndex(current, indexPath);
+              index.entries = index.entries.filter((row) => row.automationId !== created.id);
+              index.entries.push({
+                tokenHash: webhookTokenHash,
+                orgId: input.orgId,
+                automationId: created.id,
+              });
+              return index as unknown as Record<string, unknown>;
+            },
+            env
+          );
         }
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -429,10 +440,20 @@ export const createAgentChatAutomationEffect = (input: {
     return created;
   });
 
-async function appendTrigger(path: string, trigger: AgentChatAutomationTrigger): Promise<void> {
-  const file = await readAutomations(path);
-  file.triggers = [...file.triggers, trigger].slice(-TRIGGER_CAP);
-  await writeAutomations(path, file);
+async function appendTrigger(
+  path: string,
+  trigger: AgentChatAutomationTrigger,
+  env: NodeJS.ProcessEnv
+): Promise<void> {
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseAutomations(current, path);
+      file.triggers = [...file.triggers, trigger].slice(-TRIGGER_CAP);
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
 }
 
 export const fireAgentChatAutomationEffect = (input: {
@@ -457,7 +478,7 @@ export const fireAgentChatAutomationEffect = (input: {
       reason: "Turn attempt not finished",
     };
     yield* Effect.tryPromise({
-      try: () => appendTrigger(path, pending),
+      try: () => appendTrigger(path, pending, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
@@ -479,19 +500,24 @@ export const fireAgentChatAutomationEffect = (input: {
 
     const finish = (trigger: AgentChatAutomationTrigger) =>
       Effect.tryPromise({
-        try: async () => {
-          const file = await readAutomations(path);
-          file.triggers = file.triggers.map((row) => (row.id === trigger.id ? trigger : row));
-          file.automations = file.automations.map((row) => {
-            if (row.id !== input.automation.id) return row;
-            return {
-              ...row,
-              lastFiredAt: at,
-              nextRunAt: nextRunAt === undefined ? row.nextRunAt : nextRunAt,
-            };
-          });
-          await writeAutomations(path, file);
-        },
+        try: () =>
+          updateJsonObject(
+            path,
+            (current) => {
+              const file = parseAutomations(current, path);
+              file.triggers = file.triggers.map((row) => (row.id === trigger.id ? trigger : row));
+              file.automations = file.automations.map((row) => {
+                if (row.id !== input.automation.id) return row;
+                return {
+                  ...row,
+                  lastFiredAt: at,
+                  nextRunAt: nextRunAt === undefined ? row.nextRunAt : nextRunAt,
+                };
+              });
+              return file as unknown as Record<string, unknown>;
+            },
+            env
+          ),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
 
@@ -558,7 +584,7 @@ export const acceptAgentChatWebhookEffect = (input: {
     const tokenHash = hashWebhookToken(token);
     const indexPath = resolveIndexPath(env);
     const index = yield* Effect.tryPromise({
-      try: () => readIndex(indexPath),
+      try: () => readIndex(indexPath, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const entry = index.entries.find(

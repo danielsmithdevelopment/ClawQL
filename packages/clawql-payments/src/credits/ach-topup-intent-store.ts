@@ -6,9 +6,8 @@
  */
 
 import { join } from "node:path";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
-import { withPaymentsJsonFileLock } from "../stripe/payments-json-file-lock.js";
 
 export type AchTopupIntent = {
   readonly durableId: string;
@@ -28,12 +27,8 @@ export function achTopupIntentsPath(env: NodeJS.ProcessEnv = process.env): strin
 }
 
 async function loadStoreUnlocked(env: NodeJS.ProcessEnv): Promise<IntentStore> {
-  const parsed = await readJsonObjectFile(achTopupIntentsPath(env));
+  const parsed = await readJsonObjectFile(achTopupIntentsPath(env), env);
   return (parsed as IntentStore | null) ?? {};
-}
-
-async function saveStoreUnlocked(env: NodeJS.ProcessEnv, store: IntentStore): Promise<void> {
-  await writeJsonObjectFileAtomic(achTopupIntentsPath(env), store);
 }
 
 export async function loadAchTopupIntent(
@@ -49,14 +44,23 @@ export async function ensureAchTopupIntent(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AchTopupIntent> {
   const path = achTopupIntentsPath(env);
-  return withPaymentsJsonFileLock(path, async () => {
-    const store = await loadStoreUnlocked(env);
-    const existing = store[intent.durableId];
-    if (existing) return existing;
-    store[intent.durableId] = intent;
-    await saveStoreUnlocked(env, store);
-    return intent;
-  });
+  let result = intent;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const store: IntentStore = current ? { ...(current as IntentStore) } : {};
+      const existing = store[intent.durableId];
+      if (existing) {
+        result = existing;
+        return store as unknown as Record<string, unknown>;
+      }
+      store[intent.durableId] = intent;
+      result = intent;
+      return store as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return result;
 }
 
 export async function attachAchTopupPaymentIntentId(
@@ -65,20 +69,30 @@ export async function attachAchTopupPaymentIntentId(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AchTopupIntent> {
   const path = achTopupIntentsPath(env);
-  return withPaymentsJsonFileLock(path, async () => {
-    const store = await loadStoreUnlocked(env);
-    const existing = store[durableId.trim()];
-    if (!existing) {
-      throw new Error(`Unknown ACH top-up intent: ${durableId}`);
-    }
-    if (existing.paymentIntentId) return existing;
-    const next: AchTopupIntent = {
-      ...existing,
-      paymentIntentId: paymentIntentId.trim(),
-      updatedAt: new Date().toISOString(),
-    };
-    store[durableId.trim()] = next;
-    await saveStoreUnlocked(env, store);
-    return next;
-  });
+  const key = durableId.trim();
+  let result!: AchTopupIntent;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const store: IntentStore = current ? { ...(current as IntentStore) } : {};
+      const existing = store[key];
+      if (!existing) {
+        throw new Error(`Unknown ACH top-up intent: ${durableId}`);
+      }
+      if (existing.paymentIntentId) {
+        result = existing;
+        return store as unknown as Record<string, unknown>;
+      }
+      const next: AchTopupIntent = {
+        ...existing,
+        paymentIntentId: paymentIntentId.trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      store[key] = next;
+      result = next;
+      return store as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return result;
 }

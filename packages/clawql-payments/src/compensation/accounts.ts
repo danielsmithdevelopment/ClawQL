@@ -3,7 +3,7 @@
  */
 
 import { Context, Data, Effect, Layer } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolveAgentAccountsPath } from "../config/paths.js";
 import type { PayoutMethod } from "../payouts/preferences.js";
 
@@ -29,19 +29,35 @@ type AccountsFile = {
   agents: Record<string, AgentAccount>;
 };
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<AccountsFile> {
-  const path = resolveAgentAccountsPath(env);
-  const parsed = await readJsonObjectFile(path);
+function parseAccountsFile(parsed: Record<string, unknown> | null, path: string): AccountsFile {
   if (!parsed) return { agents: {} };
   if (!parsed.agents || typeof parsed.agents !== "object" || Array.isArray(parsed.agents)) {
     throw new Error(`corrupt agent accounts store (expected agents object): ${path}`);
   }
-  return { agents: parsed.agents as AccountsFile["agents"] };
+  return { agents: { ...(parsed.agents as AccountsFile["agents"]) } };
 }
 
-async function saveFile(file: AccountsFile, env: NodeJS.ProcessEnv): Promise<void> {
+async function loadFile(env: NodeJS.ProcessEnv): Promise<AccountsFile> {
   const path = resolveAgentAccountsPath(env);
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+  return parseAccountsFile(await readJsonObjectFile(path, env), path);
+}
+
+async function mutateAccountsFile<T>(
+  env: NodeJS.ProcessEnv,
+  change: (file: AccountsFile) => T
+): Promise<T> {
+  const path = resolveAgentAccountsPath(env);
+  let result!: T;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseAccountsFile(current, path);
+      result = change(file);
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return result;
 }
 
 function emptyAccount(agentId: string, tenantId?: string): AgentAccount {
@@ -121,13 +137,13 @@ async function ensureAgentAccountImpl(
 ): Promise<AgentAccount> {
   const id = agentId.trim();
   if (!id) throw new Error("agentId required");
-  const file = await loadFile(env);
-  const existing = file.agents[id];
-  if (existing) return existing;
-  const created = emptyAccount(id, tenantId?.trim() || undefined);
-  file.agents[id] = created;
-  await saveFile(file, env);
-  return created;
+  return mutateAccountsFile(env, (file) => {
+    const existing = file.agents[id];
+    if (existing) return existing;
+    const created = emptyAccount(id, tenantId?.trim() || undefined);
+    file.agents[id] = created;
+    return created;
+  });
 }
 
 export function ensureAgentAccountEffect(
@@ -162,21 +178,21 @@ async function setAgentAccountPreferenceImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AgentAccount> {
-  const file = await loadFile(env);
   const id = input.agentId.trim();
-  const prev = file.agents[id] ?? emptyAccount(id, input.tenantId);
-  const next: AgentAccount = {
-    ...prev,
-    cashoutMethod: input.cashoutMethod ?? prev.cashoutMethod,
-    connectAccountId: input.connectAccountId?.trim() || prev.connectAccountId,
-    usdcWallet: input.usdcWallet?.trim() || prev.usdcWallet,
-    email: input.email?.trim() || prev.email,
-    tenantId: input.tenantId?.trim() || prev.tenantId,
-    updatedAt: new Date().toISOString(),
-  };
-  file.agents[id] = next;
-  await saveFile(file, env);
-  return next;
+  return mutateAccountsFile(env, (file) => {
+    const prev = file.agents[id] ?? emptyAccount(id, input.tenantId);
+    const next: AgentAccount = {
+      ...prev,
+      cashoutMethod: input.cashoutMethod ?? prev.cashoutMethod,
+      connectAccountId: input.connectAccountId?.trim() || prev.connectAccountId,
+      usdcWallet: input.usdcWallet?.trim() || prev.usdcWallet,
+      email: input.email?.trim() || prev.email,
+      tenantId: input.tenantId?.trim() || prev.tenantId,
+      updatedAt: new Date().toISOString(),
+    };
+    file.agents[id] = next;
+    return next;
+  });
 }
 
 export function setAgentAccountPreferenceEffect(
@@ -221,22 +237,22 @@ async function creditAgentAccountImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AgentAccount> {
-  const file = await loadFile(env);
   const id = input.agentId.trim();
-  const prev = file.agents[id] ?? emptyAccount(id, input.tenantId);
   const creditsAdd = input.creditsUsd ?? 0;
   const fundsAdd = input.fundsUsd ?? 0;
   if (creditsAdd < 0 || fundsAdd < 0) throw new Error("credit amounts must be >= 0");
-  const next: AgentAccount = {
-    ...prev,
-    creditsUsd: roundMoney(prev.creditsUsd + creditsAdd),
-    fundsUsd: roundMoney(prev.fundsUsd + fundsAdd),
-    tenantId: input.tenantId?.trim() || prev.tenantId,
-    updatedAt: new Date().toISOString(),
-  };
-  file.agents[id] = next;
-  await saveFile(file, env);
-  return next;
+  return mutateAccountsFile(env, (file) => {
+    const prev = file.agents[id] ?? emptyAccount(id, input.tenantId);
+    const next: AgentAccount = {
+      ...prev,
+      creditsUsd: roundMoney(prev.creditsUsd + creditsAdd),
+      fundsUsd: roundMoney(prev.fundsUsd + fundsAdd),
+      tenantId: input.tenantId?.trim() || prev.tenantId,
+      updatedAt: new Date().toISOString(),
+    };
+    file.agents[id] = next;
+    return next;
+  });
 }
 
 export function creditAgentAccountEffect(
@@ -276,28 +292,28 @@ async function debitAgentAccountImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AgentAccount> {
-  const file = await loadFile(env);
   const id = input.agentId.trim();
-  const prev = file.agents[id];
-  if (!prev) throw new Error(`Unknown agent account: ${id}`);
   const creditsDebit = input.creditsUsd ?? 0;
   const fundsDebit = input.fundsUsd ?? 0;
   if (creditsDebit < 0 || fundsDebit < 0) throw new Error("debit amounts must be >= 0");
-  if (prev.creditsUsd + 1e-9 < creditsDebit) {
-    throw new Error(`Insufficient credits: have ${prev.creditsUsd}, need ${creditsDebit}`);
-  }
-  if (prev.fundsUsd + 1e-9 < fundsDebit) {
-    throw new Error(`Insufficient funds: have ${prev.fundsUsd}, need ${fundsDebit}`);
-  }
-  const next: AgentAccount = {
-    ...prev,
-    creditsUsd: roundMoney(prev.creditsUsd - creditsDebit),
-    fundsUsd: roundMoney(prev.fundsUsd - fundsDebit),
-    updatedAt: new Date().toISOString(),
-  };
-  file.agents[id] = next;
-  await saveFile(file, env);
-  return next;
+  return mutateAccountsFile(env, (file) => {
+    const prev = file.agents[id];
+    if (!prev) throw new Error(`Unknown agent account: ${id}`);
+    if (prev.creditsUsd + 1e-9 < creditsDebit) {
+      throw new Error(`Insufficient credits: have ${prev.creditsUsd}, need ${creditsDebit}`);
+    }
+    if (prev.fundsUsd + 1e-9 < fundsDebit) {
+      throw new Error(`Insufficient funds: have ${prev.fundsUsd}, need ${fundsDebit}`);
+    }
+    const next: AgentAccount = {
+      ...prev,
+      creditsUsd: roundMoney(prev.creditsUsd - creditsDebit),
+      fundsUsd: roundMoney(prev.fundsUsd - fundsDebit),
+      updatedAt: new Date().toISOString(),
+    };
+    file.agents[id] = next;
+    return next;
+  });
 }
 
 export function debitAgentAccountEffect(

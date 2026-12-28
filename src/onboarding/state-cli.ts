@@ -14,7 +14,7 @@ export type StateCliOptions = {
 
 export async function runStateMigrate(options: StateCliOptions): Promise<number> {
   if (!options.fromFiles) {
-    console.error("Usage: clawql state migrate --from-files [--dry-run] [--home DIR] [--json]");
+    console.error("Usage: ontologiql state migrate --from-files [--dry-run] [--home DIR] [--json]");
     return 1;
   }
   try {

@@ -8,7 +8,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Context, Data, Effect, Layer } from "effect";
 import { isDisposableEmailDomain, normalizeEmailIdentity } from "clawql-auth";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolveOrgTeamInvitesPath } from "../config/paths.js";
 import {
   assertEmailMatchesOrgDomains,
@@ -190,19 +190,39 @@ function newCleartextToken(): string {
   return randomBytes(32).toString("base64url");
 }
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<TeamInvitesFile> {
-  const path = resolveOrgTeamInvitesPath(env);
-  const parsed = await readJsonObjectFile(path);
+function parseInvitesFile(parsed: Record<string, unknown> | null, path: string): TeamInvitesFile {
   if (!parsed) return emptyFile();
   if (!parsed.invites || typeof parsed.invites !== "object" || Array.isArray(parsed.invites)) {
     throw new Error(`corrupt org-team-invites store (expected invites object): ${path}`);
   }
-  return { version: 1, invites: parsed.invites as TeamInvitesFile["invites"] };
+  const cloned: Record<string, OrgTeamInvite> = {};
+  for (const [id, row] of Object.entries(parsed.invites as TeamInvitesFile["invites"])) {
+    cloned[id] = { ...row };
+  }
+  return { version: 1, invites: cloned };
 }
 
-async function saveFile(file: TeamInvitesFile, env: NodeJS.ProcessEnv): Promise<void> {
+async function loadFile(env: NodeJS.ProcessEnv): Promise<TeamInvitesFile> {
   const path = resolveOrgTeamInvitesPath(env);
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+  return parseInvitesFile(await readJsonObjectFile(path, env), path);
+}
+
+async function mutateInvitesFile<T>(
+  env: NodeJS.ProcessEnv,
+  change: (file: TeamInvitesFile) => T | Promise<T>
+): Promise<T> {
+  const path = resolveOrgTeamInvitesPath(env);
+  let result!: T;
+  await updateJsonObject(
+    path,
+    async (current) => {
+      const file = parseInvitesFile(current, path);
+      result = await change(file);
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return result;
 }
 
 /**
@@ -429,72 +449,72 @@ async function createTeamInviteImpl(
 
   return withOrgTeamInviteStoreLock(env, async () => {
     const nowMs = Date.now();
-    // Re-read inside the lock — concurrent creates must not drop an invite.
-    const file = await loadFile(env);
     const orgFresh = await Effect.runPromise(getOrgEffect(orgId, env));
     if (!orgFresh) throw new Error(`Unknown org: ${input.orgId}`);
 
-    // Seat budget: active members + pending invites.
-    const pending = countPendingInvites(file, orgId, nowMs);
-    const limit = resolveOrgSeatLimit(orgFresh);
-    const maxPending = teamInviteMaxPending(env, limit);
-    if (pending >= maxPending) {
-      throw new Error(
-        `invite_spam_limit: Organization ${orgFresh.orgId} has reached the maximum of ${maxPending} pending invites. Revoke unused invites before sending more.`
-      );
-    }
-    const recentHour = countRecentOrgInvites(file, orgId, nowMs);
-    const maxPerHour = teamInviteOrgMaxPerHour(env);
-    if (recentHour >= maxPerHour) {
-      throw new Error(
-        `invite_spam_limit: Organization ${orgFresh.orgId} has sent too many invites in the last hour (${recentHour}/${maxPerHour}). Wait before inviting more people.`
-      );
-    }
-    const used = countActiveSeats(orgFresh) + pending;
-    if (Number.isFinite(limit) && used + 1 > limit) {
-      throw new Error(
-        `Org ${orgFresh.orgId} seat limit reached (${used}/${limit}). Upgrade plan or raise seatLimit.`
-      );
-    }
-    if (pending === 0) assertOrgSeatAvailable(orgFresh);
-
-    for (const inv of Object.values(file.invites)) {
-      if (inv.orgId !== orgId) continue;
-      touchExpired(inv, nowMs);
-      if (inv.status === "pending" && inv.email === email) {
-        throw new Error("already_invited");
+    return mutateInvitesFile(env, (file) => {
+      // Seat budget: active members + pending invites, plus plan-derived cap & hourly spam guard.
+      const pending = countPendingInvites(file, orgId, nowMs);
+      const limit = resolveOrgSeatLimit(orgFresh);
+      const maxPending = teamInviteMaxPending(env, limit);
+      if (pending >= maxPending) {
+        throw new Error(
+          `invite_spam_limit: Organization ${orgFresh.orgId} has reached the maximum of ${maxPending} pending invites. Revoke unused invites before sending more.`
+        );
       }
-    }
-    if (orgFresh.members.some((m) => m.email === email && m.status === "active")) {
-      throw new Error("already_member");
-    }
+      const recentHour = countRecentOrgInvites(file, orgId, nowMs);
+      const maxPerHour = teamInviteOrgMaxPerHour(env);
+      if (recentHour >= maxPerHour) {
+        throw new Error(
+          `invite_spam_limit: Organization ${orgFresh.orgId} has sent too many invites in the last hour (${recentHour}/${maxPerHour}). Wait before inviting more people.`
+        );
+      }
+      const used = countActiveSeats(orgFresh) + pending;
+      if (Number.isFinite(limit) && used + 1 > limit) {
+        throw new Error(
+          `Org ${orgFresh.orgId} seat limit reached (${used}/${limit}). Upgrade plan or raise seatLimit.`
+        );
+      }
+      if (pending === 0) assertOrgSeatAvailable(orgFresh);
 
-    const token = newCleartextToken();
-    const inviteId = newInviteId();
-    const ttl = teamInviteTtlMs(env);
-    const nowIso = new Date(nowMs).toISOString();
-    const invite: OrgTeamInvite = {
-      inviteId,
-      orgId,
-      email,
-      tokenHash: hashTeamInviteToken(token),
-      orgRole: invitedRole,
-      allocationRoleId: ((input.allocationRoleId ?? "employee").trim() || "employee") as OrgRoleId,
-      displayName: input.displayName?.trim() || undefined,
-      invitedByTenantId: actor.userId,
-      invitedByEmail: actor.email ? normalizeTeamInviteEmail(actor.email, env) : undefined,
-      createdAt: nowIso,
-      expiresAt: new Date(nowMs + ttl).toISOString(),
-      status: "pending",
-    };
-    file.invites[inviteId] = invite;
-    await saveFile(file, env);
+      for (const inv of Object.values(file.invites)) {
+        if (inv.orgId !== orgId) continue;
+        touchExpired(inv, nowMs);
+        if (inv.status === "pending" && inv.email === email) {
+          throw new Error("already_invited");
+        }
+      }
+      if (orgFresh.members.some((m) => m.email === email && m.status === "active")) {
+        throw new Error("already_member");
+      }
 
-    return {
-      invite: publicTeamInvite(invite),
-      token,
-      acceptUrl: buildAcceptUrl(token, inviteId, env, input.acceptBaseUrl),
-    };
+      const token = newCleartextToken();
+      const inviteId = newInviteId();
+      const ttl = teamInviteTtlMs(env);
+      const nowIso = new Date(nowMs).toISOString();
+      const invite: OrgTeamInvite = {
+        inviteId,
+        orgId,
+        email,
+        tokenHash: hashTeamInviteToken(token),
+        orgRole: invitedRole,
+        allocationRoleId: ((input.allocationRoleId ?? "employee").trim() ||
+          "employee") as OrgRoleId,
+        displayName: input.displayName?.trim() || undefined,
+        invitedByTenantId: actor.userId,
+        invitedByEmail: actor.email ? normalizeTeamInviteEmail(actor.email, env) : undefined,
+        createdAt: nowIso,
+        expiresAt: new Date(nowMs + ttl).toISOString(),
+        status: "pending",
+      };
+      file.invites[inviteId] = invite;
+
+      return {
+        invite: publicTeamInvite(invite),
+        token,
+        acceptUrl: buildAcceptUrl(token, inviteId, env, input.acceptBaseUrl),
+      };
+    });
   });
 }
 
@@ -542,58 +562,64 @@ async function acceptTeamInviteImpl(
 
   return withOrgTeamInviteStoreLock(env, async () => {
     const nowMs = Date.now();
-    // Re-read inside the lock — concurrent accepts must not double addMember.
-    const file = await loadFile(env);
-    const invite = await findPendingByToken(file, token, input.inviteId, nowMs);
-    if (!invite) throw new Error("invite_not_found");
-    if (invite.status === "expired") throw new Error("invite_expired");
-    if (invite.status === "revoked") throw new Error("invite_revoked");
-    if (invite.status === "accepted") throw new Error("invite_already_used");
-    if (invite.status !== "pending") throw new Error("invite_not_pending");
-    if (Date.parse(invite.expiresAt) <= nowMs) {
-      invite.status = "expired";
-      await saveFile(file, env);
-      throw new Error("invite_expired");
-    }
-    if (invite.email !== acceptorEmail) {
-      throw new Error("email_mismatch");
-    }
+    // Atomically mark accepted under row lock / file lock so concurrent servers cannot double addMember.
+    let expiredErr = false;
+    const claimed = await mutateInvitesFile(env, async (file) => {
+      expiredErr = false;
+      const invite = await findPendingByToken(file, token, input.inviteId, nowMs);
+      if (!invite) throw new Error("invite_not_found");
+      if (invite.status === "expired") throw new Error("invite_expired");
+      if (invite.status === "revoked") throw new Error("invite_revoked");
+      if (invite.status === "accepted") throw new Error("invite_already_used");
+      if (invite.status !== "pending") throw new Error("invite_not_pending");
+      if (Date.parse(invite.expiresAt) <= nowMs) {
+        invite.status = "expired";
+        expiredErr = true;
+        return null;
+      }
+      if (invite.email !== acceptorEmail) {
+        throw new Error("email_mismatch");
+      }
 
-    const orgBefore = await Effect.runPromise(getOrgEffect(invite.orgId, env));
-    if (!orgBefore) throw new Error(`Unknown org: ${invite.orgId}`);
-    assertOrgSeatAvailable(orgBefore);
+      const orgBefore = await Effect.runPromise(getOrgEffect(invite.orgId, env));
+      if (!orgBefore) throw new Error(`Unknown org: ${invite.orgId}`);
+      assertOrgSeatAvailable(orgBefore);
 
-    // Mark accepted before addMember so a concurrent waiter re-reads "accepted".
-    invite.status = "accepted";
-    invite.acceptedAt = new Date(nowMs).toISOString();
-    invite.acceptedByTenantId = input.acceptorTenantId.trim();
-    await saveFile(file, env);
+      invite.status = "accepted";
+      invite.acceptedAt = new Date(nowMs).toISOString();
+      invite.acceptedByTenantId = input.acceptorTenantId.trim();
+      return { ...invite };
+    });
+    if (expiredErr || !claimed) throw new Error("invite_expired");
 
     try {
       // Authorize as the original billing-admin inviter. Email is not an actor id.
-      const inviterIds = await stableActorIds(invite.invitedByTenantId, env);
+      const inviterIds = await stableActorIds(claimed.invitedByTenantId, env);
       const org = await Effect.runPromise(
         inviteOrgMemberEffect(
           {
-            orgId: invite.orgId,
-            actorTenantId: inviterIds[0] ?? invite.invitedByTenantId,
-            actorEmail: invite.invitedByEmail,
-            email: invite.email,
+            orgId: claimed.orgId,
+            actorTenantId: inviterIds[0] ?? claimed.invitedByTenantId,
+            actorEmail: claimed.invitedByEmail,
+            email: claimed.email,
             memberTenantId: input.acceptorTenantId.trim(),
-            allocationRoleId: invite.allocationRoleId,
-            orgRole: invite.orgRole,
-            displayName: invite.displayName,
+            allocationRoleId: claimed.allocationRoleId,
+            orgRole: claimed.orgRole,
+            displayName: claimed.displayName,
           },
           env
         )
       );
-      return { invite: publicTeamInvite(invite), org };
+      return { invite: publicTeamInvite(claimed), org };
     } catch (cause) {
       // Roll back accept marker so a retry can succeed if addMember failed.
-      invite.status = "pending";
-      delete invite.acceptedAt;
-      delete invite.acceptedByTenantId;
-      await saveFile(file, env);
+      await mutateInvitesFile(env, (file) => {
+        const current = file.invites[claimed.inviteId];
+        if (!current) return;
+        current.status = "pending";
+        delete current.acceptedAt;
+        delete current.acceptedByTenantId;
+      });
       throw cause;
     }
   });
@@ -624,18 +650,18 @@ async function revokeTeamInviteImpl(
     throw new Error("not_billing_admin");
   }
 
-  return withOrgTeamInviteStoreLock(env, async () => {
-    const file = await loadFile(env);
-    const invite = file.invites[input.inviteId.trim()];
-    if (!invite || invite.orgId !== orgId) throw new Error("invite_not_found");
-    touchExpired(invite);
-    if (invite.status !== "pending") throw new Error("invite_not_pending");
-    invite.status = "revoked";
-    invite.revokedAt = new Date().toISOString();
-    invite.revokedByTenantId = input.actorTenantId.trim();
-    await saveFile(file, env);
-    return publicTeamInvite(invite);
-  });
+  return withOrgTeamInviteStoreLock(env, () =>
+    mutateInvitesFile(env, (file) => {
+      const invite = file.invites[input.inviteId.trim()];
+      if (!invite || invite.orgId !== orgId) throw new Error("invite_not_found");
+      touchExpired(invite);
+      if (invite.status !== "pending") throw new Error("invite_not_pending");
+      invite.status = "revoked";
+      invite.revokedAt = new Date().toISOString();
+      invite.revokedByTenantId = input.actorTenantId.trim();
+      return publicTeamInvite(invite);
+    })
+  );
 }
 
 export type RevokePendingInvitesByInviterInput = {
@@ -647,7 +673,7 @@ export type RevokePendingInvitesByInviterInput = {
 
 /**
  * Revoke all pending invites created by a tenant (e.g. when they lose billing-admin
- * or leave the org). Serialized on the invite-store lock with a fresh re-read.
+ * or leave the org). Serialized via updateJsonObject with a fresh re-read.
  */
 async function revokePendingInvitesByInviterImpl(
   input: RevokePendingInvitesByInviterInput,
@@ -658,26 +684,24 @@ async function revokePendingInvitesByInviterImpl(
   if (!orgId || !invitedBy) return { revokedInviteIds: [] };
   const revokedBy = (input.revokedByTenantId ?? invitedBy).trim() || invitedBy;
 
-  return withOrgTeamInviteStoreLock(env, async () => {
-    const nowMs = Date.now();
-    const file = await loadFile(env);
-    const revokedInviteIds: string[] = [];
-    const nowIso = new Date(nowMs).toISOString();
-    for (const inv of Object.values(file.invites)) {
-      if (inv.orgId !== orgId) continue;
-      if (inv.invitedByTenantId !== invitedBy) continue;
-      touchExpired(inv, nowMs);
-      if (inv.status !== "pending") continue;
-      inv.status = "revoked";
-      inv.revokedAt = nowIso;
-      inv.revokedByTenantId = revokedBy;
-      revokedInviteIds.push(inv.inviteId);
-    }
-    if (revokedInviteIds.length > 0) {
-      await saveFile(file, env);
-    }
-    return { revokedInviteIds };
-  });
+  return withOrgTeamInviteStoreLock(env, () =>
+    mutateInvitesFile(env, (file) => {
+      const nowMs = Date.now();
+      const revokedInviteIds: string[] = [];
+      const nowIso = new Date(nowMs).toISOString();
+      for (const inv of Object.values(file.invites)) {
+        if (inv.orgId !== orgId) continue;
+        if (inv.invitedByTenantId !== invitedBy) continue;
+        touchExpired(inv, nowMs);
+        if (inv.status !== "pending") continue;
+        inv.status = "revoked";
+        inv.revokedAt = nowIso;
+        inv.revokedByTenantId = revokedBy;
+        revokedInviteIds.push(inv.inviteId);
+      }
+      return { revokedInviteIds };
+    })
+  );
 }
 
 export type ListTeamInvitesInput = {
@@ -690,31 +714,41 @@ async function listTeamInvitesImpl(
   env: NodeJS.ProcessEnv
 ): Promise<ReturnType<typeof publicTeamInvite>[]> {
   const orgId = input.orgId.trim().toLowerCase();
-  return withOrgTeamInviteStoreLock(env, async () => {
-    const nowMs = Date.now();
-    const file = await loadFile(env);
-    const status = input.status ?? "pending";
-    const out: ReturnType<typeof publicTeamInvite>[] = [];
-    let dirty = false;
-    for (const inv of Object.values(file.invites)) {
-      if (inv.orgId !== orgId) continue;
-      const before = inv.status;
-      touchExpired(inv, nowMs);
-      if (inv.status !== before) dirty = true;
-      if (status !== "any" && inv.status !== status) continue;
-      out.push(publicTeamInvite(inv));
-    }
-    out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    if (dirty) await saveFile(file, env);
-    return out;
-  });
+  const nowMs = Date.now();
+  const status = input.status ?? "pending";
+  let file = await loadFile(env);
+  const needsExpiryPersist = Object.values(file.invites).some(
+    (inv) => inv.orgId === orgId && inv.status === "pending" && Date.parse(inv.expiresAt) <= nowMs
+  );
+  if (needsExpiryPersist) {
+    file = await withOrgTeamInviteStoreLock(env, () =>
+      mutateInvitesFile(env, (latest) => {
+        for (const inv of Object.values(latest.invites)) {
+          if (inv.orgId !== orgId) continue;
+          touchExpired(inv, nowMs);
+        }
+        return latest;
+      })
+    );
+  }
+  const out: ReturnType<typeof publicTeamInvite>[] = [];
+  for (const inv of Object.values(file.invites)) {
+    if (inv.orgId !== orgId) continue;
+    if (status !== "any" && inv.status !== status) continue;
+    out.push(publicTeamInvite(inv));
+  }
+  out.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return out;
 }
 
 export async function resetOrgTeamInvitesForTests(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
   await withOrgTeamInviteStoreLock(env, async () => {
-    await saveFile(emptyFile(), env);
+    await writeJsonObjectFileAtomic(resolveOrgTeamInvitesPath(env), emptyFile(), {
+      mode: 0o600,
+      env,
+    });
   });
 }
 

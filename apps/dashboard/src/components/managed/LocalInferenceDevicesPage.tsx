@@ -1,9 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { Button } from "@/components/ui/button";
 import {
   fetchManagedLocalInference,
@@ -25,6 +30,7 @@ function triLabel(value: boolean | null | undefined): string {
 
 export function LocalInferenceDevicesPage() {
   const [state, setState] = useState<ManagedLocalInferenceState | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -34,7 +40,7 @@ export function LocalInferenceDevicesPage() {
     return () => window.clearInterval(timer);
   }, []);
 
-  async function refreshFromThisDevice(current: ManagedLocalInferenceState) {
+  const refreshFromThisDevice = useCallback(async (current: ManagedLocalInferenceState) => {
     if (!current.httpsUrl) return current;
     const report = await browserVerifyRegisteredEndpoint({
       httpsUrl: current.httpsUrl,
@@ -49,7 +55,15 @@ export function LocalInferenceDevicesPage() {
       endpointAnswering: report.healthOk,
       modelLoaded: report.completionOk,
     }).then((devicesState) => ({ ...outcome.stored, ...devicesState }));
-  }
+  }, []);
+
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const loadDevices = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    setReloadTick((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -57,6 +71,7 @@ export function LocalInferenceDevicesPage() {
       .then(async (next) => {
         if (cancelled) return;
         setState(next);
+        setLoading(false);
         if (!next.httpsUrl) return;
         setBusy(true);
         try {
@@ -64,21 +79,33 @@ export function LocalInferenceDevicesPage() {
           if (!cancelled) setState(refreshed);
         } catch (err) {
           if (!cancelled) {
-            setError(err instanceof Error ? err.message : "Devices check failed.");
+            setError(
+              formatActionableError(
+                "Could not verify the local inference computer from this device.",
+                err,
+                "Confirm your device is on the tailnet and try again."
+              )
+            );
           }
         } finally {
           if (!cancelled) setBusy(false);
         }
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Could not load devices.");
-        }
+        if (cancelled) return;
+        setLoading(false);
+        setError(
+          formatActionableError(
+            "Could not load devices.",
+            err,
+            "Check your connection and try again."
+          )
+        );
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshFromThisDevice, reloadTick]);
 
   const devices = state?.devices ?? [];
 
@@ -86,23 +113,32 @@ export function LocalInferenceDevicesPage() {
     <PageChrome
       crumbs={["Devices"]}
       title="Devices"
-      description="A joined browser or phone reports node presence, endpoint answering, and model loaded as three separate states. This hosted console does not query Headscale. A client report is an attestation, not a measurement."
+      description="A joined browser or phone reports computer presence, endpoint answering, and model loaded as three separate states. This hosted console does not query Headscale. A client report is an attestation, not a measurement."
       actions={
-        <Link href="/local-inference" className="text-sm text-sky-700 hover:underline">
+        <Link
+          href="/local-inference"
+          className="inline-flex min-h-11 items-center text-sm text-sky-700 hover:underline"
+        >
           Local inference
         </Link>
       }
     >
       {error ? (
-        <p className="mb-3 text-sm text-destructive" data-testid="devices-error">
-          {error}
-        </p>
+        <PageErrorState
+          title="Could not check devices"
+          detail={error}
+          nextStep="Confirm this device is connected to your network and try again."
+          onRetry={loadDevices}
+          testId="devices-error"
+        />
       ) : null}
       <p className="mb-3 text-xs text-muted-foreground">
         Launch scope is one workstation and one phone. This list does not keep operating system or
         last-seen fields for a workforce view.
       </p>
-      {devices.length === 0 ? (
+      {loading ? (
+        <PageLoadingState label="Loading devices…" testId="devices-loading" />
+      ) : devices.length === 0 ? (
         <p className="text-sm text-muted-foreground" data-testid="devices-empty">
           No device has reported yet. Open this page from a browser or phone on the mesh after the
           endpoint is registered.
@@ -119,7 +155,7 @@ export function LocalInferenceDevicesPage() {
                 {device.role === "phone" ? "Phone" : "Workstation"} · {device.nodeName}
               </p>
               <ul className="mt-2 space-y-1 text-sm">
-                <li>Node reachable: {triLabel(device.nodeReachable)}</li>
+                <li>Computer reachable: {triLabel(device.nodeReachable)}</li>
                 <li>Endpoint answering: {triLabel(device.endpointAnswering)}</li>
                 <li>Model loaded: {triLabel(device.modelLoaded)}</li>
                 <li title={formatAbsoluteCheckedAt(device.checkedAt)}>

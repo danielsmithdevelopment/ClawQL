@@ -1,6 +1,6 @@
 import { Context, Effect, Layer } from "effect";
 import { z } from "zod";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolveX402GatesPath } from "../config/paths.js";
 import { X402Error } from "../errors/payment-errors.js";
 import { X402GateSchema, type X402Gate, type X402GateInput, type X402GatesFile } from "./gate.js";
@@ -28,31 +28,13 @@ function loadGatesFileEffect(env: NodeJS.ProcessEnv): Effect.Effect<X402GatesFil
   return Effect.tryPromise({
     try: async () => {
       const path = resolveX402GatesPath(env);
-      const parsed = await readJsonObjectFile(path);
+      const parsed = await readJsonObjectFile(path, env);
       if (!parsed) return { gates: [] };
       return { gates: z.array(X402GateSchema).parse(parsed.gates ?? []) };
     },
     catch: (cause) =>
       new X402Error({
         reason: "failed to load x402 gates",
-        cause,
-      }),
-  });
-}
-
-function saveGatesFileEffect(
-  file: X402GatesFile,
-  env: NodeJS.ProcessEnv
-): Effect.Effect<string, X402Error> {
-  return Effect.tryPromise({
-    try: async () => {
-      const path = resolveX402GatesPath(env);
-      await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
-      return path;
-    },
-    catch: (cause) =>
-      new X402Error({
-        reason: "failed to save x402 gates",
         cause,
       }),
   });
@@ -65,21 +47,34 @@ export function x402GateLiveLayer(
     X402GateService,
     X402GateService.of({
       create: (input) =>
-        Effect.gen(function* () {
-          const resource = gateResource(input);
-          const file = yield* loadGatesFileEffect(env);
-          const gate: X402Gate = {
-            id: `gate_${Date.now().toString(36)}`,
-            resource,
-            tool: input.tool?.trim(),
-            price: input.price,
-            asset: (input.asset ?? "USDC") as X402Asset,
-            createdAt: new Date().toISOString(),
-          };
-          file.gates = file.gates.filter((g) => g.resource !== resource);
-          file.gates.push(gate);
-          const path = yield* saveGatesFileEffect(file, env);
-          return { gate, path };
+        Effect.tryPromise({
+          try: async () => {
+            const resource = gateResource(input);
+            const path = resolveX402GatesPath(env);
+            const gate: X402Gate = {
+              id: `gate_${Date.now().toString(36)}`,
+              resource,
+              tool: input.tool?.trim(),
+              price: input.price,
+              asset: (input.asset ?? "USDC") as X402Asset,
+              createdAt: new Date().toISOString(),
+            };
+            await updateJsonObject(
+              path,
+              (parsed) => {
+                const existing = parsed ? z.array(X402GateSchema).parse(parsed.gates ?? []) : [];
+                const gates = [...existing.filter((g) => g.resource !== resource), gate];
+                return { gates } as unknown as Record<string, unknown>;
+              },
+              env
+            );
+            return { gate, path };
+          },
+          catch: (cause) =>
+            new X402Error({
+              reason: "failed to save x402 gates",
+              cause,
+            }),
         }),
       list: () =>
         Effect.gen(function* () {
