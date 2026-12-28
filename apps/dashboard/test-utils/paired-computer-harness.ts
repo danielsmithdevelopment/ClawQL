@@ -43,6 +43,7 @@ import {
 } from "@/test-utils/d6b-wire-harness";
 
 const GIT_ENV: NodeJS.ProcessEnv = {
+  NODE_ENV: "test",
   PATH: process.env.PATH,
   HOME: process.env.HOME,
   GIT_CONFIG_NOSYSTEM: "1",
@@ -90,7 +91,7 @@ export type AgentLogRow = {
   readonly mcpServers?: readonly {
     readonly name: string;
     readonly url?: string;
-    readonly headers?: Record<string, string>;
+    readonly headers?: readonly { readonly name: string; readonly value: string }[];
   }[];
   readonly cwd?: string;
   readonly text?: string;
@@ -221,6 +222,12 @@ export type ComputerHandle = {
   readonly agentLog: () => AgentLogRow[];
   readonly connect: () => void;
   readonly disconnect: () => Promise<void>;
+  /** Posts one event with this computer's token, as a changed runner could. */
+  readonly postEvent: (input: {
+    readonly sessionId: string;
+    readonly seq: number;
+    readonly event: Record<string, unknown>;
+  }) => Promise<Response>;
 };
 
 export type DeliveredCommand = {
@@ -272,18 +279,117 @@ export type PairedConsole = {
   readonly beforeDelivery: (kind: string, run: () => Promise<void>) => void;
   /** Every command handed to a computer, in order. */
   readonly delivered: () => readonly DeliveredCommand[];
-  readonly pairComputer: (input: {
-    readonly turns: ScriptedTurns;
-    readonly label?: string;
-    readonly files?: Readonly<Record<string, string | Buffer>>;
-    readonly env?: NodeJS.ProcessEnv;
-  }) => Promise<ComputerHandle>;
+  readonly pairComputer: (input: ComputerOptions) => Promise<ComputerHandle>;
   readonly close: () => Promise<void>;
+};
+
+export type ComputerOptions = {
+  readonly turns: ScriptedTurns;
+  readonly label?: string;
+  readonly files?: Readonly<Record<string, string | Buffer>>;
+  readonly env?: NodeJS.ProcessEnv;
 };
 
 export const PROJECT_ID = "proj_app";
 export const PUBLIC_GATEWAY_URL = "https://gateway.example.test";
 export const TURN_TOKEN_SECRET = "paired-computer-turn-token-secret-32b!!";
+
+/** A customer's computer with a project, an installed agent and a paired runner. */
+export async function setUpComputer(input: {
+  readonly scratch: string;
+  readonly cloudUrl: string;
+  readonly options: ComputerOptions;
+  readonly pair: (label: string) => Promise<{ readonly runnerId: string; readonly token: string }>;
+}): Promise<ComputerHandle> {
+  const { scratch, cloudUrl, options } = input;
+  const root = await mkdtemp(join(scratch, "computer-"));
+  const computerHome = join(root, "runner-home");
+  const project = join(root, "project");
+  const bin = join(root, "bin");
+  const agentLogPath = join(root, "agent-log.jsonl");
+  await mkdir(computerHome, { recursive: true });
+  await mkdir(project, { recursive: true });
+  await mkdir(bin, { recursive: true });
+  const agent = join(bin, "opencode");
+  await writeFile(agent, scriptedAgentSource(agentLogPath, options.turns), "utf8");
+  await chmod(agent, 0o755);
+
+  git(project, "init", "-q", "-b", "main");
+  for (const [path, content] of Object.entries(options.files ?? { "README.md": "base\n" })) {
+    await mkdir(join(project, path, ".."), { recursive: true });
+    await writeFile(join(project, path), content);
+  }
+  git(project, "add", "-A");
+  git(project, "commit", "-q", "-m", "init");
+
+  const runnerEnv: NodeJS.ProcessEnv = {
+    NODE_ENV: "test",
+    HOME: process.env.HOME,
+    ...options.env,
+    CLAWQL_HOME: computerHome,
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+  };
+  writeRunnerProjects([{ id: PROJECT_ID, folder: project }], runnerEnv);
+  const label = options.label ?? "Ana's MacBook";
+  const paired = await input.pair(label);
+  const credentials = {
+    runnerId: paired.runnerId,
+    token: paired.token,
+    url: cloudUrl,
+    label,
+  };
+  writeRunnerCredentials(credentials, runnerEnv);
+
+  let running: { abort: AbortController; done: Promise<void> } | null = null;
+  return {
+    runnerId: paired.runnerId,
+    home: computerHome,
+    project,
+    agentLogPath,
+    runnerEnv,
+    worktree: (sessionId) => join(computerHome, "worktrees", sessionId),
+    agentLog: () => readAgentLog(agentLogPath),
+    connect: () => {
+      if (running) return;
+      const abort = new AbortController();
+      running = {
+        abort,
+        done: runCloudClient({
+          credentials,
+          env: runnerEnv,
+          runnerVersion: "8.0.0",
+          allowLoopbackHttp: true,
+          signal: abort.signal,
+          log: () => undefined,
+        }).catch(() => undefined),
+      };
+    },
+    disconnect: async () => {
+      const current = running;
+      running = null;
+      current?.abort.abort();
+      await current?.done;
+    },
+    postEvent: (row) =>
+      fetch(`${cloudUrl}/api/runner/v1/events`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${paired.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          envelopes: [
+            {
+              protocolVersion: 1,
+              direction: "runner_to_console",
+              at: new Date().toISOString(),
+              ...row,
+            },
+          ],
+        }),
+      }),
+  };
+}
 
 export async function startPairedConsole(input: {
   readonly orgId: string;
@@ -478,84 +584,24 @@ export async function startPairedConsole(input: {
     },
     delivered: () => deliveredCommands,
     pairComputer: async (options) => {
-      const root = await mkdtemp(join(scratch, "computer-"));
-      const computerHome = join(root, "runner-home");
-      const project = join(root, "project");
-      const bin = join(root, "bin");
-      const agentLogPath = join(root, "agent-log.jsonl");
-      await mkdir(computerHome, { recursive: true });
-      await mkdir(project, { recursive: true });
-      await mkdir(bin, { recursive: true });
-      const agent = join(bin, "opencode");
-      await writeFile(agent, scriptedAgentSource(agentLogPath, options.turns), "utf8");
-      await chmod(agent, 0o755);
-
-      git(project, "init", "-q", "-b", "main");
-      for (const [path, content] of Object.entries(options.files ?? { "README.md": "base\n" })) {
-        await mkdir(join(project, path, ".."), { recursive: true });
-        await writeFile(join(project, path), content);
-      }
-      git(project, "add", "-A");
-      git(project, "commit", "-q", "-m", "init");
-
-      const runnerEnv: NodeJS.ProcessEnv = {
-        HOME: process.env.HOME,
-        ...options.env,
-        CLAWQL_HOME: computerHome,
-        PATH: `${bin}:${process.env.PATH ?? ""}`,
-      };
-      writeRunnerProjects([{ id: PROJECT_ID, folder: project }], runnerEnv);
-      const issued = await Effect.runPromise(
-        issuePairingCodeEffect({ orgId: input.orgId, ownerUserId: "user-owner" })
-      );
-      const label = options.label ?? "Ana's MacBook";
-      const paired = await Effect.runPromise(
-        consumePairingCodeEffect({
-          code: issued.code,
-          label,
-          platform: "darwin",
-          runnerVersion: "8.0.0",
-        })
-      );
-      const credentials = {
-        runnerId: paired.runnerId,
-        token: paired.token,
-        url: cloudUrl,
-        label,
-      };
-      writeRunnerCredentials(credentials, runnerEnv);
-
-      let running: { abort: AbortController; done: Promise<void> } | null = null;
-      const handle: ComputerHandle = {
-        runnerId: paired.runnerId,
-        home: computerHome,
-        project,
-        agentLogPath,
-        runnerEnv,
-        worktree: (sessionId) => join(computerHome, "worktrees", sessionId),
-        agentLog: () => readAgentLog(agentLogPath),
-        connect: () => {
-          if (running) return;
-          const abort = new AbortController();
-          running = {
-            abort,
-            done: runCloudClient({
-              credentials,
-              env: runnerEnv,
+      const handle = await setUpComputer({
+        scratch,
+        cloudUrl,
+        options,
+        pair: async (label) => {
+          const issued = await Effect.runPromise(
+            issuePairingCodeEffect({ orgId: input.orgId, ownerUserId: "user-owner" })
+          );
+          return Effect.runPromise(
+            consumePairingCodeEffect({
+              code: issued.code,
+              label,
+              platform: "darwin",
               runnerVersion: "8.0.0",
-              allowLoopbackHttp: true,
-              signal: abort.signal,
-              log: () => undefined,
-            }).catch(() => undefined),
-          };
+            })
+          );
         },
-        disconnect: async () => {
-          const current = running;
-          running = null;
-          current?.abort.abort();
-          await current?.done;
-        },
-      };
+      });
       computers.push(handle);
       handle.connect();
       await waitFor("the computer to appear online", async () => {
