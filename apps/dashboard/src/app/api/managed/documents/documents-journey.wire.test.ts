@@ -118,6 +118,43 @@ describe("documents journey wire", () => {
     expect(((await retried.json()) as { job?: Job }).job?.status).toBe("waiting");
   }, 120_000);
 
+  it("MEM-04 and MEM-05: an answer cites the one document that holds the fact, or both when it needs two", async () => {
+    await upload(ana, [
+      new File(["The canteen serves soup on Mondays."], "canteen.txt"),
+      new File(["The osprey project ends on 9 June."], "osprey-plan.txt"),
+      new File(["The osprey project costs 7300 euros."], "osprey-costs.txt"),
+    ]);
+    await until(async () => (await jobs(ana)).every((job) => job.status === "ready"), "files");
+
+    // Answers only from the numbered notes in the request, as a model told to cite would.
+    const note = (body: string, fact: string): string | null => {
+      const at = body.indexOf(fact);
+      return at < 0
+        ? null
+        : (body
+            .slice(0, at)
+            .match(/\[\d+\]/g)
+            ?.at(-1) ?? null);
+    };
+    model.answer = (body) => {
+      const date = note(body, "9 June");
+      const cost = note(body, "7300 euros");
+      if (body.includes("When does the osprey project end?")) return `On 9 June ${date}.`;
+      return `It ends on 9 June ${date} and costs 7300 euros ${cost}.`;
+    };
+    const cited = async (question: string) => {
+      const { session } = await askCloudModel(ana, question);
+      const answer = session!.messages.at(-1)!;
+      const numbers = [...answer.text.matchAll(/\[(\d+)\]/g)].map((match) => Number(match[1]));
+      return numbers.map((n) => answer.sources?.find((source) => source.n === n)?.title).sort();
+    };
+    expect(await cited("When does the osprey project end?")).toEqual(["osprey-plan"]);
+    expect(await cited("When does osprey end, and what does it cost?")).toEqual([
+      "osprey-costs",
+      "osprey-plan",
+    ]);
+  }, 60_000);
+
   it("DOC-12: an HTML or SVG file is refused, and one with a false extension is never served as a page", async () => {
     const page = "<!doctype html><script>alert('pwned')</script><h1>pwned</h1>";
     const refused = await upload(ana, [

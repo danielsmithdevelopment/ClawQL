@@ -246,6 +246,20 @@ describe("/api/managed/memory wire", () => {
     expect(result.summary).toContain("Quarterly numbers.");
   }, 40_000);
 
+  it("MEM-11: a note imported from outside shows its label and the Tainted badge", async () => {
+    const dir = join(orgHome(), "Memory", "drive");
+    await mkdir(dir, { recursive: true });
+    // What `ingest_external_knowledge` saves; gateway-memory-journey.test.ts checks that it does.
+    await writeFile(
+      join(dir, "supplier-terms.md"),
+      `---\ntitle: "Supplier terms"\nifc_labels: ["source:untrusted-external"]\ntags: ["clawql-tainted"]\n---\n# Supplier terms\n\nNet 30 days.\n`,
+      "utf8"
+    );
+    const [row] = (await list(max, "supplier")).results;
+    expect(row).toMatchObject({ title: "Supplier terms", badge: "Tainted" });
+    expect(row!.labels).toContain("source:untrusted-external");
+  }, 40_000);
+
   it("DOC-10: a deleted document is gone from every file and MCP recall finds nothing", async () => {
     const word = "deletedocumentword";
     const notePath = await savedNote(

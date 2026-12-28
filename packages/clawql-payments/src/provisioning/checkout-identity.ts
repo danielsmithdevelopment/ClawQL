@@ -46,9 +46,7 @@ export const resolveCheckoutSessionIdentityEffect = (
       email: claims.email ?? ownerEmail,
     });
     return { claims, user };
-  }).pipe(
-    Effect.mapError(identityError)
-  );
+  }).pipe(Effect.mapError(identityError));
 
 export const resolveExistingSessionIdentityEffect = (
   accessToken: string,
@@ -68,9 +66,7 @@ export const resolveExistingSessionIdentityEffect = (
       }));
     yield* auth.assertRecentAuthentication(claims, { env });
     return { claims, user };
-  }).pipe(
-    Effect.mapError(identityError)
-  );
+  }).pipe(Effect.mapError(identityError));
 
 export const checkoutIdentityLayer = (
   env: NodeJS.ProcessEnv
