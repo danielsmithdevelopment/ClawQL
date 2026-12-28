@@ -6,9 +6,11 @@ import { useSearchParams } from "next/navigation";
 import { notifyManagedReviewChanged } from "@/components/managed/ManagedSidebar";
 import { PageChrome } from "@/components/managed/PageChrome";
 import {
+  PageEmptyState,
   PageErrorState,
   PageLoadingState,
   formatActionableError,
+  type PageSource,
 } from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { TabBar } from "@/components/managed/TabBar";
@@ -37,7 +39,7 @@ export function ReviewPage() {
   const [filter, setFilter] = useState<Filter>("all");
   const [items, setItems] = useState<ReviewItem[]>([]);
   const [policies, setPolicies] = useState<ApprovalPolicyRow[]>([]);
-  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [source, setSource] = useState<PageSource>("loading");
   const [selectedId, setSelectedId] = useState<string | null>(deepLinkItem);
   const [policyId, setPolicyId] = useState<string | null>(null);
   const [onlyMine, setOnlyMine] = useState(true);
@@ -74,7 +76,7 @@ export function ReviewPage() {
         if (cancelled) return;
         setItems([]);
         setPolicies([]);
-        setSource("live");
+        setSource("failed");
         setLoadError(
           err instanceof Error
             ? err.message
@@ -175,9 +177,11 @@ export function ReviewPage() {
         Review source:{" "}
         {source === "loading"
           ? "…"
-          : source === "live"
-            ? "Pending executions + org risk rules"
-            : "Sample data"}
+          : source === "failed"
+            ? "not loaded"
+            : source === "live"
+              ? "Pending executions + org risk rules"
+              : "Sample data"}
       </p>
       {loadError ? (
         <PageErrorState
@@ -193,7 +197,7 @@ export function ReviewPage() {
         value={section}
         onChange={setSection}
         tabs={[
-          { id: "queue", label: "Queue", count: items.length },
+          { id: "queue", label: "Queue", count: source === "failed" ? undefined : items.length },
           { id: "policies", label: "Approval policies" },
         ]}
       />
@@ -203,7 +207,7 @@ export function ReviewPage() {
           policies={policies}
           selectedId={policyId}
           onSelect={setPolicyId}
-          source={source === "loading" ? "live" : source}
+          source={source === "fixture" ? "fixture" : "live"}
         />
       ) : null}
 
@@ -214,10 +218,22 @@ export function ReviewPage() {
             value={filter}
             onChange={setFilter}
             tabs={[
-              { id: "all", label: "All", count: items.length },
-              { id: "change", label: "Changes", count: counts.change },
-              { id: "source", label: "New sources", count: counts.source },
-              { id: "permission", label: "Permissions", count: counts.permission },
+              { id: "all", label: "All", count: source === "failed" ? undefined : items.length },
+              {
+                id: "change",
+                label: "Changes",
+                count: source === "failed" ? undefined : counts.change,
+              },
+              {
+                id: "source",
+                label: "New sources",
+                count: source === "failed" ? undefined : counts.source,
+              },
+              {
+                id: "permission",
+                label: "Permissions",
+                count: source === "failed" ? undefined : counts.permission,
+              },
             ]}
           />
 
@@ -246,13 +262,17 @@ export function ReviewPage() {
 
           {source === "loading" ? (
             <PageLoadingState label="Loading review queue…" testId="review-loading" />
-          ) : !selected ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-              <p className="text-sm font-medium text-slate-800">Nothing waiting</p>
-              <p className="mt-1 text-sm text-slate-500">
-                New pending changes and sources will show up here.
-              </p>
-            </div>
+          ) : source === "failed" ? null : !selected ? (
+            <PageEmptyState
+              testId="review-empty"
+              title="Nothing waiting"
+              description="Changes and sources that need a person show up here. The policies decide what waits."
+              action={
+                <Button type="button" variant="outline" onClick={() => setSection("policies")}>
+                  See approval policies
+                </Button>
+              }
+            />
           ) : (
             <div className="grid gap-4 lg:grid-cols-[minmax(16rem,20rem)_1fr]">
               <div>
@@ -714,8 +734,8 @@ function ReviewDetail({
           </>
         ) : (
           <>
-            support-bot proposed adding Linear after a ticket needed fields Ontologiql can&apos;t reach
-            yet. Spec scanned by Panguard with no known attack patterns.
+            support-bot proposed adding Linear after a ticket needed fields Ontologiql can&apos;t
+            reach yet. Spec scanned by Panguard with no known attack patterns.
           </>
         )}
       </p>
@@ -724,8 +744,8 @@ function ReviewDetail({
           <StatusDot tone="ok" className="mt-1.5" /> Spec scanned — no known attack patterns
         </li>
         <li className="flex gap-2">
-          <StatusDot tone="ok" className="mt-1.5" /> Domain will be added to allowed outbound domains
-          on approve
+          <StatusDot tone="ok" className="mt-1.5" /> Domain will be added to allowed outbound
+          domains on approve
         </li>
         <li className="flex gap-2">
           <StatusDot tone="warn" className="mt-1.5" /> Needs a source approver with a security key
@@ -753,4 +773,3 @@ function ReviewDetail({
     </>
   );
 }
-

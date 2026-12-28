@@ -18,6 +18,9 @@ function getOnlineSnapshot(): boolean {
   return typeof navigator === "undefined" ? true : navigator.onLine !== false;
 }
 
+/** Where a page's rows came from. `failed` means nothing is known, not that there are none. */
+export type PageSource = "live" | "fixture" | "loading" | "failed";
+
 /** Tracks browser online/offline connectivity using navigator.onLine and window events. */
 export function useOnlineStatus(): boolean {
   return useSyncExternalStore(subscribeOnlineStatus, getOnlineSnapshot, () => true);
@@ -33,11 +36,7 @@ export function formatActionableError(
   nextStep = "Check your connection and try again."
 ): string {
   const detail =
-    cause instanceof Error
-      ? cause.message.trim()
-      : typeof cause === "string"
-        ? cause.trim()
-        : "";
+    cause instanceof Error ? cause.message.trim() : typeof cause === "string" ? cause.trim() : "";
   const base = detail && detail !== whatHappened ? `${whatHappened} ${detail}` : whatHappened;
   const terminated = /[.!?]$/.test(base) ? base : `${base}.`;
   if (/try again|refresh|sign in|contact|check your|reconnect|go back/i.test(terminated)) {

@@ -175,6 +175,10 @@ async function routeRequest(request: NextRequest): Promise<Response> {
   if (pathname.startsWith("/api/")) {
     // E2E harness routes gate themselves with CLAWQL_E2E_HARNESS=1.
     if (pathname.startsWith("/api/e2e/")) {
+      // Production builds do not honor the harness. Answer the same for every method.
+      if (process.env.NODE_ENV === "production") {
+        return NextResponse.json({ error: "Not found" }, { status: 404 });
+      }
       return NextResponse.next({ request: { headers: sanitizedRequestHeaders(request) } });
     }
     // Liveness & Prometheus scrape for probes / desktop waitForHttp — no secrets.

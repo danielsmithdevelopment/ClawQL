@@ -56,6 +56,7 @@ describe("Org & member export HTTP wire", () => {
     "CLAWQL_DESKTOP_MANAGED_FIXTURE",
     "CLAWQL_DESKTOP_MODE",
     "CLAWQL_MANAGED_ORG_ID",
+    "CLAWQL_MANAGED_MULTI_TENANT",
     "CLAWQL_ORG_EXPORT_EXPIRY_SECONDS",
   ] as const;
 
@@ -265,6 +266,63 @@ describe("Org & member export HTTP wire", () => {
     expect(aliceZip[`documents/pages/${aliceSha}/page-1.png`]).toBeDefined();
     expect(aliceZip["notes/uploads/shared-note.md"]).toBeDefined();
     expect(aliceZip["settings/settings.json"]).toBeUndefined();
+  });
+
+  it("SEC-04: hostile note and key names come out of an export as the same text, in files no browser runs", async () => {
+    const hostile = `<script>alert(1)</script> O'Neil "ops" \u{1F680}`;
+    const token = mintAccessTokenJwt({
+      sub: "user-admin",
+      auth_time: Math.floor(Date.now() / 1000),
+    });
+    await registerUser({
+      token,
+      userId: "user-admin",
+      email: "admin@example.com",
+      role: "Org admin",
+      orgId: ORG,
+      orgRole: "billing_admin",
+    });
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    const uploads = join(home, "orgs", ORG, "Memory", "uploads");
+    await mkdir(uploads, { recursive: true });
+    await writeFile(join(uploads, "note.md"), `---\nvisibility: "org"\n---\n# ${hostile}\n`);
+    const { POST: keys } = await import("@/app/api/managed/keys/route");
+    const headers = { "content-type": "application/json" };
+    const key = await keys(
+      exportRequest(token, "/api/managed/keys", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ name: hostile }),
+      })
+    );
+    expect(key.status).toBe(200);
+
+    const { POST } = await import("./route");
+    const { GET } = await import("./[exportId]/route");
+    const res = await POST(
+      exportRequest(token, "/org/export", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ scope: "org" }),
+      })
+    );
+    const started = (await res.json()) as { exportId: string; downloadUrl: string };
+    await waitForOrgExportJobForTests(started.exportId);
+    const download = await GET(exportRequest(token, started.downloadUrl), {
+      params: Promise.resolve({ exportId: started.exportId }),
+    });
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-disposition")).toMatch(/^attachment/);
+
+    const zip = unzipSync(new Uint8Array(await download.arrayBuffer()));
+    expect(strFromU8(zip["notes/uploads/note.md"]!)).toContain(`# ${hostile}\n`);
+    const names: string[] = [];
+    JSON.parse(strFromU8(zip["metadata/api-keys.json"]!), (field, value) => {
+      if (field === "name") names.push(value);
+      return value;
+    });
+    expect(names).toContain(hostile);
+    expect(Object.keys(zip).filter((name) => /\.(html?|svg|xml|js)$/i.test(name))).toEqual([]);
   });
 
   it("returns 410 Gone once an export link expires", async () => {

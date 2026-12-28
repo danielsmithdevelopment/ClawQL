@@ -33,6 +33,7 @@ const DASHBOARD_CSP = [
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  poweredByHeader: false,
   /** Allow local agents/browsers that hit 127.0.0.1 while Next advertises localhost. */
   allowedDevOrigins: ["127.0.0.1", "localhost"],
   /** Electron desktop bundles `.next/standalone` (see `apps/desktop/`). */

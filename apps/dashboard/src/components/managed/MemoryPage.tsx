@@ -10,6 +10,7 @@ import {
   PageErrorState,
   PageLoadingState,
   formatActionableError,
+  type PageSource,
 } from "@/components/managed/PageState";
 import { PdfSourceViewer } from "@/components/managed/PdfSourceViewer";
 import { TabBar } from "@/components/managed/TabBar";
@@ -64,7 +65,7 @@ export function MemoryPage() {
   const [query, setQuery] = useState(initialQ);
   const [results, setResults] = useState<ManagedMemoryResult[]>([]);
   const [uploads, setUploads] = useState<ManagedMemoryUpload[]>([]);
-  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [source, setSource] = useState<PageSource>("loading");
   const [selectedId, setSelectedId] = useState<string | null>(initialNote || null);
   const [requestedNoteId, setRequestedNoteId] = useState<string | null>(initialNote || null);
   const [directNote, setDirectNote] = useState<ManagedMemoryResult | null>(null);
@@ -89,6 +90,7 @@ export function MemoryPage() {
     onClose: () => setShowFirstUploadPolicy(false),
     containerRef: firstUploadModalRef,
   });
+  const [uploadsFailed, setUploadsFailed] = useState(false);
   const [localOnlyBusyId, setLocalOnlyBusyId] = useState<string | null>(null);
   const [uploadVisibility, setUploadVisibility] = useState<"org" | "private">("org");
   const [adminPrivate, setAdminPrivate] = useState<{
@@ -116,7 +118,7 @@ export function MemoryPage() {
       })
       .catch((err: unknown) => {
         setResults([]);
-        setSource("live");
+        setSource("failed");
         if (!preferredId) setSelectedId(null);
         setCapMessage(null);
         setActionError(
@@ -134,10 +136,11 @@ export function MemoryPage() {
     void fetchManagedMemory({ view: "uploads" })
       .then((res) => {
         setUploads([...(res.uploads ?? [])]);
-        if (res.source) setSource(res.source);
+        setUploadsFailed(false);
       })
       .catch(() => {
         setUploads([]);
+        setUploadsFailed(true);
       });
   };
 
@@ -182,7 +185,7 @@ export function MemoryPage() {
       .catch((err: unknown) => {
         if (cancelled) return;
         setResults([]);
-        setSource("live");
+        setSource("failed");
         if (!initialNote) setSelectedId(null);
         setCapMessage(null);
         setActionError(
@@ -362,7 +365,13 @@ export function MemoryPage() {
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="memory-data-source">
         Memory source:{" "}
-        {source === "loading" ? "…" : source === "live" ? "Org vault notes" : "Sample data"}
+        {source === "loading"
+          ? "…"
+          : source === "failed"
+            ? "not loaded"
+            : source === "live"
+              ? "Org vault notes"
+              : "Sample data"}
       </p>
       {!isAdmin && needsAdminChoice ? (
         <p
@@ -403,8 +412,12 @@ export function MemoryPage() {
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: "explorer", label: "Explorer", count: results.length },
-          { id: "uploads", label: "Uploads", count: uploads.length },
+          {
+            id: "explorer",
+            label: "Explorer",
+            count: source === "failed" ? undefined : results.length,
+          },
+          { id: "uploads", label: "Uploads", count: uploadsFailed ? undefined : uploads.length },
         ]}
       />
 
@@ -434,7 +447,9 @@ export function MemoryPage() {
 
           {source === "loading" && results.length === 0 ? (
             <PageLoadingState label="Loading memory notes…" testId="memory-loading" />
-          ) : results.length === 0 && !selected && !noteUnavailable ? (
+          ) : source === "failed" && results.length === 0 ? null : results.length === 0 &&
+            !selected &&
+            !noteUnavailable ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="memory-empty"
@@ -680,10 +695,7 @@ export function MemoryPage() {
             tabIndex={-1}
             className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-4 shadow-lg outline-none"
           >
-            <h2
-              id="memory-first-upload-title"
-              className="text-base font-semibold text-slate-900"
-            >
+            <h2 id="memory-first-upload-title" className="text-base font-semibold text-slate-900">
               Can cloud AI models read your documents?
             </h2>
             <p className="mt-1 text-sm text-slate-600">
@@ -712,7 +724,9 @@ export function MemoryPage() {
       ) : null}
 
       {tab === "uploads" ? (
-        uploads.length === 0 ? (
+        uploadsFailed ? (
+          <p className="text-sm text-slate-500">Could not load uploads. Try again.</p>
+        ) : uploads.length === 0 ? (
           <p
             className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
             data-testid="memory-uploads-empty"

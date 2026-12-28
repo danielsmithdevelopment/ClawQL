@@ -11,6 +11,7 @@ import {
   PageErrorState,
   PageLoadingState,
   formatActionableError,
+  type PageSource,
 } from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
@@ -46,7 +47,7 @@ export function SettingsPage() {
   const e2eRole = searchParams.get("e2eRole");
   const memberReadOnly = e2eRole === "member" || !/admin|owner/i.test(session.role);
   const [settings, setSettings] = useState<ManagedSettingsBundle | null>(null);
-  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [source, setSource] = useState<PageSource>("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState(orgName);
   const [timeZoneDraft, setTimeZoneDraft] = useState("");
@@ -79,15 +80,13 @@ export function SettingsPage() {
         setSecurityContactDraft(data.org.securityContact);
         setRequireOrgVaultDraft(data.agentChatRequireOrgVaultCredentials === true);
         setAuditRetentionDaysDraft(
-          typeof data.auditLogRetentionDays === "number"
-            ? String(data.auditLogRetentionDays)
-            : ""
+          typeof data.auditLogRetentionDays === "number" ? String(data.auditLogRetentionDays) : ""
         );
       })
       .catch((err: unknown) => {
         if (cancelled) return;
         setSettings(null);
-        setSource("live");
+        setSource("failed");
         setLoadError(
           formatActionableError(
             "Could not load organization settings.",
@@ -117,7 +116,13 @@ export function SettingsPage() {
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="settings-data-source">
         Settings source:{" "}
-        {source === "loading" ? "…" : source === "live" ? "Org record" : "Sample data"}
+        {source === "loading"
+          ? "…"
+          : source === "failed"
+            ? "not loaded"
+            : source === "live"
+              ? "Org record"
+              : "Sample data"}
       </p>
       {loadError ? (
         <PageErrorState
@@ -139,7 +144,8 @@ export function SettingsPage() {
           Members cannot edit settings — this view is read-only.
         </div>
       ) : null}
-      <div className="grid gap-6 lg:grid-cols-[14rem_1fr]">
+      {/* After a failed load the form would be blank, and saving it would clear the real values. */}
+      <div className={cn("grid gap-6 lg:grid-cols-[14rem_1fr]", source === "failed" && "hidden")}>
         <nav aria-label="Settings sections" className="space-y-1" data-testid="settings-nav">
           {SECTIONS.map(({ id, label }) => (
             <button
@@ -183,7 +189,7 @@ export function SettingsPage() {
               </label>
               <div className="flex flex-wrap items-start justify-between gap-3 text-sm">
                 <div>
-                  <p className="font-medium text-slate-800">Console and gateway address</p>
+                  <p className="font-medium text-slate-800">Console address</p>
                 </div>
                 <p className="font-mono text-sm text-slate-700">{org.consoleAddress}</p>
               </div>
@@ -325,8 +331,8 @@ export function SettingsPage() {
                   Audit log retention preference (days, optional)
                 </label>
                 <p className="mt-1 text-xs text-slate-500">
-                  Leave blank if no retention period is set. Saving a number records your
-                  preference only and does not automatically delete audit records.
+                  Leave blank if no retention period is set. Saving a number records your preference
+                  only and does not automatically delete audit records.
                 </p>
                 <div className="mt-2 flex flex-wrap items-center gap-3">
                   <input
@@ -354,8 +360,13 @@ export function SettingsPage() {
                         try {
                           const trimmed = auditRetentionDaysDraft.trim();
                           const value = trimmed === "" ? null : Number(trimmed);
-                          if (value !== null && (!Number.isInteger(value) || value < 1 || value > 3650)) {
-                            setAuditRetentionMessage("Enter a whole number between 1 and 3650, or leave blank.");
+                          if (
+                            value !== null &&
+                            (!Number.isInteger(value) || value < 1 || value > 3650)
+                          ) {
+                            setAuditRetentionMessage(
+                              "Enter a whole number between 1 and 3650, or leave blank."
+                            );
                             return;
                           }
                           await saveManagedSettings({ auditLogRetentionDays: value });
@@ -366,7 +377,9 @@ export function SettingsPage() {
                           );
                         } catch (err) {
                           setAuditRetentionMessage(
-                            err instanceof Error ? err.message : "Could not save retention preference."
+                            err instanceof Error
+                              ? err.message
+                              : "Could not save retention preference."
                           );
                         } finally {
                           setAuditRetentionBusy(false);
@@ -377,7 +390,10 @@ export function SettingsPage() {
                     {auditRetentionBusy ? "Saving…" : "Save preference"}
                   </Button>
                   {auditRetentionMessage ? (
-                    <p className="text-xs text-slate-600" data-testid="settings-audit-retention-message">
+                    <p
+                      className="text-xs text-slate-600"
+                      data-testid="settings-audit-retention-message"
+                    >
                       {auditRetentionMessage}
                     </p>
                   ) : null}
@@ -539,7 +555,9 @@ function ExportOrgDataSection({
         for (let attempt = 0; attempt < 240; attempt += 1) {
           await new Promise<void>((r) => setTimeout(r, 500));
           const pollRes = await fetch(body.statusUrl, { method: "GET" });
-          const pollBody = (await pollRes.json().catch(() => ({}))) as Partial<ExportJobResponse> & {
+          const pollBody = (await pollRes
+            .json()
+            .catch(() => ({}))) as Partial<ExportJobResponse> & {
             error?: string;
           };
           if (!pollRes.ok) {
@@ -653,7 +671,10 @@ function ExportOrgDataSection({
             </div>
             <div>
               <dt className="text-slate-500">Other members&apos; private items excluded</dt>
-              <dd className="font-medium text-slate-800" data-testid="settings-export-omitted-private">
+              <dd
+                className="font-medium text-slate-800"
+                data-testid="settings-export-omitted-private"
+              >
                 {omittedPrivate
                   ? `${omittedPrivate.total} total (${omittedPrivate.notes} notes, ${omittedPrivate.threads} threads, ${omittedPrivate.documents} documents, ${omittedPrivate.originals} originals, ${omittedPrivate.pageImages} page pictures, ${omittedPrivate.jobs} jobs)`
                   : "0"}
@@ -977,7 +998,8 @@ function AdvancedSection({
             <ul className="mt-1 list-disc pl-5">
               {oauthWarnings.map((warning) => (
                 <li key={`${warning.providerId}:${warning.accountId}`}>
-                  <span className="font-medium">{warning.providerId}</span>: {warning.actionRequired}
+                  <span className="font-medium">{warning.providerId}</span>:{" "}
+                  {warning.actionRequired}
                 </li>
               ))}
             </ul>

@@ -43,7 +43,7 @@ export function CreateKeyModal({
   gatewayBase?: string;
 }) {
   const [phase, setPhase] = useState<Phase>("create");
-  const [name, setName] = useState("billing-sync");
+  const [name, setName] = useState("");
   const [caps, setCaps] = useState<Record<string, boolean>>({
     models: true,
     tools: true,
@@ -51,7 +51,6 @@ export function CreateKeyModal({
     decisions: false,
     events: false,
   });
-  const [dailyCap, setDailyCap] = useState("50");
   const [saved, setSaved] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -145,24 +144,8 @@ export function CreateKeyModal({
               </div>
             </fieldset>
 
-            <label className="mt-5 block text-sm font-medium text-slate-800">
-              Daily cap
-              <div className="mt-1.5 flex items-center gap-2">
-                <span className="text-slate-500">$</span>
-                <input
-                  value={dailyCap}
-                  onChange={(e) => setDailyCap(e.target.value)}
-                  className="h-9 w-28 rounded-lg border border-slate-200 px-3 text-sm outline-none focus:ring-2 focus:ring-slate-300"
-                />
-              </div>
-              <p className="mt-1 text-xs text-slate-500">
-                Daily spending limit recorded on this key for tracking.
-              </p>
-            </label>
-
             <p className="mt-5 text-xs text-slate-500">
-              Creating a key needs your security key. We store only a hash, so you&apos;ll see the
-              key once.
+              We store only a hash, so you&apos;ll see the key once.
             </p>
             {error ? (
               <p
@@ -187,12 +170,8 @@ export function CreateKeyModal({
                     scope: scopesFromCaps(caps),
                   })
                     .then((res) => {
-                      const withCap: ApiKeyItem = {
-                        ...res.key,
-                        dailyCap: `$${dailyCap || "0"}`,
-                      };
-                      setIssued({ key: withCap, secret: res.secret });
-                      onCreated?.(withCap);
+                      setIssued({ key: res.key, secret: res.secret });
+                      onCreated?.(res.key);
                       setPhase("created");
                     })
                     .catch((e: unknown) => {
@@ -201,7 +180,7 @@ export function CreateKeyModal({
                     .finally(() => setSubmitting(false));
                 }}
               >
-                {submitting ? "Creating…" : "Create with security key"}
+                {submitting ? "Creating…" : "Create key"}
               </Button>
             </div>
           </div>
@@ -252,11 +231,10 @@ export function CreateKeyModal({
               </p>
             </div>
 
-            <div className="mt-4 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+            <div className="mt-4 grid grid-cols-2 gap-2 text-sm sm:grid-cols-3">
               {[
                 ["Can use", createdKey?.canUse ?? "—"],
                 ["Key group", createdKey?.keyGroup ?? "Default"],
-                ["Daily cap", createdKey?.dailyCap ?? `$${dailyCap || "0"}`],
                 ["Expires", createdKey?.expiresLabel ?? "No expiry"],
               ].map(([k, v]) => (
                 <div key={k} className="rounded-lg bg-slate-50 px-3 py-2">

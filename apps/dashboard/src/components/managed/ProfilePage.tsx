@@ -120,7 +120,7 @@ export function ProfilePage() {
         const res = await fetch("/session/enforce", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ person: session.displayName || "Dana Reyes" }),
+          body: JSON.stringify({ person: session.displayName }),
         });
         if (cancelled) return;
         // Ended / revoked device sessions fail closed with 401.
@@ -171,10 +171,10 @@ export function ProfilePage() {
           </span>
           <div>
             <p className="text-sm text-slate-600">
-              {session.email}, {session.role} in Engineering and Legal
+              {session.email}, {session.role}
             </p>
             <p className="text-xs text-slate-500">
-              Name and email come from Okta and update there.
+              Your name and email come from the account you sign in with.
             </p>
           </div>
         </div>
@@ -286,7 +286,7 @@ export function ProfilePage() {
                 testId="profile-keys-loading"
                 className="mt-3"
               />
-            ) : keys.length === 0 ? (
+            ) : keysLoadError ? null : keys.length === 0 ? (
               <p className="mt-3 text-sm text-slate-600" data-testid="profile-keys-empty">
                 No passkeys yet. Add a key after a fresh sign-in.
               </p>
@@ -418,7 +418,7 @@ export function ProfilePage() {
                     const res = await fetch("/session/end-others", {
                       method: "POST",
                       headers: { "content-type": "application/json" },
-                      body: JSON.stringify({ person: session.displayName || "Dana Reyes" }),
+                      body: JSON.stringify({ person: session.displayName }),
                     });
                     if (!res.ok) return;
                     const body = (await res.json()) as {
@@ -440,14 +440,7 @@ export function ProfilePage() {
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">Your personal accounts</h2>
             <p className="mt-2 text-sm text-slate-700">
-              GitHub, danareyes{" "}
-              <span className="rounded-md bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800">
-                Private to you
-              </span>
-            </p>
-            <p className="mt-1 text-xs text-slate-500">
-              Only you see results from personal accounts. They stay out of org memory and shared
-              audit content.
+              Accounts you add as Personal are listed in Connections & keys, marked as yours.
             </p>
             <Link
               href="/connections"

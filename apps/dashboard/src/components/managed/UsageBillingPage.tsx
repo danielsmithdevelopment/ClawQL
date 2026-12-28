@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { PageChrome } from "@/components/managed/PageChrome";
@@ -333,7 +334,15 @@ export function UsageBillingPage() {
             {usage.daily.length === 0 ? (
               <p className="mt-4 rounded-lg border border-dashed border-slate-200 px-4 py-8 text-center text-sm text-slate-500">
                 Daily spend bars appear here once your organization uses models and tools. Start a
-                chat in Agent Chat, or create a key in Connections & keys.
+                chat in{" "}
+                <Link href="/agent-chat" className="font-medium text-sky-700 underline">
+                  Agent Chat
+                </Link>
+                , or create a key in{" "}
+                <Link href="/connections" className="font-medium text-sky-700 underline">
+                  Connections &amp; keys
+                </Link>
+                .
               </p>
             ) : (
               <div className="mt-4 flex h-44 items-end gap-1.5 sm:gap-2">
@@ -437,10 +446,6 @@ export function UsageBillingPage() {
                 <strong className="text-slate-800">Org budget:</strong> $
                 {usage.monthBudget.toLocaleString()} a month. Shown against forecast; requests keep
                 running past it.
-              </li>
-              <li>
-                <strong className="text-slate-800">Team budgets:</strong> {usage.teamRows.length}{" "}
-                rows in the breakdown above.
               </li>
             </ul>
           </section>
@@ -692,7 +697,7 @@ function PaymentLimitsPanel({
           {payment.forecastNote ||
             (forecast > 0
               ? `Forecast about $${forecast.toLocaleString()} against a $${monthBudget.toLocaleString()} monthly budget.`
-              : "Set a monthly budget once usage metering is connected.")}
+              : "Set a monthly budget to compare it with the forecast.")}
         </div>
         <label className="mt-4 block text-sm">
           <span className="font-medium text-slate-800">Monthly budget</span>
@@ -716,26 +721,22 @@ function PaymentLimitsPanel({
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-900">Team budgets</h2>
-        </div>
-        {payment.teamBudgets.length === 0 ? (
-          <p className="mt-4 text-sm text-slate-500" data-testid="usage-team-budgets-empty">
-            No team spend rows yet. Team budget edits need metering enforcement.
-          </p>
-        ) : (
-          <ul className="mt-4 grid gap-3 sm:grid-cols-2">
-            {payment.teamBudgets.map((row) => (
-              <li key={row.team} className="text-sm">
-                <span className="font-medium text-slate-800">{row.team}</span>
-                <p className="mt-1.5 text-slate-600">${row.amount}</p>
-              </li>
-            ))}
-          </ul>
+        {payment.teamBudgets.length === 0 ? null : (
+          <>
+            <h2 className="text-sm font-semibold text-slate-900">Team budgets</h2>
+            <ul className="mb-5 mt-4 grid gap-3 sm:grid-cols-2">
+              {payment.teamBudgets.map((row) => (
+                <li key={row.team} className="text-sm">
+                  <span className="font-medium text-slate-800">{row.team}</span>
+                  <p className="mt-1.5 text-slate-600">${row.amount}</p>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-slate-500">
-            Saving the monthly budget records an entry in Audit for this console session.
+            Saving the monthly budget records an entry in Audit.
           </p>
           <Button
             type="button"

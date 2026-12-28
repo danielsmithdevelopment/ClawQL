@@ -24,20 +24,6 @@ function relativeTime(iso: string): string {
   return `${Math.round(hr / 24)} days ago`;
 }
 
-function kindOps(kind: CustomSourceEntry["kind"]): ConnectionItem["ops"] {
-  // Spec-derived counts land when we load ops per source; kind defaults keep the UI useful.
-  if (kind === "openapi" || kind === "discovery") {
-    return { readsAllowed: 100, writesMandate: 40, deletesBlocked: 8 };
-  }
-  if (kind === "mcp" || kind === "webmcp") {
-    return { readsAllowed: 40, writesMandate: 20, deletesBlocked: 2 };
-  }
-  if (kind === "graphql" || kind === "grpc") {
-    return { readsAllowed: 60, writesMandate: 25, deletesBlocked: 4 };
-  }
-  return { readsAllowed: 10, writesMandate: 5, deletesBlocked: 0 };
-}
-
 function mapAccountRecord(account: ConnectionAccountRecord): ConnectionAccount {
   const needsAttention = account.status === "needs-attention";
   const needsSignin = account.status === "needs-signin";
@@ -98,7 +84,6 @@ function mapRegistryProviderToConnection(
     detailTitle: catalog?.name ?? providerId,
     detailSubtitle: catalog?.summary ?? `Bundled provider · ${providerId}`,
     accounts: providerAccounts.map(mapAccountRecord),
-    ops: { readsAllowed: 80, writesMandate: 30, deletesBlocked: 5 },
     usedBy: [],
   };
 }
@@ -122,7 +107,6 @@ export function mapCustomSourceToConnection(entry: CustomSourceEntry): Connectio
     detailTitle: entry.name || entry.id,
     detailSubtitle: `${entry.kind}${endpoint ? ` · ${endpoint}` : ""}`,
     accounts: [],
-    ops: kindOps(entry.kind),
     usedBy: [],
   };
 }
@@ -224,7 +208,6 @@ export const listManagedConnectionsEffect = (
           detailTitle: record.entry.name || record.entry.id,
           detailSubtitle: `${record.entry.kind} — waiting in Review`,
           accounts: [],
-          ops: { readsAllowed: 0, writesMandate: 0, deletesBlocked: 0 },
           usedBy: [],
         });
       }

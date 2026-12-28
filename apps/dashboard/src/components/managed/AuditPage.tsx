@@ -9,6 +9,7 @@ import {
   PageErrorState,
   PageLoadingState,
   formatActionableError,
+  type PageSource,
 } from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
@@ -40,7 +41,7 @@ export function AuditPage() {
   const [entries, setEntries] = useState<ManagedAuditApiEntry[]>([]);
   const [incident, setIncident] = useState<ManagedAuditApiIncident | null>(null);
   const [chain, setChain] = useState<ManagedAuditApiChain>(UNVERIFIED_CHAIN);
-  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [source, setSource] = useState<PageSource>("loading");
   const [selectedId, setSelectedId] = useState<string | null>(entryFromQuery);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
@@ -79,7 +80,7 @@ export function AuditPage() {
         setEntries([]);
         setIncident(null);
         setChain(UNVERIFIED_CHAIN);
-        setSource("live");
+        setSource("failed");
         setLoadError(
           formatActionableError(
             "Failed to load the audit feed.",
@@ -201,8 +202,8 @@ export function AuditPage() {
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="text-sm font-semibold text-slate-900">What changed</h3>
             <p className="mt-1 text-sm text-slate-500">
-              Compared with your offsite copy of the hourly roots, which no one at Ontologiql can write
-              to.
+              Compared with your offsite copy of the hourly roots, which no one at Ontologiql can
+              write to.
             </p>
             <table className="mt-4 w-full text-left text-sm">
               <thead className="text-xs text-slate-500">
@@ -373,14 +374,16 @@ export function AuditPage() {
             <span className={cn("inline-flex items-center gap-2 font-medium", text)}>
               <StatusDot tone={copy.tone === "neutral" ? "ok" : copy.tone} /> {copy.label}
             </span>
-            <span className="text-slate-600">Feed entries: {entries.length}</span>
+            {source === "failed" ? null : (
+              <span className="text-slate-600">Feed entries: {entries.length}</span>
+            )}
             {chain.latestRoot ? (
               <span className="font-mono text-xs text-slate-500">
                 Latest root: {chain.latestRoot}
               </span>
             ) : null}
             <span className="text-xs uppercase tracking-wide text-slate-500">
-              source: {source === "loading" ? "…" : source}
+              source: {source === "loading" ? "…" : source === "failed" ? "not loaded" : source}
             </span>
             {incident ? (
               <button
@@ -479,7 +482,7 @@ export function AuditPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {visibleEntries.length === 0 ? (
+              {visibleEntries.length === 0 && source !== "failed" ? (
                 <tr>
                   <td
                     colSpan={5}
@@ -488,7 +491,7 @@ export function AuditPage() {
                   >
                     {entries.length > 0
                       ? "No audit entries match your search."
-                      : "No audit entries for this organization yet."}
+                      : "No audit entries for this organization yet. The first ones appear when someone connects a service, creates a key, or invites a teammate."}
                   </td>
                 </tr>
               ) : null}

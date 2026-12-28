@@ -214,7 +214,7 @@ export function AgentChatThreadList() {
                 <ul>
                   {rows.map((session) => (
                     <li key={session.id}>
-                        <button
+                      <button
                         type="button"
                         className="min-h-11 w-full rounded-md px-2 py-2 text-left text-sm hover:bg-muted"
                         onClick={() => {
@@ -246,7 +246,7 @@ export function AgentChatThreadList() {
           </div>
         ) : loading ? (
           <p className="px-2 py-6 text-sm text-muted-foreground">Loading threads</p>
-        ) : sessions.length === 0 ? (
+        ) : error && sessions.length === 0 ? null : sessions.length === 0 ? (
           <Empty className="border-0 p-4" data-testid="agent-chat-empty">
             <EmptyHeader>
               <EmptyTitle>No threads yet</EmptyTitle>

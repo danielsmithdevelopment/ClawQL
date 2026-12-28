@@ -374,10 +374,8 @@ export const loadManagedUsageEffect = (
               : "The forecast appears after the first model calls this month.",
           alerts: "Not configured",
           at100: "alert" as const,
-          teamBudgets: teamRows.map((row) => ({
-            team: row.team,
-            amount: Math.round(row.budget),
-          })),
+          // Nothing sets or enforces team budgets yet.
+          teamBudgets: [],
           stripeCustomerId: org?.stripeCustomerId ?? null,
           billingMode: org?.billingMode ?? null,
         },

@@ -173,8 +173,7 @@ export function AgentChatMessageList() {
     sessionId: string | null;
     follow: boolean;
   }>({ sessionId: selected?.id ?? null, follow: true });
-  const stickyFollow =
-    stickyState.sessionId === (selected?.id ?? null) ? stickyState.follow : true;
+  const stickyFollow = stickyState.sessionId === (selected?.id ?? null) ? stickyState.follow : true;
   const setStickyFollow = (follow: boolean) => {
     setStickyState({ sessionId: selected?.id ?? null, follow });
   };
@@ -196,7 +195,7 @@ export function AgentChatMessageList() {
           <div className="p-4">
             <PageLoadingState label="Loading conversation…" testId="agent-chat-loading" />
           </div>
-        ) : !selected ? (
+        ) : !selected && error && providers.length === 0 ? null : !selected ? (
           <Empty className="flex-1 border-0" data-testid="agent-chat-start">
             <EmptyHeader>
               <EmptyTitle>
