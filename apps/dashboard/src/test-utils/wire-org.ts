@@ -2,6 +2,7 @@
  * Shared set-up for wire suites that need one or more real orgs with real members.
  * Sign-in goes through the loopback Supabase stub, so routes run their own auth checks.
  */
+import { createHmac } from "node:crypto";
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -13,7 +14,6 @@ import {
   applyManagedEnv,
   ensureInternalWireMember,
   makeClawqlHome,
-  mintAccessTokenJwt,
   provisionInternalWireOrg,
   startSupabaseStub,
   type SupabaseStub,
@@ -21,6 +21,24 @@ import {
 import { createSoftAuthenticator } from "@/test-utils/soft-webauthn";
 
 export const WIRE_ORIGIN = "http://127.0.0.1:3040";
+
+const JWT_SECRET = "wire-org-supabase-jwt-secret-0123456789";
+
+/** Signed the way Supabase signs access tokens. Deleting an org or account verifies this. */
+function signAccessToken(issuer: string, claims: Record<string, unknown>): string {
+  const now = Math.floor(Date.now() / 1000);
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const signed = `${part({ alg: "HS256", typ: "JWT" })}.${part({
+    iss: `${issuer}/auth/v1`,
+    aud: "authenticated",
+    role: "authenticated",
+    iat: now,
+    auth_time: now,
+    exp: now + 3600,
+    ...claims,
+  })}`;
+  return `${signed}.${createHmac("sha256", JWT_SECRET).update(signed).digest("base64url")}`;
+}
 
 export type WirePerson = {
   readonly token: string;
@@ -57,7 +75,14 @@ export async function startWireWorld(input: {
     stub,
     extra: {
       CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_CONSOLE_ORIGIN: WIRE_ORIGIN,
+      CLAWQL_PASSKEY_RP_ID: "localhost",
       CLAWQL_STATE_DATABASE_URL: undefined,
+      CLAWQL_SUPABASE_URL: stub.baseUrl,
+      CLAWQL_SUPABASE_ANON_KEY: stub.anonKey,
+      CLAWQL_ENABLE_SUPABASE: "1",
+      CLAWQL_SUPABASE_JWT_SECRET: JWT_SECRET,
+      CLAWQL_SUPABASE_JWKS_URL: "",
       CLAWQL_CONNECTION_SECRETS_KEY: "c".repeat(64),
       ...input.env,
     },
@@ -69,10 +94,9 @@ export async function startWireWorld(input: {
     stub,
     addPerson: async (person) => {
       const email = `${person.userId}@wire.example`;
-      const token = mintAccessTokenJwt({
+      const token = signAccessToken(stub.baseUrl, {
         sub: person.userId,
         email,
-        auth_time: Math.floor(Date.now() / 1000),
         jti: `${person.orgId}-${person.userId}`,
       });
       stub.users.set(token, {

@@ -16,6 +16,7 @@ import { StatusDot } from "@/components/managed/StatusDot";
 import { Button } from "@/components/ui/button";
 import { fetchManagedSettings, saveManagedSettings } from "@/lib/managed/client";
 import { ORG_DELETE_AUDIT_RETENTION_NOTICE } from "@/lib/managed/live/audit-export-copy";
+import { KEPT_AFTER_ORG_DELETE } from "@/lib/managed/org-delete-kept-copy";
 import type { ManagedSettingsBundle } from "@/lib/managed/live/settings";
 import { PRODUCT_CLOUD_HOST } from "clawql-core/product-identity";
 import { cn } from "@/lib/utils";
@@ -808,6 +809,19 @@ function AdvancedSection({
         >
           {ORG_DELETE_AUDIT_RETENTION_NOTICE}
         </p>
+        <div
+          className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700"
+          data-testid="settings-delete-org-kept"
+        >
+          <p className="font-medium text-slate-900">What stays after you delete {orgName}</p>
+          <ul className="mt-1 list-disc space-y-1 pl-5">
+            {KEPT_AFTER_ORG_DELETE.map((item) => (
+              <li key={item.id}>
+                <span className="font-medium">{item.title}.</span> {item.detail}
+              </li>
+            ))}
+          </ul>
+        </div>
         <div
           className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
           role="note"

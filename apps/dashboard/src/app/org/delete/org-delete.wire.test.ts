@@ -1,6 +1,15 @@
 /**
  * Managed org delete gate — WebAuthn required; pinVerified ignored.
  */
+import { createServer } from "node:http";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+
+import { runWithMcpRequestContext } from "clawql-core";
+import { handleMemoryRecallToolInput } from "clawql-memory/plugin";
+import { getOrg, OrgCreditsService } from "clawql-payments";
+import { runPaymentsEffect } from "clawql-payments/plugin";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -14,6 +23,17 @@ import {
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
 import { createSoftAuthenticator } from "@/test-utils/soft-webauthn";
+import {
+  enrollWirePasskey,
+  filesHolding,
+  startWireWorld,
+  textPdf,
+  WIRE_ORIGIN,
+  wireJson,
+  wireRequest,
+  type WirePerson,
+  type WireWorld,
+} from "@/test-utils/wire-org";
 import { Effect } from "effect";
 import { enrollApproveCredentialEffect } from "@/lib/managed/approve-webauthn";
 
@@ -89,7 +109,7 @@ describe("POST /org/delete wire", () => {
       managedRequest(token, {
         method: "POST",
         body: JSON.stringify({ pinVerified: true }),
-      }),
+      })
     );
     expect(res.status).toBe(403);
     const body = (await res.json()) as { error?: string };
@@ -107,7 +127,7 @@ describe("POST /org/delete wire", () => {
       managedRequest(token, {
         method: "POST",
         body: JSON.stringify({ action: "delete_challenge" }),
-      }),
+      })
     );
     expect(res.status).toBe(401);
     const body = (await res.json()) as { error?: string };
@@ -134,18 +154,192 @@ describe("POST /org/delete wire", () => {
           orgId: ORG,
           label: "Wire delete key",
         },
-        process.env,
-      ),
+        process.env
+      )
     );
     const { POST } = await import("./route");
     const res = await POST(
       managedRequest(token, {
         method: "POST",
         body: JSON.stringify({ action: "delete_challenge" }),
-      }),
+      })
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as { options?: { challenge?: string } };
     expect(body.options?.challenge).toBeTruthy();
   });
+});
+
+describe("DEL-06 and DEL-09: deleting an org with a passkey", () => {
+  const GONE = "org_wire_gone";
+  const STAYS = "org_wire_stays";
+  let world: WireWorld;
+  let stripeCalls: string[];
+  let stopStripe: () => Promise<void>;
+
+  beforeEach(async () => {
+    stripeCalls = [];
+    const stripe = createServer((req, res) => {
+      stripeCalls.push(`${req.method} ${req.url}`);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: req.url?.split("/").pop(), object: "customer", deleted: true }));
+    });
+    await new Promise<void>((done) => stripe.listen(0, "127.0.0.1", done));
+    stopStripe = () => new Promise((done) => stripe.close(() => done()));
+    world = await startWireWorld({
+      orgIds: [GONE, STAYS],
+      env: {
+        STRIPE_SECRET_KEY: "sk_test_wire_delete",
+        STRIPE_API_BASE: `http://127.0.0.1:${(stripe.address() as AddressInfo).port}`,
+      },
+    });
+  });
+
+  afterEach(async () => {
+    await world.close();
+    await stopStripe();
+  });
+
+  async function admin(orgId: string, userId: string): Promise<WirePerson> {
+    return world.addPerson({
+      orgId,
+      userId,
+      name: userId,
+      role: "Org admin",
+      orgRole: "billing_admin",
+    });
+  }
+
+  /** A document with a page picture, and an API key. */
+  async function fillOrg(person: WirePerson, word: string): Promise<{ notePath: string }> {
+    const memory = await import("@/app/api/managed/memory/route");
+    const form = new FormData();
+    form.set(
+      "file",
+      new File([Buffer.from(await textPdf([`Contract ${word}`]))], `${word}.pdf`, {
+        type: "application/pdf",
+      })
+    );
+    const saved = await memory.POST(
+      wireRequest(person, "/api/managed/memory", { method: "POST", body: form })
+    );
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    const { notePath, originalPath } = (await saved.json()) as {
+      notePath: string;
+      originalPath: string;
+    };
+    const sha = originalPath.replace(/^Documents\/|\.pdf$/g, "");
+    const pages = join(world.home, "orgs", person.orgId, "Documents", "pages", sha);
+    await mkdir(pages, { recursive: true });
+    await writeFile(join(pages, "page-1.png"), `picture ${word}`, "utf8");
+
+    const keys = await import("@/app/api/managed/keys/route");
+    const key = await keys.POST(
+      wireJson(person, "/api/managed/keys", { name: `key-${word}`, scopes: ["mcp"] })
+    );
+    expect(key.status, await key.clone().text()).toBeLessThan(300);
+    return { notePath };
+  }
+
+  async function deleteOrg(
+    person: WirePerson,
+    passkey: Awaited<ReturnType<typeof enrollWirePasskey>>
+  ): Promise<Response> {
+    const { POST } = await import("./route");
+    const challenge = await POST(wireJson(person, "/org/delete", { action: "delete_challenge" }));
+    expect(challenge.status, await challenge.clone().text()).toBe(200);
+    const issued = (await challenge.json()) as { challenge: string };
+    const response = passkey.signAssertion({
+      challenge: issued.challenge,
+      rpId: "localhost",
+      origin: WIRE_ORIGIN,
+      counter: 1,
+    });
+    return POST(
+      wireJson(person, "/org/delete", { approvalProof: { method: "webauthn", response } })
+    );
+  }
+
+  it("erases the org, its keys, documents and Stripe customer, issues a certificate, and leaves the admin's other org alone", async () => {
+    const ana = await admin(GONE, "user-ana");
+    const anaElsewhere = await admin(STAYS, "user-ana");
+    const goneFile = await fillOrg(ana, "gonedocumentword");
+    const staysFile = await fillOrg(anaElsewhere, "staysdocumentword");
+    await runPaymentsEffect(
+      OrgCreditsService.use((orgs) =>
+        orgs.patchBilling({ orgId: GONE, stripeCustomerId: "cus_wire_gone" })
+      ),
+      process.env
+    );
+    const passkey = await enrollWirePasskey(ana);
+
+    const res = await deleteOrg(ana, passkey);
+    const body = (await res.json()) as {
+      ok: boolean;
+      status: string;
+      message: string;
+      deletionCertificate?: string;
+      steps: Record<string, { status: string }>;
+    };
+    expect(res.status, JSON.stringify(body)).toBe(200);
+    expect(body).toMatchObject({ ok: true, status: "completed", message: "Deletion complete" });
+    expect(body.deletionCertificate).toMatch(/^[a-f0-9]{64}$/);
+    expect(stripeCalls).toEqual(["DELETE /v1/customers/cus_wire_gone"]);
+
+    expect(await getOrg(GONE, process.env)).toBeUndefined();
+    expect(await filesHolding(world.home, "gonedocumentword")).toEqual([]);
+    const left = await readdir(join(world.home, "orgs", GONE), { recursive: true }).catch(() => []);
+    expect(
+      left.filter((name) => !["Dashboard", "Dashboard/audit-chain.jsonl"].includes(name))
+    ).toEqual([]);
+    const recalled = await runWithMcpRequestContext({ orgId: GONE, aiProvider: "local" }, () =>
+      handleMemoryRecallToolInput({ query: "gonedocumentword", minScore: 0.05 })
+    ).then(
+      (r) => r.content[0]!.text,
+      () => ""
+    );
+    expect(recalled).not.toContain(goneFile.notePath);
+
+    const { GET } = await import("@/app/api/managed/documents/route");
+    const locked = await GET(wireRequest(ana, "/api/managed/documents"));
+    expect(locked.status).toBe(403);
+
+    expect(await getOrg(STAYS, process.env)).toBeDefined();
+    const kept = (await (
+      await GET(wireRequest(anaElsewhere, "/api/managed/documents"))
+    ).json()) as { documents: { notePath: string }[] };
+    expect(kept.documents.map((d) => d.notePath)).toEqual([staysFile.notePath]);
+    const keysRoute = await import("@/app/api/managed/keys/route");
+    const keptKeys = await (
+      await keysRoute.GET(wireRequest(anaElsewhere, "/api/managed/keys"))
+    ).text();
+    expect(keptKeys).toContain("key-staysdocumentword");
+  }, 60_000);
+
+  it("refuses an assertion signed for another challenge and deletes nothing", async () => {
+    const ana = await admin(GONE, "user-ana");
+    const { notePath } = await fillOrg(ana, "stillheredocumentword");
+    const passkey = await enrollWirePasskey(ana);
+    const { POST } = await import("./route");
+    expect((await POST(wireJson(ana, "/org/delete", { action: "delete_challenge" }))).status).toBe(
+      200
+    );
+    const response = passkey.signAssertion({
+      challenge: Buffer.from("not the issued challenge").toString("base64url"),
+      rpId: "localhost",
+      origin: WIRE_ORIGIN,
+      counter: 1,
+    });
+    const res = await POST(
+      wireJson(ana, "/org/delete", { approvalProof: { method: "webauthn", response } })
+    );
+    expect(res.status).toBe(403);
+    expect(await getOrg(GONE, process.env)).toBeDefined();
+    expect(stripeCalls).toEqual([]);
+    const { GET } = await import("@/app/api/managed/documents/route");
+    const listed = (await (await GET(wireRequest(ana, "/api/managed/documents"))).json()) as {
+      documents: { notePath: string }[];
+    };
+    expect(listed.documents.map((d) => d.notePath)).toEqual([notePath]);
+  }, 60_000);
 });
