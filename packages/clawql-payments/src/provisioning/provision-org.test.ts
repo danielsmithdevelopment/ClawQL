@@ -1,4 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Layer } from "effect";
@@ -311,6 +313,108 @@ describe("ProvisionOrgService", () => {
     expect(second.idempotentReplay).toBe(true);
     const org = await getOrg("replayco", process.env);
     expect(org?.stripeCheckoutSessionId).toBe("cs_replay_1");
+  });
+});
+
+describe("buyer is linked to the organization a checkout creates", () => {
+  const buyer = "sb-user-1";
+  let home: string;
+  let env: NodeJS.ProcessEnv;
+  let account: { org_id?: string; org_name?: string; role?: string };
+  let failNext: boolean;
+  let close: () => Promise<unknown>;
+
+  beforeEach(async () => {
+    account = {};
+    failNext = false;
+    const server = createServer(async (req, res) => {
+      const reply = (status: number, body: unknown) =>
+        res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+      let body = "";
+      for await (const chunk of req) body += String(chunk);
+      if (req.headers.authorization !== "Bearer service-role") return reply(401, {});
+      if (req.url !== `/auth/v1/admin/users/${buyer}`) return reply(404, {});
+      if (failNext) {
+        failNext = false;
+        return reply(503, { msg: "try later" });
+      }
+      if (req.method === "PUT") Object.assign(account, JSON.parse(body).app_metadata);
+      reply(200, { id: buyer, app_metadata: account });
+    });
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    close = () => new Promise((done) => server.close(done));
+    home = await mkdtemp(join(tmpdir(), "clawql-cpc-bind-"));
+    env = {
+      CLAWQL_HOME: home,
+      CLAWQL_CREDITS_ENABLED: "1",
+      CLAWQL_PAYMENTS_AUDIT_STORE: "memory",
+      CLAWQL_SUPABASE_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      CLAWQL_SUPABASE_SERVICE_ROLE_KEY: "service-role",
+    } as NodeJS.ProcessEnv;
+    resetPaymentsEffectRuntimeForTests();
+  });
+
+  afterEach(async () => {
+    resetPaymentsEffectRuntimeForTests();
+    await close();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const provision = (sessionId: string, orgName = "Harbor Lane", supabaseSubject = buyer) =>
+    runPaymentsEffect(
+      Effect.gen(function* () {
+        const svc = yield* ProvisionOrgService;
+        return yield* svc.provisionOrg({
+          orgName,
+          ownerEmail: "robin@harborlane.example",
+          planId: "internal",
+          createdVia: "self_serve",
+          billingMode: "credits_only",
+          stripeCheckoutSessionId: sessionId,
+          supabaseSubject,
+          env,
+        });
+      }),
+      env
+    );
+
+  it("records the organization and admin role where the console reads them", async () => {
+    const { orgId } = await provision("cs_1");
+    expect(account).toMatchObject({
+      org_id: orgId,
+      org_name: "Harbor Lane",
+      role: "Billing admin",
+      plan_label: "internal plan",
+    });
+  });
+
+  it("fails so Stripe retries, and the retry links the same organization", async () => {
+    failNext = true;
+    await expect(provision("cs_2")).rejects.toMatchObject({
+      reason: expect.stringMatching(/was not linked to it/),
+    });
+    expect(account.org_id).toBeUndefined();
+
+    const retry = await provision("cs_2");
+    expect(retry.idempotentReplay).toBe(true);
+    expect(account.org_id).toBe(retry.orgId);
+  });
+
+  it("a late replay does not move someone who has since joined another organization", async () => {
+    await provision("cs_3");
+    account.org_id = "org_joined_later";
+    await provision("cs_3");
+    expect(account.org_id).toBe("org_joined_later");
+  });
+
+  it("a deleted account or a server without the service key does not block the payment", async () => {
+    await expect(provision("cs_4", "Gone", "sb-deleted")).resolves.toMatchObject({
+      planId: "internal",
+    });
+    delete env.CLAWQL_SUPABASE_SERVICE_ROLE_KEY;
+    resetPaymentsEffectRuntimeForTests();
+    await expect(provision("cs_5")).resolves.toMatchObject({ planId: "internal" });
+    expect(account.org_id).toBeUndefined();
   });
 });
 
