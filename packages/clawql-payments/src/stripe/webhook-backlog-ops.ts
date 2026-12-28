@@ -36,6 +36,18 @@ export type DismissFailedStripeWebhookResult = {
   readonly auditWritten: boolean;
 };
 
+function toError(cause: unknown): Error {
+  if (cause instanceof Error) {
+    if (cause.message) return cause;
+    const reason = (cause as { readonly reason?: unknown }).reason;
+    if (typeof reason === "string" && reason.trim()) {
+      return new Error(reason, { cause });
+    }
+    return cause;
+  }
+  return new Error(String(cause));
+}
+
 export function dismissFailedStripeWebhookEventEffect(
   input: DismissFailedStripeWebhookInput
 ): Effect.Effect<DismissFailedStripeWebhookResult, Error> {
@@ -49,16 +61,18 @@ export function dismissFailedStripeWebhookEventEffect(
       if (!operator) throw new Error("operator is required to dismiss a failed Stripe webhook");
       if (!reason) throw new Error("reason is required to dismiss a failed Stripe webhook");
 
-      const { removed, remainingBacklog } = await removeFailedStripeWebhookEvent(eventId, env);
-      if (!removed) {
+      const failed = await listFailedStripeWebhookEvents(env);
+      if (!failed.includes(eventId)) {
         return {
           dismissed: false,
           eventId,
-          remainingBacklog,
+          remainingBacklog: failed.length,
           auditWritten: false,
         };
       }
 
+      // Fail closed: seal the WORM audit record BEFORE mutating failedEventIds so
+      // an audit write failure never drops a failed event without a record.
       await appendPaymentWormEntry(
         buildStripeWebhookDismissedEntry({
           tenantId: input.tenantId?.trim() || "platform",
@@ -70,14 +84,16 @@ export function dismissFailedStripeWebhookEventEffect(
         env
       );
 
+      const { removed, remainingBacklog } = await removeFailedStripeWebhookEvent(eventId, env);
+
       return {
-        dismissed: true,
+        dismissed: removed,
         eventId,
         remainingBacklog,
         auditWritten: true,
       };
     },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    catch: toError,
   });
 }
 
@@ -150,7 +166,7 @@ export function retryFailedStripeWebhookEventEffect(
         auditWritten: true,
       };
     },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    catch: toError,
   });
 }
 

@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -8,6 +8,8 @@ import type Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { listPaymentAuditEntries, resetPaymentAuditStoreForTests } from "../audit/index.js";
+import { resolvePaymentAuditJsonlPath } from "../config/paths.js";
+import { resetPaymentsEffectRuntimeForTests } from "../runtime/payments-effect-runtime.js";
 import {
   runPaymentsStripeWebhookDismiss,
   runPaymentsStripeWebhookList,
@@ -27,14 +29,16 @@ describe("T31 Fix 3 — Audited Stripe webhook backlog retry & dismiss", () => {
 
   beforeEach(async () => {
     resetLaunchPrometheusMetricsForTests();
-    resetPaymentAuditStoreForTests();
+    resetPaymentsEffectRuntimeForTests();
+    await resetPaymentAuditStoreForTests();
     homeDir = await mkdtemp(join(tmpdir(), "clawql-stripe-backlog-ops-"));
     process.env.CLAWQL_HOME = homeDir;
   });
 
   afterEach(async () => {
     resetLaunchPrometheusMetricsForTests();
-    resetPaymentAuditStoreForTests();
+    resetPaymentsEffectRuntimeForTests();
+    await resetPaymentAuditStoreForTests();
     if (savedHome === undefined) delete process.env.CLAWQL_HOME;
     else process.env.CLAWQL_HOME = savedHome;
     if (homeDir) await rm(homeDir, { recursive: true, force: true });
@@ -190,5 +194,68 @@ describe("T31 Fix 3 — Audited Stripe webhook backlog retry & dismiss", () => {
       })
     ).toBe(0);
     expect(await listFailedStripeWebhookEvents(env)).toEqual([]);
+  });
+
+  it("writes the WORM audit entry BEFORE removing the event and keeps the event in failedEventIds if the audit write fails", async () => {
+    const env = { ...process.env, CLAWQL_HOME: homeDir };
+    const eventId = "evt_audit_fail_keep";
+
+    await recordStripeWebhookFailure(eventId, env);
+    expect(await listFailedStripeWebhookEvents(env)).toEqual([eventId]);
+    expect((await renderLaunchPrometheusMetrics()).body).toContain(
+      "clawql_billing_webhook_backlog 1"
+    );
+
+    // Dismissing an event not in failedEventIds must return dismissed=false without writing any audit entry.
+    const missing = await Effect.runPromise(
+      dismissFailedStripeWebhookEventEffect({
+        eventId: "evt_does_not_exist",
+        operator: "operator:carol",
+        reason: "Checking missing event behavior",
+        env,
+      })
+    );
+    expect(missing).toEqual({
+      dismissed: false,
+      eventId: "evt_does_not_exist",
+      remainingBacklog: 1,
+      auditWritten: false,
+    });
+    expect(
+      (await listPaymentAuditEntries(100, env)).filter(
+        (r) => r.action === "STRIPE_WEBHOOK_DISMISSED"
+      )
+    ).toEqual([]);
+
+    // Force the real JSONL WORM payment audit store to fail by replacing the audit JSONL file path with a directory.
+    const jsonlEnv = { ...env, CLAWQL_PAYMENTS_AUDIT_STORE: "jsonl" };
+    resetPaymentsEffectRuntimeForTests();
+    await resetPaymentAuditStoreForTests(jsonlEnv);
+    const auditJsonlPath = resolvePaymentAuditJsonlPath(jsonlEnv);
+    await rm(auditJsonlPath, { recursive: true, force: true });
+    await mkdir(auditJsonlPath, { recursive: true });
+
+    try {
+      await expect(
+        Effect.runPromise(
+          dismissFailedStripeWebhookEventEffect({
+            eventId,
+            operator: "operator:carol",
+            reason: "Should fail closed when audit store cannot write",
+            tenantId: "org_audit_fail",
+            env: jsonlEnv,
+          })
+        )
+      ).rejects.toThrow(/payment audit append failed|EISDIR/i);
+
+      // Critical invariant: event MUST remain intact in failedEventIds and backlog gauge stays 1.
+      expect(await listFailedStripeWebhookEvents(env)).toEqual([eventId]);
+      expect(await getStripeWebhookBacklogCount(env)).toBe(1);
+      expect((await renderLaunchPrometheusMetrics()).body).toContain(
+        "clawql_billing_webhook_backlog 1"
+      );
+    } finally {
+      await rm(auditJsonlPath, { recursive: true, force: true });
+    }
   });
 });
