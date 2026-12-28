@@ -1,10 +1,12 @@
 # T22 launch journey against production images. Never sets CLAWQL_E2E_HARNESS.
-# Pull requests run guards and the boot check only. The full journey is a
-# hand run. Do not add a schedule trigger until Stage 1 is merged.
+# Draft pull requests run the guards and the boot check. Pull requests that are ready
+# for review, and hand runs, run all of Stage 1. Do not add a schedule trigger until
+# Stage 1 is merged.
 name: Launch journey
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "apps/dashboard/e2e-cloud/journey/**"
       - "scripts/ops/create-test-internal-org.*"
@@ -46,7 +48,7 @@ jobs:
 
   boot:
     name: Production image boot check
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 90
     needs: [guards]
@@ -63,7 +65,7 @@ jobs:
 
   journey:
     name: Stage 1 production-image journey
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 90
     needs: [guards]
@@ -72,16 +74,18 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Free disk space for the product images and Docling
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+      # Sign-in uses the local Supabase Auth container and keys that boot.sh creates.
       - name: Boot production images
         env:
           CLAWQL_JOURNEY_DOCLING: "1"
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
         run: bash apps/dashboard/e2e-cloud/journey/boot.sh
       - name: Run Stage 1 journey
         env:
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
           CLAWQL_JOURNEY_CONSOLE_URL: http://127.0.0.1:23040
           CLAWQL_JOURNEY_GATEWAY_URL: http://127.0.0.1:28080
           CLAWQL_JOURNEY_FAKE_LOG_DIR: ${{ github.workspace }}/apps/dashboard/e2e-cloud/journey/results/fakes
@@ -90,5 +94,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: launch-journey-results
-          path: apps/dashboard/e2e-cloud/journey/results/
+          name: launch-journey-results-attempt-${{ github.run_attempt }}
+          # Only what this run wrote. The committed stage-1-run-*.json files are older runs.
+          path: |
+            apps/dashboard/e2e-cloud/journey/results/stage-1.json
+            apps/dashboard/e2e-cloud/journey/results/fakes/

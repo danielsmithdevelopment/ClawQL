@@ -54,6 +54,8 @@ CLAWQL_JOURNEY_BOOT_ONLY=1 node apps/dashboard/e2e-cloud/journey/run.mjs
 
 Local identity provider: `boot.sh` starts a pinned `supabase/gotrue` container backed by the journey Postgres `auth` schema (proxied at `/auth/v1/*` on `http://127.0.0.1:29999`) with ephemeral runtime-minted HS256 keys saved to `results/.supabase-auth.env` (gitignored). Step 1 creates organizations on the `internal` plan via the test-only CLI `scripts/ops/create-test-internal-org.mjs` (refused in production), signs in through `POST /api/auth/login`, and enrolls a real P-256 WebAuthn passkey via `/api/managed/security-keys`.
 
-Results: each full run writes its own file. The three runs on the final commit are `apps/dashboard/e2e-cloud/journey/results/stage-1-run-1.json`, `stage-1-run-2.json` and `stage-1-run-3.json`. `boot.sh` builds the console, gateway and runner images from a clean export of `HEAD`, so commit first. `gitCommit` is the commit those images are labelled with, and `images` lists the id and registry digest of every image that ran.
+In CI, `.github/workflows/launch-journey.yml` runs only the boot check on draft pull requests, and all of Stage 1 on pull requests that are ready for review. The results are uploaded even when a step fails.
+
+Results: a run writes `results/stage-1.json`, or the path in `CLAWQL_JOURNEY_RESULTS`. Three runs made on an agent's VM, not in CI, are kept in `apps/dashboard/e2e-cloud/journey/results/stage-1-run-1.json`, `stage-1-run-2.json` and `stage-1-run-3.json`. `boot.sh` builds the console, gateway and runner images from a clean export of `HEAD`, so commit first. `gitCommit` is the commit those images are labelled with, and `images` lists the id and registry digest of every image that ran.
 
 Manual checklist for Daniel: [`docs/release/launch-journey-manual.md`](../../../../docs/release/launch-journey-manual.md). Leave every Result blank until that step has actually been run.
