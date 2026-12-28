@@ -41,6 +41,8 @@ export interface Operation {
    * Omitted or `openapi` keeps legacy behavior.
    */
   protocolKind?: ProtocolKind;
+  /** Added by someone as a source, so its address is not one of the bundled providers'. */
+  customSource?: boolean;
   /** Native GraphQL root field (HTTP introspection + HTTP execute). */
   nativeGraphQL?: {
     sourceLabel: string;
