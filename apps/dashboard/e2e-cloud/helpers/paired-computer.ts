@@ -649,7 +649,9 @@ export async function createTestComputer(
       mkdirSync(left);
       for (const dir of systemDirs) {
         for (const name of readdirSync(dir)) {
+          // Skip names already linked, and system links that point nowhere.
           if (programs.includes(name) || existsSync(join(left, name))) continue;
+          if (!existsSync(join(dir, name))) continue;
           symlinkSync(join(dir, name), join(left, name));
         }
       }

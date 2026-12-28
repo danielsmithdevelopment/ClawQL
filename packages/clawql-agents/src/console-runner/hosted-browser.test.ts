@@ -947,7 +947,8 @@ describe("a page's own request to the local network (ACB-07)", () => {
       const answers = new Map<number, (value: unknown) => void>();
       opened.addEventListener("message", (event) => {
         const message = JSON.parse(String(event.data));
-        if (message.id) answers.get(message.id)?.(message.result);
+        const answer = answers.get(message.id);
+        if (typeof answer === "function") answer(message.result);
         if (message.method === "Network.requestWillBeSent") {
           urls.set(message.params.requestId, message.params.request.url);
         }
