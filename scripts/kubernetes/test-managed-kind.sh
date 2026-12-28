@@ -117,7 +117,7 @@ cleanup() {
     rm -rf "${WORK}"
   fi
   if [[ "${rc}" == 0 ]]; then
-    echo "managed-kind OK: the chart installs, signs in and answers a chat"
+    echo "managed-kind OK: the chart installs, signs in, answers a chat and adds a teammate"
   else
     echo "managed-kind FAILED (exit ${rc}). Logs: ${ARTIFACTS}" >&2
   fi
@@ -190,6 +190,7 @@ dashboard.managed.consoleOrigin CLAWQL_CONSOLE_ORIGIN
 dashboard.managed.passkeyRpId CLAWQL_PASSKEY_RP_ID
 dashboard.managed.rateLimitHmacSecretExistingSecret.name CLAWQL_RATE_LIMIT_HMAC_SECRET
 dashboard.managed.connectionSecretsKeyExistingSecret.name CLAWQL_CONNECTION_SECRETS_KEY
+dashboard.managed.supabaseServiceRoleKeyExistingSecret.name CLAWQL_SUPABASE_SERVICE_ROLE_KEY
 EOF
 
 # ---------------------------------------------------------------------------
@@ -301,6 +302,9 @@ rateLimitHmacSecret=$(secret)
 connectionSecretsKey=${CONNECTION_KEY}
 natsUser=clawql
 natsPass=${NATS_PASS}
+EOF
+create_secret "${NS}" clawql-supabase-service-role <<EOF
+supabaseServiceRoleKey=${SERVICE_ROLE_KEY}
 EOF
 create_secret "${NS}" clawql-gateway-auth <<EOF
 api-key=$(secret)
@@ -430,11 +434,15 @@ jq -e 'length == 2 and all(.[]; .runAsUser == 1000 and .runAsNonRoot and .readOn
   and .allowPrivilegeEscalation == false and .dropsAll and .seccomp == "RuntimeDefault"
   and (.probes | all) and (.harnessFlags | length == 0))
 ' "${ARTIFACTS}/security.json" >/dev/null || fail "a security setting is weaker than the chart's defaults"
+kubectl -n "${NS}" get pods -o json | jq -e --arg console "${CONSOLE_DEPLOY}" '
+  [.items[] | select([.spec | .. | strings | select(test("service-?role|SERVICE_ROLE"; "i"))] | length > 0)
+   | .metadata.labels.app] == [$console]
+' >/dev/null || fail "a pod other than the console refers to the Supabase service role key"
 if kubectl -n "${NS}" exec "deploy/${CONSOLE_DEPLOY}" -- \
   node -e 'require("node:fs").writeFileSync("/app/write-test", "x")' >/dev/null 2>&1; then
   fail "the console can write to its root file system"
 fi
-echo "OK: non-root, read-only root file system, no capabilities, probes on"
+echo "OK: non-root, read-only root file system, no capabilities, probes on, service role key on the console only"
 
 log "Check that the console's network policy is enforced"
 probe() {
@@ -475,7 +483,7 @@ docker run --rm --network host --env-file "${WORK}/create-org.env" \
   "${CONSOLE_IMAGE}" node /tmp/create-test-internal-org.mjs \
   --org-id "${TEST_ORG_ID}" --org-name "Kind test org" --email "${TEST_EMAIL}"
 
-log "Sign in and answer a chat"
+log "Sign in, answer a chat, and invite a second person"
 forward "${FX}" edge 443
 MANAGED_KIND_CONSOLE_ORIGIN="${CONSOLE_ORIGIN}" \
   MANAGED_KIND_EDGE_PORT="${FORWARD_PORT}" \
@@ -484,6 +492,9 @@ MANAGED_KIND_CONSOLE_ORIGIN="${CONSOLE_ORIGIN}" \
   MANAGED_KIND_PASSWORD="${TEST_PASSWORD}" \
   MANAGED_KIND_ORG_ID="${TEST_ORG_ID}" \
   MANAGED_KIND_MODEL_KEY="$(secret sk-kind-)" \
+  MANAGED_KIND_AUTH_HOST="${AUTH_HOST}" \
+  MANAGED_KIND_ANON_KEY="${ANON_KEY}" \
+  MANAGED_KIND_MEMBER_PASSWORD="$(secret)" \
   MANAGED_KIND_RESULTS="${ARTIFACTS}/results.json" \
   node "${FILES}/signin-chat.mjs"
 
@@ -522,6 +533,7 @@ expect_refusal() {
   kubectl -n "${NS}" delete deploy "${name}" --wait=false >/dev/null
 }
 expect_refusal CLAWQL_RATE_LIMIT_HMAC_SECRET
+expect_refusal CLAWQL_SUPABASE_SERVICE_ROLE_KEY
 expect_refusal CLAWQL_CONSOLE_ORIGIN
 expect_refusal CLAWQL_PASSKEY_RP_ID
 kubectl -n "${NS}" rollout status "deployment/${CONSOLE_DEPLOY}" --timeout=30s

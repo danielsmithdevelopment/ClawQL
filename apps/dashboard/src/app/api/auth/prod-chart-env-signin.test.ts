@@ -161,6 +161,8 @@ describe("production Helm chart rendered env -> startup + sign-in", () => {
         "--set",
         "dashboard.managed.supabaseAnonKeyExistingSecret.name=prod-console-secrets",
         "--set",
+        "dashboard.managed.supabaseServiceRoleKeyExistingSecret.name=prod-console-secrets",
+        "--set",
         "dashboard.managed.rateLimitHmacSecretExistingSecret.name=prod-console-secrets",
         "--set",
         "dashboard.managed.connectionSecretsKeyExistingSecret.name=prod-console-secrets",
@@ -178,6 +180,7 @@ describe("production Helm chart rendered env -> startup + sign-in", () => {
     const secretFixtureByKey: Record<string, string> = {
       pendingDatabaseUrl: "postgresql://pending:pw@pg.internal:5432/clawql",
       supabaseAnonKey: "prod-stub-anon-key",
+      supabaseServiceRoleKey: "prod-stub-service-role-key",
       rateLimitHmacSecret: "prod-rendered-hmac-secret-9f8e7d6c5b4a39281706f5e4d3c2b1a0",
       connectionSecretsKey: "c".repeat(64),
       natsUser: "clawql-console",

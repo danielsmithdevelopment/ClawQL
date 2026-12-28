@@ -74,7 +74,8 @@ spec:
           readinessProbe:
             # TCP, so the init-only Unix socket server does not count as ready.
             exec:
-              command: ["pg_isready", "-h", "127.0.0.1", "-U", "clawql_owner", "-d", "supabase_auth"]
+              command:
+                ["pg_isready", "-h", "127.0.0.1", "-U", "clawql_owner", "-d", "supabase_auth"]
             periodSeconds: 3
             failureThreshold: 40
           volumeMounts:
@@ -201,7 +202,11 @@ spec:
               value: postgres
             - name: GOTRUE_SITE_URL
               value: https://console.clawql-kind.test
+            # The invited person creates their own account. No mail server here, so
+            # addresses are confirmed without an email.
             - name: GOTRUE_DISABLE_SIGNUP
+              value: "false"
+            - name: GOTRUE_MAILER_AUTOCONFIRM
               value: "true"
             - name: GOTRUE_JWT_ADMIN_ROLES
               value: service_role

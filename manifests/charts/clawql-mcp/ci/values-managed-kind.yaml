@@ -16,7 +16,8 @@ gatewayAuth:
   existingSecret: clawql-gateway-auth
 
 # Top-level twin of dashboard.managed.pendingDatabaseUrlExistingSecret, so the
-# gateway uses the same approvals database as the console.
+# gateway uses the same approvals database as the console. Managed mode does not
+# require it yet: see scripts/kubernetes/hosted-env/decisions.yaml.
 pendingDatabaseUrlExistingSecret:
   name: clawql-hosted
   key: pendingDatabaseUrl
@@ -47,6 +48,8 @@ dashboard:
       name: clawql-hosted
     supabaseAnonKeyExistingSecret:
       name: clawql-hosted
+    supabaseServiceRoleKeyExistingSecret:
+      name: clawql-supabase-service-role
     supabaseJwtSecretExistingSecret:
       name: clawql-hosted
     rateLimitHmacSecretExistingSecret:

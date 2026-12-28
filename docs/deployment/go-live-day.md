@@ -7,7 +7,7 @@ Single-page, ordered launch checklist for **Ontologiql** (`ontologiql.com`, `clo
 - **NATS:** Hosted gateway startup needs NATS over TLS. Set `NATS_URL` or `CLAWQL_NATS_URL` to a `tls://` or `wss://` address, and set NATS credentials with `CLAWQL_NATS_USER` and `CLAWQL_NATS_PASS`, or `CLAWQL_NATS_TOKEN`, or `CLAWQL_NATS_CREDS_FILE`. Do **not** set `CLAWQL_NATS_ALLOW_INSECURE` on a hosted deployment. That flag is only for the local journey and compose stacks, which use a local `nats://` server with no login.
 - **Rate-limit HMAC secret:** Both staging and production console deployments require a dedicated >=32-character `CLAWQL_RATE_LIMIT_HMAC_SECRET` injected via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, never plaintext and never reused from `CLAWQL_CONNECTION_SECRETS_KEY`, `CLAWQL_SESSION_SECRET`, or `CLAWQL_SUPABASE_JWT_SECRET`). Helm refuses to render and the console refuses to boot if it is missing.
 - **Zero customer data in staging:** Staging uses its own Postgres, Vault, Supabase staging project, NATS TLS credentials, RWX PVCs, and Stripe test mode (`manifests/charts/clawql-mcp/values-managed-staging.yaml`). Never copy production customer data into staging.
-- **Connection secrets key:** Both staging and production need a `CLAWQL_CONNECTION_SECRETS_KEY` (64 hex characters from `openssl rand -hex 32`) injected via `dashboard.managed.connectionSecretsKeyExistingSecret`. It encrypts saved connections such as model keys, and the chart gives the same key to the console and the gateway. Helm refuses to render without it. Keep a backup: if it is lost or changed, every saved connection has to be entered again.
+- **Connection secrets key:** Both staging and production need the `CLAWQL_CONNECTION_SECRETS_KEY` Secret before their next deploy, set with `dashboard.managed.connectionSecretsKeyExistingSecret`. Helm refuses to render without it. **An environment that already has saved connections must reuse its current key.** A new key makes saved connections, such as model keys, unreadable. The key must be 64 hex characters, or base64 of exactly 32 bytes. See [Connection secrets key](./staging-environment.md#connection-secrets-key).
 - **Production approval:** Only Daniel approves the protected `production` GitHub Environment and runs live Stripe setup (`--live`).
 - **Additive database changes:** Schema migrations must be additive only so rolling back to the previous immutable image digest works without restoring the database.
 
@@ -144,11 +144,15 @@ Post-deploy checks on production:
 
 ---
 
-## Step 4 — DNS, TLS certificates, T41 redirects, and Cloudflare streaming cutover
+## Step 4 — DNS, TLS certificates, and Cloudflare streaming cutover
 
 Full reference: [`ontologiql-dns-and-cloudflare.md`](./ontologiql-dns-and-cloudflare.md).
 
-1. Run a read-only dry-run first and inspect every planned DNS, TLS, streaming, and T41 redirect change:
+**Keep `--skip-redirects` on every command in this step.** Without it, the script also redirects `clawql.com` and `docs.clawql.com` to the new addresses. That must wait for **Step 7**.
+
+This step still points `cloud.clawql.com` at the new console, even with `--skip-redirects`. From then on, its pages redirect to `cloud.ontologiql.com`, and its `/api/*` and `/mcp` addresses answer `410 Gone`.
+
+1. Run a read-only dry-run first and inspect every planned DNS, TLS, and streaming change:
 
 ```bash
 export CLOUDFLARE_API_TOKEN="<zone-dns-settings-rulesets-token>"
@@ -157,10 +161,10 @@ export ONTOLOGIQL_CLOUD_RECORD_TYPE="CNAME"          # or A
 export ONTOLOGIQL_STAGING_ORIGIN_TARGET="<staging-ingress-lb-host-or-ip>"
 export ONTOLOGIQL_STAGING_RECORD_TYPE="CNAME"        # or A
 
-bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh --dry-run
+bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh --dry-run --skip-redirects
 ```
 
-**Expected healthy output:** Lists `[dry-run]` plans for `ontologiql.com`, `www.ontologiql.com`, `docs.ontologiql.com`, `cloud.ontologiql.com`, `staging.ontologiql.com`, `cloud.clawql.com`, TLS `ssl=strict` + `websockets=on`, cache-bypass & no-rewriter rulesets on `cloud.ontologiql.com` / `staging.ontologiql.com`, and T41 `308` redirect ruleset on `clawql.com` / `docs.clawql.com` — ending with `Dry-run complete (no changes made)`.
+**Expected healthy output:** Lists `[dry-run]` plans for `ontologiql.com`, `www.ontologiql.com`, `docs.ontologiql.com`, `cloud.ontologiql.com`, `staging.ontologiql.com`, `cloud.clawql.com`, TLS `ssl=strict` + `websockets=on`, and cache-bypass & no-rewriter rulesets on `cloud.ontologiql.com` / `staging.ontologiql.com` — ending with `Dry-run complete (no changes made)`. It must **not** contain `T41 redirects on clawql.com`. If it does, stop: `--skip-redirects` is missing.
 
 2. Save a mandatory pre-cutover snapshot (DNS records by ID, existing rulesets, and TLS settings) and apply (Daniel — rulesets are merged non-destructively so pre-existing custom Cloudflare rules stay untouched):
 
@@ -170,13 +174,14 @@ export DNS_SNAPSHOT="/tmp/ontologiql-dns-backups/pre-cutover-$(date -u +%Y%m%dT%
 
 bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
   --apply \
-  --snapshot "${DNS_SNAPSHOT}"
+  --snapshot "${DNS_SNAPSHOT}" \
+  --skip-redirects
 ```
 
-3. Verify TLS certificates, console health, `/api/e2e/*` `404`, and all T41 redirects (`308` on pages, `410 Gone` without `Location` on `cloud.clawql.com/api/*` and `/mcp`):
+3. Verify TLS certificates, console health, and `/api/e2e/*` `404`:
 
 ```bash
-bash scripts/deploy/verify-ontologiql-edge.sh
+bash scripts/deploy/verify-ontologiql-edge.sh --skip-redirects
 ```
 
 **Expected healthy output:**
@@ -187,11 +192,6 @@ OK: TLS docs.ontologiql.com valid (<N> days remaining; ...)
 OK: TLS cloud.ontologiql.com valid (<N> days remaining; ...)
 OK: TLS staging.ontologiql.com valid (<N> days remaining; ...)
 OK: console https://cloud.ontologiql.com healthy (syncAllowed=false, /api/status ok, /api/e2e/* 404)
-OK: redirect https://clawql.com/pricing?ref=legacy -> 308 https://ontologiql.com/pricing?ref=legacy
-OK: redirect https://docs.clawql.com/getting-started/ -> 308 https://docs.ontologiql.com/getting-started/
-OK: redirect https://cloud.clawql.com/login -> 308 https://cloud.ontologiql.com/login
-OK: https://cloud.clawql.com/api/managed/status -> 410 Gone (x-ontologiql-origin=https://cloud.ontologiql.com, no redirect)
-OK: https://cloud.clawql.com/mcp -> 410 Gone (x-ontologiql-origin=https://cloud.ontologiql.com, no redirect)
 verify-ontologiql-edge OK
 ```
 
@@ -299,3 +299,55 @@ bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
 **Expected healthy output:** Reverts only what this script changed (deletes created DNS records by exact ID, restores DNS records modified/deleted by this script, restores managed rulesets and modified TLS/SSL settings across `ontologiql.com` and `clawql.com`) and lists any unrelated external DNS differences without touching them, ending with `Rollback complete`.
 
 3. Expect propagation within one TTL window (5 minutes for DNS-only `ttl=300`, near-immediate for proxied records) and verify traffic resolves back to the previous target before closing the incident.
+
+If Step 7 was also run, roll back its snapshot first, then this one.
+
+---
+
+## Step 7 — Redirect `clawql.com` and `docs.clawql.com` (later, not on go-live day)
+
+**Do not run this step until both are true:**
+
+1. [#1925](https://github.com/danielsmithdevelopment/ClawQL/pull/1925) (the Ontologiql website and docs) is merged.
+2. It is deployed: `https://ontologiql.com` and `https://docs.ontologiql.com` show the new website and docs.
+
+Before that, these permanent (`308`) redirects would send visitors away from the working `clawql.com` pages to sites that are not ready, and browsers remember permanent redirects.
+
+1. Preview only the redirects, with the same `CLOUDFLARE_API_TOKEN` as in Step 4:
+
+```bash
+bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
+  --dry-run --skip-dns --skip-tls --skip-streaming
+```
+
+2. Save a new snapshot and apply (Daniel only). Do not reuse the Step 4 snapshot file:
+
+```bash
+export REDIRECT_SNAPSHOT="/tmp/ontologiql-dns-backups/pre-redirects-$(date -u +%Y%m%dT%H%M%SZ).json"
+
+bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
+  --apply \
+  --snapshot "${REDIRECT_SNAPSHOT}" \
+  --skip-dns --skip-tls --skip-streaming
+```
+
+3. Verify everything, now with the redirects:
+
+```bash
+bash scripts/deploy/verify-ontologiql-edge.sh
+```
+
+**Expected healthy output:** the Step 4 output, plus:
+
+```text
+OK: TLS clawql.com valid (<N> days remaining; ...)
+OK: TLS docs.clawql.com valid (<N> days remaining; ...)
+OK: TLS cloud.clawql.com valid (<N> days remaining; ...)
+OK: redirect https://clawql.com/pricing?ref=legacy -> 308 https://ontologiql.com/pricing?ref=legacy
+OK: redirect https://docs.clawql.com/getting-started/ -> 308 https://docs.ontologiql.com/getting-started/
+OK: redirect https://cloud.clawql.com/login -> 308 https://cloud.ontologiql.com/login
+OK: https://cloud.clawql.com/api/managed/status -> 410 Gone (x-ontologiql-origin=https://cloud.ontologiql.com, no redirect)
+OK: https://cloud.clawql.com/mcp -> 410 Gone (x-ontologiql-origin=https://cloud.ontologiql.com, no redirect)
+```
+
+**Undo the redirects:** Run `bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh --rollback "${REDIRECT_SNAPSHOT}"`.

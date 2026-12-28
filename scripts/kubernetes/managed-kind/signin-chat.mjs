@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * T30 kind test: sign in and hold one Agent Chat turn against the console that
- * the chart installed. Run by scripts/kubernetes/test-managed-kind.sh.
+ * T30 kind test: against the console that the chart installed, sign in, hold one
+ * Agent Chat turn, and bring a second person into the company. Run by
+ * scripts/kubernetes/test-managed-kind.sh.
  *
  * Requests go through a loopback port-forward to the edge proxy, with the real
  * console host name, TLS verification on, and the real /api/auth/login route.
@@ -30,10 +31,13 @@ const email = required("MANAGED_KIND_EMAIL");
 const password = required("MANAGED_KIND_PASSWORD");
 const orgId = required("MANAGED_KIND_ORG_ID");
 const modelKey = required("MANAGED_KIND_MODEL_KEY");
+const authHost = required("MANAGED_KIND_AUTH_HOST");
+const anonKey = required("MANAGED_KIND_ANON_KEY");
+const memberPassword = required("MANAGED_KIND_MEMBER_PASSWORD");
 const resultsPath = required("MANAGED_KIND_RESULTS");
-const host = new URL(origin).hostname;
+const consoleHost = new URL(origin).hostname;
 
-function call(path, { method = "GET", body, jar, headers = {} } = {}) {
+function call(path, { method = "GET", body, jar, headers = {}, host = consoleHost } = {}) {
   const payload = body === undefined ? null : JSON.stringify(body);
   return new Promise((resolve, reject) => {
     const req = httpsRequest(
@@ -83,8 +87,18 @@ function call(path, { method = "GET", body, jar, headers = {} } = {}) {
 
 function expectStatus(label, res, expected) {
   if (res.status !== expected) {
-    throw new Error(`${label}: expected HTTP ${expected}, got ${res.status}: ${res.text.slice(0, 400)}`);
+    throw new Error(
+      `${label}: expected HTTP ${expected}, got ${res.status}: ${res.text.slice(0, 400)}`
+    );
   }
+}
+
+/** Claims of the session cookie that a sign-in set. The token comes from Supabase Auth. */
+function sessionClaims(res) {
+  const cookie = res.setCookies.find((line) => line.startsWith("clawql-supabase-access-token="));
+  if (!cookie) throw new Error("sign-in did not set a session cookie");
+  const payload = cookie.split(";", 1)[0].split("=")[1].split(".")[1];
+  return JSON.parse(Buffer.from(payload, "base64url").toString());
 }
 
 const results = [];
@@ -135,16 +149,12 @@ async function main() {
     if (res.json?.ok !== true || res.json?.email !== email) {
       throw new Error(`unexpected sign-in body: ${res.text.slice(0, 300)}`);
     }
-    const session = res.setCookies.find((line) =>
-      line.startsWith("clawql-supabase-access-token=")
-    );
+    const session = res.setCookies.find((line) => line.startsWith("clawql-supabase-access-token="));
     if (!session || !/;\s*Secure/i.test(session) || !/;\s*HttpOnly/i.test(session)) {
       throw new Error("sign-in did not set a Secure, HttpOnly session cookie");
     }
     // Issued by the Supabase Auth in the cluster, for this org.
-    const claims = JSON.parse(
-      Buffer.from(session.split(";", 1)[0].split("=")[1].split(".")[1], "base64url").toString()
-    );
+    const claims = sessionClaims(res);
     if (claims.app_metadata?.org_id !== orgId) {
       throw new Error("the access token is not for the test org");
     }
@@ -219,6 +229,95 @@ async function main() {
       throw new Error(`no "Cloud turn completed" activity: ${summary}`);
     }
     return { sessionId, status: session.status, reply: replies[0] };
+  });
+
+  const memberEmail = `kind-member-${randomBytes(4).toString("hex")}@clawql-kind.test`;
+  const memberSignIn = (memberJar) =>
+    call("/api/auth/login", {
+      method: "POST",
+      jar: memberJar,
+      body: { email: memberEmail, password: memberPassword },
+    });
+
+  const invite = {};
+  await check("invite a second person", async () => {
+    const res = await call("/api/managed/team", {
+      method: "POST",
+      jar,
+      body: {
+        email: memberEmail,
+        name: "Kind Member",
+        role: "member",
+        acceptCanApprove: true,
+        acceptSecurityKeys: true,
+        acceptAuditRecorded: true,
+        sendEmail: false,
+      },
+    });
+    expectStatus("invite", res, 200);
+    const acceptUrl = new URL(res.json?.acceptUrl ?? "");
+    if (acceptUrl.origin !== origin) {
+      throw new Error(`the invite link points to ${acceptUrl.origin}, not the console`);
+    }
+    invite.token = acceptUrl.searchParams.get("token");
+    invite.inviteId = acceptUrl.searchParams.get("invite_id") ?? undefined;
+    if (!invite.token) throw new Error("the invite link has no token");
+    return { status: res.status, link: `${acceptUrl.origin}${acceptUrl.pathname}` };
+  });
+
+  await check("the invited person signs up and accepts", async () => {
+    const signUp = await call("/auth/v1/signup", {
+      method: "POST",
+      host: authHost,
+      headers: { apikey: anonKey, authorization: `Bearer ${anonKey}` },
+      body: { email: memberEmail, password: memberPassword },
+    });
+    expectStatus("sign-up at Supabase Auth", signUp, 200);
+
+    const memberJar = new CookieJar();
+    const signIn = await memberSignIn(memberJar);
+    expectStatus("first sign-in", signIn, 200);
+    if (sessionClaims(signIn).app_metadata?.org_id) {
+      throw new Error("the person belongs to a company before accepting the invite");
+    }
+    const before = await call("/api/managed/agent-chat", { jar: memberJar });
+    if (before.status === 200) throw new Error("a person without a company can list chats");
+
+    const accept = await call("/api/managed/team/accept", {
+      method: "POST",
+      jar: memberJar,
+      body: invite,
+    });
+    expectStatus("accept the invite", accept, 200);
+    if (accept.json?.orgId !== orgId) {
+      throw new Error(`the invite was for another company: ${accept.text.slice(0, 300)}`);
+    }
+    return { chatsBefore: before.status, accept: accept.status };
+  });
+
+  await check("the second person signs in and lands in the company", async () => {
+    const memberJar = new CookieJar();
+    const signIn = await memberSignIn(memberJar);
+    expectStatus("sign-in after accepting", signIn, 200);
+    // The console wrote this at Supabase Auth with the service role key.
+    const { org_id: memberOrg, role } = sessionClaims(signIn).app_metadata ?? {};
+    if (memberOrg !== orgId || role !== "Member") {
+      throw new Error(
+        `Supabase Auth has company ${memberOrg ?? "none"} and role ${role ?? "none"} for the new person`
+      );
+    }
+    const chats = await call("/api/managed/agent-chat", { jar: memberJar });
+    expectStatus("chat list of the second person", chats, 200);
+
+    const team = await call("/api/managed/team", { jar });
+    expectStatus("team list", team, 200);
+    const people = (team.json?.people ?? team.json?.members ?? []).filter(
+      (person) => person.email === memberEmail
+    );
+    if (people.length !== 1 || people[0].invitePending) {
+      throw new Error(`the team list is wrong: ${JSON.stringify(people)}`);
+    }
+    return { orgId: memberOrg, role, chats: chats.status, team: people[0].role };
   });
 }
 
