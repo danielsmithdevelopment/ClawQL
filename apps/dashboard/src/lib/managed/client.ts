@@ -1848,6 +1848,8 @@ export async function fetchManagedAutomations(): Promise<
 export type ManagedAuditApiEntry = {
   id: string;
   time: string;
+  /** Full date and time. Absent for sample data. */
+  writtenAt?: string;
   actor: string;
   action: string;
   outcome: string;
