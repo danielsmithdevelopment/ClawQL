@@ -244,7 +244,9 @@ describe("terminal, files, and agents on a paired computer", () => {
     writeFileSync(join(outside, "keep.txt"), "do not touch\n");
     const thread = await turn([
       { write: "notes/today.txt", content: "one\n" },
-      { run: `ln -s "${outside}" linked-folder; ln -s "${join(outside, "keep.txt")}" linked-file` },
+      {
+        run: `ln -s "${outside}" linked-folder; ln -s "${join(outside, "keep.txt")}" linked-file; ln -s notes/today.txt linked-inside`,
+      },
     ]);
     const worktree = laptop.agentLog().findLast((row) => row.type === "started")!.cwd!;
     const get = (query: string) =>
@@ -274,6 +276,14 @@ describe("terminal, files, and agents on a paired computer", () => {
     }
     expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("do not touch\n");
     expect(existsSync(join(outside, "new.txt"))).toBe(false);
+
+    // This link stays in the folder and can be read, so only the write check stops it.
+    const inside = (await get("workspaceFile=linked-inside")).body.file;
+    expect(inside.content).toBe("two\n");
+    const refused = await save("linked-inside", "overwritten\n", inside.contentHash);
+    expect(refused.status, refused.text).toBe(400);
+    expect(refused.body.error).toMatch(/symbolic link/);
+    expect(readFileSync(join(worktree, "notes/today.txt"), "utf8")).toBe("two\n");
   }, 60_000);
 
   it("names the limit when a file on the computer is too large (ACO-05)", async () => {
