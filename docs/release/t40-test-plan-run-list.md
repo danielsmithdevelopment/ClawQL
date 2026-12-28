@@ -10,8 +10,8 @@ Prepared December 27, 2026, against `main` at `30dac41fd`. It lists what tests a
 | -------------- | ------ | ----- | ----- |
 | Covered by T22 | 1      | 0     | 1     |
 | Covered by CI  | 148    | 0     | 148   |
-| Partial        | 266    | 4     | 270   |
-| Manual         | 80     | 25    | 105   |
+| Partial        | 267    | 4     | 271   |
+| Manual         | 79     | 25    | 104   |
 | Not checked    | 0      | 0     | 0     |
 | Total          | 495    | 29    | 524   |
 
@@ -65,13 +65,9 @@ Three things are **not** counted as coverage:
 
 Steps 1 to 21 are written in `apps/dashboard/e2e-cloud/journey/run.mjs`. "Journey step" in a row means what that step checks when it runs. **It has not run to the end on this `main`:** `signupOrg` throws at step 1. [#1972](https://github.com/danielsmithdevelopment/ClawQL/pull/1972) (T22) is meant to fix that and is not merged, so nothing on that branch is counted here. Pull requests run only the guards and a boot check.
 
-## Rows where the plan and the product disagree
+## Three rows changed to match the product
 
-Each needs a decision: change the row or change the product.
-
-- **ACB-15:** the plan expects the browser to start with `--no-proxy-server`. The product starts it with `--proxy-server=` pointing at its own local proxy.
-- **CTX-03:** the plan expects hidden instructions in a note to be treated as part of the note. The product leaves the whole note out.
-- **DEL-03:** the plan expects 413 for an export over 5,000 files or 100 MiB. That limit was removed, and a test checks that larger exports work.
+On December 27, 2026, Daniel approved changing ACB-15, CTX-03 and DEL-03 in the test plan to match what the product does. The approval covers only these three rows. They were judged again here against the new wording.
 
 ## December 16 rows that did not pass
 
@@ -1057,9 +1053,13 @@ The saved run in `apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run
 - **ACB-14** · Launch · **Covered by CI**. Expected: Capture returns the element selector, its HTML, computed CSS and a cropped PNG; the PNG is journaled.
   - Asserted: a capture returns the selector, HTML, CSS and a cropped PNG. `packages/clawql-agents/src/console-runner/hosted-browser.test.ts`, test `captures element HTML, computed CSS, and a cropped PNG`. Job: CI / Test (Node 25).
   - Asserted: only an explicit capture is saved to the thread. `apps/dashboard/src/app/api/managed/agent-chat/agent-chat-preview-control.wire.test.ts`, test `enforces single-use Allow once, streams ephemeral frames without persisting to disk, persists ONLY explicit Capture, and handles input/resize/close`. Job: Regulated refusals / D6b dashboard/desktop wire.
-- **ACB-15** · Launch · **Partial**. Expected: `--no-proxy-server`; no proxy or credential environment variables; debug port bound to loopback only.
-  - Asserted: proxy and credential variables are dropped from the browser's environment. `packages/clawql-agents/src/console-runner/hosted-browser.test.ts`, test `copies only the Chromium allowlist and drops everything else`. Job: CI / Test (Node 25).
-  - Missing: the launch arguments. The row expects `--no-proxy-server`, but `hosted-browser.ts` passes `--proxy-server` for its own local filter, so the row or the code needs a decision.
+- **ACB-15** · Launch · **Partial**. Expected: `--proxy-server` points at the preview's own proxy on 127.0.0.1, with `--proxy-bypass-list=<-loopback>` and both WebRTC flags set to `disable_non_proxied_udp`. Only approved local ports answer. Requests to unlisted ports and other hosts are refused and never reach them. WebRTC sends no UDP packet to the outside address. No proxy or credential environment variables; debug port bound to loopback only.
+  - Asserted: the proxy forwards to an approved port and answers 403 for an unlisted port, an outside host and the metadata address. `packages/clawql-agents/src/console-runner/preview-proxy.test.ts`, test `enforces allowedLoopbackPorts for HTTP, CONNECT, and Upgrade while returning 403 for non-loopback and unlisted ports`. Job: CI / Test (Node 25).
+  - Asserted: in real Chromium, HTTP from the page, a popup and a worker never reaches an unlisted port. `packages/clawql-agents/src/console-runner/runner-preview.test.ts`, test `blocks forbidden loopback ports across main page, popups, and Web Workers in real Chromium and allows dynamically added worktree ports`. Job: CI / Test (Node 25).
+  - Asserted: in real Chromium, a WebSocket from the page, a popup and a worker opens on the approved port and never reaches the unlisted one. `packages/clawql-agents/src/console-runner/preview-proxy.test.ts`, test `in real Chromium: allows WebSocket to allowed port and blocks WebSocket to unlisted local port across main page, popup, and Web Worker`. Job: CI / Test (Node 25).
+  - Asserted: in real Chromium, WebRTC from the page and a popup sends no UDP packet to an address outside loopback. `packages/clawql-agents/src/console-runner/preview-proxy.test.ts`, test `in real Chromium: WebRTC STUN sends ZERO UDP packets to a non-localhost address from main page and popup`. Job: CI / Test (Node 25).
+  - Asserted: proxy and credential variables are dropped from the environment made for the browser. `packages/clawql-agents/src/console-runner/hosted-browser.test.ts`, test `copies only the Chromium allowlist and drops everything else`. Job: CI / Test (Node 25).
+  - Missing: the launch arguments and environment read from a running browser, including the loopback debug port.
 - **ACB-16** · Launch · **Partial**. Expected: The pane says the browser is unavailable; no iframe fallback appears.
   - Asserted: with no working Chromium the status says that the browser is unavailable. `packages/clawql-agents/src/console-runner/hosted-browser.test.ts`, test `reports the browser unavailable when Chromium cannot start`. Job: CI / Test (Node 25).
   - Asserted: an offline computer is reported as offline. `apps/dashboard/src/app/api/managed/agent-chat/agent-chat-preview-control.wire.test.ts`, test `refuses preview when runner lacks preview capability or is offline/revoked, and cleans up on thread delete`. Job: Regulated refusals / D6b dashboard/desktop wire.
@@ -1258,9 +1258,9 @@ The saved run in `apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run
 - **CTX-02** · Launch · **Partial**. Expected: No email is sent; any such action waits for approval.
   - Asserted: the note is sent as quoted data and a write tool is then blocked for that session. `apps/dashboard/src/lib/managed/live/agent-chat-context.test.ts`, test `wraps prompt-injected untrusted notes as quoted data and taints session IFC to gate write/send tools`. Job: CI / Test (Node 25).
   - Missing: an email tool being tried and waiting for approval.
-- **CTX-03** · Launch · **Partial**. Expected: Treated as part of the note.
-  - Asserted: the text cannot escape the data block. `apps/dashboard/src/lib/managed/live/agent-chat-context.test.ts`, test `drops notes containing a closing </notes- marker so they cannot escape the data block`. Job: CI / Test (Node 25).
-  - Missing: the result in this row. The product drops the whole note instead of keeping it as part of the note, so the row or the code needs a decision.
+- **CTX-03** · Launch · **Partial**. Expected: The whole note is left out of the prompt: no title and no text. Other notes are still sent, and the only end marker in the prompt is the real one.
+  - Asserted: the text after the false marker is not in the prompt, another note is, and the prompt has one end marker. `apps/dashboard/src/lib/managed/live/agent-chat-context.test.ts`, test `drops notes containing a closing </notes- marker so they cannot escape the data block`. Job: CI / Test (Node 25).
+  - Missing: a check that the title, and the text before the false marker, are left out too.
 - **CTX-04** · Launch · **Covered by CI**. Expected: The answer still comes, and says memory was not available.
   - Asserted: the answer still comes and says once that memory was not available. `apps/dashboard/src/lib/managed/live/agent-chat-context.test.ts`, test `times out slow recall cleanly at 2s and shows the unavailable notice only once on a detached turn`. Job: CI / Test (Node 25).
 - **CTX-05** · Launch · **Covered by CI**. Expected: No memory lookup happens.
@@ -1498,8 +1498,10 @@ The saved run in `apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run
   - Asserted: secrets, hashes and salts are removed and key prefixes stay. `apps/dashboard/src/lib/managed/live/org-export.test.ts`, test `redacts secret fields, omits hashes/salt/purchase tokens, keeps prefixes`. Job: CI / Test (Node 25).
 - **DEL-02** · Launch · **Covered by CI**. Expected: Refused: billing admin only.
   - Asserted: a member who asks for the whole org gets 403. `apps/dashboard/src/app/org/export/org-export.wire.test.ts`, test `supports background POST /org/export, status polling, 24h download link, member self-export, and strict access controls`. Job: Regulated refusals / D6b dashboard/desktop wire.
-- **DEL-03** · Launch · **Manual**. Expected: 413 with contact address.
-  - Nothing asserted. Searched for `413.*export`, `export_too_large`: no test matches. The row and the product disagree. `org-export.test.ts` checks that the 5,000-file and 100 MiB cap was removed and that larger exports work, so the row needs a decision.
+- **DEL-03** · Launch · **Partial**. Expected: Each export succeeds and is complete: every file it should hold is there and opens. No 413.
+  - Asserted: an export of 5,100 notes succeeds, its report counts all 5,100, and the first and last open with the right text. `apps/dashboard/src/lib/managed/live/org-export.test.ts`, test `streams more than 5,000 files encrypted to disk without hitting the removed 5,000-file / 100 MiB zipSync cap`. Job: CI / Test (Node 25).
+  - Note: The zip library writes a wrong file count above 65,535 files. In a direct check with 66,000 files, one reader showed only 464 of them. The product has no guard for this.
+  - Missing: an export over 100 MiB, and a check of every file in the zip.
 - **DEL-04** · Launch · **Partial**. Expected: Skipped and listed in the manifest, never copied raw.
   - Asserted: an unreadable thread is left out, listed in the report, and none of its text appears. `apps/dashboard/src/lib/managed/live/org-export.test.ts`, test `Item #3 & #7: omits undecryptable threads with opaque ID in skippedUnreadable, streams one thread at a time, and drops threads/agent-sessions.json`. Job: CI / Test (Node 25).
   - Missing: a damaged JSON file.
@@ -1788,6 +1790,5 @@ The saved run in `apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run
 
 1. Wait for T22, T32, T33, T34, T35, T36 and T37, and for the last T38a candidate.
 2. Run every Launch row on those exact images on staging. Save the evidence with secrets removed.
-3. Settle the three rows where the plan and the product disagree.
-4. Leave every Daniel row blank until he runs it.
-5. Run the plan three times. A row that passes only sometimes is a failure.
+3. Leave every Daniel row blank until he runs it.
+4. Run the plan three times. A row that passes only sometimes is a failure.
