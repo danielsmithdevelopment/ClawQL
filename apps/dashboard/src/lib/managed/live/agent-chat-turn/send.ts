@@ -180,7 +180,7 @@ export const sendAgentChatTurnEffect = (input: {
         runnerId: requestedRunnerId,
         actorUserId,
         env,
-      }).pipe(Effect.mapError((err) => new Error(err.message)));
+      });
     }
     let existing = input.sessionId
       ? yield* getAgentChatSessionEffect({

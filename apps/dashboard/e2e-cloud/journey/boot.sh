@@ -67,9 +67,18 @@ if [[ ! -f "${JOURNEY}/compose/tls/cert.pem" || ! -f "${JOURNEY}/compose/tls/key
 fi
 
 if [[ "${CLAWQL_JOURNEY_SKIP_BUILD:-}" != "1" ]]; then
-  docker build -f "${ROOT}/apps/dashboard/Dockerfile" -t "${CLAWQL_JOURNEY_CONSOLE_IMAGE}" "${ROOT}"
-  docker build -f "${ROOT}/docker/Dockerfile" --target runtime -t "${CLAWQL_JOURNEY_GATEWAY_IMAGE}" "${ROOT}"
-  docker build -f "${JOURNEY}/compose/Dockerfile.runner" -t "${CLAWQL_JOURNEY_RUNNER_IMAGE}" "${ROOT}"
+  # Build from a clean export of the commit, not the working tree, so the label is always true.
+  BUILD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
+  BUILD_CONTEXT="$(mktemp -d)"
+  trap 'rm -rf "${BUILD_CONTEXT}"' EXIT
+  git -C "${ROOT}" archive "${BUILD_COMMIT}" | tar -x -C "${BUILD_CONTEXT}"
+  build_image() {
+    docker build --label "org.opencontainers.image.revision=${BUILD_COMMIT}" "$@" "${BUILD_CONTEXT}"
+  }
+  echo "building journey images from ${BUILD_COMMIT}"
+  build_image -f "${BUILD_CONTEXT}/apps/dashboard/Dockerfile" -t "${CLAWQL_JOURNEY_CONSOLE_IMAGE}"
+  build_image -f "${BUILD_CONTEXT}/docker/Dockerfile" --target runtime -t "${CLAWQL_JOURNEY_GATEWAY_IMAGE}"
+  build_image -f "${BUILD_CONTEXT}/apps/dashboard/e2e-cloud/journey/compose/Dockerfile.runner" -t "${CLAWQL_JOURNEY_RUNNER_IMAGE}"
 fi
 
 "${COMPOSE[@]}" up -d postgres nats vault model github google push
@@ -113,11 +122,11 @@ if [[ "${auth_ready}" != "1" ]]; then
   exit 1
 fi
 
-# Ensure the shared journey-home volume is writable by both non-root console (uid 1000)
-# and distroless gateway (uid 65532).
+# Initialize the shared journey-home volume with production UID 1000:1000 ownership
+# and non-world-writable permissions (both console and gateway run as UID 1000).
 docker run --rm -u 0 \
   -v clawql-launch-journey_journey-home:/data/clawql \
-  node:22-alpine sh -c 'mkdir -p /data/clawql/orgs && chmod -R 0777 /data/clawql'
+  node:22-alpine sh -c 'mkdir -p /data/clawql/orgs && chown -R 1000:1000 /data/clawql && chmod 0750 /data/clawql /data/clawql/orgs'
 
 "${COMPOSE[@]}" up -d gateway console console-tls
 

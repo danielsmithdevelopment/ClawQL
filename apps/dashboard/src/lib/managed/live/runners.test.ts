@@ -17,7 +17,11 @@ import { resetPaymentsEffectRuntimeForTests, runPaymentsEffect } from "clawql-pa
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { POST as postAgentChat } from "@/app/api/managed/agent-chat/route";
 import { GET as listRunners, POST as mutateRunners } from "@/app/api/managed/runners/route";
+import { GET as pollRunnerCommands } from "@/app/api/runner/v1/commands/route";
+import { POST as postRunnerEvents } from "@/app/api/runner/v1/events/route";
+import { POST as postRunnerHello } from "@/app/api/runner/v1/hello/route";
 import { POST as pairRunner } from "@/app/api/runner/v1/pair/route";
 import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
 import { listSupportAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
@@ -1007,5 +1011,114 @@ describe("T07 pair a customer's computer", () => {
     expect(saved.pairingCodes).toHaveLength(1);
     expect(Date.parse(saved.pairingCodes[0]!.expiresAt)).toBeGreaterThan(issuedAt.getTime());
   });
-});
 
+  it("returns 503 Service Unavailable (not 401 Pairing failed) when the identity store errors during runner pairing or auth", async () => {
+    // Pair a real runner first while the identity store is healthy.
+    const issued = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: ORG_A, ownerUserId: "user-a" })
+    );
+    const paired = await Effect.runPromise(
+      consumePairingCodeEffect({
+        code: issued.code,
+        label: "alias-err-box",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      })
+    );
+    // Also issue a second pairing code to test /api/runner/v1/pair under identity store outage.
+    const secondIssued = await Effect.runPromise(
+      issuePairingCodeEffect({ orgId: ORG_A, ownerUserId: "user-a" })
+    );
+
+    // Inject a real identity store read failure (corrupt JSON at $CLAWQL_HOME/Auth/identities.json).
+    await mkdir(join(home, "Auth"), { recursive: true });
+    await writeFile(join(home, "Auth", "identities.json"), "{corrupt-identities-json", "utf8");
+
+    // 1. Unit checks: both pairing and token authentication fail with reason "unavailable" (NOT "pairing_failed").
+    const pairUnit = await Effect.runPromise(
+      consumePairingCodeEffect({
+        code: secondIssued.code,
+        label: "outage-box",
+        platform: "linux",
+        runnerVersion: "0.1.0",
+      }).pipe(Effect.flip)
+    );
+    expect(pairUnit.reason).toBe("unavailable");
+
+    const authUnit = await Effect.runPromise(
+      authenticateRunnerTokenEffect({ token: paired.token }).pipe(Effect.flip)
+    );
+    expect(authUnit.reason).toBe("unavailable");
+
+    // The ownership check for a coding-agent turn answers 503 too, not 400 or 403.
+    register("tok-a", { id: "user-a", email: "a@example.test", orgId: ORG_A, role: "Member" });
+    const sendTurn = () =>
+      postAgentChat(
+        jsonRequest("tok-a", "/api/managed/agent-chat", {
+          method: "POST",
+          body: JSON.stringify({
+            prompt: "edit a file",
+            providerId: "claude",
+            modelId: "Agent default",
+            runnerId: paired.runnerId,
+          }),
+        })
+      );
+    expect((await sendTurn()).status).toBe(503);
+
+    // 2. Wire checks across all /api/runner/v1/* endpoints: HTTP 503, never 401 "Pairing failed".
+    const pairRes = await pairRunner(
+      new Request("http://127.0.0.1:3040/api/runner/v1/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          code: secondIssued.code,
+          label: "outage-box",
+          platform: "linux",
+          runnerVersion: "0.1.0",
+        }),
+      })
+    );
+    expect(pairRes.status).toBe(503);
+    const pairBody = (await pairRes.json()) as { error?: string };
+    expect(pairBody.error).not.toBe(PAIRING_FAILED_BODY.error);
+
+    const helloRes = await postRunnerHello(
+      new Request("http://127.0.0.1:3040/api/runner/v1/hello", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${paired.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ capabilities: {} }),
+      })
+    );
+    expect(helloRes.status).toBe(503);
+    const helloBody = (await helloRes.json()) as { error?: string };
+    expect(helloBody.error).not.toBe(PAIRING_FAILED_BODY.error);
+
+    const cmdRes = await pollRunnerCommands(
+      new Request("http://127.0.0.1:3040/api/runner/v1/commands", {
+        method: "GET",
+        headers: { authorization: `Bearer ${paired.token}` },
+      })
+    );
+    expect(cmdRes.status).toBe(503);
+    const cmdBody = (await cmdRes.json()) as { error?: string };
+    expect(cmdBody.error).not.toBe(PAIRING_FAILED_BODY.error);
+
+    const eventsRes = await postRunnerEvents(
+      new Request("http://127.0.0.1:3040/api/runner/v1/events", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${paired.token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ envelopes: [] }),
+      })
+    );
+    expect(eventsRes.status).toBe(503);
+    const eventsBody = (await eventsRes.json()) as { error?: string };
+    expect(eventsBody.error).not.toBe(PAIRING_FAILED_BODY.error);
+  });
+});
