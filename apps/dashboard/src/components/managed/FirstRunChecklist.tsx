@@ -46,7 +46,7 @@ export function FirstRunChecklist({
           type="button"
           disabled={busy}
           onClick={() => void toggleDismiss(false)}
-          className="font-medium text-sky-700 hover:underline disabled:opacity-50"
+          className="inline-flex min-h-11 items-center px-2 font-medium text-sky-700 hover:underline disabled:opacity-50"
           data-testid="first-run-checklist-reopen"
         >
           Show checklist
@@ -94,7 +94,7 @@ export function FirstRunChecklist({
           disabled={busy}
           onClick={() => void toggleDismiss(true)}
           aria-label="Close getting started checklist"
-          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
           data-testid="first-run-checklist-dismiss"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
@@ -147,7 +147,7 @@ export function FirstRunChecklist({
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Link
                   href={item.href}
-                  className="inline-flex h-8 items-center rounded-lg bg-slate-900 px-3 text-xs font-medium text-white hover:bg-slate-800"
+                  className="inline-flex min-h-11 items-center rounded-lg bg-slate-900 px-3.5 text-xs font-medium text-white hover:bg-slate-800"
                   data-testid={`first-run-action-${item.id}`}
                 >
                   {item.actionLabel}
@@ -155,7 +155,7 @@ export function FirstRunChecklist({
                 {item.secondaryHref && item.secondaryActionLabel ? (
                   <Link
                     href={item.secondaryHref}
-                    className="inline-flex h-8 items-center rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="inline-flex min-h-11 items-center rounded-lg border border-slate-200 px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                     data-testid={`first-run-secondary-${item.id}`}
                   >
                     {item.secondaryActionLabel}
