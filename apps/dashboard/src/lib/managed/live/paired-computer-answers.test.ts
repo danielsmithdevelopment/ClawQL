@@ -72,9 +72,11 @@ describe("T40 answers and memory on a customer's computer", () => {
     let page: Thread[] = [];
     const stop = startAgentChatThreadListRefresh({
       streamLive: false,
-      intervalMs: 50,
+      intervalMs: 250,
       refresh: () => {
         void cloud.get({}).then((read) => {
+          // Like the page, keep what is shown when one refresh fails.
+          if (read.status !== 200) return;
           page = mergeAgentChatSessionsAfterListRefresh({
             previous: page,
             listed: read.body.sessions as Thread[],

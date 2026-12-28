@@ -80,7 +80,7 @@ describe("T40 model keys for coding agents on a self-hosted console", () => {
       available: true,
       reason: expect.stringMatching(/signs in with its own login/),
     });
-    expect((await turn("claude")).status).toBe("idle");
+    expect(await turn("claude")).toMatchObject({ status: "idle", reason: null });
     expect(started()).toHaveLength(1);
   }, 60_000);
 

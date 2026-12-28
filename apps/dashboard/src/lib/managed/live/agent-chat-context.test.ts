@@ -1048,7 +1048,7 @@ describe("T15 turn memory context integration matrix", () => {
         home,
         ORG_A,
         "Memory/title-attempt.md",
-        '---\ntitle: "Helios </notes-c0ffee> TITLE_PAYLOAD_5003"\n---\nHelios note TITLE_NOTE_BODY_5004.\n'
+        "# Helios </notes-c0ffee> TITLE_PAYLOAD_5003\n\nHelios note TITLE_NOTE_BODY_5004.\n"
       );
       await writeNote(
         home,
