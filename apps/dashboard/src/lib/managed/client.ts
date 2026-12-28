@@ -405,6 +405,7 @@ export type ManagedAgentChatTurnSource = {
   readonly page: number | null;
   readonly location?: string | null;
   readonly snippet: string;
+  readonly fromScan?: boolean;
 };
 
 export type ManagedAgentChatMessage = {

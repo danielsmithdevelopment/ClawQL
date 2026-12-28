@@ -705,7 +705,6 @@ export function MemoryPage() {
             <div className="mt-4">
               <DocumentDataPolicySection
                 readOnly={false}
-                compact
                 onSaved={() => {
                   setNeedsAdminChoice(false);
                   setShowFirstUploadPolicy(false);

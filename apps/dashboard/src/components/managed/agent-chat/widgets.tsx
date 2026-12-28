@@ -136,6 +136,11 @@ export const ThreadMessage = memo(function ThreadMessage({
             >
               {sourcesToggleLabel(sources.length)}
             </button>
+            {sources.some((source) => source.fromScan) ? (
+              <p className="text-xs text-amber-900" data-testid="agent-chat-scan-notice">
+                Read from a scan. Check the original.
+              </p>
+            ) : null}
             {sourcesOpen ? (
               <div
                 className="mt-1.5 rounded-md border bg-muted/30 px-3 py-2 text-xs"

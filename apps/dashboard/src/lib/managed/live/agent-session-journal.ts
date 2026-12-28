@@ -56,6 +56,8 @@ export type TurnSource = {
   readonly page: number | null;
   readonly location?: string | null;
   readonly snippet: string;
+  /** The text came from text recognition, so the reader should check the original. */
+  readonly fromScan?: boolean;
 };
 
 export type AgentChatMessage = {
@@ -674,7 +676,9 @@ function normalizeTurnSources(raw: unknown): TurnSource[] | undefined {
       notePath: row.notePath.trim(),
       title: typeof row.title === "string" ? row.title : "",
       page: typeof row.page === "number" && Number.isFinite(row.page) ? row.page : null,
+      ...(typeof row.location === "string" && row.location ? { location: row.location } : {}),
       snippet: typeof row.snippet === "string" ? row.snippet : "",
+      ...(row.fromScan === true ? { fromScan: true } : {}),
     });
   }
   return sources;
@@ -1153,12 +1157,14 @@ export const listOrgsWithAgentSessionsEffect = (input?: {
       const env = journalEnv(input?.env);
       const home = resolveStateHome(env);
       const found = new Set<string | null>();
-      if (stateSystemDatabaseUrl(env) && shouldUsePostgresJsonState(join(home, "Dashboard", "agent-sessions.json"), env)) {
+      if (
+        stateSystemDatabaseUrl(env) &&
+        shouldUsePostgresJsonState(join(home, "Dashboard", "agent-sessions.json"), env)
+      ) {
         const rels = await listPostgresJsonStatePaths(env);
         for (const rel of rels) {
-          const orgMatch = /^orgs\/([^/]+)\/Dashboard\/agent-sessions(?:\.json|\/[^/]+\.json)$/.exec(
-            rel
-          );
+          const orgMatch =
+            /^orgs\/([^/]+)\/Dashboard\/agent-sessions(?:\.json|\/[^/]+\.json)$/.exec(rel);
           if (orgMatch?.[1]) {
             found.add(orgMatch[1]);
           } else if (/^Dashboard\/agent-sessions(?:\.json|\/[^/]+\.json)$/.test(rel)) {

@@ -227,17 +227,27 @@ export function TeamPage() {
     setInviteNotice(null);
     try {
       const choice = window.prompt(
-        `Private notes stay hidden from the company. Type "delete" to delete ${person.email}'s private items, or type the user id of the person who should receive them.`,
+        `Private notes stay hidden from the company. Type "delete" to delete ${person.email}'s private items, or type the email of the person who should receive them.`,
       );
       if (choice == null) {
         setManageBusy(false);
         return;
       }
       const trimmed = choice.trim();
+      const deleting = trimmed.toLowerCase() === "delete";
+      const receiver = people.find(
+        (row) => row.id !== person.id && row.email.toLowerCase() === trimmed.toLowerCase(),
+      );
+      if (!deleting && !receiver) {
+        setInviteError(
+          `Nothing was changed. "${trimmed}" is not the email of another member of this organization.`,
+        );
+        return;
+      }
       await removeManagedTeamMember({
         memberTenantId: person.id,
-        privateItems: trimmed.toLowerCase() === "delete" ? "delete" : "transfer",
-        transferToUserId: trimmed.toLowerCase() === "delete" ? undefined : trimmed,
+        privateItems: deleting ? "delete" : "transfer",
+        transferToUserId: deleting ? undefined : receiver?.id,
       });
       setInviteNotice(`Removed ${person.email}. Keys and sessions have been ended.`);
       setManagePersonId(null);

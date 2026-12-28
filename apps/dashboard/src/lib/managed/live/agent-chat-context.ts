@@ -72,6 +72,7 @@ type PreparedNote = {
   readonly page: number | null;
   readonly location: string | null;
   readonly snippet: string;
+  readonly fromScan?: boolean;
   readonly labels: readonly string[];
   readonly isPrivate: boolean;
 };
@@ -103,6 +104,7 @@ async function loadTurnContextDeps() {
     inferenceSecretPolicyBlock: inferenceMod.inferenceSecretPolicyBlock,
     readIfcLabelsFromMarkdown: ifcLabelsMod.readIfcLabelsFromMarkdown,
     executeMemoryRecallCore: recallMod.executeMemoryRecallCore,
+    scanNotice: recallMod.SCAN_DERIVED_TEXT_NOTICE,
     stripVaultFrontmatter: recallMod.stripVaultFrontmatter,
     stripPageMarkers: recallMod.stripPageMarkers,
     selectBestMatchingPagesForBudget: recallMod.selectBestMatchingPagesForBudget,
@@ -419,6 +421,7 @@ export const buildTurnContextEffect = (
         page: selected.page,
         location: selected.location,
         snippet: selected.snippet || snippetFromBody(take),
+        fromScan: selected.text.includes(deps.scanNotice),
       });
     }
 
@@ -466,6 +469,7 @@ export const buildTurnContextEffect = (
       page: note.page,
       ...(note.location ? { location: note.location } : {}),
       snippet: note.snippet || snippetFromBody(note.body),
+      ...(note.fromScan ? { fromScan: true } : {}),
     }));
 
     const usedLocalOnly = allowed.some((note) => noteRequiresLocalOnlyThread(note, policy));
