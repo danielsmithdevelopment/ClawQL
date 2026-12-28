@@ -46,7 +46,9 @@ function mapAccountRecord(account: ConnectionAccountRecord): ConnectionAccount {
     handle: account.handle,
     ownership: account.ownership,
     ownershipLabel: account.ownership === "personal" ? "Personal" : "Organization",
-    detail: needsAttention
+    detail: account.upstreamRejectedAt
+      ? `Rejected by ${findConnectionCatalogEntry(account.providerId)?.name ?? account.providerId} · ends in …${account.lastFour}`
+      : needsAttention
       ? `Needs attention · ends in …${account.lastFour}`
       : needsSignin
         ? `Needs sign-in · ends in …${account.lastFour}`
