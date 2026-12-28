@@ -594,6 +594,24 @@ export function verifyAndRevokeCredentialEffect(input: {
     if (!credentialId) {
       return yield* Effect.fail(new Error("credential_id_required"));
     }
+    const auditBlockedRevoke = (why: string) =>
+      Effect.tryPromise({
+        try: async () => {
+          const { appendManagedAuditRuntimeEffect } = await import(
+            "@/lib/managed/live/impersonation"
+          );
+          await Effect.runPromise(
+            appendManagedAuditRuntimeEffect({
+              orgId,
+              actor: input.email || input.userId,
+              action: "passkey.revoke",
+              outcome: `Blocked — ${why}`,
+              tone: "warn",
+            }),
+          );
+        },
+        catch: () => undefined,
+      }).pipe(Effect.catch(() => Effect.void));
 
     const all = yield* Effect.tryPromise({
       try: () => readCredentials(env, orgId),
@@ -606,23 +624,7 @@ export function verifyAndRevokeCredentialEffect(input: {
       return yield* Effect.fail(new Error("credential_not_found"));
     }
     if (wouldViolateTwoKeyRule(all, input.userId, credentialId)) {
-      yield* Effect.tryPromise({
-        try: async () => {
-          const { appendManagedAuditRuntimeEffect } = await import(
-            "@/lib/managed/live/impersonation"
-          );
-          await Effect.runPromise(
-            appendManagedAuditRuntimeEffect({
-              orgId,
-              actor: input.email || input.userId,
-              action: "passkey.revoke",
-              outcome: "Blocked — two-key rule",
-              tone: "warn",
-            }),
-          );
-        },
-        catch: () => undefined,
-      }).pipe(Effect.catch(() => Effect.void));
+      yield* auditBlockedRevoke("two-key rule");
       return yield* Effect.fail(
         new Error(
           "two_key_rule — you must keep at least two security keys that can approve",
@@ -646,6 +648,7 @@ export function verifyAndRevokeCredentialEffect(input: {
       };
       const assertedId = String(response.id ?? response.rawId ?? "").trim();
       if (assertedId && assertedId === credentialId) {
+        yield* auditBlockedRevoke("the key being removed cannot confirm its own removal");
         return yield* Effect.fail(
           new Error("revoke_must_use_different_passkey — prove a different enrolled key"),
         );
