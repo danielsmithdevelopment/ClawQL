@@ -96,6 +96,9 @@ import {
   runPaymentsStripeSubscriptionCreateCmd,
   runPaymentsStripeWebhookListenCmd,
   runPaymentsStripeWebhookVerifyCmd,
+  runPaymentsStripeWebhookListCmd,
+  runPaymentsStripeWebhookRetryCmd,
+  runPaymentsStripeWebhookDismissCmd,
   runPaymentsStripeMeterReportCmd,
   runPaymentsStripeCatalogEnsureCmd,
   runPaymentsStripeCatalogValidateCmd,
@@ -561,7 +564,7 @@ Usage:
   ontologiql inference finetune status --job-id <id> | register --job-id <id> --tier frugal --alias <model>
   ontologiql inference finetune refit --bundle <task_latent.pt|dir> --target-model <model> --output <dir>
   ontologiql payments plan show | upgrade --tier team | usage report [--month YYYY-MM]
-  ontologiql payments stripe setup | customer create --email user@acme.com | subscription create | invoice create | catalog ensure [--dry-run] | catalog validate | checkout create --plan pro --org-name X --email Y --success-url U --cancel-url U | webhook verify
+  ontologiql payments stripe setup | customer create --email user@acme.com | subscription create | invoice create | catalog ensure [--dry-run] | catalog validate | checkout create --plan pro --org-name X --email Y --success-url U --cancel-url U | webhook verify | webhook list | webhook retry <eventId> | webhook dismiss <eventId> --reason "..."
   ontologiql payments approve <quoteDigest> [--principal operator:name]
                   # Tenant from CLAWQL_TENANT_ID only; refused in harness / regulated
   ontologiql payments operator-key generate [--json]
@@ -1735,6 +1738,24 @@ async function main(): Promise<void> {
         process.exitCode = await runPaymentsStripeWebhookVerifyCmd(paymentsOpts);
         return;
       }
+      if (stripeAction === "webhook" && rest[1] === "list") {
+        process.exitCode = await runPaymentsStripeWebhookListCmd(paymentsOpts);
+        return;
+      }
+      if (stripeAction === "webhook" && rest[1] === "retry") {
+        process.exitCode = await runPaymentsStripeWebhookRetryCmd({
+          ...paymentsOpts,
+          eventId: rest[2],
+        });
+        return;
+      }
+      if (stripeAction === "webhook" && rest[1] === "dismiss") {
+        process.exitCode = await runPaymentsStripeWebhookDismissCmd({
+          ...paymentsOpts,
+          eventId: rest[2],
+        });
+        return;
+      }
       if (stripeAction === "meter" && rest[1] === "report") {
         process.exitCode = await runPaymentsStripeMeterReportCmd(paymentsOpts);
         return;
@@ -1752,7 +1773,7 @@ async function main(): Promise<void> {
         return;
       }
       console.error(
-        "Usage: ontologiql payments stripe setup | customer create | subscription create | invoice create | meter report | catalog ensure|validate | checkout create | webhook listen | webhook verify"
+        'Usage: ontologiql payments stripe setup | customer create | subscription create | invoice create | meter report | catalog ensure|validate | checkout create | webhook listen | webhook verify | webhook list | webhook retry <eventId> | webhook dismiss <eventId> --reason "..."'
       );
       process.exitCode = 1;
       return;

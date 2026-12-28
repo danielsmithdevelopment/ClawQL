@@ -49,6 +49,7 @@ import {
   emptyAccountDeletionStepsEffect,
   generateAccountDeletionJobIdEffect,
   isAccountDeletionJobIdEffect,
+  stripCompletedJobScheduledComputerLabels,
   type AccountDeletionJob,
   type AccountDeletionScope,
   type AccountDeletionStepId,
@@ -628,22 +629,23 @@ const stepEventForPatch = (
 
 const resultFromJobEffect = (
   job: AccountDeletionJob,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  scheduledOverride?: readonly ScheduledComputerWipe[]
 ): Effect.Effect<DeleteAccountResult> =>
   Effect.gen(function* () {
     const deletionRef = yield* deletionRefEffect(job.jobId);
     const orgCoverage = getRegistryCoverageForOrgDelete();
-    const scheduled = job.steps.runners.scheduledComputers ?? [];
+    const scheduled = scheduledOverride ?? job.steps.runners.scheduledComputers ?? [];
     const computers = yield* resolveOrgComputerWipeStatusesEffect({
       computers: scheduled,
       env: env ?? process.env,
     });
     const onlineComputersNotified = scheduled
       .filter((c) => c.online)
-      .map((c) => ({ runnerId: c.runnerId, label: c.label }));
+      .map((c) => ({ runnerId: c.runnerId, label: c.label ?? c.runnerId }));
     const offlineComputersNotifiedOnReconnect = scheduled
       .filter((c) => !c.online)
-      .map((c) => ({ runnerId: c.runnerId, label: c.label }));
+      .map((c) => ({ runnerId: c.runnerId, label: c.label ?? c.runnerId }));
     return {
       jobId: job.jobId,
       status: job.status,
@@ -1349,6 +1351,10 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             );
           }
 
+          // Capture computer labels for the completion response BEFORE stripping
+          // them from the persisted completed job in `Auth/account-deletion-jobs.json`.
+          const scheduledWithLabels = next.steps.runners.scheduledComputers ?? [];
+
           if (!next.wormWritten) {
             yield* audit.appendEntry(
               buildAccountDeletedEntry({
@@ -1364,30 +1370,34 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             }).pipe(Effect.mapError(mapJobIllegal));
             const updatedAt = yield* nowIsoEffect();
             // T35 Decision 7: once a deletion job is completed, scrub PII fields
-            // (stripeCustomerIds, supabaseSubjects) and retain only opaque job metadata.
-            next = yield* persist({
-              ...next,
-              stripeCustomerIds: [],
-              supabaseSubjects: [],
-              wormWritten: true,
-              status: completed.status,
-              updatedAt,
-            });
+            // (stripeCustomerIds, supabaseSubjects, computer labels) and retain only opaque job metadata.
+            next = yield* persist(
+              stripCompletedJobScheduledComputerLabels({
+                ...next,
+                stripeCustomerIds: [],
+                supabaseSubjects: [],
+                wormWritten: true,
+                status: completed.status,
+                updatedAt,
+              })
+            );
           } else if (next.status !== "completed") {
             const completed = yield* transitionAccountDeletionJob(next.status, {
               _tag: "Complete",
             }).pipe(Effect.mapError(mapJobIllegal));
             const updatedAt = yield* nowIsoEffect();
-            next = yield* persist({
-              ...next,
-              stripeCustomerIds: [],
-              supabaseSubjects: [],
-              status: completed.status,
-              updatedAt,
-            });
+            next = yield* persist(
+              stripCompletedJobScheduledComputerLabels({
+                ...next,
+                stripeCustomerIds: [],
+                supabaseSubjects: [],
+                status: completed.status,
+                updatedAt,
+              })
+            );
           }
 
-          return yield* resultFromJobEffect(next, env);
+          return yield* resultFromJobEffect(next, env, scheduledWithLabels);
         });
 
       const runJob = (job: AccountDeletionJob, env?: NodeJS.ProcessEnv, fetchImpl?: typeof fetch) =>

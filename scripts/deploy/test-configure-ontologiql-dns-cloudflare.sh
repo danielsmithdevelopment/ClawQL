@@ -467,24 +467,45 @@ assert state["rulesets"]["zone-clawql:http_request_dynamic_redirect"]["rules"][0
 PY
 echo "OK: repeated --apply updates managed rules in place without duplicating or wiping custom rules"
 
-# (5) Simulate an out-of-band modification of ONE of two TXT records sharing name=ontologiql.com,
-#     then run --rollback against the original pre-cutover snapshot!
+# (5) Simulate UNRELATED external DNS changes made AFTER --apply:
+#       - Add a brand-new DKIM email record (TXT default._domainkey.ontologiql.com)
+#       - Modify an unrelated pre-existing MX record (rec-mx-1 -> mx-new.mail.example.com)
+#       - Modify an unrelated pre-existing TXT record (rec-txt-verify)
+#     Then run --rollback against the original pre-cutover snapshot and verify:
+#       - ONLY our script's created/modified/deleted DNS records are rolled back
+#       - The new DKIM TXT record, modified MX record, and modified TXT record are
+#         100% UNTOUCHED (zero write calls against their IDs!)
+#       - --rollback stdout explicitly lists all external differences without touching them!
+curl -fsS -X POST \
+  -H "Authorization: Bearer test-token" \
+  -H "Content-Type: application/json" \
+  -d '{"type":"TXT","name":"default._domainkey.ontologiql.com","content":"v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0","ttl":300,"proxied":false}' \
+  "${API_BASE}/zones/zone-ontologiql/dns_records" >/dev/null
+
 curl -fsS -X PUT \
   -H "Authorization: Bearer test-token" \
   -H "Content-Type: application/json" \
-  -d '{"type":"TXT","name":"ontologiql.com","content":"mutated-verification","ttl":300,"proxied":false}' \
+  -d '{"type":"MX","name":"ontologiql.com","content":"mx-new.mail.example.com","priority":10,"ttl":300,"proxied":false}' \
+  "${API_BASE}/zones/zone-ontologiql/dns_records/rec-mx-1" >/dev/null
+
+curl -fsS -X PUT \
+  -H "Authorization: Bearer test-token" \
+  -H "Content-Type: application/json" \
+  -d '{"type":"TXT","name":"ontologiql.com","content":"updated-external-verification","ttl":300,"proxied":false}' \
   "${API_BASE}/zones/zone-ontologiql/dns_records/rec-txt-verify" >/dev/null
 
+ROLLBACK_OUT="${TMP_DIR}/rollback.out"
 : >"${REQ_LOG}"
 CLOUDFLARE_API_TOKEN="test-token" \
   CLOUDFLARE_API_BASE="${API_BASE}" \
-  bash "${SCRIPT}" --rollback "${SNAPSHOT}" >/dev/null
+  bash "${SCRIPT}" --rollback "${SNAPSHOT}" >"${ROLLBACK_OUT}"
 
-python3 - "${STATE_DUMP}" "${REQ_LOG}" <<'PY'
+python3 - "${STATE_DUMP}" "${REQ_LOG}" "${ROLLBACK_OUT}" <<'PY'
 import json, sys
 
 state = json.load(open(sys.argv[1], encoding="utf-8"))
 reqs = [json.loads(line) for line in open(sys.argv[2], encoding="utf-8") if line.strip()]
+rollback_out = open(sys.argv[3], encoding="utf-8").read()
 
 # Every created DNS record from --apply must have been deleted by exact ID
 deleted_paths = {r["path"] for r in reqs if r["method"] == "DELETE"}
@@ -493,25 +514,48 @@ for idx in range(1, 6):
         f"missing exact-ID DELETE for rec-created-{idx}; got {deleted_paths}"
     )
 
-# Live DNS on ontologiql.com must match original pre-cutover records:
-#   - 0 CNAME records left
-#   - BOTH original A records (192.0.2.10 and 192.0.2.11) restored
-#   - BOTH TXT records sharing name=ontologiql.com intact, with rec-txt-verify restored by exact ID
-#   - BOTH MX records intact
+# ZERO write calls (PUT/DELETE) may touch unrelated records added/modified after --apply!
+write_paths = [r["path"] for r in reqs if r["method"] in ("PUT", "DELETE")]
+for untouched_id in ("rec-mx-1", "rec-mx-2", "rec-txt-spf", "rec-txt-verify", "rec-created-6"):
+    assert not any(p.endswith(f"/{untouched_id}") for p in write_paths), (
+        f"rollback must NOT touch unrelated record {untouched_id}; writes={write_paths}"
+    )
+
+# Live DNS on ontologiql.com:
+#   - 0 CNAME records left (our created records were deleted)
+#   - BOTH original A records (192.0.2.10 and 192.0.2.11) re-created (our deleted records were restored)
+#   - Brand-new external DKIM TXT record is 100% UNTOUCHED
+#   - Externally modified MX record (rec-mx-1 -> mx-new.mail.example.com) is 100% UNTOUCHED
+#   - Externally modified TXT record (rec-txt-verify -> updated-external-verification) is 100% UNTOUCHED
+#   - Untouched SPF TXT and mx2 MX records remain 100% intact
 ont_recs = state["records"]["zone-ontologiql"]
 assert not [r for r in ont_recs if r["type"] == "CNAME"], f"unexpected CNAME after rollback: {ont_recs}"
 a_contents = sorted(r["content"] for r in ont_recs if r["type"] == "A" and r["name"] == "ontologiql.com")
 assert a_contents == ["192.0.2.10", "192.0.2.11"], f"expected both A records restored, got {a_contents}"
+
+dkim_recs = [r for r in ont_recs if r["type"] == "TXT" and r["name"] == "default._domainkey.ontologiql.com"]
+assert len(dkim_recs) == 1 and dkim_recs[0]["content"].startswith("v=DKIM1;"), f"DKIM record was touched: {dkim_recs}"
+
 txt_by_id = {r["id"]: r["content"] for r in ont_recs if r["type"] == "TXT" and r["name"] == "ontologiql.com"}
 assert txt_by_id == {
     "rec-txt-spf": "v=spf1 include:_spf.example.com ~all",
-    "rec-txt-verify": "google-site-verification=abc123",
-}, f"multi-TXT rollback mismatch: {txt_by_id}"
+    "rec-txt-verify": "updated-external-verification",
+}, f"unrelated TXT records must stay untouched: {txt_by_id}"
+
 mx_by_id = {r["id"]: (r["content"], r["priority"]) for r in ont_recs if r["type"] == "MX"}
 assert mx_by_id == {
-    "rec-mx-1": ("mx1.mail.example.com", 10),
+    "rec-mx-1": ("mx-new.mail.example.com", 10),
     "rec-mx-2": ("mx2.mail.example.com", 20),
-}
+}, f"unrelated MX modification must stay untouched: {mx_by_id}"
+
+# Rollback output MUST explicitly list the external differences without touching them
+assert "Other DNS differences since snapshot (left untouched):" in rollback_out, rollback_out
+assert "[external-added]" in rollback_out and "default._domainkey.ontologiql.com" in rollback_out, rollback_out
+assert "[external-modified] rec-mx-1 MX ontologiql.com: snapshot=mx1.mail.example.com | live=mx-new.mail.example.com (untouched)" in rollback_out, rollback_out
+assert "[external-modified] rec-txt-verify TXT ontologiql.com: snapshot=google-site-verification=abc123 | live=updated-external-verification (untouched)" in rollback_out, rollback_out
+# Our own re-created A records must NOT be misreported as external additions
+assert "192.0.2.10" not in rollback_out.split("Other DNS differences since snapshot", 1)[1], rollback_out
+assert "192.0.2.11" not in rollback_out.split("Other DNS differences since snapshot", 1)[1], rollback_out
 
 # Live DNS on clawql.com: rec-old-cloud restored by exact ID back to old-lb.example.com
 claw_by_id = {r["id"]: r for r in state["records"]["zone-clawql"]}
@@ -534,7 +578,7 @@ assert s["websockets"] == "off"
 assert s["response_buffering"] == "on"
 assert s["proxy_read_timeout"] == 100
 PY
-echo "OK: --rollback deletes created DNS by ID, restores modified/deleted multi-record DNS, restores rulesets & TLS settings"
+echo "OK: --rollback reverts ONLY script changes, leaves external email/MX/TXT changes 100% untouched, and lists external diffs"
 
 # (6) Fail-closed on GET ruleset API error (HTTP 500) — must never wipe existing rulesets
 printf '{"fail_ruleset_get":true}\n' >"${CONTROL_FILE}"

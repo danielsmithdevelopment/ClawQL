@@ -341,10 +341,10 @@ export const runOrgAccountDeletionEffect = (input: {
         computers,
         onlineComputersNotified: scheduled
           .filter((c) => c.online)
-          .map((c) => ({ runnerId: c.runnerId, label: c.label })),
+          .map((c) => ({ runnerId: c.runnerId, label: c.label ?? c.runnerId })),
         offlineComputersNotifiedOnReconnect: scheduled
           .filter((c) => !c.online)
-          .map((c) => ({ runnerId: c.runnerId, label: c.label })),
+          .map((c) => ({ runnerId: c.runnerId, label: c.label ?? c.runnerId })),
         upstreamRevocationWarnings: result.job.steps.oauth.upstreamRevocationWarnings ?? [],
         registryCoverage: {
           registryVersion: COMPANY_DATA_REGISTRY_VERSION,

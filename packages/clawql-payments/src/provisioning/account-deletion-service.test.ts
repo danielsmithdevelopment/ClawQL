@@ -1071,13 +1071,18 @@ describe("AccountDeletionService", () => {
     ]);
     const pendingWipe = JSON.parse(
       await readFile(join(home, "Dashboard", "runner-pending-org-wipe", `${runnerId}.json`), "utf8")
-    ) as { commandId: string; expiresAt: string };
-    expect(pendingWipe.commandId).toMatch(/^cmd_wipe_/);
-    expect(Date.parse(pendingWipe.expiresAt)).toBeGreaterThan(Date.now() + 300 * 86_400_000);
+    ) as Record<string, unknown>;
+    expect(String(pendingWipe.commandId)).toMatch(/^cmd_wipe_/);
+    expect("label" in pendingWipe).toBe(false);
+    expect(Date.parse(String(pendingWipe.expiresAt))).toBeGreaterThan(
+      Date.now() + 300 * 86_400_000
+    );
+    const savedJobsRaw = await readFile(join(home, "Auth", "account-deletion-jobs.json"), "utf8");
+    expect(savedJobsRaw).not.toContain("CEO Laptop");
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 
-  it("Review Fix 8: sweepExpiredPendingOrgWipesEffect removes pending wipes older than 12 months (365d) and keeps younger ones", async () => {
+  it("Review Fix 8: sweepExpiredPendingOrgWipesEffect removes pending wipes older than 12 months (365d), keeps younger ones, and strips legacy label", async () => {
     const wipeDir = join(home, "Dashboard", "runner-pending-org-wipe");
     await mkdir(wipeDir, { recursive: true });
     const nowMs = Date.parse("2026-12-27T12:00:00.000Z");
@@ -1103,6 +1108,7 @@ describe("AccountDeletionService", () => {
         version: 1,
         runnerId: "rnr_2222222222222222",
         orgId: "org_young",
+        label: "Legacy Personal Laptop",
         createdAt: youngCreated,
         expiresAt: youngExpires,
       }),
@@ -1115,9 +1121,10 @@ describe("AccountDeletionService", () => {
     expect(swept.expiredCount).toBe(1);
     expect(swept.removedRunnerIds).toEqual(["rnr_1111111111111111"]);
     await expect(readFile(join(wipeDir, "rnr_1111111111111111.json"), "utf8")).rejects.toThrow();
-    expect(await readFile(join(wipeDir, "rnr_2222222222222222.json"), "utf8")).toContain(
-      "org_young"
-    );
+    const youngAfter = await readFile(join(wipeDir, "rnr_2222222222222222.json"), "utf8");
+    expect(youngAfter).toContain("org_young");
+    expect(youngAfter).not.toContain("Legacy Personal Laptop");
+    expect("label" in (JSON.parse(youngAfter) as Record<string, unknown>)).toBe(false);
   });
 
   it("#1961 follow-up: persists paired computer list before revoking so retry after crash-before-step-save still returns all computers and their wipe statuses", async () => {
@@ -1265,10 +1272,17 @@ describe("AccountDeletionService", () => {
 
     // Confirmed online computer's pending wipe was NOT recreated, and offline computer kept its exact commandId.
     await expect(readFile(onlinePendingPath, "utf8")).rejects.toThrow();
-    const offlinePendingAfterRetry = JSON.parse(await readFile(offlinePendingPath, "utf8")) as {
-      commandId: string;
-    };
+    const offlinePendingAfterRetry = JSON.parse(
+      await readFile(offlinePendingPath, "utf8")
+    ) as Record<string, unknown>;
     expect(offlinePendingAfterRetry.commandId).toBe(offlinePendingBeforeRetry.commandId);
+    expect("label" in offlinePendingAfterRetry).toBe(false);
+    const savedJobsAfterRetry = await readFile(
+      join(home, "Auth", "account-deletion-jobs.json"),
+      "utf8"
+    );
+    expect(savedJobsAfterRetry).not.toContain("Online Mac Studio");
+    expect(savedJobsAfterRetry).not.toContain("Offline Laptop");
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 });

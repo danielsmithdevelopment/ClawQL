@@ -6,6 +6,7 @@ import {
   applyAcpSessionModelEffect,
   makeAgentClientProtocolLayer,
 } from "clawql-agents";
+import { recordAgentTurnMetric } from "clawql-api";
 import { Effect } from "effect";
 
 import { type AgentLaunch } from "@/lib/managed/live/agent-chat-inventory";
@@ -465,10 +466,12 @@ export const runCodingAgentTurnEffect = (input: {
         try: () => saveSession(input.orgId, env, stopped),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
+      recordAgentTurnMetric({ turnType: "runner", outcome: "cancelled" });
       return { session: savedStopped, drain: false };
     }
 
     if ("failed" in turn) {
+      recordAgentTurnMetric({ turnType: "runner", outcome: "error" });
       const reason = `The coding agent did not finish: ${turn.message}`;
       const wormEntryId = savedAuditId(
         yield* Effect.promise(() =>
@@ -513,6 +516,7 @@ export const runCodingAgentTurnEffect = (input: {
       return { session: savedBlocked, drain: false };
     }
 
+    recordAgentTurnMetric({ turnType: "runner", outcome: "ok" });
     const reply = visibleAgentReply(chunks.join(""), provider.id);
     const finishedBase = {
       ...appendAgentChatMessage(

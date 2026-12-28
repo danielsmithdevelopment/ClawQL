@@ -6,6 +6,7 @@ const VALID_HOSTED_ENV = {
   CLAWQL_MANAGED_MULTI_TENANT: "1",
   CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
   CLAWQL_PASSKEY_RP_ID: "cloud.ontologiql.com",
+  CLAWQL_RATE_LIMIT_HMAC_SECRET: "a9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a392",
   CLAWQL_HOME: "/app/.clawql",
   CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json",
 };
@@ -27,10 +28,40 @@ describe("hosted console startup", () => {
       assertHostedConsoleStartup({
         CLAWQL_MANAGED_MULTI_TENANT: "1",
         CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
+        CLAWQL_RATE_LIMIT_HMAC_SECRET: VALID_HOSTED_ENV.CLAWQL_RATE_LIMIT_HMAC_SECRET,
         CLAWQL_HOME: "/app/.clawql",
         CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/clawql-tombstones/tombstones.enc.json",
       })
     ).toThrow(/CLAWQL_PASSKEY_RP_ID/);
+  });
+
+  it("refuses to start hosted mode when CLAWQL_RATE_LIMIT_HMAC_SECRET is missing, too short, a placeholder, or only other secrets are set", () => {
+    expect(() =>
+      assertHostedConsoleStartup({
+        CLAWQL_MANAGED_MULTI_TENANT: "1",
+        CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
+        CLAWQL_PASSKEY_RP_ID: "cloud.ontologiql.com",
+        CLAWQL_HOME: "/app/.clawql",
+        CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/clawql-tombstones/tombstones.enc.json",
+        // Must NEVER accept connection or JWT secrets as a substitute!
+        CLAWQL_CONNECTION_SECRETS_KEY: "0".repeat(64),
+        CLAWQL_SUPABASE_JWT_SECRET: "j".repeat(64),
+      })
+    ).toThrow(/CLAWQL_RATE_LIMIT_HMAC_SECRET/);
+
+    expect(() =>
+      assertHostedConsoleStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_RATE_LIMIT_HMAC_SECRET: "too-short-secret",
+      })
+    ).toThrow(/at least 32 characters/);
+
+    expect(() =>
+      assertHostedConsoleStartup({
+        ...VALID_HOSTED_ENV,
+        CLAWQL_RATE_LIMIT_HMAC_SECRET: "changeme-0123456789abcdef0123456789abcdef",
+      })
+    ).toThrow(/placeholder/i);
   });
 
   it("refuses to start hosted mode when CLAWQL_ERASURE_TOMBSTONES_PATH is missing", () => {
@@ -39,6 +70,7 @@ describe("hosted console startup", () => {
         CLAWQL_MANAGED_MULTI_TENANT: "1",
         CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
         CLAWQL_PASSKEY_RP_ID: "cloud.ontologiql.com",
+        CLAWQL_RATE_LIMIT_HMAC_SECRET: VALID_HOSTED_ENV.CLAWQL_RATE_LIMIT_HMAC_SECRET,
         CLAWQL_HOME: "/app/.clawql",
       })
     ).toThrow(/CLAWQL_ERASURE_TOMBSTONES_PATH/);
@@ -50,6 +82,7 @@ describe("hosted console startup", () => {
         CLAWQL_MANAGED_MULTI_TENANT: "1",
         CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
         CLAWQL_PASSKEY_RP_ID: "cloud.ontologiql.com",
+        CLAWQL_RATE_LIMIT_HMAC_SECRET: VALID_HOSTED_ENV.CLAWQL_RATE_LIMIT_HMAC_SECRET,
         CLAWQL_HOME: "/app/.clawql",
         CLAWQL_ERASURE_TOMBSTONES_PATH: "/app/.clawql/.clawql/erasure-tombstones.json",
       })
@@ -60,6 +93,7 @@ describe("hosted console startup", () => {
         CLAWQL_MANAGED_MULTI_TENANT: "1",
         CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
         CLAWQL_PASSKEY_RP_ID: "cloud.ontologiql.com",
+        CLAWQL_RATE_LIMIT_HMAC_SECRET: VALID_HOSTED_ENV.CLAWQL_RATE_LIMIT_HMAC_SECRET,
         CLAWQL_HOME: "/app/.clawql",
         CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/other/../../../app/.clawql/tombstones.json",
       })

@@ -49,6 +49,8 @@ export {
   buildStripePaymentFailedEntry,
   buildStripeSubscriptionDunningEntry,
   buildStripeMeterReportedEntry,
+  buildStripeWebhookRetriedEntry,
+  buildStripeWebhookDismissedEntry,
   buildOrgProvisionedEntry,
   buildOrgMemberAddedEntry,
   buildOrgPlanChangedEntry,

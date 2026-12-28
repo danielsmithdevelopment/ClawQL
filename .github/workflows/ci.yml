@@ -1336,6 +1336,7 @@ jobs:
             packages/clawql-auth/src/api-keys/store.postgres.integration.test.ts \
             packages/clawql-auth/src/identity/store.postgres.integration.test.ts \
             src/composition/gateway-auth.postgres.integration.test.ts \
+            src/http/two-gateway.postgres.integration.test.ts \
             packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/ledger.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts \
@@ -1350,7 +1351,8 @@ jobs:
               src/lib/managed/live/two-server.postgres.integration.test.ts \
               src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts \
               src/lib/managed/live/audit-crypto-shred.postgres.integration.test.ts \
-              src/lib/managed/live/t29-stores.postgres.integration.test.ts
+              src/lib/managed/live/t29-stores.postgres.integration.test.ts \
+              src/lib/managed/live/t35-org-delete-canary.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:

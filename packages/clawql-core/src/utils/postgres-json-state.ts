@@ -378,13 +378,21 @@ async function runStatePromise<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const STATE_POOL_MAX = 8;
+const DEFAULT_STATE_POOL_MAX = 16;
 const STATE_CONNECTION_TIMEOUT_MS = 5_000;
 
-function makePool(url: string): PgPool {
+function resolveStatePoolMax(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number.parseInt(env.CLAWQL_STATE_PG_POOL_MAX?.trim() ?? "", 10);
+  if (Number.isFinite(raw) && raw >= 4) {
+    return Math.min(100, raw);
+  }
+  return DEFAULT_STATE_POOL_MAX;
+}
+
+function makePool(url: string, env: NodeJS.ProcessEnv = process.env): PgPool {
   const next = new Pool({
     connectionString: url,
-    max: STATE_POOL_MAX,
+    max: resolveStatePoolMax(env),
     connectionTimeoutMillis: STATE_CONNECTION_TIMEOUT_MS,
   });
   next.on("error", () => {
@@ -401,7 +409,7 @@ function getPool(env: NodeJS.ProcessEnv = process.env): PgPool {
     });
   }
   if (!pool || poolUrl !== url) {
-    pool = makePool(url);
+    pool = makePool(url, env);
     poolUrl = url;
     schemaReady = false;
   }
@@ -417,7 +425,7 @@ function getSystemPool(env: NodeJS.ProcessEnv = process.env): PgPool {
     });
   }
   if (!systemPool || systemPoolUrl !== url) {
-    systemPool = makePool(url);
+    systemPool = makePool(url, env);
     systemPoolUrl = url;
   }
   return systemPool;
@@ -1005,6 +1013,23 @@ async function assertLoginCannotBypassRls(client: PgClient): Promise<void> {
   }
 }
 
+const LOGIN_ROLE_VERIFY_TTL_MS = 30_000;
+const verifiedLoginRoles = new Map<string, number>();
+
+async function assertLoginCannotOwnOrAssumeSystemCached(
+  client: PgClient,
+  kind: "app" | "system",
+  url: string
+): Promise<void> {
+  const key = `${kind}:${url}`;
+  const verifiedAt = verifiedLoginRoles.get(key);
+  if (verifiedAt !== undefined && Date.now() - verifiedAt < LOGIN_ROLE_VERIFY_TTL_MS) {
+    return;
+  }
+  await assertLoginCannotOwnOrAssumeSystem(client, kind);
+  verifiedLoginRoles.set(key, Date.now());
+}
+
 async function assertLoginCannotOwnOrAssumeSystem(
   client: PgClient,
   kind: "app" | "system"
@@ -1352,9 +1377,11 @@ async function withRoleTransaction<T>(
   let client: PgClient | undefined;
   try {
     await ensureSchema(env);
+    const kind = orgId ? "app" : "system";
     const p = orgId ? getPool(env) : getSystemPool(env);
+    const activeUrl = orgId ? (poolUrl ?? "") : (systemPoolUrl ?? "");
     client = await p.connect();
-    await assertLoginCannotOwnOrAssumeSystem(client, orgId ? "app" : "system");
+    await assertLoginCannotOwnOrAssumeSystemCached(client, kind, activeUrl);
     await client.query("BEGIN");
     if (orgId) {
       await client.query(`SET LOCAL ROLE ${CLAWQL_STATE_TENANT_ROLE}`);
@@ -1894,6 +1921,7 @@ export async function queryStateAsRoleForTests(input: {
 }
 
 export async function resetStatePostgresPoolForTests(): Promise<void> {
+  verifiedLoginRoles.clear();
   if (pool) {
     await pool.end().catch(() => undefined);
     pool = null;
@@ -2157,11 +2185,89 @@ export type PostgresSystemOrgScrubResult = {
   readonly rowsScrubbed: number;
 };
 
+function stripScheduledComputerLabelsInPlace(rawList: unknown): {
+  readonly list: unknown;
+  readonly changed: boolean;
+} {
+  if (!Array.isArray(rawList)) return { list: rawList, changed: false };
+  let changed = false;
+  const next = rawList.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+    if (!("label" in entry)) return entry;
+    changed = true;
+    const { label: _dropLabel, ...rest } = entry as Record<string, unknown>;
+    return rest;
+  });
+  return { list: next, changed };
+}
+
+function scrubCompletedDeletionJobRecord(
+  rawJob: unknown,
+  orgId: string,
+  idLower: string
+): { readonly job: unknown; readonly changed: boolean } {
+  if (!rawJob || typeof rawJob !== "object" || Array.isArray(rawJob)) {
+    return { job: rawJob, changed: false };
+  }
+  const job = rawJob as Record<string, unknown>;
+  if (job.status !== "completed") return { job: rawJob, changed: false };
+
+  const orgIds = Array.isArray(job.orgIds)
+    ? job.orgIds.filter((v): v is string => typeof v === "string")
+    : [];
+  const matchesTargetOrg = orgIds.some((o) => o === orgId || o.trim().toLowerCase() === idLower);
+
+  // Strip computer labels from ALL already-saved completed jobs (legacy cleanup),
+  // and strip Stripe/Supabase/email PII for the target erased org.
+  let changed = false;
+  const nextJob: Record<string, unknown> = { ...job };
+
+  if (job.steps && typeof job.steps === "object" && !Array.isArray(job.steps)) {
+    const steps = { ...(job.steps as Record<string, unknown>) };
+    const runners = steps.runners;
+    if (runners && typeof runners === "object" && !Array.isArray(runners)) {
+      const runnersRec = runners as Record<string, unknown>;
+      const stripped = stripScheduledComputerLabelsInPlace(runnersRec.scheduledComputers);
+      if (stripped.changed) {
+        steps.runners = { ...runnersRec, scheduledComputers: stripped.list };
+        nextJob.steps = steps;
+        changed = true;
+      }
+    }
+  }
+  if ("scheduledComputers" in job) {
+    const strippedTop = stripScheduledComputerLabelsInPlace(job.scheduledComputers);
+    if (strippedTop.changed) {
+      nextJob.scheduledComputers = strippedTop.list;
+      changed = true;
+    }
+  }
+
+  if (matchesTargetOrg) {
+    const hasStripe = Array.isArray(job.stripeCustomerIds) && job.stripeCustomerIds.length > 0;
+    const hasSub = Array.isArray(job.supabaseSubjects) && job.supabaseSubjects.length > 0;
+    const hasEmail = "email" in job || "emails" in job || "userEmail" in job;
+    if (hasStripe || hasSub || hasEmail) {
+      delete nextJob.email;
+      delete nextJob.emails;
+      delete nextJob.userEmail;
+      nextJob.stripeCustomerIds = [];
+      nextJob.supabaseSubjects = [];
+      changed = true;
+    }
+  }
+
+  return { job: changed ? nextJob : rawJob, changed };
+}
+
 /**
  * Remove org-specific system rows and scrub references to an erased org from
  * shared system JSON stores (`Payments/org-credits.json`, `Auth/identities.json`,
- * `Auth/issued-api-key-orgs.json`) using `clawql_state_system`.
- * Never touches `clawql_audit_chain`.
+ * `Auth/issued-api-key-orgs.json`, `Dashboard/agent-chat-automation-index.json`,
+ * `Payments/org-team-invites.json`, `Payments/usage.json`,
+ * `Payments/cancelled-org-reminder-claims.json`, `Auth/account-deletion-jobs.json`,
+ * and legacy `label` fields on `Dashboard/runner-pending-org-wipe/*`) using
+ * `clawql_state_system`. Never touches `clawql_audit_chain`.
  */
 export async function scrubPostgresSystemStateForErasedOrg(
   orgId: string,
@@ -2512,7 +2618,7 @@ export async function scrubPostgresSystemStateForErasedOrg(
         }
       }
 
-      // 8. Auth/account-deletion-jobs.json — scrub PII fields on completed jobs for the erased org
+      // 8. Auth/account-deletion-jobs.json — scrub PII and computer labels on completed jobs
       const deletionJobsRes = await client.query<{ body: unknown }>(
         `SELECT body FROM ${CLAWQL_STATE_TABLE}
          WHERE home = $1 AND org_id IS NULL AND path = 'Auth/account-deletion-jobs.json'`,
@@ -2523,27 +2629,9 @@ export async function scrubPostgresSystemStateForErasedOrg(
         if (Array.isArray(body.jobs)) {
           let changed = false;
           const nextJobs = body.jobs.map((rawJob) => {
-            if (!rawJob || typeof rawJob !== "object" || Array.isArray(rawJob)) return rawJob;
-            const job = rawJob as Record<string, unknown>;
-            if (job.status !== "completed") return rawJob;
-            const orgIds = Array.isArray(job.orgIds)
-              ? job.orgIds.filter((v): v is string => typeof v === "string")
-              : [];
-            if (!orgIds.some((o) => o === id || o.trim().toLowerCase() === idLower)) {
-              return rawJob;
-            }
-            const hasStripe =
-              Array.isArray(job.stripeCustomerIds) && job.stripeCustomerIds.length > 0;
-            const hasSub = Array.isArray(job.supabaseSubjects) && job.supabaseSubjects.length > 0;
-            const hasEmail = "email" in job || "emails" in job || "userEmail" in job;
-            if (!hasStripe && !hasSub && !hasEmail) return rawJob;
-            changed = true;
-            const { email: _e, emails: _es, userEmail: _ue, ...rest } = job;
-            return {
-              ...rest,
-              stripeCustomerIds: [],
-              supabaseSubjects: [],
-            };
+            const scrubbed = scrubCompletedDeletionJobRecord(rawJob, id, idLower);
+            if (scrubbed.changed) changed = true;
+            return scrubbed.job;
           });
           if (changed) {
             const nextBody = { ...body, jobs: nextJobs };
@@ -2557,6 +2645,18 @@ export async function scrubPostgresSystemStateForErasedOrg(
           }
         }
       }
+
+      // 9. Dashboard/runner-pending-org-wipe/* — strip any legacy `label` from already-saved records
+      const scrubbedPendingWipes = await client.query(
+        `UPDATE ${CLAWQL_STATE_TABLE}
+         SET body = body - 'label', version = version + 1, updated_at = now()
+         WHERE home = $1
+           AND org_id IS NULL
+           AND path LIKE 'Dashboard/runner-pending-org-wipe/%'
+           AND (body ? 'label')`,
+        [homeKey]
+      );
+      rowsScrubbed += scrubbedPendingWipes.rowCount ?? 0;
 
       return { rowsDeleted, rowsScrubbed };
     });
@@ -2734,6 +2834,9 @@ export type PostgresRateLimitConsumeResult = {
 let rateLimitConsumeCount = 0;
 const RATE_LIMIT_OPPORTUNISTIC_PRUNE_EVERY = 64;
 const DEV_FALLBACK_RATE_LIMIT_HMAC_SECRET = "clawql-dev-rate-limit-hmac-fallback-v1";
+const MIN_RATE_LIMIT_HMAC_SECRET_LENGTH = 32;
+const PLACEHOLDER_HMAC_SECRET_RE =
+  /^(?:changeme|change-me|placeholder|replace-me|replace_me|your-secret|example-secret|todo|fixme)(?:[-_:\s].*)?$/i;
 
 function isRateLimitEnvTruthy(raw: string | undefined): boolean {
   if (!raw) return false;
@@ -2741,7 +2844,8 @@ function isRateLimitEnvTruthy(raw: string | undefined): boolean {
   return v === "1" || v === "true" || v === "yes" || v === "on";
 }
 
-function isHostedProductionRateLimitEnv(env: NodeJS.ProcessEnv): boolean {
+function isHostedRateLimitEnv(env: NodeJS.ProcessEnv): boolean {
+  if (isRateLimitEnvTruthy(env.CLAWQL_MANAGED_MULTI_TENANT)) return true;
   const isProd = (env.NODE_ENV ?? "").trim().toLowerCase() === "production";
   if (!isProd) return false;
   return (
@@ -2752,25 +2856,35 @@ function isHostedProductionRateLimitEnv(env: NodeJS.ProcessEnv): boolean {
 }
 
 /**
- * Resolve the server HMAC secret used to hash sensitive rate-limit bucket keys
- * (emails, IPs, and `(email, IP)` pairs) before storage in `clawql_rate_limits`.
- * Fails closed in hosted production when no server secret is configured.
+ * Resolve the dedicated server HMAC secret (`CLAWQL_RATE_LIMIT_HMAC_SECRET`) used
+ * to hash sensitive rate-limit bucket keys (emails, IPs, and `(email, IP)` pairs)
+ * before storage in `clawql_rate_limits`.
+ *
+ * In hosted mode (`CLAWQL_MANAGED_MULTI_TENANT=1` or hosted production), ONLY
+ * `CLAWQL_RATE_LIMIT_HMAC_SECRET` is accepted (minimum 32 chars, non-placeholder) —
+ * connection secrets, session secrets, and Supabase JWT secrets are NEVER reused.
  */
 export function resolveRateLimitHmacSecret(env: NodeJS.ProcessEnv = process.env): string {
-  const secret =
-    env.CLAWQL_RATE_LIMIT_HMAC_SECRET?.trim() ||
-    env.CLAWQL_SECRET_RATE_LIMIT_HMAC_SECRET?.trim() ||
-    env.CLAWQL_CONNECTION_SECRETS_KEY?.trim() ||
-    env.CLAWQL_SECRET_CONNECTION_SECRETS_KEY?.trim() ||
-    env.CLAWQL_SESSION_SECRET?.trim() ||
-    env.CLAWQL_SUPABASE_JWT_SECRET?.trim();
-  if (secret) return secret;
-  if (isHostedProductionRateLimitEnv(env)) {
-    throw new Error(
-      "CLAWQL_RATE_LIMIT_HMAC_SECRET (or CLAWQL_CONNECTION_SECRETS_KEY / CLAWQL_SESSION_SECRET) is required in hosted production for keyed HMAC rate-limit bucket keys"
-    );
+  const secret = env.CLAWQL_RATE_LIMIT_HMAC_SECRET?.trim() ?? "";
+  if (isHostedRateLimitEnv(env)) {
+    if (!secret) {
+      throw new Error(
+        "CLAWQL_RATE_LIMIT_HMAC_SECRET is required in hosted mode for keyed HMAC rate-limit bucket keys (never reuse CLAWQL_CONNECTION_SECRETS_KEY, CLAWQL_SESSION_SECRET, or CLAWQL_SUPABASE_JWT_SECRET)"
+      );
+    }
+    if (secret.length < MIN_RATE_LIMIT_HMAC_SECRET_LENGTH) {
+      throw new Error(
+        `CLAWQL_RATE_LIMIT_HMAC_SECRET must be at least ${MIN_RATE_LIMIT_HMAC_SECRET_LENGTH} characters in hosted mode`
+      );
+    }
+    if (PLACEHOLDER_HMAC_SECRET_RE.test(secret)) {
+      throw new Error(
+        "CLAWQL_RATE_LIMIT_HMAC_SECRET must not be a placeholder value in hosted mode"
+      );
+    }
+    return secret;
   }
-  return DEV_FALLBACK_RATE_LIMIT_HMAC_SECRET;
+  return secret || DEV_FALLBACK_RATE_LIMIT_HMAC_SECRET;
 }
 
 /**

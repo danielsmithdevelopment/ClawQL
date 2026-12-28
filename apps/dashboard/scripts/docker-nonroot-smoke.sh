@@ -133,6 +133,7 @@ docker run -d --name "$NAME" -p "${HOST_PORT}:3040" \
   -e CLAWQL_MANAGED_MULTI_TENANT=1 \
   -e CLAWQL_CONSOLE_ORIGIN="http://127.0.0.1:${HOST_PORT}" \
   -e CLAWQL_PASSKEY_RP_ID=localhost \
+  -e CLAWQL_RATE_LIMIT_HMAC_SECRET="t21d-docker-smoke-hmac-secret-0123456789abcdef" \
   -e CLAWQL_ERASURE_TOMBSTONES_PATH=/tmp/clawql-t21d-erasure-tombstones.json \
   -e CLAWQL_SUPABASE_URL="http://host.docker.internal:${STUB_PORT}" \
   -e CLAWQL_SUPABASE_ANON_KEY="$ANON_KEY" \

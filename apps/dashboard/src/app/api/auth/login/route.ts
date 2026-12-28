@@ -1,3 +1,4 @@
+import { recordHttpRequestMetric, recordSignInMetric } from "clawql-api";
 import {
   checkPasswordLoginProtectionEffect,
   clearPasswordLoginFailuresEffect,
@@ -27,6 +28,7 @@ import { requireManagedOrgSession } from "@/lib/api-auth";
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
+  const startMs = performance.now();
   if (!isManagedConsole()) {
     return NextResponse.json({ error: "Managed console only" }, { status: 404 });
   }
@@ -42,6 +44,14 @@ export async function POST(req: Request) {
   const email = (body.email?.trim() ?? "").toLowerCase();
   const password = body.password ?? "";
   if (!email || !password) {
+    recordSignInMetric({ method: "password", outcome: "invalid_credentials" });
+    recordHttpRequestMetric({
+      service: "console",
+      route: "/api/auth/login",
+      method: "POST",
+      statusCode: 400,
+      durationMs: performance.now() - startMs,
+    });
     return NextResponse.json({ error: "Email and password are required" }, { status: 400 });
   }
 
@@ -55,7 +65,17 @@ export async function POST(req: Request) {
     route: "auth-login",
     userId: clientIp ? `pair:${email}|${clientIp}` : undefined,
   });
-  if (limited) return limited;
+  if (limited) {
+    recordSignInMetric({ method: "password", outcome: "rate_limited" });
+    recordHttpRequestMetric({
+      service: "console",
+      route: "/api/auth/login",
+      method: "POST",
+      statusCode: 429,
+      durationMs: performance.now() - startMs,
+    });
+    return limited;
+  }
 
   const protection = await Effect.runPromise(
     checkPasswordLoginProtectionEffect({ email, clientIp }).pipe(
@@ -66,6 +86,14 @@ export async function POST(req: Request) {
     )
   );
   if (!protection.ok) {
+    recordSignInMetric({ method: "password", outcome: "rate_limited" });
+    recordHttpRequestMetric({
+      service: "console",
+      route: "/api/auth/login",
+      method: "POST",
+      statusCode: 429,
+      durationMs: performance.now() - startMs,
+    });
     return rateLimitedResponse("auth-login", protection.retryAfterSec);
   }
   if (protection.slowdownMs > 0) {
@@ -91,12 +119,30 @@ export async function POST(req: Request) {
     if (result.invalidCredentials) {
       await Effect.runPromise(recordPasswordLoginFailureEffect({ email, clientIp }));
     }
-    const httpStatus =
-      result.status === undefined || result.status >= 500 ? 503 : 401;
+    const httpStatus = result.status === undefined || result.status >= 500 ? 503 : 401;
+    recordSignInMetric({
+      method: "password",
+      outcome: httpStatus === 503 ? "unavailable" : "invalid_credentials",
+    });
+    recordHttpRequestMetric({
+      service: "console",
+      route: "/api/auth/login",
+      method: "POST",
+      statusCode: httpStatus,
+      durationMs: performance.now() - startMs,
+    });
     return NextResponse.json({ error: result.error }, { status: httpStatus });
   }
 
   await Effect.runPromise(clearPasswordLoginFailuresEffect({ email, clientIp }));
+  recordSignInMetric({ method: "password", outcome: "ok" });
+  recordHttpRequestMetric({
+    service: "console",
+    route: "/api/auth/login",
+    method: "POST",
+    statusCode: 200,
+    durationMs: performance.now() - startMs,
+  });
 
   const tokens = result.tokens;
   const lifetime = accessTokenLifetimeFromJwt(tokens.accessToken);
@@ -120,7 +166,7 @@ export async function POST(req: Request) {
   const auth = await requireManagedOrgSession(sessionReq);
   if (auth.ok) {
     const loaded = await Effect.runPromise(
-      loadOrInitConsoleSessionsEffect({ session: auth.session, req: sessionReq }),
+      loadOrInitConsoleSessionsEffect({ session: auth.session, req: sessionReq })
     );
     applyDeviceSessionCookie(res.cookies, loaded.currentId);
   }

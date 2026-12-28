@@ -5,6 +5,7 @@ Single-page, ordered launch checklist for **Ontologiql** (`ontologiql.com`, `clo
 ## Non-negotiable guardrails
 
 - **NATS:** Hosted gateway startup needs NATS over TLS. Set `NATS_URL` or `CLAWQL_NATS_URL` to a `tls://` or `wss://` address, and set NATS credentials with `CLAWQL_NATS_USER` and `CLAWQL_NATS_PASS`, or `CLAWQL_NATS_TOKEN`, or `CLAWQL_NATS_CREDS_FILE`. Do **not** set `CLAWQL_NATS_ALLOW_INSECURE` on a hosted deployment. That flag is only for the local journey and compose stacks, which use a local `nats://` server with no login.
+- **Rate-limit HMAC secret:** Both staging and production console deployments require a dedicated >=32-character `CLAWQL_RATE_LIMIT_HMAC_SECRET` injected via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, never plaintext and never reused from `CLAWQL_CONNECTION_SECRETS_KEY`, `CLAWQL_SESSION_SECRET`, or `CLAWQL_SUPABASE_JWT_SECRET`). Helm refuses to render and the console refuses to boot if it is missing.
 - **Zero customer data in staging:** Staging uses its own Postgres, Vault, Supabase staging project, NATS TLS credentials, RWX PVCs, and Stripe test mode (`manifests/charts/clawql-mcp/values-managed-staging.yaml`). Never copy production customer data into staging.
 - **Production approval:** Only Daniel approves the protected `production` GitHub Environment and runs live Stripe setup (`--live`).
 - **Additive database changes:** Schema migrations must be additive only so rolling back to the previous immutable image digest works without restoring the database.
@@ -294,6 +295,6 @@ bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
   --rollback "${DNS_SNAPSHOT}"
 ```
 
-**Expected healthy output:** Deletes newly created DNS records by exact ID, restores modified/deleted DNS records (including multi-record sets sharing the same name), and restores the snapshotted Cloudflare rulesets and TLS/SSL settings across `ontologiql.com` and `clawql.com`, ending with `Rollback complete`.
+**Expected healthy output:** Reverts only what this script changed (deletes created DNS records by exact ID, restores DNS records modified/deleted by this script, restores managed rulesets and modified TLS/SSL settings across `ontologiql.com` and `clawql.com`) and lists any unrelated external DNS differences without touching them, ending with `Rollback complete`.
 
 3. Expect propagation within one TTL window (5 minutes for DNS-only `ttl=300`, near-immediate for proxied records) and verify traffic resolves back to the previous target before closing the incident.

@@ -22,6 +22,7 @@ import {
   listManagedDocumentsEffect,
 } from "@/lib/managed/live/documents";
 import { getMemoryConsoleUploadMaxBytes } from "@/lib/managed/live/memory-upload";
+import { refuseCrossOrgRequestParam } from "@/lib/managed/org-scope";
 import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
@@ -38,6 +39,13 @@ export async function GET(req: Request) {
   if (denied) return denied;
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
+
+  const crossOrg = refuseCrossOrgRequestParam({
+    req,
+    trustedOrgId: auth.session.orgId,
+    surface: "documents",
+  });
+  if (crossOrg) return crossOrg;
 
   const url = new URL(req.url);
   const query = url.searchParams.get("q") ?? undefined;

@@ -55,12 +55,24 @@ dashboard:
     stateSystemDatabaseUrlExistingSecret:
       name: ""
       key: stateSystemDatabaseUrl
+    # Postgres connection budget (T31):
+    #   (console_replicas × 2 pools × statePgPoolMax)
+    #   + (gateway_replicas × 2 pools × gatewayStatePgPoolMax)
+    #   + backup/migration/admin headroom <= Postgres max_connections
+    # With 2 consoles (16) + 2 gateways (8): (2×2×16) + (2×2×8) = 64 + 32 = 96 connections,
+    # leaving 24–54 connections of headroom on a 120–150 max_connections managed Postgres.
+    statePgPoolMax: 16
+    gatewayStatePgPoolMax: 8
     supabaseAnonKeyExistingSecret:
       name: ""
       key: supabaseAnonKey
     supabaseJwtSecretExistingSecret:
       name: ""
       key: supabaseJwtSecret
+    # Dedicated >=32-char secret for keyed HMAC auth/failed-login rate-limit bucket keys.
+    rateLimitHmacSecretExistingSecret:
+      name: ""
+      key: rateLimitHmacSecret
     webPushExistingSecret:
       name: ""
       publicKey: publicKey
@@ -102,6 +114,12 @@ gatewayVault:
     enabled: true
     role: clawql-gateway
     mount: kubernetes
+# T31: Hosted mode fails closed on /api/metrics and /metrics unless
+# CLAWQL_METRICS_TOKEN is injected from this Secret and referenced by ServiceMonitor.
+metrics:
+  tokenExistingSecret:
+    name: ""
+    key: metricsToken
 # Operator backup & disaster recovery policy (T32 — provisioned outside Helm;
 # see docs/deployment/restore-drill.md for full runbook and verification):
 #   - Postgres (clawql_state + clawql_audit_chain): continuous 14-day PITR +

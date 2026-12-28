@@ -11,6 +11,8 @@ export type PaymentEventKind =
   | "STRIPE_SUBSCRIPTION_PAST_DUE"
   | "STRIPE_DUNNING_RECOVERED"
   | "STRIPE_METER_REPORTED"
+  | "STRIPE_WEBHOOK_RETRIED"
+  | "STRIPE_WEBHOOK_DISMISSED"
   | "X402_PAYMENT_RECEIVED"
   | "X402_PAYMENT_FAILED"
   | "ENTITLEMENT_LIMIT_REACHED"
@@ -338,6 +340,46 @@ export function buildStripeMeterReportedEntry(input: {
       provider: "stripe",
       tenant_id: input.tenantId,
       resource: input.eventName,
+    },
+  });
+}
+
+export function buildStripeWebhookRetriedEntry(input: {
+  tenantId: string;
+  eventId: string;
+  eventType: string;
+  operator: string;
+  correlationId?: string;
+}): PaymentWormEntry {
+  return buildPaymentWormEntry({
+    eventKind: "STRIPE_WEBHOOK_RETRIED",
+    summary: `Operator ${input.operator} retried Stripe webhook ${input.eventId} (${input.eventType})`,
+    correlationId: input.correlationId ?? input.eventId,
+    payload: {
+      provider: "stripe",
+      tenant_id: input.tenantId,
+      resource: input.eventId,
+      reason: `operator=${input.operator} action=retry event_type=${input.eventType}`,
+    },
+  });
+}
+
+export function buildStripeWebhookDismissedEntry(input: {
+  tenantId: string;
+  eventId: string;
+  operator: string;
+  reason: string;
+  correlationId?: string;
+}): PaymentWormEntry {
+  return buildPaymentWormEntry({
+    eventKind: "STRIPE_WEBHOOK_DISMISSED",
+    summary: `Operator ${input.operator} dismissed stuck Stripe webhook ${input.eventId}: ${input.reason}`,
+    correlationId: input.correlationId ?? input.eventId,
+    payload: {
+      provider: "stripe",
+      tenant_id: input.tenantId,
+      resource: input.eventId,
+      reason: `operator=${input.operator} action=dismiss reason=${input.reason}`,
     },
   });
 }

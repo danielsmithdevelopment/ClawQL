@@ -48,10 +48,18 @@ import {
 import { type ClawqlOptionalToolFlags } from "clawql-api";
 import { resolvePluginCompositionFlags } from "../composition/resolve-plugin-flags.js";
 import { getNativeProtocolMetricsSnapshot, nativeProtocolMetricsEnabled } from "clawql-api";
-import { httpMetricsEnabledForHttp, renderPrometheusMetrics } from "clawql-api";
+import {
+  httpMetricsEnabledForHttp,
+  recordCrossOrgRefusalMetric,
+  recordHttpRequestMetric,
+  refreshOperationalMetricsFromEnvEffect,
+  renderPrometheusMetrics,
+  verifyMetricsScrapeAuth,
+} from "clawql-api";
 import { maybeVerifyReleaseManifestAtStartup } from "../host/release-manifest-startup.js";
 import { createWebhookRateLimiter } from "./webhooks/webhook-rate-limit.js";
 import { createMcpOAuthRateLimiter } from "./mcp-oauth-rate-limit.js";
+import rateLimit from "express-rate-limit";
 import {
   resolveAtrClaimsFromHeadersEffect,
   warnIfMcpOAuthAuditDisabled,
@@ -350,6 +358,19 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
   app.use(applySecurityHeadersMiddleware);
   app.use(applyCorsIfConfigured);
+  app.use((req, res, next) => {
+    const startMs = performance.now();
+    res.once("finish", () => {
+      recordHttpRequestMetric({
+        service: "gateway",
+        route: req.path || "/other",
+        method: req.method,
+        statusCode: res.statusCode,
+        durationMs: performance.now() - startMs,
+      });
+    });
+    next();
+  });
 
   app.use("/oauth/token", express.urlencoded({ extended: false }));
   app.use("/oauth/revoke", express.urlencoded({ extended: false }));
@@ -546,6 +567,24 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         res.status(401).json({ error: result.error });
         return;
       }
+      const trustedOrg = result.claims.orgId?.trim() || result.claims.tenantId?.trim() || "";
+      if (trustedOrg) {
+        const claimedOrg =
+          (typeof req.headers["x-clawql-org-id"] === "string"
+            ? req.headers["x-clawql-org-id"].trim()
+            : "") ||
+          (typeof req.headers["x-clawql-tenant-id"] === "string"
+            ? req.headers["x-clawql-tenant-id"].trim()
+            : "") ||
+          (typeof req.query?.orgId === "string" ? req.query.orgId.trim() : "");
+        if (claimedOrg && claimedOrg !== trustedOrg) {
+          recordCrossOrgRefusalMetric("gateway");
+          res
+            .status(403)
+            .json({ error: "Cross-organization access refused", code: "org_mismatch" });
+          return;
+        }
+      }
       (req as import("express").Request & { clawqlClaims?: typeof result.claims }).clawqlClaims =
         result.claims;
       next();
@@ -583,8 +622,27 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   }
 
   if (httpMetricsEnabledForHttp()) {
-    app.get("/metrics", async (_req, res) => {
+    const metricsRateLimitPerMin = (() => {
+      const parsed = Number.parseInt(process.env.CLAWQL_METRICS_RATE_LIMIT_PER_MIN ?? "120", 10);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 120;
+    })();
+    const metricsRateLimiter = rateLimit({
+      windowMs: 60_000,
+      max: metricsRateLimitPerMin,
+      standardHeaders: true,
+      legacyHeaders: false,
+      handler: (_req, res) => {
+        res.status(429).json({ error: "rate limit exceeded" });
+      },
+    });
+    app.get("/metrics", metricsRateLimiter, async (req, res) => {
+      const scrapeAuth = verifyMetricsScrapeAuth(req.headers.authorization, process.env);
+      if (!scrapeAuth.ok) {
+        res.status(scrapeAuth.status).json({ error: scrapeAuth.error });
+        return;
+      }
       try {
+        await Effect.runPromise(refreshOperationalMetricsFromEnvEffect(process.env));
         const { body, contentType } = await renderPrometheusMetrics();
         res.setHeader("Content-Type", contentType);
         res.status(200).send(body);

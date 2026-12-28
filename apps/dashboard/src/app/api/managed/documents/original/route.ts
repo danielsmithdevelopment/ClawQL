@@ -5,6 +5,7 @@
  * `canReadNote` visibility on the linked note. Sends `Content-Disposition` and
  * `X-Content-Type-Options: nosniff` and never renders uploaded HTML/SVG.
  */
+import { recordCrossOrgRefusalMetric } from "clawql-api";
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
@@ -14,6 +15,7 @@ import {
   resolveReadableOriginalDocumentEffect,
   resolveReadableScanPageImageEffect,
 } from "@/lib/managed/live/memory-upload";
+import { refuseCrossOrgRequestParam } from "@/lib/managed/org-scope";
 
 export const runtime = "nodejs";
 
@@ -24,11 +26,26 @@ export async function GET(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
+  const crossOrg = refuseCrossOrgRequestParam({
+    req,
+    trustedOrgId: auth.session.orgId,
+    surface: "documents",
+  });
+  if (crossOrg) return crossOrg;
+
   const url = new URL(req.url);
   const notePath = url.searchParams.get("notePath")?.trim() || null;
   const uploadId = url.searchParams.get("uploadId")?.trim() || null;
   const download = url.searchParams.get("download") === "1";
   const pageImageRaw = url.searchParams.get("pageImage")?.trim();
+
+  if (notePath) {
+    const orgPrefixMatch = /^\/?orgs\/([^/]+)\//.exec(notePath);
+    if (orgPrefixMatch?.[1] && orgPrefixMatch[1] !== auth.session.orgId.trim()) {
+      recordCrossOrgRefusalMetric("documents");
+      return NextResponse.json({ error: "Document not found" }, { status: 404 });
+    }
+  }
 
   if (!notePath && !uploadId) {
     return NextResponse.json({ error: "notePath or uploadId is required" }, { status: 400 });

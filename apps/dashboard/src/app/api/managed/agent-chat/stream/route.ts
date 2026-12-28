@@ -116,29 +116,38 @@ export async function GET(req: Request) {
         controller.enqueue(encoder.encode(chunk));
       };
       let previous: ThreadSnapshot | null = null;
+      let initialSession: typeof loaded | null = loaded;
       const readSnapshot = async (): Promise<ThreadSnapshot | null> => {
-        const loadedSession = await Effect.runPromise(
-          getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId })
-        );
-        if (!loadedSession || loadedSession.deletedAt) return null;
-        const access = await Effect.runPromiseExit(
-          assertCanAccessAgentChatSessionEffect({
-            session: loadedSession,
-            orgId: auth.session.orgId,
-            actorUserId: auth.session.userId,
-            isAdmin: sessionIsAdmin(auth.session),
-          })
-        );
-        if (access._tag === "Failure") return null;
-        const session = await Effect.runPromise(
-          expireRunnerCommandsForSessionEffect({
-            orgId: auth.session.orgId,
-            session: loadedSession,
-          })
-        ).catch(() => loadedSession);
-        const partial = await Effect.runPromise(
-          readAgentChatPartialEffect({ orgId: auth.session.orgId, sessionId })
-        );
+        let loadedSession = initialSession;
+        initialSession = null;
+        if (!loadedSession) {
+          loadedSession = await Effect.runPromise(
+            getAgentChatSessionEffect({ id: sessionId, orgId: auth.session.orgId })
+          );
+          if (!loadedSession || loadedSession.deletedAt) return null;
+          const access = await Effect.runPromiseExit(
+            assertCanAccessAgentChatSessionEffect({
+              session: loadedSession,
+              orgId: auth.session.orgId,
+              actorUserId: auth.session.userId,
+              isAdmin: sessionIsAdmin(auth.session),
+            })
+          );
+          if (access._tag === "Failure") return null;
+        }
+        const isActiveTurn =
+          loadedSession.status === "working" || loadedSession.status === "waiting_approval";
+        const [session, partial] = await Promise.all([
+          isActiveTurn
+            ? Effect.runPromise(
+                expireRunnerCommandsForSessionEffect({
+                  orgId: auth.session.orgId,
+                  session: loadedSession,
+                })
+              ).catch(() => loadedSession!)
+            : Promise.resolve(loadedSession),
+          Effect.runPromise(readAgentChatPartialEffect({ orgId: auth.session.orgId, sessionId })),
+        ]);
         return {
           status: session.status ?? null,
           reason: session.reason ?? null,

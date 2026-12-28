@@ -62,12 +62,19 @@ dashboard:
     stateSystemDatabaseUrlExistingSecret:
       name: ""
       key: stateSystemDatabaseUrl
+    # Staging Postgres connection budget parity with values-managed-production.yaml (T31):
+    statePgPoolMax: 16
+    gatewayStatePgPoolMax: 8
     supabaseAnonKeyExistingSecret:
       name: ""
       key: supabaseAnonKey
     supabaseJwtSecretExistingSecret:
       name: ""
       key: supabaseJwtSecret
+    # Dedicated staging >=32-char secret for keyed HMAC auth/failed-login rate-limit bucket keys.
+    rateLimitHmacSecretExistingSecret:
+      name: ""
+      key: rateLimitHmacSecret
     webPushExistingSecret:
       name: ""
       publicKey: publicKey
@@ -107,6 +114,11 @@ gatewayVault:
     enabled: true
     role: clawql-gateway-staging
     mount: kubernetes
+# T31: Hosted staging parity — require CLAWQL_METRICS_TOKEN via secretKeyRef and ServiceMonitor.
+metrics:
+  tokenExistingSecret:
+    name: ""
+    key: metricsToken
 # Staging billing note:
 #   - CLAWQL_HOSTED_BILLING=1 is rendered by the managed profile.
 #   - Inject Stripe TEST mode keys (sk_test_... / staging whsec_...) via

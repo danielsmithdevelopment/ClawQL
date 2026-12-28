@@ -146,8 +146,13 @@ export async function middleware(request: NextRequest) {
     if (pathname.startsWith("/api/e2e/")) {
       return NextResponse.next({ request: { headers: sanitizedRequestHeaders(request) } });
     }
-    // Liveness for probes / desktop waitForHttp — no secrets.
-    if (pathname === "/api/k8s/health" || pathname === "/api/runtime/dashboard") {
+    // Liveness & Prometheus scrape for probes / desktop waitForHttp — no secrets.
+    if (
+      pathname === "/api/k8s/health" ||
+      pathname === "/api/runtime/dashboard" ||
+      pathname === "/api/metrics" ||
+      pathname === "/api/status"
+    ) {
       return NextResponse.next({ request: { headers: sanitizedRequestHeaders(request) } });
     }
 
