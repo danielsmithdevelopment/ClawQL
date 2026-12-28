@@ -8,6 +8,7 @@ import {
   scrubUnknownWithEnvSecretsSync,
 } from "clawql-api";
 import { runMcpProxyBeforeCallTool } from "../composition/clawql-api-adapters.js";
+import { processWormEnabledFromEnv } from "../composition/worm-enabled.js";
 import { recordMcpToolCallAudit, type McpToolAuditOutcome } from "./mcp-tool-audit.js";
 import { wrapMcpToolHandler } from "../observability/otel-tracing.js";
 import {
@@ -140,13 +141,9 @@ async function auditWrappedTool(
   await recordMcpToolCallAudit({ toolName, args, outcome, result, errorMessage });
 }
 
-function processWormEnvLikelyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.CLAWQL_WORM_ENABLED?.trim() === "1";
-}
-
 function appendMcpToolAttemptEffect(toolName: string, args: unknown): Effect.Effect<void> {
   if (
-    !processWormEnvLikelyEnabled() ||
+    !processWormEnabledFromEnv() ||
     WORM_AUDIT_SKIP_TOOLS.has(toolName) ||
     toolName === "execute"
   ) {
@@ -169,7 +166,7 @@ function appendMcpToolResultEffect(
   detail?: string
 ): Effect.Effect<void> {
   if (
-    !processWormEnvLikelyEnabled() ||
+    !processWormEnabledFromEnv() ||
     WORM_AUDIT_SKIP_TOOLS.has(toolName) ||
     toolName === "execute"
   ) {
@@ -201,7 +198,7 @@ function looksLikePaymentToolResultError(err: unknown): err is PaymentToolResult
 
 /**
  * Wrap MCP tool handlers with mcp-proxy pipeline hooks (Panguard, x402, …),
- * durable WORM audit (when CLAWQL_WORM_ENABLED), ephemeral ring audit, and OTEL spans.
+ * durable WORM audit (unless CLAWQL_WORM_ENABLED=0), ephemeral ring audit, and OTEL spans.
  *
  * Heavy packages (payments, observability, audit append) load only on the paths that need them
  * so equal-arm / Core-only compositions keep a smaller cold RSS (§11.1).

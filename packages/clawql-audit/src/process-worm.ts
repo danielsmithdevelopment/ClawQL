@@ -90,13 +90,42 @@ export function getProcessWormBackendStatus(): WormBackendStatus | null {
   return backendStatus;
 }
 
-/** Fill sessionId / agentName when callers omit them. */
+/** Who the current request belongs to, from verified claims. */
+export type ProcessWormCaller = { readonly orgId?: string; readonly actor?: string };
+
+let resolveCaller: (() => ProcessWormCaller | undefined) | undefined;
+
+/**
+ * Let the host say whose request is running. Tool-call entries carry no org of
+ * their own, and a hosted trail refuses entries it cannot encrypt for one org.
+ */
+export function setProcessWormCallerResolver(
+  resolver: (() => ProcessWormCaller | undefined) | undefined
+): void {
+  resolveCaller = resolver;
+}
+
+/** Fill sessionId / agentName, and the caller's org and actor, when callers omit them. */
 export const withProcessWormDefaults = (input: WORMAppendInput): Effect.Effect<WORMAppendInput> =>
-  Effect.sync(() => ({
-    ...input,
-    sessionId: input.sessionId || defaultSession,
-    agentName: input.agentName ?? defaultAgent,
-  }));
+  Effect.sync(() => {
+    const caller = resolveCaller?.();
+    const orgId = input.metadata?.orgId ?? caller?.orgId;
+    const actor = input.metadata?.actor ?? caller?.actor;
+    return {
+      ...input,
+      sessionId: input.sessionId || defaultSession,
+      agentName: input.agentName ?? defaultAgent,
+      ...(orgId || actor
+        ? {
+            metadata: {
+              ...input.metadata,
+              ...(orgId ? { orgId } : {}),
+              ...(actor ? { actor } : {}),
+            },
+          }
+        : {}),
+    };
+  });
 
 /**
  * Boot the process trail from env (idempotent). Returns null when disabled / failed.
