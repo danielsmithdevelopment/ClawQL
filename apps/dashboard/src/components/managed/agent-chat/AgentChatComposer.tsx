@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronDownIcon, PaperclipIcon, XIcon } from "lucide-react";
 
 import {
@@ -164,12 +164,36 @@ export function AgentChatComposer() {
     onRemoveAttachment,
   } = useAgentChatPageModel();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerFormRef = useRef<HTMLFormElement | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [keyboardInsetPx, setKeyboardInsetPx] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const updateInset = () => {
+      const overlap = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+      setKeyboardInsetPx(overlap > 80 ? overlap : 0);
+    };
+    updateInset();
+    vv.addEventListener("resize", updateInset);
+    vv.addEventListener("scroll", updateInset);
+    return () => {
+      vv.removeEventListener("resize", updateInset);
+      vv.removeEventListener("scroll", updateInset);
+    };
+  }, []);
 
   return (
     <form
+      ref={composerFormRef}
+      style={
+        keyboardInsetPx > 0
+          ? { paddingBottom: `calc(0.75rem + ${keyboardInsetPx}px)` }
+          : { paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }
+      }
       className={cn(
-        "min-w-0 overflow-x-hidden border-t p-3 transition-colors",
+        "min-w-0 shrink-0 overflow-x-hidden border-t bg-card p-3 transition-colors",
         dragActive ? "bg-amber-50/70" : null
       )}
       data-testid="agent-chat-composer-dropzone"
@@ -237,7 +261,7 @@ export function AgentChatComposer() {
                 <button
                   type="button"
                   aria-label={`Remove ${att.filename}`}
-                  className="text-muted-foreground hover:text-foreground"
+                  className="inline-flex min-h-11 min-w-11 items-center justify-center text-muted-foreground hover:text-foreground"
                   onClick={() => onRemoveAttachment(att.id)}
                 >
                   <XIcon className="h-3.5 w-3.5" />
@@ -282,10 +306,10 @@ export function AgentChatComposer() {
             className="mb-2 flex flex-wrap items-end gap-2 px-0.5"
             data-testid="agent-chat-computer-picker"
           >
-            <label className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
+            <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground sm:min-w-[12rem]">
               Computer
               <select
-                className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                className="min-h-11 rounded-md border border-input bg-background px-2 text-sm text-foreground"
                 data-testid="agent-chat-computer"
                 value={runnerId}
                 onChange={(event) => {
@@ -304,10 +328,10 @@ export function AgentChatComposer() {
                   ))}
               </select>
             </label>
-            <label className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs text-muted-foreground">
+            <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground sm:min-w-[12rem]">
               Project
               <select
-                className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                className="min-h-11 rounded-md border border-input bg-background px-2 text-sm text-foreground"
                 data-testid="agent-chat-project"
                 value={projectId}
                 onChange={(event) => setProjectId(event.target.value)}
@@ -338,7 +362,7 @@ export function AgentChatComposer() {
             data-testid="agent-chat-repository-picker"
           >
             <label
-              className="flex min-w-[12rem] flex-1 flex-col gap-1 text-xs text-muted-foreground"
+              className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted-foreground sm:min-w-[12rem]"
               htmlFor="agent-chat-repo"
             >
               Repository
@@ -346,7 +370,7 @@ export function AgentChatComposer() {
                 id="agent-chat-repo"
                 data-testid="agent-chat-repo"
                 list="agent-chat-repo-choices"
-                className="h-8 rounded-md border border-input bg-background px-2 text-sm text-foreground"
+                className="min-h-11 rounded-md border border-input bg-background px-2 text-sm text-foreground"
                 value={repoFullName}
                 onChange={(event) => {
                   const value = event.target.value;
@@ -434,6 +458,11 @@ export function AgentChatComposer() {
           data-testid="agent-chat-composer"
           className="mx-3 mb-1 min-h-20 w-[calc(100%-1.5rem)] rounded-md border border-input bg-background px-3 text-sm text-foreground shadow-none"
           value={draft}
+          onFocus={() => {
+            window.setTimeout(() => {
+              composerFormRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            }, 150);
+          }}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
@@ -621,7 +650,7 @@ export function AgentChatComposer() {
               variant="default"
               size="sm"
               disabled={draft.trim().length === 0 || !canSend || !attachmentsReady}
-              className="h-8 max-w-full px-3 font-medium"
+              className="min-h-11 max-w-full px-3 font-medium"
               data-testid="agent-chat-send"
             >
               <span className="truncate">
@@ -672,7 +701,7 @@ export function AgentChatComposer() {
           {selectedProvider.credentialSource === "org_vault"
             ? "Credentials: org vault"
             : selectedProvider.credentialSource === "host_env"
-              ? "Credentials: using host credentials"
+              ? "Credentials: using server credentials"
               : (selectedProvider.reason ??
                 "This agent uses its own login on this server. Sign in with that agent login if a turn asks for authentication.")}
         </p>

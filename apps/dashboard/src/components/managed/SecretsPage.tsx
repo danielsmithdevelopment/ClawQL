@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { Button } from "@/components/ui/button";
 import {
@@ -50,8 +55,10 @@ export function SecretsPage() {
     "openaiApiKey",
   );
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(admin);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const applyStatus = useCallback((next: SecretsManagerStatus) => {
     setStatus(next);
@@ -59,22 +66,38 @@ export function SecretsPage() {
     if (next.endpoint) setEndpoint(next.endpoint);
   }, []);
 
+  const reloadStatus = useCallback(() => {
+    if (!admin) return;
+    setLoading(true);
+    setError(null);
+    setReloadTick((n) => n + 1);
+  }, [admin]);
+
   useEffect(() => {
     if (!admin) return;
     let cancelled = false;
     void fetchManagedSecretsStatus()
       .then((next) => {
-        if (cancelled) return;
-        applyStatus(next);
+        if (!cancelled) applyStatus(next);
       })
       .catch((cause: unknown) => {
-        if (cancelled) return;
-        setError(cause instanceof Error ? cause.message : String(cause));
+        if (!cancelled) {
+          setError(
+            formatActionableError(
+              "Could not load secrets manager status.",
+              cause,
+              "Check your connection and try again."
+            )
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [admin, applyStatus]);
+  }, [admin, applyStatus, reloadTick]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -101,20 +124,23 @@ export function SecretsPage() {
         </p>
       ) : (
         <div className="space-y-6" data-testid="secrets-page">
+          {loading ? (
+            <PageLoadingState label="Loading secrets manager status…" testId="secrets-loading" />
+          ) : null}
           <p className="text-sm text-slate-500">
             This page talks to the HTTP endpoint you configure with a token stored in the org
             vault. It does not read the local 1Password app, keychains, or other application
-            credential files. A successful import writes the org vault only. It does not copy host
+            credential files. A successful import writes the org vault only. It does not copy server
             environment keys.
           </p>
 
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">Manager connection</h2>
             <p className="mt-1 text-sm text-slate-500">
-              Connect uses a Connect host URL. Service-account style uses a service-account token
-              against the same Connect-compatible HTTP API. The hostname is resolved and the request
-              connects to that address. Link-local and metadata addresses are refused. The token is
-              never shown again after save.
+              Connect uses a Connect server URL. Service-account style uses a service-account token
+              against the same Connect-compatible HTTP API. The server address is resolved and the
+              request connects directly to it. Link-local and metadata addresses are refused. The
+              token is never shown again after save.
             </p>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <label className="text-sm text-slate-800">
@@ -363,9 +389,13 @@ export function SecretsPage() {
             </p>
           ) : null}
           {error ? (
-            <p className="text-sm text-destructive" data-testid="secrets-error">
-              {error}
-            </p>
+            <PageErrorState
+              title="Secrets manager error"
+              detail={formatActionableError(error)}
+              nextStep="Check the endpoint URL, token, and network connection, then try again."
+              onRetry={reloadStatus}
+              testId="secrets-error"
+            />
           ) : null}
         </div>
       )}

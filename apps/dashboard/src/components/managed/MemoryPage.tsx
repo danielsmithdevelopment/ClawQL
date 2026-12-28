@@ -6,8 +6,14 @@ import { useSearchParams } from "next/navigation";
 import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { PdfSourceViewer } from "@/components/managed/PdfSourceViewer";
 import { TabBar } from "@/components/managed/TabBar";
+import { useDialogA11y } from "@/components/managed/use-dialog-a11y";
 import { Button } from "@/components/ui/button";
 import {
   eraseManagedMemoryNote,
@@ -53,6 +59,7 @@ export function MemoryPage() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const firstUploadModalRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>("explorer");
   const [query, setQuery] = useState(initialQ);
   const [results, setResults] = useState<ManagedMemoryResult[]>([]);
@@ -77,6 +84,11 @@ export function MemoryPage() {
   const [acceptAuditKept, setAcceptAuditKept] = useState(false);
   const [needsAdminChoice, setNeedsAdminChoice] = useState(false);
   const [showFirstUploadPolicy, setShowFirstUploadPolicy] = useState(false);
+  useDialogA11y({
+    open: showFirstUploadPolicy,
+    onClose: () => setShowFirstUploadPolicy(false),
+    containerRef: firstUploadModalRef,
+  });
   const [localOnlyBusyId, setLocalOnlyBusyId] = useState<string | null>(null);
   const [uploadVisibility, setUploadVisibility] = useState<"org" | "private">("org");
   const [adminPrivate, setAdminPrivate] = useState<{
@@ -102,36 +114,20 @@ export function MemoryPage() {
         }
         setCapMessage(res.capMessage ?? (res.capped ? "Showing first 500 notes" : null));
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         setResults([]);
         setSource("live");
         if (!preferredId) setSelectedId(null);
         setCapMessage(null);
+        setActionError(
+          formatActionableError(
+            "Could not load memory notes.",
+            err,
+            "Check your connection and try again."
+          )
+        );
       })
       .finally(() => setBusy(false));
-  };
-
-  const loadExactNote = (noteId: string) => {
-    setRequestedNoteId(noteId);
-    setNoteUnavailable(false);
-    void fetchManagedMemory({ id: noteId })
-      .then((res) => {
-        if (res.result) {
-          setDirectNote(res.result);
-          setSelectedId(res.result.id);
-          setNoteUnavailable(false);
-          setSource(res.source);
-        } else {
-          setDirectNote(null);
-          setSelectedId(null);
-          setNoteUnavailable(true);
-        }
-      })
-      .catch(() => {
-        setDirectNote(null);
-        setSelectedId(null);
-        setNoteUnavailable(true);
-      });
   };
 
   const loadUploads = () => {
@@ -165,22 +161,85 @@ export function MemoryPage() {
   };
 
   useEffect(() => {
-    loadExplorer(initialQ, initialNote || null);
+    let cancelled = false;
+    void fetchManagedMemory({ query: initialQ })
+      .then((res) => {
+        if (cancelled) return;
+        const rows = [...(res.results ?? [])];
+        setResults(rows);
+        setSource(res.source);
+        if (initialNote) {
+          const match = rows.some((row) => row.id === initialNote) ? initialNote : null;
+          if (match) {
+            setSelectedId(match);
+            setNoteUnavailable(false);
+          }
+        } else {
+          setSelectedId(rows[0]?.id ?? null);
+        }
+        setCapMessage(res.capMessage ?? (res.capped ? "Showing first 500 notes" : null));
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setResults([]);
+        setSource("live");
+        if (!initialNote) setSelectedId(null);
+        setCapMessage(null);
+        setActionError(
+          formatActionableError(
+            "Could not load memory notes.",
+            err,
+            "Check your connection and try again."
+          )
+        );
+      });
     if (initialNote) {
-      loadExactNote(initialNote);
+      const noteId = initialNote;
+      void fetchManagedMemory({ id: noteId })
+        .then((res) => {
+          if (cancelled) return;
+          if (res.result) {
+            setDirectNote(res.result);
+            setSelectedId(res.result.id);
+            setNoteUnavailable(false);
+            setSource(res.source);
+          } else {
+            setDirectNote(null);
+            setSelectedId(null);
+            setNoteUnavailable(true);
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setDirectNote(null);
+          setSelectedId(null);
+          setNoteUnavailable(true);
+        });
     }
     loadUploads();
     void fetchManagedDocumentDataPolicy()
       .then((bundle) => {
+        if (cancelled) return;
         if (bundle.policyLoadFailed) {
-          setActionError("Could not load the policy.");
+          setActionError(
+            "Could not load the document policy. Check your connection and reload the page to try again."
+          );
           setNeedsAdminChoice(false);
           return;
         }
         setNeedsAdminChoice(bundle.needsAdminChoice);
       })
-      .catch(() => setActionError("Could not load the policy."));
+      .catch(() => {
+        if (!cancelled) {
+          setActionError(
+            "Could not load the document policy. Check your connection and reload the page to try again."
+          );
+        }
+      });
     loadAdminPrivate();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- initial load only
   }, []);
 
@@ -315,12 +374,17 @@ export function MemoryPage() {
         </p>
       ) : null}
       {actionError ? (
-        <p
-          className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900"
-          data-testid="memory-action-error"
-        >
-          {actionError}
-        </p>
+        <PageErrorState
+          title="Memory request failed"
+          detail={formatActionableError(actionError)}
+          nextStep="Check your connection and try again."
+          onRetry={() => {
+            setActionError(null);
+            loadExplorer(query);
+            loadUploads();
+          }}
+          testId="memory-action-error"
+        />
       ) : null}
       {certificate ? (
         <div
@@ -351,7 +415,7 @@ export function MemoryPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search memory"
-              className="h-10 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm"
+              className="min-h-11 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 text-sm"
               aria-label="Search memory"
             />
             <Button type="button" disabled={busy} onClick={() => loadExplorer()}>
@@ -368,7 +432,9 @@ export function MemoryPage() {
             </p>
           ) : null}
 
-          {results.length === 0 && !selected && !noteUnavailable ? (
+          {source === "loading" && results.length === 0 ? (
+            <PageLoadingState label="Loading memory notes…" testId="memory-loading" />
+          ) : results.length === 0 && !selected && !noteUnavailable ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="memory-empty"
@@ -487,7 +553,6 @@ export function MemoryPage() {
                       <p className="mb-1 text-xs font-medium text-slate-600">
                         Scan page picture (Page {initialPage ?? 1})
                       </p>
-                      {/* eslint-disable-next-line @next/next/no-img-element -- authenticated org-scoped binary route */}
                       <img
                         src={`/api/managed/documents/original?notePath=${encodeURIComponent(selected.id)}&pageImage=${initialPage ?? 1}`}
                         alt={`Scanned source page ${initialPage ?? 1}`}
@@ -605,10 +670,20 @@ export function MemoryPage() {
       {showFirstUploadPolicy ? (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-4 sm:items-center"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="memory-first-upload-title"
           data-testid="memory-first-upload-policy"
         >
-          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-4 shadow-lg">
-            <h2 className="text-base font-semibold text-slate-900">
+          <div
+            ref={firstUploadModalRef}
+            tabIndex={-1}
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-4 shadow-lg outline-none"
+          >
+            <h2
+              id="memory-first-upload-title"
+              className="text-base font-semibold text-slate-900"
+            >
               Can cloud AI models read your documents?
             </h2>
             <p className="mt-1 text-sm text-slate-600">

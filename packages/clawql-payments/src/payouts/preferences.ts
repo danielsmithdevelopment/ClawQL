@@ -1,5 +1,5 @@
 import { Context, Data, Effect, Layer } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolvePayoutPreferencesPath } from "../config/paths.js";
 
 export type PayoutMethod = "bank" | "usdc";
@@ -17,19 +17,17 @@ type PrefFile = {
   creators: Record<string, CreatorPayoutPreference>;
 };
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<PrefFile> {
-  const path = resolvePayoutPreferencesPath(env);
-  const parsed = await readJsonObjectFile(path);
+function parsePrefFile(parsed: Record<string, unknown> | null, path: string): PrefFile {
   if (!parsed) return { creators: {} };
   if (!parsed.creators || typeof parsed.creators !== "object" || Array.isArray(parsed.creators)) {
     throw new Error(`corrupt payout preferences (expected creators object): ${path}`);
   }
-  return { creators: parsed.creators as PrefFile["creators"] };
+  return { creators: { ...(parsed.creators as PrefFile["creators"]) } };
 }
 
-async function saveFile(file: PrefFile, env: NodeJS.ProcessEnv): Promise<void> {
+async function loadFile(env: NodeJS.ProcessEnv): Promise<PrefFile> {
   const path = resolvePayoutPreferencesPath(env);
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+  return parsePrefFile(await readJsonObjectFile(path, env), path);
 }
 
 /** @deprecated Prefer PayoutPreferencesService.get — Promise façade retained for legacy callers. */
@@ -70,7 +68,6 @@ async function setCreatorPayoutPreferenceImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<CreatorPayoutPreference> {
-  const file = await loadFile(env);
   const pref: CreatorPayoutPreference = {
     creatorId: input.creatorId.trim(),
     method: input.method,
@@ -79,8 +76,16 @@ async function setCreatorPayoutPreferenceImpl(
     email: input.email?.trim() || undefined,
     updatedAt: new Date().toISOString(),
   };
-  file.creators[pref.creatorId] = pref;
-  await saveFile(file, env);
+  const path = resolvePayoutPreferencesPath(env);
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parsePrefFile(current, path);
+      file.creators[pref.creatorId] = pref;
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
   return pref;
 }
 

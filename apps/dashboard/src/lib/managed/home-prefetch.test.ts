@@ -33,10 +33,11 @@ describe("managed home prefetch", () => {
     expect(peekManagedHomePrefetch()).toBe(first);
 
     await first;
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(5);
     expect(fetchMock.mock.calls.map((call) => call[0]).sort()).toEqual([
       "/api/managed/audit",
       "/api/managed/gateway",
+      "/api/managed/onboarding",
       "/api/managed/review",
       "/api/managed/usage",
     ]);

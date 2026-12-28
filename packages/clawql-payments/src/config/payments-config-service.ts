@@ -1,5 +1,5 @@
 import { Context, Effect, Layer } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import { ConfigError } from "../errors/payment-errors.js";
 import { resolvePaymentsConfigPath } from "./paths.js";
 import { PaymentsConfigSchema, type PaymentsConfig } from "./schema.js";
@@ -24,7 +24,7 @@ function loadPaymentsConfigEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolvePaymentsConfigPath(env);
-      const parsed = await readJsonObjectFile(path);
+      const parsed = await readJsonObjectFile(path, env);
       if (!parsed) return PaymentsConfigSchema.parse({});
       return PaymentsConfigSchema.parse(parsed);
     },
@@ -43,7 +43,7 @@ function savePaymentsConfigEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolvePaymentsConfigPath(env);
-      await writeJsonObjectFileAtomic(path, config, { mode: 0o600 });
+      await writeJsonObjectFileAtomic(path, config, { mode: 0o600, env });
       return path;
     },
     catch: (cause) =>
@@ -63,16 +63,33 @@ export function paymentsConfigLiveLayer(
       load: () => loadPaymentsConfigEffect(env),
       save: (config) => savePaymentsConfigEffect(config, env),
       merge: (patch) =>
-        Effect.gen(function* () {
-          const current = yield* loadPaymentsConfigEffect(env);
-          const config = PaymentsConfigSchema.parse({
-            ...current,
-            ...patch,
-            stripe: { ...current.stripe, ...patch.stripe },
-            x402: { ...current.x402, ...patch.x402 },
-          });
-          const path = yield* savePaymentsConfigEffect(config, env);
-          return { config, path };
+        Effect.tryPromise({
+          try: async () => {
+            const path = resolvePaymentsConfigPath(env);
+            let config!: PaymentsConfig;
+            await updateJsonObject(
+              path,
+              (parsed) => {
+                const current = parsed
+                  ? PaymentsConfigSchema.parse(parsed)
+                  : PaymentsConfigSchema.parse({});
+                config = PaymentsConfigSchema.parse({
+                  ...current,
+                  ...patch,
+                  stripe: { ...current.stripe, ...patch.stripe },
+                  x402: { ...current.x402, ...patch.x402 },
+                });
+                return config as unknown as Record<string, unknown>;
+              },
+              env
+            );
+            return { config, path };
+          },
+          catch: (cause) =>
+            new ConfigError({
+              reason: "failed to merge payments config",
+              cause,
+            }),
         }),
     })
   );

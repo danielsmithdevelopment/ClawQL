@@ -37,6 +37,15 @@ on:
           - staging
           - staging-and-production
           - production-rollback
+      t22_journey_mode:
+        description: "T22 Part 1 staging gate: boot (default — live staging smoke + T22 Part 1 guards & digest boot gate), full (live smoke + full Stage 1 journey on these digests), or smoke-only (live staging smoke only)."
+        required: false
+        type: choice
+        default: boot
+        options:
+          - boot
+          - full
+          - smoke-only
 
 concurrency:
   group: deploy-console-${{ github.ref }}
@@ -649,6 +658,7 @@ jobs:
         env:
           CONSOLE_DIGEST: ${{ needs.build.outputs.console_digest }}
           GATEWAY_DIGEST: ${{ needs.build.outputs.gateway_digest }}
+          BACKUP_DIGEST: ${{ needs.build.outputs.backup_digest }}
         run: |
           set -euo pipefail
           if [[ ! "${CONSOLE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -665,6 +675,15 @@ jobs:
           cosign verify "${GATEWAY_IMAGE_NAME}@${GATEWAY_DIGEST}" \
             --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
             --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
+          if [ -n "${BACKUP_DIGEST}" ]; then
+            if [[ ! "${BACKUP_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid backup digest from build job" >&2
+              exit 1
+            fi
+            cosign verify "${BACKUP_IMAGE_NAME}@${BACKUP_DIGEST}" \
+              --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
+              --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
+          fi
 
       - name: Login to GHCR (staging revision check)
         env:
@@ -675,10 +694,11 @@ jobs:
       - name: Install skopeo (staging revision check)
         run: sudo apt-get update && sudo apt-get install -y skopeo
 
-      - name: Verify console and gateway revisions match before staging deploy
+      - name: Verify console, gateway, and backup revisions match before staging deploy
         env:
           CONSOLE_DIGEST: ${{ needs.build.outputs.console_digest }}
           GATEWAY_DIGEST: ${{ needs.build.outputs.gateway_digest }}
+          BACKUP_DIGEST: ${{ needs.build.outputs.backup_digest }}
         run: bash "${GITHUB_WORKSPACE}/scripts/deploy/verify-image-revisions.sh"
 
       - name: Deploy console and gateway to staging by digest
@@ -701,15 +721,100 @@ jobs:
           ROLLOUT_TIMEOUT: ${{ vars.ROLLOUT_TIMEOUT || '5m' }}
         run: bash "${GITHUB_WORKSPACE}/scripts/deploy/deploy-console-helm.sh"
 
+  staging-gate:
+    name: Staging smoke & T22 Part 1 gate
+    needs: [build, staging]
+    if: inputs.deploy_target != 'production-rollback'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: staging
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      # actions/setup-node@v6.3.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "22"
+
+      - name: Run live staging smoke and security gate
+        env:
+          DEPLOY_ENV: staging
+          DEPLOY_DIGEST: ${{ needs.build.outputs.console_digest }}
+          GATEWAY_DIGEST: ${{ needs.build.outputs.gateway_digest }}
+          KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}
+          HELM_RELEASE: ${{ vars.HELM_RELEASE || 'clawql' }}
+          KUBE_NAMESPACE: ${{ vars.KUBE_NAMESPACE || 'clawql' }}
+          DASHBOARD_DEPLOYMENT: ${{ vars.DASHBOARD_DEPLOYMENT || '' }}
+          DASHBOARD_SERVICE: ${{ vars.DASHBOARD_SERVICE || '' }}
+          GATEWAY_DEPLOYMENT: ${{ vars.GATEWAY_DEPLOYMENT || '' }}
+          GATEWAY_SERVICE: ${{ vars.GATEWAY_SERVICE || '' }}
+          CONSOLE_URL: ${{ vars.CONSOLE_URL || '' }}
+          GATEWAY_URL: ${{ vars.GATEWAY_URL || '' }}
+          CHECK_LEGACY_HOST: ${{ vars.CHECK_LEGACY_HOST || '0' }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/deploy/staging-smoke-gate.sh"
+
+      - name: Run T22 Part 1 journey guard tests
+        run: node --test apps/dashboard/e2e-cloud/journey/lib/*.test.mjs
+
+      - name: Login to GHCR (T22 Part 1 digest gate)
+        if: inputs.t22_journey_mode != 'smoke-only'
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash "${GITHUB_WORKSPACE}/scripts/ci/docker-login-ghcr-retry.sh"
+
+      - name: Pull verified immutable digests and run T22 Part 1 gate
+        if: inputs.t22_journey_mode != 'smoke-only'
+        env:
+          CONSOLE_DIGEST: ${{ needs.build.outputs.console_digest }}
+          GATEWAY_DIGEST: ${{ needs.build.outputs.gateway_digest }}
+          T22_JOURNEY_MODE: ${{ inputs.t22_journey_mode }}
+          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          CLAWQL_JOURNEY_FAKE_LOG_DIR: ${{ github.workspace }}/apps/dashboard/e2e-cloud/journey/results/fakes
+        run: |
+          set -euo pipefail
+          CONSOLE_REF="${DASHBOARD_IMAGE_NAME}@${CONSOLE_DIGEST}"
+          GATEWAY_REF="${GATEWAY_IMAGE_NAME}@${GATEWAY_DIGEST}"
+          docker pull "${CONSOLE_REF}"
+          docker pull "${GATEWAY_REF}"
+          export CLAWQL_JOURNEY_CONSOLE_IMAGE="${CONSOLE_REF}"
+          export CLAWQL_JOURNEY_GATEWAY_IMAGE="${GATEWAY_REF}"
+          export CLAWQL_JOURNEY_SKIP_BUILD=1
+          if [ "${T22_JOURNEY_MODE}" = "full" ]; then
+            docker build -f apps/dashboard/e2e-cloud/journey/compose/Dockerfile.runner -t clawql-runner:journey .
+          fi
+          bash apps/dashboard/e2e-cloud/journey/boot.sh
+          if [ "${T22_JOURNEY_MODE}" = "full" ]; then
+            node apps/dashboard/e2e-cloud/journey/run.mjs
+          else
+            CLAWQL_JOURNEY_BOOT_ONLY=1 node apps/dashboard/e2e-cloud/journey/run.mjs
+          fi
+
+      - name: Upload T22 Part 1 journey results
+        if: always() && inputs.t22_journey_mode != 'smoke-only'
+        uses: actions/upload-artifact@v7
+        with:
+          name: deploy-staging-t22-journey-results
+          path: apps/dashboard/e2e-cloud/journey/results/
+          if-no-files-found: ignore
+
+      - name: Tear down T22 Part 1 compose stack
+        if: always() && inputs.t22_journey_mode != 'smoke-only'
+        run: docker compose -f apps/dashboard/e2e-cloud/journey/compose/docker-compose.yml down -v || true
+
   production:
     name: Deploy production (same verified digests)
-    needs: [build, staging]
+    needs: [build, staging, staging-gate]
     if: >-
       !cancelled() &&
       github.ref == 'refs/heads/main' &&
       needs.build.result == 'success' &&
       (
-        (inputs.deploy_target == 'staging-and-production' && needs.staging.result == 'success') ||
+        (inputs.deploy_target == 'staging-and-production' && needs.staging.result == 'success' && needs.staging-gate.result == 'success') ||
         (inputs.deploy_target == 'production-rollback' && inputs.image_digest != '' && inputs.gateway_image_digest != '')
       )
     runs-on: ubuntu-latest
@@ -735,6 +840,7 @@ jobs:
         env:
           CONSOLE_DIGEST: ${{ needs.build.outputs.console_digest }}
           GATEWAY_DIGEST: ${{ needs.build.outputs.gateway_digest }}
+          BACKUP_DIGEST: ${{ needs.build.outputs.backup_digest }}
         run: |
           set -euo pipefail
           if [[ ! "${CONSOLE_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -751,6 +857,15 @@ jobs:
           cosign verify "${GATEWAY_IMAGE_NAME}@${GATEWAY_DIGEST}" \
             --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
             --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
+          if [ -n "${BACKUP_DIGEST}" ]; then
+            if [[ ! "${BACKUP_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::Invalid backup digest from build job" >&2
+              exit 1
+            fi
+            cosign verify "${BACKUP_IMAGE_NAME}@${BACKUP_DIGEST}" \
+              --certificate-identity-regexp "${COSIGN_VERIFY_CERT_IDENTITY_REGEXP}" \
+              --certificate-oidc-issuer-regexp "${COSIGN_VERIFY_CERT_OIDC_ISSUER_REGEXP}"
+          fi
 
       - name: Login to GHCR (production revision check)
         env:
@@ -761,10 +876,11 @@ jobs:
       - name: Install skopeo (production revision check)
         run: sudo apt-get update && sudo apt-get install -y skopeo
 
-      - name: Verify console and gateway revisions match before production deploy
+      - name: Verify console, gateway, and backup revisions match before production deploy
         env:
           CONSOLE_DIGEST: ${{ needs.build.outputs.console_digest }}
           GATEWAY_DIGEST: ${{ needs.build.outputs.gateway_digest }}
+          BACKUP_DIGEST: ${{ needs.build.outputs.backup_digest }}
         run: bash "${GITHUB_WORKSPACE}/scripts/deploy/verify-image-revisions.sh"
 
       - name: Deploy console and gateway to production by digest

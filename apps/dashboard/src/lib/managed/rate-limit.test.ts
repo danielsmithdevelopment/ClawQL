@@ -8,10 +8,13 @@ import {
   enforceManagedRateLimit,
   enforceManagedRateLimitAsync,
   enforceManagedRateLimitEffect,
+  isHmacHashedRateLimitRoute,
   managedRateLimitBucketCountForTests,
+  managedRateLimitBucketKeysForTests,
   managedRateLimitBudgets,
   managedRateLimitMaxBuckets,
   parseClientIpSource,
+  rateLimitBucketKeyForRoute,
   resetManagedRateLimitBucketsForTests,
   takeTokenBucket,
 } from "./rate-limit";
@@ -383,5 +386,51 @@ describe("managed rate-limit token bucket", () => {
       env,
     });
     expect(blocked?.status).toBe(429);
+  });
+
+  it("hashes auth-login, auth-magic, and auth-reset bucket keys with keyed HMAC (zero plaintext email or IP) and fails closed in hosted prod without a secret", () => {
+    const rawEmail = "private.alice@acme.example";
+    const rawIp = "198.51.100.77";
+    const env: NodeJS.ProcessEnv = {
+      NODE_ENV: "production",
+      CLAWQL_MANAGED_HOSTING: "1",
+      CLAWQL_CLIENT_IP_SOURCE: "cloudflare",
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: "dash-test-hmac-secret-0123456789abcdef",
+    };
+
+    for (const route of ["auth-login", "auth-magic", "auth-reset"] as const) {
+      expect(isHmacHashedRateLimitRoute(route)).toBe(true);
+      const req = new Request(`https://cloud.ontologiql.com/api/auth/${route}`, {
+        method: "POST",
+        headers: { "cf-connecting-ip": rawIp },
+      });
+      const userId = route === "auth-login" ? `pair:${rawEmail}|${rawIp}` : `email:${rawEmail}`;
+      expect(enforceManagedRateLimit({ req, route, userId, env })).toBeNull();
+
+      const hashedUser = rateLimitBucketKeyForRoute(route, userId, env);
+      const hashedIp = rateLimitBucketKeyForRoute(route, `ip:${rawIp}`, env);
+      expect(hashedUser).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
+      expect(hashedIp).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
+      expect(hashedUser).not.toContain(rawEmail);
+      expect(hashedUser).not.toContain(rawIp);
+      expect(hashedIp).not.toContain(rawIp);
+    }
+
+    const allStoredKeys = managedRateLimitBucketKeysForTests();
+    expect(allStoredKeys.length).toBe(6);
+    for (const k of allStoredKeys) {
+      expect(k).toContain("hmac_v1:");
+      expect(k).not.toContain(rawEmail);
+      expect(k).not.toContain(rawIp);
+      expect(k).not.toContain("private.alice");
+    }
+
+    // Hosted production with no server secret fails closed instead of storing plaintext.
+    expect(() =>
+      rateLimitBucketKeyForRoute("auth-login", `email:${rawEmail}`, {
+        NODE_ENV: "production",
+        CLAWQL_MANAGED_HOSTING: "1",
+      })
+    ).toThrow(/CLAWQL_RATE_LIMIT_HMAC_SECRET/);
   });
 });
