@@ -71,7 +71,7 @@ import {
   withheldTurnNotesNotice,
   type BuildTurnContextInput,
 } from "@/lib/managed/live/agent-chat-context";
-import { audit, savedAuditId, saveSession } from "./save";
+import { audit, queueAgentChatPrompt, savedAuditId, saveSession } from "./save";
 
 export const sendAgentChatTurnEffect = (input: {
   readonly prompt: string;
@@ -397,22 +397,17 @@ export const sendAgentChatTurnEffect = (input: {
         !input.resume &&
         (existing.status === "working" || existing.status === "waiting_approval")
       ) {
-        const queued = {
-          ...existing,
-          queued: [
-            ...(existing.queued ?? []),
-            {
-              id: `q_${Date.now().toString(16)}`,
-              text: prompt,
-              at: new Date().toISOString(),
-              senderUserId: input.actorUserId?.trim() || null,
-              ...(input.isAdmin === true ? { senderIsAdmin: true } : {}),
-            },
-          ],
-          updatedAt: new Date().toISOString(),
-        };
+        const { id: sessionId } = existing;
         return yield* Effect.tryPromise({
-          try: () => saveSession(input.orgId, env, queued),
+          try: () =>
+            queueAgentChatPrompt({
+              orgId: input.orgId,
+              env,
+              sessionId,
+              prompt,
+              senderUserId: input.actorUserId,
+              senderIsAdmin: input.isAdmin,
+            }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
       }

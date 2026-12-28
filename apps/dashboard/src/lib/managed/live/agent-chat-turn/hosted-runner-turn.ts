@@ -49,7 +49,7 @@ import {
   withheldTurnNotesNotice,
 } from "@/lib/managed/live/agent-chat-context";
 import { titleFromPrompt } from "./providers";
-import { saveSession } from "./save";
+import { queueAgentChatPrompt, saveSession } from "./save";
 
 export const RUNNER_OFFLINE_MESSAGE =
   "Your computer is offline. This will not run until it is back.";
@@ -207,22 +207,17 @@ export const sendHostedCodingAgentTurnEffect = (input: {
     }
     if (existing && !input.resume) {
       if (existing.status === "working" || existing.status === "waiting_approval") {
-        const queued = {
-          ...existing,
-          queued: [
-            ...(existing.queued ?? []),
-            {
-              id: `q_${Date.now().toString(16)}`,
-              text: input.prompt,
-              at: new Date().toISOString(),
-              senderUserId: input.actorUserId?.trim() || null,
-              ...(input.isAdmin === true ? { senderIsAdmin: true } : {}),
-            },
-          ],
-          updatedAt: new Date().toISOString(),
-        };
+        const { id: sessionId } = existing;
         return yield* Effect.tryPromise({
-          try: () => saveSession(input.orgId, input.env, queued),
+          try: () =>
+            queueAgentChatPrompt({
+              orgId: input.orgId,
+              env: input.env,
+              sessionId,
+              prompt: input.prompt,
+              senderUserId: input.actorUserId,
+              senderIsAdmin: input.isAdmin,
+            }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
       }

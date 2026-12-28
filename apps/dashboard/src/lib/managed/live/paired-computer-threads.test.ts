@@ -263,4 +263,37 @@ describe("T40 credentials and child threads on a customer's computer", () => {
       return row.status === "idle" && row.queued.length === 0;
     });
   }, 60_000);
+
+  it("keeps the approval request and every queued message when they arrive at the same moment", async () => {
+    cloud = await startPairedConsole({ orgId: ORG });
+    const computer = await cloud.pairComputer({ turns: { go: `say("done");` } });
+    const thread = await cloud.turn({ prompt: "run:go" });
+    await computer.disconnect();
+    let seq = (await cloud.saved(thread.id)).runnerEventSeq ?? 0;
+    const event = async (body: Record<string, unknown>) => {
+      seq += 1;
+      const res = await computer.postEvent({ sessionId: thread.id, seq, event: body });
+      expect(res.status, await res.text()).toBe(200);
+    };
+    for (let round = 1; round <= 12; round += 1) {
+      await event({ type: "session.status", status: "working", reason: null });
+      await Promise.all([
+        cloud.send({ prompt: `a${round}`, sessionId: thread.id }),
+        event({
+          type: "permission.request",
+          permissionId: `perm_${round}`,
+          prompt: "Save notes.txt",
+          argumentDigest: null,
+          wormEntryId: null,
+        }),
+        cloud.send({ prompt: `b${round}`, sessionId: thread.id }),
+      ]);
+      const row = await cloud.saved(thread.id);
+      expect(row, `round ${round}`).toMatchObject({
+        status: "waiting_approval",
+        pendingPermission: { id: `perm_${round}` },
+      });
+      expect(row.queued, `round ${round}`).toHaveLength(round * 2);
+    }
+  }, 60_000);
 });
