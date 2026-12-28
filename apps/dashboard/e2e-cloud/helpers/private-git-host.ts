@@ -16,6 +16,8 @@ import type { AddressInfo, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { onlyEnv } from "./paired-computer";
+
 export type GithubPull = {
   readonly number: number;
   readonly repository: string;
@@ -96,7 +98,7 @@ export async function startPrivateGitHost(): Promise<PrivateGitHost> {
     execFileSync("git", args, {
       cwd,
       encoding: "utf8",
-      env: { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1" },
+      env: onlyEnv({ PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: "1" }),
     });
 
   const serveGit = (req: IncomingMessage, res: ServerResponse): void => {
@@ -117,7 +119,7 @@ export async function startPrivateGitHost(): Promise<PrivateGitHost> {
       return;
     }
     const cgi = spawn("git", ["http-backend"], {
-      env: {
+      env: onlyEnv({
         PATH: process.env.PATH,
         GIT_PROJECT_ROOT: join(root, "repos"),
         GIT_HTTP_EXPORT_ALL: "1",
@@ -128,7 +130,7 @@ export async function startPrivateGitHost(): Promise<PrivateGitHost> {
         CONTENT_TYPE: String(req.headers["content-type"] ?? ""),
         HTTP_CONTENT_ENCODING: String(req.headers["content-encoding"] ?? ""),
         REMOTE_USER: "x-access-token",
-      },
+      }),
     });
     req.pipe(cgi.stdin);
     const chunks: Buffer[] = [];

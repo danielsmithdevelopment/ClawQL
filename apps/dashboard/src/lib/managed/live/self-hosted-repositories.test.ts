@@ -169,7 +169,7 @@ describe("private repositories on the self-hosted build", () => {
       runner
         .agentLog()
         .findLast((row) => row.type === "ran")
-        ?.stdout.trim()
+        ?.stdout?.trim()
     ).toBe(`https://github.com/${REPO}.git`);
     expect([...new Set(github.contacted)]).toEqual(["github.com"]);
     expect(github.stolen).toEqual([]);

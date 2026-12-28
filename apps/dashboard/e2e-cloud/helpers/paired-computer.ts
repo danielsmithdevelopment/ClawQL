@@ -514,8 +514,13 @@ export type TestComputer = {
   close(): Promise<void>;
 };
 
+/** Only these variables, so nothing from this machine leaks into a test program. */
+export function onlyEnv(values: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  return values as NodeJS.ProcessEnv;
+}
+
 function gitEnv(userHome: string): NodeJS.ProcessEnv {
-  return { PATH: process.env.PATH, HOME: userHome, GIT_CONFIG_NOSYSTEM: "1" };
+  return onlyEnv({ PATH: process.env.PATH, HOME: userHome, GIT_CONFIG_NOSYSTEM: "1" });
 }
 
 export function git(folder: string, userHome: string, ...args: string[]): string {
@@ -582,13 +587,14 @@ export async function createTestComputer(
 
   const systemDirs = [dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"];
   let programDirs = systemDirs;
-  const env = (): NodeJS.ProcessEnv => ({
-    PATH: [binDir, ...programDirs].join(delimiter),
-    HOME: userHome,
-    LANG: "C.UTF-8",
-    USER: "customer",
-    ...extraEnv,
-  });
+  const env = (): NodeJS.ProcessEnv =>
+    onlyEnv({
+      PATH: [binDir, ...programDirs].join(delimiter),
+      HOME: userHome,
+      LANG: "C.UTF-8",
+      USER: "customer",
+      ...extraEnv,
+    });
   // Never synchronous: the console answers from this same process.
   const cli: TestComputer["cli"] = (...args) =>
     new Promise((resolve, reject) => {
