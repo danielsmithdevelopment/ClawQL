@@ -5,6 +5,11 @@ import { useCallback, useEffect, useState } from "react";
 
 import { DisabledAction } from "@/components/managed/DisabledAction";
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { SupportViewAsButton } from "@/components/managed/SupportViewAsButton";
 import { TabBar } from "@/components/managed/TabBar";
@@ -73,6 +78,7 @@ export function TeamPage() {
   const [approvers, setApprovers] = useState<TeamApprover[]>([]);
   const [seats, setSeats] = useState<SeatInfo | null>(null);
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteName, setInviteName] = useState("");
@@ -83,10 +89,19 @@ export function TeamPage() {
   const [managePersonId, setManagePersonId] = useState<string | null>(null);
   const [manageRole, setManageRole] = useState("member");
   const [manageBusy, setManageBusy] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
 
   const reload = useCallback(() => {
+    setSource("loading");
+    setLoadError(null);
+    setReloadTick((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
     void fetchManagedTeam()
       .then((res) => {
+        if (cancelled) return;
         setPeople([...res.people]);
         setGroups([...(res.groups as TeamGroup[])]);
         setRoles([...(res.roles as TeamRole[])]);
@@ -94,19 +109,26 @@ export function TeamPage() {
         setSeats(res.seats ?? null);
         setSource(res.source);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        if (cancelled) return;
         setPeople([]);
         setGroups([]);
         setRoles([]);
         setApprovers([]);
         setSeats(null);
         setSource("live");
+        setLoadError(
+          formatActionableError(
+            "Could not load team members.",
+            err,
+            "Check your connection and try again."
+          )
+        );
       });
-  }, []);
-
-  useEffect(() => {
-    reload();
-  }, [reload]);
+    return () => {
+      cancelled = true;
+    };
+  }, [reloadTick]);
 
   const orgName = session.orgName || "your organization";
   const description =
@@ -256,8 +278,17 @@ export function TeamPage() {
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="team-data-source">
         Team source:{" "}
-        {source === "loading" ? "…" : source === "live" ? "Org roster" : "Demo fixture"}
+        {source === "loading" ? "…" : source === "live" ? "Org roster" : "Sample data"}
       </p>
+      {loadError ? (
+        <PageErrorState
+          title="Could not load Team"
+          detail={loadError}
+          nextStep="Check your connection and try again, or sign in again if your session expired."
+          onRetry={reload}
+          testId="team-load-error"
+        />
+      ) : null}
       {tab === "people" ? (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 px-4 py-3 text-sm text-slate-700">
           <p>
@@ -332,9 +363,13 @@ export function TeamPage() {
       ) : null}
 
       {inviteError ? (
-        <p className="mb-3 text-sm text-rose-700" data-testid="team-invite-error">
-          {inviteError}
-        </p>
+        <PageErrorState
+          title="Could not update team"
+          detail={formatActionableError(inviteError)}
+          nextStep="Check the email address or permissions and try again."
+          onRetry={() => setInviteError(null)}
+          testId="team-invite-error"
+        />
       ) : null}
       {inviteNotice ? (
         <p className="mb-3 text-sm text-emerald-800" data-testid="team-invite-notice">
@@ -358,7 +393,9 @@ export function TeamPage() {
 
       {tab === "people" ? (
         <>
-          {people.length === 0 && source !== "loading" ? (
+          {source === "loading" ? (
+            <PageLoadingState label="Loading team members…" testId="team-loading" />
+          ) : people.length === 0 ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="team-empty"
@@ -412,7 +449,7 @@ export function TeamPage() {
                           {person.invitePending && person.inviteId && canInvite ? (
                             <button
                               type="button"
-                              className="text-sm font-medium text-rose-700 hover:underline"
+                              className="inline-flex min-h-11 items-center text-sm font-medium text-rose-700 hover:underline"
                               data-testid={`team-revoke-${person.id}`}
                               onClick={() => void onRevoke(person.inviteId!)}
                             >
@@ -433,7 +470,7 @@ export function TeamPage() {
                           {!person.invitePending && canInvite ? (
                             <button
                               type="button"
-                              className="text-sm font-medium text-sky-700 hover:underline"
+                              className="inline-flex min-h-11 items-center text-sm font-medium text-sky-700 hover:underline"
                               data-testid={`team-manage-${person.id}`}
                               onClick={() => openManage(person)}
                             >

@@ -36,7 +36,9 @@ export function DocumentDataPolicySection(input: {
       .then((bundle) => {
         if (bundle.policyLoadFailed) {
           setPolicy(null);
-          setError("Could not load the policy.");
+          setError(
+            "Could not load the document policy. Check your connection and try again."
+          );
           return;
         }
         setError(null);
@@ -45,7 +47,9 @@ export function DocumentDataPolicySection(input: {
         setDocuments(bundle.policy.documents);
         setProviders(bundle.policy.allowedProviders);
       })
-      .catch(() => setError("Could not load the policy."));
+      .catch(() =>
+        setError("Could not load the document policy. Check your connection and try again.")
+      );
   }, []);
 
   useEffect(() => {

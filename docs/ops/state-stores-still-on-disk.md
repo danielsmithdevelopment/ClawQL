@@ -24,4 +24,8 @@ Postgres mode (`CLAWQL_STATE_DATABASE_URL`) moves allowlisted JSON stores into `
 
 `Dashboard/agent-sessions.json` moves to Postgres as one encrypted row per thread (`Dashboard/agent-sessions/<sessionId>.json`). Threads are listed from those rows. File mode keeps the combined journal.
 
+`Dashboard/webauthn-credentials.json`, `Dashboard/passkey-recovery.json`, `Dashboard/agent-chat-usage.json`, `Dashboard/console-sessions/<userId>.json`, `Auth/review-evidence.json`, and `Auth/memory-erasure.json` are on the Postgres allowlist and use the shared atomic JSON helper (`readJsonObjectFile` / `updateJsonObject`).
+
+`.clawql-vault-write.lock` and `withWxFileLock` write `{ pid, host, acquiredAt }`, refresh their mtime heartbeat while held, treat any lock older than `staleMs` as dead regardless of PID/hostname (default 15s, wait timeout 25s), and reclaim stale locks atomically via an exclusive `.reclaim.lock` so a crashed or restarted container does not block subsequent writes.
+
 `npm run check:state-direct-reads` fails when a new direct `readFileSync` or `existsSync` appears for an allowlisted store.

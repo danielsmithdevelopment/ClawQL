@@ -3,11 +3,10 @@
  * Repeated events are ignored. Older events do not overwrite newer subscription state.
  */
 import { setBillingWebhookBacklogMetric } from "clawql-api";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 import { join } from "node:path";
 import { resolvePaymentsDir } from "../config/paths.js";
-import { withPaymentsJsonFileLock } from "./payments-json-file-lock.js";
 
 type WebhookEventFile = {
   version: 1;
@@ -26,8 +25,7 @@ function emptyFile(): WebhookEventFile {
   return { version: 1, processedEventIds: [], failedEventIds: [], subscriptionUpdatedAt: {} };
 }
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<WebhookEventFile> {
-  const parsed = await readJsonObjectFile(stripeWebhookEventStorePath(env), env);
+function parseWebhookEventFile(parsed: Record<string, unknown> | null): WebhookEventFile {
   if (!parsed || parsed.version !== 1) return emptyFile();
   const processedEventIds = Array.isArray(parsed.processedEventIds)
     ? parsed.processedEventIds.filter((id): id is string => typeof id === "string")
@@ -37,9 +35,18 @@ async function loadFile(env: NodeJS.ProcessEnv): Promise<WebhookEventFile> {
     : [];
   const subscriptionUpdatedAt =
     parsed.subscriptionUpdatedAt && typeof parsed.subscriptionUpdatedAt === "object"
-      ? (parsed.subscriptionUpdatedAt as Record<string, number>)
+      ? { ...(parsed.subscriptionUpdatedAt as Record<string, number>) }
       : {};
-  return { version: 1, processedEventIds, failedEventIds, subscriptionUpdatedAt };
+  return {
+    version: 1,
+    processedEventIds: [...processedEventIds],
+    failedEventIds: [...failedEventIds],
+    subscriptionUpdatedAt,
+  };
+}
+
+async function loadFile(env: NodeJS.ProcessEnv): Promise<WebhookEventFile> {
+  return parseWebhookEventFile(await readJsonObjectFile(stripeWebhookEventStorePath(env), env));
 }
 
 export async function hasProcessedStripeEvent(
@@ -55,20 +62,26 @@ export async function markStripeEventProcessed(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
   const path = stripeWebhookEventStorePath(env);
-  await withPaymentsJsonFileLock(path, async () => {
-    const file = await loadFile(env);
-    if (!file.processedEventIds.includes(eventId)) {
-      file.processedEventIds.push(eventId);
-      if (file.processedEventIds.length > MAX_EVENT_IDS) {
-        file.processedEventIds = file.processedEventIds.slice(-MAX_EVENT_IDS);
+  let remainingBacklog = 0;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseWebhookEventFile(current);
+      if (!file.processedEventIds.includes(eventId)) {
+        file.processedEventIds.push(eventId);
+        if (file.processedEventIds.length > MAX_EVENT_IDS) {
+          file.processedEventIds = file.processedEventIds.slice(-MAX_EVENT_IDS);
+        }
       }
-    }
-    if (file.failedEventIds.includes(eventId)) {
-      file.failedEventIds = file.failedEventIds.filter((id) => id !== eventId);
-    }
-    await writeJsonObjectFileAtomic(path, file, env);
-    setBillingWebhookBacklogMetric(file.failedEventIds.length);
-  });
+      if (file.failedEventIds.includes(eventId)) {
+        file.failedEventIds = file.failedEventIds.filter((id) => id !== eventId);
+      }
+      remainingBacklog = file.failedEventIds.length;
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  setBillingWebhookBacklogMetric(remainingBacklog);
 }
 
 /** Record a failed Stripe webhook event in the durable backlog and update Prometheus gauge. */
@@ -78,18 +91,22 @@ export async function recordStripeWebhookFailure(
 ): Promise<number> {
   const path = stripeWebhookEventStorePath(env);
   let backlog = 0;
-  await withPaymentsJsonFileLock(path, async () => {
-    const file = await loadFile(env);
-    if (!file.failedEventIds.includes(eventId)) {
-      file.failedEventIds.push(eventId);
-      if (file.failedEventIds.length > MAX_EVENT_IDS) {
-        file.failedEventIds = file.failedEventIds.slice(-MAX_EVENT_IDS);
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseWebhookEventFile(current);
+      if (!file.failedEventIds.includes(eventId)) {
+        file.failedEventIds.push(eventId);
+        if (file.failedEventIds.length > MAX_EVENT_IDS) {
+          file.failedEventIds = file.failedEventIds.slice(-MAX_EVENT_IDS);
+        }
       }
-    }
-    backlog = file.failedEventIds.length;
-    await writeJsonObjectFileAtomic(path, file, env);
-    setBillingWebhookBacklogMetric(backlog);
-  });
+      backlog = file.failedEventIds.length;
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  setBillingWebhookBacklogMetric(backlog);
   return backlog;
 }
 
@@ -122,16 +139,21 @@ export async function removeFailedStripeWebhookEvent(
   const path = stripeWebhookEventStorePath(env);
   let removed = false;
   let remainingBacklog = 0;
-  await withPaymentsJsonFileLock(path, async () => {
-    const file = await loadFile(env);
-    if (file.failedEventIds.includes(trimmed)) {
-      file.failedEventIds = file.failedEventIds.filter((id) => id !== trimmed);
-      removed = true;
-      await writeJsonObjectFileAtomic(path, file, env);
-    }
-    remainingBacklog = file.failedEventIds.length;
-    setBillingWebhookBacklogMetric(remainingBacklog);
-  });
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseWebhookEventFile(current);
+      removed = false;
+      if (file.failedEventIds.includes(trimmed)) {
+        file.failedEventIds = file.failedEventIds.filter((id) => id !== trimmed);
+        removed = true;
+      }
+      remainingBacklog = file.failedEventIds.length;
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  setBillingWebhookBacklogMetric(remainingBacklog);
   return { removed, remainingBacklog };
 }
 
@@ -167,12 +189,16 @@ export async function markSubscriptionEventApplied(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
   const path = stripeWebhookEventStorePath(env);
-  await withPaymentsJsonFileLock(path, async () => {
-    const file = await loadFile(env);
-    const last = file.subscriptionUpdatedAt[subscriptionId] ?? 0;
-    if (eventCreatedUnix >= last) {
-      file.subscriptionUpdatedAt[subscriptionId] = eventCreatedUnix;
-    }
-    await writeJsonObjectFileAtomic(path, file, env);
-  });
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseWebhookEventFile(current);
+      const last = file.subscriptionUpdatedAt[subscriptionId] ?? 0;
+      if (eventCreatedUnix >= last) {
+        file.subscriptionUpdatedAt[subscriptionId] = eventCreatedUnix;
+      }
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
 }

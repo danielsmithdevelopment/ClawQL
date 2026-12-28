@@ -72,7 +72,7 @@ export const readCloudTurnSignalEffect = (input: {
     const path = yield* recordPathEffect(input).pipe(Effect.orElseSucceed(() => ""));
     if (!path) return null;
     const raw = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: () => null,
     }).pipe(Effect.orElseSucceed(() => null));
     return asRecord(raw, input.sessionId);
@@ -88,12 +88,16 @@ export const touchCloudTurnHeartbeatEffect = (input: {
     const now = new Date().toISOString();
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => ({
-          sessionId: input.sessionId,
-          heartbeatAt: now,
-          turnStopRequestedAt:
-            typeof current?.turnStopRequestedAt === "string" ? current.turnStopRequestedAt : null,
-        })),
+        updateJsonObject(
+          path,
+          (current) => ({
+            sessionId: input.sessionId,
+            heartbeatAt: now,
+            turnStopRequestedAt:
+              typeof current?.turnStopRequestedAt === "string" ? current.turnStopRequestedAt : null,
+          }),
+          input.env
+        ),
       catch: toError,
     });
   });
@@ -109,11 +113,15 @@ export const setCloudTurnStopRequestedEffect = (input: {
     const now = input.at ?? new Date().toISOString();
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => ({
-          sessionId: input.sessionId,
-          heartbeatAt: typeof current?.heartbeatAt === "string" ? current.heartbeatAt : now,
-          turnStopRequestedAt: now,
-        })),
+        updateJsonObject(
+          path,
+          (current) => ({
+            sessionId: input.sessionId,
+            heartbeatAt: typeof current?.heartbeatAt === "string" ? current.heartbeatAt : now,
+            turnStopRequestedAt: now,
+          }),
+          input.env
+        ),
       catch: toError,
     });
   });

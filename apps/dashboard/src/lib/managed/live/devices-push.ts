@@ -1,6 +1,5 @@
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
 
 import { readManagedDataSource } from "@/lib/managed/data-source";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -26,32 +25,18 @@ const resolveDevicesPathEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
+function parseDevices(parsed: Record<string, unknown> | null): ManagedPushDevice[] {
+  if (!parsed) return [];
+  const raw = parsed as { devices?: ManagedPushDevice[] };
+  return Array.isArray(raw.devices) ? [...raw.devices] : [];
+}
+
 const readDevicesFileEffect = (
   path: string,
+  env: NodeJS.ProcessEnv,
 ): Effect.Effect<ManagedPushDevice[], Error> =>
   Effect.tryPromise({
-    try: async () => {
-      try {
-        const raw = await readFile(path, "utf8");
-        const parsed = JSON.parse(raw) as { devices?: ManagedPushDevice[] };
-        return Array.isArray(parsed.devices) ? parsed.devices : [];
-      } catch (e: unknown) {
-        if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-        throw e;
-      }
-    },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-  });
-
-const writeDevicesFileEffect = (
-  path: string,
-  devices: readonly ManagedPushDevice[],
-): Effect.Effect<void, Error> =>
-  Effect.tryPromise({
-    try: async () => {
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify({ version: 1, devices }, null, 2)}\n`, "utf8");
-    },
+    try: async () => parseDevices(await readJsonObjectFile(path, env)),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
@@ -73,7 +58,7 @@ export const listManagedPushDevicesEffect = (
       return { devices: [] as ManagedPushDevice[], source: "fixture" as const };
     }
     const path = yield* resolveDevicesPathEffect({ orgId: input.orgId, env });
-    const devices = yield* readDevicesFileEffect(path);
+    const devices = yield* readDevicesFileEffect(path, env);
     return { devices, source: "live" as const };
   });
 
@@ -97,7 +82,6 @@ export const registerManagedPushDeviceEffect = (input: {
     const token = input.token.trim();
     if (!token) return yield* Effect.fail(new Error("token required"));
     const path = yield* resolveDevicesPathEffect({ orgId: input.orgId, env });
-    const existing = yield* readDevicesFileEffect(path);
     const device: ManagedPushDevice = {
       id: `push_${input.platform}_${token.slice(-12)}`,
       token,
@@ -107,8 +91,19 @@ export const registerManagedPushDeviceEffect = (input: {
       registeredAtMs: Date.now(),
       fixture: Boolean(input.fixture),
     };
-    const next = [device, ...existing.filter((d) => d.token !== token)];
-    yield* writeDevicesFileEffect(path, next);
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (parsed) => {
+            const existing = parseDevices(parsed);
+            const next = [device, ...existing.filter((d) => d.token !== token)];
+            return { version: 1, devices: next };
+          },
+          env,
+        ),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     return { device, source: "live" as const };
   });
 
@@ -123,12 +118,23 @@ export const clearManagedPushDevicesEffect = (input?: {
       return yield* Effect.fail(new Error("Push clear disabled while CLAWQL_MANAGED_DATA_SOURCE=fixture"));
     }
     const path = yield* resolveDevicesPathEffect({ orgId: input?.orgId, env });
-    const existing = yield* readDevicesFileEffect(path);
     const userId = input?.userId?.trim();
-    const kept = userId
-      ? existing.filter((d) => d.userId !== userId)
-      : [];
-    const cleared = existing.length - kept.length;
-    yield* writeDevicesFileEffect(path, kept);
+    const cleared = yield* Effect.tryPromise({
+      try: async () => {
+        let count = 0;
+        await updateJsonObject(
+          path,
+          (parsed) => {
+            const existing = parseDevices(parsed);
+            const kept = userId ? existing.filter((d) => d.userId !== userId) : [];
+            count = existing.length - kept.length;
+            return { version: 1, devices: kept };
+          },
+          env,
+        );
+        return count;
+      },
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
     return { cleared, source: "live" as const };
   });

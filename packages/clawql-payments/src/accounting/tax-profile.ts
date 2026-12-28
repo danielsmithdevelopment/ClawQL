@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { Context, Effect, Layer, Data } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
 import type { TaxFormKind, TaxProfile } from "./types.js";
 
@@ -12,19 +12,20 @@ type TaxProfileFile = {
   parties: Record<string, TaxProfile>;
 };
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<TaxProfileFile> {
-  const path = resolveTaxProfilesPath(env);
-  const parsed = await readJsonObjectFile(path);
+function parseTaxProfilesFile(
+  parsed: Record<string, unknown> | null,
+  path: string
+): TaxProfileFile {
   if (!parsed) return { parties: {} };
   if (!parsed.parties || typeof parsed.parties !== "object" || Array.isArray(parsed.parties)) {
     throw new Error(`corrupt tax profiles store (expected parties object): ${path}`);
   }
-  return { parties: parsed.parties as TaxProfileFile["parties"] };
+  return { parties: { ...(parsed.parties as TaxProfileFile["parties"]) } };
 }
 
-async function saveFile(file: TaxProfileFile, env: NodeJS.ProcessEnv): Promise<void> {
+async function loadFile(env: NodeJS.ProcessEnv): Promise<TaxProfileFile> {
   const path = resolveTaxProfilesPath(env);
-  await writeJsonObjectFileAtomic(path, file, { mode: 0o600 });
+  return parseTaxProfilesFile(await readJsonObjectFile(path, env), path);
 }
 
 export function isTaxProfileEnforceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -72,7 +73,6 @@ async function setTaxProfileImpl(
   },
   env: NodeJS.ProcessEnv = process.env
 ): Promise<TaxProfile> {
-  const file = await loadFile(env);
   const partyId = input.partyId.trim();
   if (!partyId) throw new Error("partyId required");
   const ssnLike = /\b\d{3}-\d{2}-\d{4}\b/;
@@ -89,8 +89,16 @@ async function setTaxProfileImpl(
     note: input.note?.trim() || undefined,
     updatedAt: new Date().toISOString(),
   };
-  file.parties[partyId] = profile;
-  await saveFile(file, env);
+  const path = resolveTaxProfilesPath(env);
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseTaxProfilesFile(current, path);
+      file.parties[partyId] = profile;
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
   return profile;
 }
 

@@ -95,7 +95,9 @@ export function AgentChatSetupPage() {
       })
       .catch(() => {
         if (cancelled) return;
-        setError("Could not load Agent Chat setup.");
+        setError(
+          "Could not load Agent Chat setup. Check your connection and reload this page to try again."
+        );
       });
     return () => {
       cancelled = true;
@@ -377,10 +379,10 @@ export function AgentChatSetupPage() {
                 }}
               >
                 <p className="text-xs text-muted-foreground">
-                  Customer MCP servers stay Outside gateway. Ontologiql does not enforce NativeToolGate
-                  on a server the gateway never saw. A command must name a program on PATH, with no
-                  shell metacharacters. Commands and skill paths are stored by the org and never
-                  read from the checkout. Skills stay hidden from launch nav.
+                  Customer MCP servers stay outside the gateway. Ontologiql cannot enforce gateway
+                  tool policies on a server the gateway never saw. A command must name a program on
+                  PATH, with no shell metacharacters. Commands and skill paths are stored by the org
+                  and never read from the checkout.
                 </p>
                 <label className="flex flex-col gap-1 text-xs text-muted-foreground">
                   MCP server name

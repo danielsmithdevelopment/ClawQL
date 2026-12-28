@@ -6,7 +6,7 @@
  * budgets are not enforced by metering/gateway yet — do not persist them as if
  * they were.
  */
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
@@ -61,8 +61,11 @@ function parseStored(path: string, parsed: Record<string, unknown>): StoredUsage
   };
 }
 
-async function readStored(path: string): Promise<StoredUsageLimits | null> {
-  const parsed = await readJsonObjectFile(path);
+async function readStored(
+  path: string,
+  env?: NodeJS.ProcessEnv
+): Promise<StoredUsageLimits | null> {
+  const parsed = await readJsonObjectFile(path, env);
   if (!parsed) return null;
   return parseStored(path, parsed);
 }
@@ -73,9 +76,10 @@ export const loadManagedUsageLimitsEffect = (input: {
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<StoredUsageLimits | null, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* resolveUsageLimitsPathEffect(input);
     return yield* Effect.tryPromise({
-      try: () => readStored(path),
+      try: () => readStored(path, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });
@@ -95,21 +99,25 @@ export const saveManagedUsageLimitsEffect = (input: {
       env,
     });
 
-    // Fail closed: unreadable / corrupt existing file must not be treated as empty.
-    const existing = yield* loadManagedUsageLimitsEffect({
-      orgId: input.session.orgId,
-      env,
-    });
-
-    const payload: StoredUsageLimits = {
-      version: 1 as const,
-      monthBudget: input.patch.monthBudget ?? existing?.monthBudget,
-      updatedAt: new Date().toISOString(),
-      updatedBy: input.session.userId,
-    };
-
-    yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, payload, { mode: 0o600 }),
+    const payload = yield* Effect.tryPromise({
+      try: async () => {
+        let saved!: StoredUsageLimits;
+        await updateJsonObject(
+          path,
+          (parsed) => {
+            const existing = parsed ? parseStored(path, parsed) : null;
+            saved = {
+              version: 1 as const,
+              monthBudget: input.patch.monthBudget ?? existing?.monthBudget,
+              updatedAt: new Date().toISOString(),
+              updatedBy: input.session.userId,
+            };
+            return saved as unknown as Record<string, unknown>;
+          },
+          env
+        );
+        return saved;
+      },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 

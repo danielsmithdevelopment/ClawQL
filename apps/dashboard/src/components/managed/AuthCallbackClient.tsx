@@ -1,9 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 import { LoginLogoAnimation } from "@/components/managed/LoginLogoAnimation";
+import { OfflineBanner, PageErrorState, PageLoadingState } from "@/components/managed/PageState";
 import {
   isManagedHomePath,
   prefetchManagedHome,
@@ -60,7 +62,7 @@ export function AuthCallbackClient() {
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : "Callback failed");
+          setError(err instanceof Error ? err.message : "Could not finish sign-in.");
         }
       }
     })();
@@ -83,10 +85,29 @@ export function AuthCallbackClient() {
   }
 
   return (
-    <div className="flex min-h-dvh items-center justify-center bg-[var(--cloud-canvas)] px-4">
-      <p className="text-sm text-slate-600" data-testid="auth-callback-status">
-        {error ? error : "Finishing sign-in…"}
-      </p>
+    <div className="flex min-h-dvh flex-col overflow-x-hidden bg-[var(--cloud-canvas)] text-foreground">
+      <OfflineBanner />
+      <main id="main-content" className="flex flex-1 items-center justify-center px-4">
+        <div className="w-full max-w-md" data-testid="auth-callback-status">
+          {error ? (
+            <div className="space-y-3">
+              <PageErrorState
+                title="Could not finish sign-in"
+                detail={error}
+                nextStep="Return to the sign-in page and try again."
+              />
+              <Link
+                href="/login"
+                className="inline-flex min-h-11 items-center text-sm font-medium text-sky-700 hover:underline"
+              >
+                Back to sign in
+              </Link>
+            </div>
+          ) : (
+            <PageLoadingState label="Finishing sign-in…" />
+          )}
+        </div>
+      </main>
     </div>
   );
 }

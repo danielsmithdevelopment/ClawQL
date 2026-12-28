@@ -56,6 +56,8 @@ export type ScheduledComputerWipe = {
   readonly label: string;
   readonly commandId: string;
   readonly online: boolean;
+  /** Optional orgId scope persisted on the deletion job for multi-org retries. */
+  readonly orgId?: string;
 };
 
 export type OrgComputerWipeStatusValue = "wiped" | "waiting to connect";
@@ -120,16 +122,94 @@ function runnerIsOnlineAt(lastSeenAt: unknown, revokedAt: unknown, nowMs: number
 }
 
 /**
+ * Discover all active (non-revoked) paired computers for `orgId` and merge them
+ * with any previously persisted `existing` computer entries for `orgId` (keeping
+ * each already-persisted `runnerId`'s original `commandId`, `label`, and `online`
+ * flag so retries after a crash-after-revoke never lose computers or rotate
+ * `commandId`s).
+ */
+export const discoverOrgRunnersForDeletionEffect = (input: {
+  readonly orgId: string;
+  readonly existing?: readonly ScheduledComputerWipe[];
+  readonly env?: NodeJS.ProcessEnv;
+  readonly now?: Date;
+}): Effect.Effect<readonly ScheduledComputerWipe[], Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const now = input.now ?? new Date();
+    const nowMs = now.getTime();
+    const home = resolveStateHome(env);
+    const orgHome = yield* resolveContainedOrgHomeEffect({ home, orgId: input.orgId }).pipe(
+      Effect.mapError((err) => new Error(err.detail ?? `invalid org id (${err.reason})`))
+    );
+    const runnersPath = join(orgHome, "Dashboard", "runners.json");
+
+    const rawStore = yield* Effect.tryPromise({
+      try: () => readJsonObjectFile(runnersPath, env),
+      catch: (cause) =>
+        cause instanceof Error
+          ? cause
+          : new Error(`failed to read runners store: ${String(cause)}`),
+    });
+
+    const byRunnerId = new Map<string, ScheduledComputerWipe>();
+    for (const prev of input.existing ?? []) {
+      if (prev.orgId && prev.orgId !== input.orgId) continue;
+      byRunnerId.set(prev.runnerId, { ...prev, orgId: prev.orgId ?? input.orgId });
+    }
+
+    if (!rawStore) {
+      return [...byRunnerId.values()];
+    }
+
+    const runnersList = Array.isArray(rawStore.runners)
+      ? (rawStore.runners as StoredRunnerRow[])
+      : [];
+    for (const row of runnersList) {
+      if (
+        !row ||
+        typeof row !== "object" ||
+        row.revokedAt ||
+        typeof row.id !== "string" ||
+        !RUNNER_ID_RE.test(row.id) ||
+        typeof row.tokenHash !== "string" ||
+        row.tokenHash.length === 0
+      ) {
+        continue;
+      }
+      if (byRunnerId.has(row.id)) continue;
+      const label =
+        typeof row.label === "string" && row.label.trim() ? row.label.trim() : "Computer";
+      const online = runnerIsOnlineAt(row.lastSeenAt, row.revokedAt, nowMs);
+      byRunnerId.set(row.id, {
+        orgId: input.orgId,
+        runnerId: row.id,
+        label,
+        commandId: `cmd_wipe_${randomBytes(8).toString("hex")}`,
+        online,
+      });
+    }
+
+    return [...byRunnerId.values()];
+  });
+
+/**
  * Schedule `org.purge_local` for every paired non-revoked computer in `orgId`
  * (persisting durable `Dashboard/runner-pending-org-wipe/<runnerId>.json` with
  * 12-month TTL + enqueuing immediately onto online runners' channels) and
  * revoke all runners + pairing codes in `Dashboard/runners.json`.
+ *
+ * When `prediscoveredComputers` is supplied (saved onto `AccountDeletionJob`
+ * before revoking), reuses those exact `commandId`s and preserves the full list
+ * even on retry after a crash between revoking `runners.json` and saving step
+ * completion.
  *
  * Fails closed on any read/write/revoke error so `AccountDeletionService` marks
  * the `runners` step failed and keeps the deletion job incomplete & resumable.
  */
 export const scheduleAndRevokeOrgRunnersEffect = (input: {
   readonly orgId: string;
+  readonly prediscoveredComputers?: readonly ScheduledComputerWipe[];
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
 }): Effect.Effect<ScheduleAndRevokeOrgRunnersResult, Error> =>
@@ -153,8 +233,15 @@ export const scheduleAndRevokeOrgRunnersEffect = (input: {
           : new Error(`failed to read runners store: ${String(cause)}`),
     });
 
+    const prediscoveredById = new Map<string, ScheduledComputerWipe>();
+    for (const prev of input.prediscoveredComputers ?? []) {
+      if (prev.orgId && prev.orgId !== input.orgId) continue;
+      prediscoveredById.set(prev.runnerId, { ...prev, orgId: prev.orgId ?? input.orgId });
+    }
+
     if (!rawStore) {
-      return { revokedCount: 0, scheduledComputers: [] };
+      const preserved = [...prediscoveredById.values()];
+      return { revokedCount: preserved.length, scheduledComputers: preserved };
     }
     const runnersList = Array.isArray(rawStore.runners)
       ? (rawStore.runners as StoredRunnerRow[])
@@ -170,14 +257,19 @@ export const scheduleAndRevokeOrgRunnersEffect = (input: {
         row.tokenHash.length > 0
     );
 
-    const scheduledComputers: ScheduledComputerWipe[] = [];
+    const scheduledById = new Map<string, ScheduledComputerWipe>(prediscoveredById);
     for (const runner of activeRunners) {
       const runnerId = runner.id as string;
+      const existing = scheduledById.get(runnerId);
       const label =
-        typeof runner.label === "string" && runner.label.trim() ? runner.label.trim() : "Computer";
+        existing?.label ??
+        (typeof runner.label === "string" && runner.label.trim()
+          ? runner.label.trim()
+          : "Computer");
       const tokenHash = runner.tokenHash as string;
-      const online = runnerIsOnlineAt(runner.lastSeenAt, runner.revokedAt, nowMs);
-      const commandId = `cmd_wipe_${randomBytes(8).toString("hex")}`;
+      const online =
+        existing?.online ?? runnerIsOnlineAt(runner.lastSeenAt, runner.revokedAt, nowMs);
+      const commandId = existing?.commandId ?? `cmd_wipe_${randomBytes(8).toString("hex")}`;
       const seq = 1;
       const envelope: ConsoleToRunnerEnvelope = {
         protocolVersion: CONSOLE_RUNNER_SESSION_PROTOCOL_VERSION,
@@ -232,6 +324,15 @@ export const scheduleAndRevokeOrgRunnersEffect = (input: {
                     ? current.nextSeq
                     : 1;
                 const existingCommands = Array.isArray(current?.commands) ? current.commands : [];
+                const alreadyQueued = existingCommands.some(
+                  (row) =>
+                    row &&
+                    typeof row === "object" &&
+                    (row as { commandId?: unknown }).commandId === commandId
+                );
+                if (alreadyQueued) {
+                  return current ?? { nextSeq, commands: existingCommands };
+                }
                 const queued = {
                   seq: nextSeq,
                   commandId,
@@ -253,22 +354,22 @@ export const scheduleAndRevokeOrgRunnersEffect = (input: {
         }).pipe(Effect.catch(() => Effect.void));
       }
 
-      scheduledComputers.push({ runnerId, label, commandId, online });
+      scheduledById.set(runnerId, { orgId: input.orgId, runnerId, label, commandId, online });
     }
 
-    let revokedCount = 0;
+    let revokedNow = 0;
     yield* Effect.tryPromise({
       try: () =>
         updateJsonObject(
           runnersPath,
           (current) => {
-            revokedCount = 0;
+            revokedNow = 0;
             const list = Array.isArray(current?.runners)
               ? (current.runners as StoredRunnerRow[])
               : [];
             const updated = list.map((row) => {
               if (!row || typeof row !== "object" || row.revokedAt) return row;
-              revokedCount += 1;
+              revokedNow += 1;
               return { ...row, revokedAt: nowIso };
             });
             return { runners: updated, pairingCodes: [] };
@@ -279,7 +380,11 @@ export const scheduleAndRevokeOrgRunnersEffect = (input: {
         cause instanceof Error ? cause : new Error(`failed to revoke runners: ${String(cause)}`),
     });
 
-    return { revokedCount, scheduledComputers };
+    const scheduledComputers = [...scheduledById.values()];
+    return {
+      revokedCount: Math.max(revokedNow, scheduledComputers.length),
+      scheduledComputers,
+    };
   });
 
 /**

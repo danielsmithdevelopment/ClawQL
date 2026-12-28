@@ -552,9 +552,9 @@ async function writeHistoryRows(
   const written: string[] = [];
   for (const entry of entries) {
     const path = tenantHistoryPath(env, tenantId, entry.id);
-    const existing = await readJsonObjectFile(path);
+    const existing = await readJsonObjectFile(path, env);
     if (!existing) {
-      await writeJsonObjectFileAtomic(path, { ...entry });
+      await writeJsonObjectFileAtomic(path, { ...entry }, { env });
       crashAfterWrite("history");
     }
     written.push(entry.id);
@@ -1561,8 +1561,18 @@ async function loadStartedTransferIds(env: NodeJS.ProcessEnv): Promise<string[]>
     const record = await readSavedTransferAtPath(env, transferFile);
     if (record?.state === "started") started.push(record.transferId);
   }
-  await writeJsonObjectFileAtomic(path, { transferIds: started });
-  return started;
+  const initialized = await updateJsonObject(
+    path,
+    (existing) => {
+      if (existing) {
+        const merged = new Set([...asStartedTransferIds(existing), ...started]);
+        return { transferIds: [...merged] };
+      }
+      return { transferIds: started };
+    },
+    env
+  );
+  return asStartedTransferIds(initialized);
 }
 
 async function applySavedTransfer(

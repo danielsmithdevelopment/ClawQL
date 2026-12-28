@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { PageChrome } from "@/components/managed/PageChrome";
+import {
+  PageErrorState,
+  PageLoadingState,
+  formatActionableError,
+} from "@/components/managed/PageState";
 import { StatusDot } from "@/components/managed/StatusDot";
+import { TabBar } from "@/components/managed/TabBar";
 import { Button } from "@/components/ui/button";
 import {
   fetchManagedUsage,
@@ -16,7 +22,6 @@ import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
 import { cn } from "@/lib/utils";
 
 type Tab = "usage" | "plan" | "payment";
-type Breakdown = "team" | "key" | "model" | "connection";
 
 const EMPTY_USAGE: ManagedUsageSnapshot = {
   monthSpent: 0,
@@ -66,11 +71,18 @@ const EMPTY_USAGE: ManagedUsageSnapshot = {
 
 export function UsageBillingPage() {
   const [tab, setTab] = useState<Tab>("usage");
-  const [breakdown, setBreakdown] = useState<Breakdown>("team");
   const [usage, setUsage] = useState<ManagedUsageSnapshot>(EMPTY_USAGE);
   const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalError, setPortalError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const loadUsage = useCallback(() => {
+    setSource("loading");
+    setLoadError(null);
+    setReloadTick((n) => n + 1);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -98,15 +110,22 @@ export function UsageBillingPage() {
         });
         setSource(res.source ?? "live");
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         if (cancelled) return;
         setUsage(EMPTY_USAGE);
         setSource("live");
+        setLoadError(
+          formatActionableError(
+            "Could not load usage and billing data.",
+            err,
+            "Check your connection and try again."
+          )
+        );
       });
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [reloadTick]);
 
   const openPortal = () => {
     setPortalBusy(true);
@@ -159,8 +178,18 @@ export function UsageBillingPage() {
           ? "…"
           : source === "live"
             ? `Org spend (${usage.meta.orgId || "unscoped"})`
-            : "Demo fixture"}
+            : "Sample data"}
       </p>
+
+      {loadError ? (
+        <PageErrorState
+          title="Could not load Usage & billing"
+          detail={loadError}
+          nextStep="Check your connection and try again, or sign in again if your session expired."
+          onRetry={loadUsage}
+          testId="usage-load-error"
+        />
+      ) : null}
 
       {usage.payment.billingAlert ? (
         <div
@@ -171,7 +200,7 @@ export function UsageBillingPage() {
           <p>{usage.payment.billingAlert}</p>
           <button
             type="button"
-            className="mt-2 font-medium text-sky-800 underline"
+            className="mt-2 inline-flex min-h-11 items-center font-medium text-sky-800 underline"
             disabled={portalBusy}
             onClick={openPortal}
           >
@@ -180,38 +209,29 @@ export function UsageBillingPage() {
         </div>
       ) : null}
 
-      <div className="mb-5 flex gap-4 border-b border-slate-200 text-sm">
-        {(
-          [
-            ["usage", "Usage"],
-            ["plan", "Plan & credits"],
-            ["payment", "Payment & limits"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            className={cn(
-              "border-b-2 px-0.5 pb-2 font-medium transition-colors",
-              tab === id
-                ? "border-slate-900 text-slate-900"
-                : "border-transparent text-slate-500 hover:text-slate-800"
-            )}
-            data-testid={`usage-tab-${id}`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <TabBar
+        testIdPrefix="usage-tab"
+        ariaLabel="Usage and billing sections"
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { id: "usage", label: "Usage" },
+          { id: "plan", label: "Plan & credits" },
+          { id: "payment", label: "Payment & limits" },
+        ]}
+      />
 
       {portalError ? (
-        <p
-          className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800"
-          role="alert"
-        >
-          {portalError}
-        </p>
+        <PageErrorState
+          title="Could not open billing portal"
+          detail={formatActionableError(portalError)}
+          nextStep="Check your connection and try again, or contact your billing admin."
+          onRetry={openPortal}
+        />
+      ) : null}
+
+      {source === "loading" ? (
+        <PageLoadingState label="Loading usage and billing…" testId="usage-loading" />
       ) : null}
 
       {tab === "plan" ? (
@@ -294,62 +314,47 @@ export function UsageBillingPage() {
             <div className="flex flex-wrap items-end justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">Daily spend, last 14 days</h2>
               <p className="text-xs text-slate-500">
-                {source === "live"
-                  ? "Daily series stays fixture-shaped until usage metering is connected"
-                  : "Weekends run lighter; busiest days highlighted in the fixture"}
+                {usage.daily.length === 0
+                  ? "No daily spend recorded yet."
+                  : "Dollars per day. Lighter bars are weekends; today's bar is still filling in."}
               </p>
             </div>
-            <div className="mt-4 flex h-44 items-end gap-1.5 sm:gap-2">
-              {usage.daily.map((d) => (
-                <div key={d.label} className="flex min-w-0 flex-1 flex-col items-center gap-1">
-                  <span className="text-[10px] tabular-nums text-slate-500">{d.amount}</span>
-                  <div
-                    className={cn(
-                      "w-full max-w-[2rem] rounded-t-sm",
-                      d.weekend ? "bg-sky-200" : "bg-slate-800",
-                      d.today &&
-                        "bg-[repeating-linear-gradient(135deg,#1e293b_0_4px,#64748b_4px_8px)]"
-                    )}
-                    style={{ height: `${Math.max(8, (d.amount / maxBar) * 100)}%` }}
-                    title={`${d.label}: $${d.amount}`}
-                  />
-                  <span className="truncate text-[9px] text-slate-400">
-                    {d.today ? "Today" : d.label.replace(/^\w+ /, "")}
-                  </span>
-                </div>
-              ))}
-            </div>
-            <p className="mt-3 text-xs text-slate-500">
-              Dollars per day. Lighter bars are weekends; today&apos;s bar is still filling in.
-            </p>
+            {usage.daily.length === 0 ? (
+              <p className="mt-4 rounded-lg border border-dashed border-slate-200 px-4 py-8 text-center text-sm text-slate-500">
+                Daily spend bars will appear here as your organization uses models and tools.
+              </p>
+            ) : (
+              <div className="mt-4 flex h-44 items-end gap-1.5 sm:gap-2">
+                {usage.daily.map((d) => (
+                  <div key={d.label} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+                    <span className="text-[10px] tabular-nums text-slate-500">{d.amount}</span>
+                    <div
+                      className={cn(
+                        "w-full max-w-[2rem] rounded-t-sm",
+                        d.weekend ? "bg-sky-200" : "bg-slate-800",
+                        d.today &&
+                          "bg-[repeating-linear-gradient(135deg,#1e293b_0_4px,#64748b_4px_8px)]"
+                      )}
+                      style={{ height: `${Math.max(8, (d.amount / maxBar) * 100)}%` }}
+                      title={`${d.label}: $${d.amount}`}
+                    />
+                    <span className="truncate text-[9px] text-slate-400">
+                      {d.today ? "Today" : d.label.replace(/^\w+ /, "")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
 
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-900/5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-semibold text-slate-900">Breakdown</h2>
-              <div className="flex rounded-lg border border-slate-200 p-0.5 text-xs">
-                {(["team", "key", "model", "connection"] as const).map((id) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setBreakdown(id)}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 capitalize",
-                      breakdown === id
-                        ? "bg-slate-900 text-white"
-                        : "text-slate-600 hover:bg-slate-50"
-                    )}
-                  >
-                    {id}
-                  </button>
-                ))}
-              </div>
+              <h2 className="text-sm font-semibold text-slate-900">Team breakdown</h2>
             </div>
 
-            {breakdown !== "team" ? (
-              <p className="mt-4 text-sm text-slate-500">
-                Showing team / member breakdown for now. Key / model / connection views will use the
-                same CPC usage API.
+            {usage.teamRows.length === 0 ? (
+              <p className="mt-4 rounded-lg border border-dashed border-slate-200 px-4 py-8 text-center text-sm text-slate-500">
+                No team spend recorded yet for this period.
               </p>
             ) : (
               <div className="mt-4 overflow-x-auto">
@@ -405,11 +410,11 @@ export function UsageBillingPage() {
           </section>
 
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-900/5">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-semibold text-slate-900">Limits in place</h2>
               <button
                 type="button"
-                className="text-xs font-medium text-sky-700 hover:underline"
+                className="inline-flex min-h-11 items-center text-xs font-medium text-sky-700 hover:underline"
                 onClick={() => setTab("payment")}
               >
                 Edit in Payment & limits
@@ -426,8 +431,8 @@ export function UsageBillingPage() {
                 rows in the breakdown above.
               </li>
               <li>
-                <strong className="text-slate-800">Daily caps per key:</strong> Soft UI caps on
-                create; hard enforcement follows metering.
+                <strong className="text-slate-800">Daily caps per key:</strong> Set per key when
+                creating keys in Connections & keys.
               </li>
             </ul>
           </section>
@@ -522,44 +527,50 @@ function PlanCreditsPanel({
             linked.
           </p>
         ) : (
-          <table className="mt-4 w-full text-left text-sm">
-            <thead className="text-xs uppercase tracking-wide text-slate-500">
-              <tr>
-                <th className="pb-2 font-medium">Period</th>
-                <th className="pb-2 font-medium">Amount</th>
-                <th className="pb-2 font-medium">Status</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {plan.invoices.map((inv) => (
-                <tr key={inv.period}>
-                  <td className="py-3 text-slate-800">{inv.period}</td>
-                  <td className="py-3 text-slate-600">{inv.amount}</td>
-                  <td className="py-3">
-                    <span className="inline-flex items-center gap-1.5">
-                      <StatusDot tone={inv.statusTone} />
-                      {inv.status}
-                    </span>
-                    {inv.extra === "PDF" ? (
-                      <button type="button" className="ml-2 text-sky-700 hover:underline">
-                        PDF
-                      </button>
-                    ) : /^https?:\/\//.test(inv.extra) ? (
-                      <a
-                        href={inv.extra}
-                        className="ml-2 text-sky-700 hover:underline"
-                        data-testid="usage-invoice-link"
-                      >
-                        Invoice
-                      </a>
-                    ) : (
-                      <span className="ml-2 text-xs text-slate-400">{inv.extra}</span>
-                    )}
-                  </td>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[24rem] text-left text-sm">
+              <thead className="text-xs uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="pb-2 font-medium">Period</th>
+                  <th className="pb-2 font-medium">Amount</th>
+                  <th className="pb-2 font-medium">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {plan.invoices.map((inv) => (
+                  <tr key={inv.period}>
+                    <td className="py-3 text-slate-800">{inv.period}</td>
+                    <td className="py-3 text-slate-600">{inv.amount}</td>
+                    <td className="py-3">
+                      <span className="inline-flex items-center gap-1.5">
+                        <StatusDot tone={inv.statusTone} />
+                        {inv.status}
+                      </span>
+                      {inv.extra === "PDF" ? (
+                        <button
+                          type="button"
+                          onClick={onOpenPortal}
+                          className="ml-2 inline-flex min-h-11 items-center text-sky-700 hover:underline"
+                        >
+                          PDF
+                        </button>
+                      ) : /^https?:\/\//.test(inv.extra) ? (
+                        <a
+                          href={inv.extra}
+                          className="ml-2 inline-flex min-h-11 items-center text-sky-700 hover:underline"
+                          data-testid="usage-invoice-link"
+                        >
+                          Invoice
+                        </a>
+                      ) : (
+                        <span className="ml-2 text-xs text-slate-400">{inv.extra}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </section>
     </div>
@@ -582,14 +593,15 @@ function PaymentLimitsPanel({
   onSaved: (patch: { monthBudget: number }) => void;
 }) {
   const initialBudget = monthBudget || payment.monthlyBudget || 0;
-  const [budget, setBudget] = useState(String(initialBudget));
+  const [budgetDraft, setBudgetDraft] = useState<{
+    base: number;
+    value: string;
+  }>({ base: initialBudget, value: String(initialBudget) });
+  const budget = budgetDraft.base === initialBudget ? budgetDraft.value : String(initialBudget);
+  const setBudget = (value: string) => setBudgetDraft({ base: initialBudget, value });
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setBudget(String(monthBudget || payment.monthlyBudget || 0));
-  }, [monthBudget, payment.monthlyBudget]);
 
   const saveLimits = () => {
     setBusy(true);
@@ -622,7 +634,7 @@ function PaymentLimitsPanel({
             </span>
             <button
               type="button"
-              className="font-medium text-sky-700 hover:underline"
+              className="inline-flex min-h-11 items-center font-medium text-sky-700 hover:underline"
               disabled={portalBusy}
               onClick={onOpenPortal}
               data-testid="usage-payment-portal"
@@ -638,7 +650,7 @@ function PaymentLimitsPanel({
             </span>
             <button
               type="button"
-              className="font-medium text-sky-700 hover:underline"
+              className="inline-flex min-h-11 items-center font-medium text-sky-700 hover:underline"
               disabled={portalBusy}
               onClick={onOpenPortal}
             >
@@ -651,7 +663,7 @@ function PaymentLimitsPanel({
             </span>
             <button
               type="button"
-              className="font-medium text-sky-700 hover:underline"
+              className="inline-flex min-h-11 items-center font-medium text-sky-700 hover:underline"
               disabled={portalBusy}
               onClick={onOpenPortal}
             >

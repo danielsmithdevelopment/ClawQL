@@ -52,7 +52,7 @@ async function loadFallbackChainsFileSync(
 ): Promise<Partial<FallbackChainMap>> {
   try {
     const path = resolveFallbackChainsPath(env);
-    const parsed = (await readJsonObjectFile(path)) as Partial<FallbackChainMap> | null;
+    const parsed = (await readJsonObjectFile(path, env)) as Partial<FallbackChainMap> | null;
     if (!parsed) return { byTier: {}, byModel: {} };
     return {
       byTier: parsed.byTier ?? {},
@@ -68,7 +68,7 @@ async function saveFallbackChainsFileImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string> {
   const path = resolveFallbackChainsPath(env);
-  await writeJsonObjectFileAtomic(path, chains);
+  await writeJsonObjectFileAtomic(path, chains, { env });
   return path;
 }
 

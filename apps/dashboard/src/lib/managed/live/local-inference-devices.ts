@@ -6,8 +6,7 @@
 import { Effect } from "effect";
 
 import {
-  loadLocalInferenceEffect,
-  saveLocalInferenceEffect,
+  updateLocalInferenceEffect,
   type LocalInferenceDeviceReport,
   type LocalInferenceDeviceRole,
   type StoredLocalInference,
@@ -44,13 +43,14 @@ export const reportLocalInferenceDeviceEffect = (input: {
   readonly report: LocalInferenceDeviceReport;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<StoredLocalInference, Error> =>
-  Effect.gen(function* () {
-    const env = input.env ?? process.env;
-    const stored = yield* loadLocalInferenceEffect({ orgId: input.orgId, env });
-    const devices = [
-      ...stored.devices.filter((row) => row.role !== input.report.role),
-      input.report,
-    ];
-    const next: StoredLocalInference = { ...stored, devices };
-    return yield* saveLocalInferenceEffect({ orgId: input.orgId, next, env });
+  updateLocalInferenceEffect({
+    orgId: input.orgId,
+    env: input.env ?? process.env,
+    change: (stored) => ({
+      ...stored,
+      devices: [
+        ...stored.devices.filter((row) => row.role !== input.report.role),
+        input.report,
+      ],
+    }),
   });

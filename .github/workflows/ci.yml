@@ -417,6 +417,12 @@ jobs:
       - name: Verify image revision check script
         run: bash scripts/deploy/test-verify-image-revisions.sh
 
+      - name: Verify deploy rollback, staging smoke gate, and DNS scripts
+        run: |
+          bash scripts/deploy/test-deploy-console-helm.sh
+          bash scripts/deploy/test-staging-smoke-gate.sh
+          bash scripts/deploy/test-configure-ontologiql-dns-cloudflare.sh
+
       - uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca
 
       # azure/setup-helm@v5.0.1
@@ -1333,7 +1339,8 @@ jobs:
             src/http/two-gateway.postgres.integration.test.ts \
             packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/ledger.postgres.integration.test.ts \
-            packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts
+            packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts \
+            packages/clawql-payments/src/stripe/t29-stores.postgres.integration.test.ts
           (
             cd apps/dashboard &&
             npx vitest run --no-file-parallelism \
@@ -1343,7 +1350,8 @@ jobs:
               src/lib/managed/live/t44-two-server.postgres.integration.test.ts \
               src/lib/managed/live/two-server.postgres.integration.test.ts \
               src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts \
-              src/lib/managed/live/audit-crypto-shred.postgres.integration.test.ts
+              src/lib/managed/live/audit-crypto-shred.postgres.integration.test.ts \
+              src/lib/managed/live/t29-stores.postgres.integration.test.ts
           )
 
   worm-postgres-least-privilege:

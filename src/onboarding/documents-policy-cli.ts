@@ -86,7 +86,7 @@ export async function runDocumentsPolicyCli(input: {
   };
   const path = policyPath(env);
   await mkdir(dirname(path), { recursive: true });
-  await writeJsonObjectFileAtomic(path, next, { mode: 0o600 });
+  await writeJsonObjectFileAtomic(path, next, { mode: 0o600, env });
   if (next.documents === "cloud_allowed") {
     console.log(
       `Ontologiql sends relevant parts of your documents to ${providers.join(", ")} when someone asks a question.`
