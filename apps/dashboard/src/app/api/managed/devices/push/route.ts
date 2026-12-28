@@ -6,6 +6,7 @@ import {
   clearManagedPushDevicesEffect,
   listManagedPushDevicesEffect,
   registerManagedPushDeviceEffect,
+  toPublicPushDevice,
 } from "@/lib/managed/live/devices-push";
 import { requireManagedOrgSession, sessionIsAdmin } from "@/lib/api-auth";
 
@@ -27,12 +28,12 @@ export async function GET(req: Request) {
   const result = await Effect.runPromise(
     listManagedPushDevicesEffect({ orgId: auth.session.orgId }),
   );
-  if (sessionIsAdmin(auth.session)) {
-    return NextResponse.json(result);
-  }
+  const visible = sessionIsAdmin(auth.session)
+    ? result.devices
+    : result.devices.filter((d) => d.userId === auth.session.userId);
   return NextResponse.json({
-    ...result,
-    devices: result.devices.filter((d) => d.userId === auth.session.userId),
+    source: result.source,
+    devices: visible.map(toPublicPushDevice),
   });
 }
 
@@ -51,7 +52,8 @@ export async function POST(req: Request) {
   };
   const session = auth.session;
   const requestedUserId = body.userId?.trim();
-  if (requestedUserId && requestedUserId !== session.userId && !sessionIsAdmin(session)) {
+  // Admins included: a device registered for a colleague would receive their approval alerts.
+  if (requestedUserId && requestedUserId !== session.userId) {
     return NextResponse.json(
       { error: "Forbidden — you may only register push devices for your own account" },
       { status: 403 },
@@ -68,12 +70,15 @@ export async function POST(req: Request) {
         token: body.token ?? "",
         platform,
         label: body.label,
-        userId: requestedUserId || session.userId,
+        userId: session.userId,
         fixture: body.fixture,
         orgId: session.orgId,
       }),
     );
-    return NextResponse.json(result);
+    return NextResponse.json({
+      source: result.source,
+      device: toPublicPushDevice(result.device),
+    });
   } catch (cause: unknown) {
     const msg = cause instanceof Error ? cause.message : String(cause);
     return NextResponse.json({ error: msg }, { status: 400 });

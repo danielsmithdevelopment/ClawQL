@@ -75,6 +75,10 @@ import {
   replaceAgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import {
+  listManagedPushDevicesEffect,
+  toPublicPushDevice,
+} from "@/lib/managed/live/devices-push";
+import {
   cancelDocumentJobEffect,
   enqueueDocumentConversionJobEffect,
   getDocumentJobEffect,
@@ -458,83 +462,89 @@ describe("T36 — Security Attack Review (all 6 surfaces)", () => {
       ).toBe(404);
     });
 
-    it("F-03: blocks non-admin push device hijacking, cross-user token disclosure, and org-wide wipe", async () => {
+    it("F-03: nobody registers a push device for a colleague, and no response carries a push token", async () => {
       const pushRoute = await import("@/app/api/managed/devices/push/route");
-
-      // Admin registers their own device
-      const adminReg = await pushRoute.POST(
-        authedReq("http://127.0.0.1:3040/api/managed/devices/push", "tok-a-admin", {
-          method: "POST",
-          body: JSON.stringify({
-            token: "apns-admin-secret-token-123456",
-            platform: "ios",
-            label: "Admin iPhone",
-          }),
-        })
-      );
-      expect(adminReg.status).toBe(200);
-
-      // Member registers their own device
-      const memberReg = await pushRoute.POST(
-        authedReq("http://127.0.0.1:3040/api/managed/devices/push", "tok-a-member", {
-          method: "POST",
-          body: JSON.stringify({
-            token: "apns-member-token-999999",
-            platform: "ios",
-            label: "Member iPhone",
-          }),
-        })
-      );
-      expect(memberReg.status).toBe(200);
-
-      // Member tries to hijack Admin's push alerts by passing Admin's userId -> 403
-      const hijackReg = await pushRoute.POST(
-        authedReq("http://127.0.0.1:3040/api/managed/devices/push", "tok-a-member", {
-          method: "POST",
-          body: JSON.stringify({
-            token: "apns-attacker-hijack-token",
-            platform: "ios",
-            userId: "user-a-admin",
-          }),
-        })
-      );
-      expect(hijackReg.status).toBe(403);
-
-      // Member GET sees ONLY their own device, never Admin's push token
-      const memberListRes = await pushRoute.GET(
-        authedReq("http://127.0.0.1:3040/api/managed/devices/push", "tok-a-member")
-      );
-      expect(memberListRes.status).toBe(200);
-      const memberList = (await memberListRes.json()) as {
-        devices: Array<{ token: string; userId?: string }>;
+      const url = "http://127.0.0.1:3040/api/managed/devices/push";
+      const ADMIN_TOKEN = "apns-admin-secret-token-123456";
+      const MEMBER_TOKEN = "apns-member-token-999999";
+      const register = (as: string, body: Record<string, unknown>) =>
+        pushRoute.POST(
+          authedReq(url, as, {
+            method: "POST",
+            body: JSON.stringify({ platform: "ios", label: "Phone", ...body }),
+          })
+        );
+      const list = async (as: string) => {
+        const res = await pushRoute.GET(authedReq(url, as));
+        expect(res.status).toBe(200);
+        const raw = await res.text();
+        for (const token of [ADMIN_TOKEN, MEMBER_TOKEN]) {
+          expect(raw).not.toContain(token);
+          expect(raw).not.toContain(token.slice(-12));
+        }
+        expect(raw).not.toContain('"token"');
+        return (JSON.parse(raw) as { devices: Array<{ id: string; userId?: string }> }).devices;
       };
-      expect(memberList.devices.map((d) => d.token)).toEqual(["apns-member-token-999999"]);
 
-      // Member tries to delete Admin's devices -> 403
-      const deleteVictim = await pushRoute.DELETE(
-        authedReq(
-          "http://127.0.0.1:3040/api/managed/devices/push?userId=user-a-admin",
-          "tok-a-member",
-          { method: "DELETE" }
-        )
-      );
-      expect(deleteVictim.status).toBe(403);
+      for (const [as, token] of [
+        ["tok-a-admin", ADMIN_TOKEN],
+        ["tok-a-member", MEMBER_TOKEN],
+      ] as const) {
+        const res = await register(as, { token });
+        expect(res.status).toBe(200);
+        const raw = await res.text();
+        expect(raw).not.toContain(token);
+        expect(raw).not.toContain(token.slice(-12));
+      }
+      // The mobile app sends its own userId; that must keep working.
+      expect(
+        (await register("tok-a-member", { token: MEMBER_TOKEN, userId: "user-a-member" })).status
+      ).toBe(200);
 
-      // Member DELETE without userId clears ONLY Member's own device, leaving Admin's intact!
-      const deleteSelf = await pushRoute.DELETE(
-        authedReq("http://127.0.0.1:3040/api/managed/devices/push", "tok-a-member", {
-          method: "DELETE",
-        })
-      );
-      expect(deleteSelf.status).toBe(200);
+      // Member -> admin and admin -> member are both refused.
+      expect(
+        (await register("tok-a-member", { token: "attacker-1", userId: "user-a-admin" })).status
+      ).toBe(403);
+      expect(
+        (await register("tok-a-admin", { token: "attacker-2", userId: "user-a-member" })).status
+      ).toBe(403);
+      const stored = await Effect.runPromise(listManagedPushDevicesEffect({ orgId: ORG_A }));
+      expect(stored.devices.map((d) => [d.userId, d.token]).sort()).toEqual([
+        ["user-a-admin", ADMIN_TOKEN],
+        ["user-a-member", MEMBER_TOKEN],
+      ]);
 
-      const adminAfterRes = await pushRoute.GET(
-        authedReq("http://127.0.0.1:3040/api/managed/devices/push", "tok-a-admin")
-      );
-      const adminAfter = (await adminAfterRes.json()) as {
-        devices: Array<{ token: string }>;
+      // A member lists only their own device; an admin lists everyone's, still without tokens.
+      expect((await list("tok-a-member")).map((d) => d.userId)).toEqual(["user-a-member"]);
+      expect((await list("tok-a-admin")).map((d) => d.userId).sort()).toEqual([
+        "user-a-admin",
+        "user-a-member",
+      ]);
+
+      // A member cannot remove the admin's device, and a bare DELETE clears only their own.
+      const removeAs = (as: string, query = "") =>
+        pushRoute.DELETE(authedReq(`${url}${query}`, as, { method: "DELETE" }));
+      expect((await removeAs("tok-a-member", "?userId=user-a-admin")).status).toBe(403);
+      expect((await removeAs("tok-a-member")).status).toBe(200);
+      expect((await list("tok-a-admin")).map((d) => d.userId)).toEqual(["user-a-admin"]);
+
+      // An admin can remove a member's device without touching anyone else's.
+      expect((await register("tok-a-member", { token: MEMBER_TOKEN })).status).toBe(200);
+      expect((await removeAs("tok-a-admin", "?userId=user-a-member")).status).toBe(200);
+      expect((await list("tok-a-admin")).map((d) => d.userId)).toEqual(["user-a-admin"]);
+    });
+
+    it("F-03: rows saved with the old id format do not expose the end of the push token", async () => {
+      const legacy = {
+        id: "push_ios_tail-of-token",
+        token: "secret-push-tail-of-token",
+        platform: "ios" as const,
+        label: "Old phone",
+        userId: "user-a-member",
+        registeredAtMs: 1,
+        fixture: false,
       };
-      expect(adminAfter.devices.map((d) => d.token)).toEqual(["apns-admin-secret-token-123456"]);
+      expect(JSON.stringify(toPublicPushDevice(legacy))).not.toContain("tail-of-token");
     });
 
     it("F-04: rate-limits passkey-recovery complete action against support-token brute-force", async () => {
