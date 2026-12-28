@@ -160,10 +160,38 @@ describe("Org & member export HTTP wire", () => {
     const aliceFresh = mintAccessTokenJwt({ sub: "user-alice", auth_time: nowSec });
     const otherOrgAdmin = mintAccessTokenJwt({ sub: "user-other-org", auth_time: nowSec });
 
-    await registerUser({ token: adminFresh, userId: "user-admin", email: "admin@example.com", role: "Org admin", orgId: ORG, orgRole: "billing_admin" });
-    await registerUser({ token: adminStale, userId: "user-admin", email: "admin@example.com", role: "Org admin", orgId: ORG, orgRole: "billing_admin" });
-    await registerUser({ token: aliceFresh, userId: "user-alice", email: "alice@example.com", role: "Member", orgId: ORG, orgRole: "member" });
-    await registerUser({ token: otherOrgAdmin, userId: "user-other-org", email: "other@example.com", role: "Org admin", orgId: OTHER_ORG, orgRole: "billing_admin" });
+    await registerUser({
+      token: adminFresh,
+      userId: "user-admin",
+      email: "admin@example.com",
+      role: "Org admin",
+      orgId: ORG,
+      orgRole: "billing_admin",
+    });
+    await registerUser({
+      token: adminStale,
+      userId: "user-admin",
+      email: "admin@example.com",
+      role: "Org admin",
+      orgId: ORG,
+      orgRole: "billing_admin",
+    });
+    await registerUser({
+      token: aliceFresh,
+      userId: "user-alice",
+      email: "alice@example.com",
+      role: "Member",
+      orgId: ORG,
+      orgRole: "member",
+    });
+    await registerUser({
+      token: otherOrgAdmin,
+      userId: "user-other-org",
+      email: "other@example.com",
+      role: "Org admin",
+      orgId: OTHER_ORG,
+      orgRole: "billing_admin",
+    });
 
     const rootRoute = await import("./route");
     const idRoute = await import("./[exportId]/route");
@@ -260,11 +288,91 @@ describe("Org & member export HTTP wire", () => {
     );
     expect(aliceSelfRes.status).toBe(200);
     const aliceZip = unzipSync(new Uint8Array(await aliceSelfRes.arrayBuffer()));
-    expect(strFromU8(aliceZip["notes/uploads/alice-note.md"]!)).toContain("wire-alice-secret-phrase");
+    expect(strFromU8(aliceZip["notes/uploads/alice-note.md"]!)).toContain(
+      "wire-alice-secret-phrase"
+    );
     expect(Buffer.from(aliceZip[`documents/originals/${aliceSha}.pdf`]!)).toEqual(alicePdf);
     expect(aliceZip[`documents/pages/${aliceSha}/page-1.png`]).toBeDefined();
     expect(aliceZip["notes/uploads/shared-note.md"]).toBeDefined();
     expect(aliceZip["settings/settings.json"]).toBeUndefined();
+  });
+
+  it("DEL-04: leaves damaged JSON files out of the export and lists each one, without copying their text", async () => {
+    const orgRoot = join(home, "orgs", ORG);
+    const damaged = [
+      "Dashboard/settings.json",
+      "Dashboard/agent-sessions.json",
+      "Dashboard/chats/index.json",
+      "Dashboard/chats/threads/chat_1/meta.json",
+      "Auth/document-jobs/job_1.json",
+      "Auth/api-keys.json",
+      "Connections/accounts.json",
+      "Payments/org-credits.json",
+      "sources/petstore/spec.json",
+    ];
+    for (const rel of damaged) {
+      await mkdir(join(orgRoot, rel, ".."), { recursive: true });
+      await writeFile(join(orgRoot, rel), '{"token":"damagedfiletext', "utf8");
+    }
+    await writeFile(
+      join(orgRoot, "Dashboard", "usage-limits.json"),
+      JSON.stringify({ note: "readablefiletext" }),
+      "utf8"
+    );
+    const rootRoute = await import("./route");
+    const idRoute = await import("./[exportId]/route");
+    // A new admin each time: exports are rate limited per person.
+    const runExport = async (userId: string) => {
+      const admin = mintAccessTokenJwt({ sub: userId, auth_time: Math.floor(Date.now() / 1000) });
+      await registerUser({
+        token: admin,
+        userId,
+        email: `${userId}@example.com`,
+        role: "Org admin",
+        orgId: ORG,
+        orgRole: "billing_admin",
+      });
+      const started = (await (
+        await rootRoute.POST(
+          exportRequest(admin, "/org/export", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ scope: "org" }),
+          })
+        )
+      ).json()) as { exportId: string; downloadUrl: string };
+      const job = await waitForOrgExportJobForTests(started.exportId);
+      return { job, started, admin };
+    };
+
+    const { job, started, admin } = await runExport("user-damaged-1");
+    expect(job?.status, job?.error).toBe("ready");
+    const zip = await idRoute.GET(exportRequest(admin, started.downloadUrl, { method: "GET" }), {
+      params: Promise.resolve({ exportId: started.exportId }),
+    });
+    expect(zip.status).toBe(200);
+    const files = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+    const report = JSON.parse(strFromU8(files["export-report.json"]!)) as OrgExportReport;
+    expect(
+      report.skippedUnreadable
+        .filter((file) => file.reason === "damaged_json")
+        .map((file) => file.path)
+        .sort()
+    ).toEqual([...damaged].sort());
+    const everything = Object.values(files)
+      .map((bytes) => strFromU8(bytes, true))
+      .join("\n");
+    expect(everything).not.toContain("damagedfiletext");
+    expect(everything).toContain("readablefiletext");
+
+    // These two files say what is private, so the export must stop instead of guessing.
+    const privacyFiles = ["Auth/memory-uploads.json", "Dashboard/agent-chat-private-threads.json"];
+    for (const [i, rel] of privacyFiles.entries()) {
+      await writeFile(join(orgRoot, rel), '{"damaged', "utf8");
+      const refused = await runExport(`user-damaged-${i + 2}`);
+      expect(refused.job?.status, rel).toBe("failed");
+      await writeFile(join(orgRoot, rel), "{}", "utf8");
+    }
   });
 
   it("returns 410 Gone once an export link expires", async () => {
