@@ -1074,7 +1074,9 @@ describe("AccountDeletionService", () => {
     ) as Record<string, unknown>;
     expect(String(pendingWipe.commandId)).toMatch(/^cmd_wipe_/);
     expect("label" in pendingWipe).toBe(false);
-    expect(Date.parse(String(pendingWipe.expiresAt))).toBeGreaterThan(Date.now() + 300 * 86_400_000);
+    expect(Date.parse(String(pendingWipe.expiresAt))).toBeGreaterThan(
+      Date.now() + 300 * 86_400_000
+    );
     const savedJobsRaw = await readFile(join(home, "Auth", "account-deletion-jobs.json"), "utf8");
     expect(savedJobsRaw).not.toContain("CEO Laptop");
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
@@ -1270,10 +1272,17 @@ describe("AccountDeletionService", () => {
 
     // Confirmed online computer's pending wipe was NOT recreated, and offline computer kept its exact commandId.
     await expect(readFile(onlinePendingPath, "utf8")).rejects.toThrow();
-    const offlinePendingAfterRetry = JSON.parse(await readFile(offlinePendingPath, "utf8")) as {
-      commandId: string;
-    };
+    const offlinePendingAfterRetry = JSON.parse(
+      await readFile(offlinePendingPath, "utf8")
+    ) as Record<string, unknown>;
     expect(offlinePendingAfterRetry.commandId).toBe(offlinePendingBeforeRetry.commandId);
+    expect("label" in offlinePendingAfterRetry).toBe(false);
+    const savedJobsAfterRetry = await readFile(
+      join(home, "Auth", "account-deletion-jobs.json"),
+      "utf8"
+    );
+    expect(savedJobsAfterRetry).not.toContain("Online Mac Studio");
+    expect(savedJobsAfterRetry).not.toContain("Offline Laptop");
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 });

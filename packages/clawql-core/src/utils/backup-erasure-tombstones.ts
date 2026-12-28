@@ -939,7 +939,8 @@ export async function scrubDiskSystemJsonForErasedOrg(
         }
 
         if (matchesOrg) {
-          const hasStripe = Array.isArray(job.stripeCustomerIds) && job.stripeCustomerIds.length > 0;
+          const hasStripe =
+            Array.isArray(job.stripeCustomerIds) && job.stripeCustomerIds.length > 0;
           const hasSub = Array.isArray(job.supabaseSubjects) && job.supabaseSubjects.length > 0;
           const hasEmail = "email" in job || "emails" in job || "userEmail" in job;
           if (hasStripe || hasSub || hasEmail) {

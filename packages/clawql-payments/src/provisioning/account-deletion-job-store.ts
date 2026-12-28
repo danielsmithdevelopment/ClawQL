@@ -354,10 +354,7 @@ export function createAccountDeletionJobStoreLayer(
                       ? sanitized
                       : stripCompletedJobScheduledComputerLabels(j)
                   )
-                : [
-                    ...file.jobs.map((j) => stripCompletedJobScheduledComputerLabels(j)),
-                    sanitized,
-                  ],
+                : [...file.jobs.map((j) => stripCompletedJobScheduledComputerLabels(j)), sanitized],
             },
             value: sanitized,
           })
