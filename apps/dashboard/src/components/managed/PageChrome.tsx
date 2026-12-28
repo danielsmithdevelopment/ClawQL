@@ -32,19 +32,21 @@ export function PageChrome({
   return (
     <div
       className={cn(
-        "flex min-h-0 flex-1 flex-col",
-        fill ? "overflow-hidden" : "overflow-y-auto",
+        "flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden",
+        fill ? "overflow-y-hidden" : "overflow-y-auto",
         className
       )}
     >
       <header
         className={cn("shrink-0 px-4 sm:px-8", fill ? "pt-4 pb-3" : "pt-5 pb-4", headerClassName)}
       >
-        <div className="mb-4 flex items-center justify-between gap-4">
-          <p className="text-xs text-slate-500">{trail.join(" / ")}</p>
+        <div className="mb-3 flex items-center justify-between gap-4">
+          <nav aria-label="Breadcrumb" className="min-w-0">
+            <p className="truncate text-xs text-slate-500">{trail.join(" / ")}</p>
+          </nav>
           <Link
             href={PRODUCT_LIVE_DOCS_ORIGIN}
-            className="text-sm text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline"
+            className="inline-flex min-h-11 shrink-0 items-center px-1 text-sm text-slate-600 underline-offset-2 hover:text-slate-900 hover:underline"
             target="_blank"
             rel="noreferrer"
           >
@@ -55,8 +57,8 @@ export function PageChrome({
           <div className="min-w-0 max-w-3xl">
             <h1
               className={cn(
-                "font-heading font-semibold tracking-tight text-slate-900",
-                fill ? "text-2xl" : "text-3xl"
+                "font-heading font-semibold tracking-tight text-slate-900 break-words",
+                fill ? "text-2xl" : "text-2xl sm:text-3xl"
               )}
             >
               {title}
@@ -66,11 +68,16 @@ export function PageChrome({
             ) : null}
           </div>
           {actions ? (
-            <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+            <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{actions}</div>
           ) : null}
         </div>
       </header>
-      <div className={cn("flex min-h-0 flex-1 flex-col px-4 sm:px-8", fill ? "pb-4" : "pb-10")}>
+      <div
+        className={cn(
+          "flex min-h-0 min-w-0 flex-1 flex-col px-4 sm:px-8",
+          fill ? "pb-4" : "pb-10"
+        )}
+      >
         {children}
       </div>
     </div>

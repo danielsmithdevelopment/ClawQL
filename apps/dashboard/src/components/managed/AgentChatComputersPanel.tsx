@@ -66,7 +66,10 @@ export function AgentChatComputersPanel() {
           if (!cancelled) applyListed(listed);
         })
         .catch(() => {
-          if (!cancelled) setError("Could not load computers.");
+          if (!cancelled)
+            setError(
+              "Could not load computers. Check your connection and wait a moment or reload to try again."
+            );
         });
     };
     load();
