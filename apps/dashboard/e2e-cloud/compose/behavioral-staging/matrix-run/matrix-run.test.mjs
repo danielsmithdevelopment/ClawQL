@@ -132,8 +132,8 @@ test("the diff separates regressions, unchecked rows, and runner problems", () =
 
 test("a reason with pipes and backslashes stays in one table cell", () => {
   const { markdown } = report({
-    baseline: [{ id: "A-1", status: "pass", notes: "" }],
-    current: [{ id: "A-1", status: "fail", notes: String.raw`a|b\|c` }],
+    baseline: new Map([["A-1", { id: "A-1", status: "pass", notes: "" }]]),
+    current: new Map([["A-1", { id: "A-1", status: "fail", notes: String.raw`a|b\|c` }]]),
     problems: [],
   });
   assert.ok(markdown.includes(String.raw`| A-1 | pass | fail | a\|b\\\|c |`), markdown);
