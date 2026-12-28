@@ -129,7 +129,7 @@ export default function Page() {
           information, and to withdraw consent. Managed Cloud billing admins can download an organization data export
           from the console (Settings → Data &amp; privacy → Export org data) after a fresh sign-in: a zip of the org
           home with secrets removed, plus API key metadata (id/prefix/scopes/timestamps only — never hashes or salt)
-          and the console audit log view, capped at 5,000 files / 100 MiB uncompressed. You can also contact{' '}
+          and the console audit log view. You can also contact{' '}
           <a href={site.urls.contactEmail}>hello@ontologiql.com</a> to exercise those rights.
         </p>
 
