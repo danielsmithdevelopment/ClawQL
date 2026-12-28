@@ -21,6 +21,7 @@ import {
   deleteManagedDocumentEffect,
   listManagedDocumentsEffect,
 } from "@/lib/managed/live/documents";
+import { documentUploadRefusalMessage } from "@/lib/managed/document-upload-types";
 import { getMemoryConsoleUploadMaxBytes } from "@/lib/managed/live/memory-upload";
 import { refuseCrossOrgRequestParam } from "@/lib/managed/org-scope";
 import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
@@ -120,7 +121,7 @@ export async function POST(req: Request) {
       if (file.size > maxBytes) {
         rejected.push({
           filename: file.name || "upload",
-          error: `File exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB limit.`,
+          error: documentUploadRefusalMessage("file_too_large", maxBytes),
         });
         continue;
       }
@@ -140,7 +141,10 @@ export async function POST(req: Request) {
       } else {
         rejected.push({
           filename: file.name || "upload",
-          error: res.failure instanceof Error ? res.failure.message : String(res.failure),
+          error: documentUploadRefusalMessage(
+            res.failure instanceof Error ? res.failure.message : String(res.failure),
+            maxBytes
+          ),
         });
       }
     }

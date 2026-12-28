@@ -318,14 +318,10 @@ export async function uploadManagedMemoryFile(
     truncated?: boolean;
     notice?: string;
     error?: string;
-    maxBytes?: number;
+    message?: string;
   };
   if (!res.ok || !body.ok || !body.upload || !body.notePath) {
-    const detail =
-      body.error === "file_too_large" && body.maxBytes
-        ? `File too large (max ${body.maxBytes} bytes)`
-        : body.error || `Upload failed (${res.status})`;
-    throw new Error(detail);
+    throw new Error(body.message || body.error || `Upload failed (${res.status})`);
   }
   return {
     ok: true,

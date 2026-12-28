@@ -493,6 +493,19 @@ export function MemoryPage() {
                         </ul>
                       ) : null}
                       <p className="mt-1 text-xs text-slate-500 line-clamp-2">{r.summary}</p>
+                      {r.updatedAt ? (
+                        <time
+                          dateTime={r.updatedAt}
+                          className="mt-1 block text-xs text-slate-500"
+                          data-testid={`memory-date-${r.id}`}
+                        >
+                          {new Date(r.updatedAt).toLocaleDateString(undefined, {
+                            year: "numeric",
+                            month: "short",
+                            day: "numeric",
+                          })}
+                        </time>
+                      ) : null}
                     </button>
                   </li>
                 ))}
