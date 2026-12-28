@@ -1,0 +1,79 @@
+# T30 kind overlay, applied on top of values-managed-production.yaml by
+# scripts/kubernetes/test-managed-kind.sh. Not for any real deployment.
+#
+# It fills the fields an operator must fill (Secret names, volumes, addresses)
+# and points the images at the ones built from this commit. It must not touch
+# security contexts, network policies, probes or replica counts: the driver
+# checks those on the live cluster. Secret values are generated at run time and
+# never appear here.
+
+image:
+  repository: clawql-mcp
+  tag: managed-kind
+  pullPolicy: Never
+
+gatewayAuth:
+  existingSecret: clawql-gateway-auth
+
+# Top-level twin of dashboard.managed.pendingDatabaseUrlExistingSecret, so the
+# gateway uses the same approvals database as the console.
+pendingDatabaseUrlExistingSecret:
+  name: clawql-hosted
+  key: pendingDatabaseUrl
+
+wormPostgresUrlExistingSecret:
+  name: clawql-hosted
+  key: wormPostgresUrl
+
+dashboard:
+  image:
+    repository: clawql-dashboard
+    tag: managed-kind
+    pullPolicy: Never
+  home:
+    existingClaim: clawql-home
+  managed:
+    consoleOrigin: "https://console.clawql-kind.test"
+    passkeyRpId: "console.clawql-kind.test"
+    publicGatewayUrl: "https://console.clawql-kind.test"
+    supabaseUrl: "https://supabase-auth.clawql-fixtures.svc.cluster.local"
+    natsUrl: "tls://nats.clawql-fixtures.svc.cluster.local:4222"
+    # vaultAddr stays empty: the pods use the Vault that this chart installs.
+    pendingDatabaseUrlExistingSecret:
+      name: clawql-hosted
+    stateDatabaseUrlExistingSecret:
+      name: clawql-hosted
+    stateSystemDatabaseUrlExistingSecret:
+      name: clawql-hosted
+    supabaseAnonKeyExistingSecret:
+      name: clawql-hosted
+    supabaseJwtSecretExistingSecret:
+      name: clawql-hosted
+    rateLimitHmacSecretExistingSecret:
+      name: clawql-hosted
+    connectionSecretsKeyExistingSecret:
+      name: clawql-hosted
+    natsExistingSecret:
+      name: clawql-hosted
+    erasureTombstonesExistingClaim: clawql-tombstones
+  extraEnv:
+    # The fixtures use a CA made for this run. Certificate checks stay on.
+    - name: NODE_EXTRA_CA_CERTS
+      value: /app/.clawql/kind-test-ca.crt
+    # The fake model provider, over HTTPS on 443 like the real one.
+    - name: CLAWQL_OPENAI_BASE_URL
+      value: https://model-provider.clawql-fixtures.svc.cluster.local/v1
+
+extraEnvAppend:
+  - name: NODE_EXTRA_CA_CERTS
+    value: /app/.clawql/kind-test-ca.crt
+
+# Not needed for sign-in or a chat, and too large for a CI runner.
+documentPipeline:
+  enabled: false
+
+# Needs the Kyverno CRDs and a published, signed image. regulated-kind-signed.yml
+# covers image signatures.
+kyverno:
+  imageSignaturePolicy:
+    enabled: false

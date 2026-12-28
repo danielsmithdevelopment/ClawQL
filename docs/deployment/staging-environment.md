@@ -51,4 +51,16 @@ Start `.github/workflows/deploy-console.yml` manually with `workflow_dispatch`:
    - Runs only on `main` when `deploy_target=staging-and-production` (after both `staging` and `staging-gate` succeed) or `deploy_target=production-rollback` (with explicit verified `image_digest` and `gateway_image_digest`), gated by manual approval from Daniel on the protected `production` GitHub Environment.
    - Re-verifies Cosign signatures and revisions and deploys the exact same `sha256:...` digests with `values-managed-production.yaml`, rollout checks, post-deploy health/`404` checks, and automatic `helm rollback` on failure.
 
+## Test the chart on a throwaway cluster
+
+`scripts/kubernetes/test-managed-kind.sh` installs the chart on a local [kind](https://kind.sigs.k8s.io/) cluster with `values-managed-production.yaml` and the overlay `ci/values-managed-kind.yaml`. It builds the console and gateway images from your checkout, signs in through the console with a real Supabase Auth server, saves a model key, and requires one finished Agent Chat reply from a fake model provider. It also checks the live security settings and the console's network policy, that `/api/e2e/*` returns `404`, and that the console does not become ready when a required hosted setting is missing.
+
+```bash
+bash scripts/kubernetes/test-managed-kind.sh
+```
+
+It needs Docker, Helm, Node, `jq` and `openssl` on Linux (amd64). All secrets are generated for the run. The cluster is deleted at the end, also after a failure. Logs and results go to `/tmp/clawql-managed-kind-artifacts`. CI runs it on `main`, by hand, and on pull requests that change the chart, the Dockerfiles or the test (`.github/workflows/managed-kind.yml`).
+
+It does not cover document processing, image signatures, more than one replica, or a real ingress. It never touches staging or production.
+
 Related runbooks: [`go-live-day.md`](./go-live-day.md) · [`ontologiql-dns-and-cloudflare.md`](./ontologiql-dns-and-cloudflare.md)
