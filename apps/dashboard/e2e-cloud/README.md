@@ -118,6 +118,11 @@ CLAWQL_ANTI_DEMO_START=0 CLAWQL_CLOUD_E2E_BASE_URL=http://127.0.0.1:3042 \
   npm run test:e2e:cloud:anti-demo --prefix apps/dashboard
 ```
 
+The same run includes `specs/anti-demo/hosted-console.spec.ts`: launch rows that describe
+a screen, on the same build in hosted mode. `helpers/hosted-console.ts` starts that
+console on port 3062 with a sign-in service that keeps real sessions
+(`src/test-utils/supabase-auth-fake.ts`).
+
 Unit matcher + production empty live-payload checks:
 
 ```bash

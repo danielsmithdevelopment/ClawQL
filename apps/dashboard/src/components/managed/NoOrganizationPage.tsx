@@ -1,11 +1,13 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
 
 /** What a signed-in person sees when no organization lists them. */
 export function NoOrganizationPage({ email }: { email: string }) {
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   return (
     <main
@@ -37,7 +39,10 @@ export function NoOrganizationPage({ email }: { email: string }) {
               body: "{}",
             })
               .catch(() => undefined)
-              .then(() => window.location.assign("/login"));
+              .then(() => {
+                router.replace("/login");
+                router.refresh();
+              });
           }}
         >
           {busy ? "Signing out…" : "Sign out"}
