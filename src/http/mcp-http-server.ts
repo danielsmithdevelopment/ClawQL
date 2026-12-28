@@ -21,6 +21,11 @@ import {
   resolveSessionMax,
   startSessionIdleWatcher,
 } from "./mcp-session-idle.js";
+import {
+  createMcpSessionOwners,
+  MCP_SESSION_FORBIDDEN_MESSAGE,
+  type McpSessionClaims,
+} from "./mcp-session-owner.js";
 import { createRegisteredMcpServer } from "../mcp/mcp-server-factory.js";
 import { runWithMcpRequestContext, tenantScopedSessionId } from "../mcp/mcp-request-context.js";
 import { runWithAgentChatTurnContext } from "../mcp/agent-chat-turn-context.js";
@@ -334,19 +339,13 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
   const mcpPath = options.mcpPath?.trim() || process.env.MCP_PATH?.trim() || DEFAULT_MCP_PATH;
   const transports = new Map<string, StreamableHTTPServerTransport>();
-  const sessionOwners = new Map<string, string>();
-  const mcpOwnerKey = (claims?: { orgId?: string; tenantId?: string }): string | undefined => {
-    const raw = claims?.orgId?.trim() || claims?.tenantId?.trim() || "";
-    return raw || undefined;
-  };
-  const mcpSessionOwnedByCaller = (
-    sid: string,
-    claims?: { orgId?: string; tenantId?: string }
-  ): boolean => {
-    const expected = sessionOwners.get(sid);
-    if (!expected) return true;
-    const caller = mcpOwnerKey(claims);
-    return caller === expected;
+  const sessionOwners = createMcpSessionOwners();
+  const refuseForeignMcpSession = (res: import("express").Response): void => {
+    res.status(403).json({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: MCP_SESSION_FORBIDDEN_MESSAGE },
+      id: null,
+    });
   };
   const sessionIdleMs = Effect.runSync(resolveSessionIdleMs());
   const sessionMax = Effect.runSync(resolveSessionMax());
@@ -960,11 +959,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     const protocolVersion = resolveHttpMcpProtocolVersion(req.header("mcp-protocol-version"));
     res.setHeader("mcp-protocol-version", protocolVersion);
 
-    const billingClaims = (
-      req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; orgId?: string };
-      }
-    ).clawqlClaims;
+    const billingClaims = (req as import("express").Request & { clawqlClaims?: McpSessionClaims })
+      .clawqlClaims;
     if (await refuseMcpBilling(req, res, billingClaims)) return;
 
     // MCP 2026-07-28 capability discovery — no session required.
@@ -1057,15 +1053,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       let transport: StreamableHTTPServerTransport | undefined;
 
       if (!useStateless && sessionId && transports.has(sessionId)) {
-        if (!mcpSessionOwnedByCaller(sessionId, billingClaims)) {
-          res.status(403).json({
-            jsonrpc: "2.0",
-            error: {
-              code: -32000,
-              message: "Forbidden: MCP session belongs to another organization.",
-            },
-            id: null,
-          });
+        if (!sessionOwners.allows(sessionId, billingClaims)) {
+          refuseForeignMcpSession(res);
           return;
         }
         transport = transports.get(sessionId);
@@ -1083,6 +1072,10 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         await server.connect(transport);
         closeTransportAfter = true;
       } else if (!sessionId && isInitializeRequest(req.body)) {
+        if (!sessionOwners.canOpen(billingClaims)) {
+          refuseForeignMcpSession(res);
+          return;
+        }
         sessionIdle?.sweep();
         if (transports.size >= sessionMax) {
           res.status(503).json({
@@ -1102,8 +1095,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (sid) => {
             transports.set(sid, transport!);
-            const owner = mcpOwnerKey(billingClaims);
-            if (owner) sessionOwners.set(sid, owner);
+            sessionOwners.record(sid, billingClaims);
             sessionIdle?.touch(sid);
             // 8.0 session-scope hooks (spec §5) — fire-and-forget; never block init.
             void import("../composition/clawql-api-adapters.js")
@@ -1124,7 +1116,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
           const sid = transport!.sessionId;
           if (sid) {
             transports.delete(sid);
-            sessionOwners.delete(sid);
+            sessionOwners.forget(sid);
             clearSessionLabelsSync(sid);
             void import("../composition/clawql-api-adapters.js")
               .then(({ getClawqlApi }) => {
@@ -1305,15 +1297,11 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     }
     const getClaims = (
       req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; orgId?: string; sessionId?: string; tokenUse?: string };
+        clawqlClaims?: McpSessionClaims & { sessionId?: string; tokenUse?: string };
       }
     ).clawqlClaims;
-    if (!mcpSessionOwnedByCaller(sessionId, getClaims)) {
-      res.status(403).json({
-        jsonrpc: "2.0",
-        error: { code: -32000, message: "Forbidden: MCP session belongs to another organization." },
-        id: null,
-      });
+    if (!sessionOwners.allows(sessionId, getClaims)) {
+      refuseForeignMcpSession(res);
       return;
     }
     sessionIdle?.touch(sessionId);
@@ -1347,15 +1335,11 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     }
     const deleteClaims = (
       req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; orgId?: string; sessionId?: string; tokenUse?: string };
+        clawqlClaims?: McpSessionClaims & { sessionId?: string; tokenUse?: string };
       }
     ).clawqlClaims;
-    if (!mcpSessionOwnedByCaller(sessionId, deleteClaims)) {
-      res.status(403).json({
-        jsonrpc: "2.0",
-        error: { code: -32000, message: "Forbidden: MCP session belongs to another organization." },
-        id: null,
-      });
+    if (!sessionOwners.allows(sessionId, deleteClaims)) {
+      refuseForeignMcpSession(res);
       return;
     }
     await prefetchOrgConnectionSecrets(deleteClaims?.tenantId);
