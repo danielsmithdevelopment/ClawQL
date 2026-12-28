@@ -42,6 +42,7 @@ const ENV: Record<string, string | undefined> = {
   CLAWQL_MCP_SESSION_IDLE_MS: "0",
   // A developer machine may have team sync switched on.
   CLAWQL_SYNC_AUTO: "0",
+  CLAWQL_SYNC_AUTO_PULL_ON_START: "0",
   STRIPE_SECRET_KEY: undefined,
   CLAWQL_HOME: undefined,
   CLAWQL_ERASURE_TOMBSTONES_PATH: undefined,
