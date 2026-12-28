@@ -11,7 +11,11 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { readJsonObjectFile, stateDatabaseUrl } from "clawql-core";
+import {
+  readJsonObjectFile,
+  resetStatePostgresPoolForTests,
+  stateDatabaseUrl,
+} from "clawql-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { managedRequest } from "@/test-utils/d6b-wire-harness";
@@ -42,7 +46,10 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
 
   beforeAll(async () => {
     provider = await startFakeProvider();
-    org = await startConsoleOrg({ orgIds: [ORG_A, ORG_B] });
+    org = await startConsoleOrg({
+      orgIds: [ORG_A, ORG_B],
+      consoleEnv: { CLAWQL_CONSOLE_ORIGIN: "https://console.example.test" },
+    });
     ana = await org.signIn("user-ana", { role: "Billing admin" });
     bo = await org.signIn("user-bo", { role: "Billing admin", orgId: ORG_B });
     gatewayEnv = {
@@ -375,6 +382,45 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
       expect(provider.requests.filter((r) => r.method === "POST")).toHaveLength(1);
     } finally {
       await running.close();
+    }
+  }, 120_000);
+
+  it("OPS-14: with the database stopped, no console route answers with an empty org", async () => {
+    const root = join(process.cwd(), "src/app/api/managed");
+    const pages = [
+      ...["agent-chat", "sessions", "review", "documents", "memory", "connections", "keys"],
+      ...["audit", "team", "usage", "settings", "data-policy", "security-keys", "onboarding"],
+    ];
+    const answers = async () => {
+      const out: Record<string, string> = {};
+      for (const page of pages) {
+        const { GET: read } = (await import(`${root}/${page}/route.ts`)) as {
+          GET: (req: Request) => Promise<Response>;
+        };
+        const res = await read(managedRequest(ana)).catch((error: unknown) => error);
+        // Next answers 500 when a handler throws.
+        out[page] = res instanceof Response ? `${res.status} ${await res.text()}` : "500 thrown";
+      }
+      return out;
+    };
+    for (const [page, answer] of Object.entries(await answers())) {
+      expect(answer, `${page} while the database is up`).toMatch(/^200 /);
+    }
+
+    const { CLAWQL_STATE_DATABASE_URL: url, CLAWQL_STATE_SYSTEM_DATABASE_URL: system } =
+      process.env;
+    await resetStatePostgresPoolForTests();
+    process.env.CLAWQL_STATE_DATABASE_URL = `postgres://nobody:secret-pw@127.0.0.1:${await freePort()}/none`;
+    process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL = process.env.CLAWQL_STATE_DATABASE_URL;
+    try {
+      for (const [page, answer] of Object.entries(await answers())) {
+        expect(answer, page).toMatch(/^5\d\d /);
+        expect(answer, page).not.toContain("secret-pw");
+      }
+    } finally {
+      await resetStatePostgresPoolForTests();
+      process.env.CLAWQL_STATE_DATABASE_URL = url;
+      process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL = system;
     }
   }, 120_000);
 });
