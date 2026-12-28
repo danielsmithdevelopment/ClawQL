@@ -94,8 +94,11 @@ for required in values-managed-production.yaml values-managed-staging.yaml; do
 done
 for values in "${managed[@]}"; do
   name="$(basename "${values}" .yaml)"
-  helm template test "${CHART}" --namespace clawql -f "${values}" "${FILLED[@]}" >"${OUT}/${name}.yaml"
-  helm template test "${CHART}" --namespace clawql -f "${values}" "${FILLED[@]}" "${OPTIONAL[@]}" \
+  files=(-f "${values}")
+  # The files in ci/ are overlays on the production values.
+  [[ "${values}" == */ci/* ]] && files=(-f "${CHART}/values-managed-production.yaml" "${files[@]}")
+  helm template test "${CHART}" --namespace clawql "${files[@]}" "${FILLED[@]}" >"${OUT}/${name}.yaml"
+  helm template test "${CHART}" --namespace clawql "${files[@]}" "${FILLED[@]}" "${OPTIONAL[@]}" \
     >"${OUT}/${name}+optional.yaml"
 done
 # Managed mode refuses in-cluster NATS, so its pods are rendered without it.
