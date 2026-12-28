@@ -58,6 +58,7 @@ export type SupabaseAuthFake = {
     user_metadata?: Record<string, unknown>;
   }) => FakeAuthUser;
   user: (id: string) => FakeAuthUser | undefined;
+  users: () => readonly FakeAuthUser[];
   /** Sign in without the console, for tests that start already signed in. */
   signIn: (
     userId: string,
@@ -317,6 +318,7 @@ export async function startSupabaseAuthFake(
       return user;
     },
     user: (id) => users.get(id),
+    users: () => [...users.values()],
     signIn(userId, signInOpts) {
       if (!users.has(userId)) throw new Error(`unknown user ${userId}`);
       const { session, accessToken } = openSession(userId, signInOpts?.signedInSecondsAgo);
