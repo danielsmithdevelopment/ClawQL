@@ -9,6 +9,7 @@ import {
   listTeamInvitesEffect,
   parseOrgMemberRole,
   removeOrgMemberEffect,
+  planDisplayName,
   resolveOrgSeatLimit,
   revokeTeamInviteEffect,
   sendTeamInviteEmailEffect,
@@ -94,7 +95,7 @@ export type ManagedTeamSeatInfo = {
   readonly used: number;
   readonly pendingInvites: number;
   readonly limit: number | null;
-  readonly planId: string;
+  readonly planName: string;
   readonly unlimited: boolean;
 };
 
@@ -198,7 +199,7 @@ export const listManagedTeamEffect = (
           used: countActiveSeats(org),
           pendingInvites,
           limit: Number.isFinite(limit) ? limit : null,
-          planId: org.planId ?? "team",
+          planName: planDisplayName(org.planId ?? "", env),
           unlimited: !Number.isFinite(limit),
         };
       }
@@ -484,7 +485,7 @@ export const acceptManagedTeamInviteEffect = (input: {
       orgId: accepted.invite.orgId,
       orgName: accepted.org.displayName || accepted.invite.orgId,
       role: accepted.invite.orgRole,
-      planLabel: accepted.org.planId ? `${accepted.org.planId} plan` : "Team plan",
+      planLabel: accepted.org.planId ? `${planDisplayName(accepted.org.planId)} plan` : "",
       env,
     }).pipe(Effect.catch(() => Effect.void));
 

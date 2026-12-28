@@ -1804,7 +1804,7 @@ export async function fetchManagedTeam(): Promise<{
     used: number;
     pendingInvites: number;
     limit: number | null;
-    planId: string;
+    planName: string;
     unlimited: boolean;
   };
   source: "live" | "fixture";

@@ -9,6 +9,7 @@ import {
   PageErrorState,
   PageLoadingState,
   formatActionableError,
+  type PageSource,
 } from "@/components/managed/PageState";
 import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { SupportViewAsButton } from "@/components/managed/SupportViewAsButton";
@@ -44,7 +45,7 @@ type SeatInfo = {
   used: number;
   pendingInvites: number;
   limit: number | null;
-  planId: string;
+  planName: string;
   unlimited: boolean;
 };
 
@@ -77,7 +78,7 @@ export function TeamPage() {
   const [roles, setRoles] = useState<TeamRole[]>([]);
   const [approvers, setApprovers] = useState<TeamApprover[]>([]);
   const [seats, setSeats] = useState<SeatInfo | null>(null);
-  const [source, setSource] = useState<"live" | "fixture" | "loading">("loading");
+  const [source, setSource] = useState<PageSource>("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState("");
@@ -116,7 +117,7 @@ export function TeamPage() {
         setRoles([]);
         setApprovers([]);
         setSeats(null);
-        setSource("live");
+        setSource("failed");
         setLoadError(
           formatActionableError(
             "Could not load team members.",
@@ -140,8 +141,8 @@ export function TeamPage() {
 
   const seatCopy = seats
     ? seats.unlimited
-      ? `Enterprise plan — no seat cap on members (active ${seats.used}, pending invites ${seats.pendingInvites}).`
-      : `Plan ${seats.planId}: ${seats.used + seats.pendingInvites} of ${seats.limit} seats in use (active ${seats.used}, pending invites ${seats.pendingInvites}). Free and Pro are 1 seat; Team is 20.`
+      ? `No seat limit (active ${seats.used}, pending invites ${seats.pendingInvites}).`
+      : `${seats.planName}: ${seats.used + seats.pendingInvites} of ${seats.limit} seats in use (active ${seats.used}, pending invites ${seats.pendingInvites}).`
     : null;
 
   async function onInviteSubmit(e: React.FormEvent) {
@@ -227,7 +228,7 @@ export function TeamPage() {
     setInviteNotice(null);
     try {
       const choice = window.prompt(
-        `Private notes stay hidden from the company. Type "delete" to delete ${person.email}'s private items, or type the user id of the person who should receive them.`,
+        `Private notes stay hidden from the company. Type "delete" to delete ${person.email}'s private items, or type the user id of the person who should receive them.`
       );
       if (choice == null) {
         setManageBusy(false);
@@ -281,7 +282,13 @@ export function TeamPage() {
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="team-data-source">
         Team source:{" "}
-        {source === "loading" ? "…" : source === "live" ? "Org roster" : "Sample data"}
+        {source === "loading"
+          ? "…"
+          : source === "failed"
+            ? "not loaded"
+            : source === "live"
+              ? "Org roster"
+              : "Sample data"}
       </p>
       {loadError ? (
         <PageErrorState
@@ -385,9 +392,9 @@ export function TeamPage() {
         value={tab}
         onChange={setTab}
         tabs={[
-          { id: "people", label: "People", count: people.length },
-          { id: "groups", label: "Groups", count: groups.length },
-          { id: "roles", label: "Roles", count: roles.length },
+          { id: "people", label: "People", count: source === "failed" ? undefined : people.length },
+          { id: "groups", label: "Groups", count: source === "failed" ? undefined : groups.length },
+          { id: "roles", label: "Roles", count: source === "failed" ? undefined : roles.length },
         ]}
       />
 
@@ -398,7 +405,7 @@ export function TeamPage() {
         <>
           {source === "loading" ? (
             <PageLoadingState label="Loading team members…" testId="team-loading" />
-          ) : people.length === 0 ? (
+          ) : source === "failed" ? null : people.length === 0 ? (
             <p
               className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
               data-testid="team-empty"

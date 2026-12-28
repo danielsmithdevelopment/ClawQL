@@ -1,5 +1,10 @@
 import { estimateCostUsd } from "clawql-inference/keys";
-import { getOrg, getOrgUnifiedSpendSummaryEffect, resolveStripeApiBase } from "clawql-payments";
+import {
+  getOrg,
+  getOrgUnifiedSpendSummaryEffect,
+  planDisplayName,
+  resolveStripeApiBase,
+} from "clawql-payments";
 import { Effect } from "effect";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -102,11 +107,6 @@ function formatUsd(cents: number): string {
     style: "currency",
     currency: "USD",
   }).format(centsToDollars(cents));
-}
-
-function titleCasePlan(planId: string): string {
-  if (!planId) return "—";
-  return planId.charAt(0).toUpperCase() + planId.slice(1);
 }
 
 /**
@@ -303,7 +303,7 @@ export const loadManagedUsageEffect = (
       const monthSpent = roundCents(Math.max(spentFromWorm, 0) + inference.month.usd);
       const forecast = forecastMonthUsd(monthSpent, now);
       const planId = org?.planId ?? "";
-      const planName = titleCasePlan(planId);
+      const planName = planDisplayName(planId, env);
       const memberCount = summary.members.length;
       const creditBalance = formatUsd(summary.totalCreditsCents);
       const invoiceEmail =
