@@ -168,13 +168,12 @@ describe("hardened OOXML extractor (T44)", () => {
     const TURKISH = "İstanbul İzmir İş Sözleşmesi İİİİ";
     const MANY = `${"İ".repeat(500)} son`;
 
-    /** Marked text minus the location comments, so any stray XML or lost letter is visible. */
+    /** Marked text minus the location marker lines, so any stray XML or lost letter is visible. */
     const plainLines = (markedText: string): string[] =>
       markedText
-        .replace(/<!--[\s\S]*?-->/g, "")
         .split("\n")
         .map((l) => l.trim())
-        .filter(Boolean);
+        .filter((l) => l && !(l.startsWith("<!-- ") && l.endsWith(" -->")));
 
     it("keeps Word paragraphs, headings, and table cells exact", () => {
       const docx = buildTestZip([
