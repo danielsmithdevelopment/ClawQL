@@ -100,6 +100,26 @@ const PROVIDER_VAULT_MAP: Readonly<
     envKey: "NEXTCLOUD_APP_PASSWORD",
     label: "Nextcloud",
   },
+  openai: {
+    vaultProperty: "openaiApiKey",
+    envKey: "OPENAI_API_KEY",
+    label: "OpenAI",
+  },
+  anthropic: {
+    vaultProperty: "anthropicApiKey",
+    envKey: "ANTHROPIC_API_KEY",
+    label: "Anthropic",
+  },
+  gemini: {
+    vaultProperty: "geminiApiKey",
+    envKey: "GEMINI_API_KEY",
+    label: "Google Gemini",
+  },
+  xai: {
+    vaultProperty: "xaiApiKey",
+    envKey: "XAI_API_KEY",
+    label: "xAI",
+  },
   coneshare: {
     vaultProperty: "coneshareApiToken",
     envKey: "CONESHARE_API_TOKEN",

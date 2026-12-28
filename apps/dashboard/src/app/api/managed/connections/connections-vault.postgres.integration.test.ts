@@ -37,6 +37,7 @@ import {
   testVaultConfigured,
   type TestVault,
 } from "../../../../../test-utils/vault-harness";
+import { GET as listChats, POST as sendChat } from "../agent-chat/route";
 import { GET as oauthCallback } from "./oauth/callback/route";
 import { DELETE, GET, POST } from "./route";
 
@@ -140,6 +141,7 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
         consoleEnv: {
           VAULT_KUBERNETES_ROLE: "clawql-console",
           VAULT_KUBERNETES_JWT: vault.serviceAccountJwt("clawql-console"),
+          CLAWQL_OPENAI_BASE_URL: provider.baseUrl,
           CLAWQL_CONSOLE_RATE_LIMIT_CONNECTIONS_PER_MIN: "500",
           CLAWQL_CONSOLE_RATE_LIMIT_CONNECTIONS_IP_PER_MIN: "500",
         },
@@ -584,6 +586,87 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
       expect(provider.requests.map((r) => r.authorization)).toEqual([""]);
       const latest = await vault.root("GET", `secret/data/${secretPath}`);
       expect(JSON.stringify(latest.body)).not.toContain(accountId);
+    }, 60_000);
+
+    it("INF-01, INF-13: a model key is kept in Vault and answers a chat, and after removal chats stop cleanly", async () => {
+      const key = `sk-test-${randomBytes(12).toString("hex")}`;
+      provider.intercept = async (request, res) => {
+        if (request.authorization !== `Bearer ${key}`) return false;
+        if (request.path === "/models") {
+          res.end(JSON.stringify({ data: [{ id: "acme-model" }] }));
+          return true;
+        }
+        res.setHeader("content-type", "text/event-stream");
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hello Ana" } }] })}\n\n`);
+        res.end("data: [DONE]\n\n");
+        return true;
+      };
+      const openai = async () => {
+        const res = await listChats(managedRequest(adminToken, { method: "GET" }));
+        expect(res.status).toBe(200);
+        const list = (await res.json()) as {
+          providers: { id: string; available: boolean; models: string[]; reason: string | null }[];
+        };
+        return list.providers.find((row) => row.id === "openai");
+      };
+      const chat = () =>
+        sendChat(
+          managedRequest(adminToken, {
+            method: "POST",
+            body: JSON.stringify({
+              prompt: "Say hello",
+              providerId: "openai",
+              modelId: "acme-model",
+            }),
+          })
+        );
+      expect(await openai()).toMatchObject({ available: false, reason: "Add your API key" });
+
+      const added = await connect(adminToken, {
+        action: "add_account",
+        providerId: "openai",
+        secret: key,
+      });
+      expect(added.status, added.text).toBe(200);
+      expect(added.text).not.toContain(key);
+      const accountId = (added.json as unknown as { account: { id: string } }).account.id;
+      expect(await openai()).toMatchObject({ available: true, models: ["acme-model"] });
+      const stored = await vault.root("GET", `secret/data/${secretPath}`);
+      const secrets = (stored.body as unknown as {
+        data: { data: { secrets: Record<string, string> } };
+      }).data.data;
+      expect(JSON.stringify(secrets)).toContain(accountId);
+      for (const file of await listDiskFilesRecursive(org.consoleHome)) {
+        expect(await readFile(file, "utf8").catch(() => ""), file).not.toContain(key);
+      }
+
+      const answered = await chat();
+      expect(answered.status, await answered.clone().text()).toBe(200);
+      const { session } = (await answered.json()) as { session: { id: string } };
+      await expect
+        .poll(
+          async () => {
+            const url = `http://127.0.0.1:3040/api/managed/agent-chat?sessionId=${session.id}`;
+            const res = await listChats(new Request(url, managedRequest(adminToken)));
+            return res.text();
+          },
+          { timeout: 10_000 }
+        )
+        .toContain("Hello Ana");
+
+      const removed = await DELETE(
+        managedRequest(adminToken, { method: "DELETE", body: JSON.stringify({ accountId }) })
+      );
+      expect(removed.status).toBe(200);
+      const latest = await vault.root("GET", `secret/data/${secretPath}`);
+      expect(JSON.stringify(latest.body)).not.toContain(accountId);
+      provider.requests.length = 0;
+      expect(await openai()).toMatchObject({ available: false, reason: "Add your API key" });
+      const refused = await chat();
+      expect(refused.status).toBeGreaterThanOrEqual(400);
+      expect(refused.status).toBeLessThan(500);
+      expect(await refused.text()).toContain("Add your API key");
+      expect(provider.requests).toEqual([]);
     }, 60_000);
 
     it("VLT-18: Vault's audit log has every secret read and write we made", async () => {
