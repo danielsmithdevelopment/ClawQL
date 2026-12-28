@@ -2834,6 +2834,9 @@ export type PostgresRateLimitConsumeResult = {
 let rateLimitConsumeCount = 0;
 const RATE_LIMIT_OPPORTUNISTIC_PRUNE_EVERY = 64;
 const DEV_FALLBACK_RATE_LIMIT_HMAC_SECRET = "clawql-dev-rate-limit-hmac-fallback-v1";
+const MIN_RATE_LIMIT_HMAC_SECRET_LENGTH = 32;
+const PLACEHOLDER_HMAC_SECRET_RE =
+  /^(?:changeme|change-me|placeholder|replace-me|replace_me|your-secret|example-secret|todo|fixme)(?:[-_:\s].*)?$/i;
 
 function isRateLimitEnvTruthy(raw: string | undefined): boolean {
   if (!raw) return false;
@@ -2841,7 +2844,8 @@ function isRateLimitEnvTruthy(raw: string | undefined): boolean {
   return v === "1" || v === "true" || v === "yes" || v === "on";
 }
 
-function isHostedProductionRateLimitEnv(env: NodeJS.ProcessEnv): boolean {
+function isHostedRateLimitEnv(env: NodeJS.ProcessEnv): boolean {
+  if (isRateLimitEnvTruthy(env.CLAWQL_MANAGED_MULTI_TENANT)) return true;
   const isProd = (env.NODE_ENV ?? "").trim().toLowerCase() === "production";
   if (!isProd) return false;
   return (
@@ -2852,25 +2856,35 @@ function isHostedProductionRateLimitEnv(env: NodeJS.ProcessEnv): boolean {
 }
 
 /**
- * Resolve the server HMAC secret used to hash sensitive rate-limit bucket keys
- * (emails, IPs, and `(email, IP)` pairs) before storage in `clawql_rate_limits`.
- * Fails closed in hosted production when no server secret is configured.
+ * Resolve the dedicated server HMAC secret (`CLAWQL_RATE_LIMIT_HMAC_SECRET`) used
+ * to hash sensitive rate-limit bucket keys (emails, IPs, and `(email, IP)` pairs)
+ * before storage in `clawql_rate_limits`.
+ *
+ * In hosted mode (`CLAWQL_MANAGED_MULTI_TENANT=1` or hosted production), ONLY
+ * `CLAWQL_RATE_LIMIT_HMAC_SECRET` is accepted (minimum 32 chars, non-placeholder) —
+ * connection secrets, session secrets, and Supabase JWT secrets are NEVER reused.
  */
 export function resolveRateLimitHmacSecret(env: NodeJS.ProcessEnv = process.env): string {
-  const secret =
-    env.CLAWQL_RATE_LIMIT_HMAC_SECRET?.trim() ||
-    env.CLAWQL_SECRET_RATE_LIMIT_HMAC_SECRET?.trim() ||
-    env.CLAWQL_CONNECTION_SECRETS_KEY?.trim() ||
-    env.CLAWQL_SECRET_CONNECTION_SECRETS_KEY?.trim() ||
-    env.CLAWQL_SESSION_SECRET?.trim() ||
-    env.CLAWQL_SUPABASE_JWT_SECRET?.trim();
-  if (secret) return secret;
-  if (isHostedProductionRateLimitEnv(env)) {
-    throw new Error(
-      "CLAWQL_RATE_LIMIT_HMAC_SECRET (or CLAWQL_CONNECTION_SECRETS_KEY / CLAWQL_SESSION_SECRET) is required in hosted production for keyed HMAC rate-limit bucket keys"
-    );
+  const secret = env.CLAWQL_RATE_LIMIT_HMAC_SECRET?.trim() ?? "";
+  if (isHostedRateLimitEnv(env)) {
+    if (!secret) {
+      throw new Error(
+        "CLAWQL_RATE_LIMIT_HMAC_SECRET is required in hosted mode for keyed HMAC rate-limit bucket keys (never reuse CLAWQL_CONNECTION_SECRETS_KEY, CLAWQL_SESSION_SECRET, or CLAWQL_SUPABASE_JWT_SECRET)"
+      );
+    }
+    if (secret.length < MIN_RATE_LIMIT_HMAC_SECRET_LENGTH) {
+      throw new Error(
+        `CLAWQL_RATE_LIMIT_HMAC_SECRET must be at least ${MIN_RATE_LIMIT_HMAC_SECRET_LENGTH} characters in hosted mode`
+      );
+    }
+    if (PLACEHOLDER_HMAC_SECRET_RE.test(secret)) {
+      throw new Error(
+        "CLAWQL_RATE_LIMIT_HMAC_SECRET must not be a placeholder value in hosted mode"
+      );
+    }
+    return secret;
   }
-  return DEV_FALLBACK_RATE_LIMIT_HMAC_SECRET;
+  return secret || DEV_FALLBACK_RATE_LIMIT_HMAC_SECRET;
 }
 
 /**

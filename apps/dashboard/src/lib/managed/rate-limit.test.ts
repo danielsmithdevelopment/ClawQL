@@ -425,11 +425,15 @@ describe("managed rate-limit token bucket", () => {
       expect(k).not.toContain("private.alice");
     }
 
-    // Hosted production with no server secret fails closed instead of storing plaintext.
+    // Hosted mode without CLAWQL_RATE_LIMIT_HMAC_SECRET MUST fail closed even if
+    // CLAWQL_CONNECTION_SECRETS_KEY, CLAWQL_SESSION_SECRET, or CLAWQL_SUPABASE_JWT_SECRET are set!
     expect(() =>
       rateLimitBucketKeyForRoute("auth-login", `email:${rawEmail}`, {
         NODE_ENV: "production",
-        CLAWQL_MANAGED_HOSTING: "1",
+        CLAWQL_MANAGED_MULTI_TENANT: "1",
+        CLAWQL_CONNECTION_SECRETS_KEY: "0".repeat(64),
+        CLAWQL_SESSION_SECRET: "s".repeat(64),
+        CLAWQL_SUPABASE_JWT_SECRET: "j".repeat(64),
       })
     ).toThrow(/CLAWQL_RATE_LIMIT_HMAC_SECRET/);
   });

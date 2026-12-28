@@ -50,6 +50,16 @@
 {{- if not (trim ($anonSecret.name | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase anon key secretKeyRef is missing" -}}
 {{- end -}}
+{{- if trim ($managed.rateLimitHmacSecret | default "") -}}
+{{- fail "dashboard managed profile refuses plaintext dashboard.managed.rateLimitHmacSecret; use rateLimitHmacSecretExistingSecret (secretKeyRef)" -}}
+{{- end -}}
+{{- $rateLimitHmacSecret := $managed.rateLimitHmacSecretExistingSecret | default dict -}}
+{{- if not (trim ($rateLimitHmacSecret.name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_RATE_LIMIT_HMAC_SECRET secretKeyRef is missing (set dashboard.managed.rateLimitHmacSecretExistingSecret.name)" -}}
+{{- end -}}
+{{- if not (trim ($rateLimitHmacSecret.key | default "rateLimitHmacSecret")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_RATE_LIMIT_HMAC_SECRET secretKeyRef key is empty" -}}
+{{- end -}}
 {{- if not (trim ($managed.supabaseUrl | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase address is missing (set dashboard.managed.supabaseUrl)" -}}
 {{- end -}}
@@ -96,7 +106,7 @@
 {{- if or (not $vaultHost) (eq $vaultHost "127.0.0.1") (eq $vaultHost "localhost") (eq $vaultHost "::1") -}}
 {{- fail "dashboard managed profile refuses to start: Vault address must not be empty or loopback" -}}
 {{- end -}}
-{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_WORM_POSTGRES_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" "CLAWQL_BACKUP_ENCRYPTION_KEY" "CLAWQL_BACKUP_SECRET_ACCESS_KEY" -}}
+{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_WORM_POSTGRES_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_RATE_LIMIT_HMAC_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" "CLAWQL_BACKUP_ENCRYPTION_KEY" "CLAWQL_BACKUP_SECRET_ACCESS_KEY" -}}
 {{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" "CLAWQL_ERASURE_TOMBSTONES_PATH" "CLAWQL_BACKUPS_ENABLED" "CLAWQL_BACKUP_BUCKET" -}}
 {{- range (.Values.dashboard.extraEnv | default list) -}}
 {{- if has .name $secretEnvNames -}}
@@ -407,6 +417,12 @@ spec:
                   name: {{ $jwtSecret.name | quote }}
                   key: {{ $jwtSecret.key | default "supabaseJwtSecret" | quote }}
             {{- end }}
+            {{- $rateLimitHmacSecret := $managed.rateLimitHmacSecretExistingSecret | default dict }}
+            - name: CLAWQL_RATE_LIMIT_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $rateLimitHmacSecret.name | quote }}
+                  key: {{ $rateLimitHmacSecret.key | default "rateLimitHmacSecret" | quote }}
             {{- $natsUrl := trim ($managed.natsUrl | default "") }}
             - name: CLAWQL_NATS_URL
               value: {{ $natsUrl | quote }}

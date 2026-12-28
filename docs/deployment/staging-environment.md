@@ -10,6 +10,7 @@ Base chart values: `manifests/charts/clawql-mcp/values-managed-staging.yaml` (va
 - Dedicated staging `CLAWQL_STATE_DATABASE_URL`, `CLAWQL_STATE_SYSTEM_DATABASE_URL`, and `CLAWQL_PENDING_DATABASE_URL` (all via `secretKeyRef`, never plaintext values)
 - `CLAWQL_CONSOLE_ORIGIN=https://staging.ontologiql.com` and `CLAWQL_PASSKEY_RP_ID=staging.ontologiql.com`
 - Dedicated staging Supabase project (`dashboard.managed.supabaseUrl` + `supabaseAnonKeyExistingSecret`)
+- Dedicated staging `CLAWQL_RATE_LIMIT_HMAC_SECRET` via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, >=32-character dedicated secret used only for keyed HMAC auth/failed-login rate-limit bucket keys — never reuse connection or JWT secrets, and never share with production)
 - Dedicated staging Vault instance (`dashboard.managed.vaultAddr` + `gatewayVault.kubernetesAuth.role: clawql-gateway-staging`)
 - Shared persistent staging `CLAWQL_HOME` volume (`dashboard.home.existingClaim`) and out-of-band erasure tombstones RWX volume (`dashboard.managed.erasureTombstonesExistingClaim`) mountable by both console and gateway pods with matching UID/GID `1000`
 - NATS over TLS (`tls://` or `wss://`) with credentials via `secretKeyRef` (never plain `nats://` and never `CLAWQL_NATS_ALLOW_INSECURE=1`)

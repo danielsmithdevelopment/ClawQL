@@ -1552,6 +1552,11 @@ dashboard:
     supabaseJwtSecretExistingSecret:
       name: ""
       key: supabaseJwtSecret
+    # Required in managed mode: dedicated >=32-char HMAC secret for keying auth &
+    # failed-login rate-limit bucket keys (never reuse connection or JWT secrets).
+    rateLimitHmacSecretExistingSecret:
+      name: ""
+      key: rateLimitHmacSecret
     natsExistingSecret:
       name: ""
       userKey: ""
