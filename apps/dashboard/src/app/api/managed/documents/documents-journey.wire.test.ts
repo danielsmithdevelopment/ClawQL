@@ -174,15 +174,19 @@ describe("documents journey wire", () => {
       new File([page], "notes.txt", { type: "text/plain" }),
       new File([page], "notes.md", { type: "text/markdown" }),
       new File([page], "photo.png", { type: "image/png" }),
-      new File([page], "report.pdf", { type: "application/pdf" }),
       new File([await textPdf(["real"])], "real.pdf", { type: "application/pdf" }),
     ];
-    for (const file of disguised) {
+    const save = (file: File) => {
       const form = new FormData();
       form.set("file", file);
-      const saved = await memory.POST(
-        wireRequest(ana, "/api/managed/memory", { method: "POST", body: form })
-      );
+      return memory.POST(wireRequest(ana, "/api/managed/memory", { method: "POST", body: form }));
+    };
+    const fakePdf = await save(new File([page], "report.pdf", { type: "application/pdf" }));
+    expect(fakePdf.status).toBe(400);
+    expect(await fakePdf.text()).toContain("damaged");
+
+    for (const file of disguised) {
+      const saved = await save(file);
       expect(saved.status, `${file.name}: ${await saved.clone().text()}`).toBe(200);
       const { notePath } = (await saved.json()) as { notePath: string };
       for (const download of ["", "&download=1"]) {
