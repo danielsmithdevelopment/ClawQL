@@ -302,7 +302,9 @@ jobs:
         run: npm run check:state-direct-reads
 
       - name: All Postgres integration tests are wired in workflows
-        run: npm run check:postgres-tests-in-workflows
+        run: |
+          npm run check:postgres-tests-in-workflows
+          node --test scripts/ci/touches-state-storage.test.mjs
 
       - name: Plan prices on the website and published docs match the price file (BILL-11)
         run: npm run check:pricing-catalog
