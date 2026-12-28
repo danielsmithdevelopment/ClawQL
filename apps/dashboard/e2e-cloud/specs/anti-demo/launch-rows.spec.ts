@@ -130,15 +130,22 @@ test.describe('launch rows on a production build', () => {
     const link = (name: string) => page.getByRole('link', { name, exact: true })
     await expect(link('Sessions')).toBeHidden()
     await page.getByRole('button', { name: 'Open menu' }).click()
-    let previous = { x: -1, bottom: 0 }
-    for (const item of [...MANAGED_PRIMARY_NAV, ...MANAGED_SECONDARY_NAV]) {
-      const row = page.locator(`nav a[href="${item.href}"]:visible`).first()
-      await row.scrollIntoViewIfNeeded()
-      const box = (await row.boundingBox())!
-      expect(box.x, item.label).toBeGreaterThanOrEqual(0)
-      expect(box.x + box.width, item.label).toBeLessThanOrEqual(380)
-      if (previous.x >= 0) expect(box.x, item.label).toBe(previous.x)
-      previous = { x: box.x, bottom: box.y + box.height }
+    const hrefs = [...MANAGED_PRIMARY_NAV, ...MANAGED_SECONDARY_NAV].map((item) => item.href)
+    const rows = await page.evaluate(
+      (all) =>
+        all.map((href) => {
+          const links = [...document.querySelectorAll(`nav a[href="${href}"]`)]
+          const box = links.map((a) => a.getBoundingClientRect()).find((b) => b.width > 0)!
+          return { href, left: box.left, right: box.right, top: box.top, bottom: box.bottom }
+        }),
+      hrefs
+    )
+    for (const [index, row] of rows.entries()) {
+      expect(row.left, row.href).toBeGreaterThanOrEqual(0)
+      expect(row.right, row.href).toBeLessThanOrEqual(380)
+      if (index === 0) continue
+      expect(row.left, row.href).toBe(rows[index - 1]!.left)
+      expect(row.top, row.href).toBeGreaterThanOrEqual(rows[index - 1]!.bottom)
     }
     await page.locator('nav a[href="/audit"]:visible').first().click()
     await expect(page).toHaveURL(/\/audit$/)
@@ -155,12 +162,22 @@ test.describe('launch rows on a production build', () => {
           'beforeend',
           '<style>*{transition:none!important;animation:none!important;caret-color:transparent!important}</style>'
         )
-        const look = (el: Element) => {
+        /** The outline and shadows that can be seen, so "none" equals a shadow of no size. */
+        const ring = (el: Element) => {
           const own = getComputedStyle(el)
-          return [own.outlineStyle, own.outlineWidth, own.outlineColor, own.boxShadow, own.borderColor]
-            .concat(own.backgroundColor, own.textDecorationLine)
-            .join('|')
+          const outline =
+            own.outlineStyle === 'none' || own.outlineWidth === '0px'
+              ? ''
+              : `${own.outlineWidth} ${own.outlineColor}`
+          const shadows = own.boxShadow
+            .split(/,(?![^(]*\))/)
+            .filter((shadow) => shadow !== 'none' && !/0px 0px 0px 0px/.test(shadow))
+          return [outline, ...shadows].join('|')
         }
+        // A text box inside a group shows focus on the group.
+        const look = (el: Element) =>
+          [el, el.closest('[data-slot="input-group"]')].map((e) => (e ? ring(e) : '')).join('/')
+        Object.assign(window, { __look: look })
         const usable = (el: Element) => {
           const box = el.getBoundingClientRect()
           return (
@@ -204,13 +221,8 @@ test.describe('launch rows on a production build', () => {
         const focus = await page.evaluate(() => {
           const el = document.activeElement as HTMLElement | null
           if (!el?.dataset.kb) return null
-          const own = getComputedStyle(el)
-          return {
-            index: Number(el.dataset.kb),
-            look: [own.outlineStyle, own.outlineWidth, own.outlineColor, own.boxShadow, own.borderColor]
-              .concat(own.backgroundColor, own.textDecorationLine)
-              .join('|'),
-          }
+          const { __look: look } = window as unknown as { __look: (el: Element) => string }
+          return { index: Number(el.dataset.kb), look: look(el) }
         })
         if (!focus || reached.has(focus.index)) continue
         reached.add(focus.index)
