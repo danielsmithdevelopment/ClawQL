@@ -12,6 +12,7 @@ import {
 import { extractPresentedApiKey, type AuthHeaderSource } from "../keys/validate.js";
 
 export type IssuedKeyOrg = {
+  readonly keyId?: string;
   readonly orgId?: string;
   readonly aiProvider?: string;
   readonly ownerUserId?: string;
@@ -47,6 +48,7 @@ export const issuedKeyOrgFromHeadersEffect = (
     const aiProvider = result.record.aiProvider?.trim() || undefined;
     const ownerUserId = result.record.ownerUserId?.trim() || undefined;
     return {
+      keyId: result.record.id,
       ...(orgId ? { orgId } : {}),
       ...(aiProvider ? { aiProvider } : {}),
       ...(ownerUserId ? { ownerUserId } : {}),
