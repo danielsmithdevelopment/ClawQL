@@ -67,9 +67,18 @@ if [[ ! -f "${JOURNEY}/compose/tls/cert.pem" || ! -f "${JOURNEY}/compose/tls/key
 fi
 
 if [[ "${CLAWQL_JOURNEY_SKIP_BUILD:-}" != "1" ]]; then
-  docker build -f "${ROOT}/apps/dashboard/Dockerfile" -t "${CLAWQL_JOURNEY_CONSOLE_IMAGE}" "${ROOT}"
-  docker build -f "${ROOT}/docker/Dockerfile" --target runtime -t "${CLAWQL_JOURNEY_GATEWAY_IMAGE}" "${ROOT}"
-  docker build -f "${JOURNEY}/compose/Dockerfile.runner" -t "${CLAWQL_JOURNEY_RUNNER_IMAGE}" "${ROOT}"
+  # Build from a clean export of the commit, not the working tree, so the label is always true.
+  BUILD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
+  BUILD_CONTEXT="$(mktemp -d)"
+  trap 'rm -rf "${BUILD_CONTEXT}"' EXIT
+  git -C "${ROOT}" archive "${BUILD_COMMIT}" | tar -x -C "${BUILD_CONTEXT}"
+  build_image() {
+    docker build --label "org.opencontainers.image.revision=${BUILD_COMMIT}" "$@" "${BUILD_CONTEXT}"
+  }
+  echo "building journey images from ${BUILD_COMMIT}"
+  build_image -f "${BUILD_CONTEXT}/apps/dashboard/Dockerfile" -t "${CLAWQL_JOURNEY_CONSOLE_IMAGE}"
+  build_image -f "${BUILD_CONTEXT}/docker/Dockerfile" --target runtime -t "${CLAWQL_JOURNEY_GATEWAY_IMAGE}"
+  build_image -f "${BUILD_CONTEXT}/apps/dashboard/e2e-cloud/journey/compose/Dockerfile.runner" -t "${CLAWQL_JOURNEY_RUNNER_IMAGE}"
 fi
 
 "${COMPOSE[@]}" up -d postgres nats vault model github google push

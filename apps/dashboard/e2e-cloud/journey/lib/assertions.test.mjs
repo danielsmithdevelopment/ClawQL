@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   APPROVAL_AUDIT_FAILED_MESSAGE,
+  DOCUMENTS_NOT_ALLOWED_MESSAGE,
   APPROVED_KEPT_AUDIT_TABLES,
   UNWRITTEN_STEPS,
   assertInternalPlanAvailable,
@@ -21,6 +25,7 @@ import {
   localOnlyChatAccepted,
   localOnlyPrompt,
   memberRemovalVerified,
+  networkCutTurnVerified,
   ordinaryMemberRestrictionsVerified,
   orgBRunnerListLeaksOrgA,
   orgDeletionCanaryLeaks,
@@ -29,8 +34,6 @@ import {
   privateDocChatVerified,
   privateDocLeakFindings,
   privateDocPrompt,
-  recallOrHideError,
-  recallTokenForOrgB,
   resolveTeamMemberId,
   rollingDeployVerified,
   runnerLockedOut,
@@ -41,6 +44,8 @@ import {
 } from "./assertions.mjs";
 import { buildJourneyDocx } from "./docx.mjs";
 import { buildScanPdf, buildTwoPagePdf } from "./pdf.mjs";
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../../../../..");
 
 describe("T22 review assertions", () => {
   it("step 1 uses the internal plan until T48 is approved", () => {
@@ -227,14 +232,35 @@ describe("T22 review assertions", () => {
 
     // Step 13 must fail loudly if chat failed or never produced a finished reply (no vacuous pass).
     assert.equal(
-      finishedAssistantReplyText({ messages: [{ role: "assistant", text: "No docs." }] }),
+      finishedAssistantReplyText({
+        status: "idle",
+        messages: [
+          { role: "agent", text: "No docs." },
+          { role: "system", text: "1 note was not sent to this cloud model because of its label." },
+        ],
+      }),
       "No docs."
     );
+    const answered = [
+      { role: "operator", text: "prompt" },
+      { role: "agent", text: "No docs." },
+    ];
+    for (const unfinished of [
+      { status: "working", messages: answered },
+      { status: "blocked", messages: answered },
+      { status: "idle", messages: [...answered, { role: "operator", text: "next prompt" }] },
+      { status: "idle", messages: [...answered, { role: "system", text: "Cut off" }] },
+      { status: "idle", messages: [...answered, { role: "system", text: "Stopped" }] },
+      { status: "idle", messages: [] },
+    ]) {
+      assert.equal(finishedAssistantReplyText(unfinished), null, JSON.stringify(unfinished));
+    }
     assert.equal(
       privateDocChatVerified({
         status: 200,
         completedSession: {
-          messages: [{ role: "assistant", text: "I cannot find any private doc." }],
+          status: "idle",
+          messages: [{ role: "agent", text: "I cannot find any private doc." }],
         },
         privateWord: "priv123456",
         privateNotePath: "Uploads/member-a-private.md",
@@ -253,7 +279,7 @@ describe("T22 review assertions", () => {
     assert.equal(
       privateDocChatVerified({
         status: 200,
-        completedSession: { messages: [{ role: "user", text: "prompt only" }] },
+        completedSession: { status: "idle", messages: [{ role: "operator", text: "prompt only" }] },
         privateWord: "priv123456",
         privateNotePath: "Uploads/member-a-private.md",
       }).ok,
@@ -343,6 +369,7 @@ describe("T22 review assertions", () => {
       memberRemovalVerified({
         removeStatus: 200,
         sessionStatus: 401,
+        freshSignInStatus: 403,
         keyStatus: 401,
         runnerLocked: true,
       }).ok,
@@ -351,11 +378,12 @@ describe("T22 review assertions", () => {
     const bad = memberRemovalVerified({
       removeStatus: 200,
       sessionStatus: 200,
+      freshSignInStatus: 200,
       keyStatus: 200,
       runnerLocked: false,
     });
     assert.equal(bad.ok, false);
-    assert.equal(bad.failures.length, 3);
+    assert.equal(bad.failures.length, 4);
   });
 
   it("step 17 allows only canonical kept audit stores and rejects any disk or DB canary leak", () => {
@@ -402,6 +430,18 @@ describe("T22 review assertions", () => {
       "public.clawql_document_staging",
     ]);
 
+    assert.equal(
+      orgDeletionCanaryLeaks({
+        canary: "journeydeadbeef",
+        scannedDiskRoots: 4,
+        scannedDbTables: 10,
+        diskMatches: [],
+        unreadablePaths: ["clawql-journey-gateway:/data/clawql/orgs"],
+        dbTableMatches: [],
+      }).ok,
+      false
+    );
+
     // Fails closed if scan covered zero tables or zero disk roots.
     assert.equal(
       orgDeletionCanaryLeaks({
@@ -417,47 +457,67 @@ describe("T22 review assertions", () => {
 
   it("step 19 keeps the secret word out of the prompt, uses org B's key, and does not hide errors", async () => {
     const word = "localonlyabc123";
-    assert.equal(localOnlyPrompt(word).includes(word), false);
-    assert.equal(recallTokenForOrgB({ keyA: "org-a-key", keyB: "org-b-key" }), "org-b-key");
-    await assert.rejects(
-      () => recallOrHideError(Promise.reject(new Error("mcp down"))),
-      /mcp down/
-    );
-    assert.equal(
+    assert.equal(localOnlyPrompt().includes(word), false);
+    const finished = {
+      status: "idle",
+      messages: [{ role: "agent", text: "Journey fake model answer." }],
+    };
+    const accepted = (overrides) =>
       localOnlyChatAccepted({
         status: 200,
-        completedSession: { messages: [{ role: "assistant", text: "Journey fake model answer." }] },
+        settledSession: finished,
         responseText: "{}",
         secretWord: word,
-      }).ok,
-      true
-    );
+        ...overrides,
+      }).ok;
+    const refusal = JSON.stringify({ error: DOCUMENTS_NOT_ALLOWED_MESSAGE });
+    const blocked = (reason) => ({ status: "blocked", reason, messages: [] });
+
+    assert.equal(accepted({}), true);
+    assert.equal(accepted({ status: 403, settledSession: null, responseText: refusal }), true);
+    assert.equal(accepted({ settledSession: blocked(DOCUMENTS_NOT_ALLOWED_MESSAGE) }), true);
+
+    // Similar wording, other errors, unfinished turns and a leaked word all fail.
+    for (const error of ["Cloud use of documents is not allowed by data-policy", "local-only"]) {
+      const responseText = JSON.stringify({ error });
+      assert.equal(accepted({ status: 403, settledSession: null, responseText }), false, error);
+    }
+    assert.equal(accepted({ settledSession: blocked("Add your API key") }), false);
+    assert.equal(accepted({ settledSession: { ...finished, status: "working" } }), false);
+    assert.equal(accepted({ settledSession: { status: "idle", messages: [] } }), false);
     assert.equal(
-      localOnlyChatAccepted({
-        status: 403,
-        completedSession: null,
-        responseText: '{"error":"Cloud use of documents is not allowed by data-policy"}',
-        secretWord: word,
-      }).ok,
-      true
-    );
-    // Rejects arbitrary 4xx or unfinished 200 turns (no vacuous pass).
-    assert.equal(
-      localOnlyChatAccepted({
-        status: 400,
-        completedSession: null,
-        responseText: '{"error":"Choose who you are talking to and which model before sending."}',
-        secretWord: word,
-      }).ok,
+      accepted({ settledSession: { status: "idle", messages: [{ role: "agent", text: word }] } }),
       false
     );
+  });
+
+  it("step 19's not-allowed message is the one the product sends", async () => {
+    const policy = await readFile(
+      join(repoRoot, "packages/clawql-core/src/data-policy/index.ts"),
+      "utf8"
+    );
+    assert.ok(policy.includes(`"${DOCUMENTS_NOT_ALLOWED_MESSAGE}"`));
+  });
+
+  it("step 8 rejects a lost reply, a repeated prompt and repeated text", () => {
+    const prompt = "Keep working";
+    const reply = { role: "agent", text: "Starting. Finished." };
+    const check = (messages) =>
+      networkCutTurnVerified({
+        session: { status: "idle", messages },
+        prompt,
+        previousReplies: 1,
+        expectedParts: ["Starting.", "Finished."],
+      }).ok;
+    const before = [{ role: "agent", text: "earlier" }];
+    const asked = { role: "operator", text: prompt };
+    assert.equal(check([...before, asked, reply]), true);
+    assert.equal(check([...before, asked]), false);
+    assert.equal(check([...before, asked, asked, reply]), false);
+    assert.equal(check([...before, asked, reply, reply]), false);
+    assert.equal(check([...before, asked, { role: "agent", text: "Starting." }]), false);
     assert.equal(
-      localOnlyChatAccepted({
-        status: 200,
-        completedSession: { messages: [] },
-        responseText: "{}",
-        secretWord: word,
-      }).ok,
+      check([...before, asked, { role: "agent", text: "Starting. Starting. Finished." }]),
       false
     );
   });

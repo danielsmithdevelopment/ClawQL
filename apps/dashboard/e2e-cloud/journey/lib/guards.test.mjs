@@ -65,5 +65,8 @@ describe("launch journey guards", () => {
     }
     const bootSh = await readFile(join(here, "../boot.sh"), "utf8");
     assert.doesNotMatch(bootSh, /chmod[^#\n]*777/, "boot.sh must not use chmod 0777");
+    // The results file reports this label as the commit the images were built from.
+    assert.match(bootSh, /git -C "\$\{ROOT\}" archive "\$\{BUILD_COMMIT\}"/);
+    assert.match(bootSh, /--label "org\.opencontainers\.image\.revision=\$\{BUILD_COMMIT\}"/);
   });
 });

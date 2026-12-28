@@ -6,8 +6,7 @@ import { dirname, join } from "node:path";
 export function createResults(stage, meta = {}) {
   return {
     stage,
-    ...(meta.gitCommit ? { gitCommit: meta.gitCommit } : {}),
-    ...(meta.images ? { images: meta.images } : {}),
+    ...meta,
     startedAt: new Date().toISOString(),
     finishedAt: null,
     steps: [],

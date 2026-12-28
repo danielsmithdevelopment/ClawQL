@@ -226,6 +226,7 @@ export async function scanContainersDiskForCanary(
   }
 
   const diskMatches = [];
+  const unreadablePaths = [];
   let scannedRoots = 0;
 
   for (const ctr of containers) {
@@ -241,9 +242,11 @@ export async function scanContainersDiskForCanary(
       const roots = ["/data/clawql", "/tmp"];
       let rootCount = 0;
       const hits = [];
+      const unreadable = [];
+      const failed = (full, err) => { if (err.code !== "ENOENT") unreadable.push(full); };
       function walk(dir) {
         let entries;
-        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) { failed(dir, err); return; }
         for (const ent of entries) {
           const full = path.join(dir, ent.name);
           if (ent.isDirectory()) {
@@ -252,7 +255,7 @@ export async function scanContainersDiskForCanary(
             try {
               const data = fs.readFileSync(full);
               if (data.indexOf(needle) !== -1) hits.push(full);
-            } catch {}
+            } catch (err) { failed(full, err); }
           }
         }
       }
@@ -262,22 +265,24 @@ export async function scanContainersDiskForCanary(
           walk(r);
         }
       }
-      process.stdout.write(JSON.stringify({ rootCount, hits }));
+      process.stdout.write(JSON.stringify({ rootCount, hits, unreadable }));
     `;
+    // Root, so a file the app user cannot open is still searched.
     let res;
     try {
-      res = await docker(["exec", ctr, "node", "-e", scanner]);
+      res = await docker(["exec", "-u", "0", ctr, "node", "-e", scanner]);
     } catch {
-      res = await docker(["exec", ctr, "/usr/local/bin/bun", "-e", scanner]);
+      res = await docker(["exec", "-u", "0", ctr, "/usr/local/bin/bun", "-e", scanner]);
     }
     const parsed = JSON.parse(String(res.stdout).trim());
     scannedRoots += Number(parsed.rootCount ?? 0);
     for (const hit of parsed.hits ?? []) {
       diskMatches.push(`${ctr}:${hit}`);
     }
+    for (const path of parsed.unreadable ?? []) unreadablePaths.push(`${ctr}:${path}`);
   }
 
-  return { scannedRoots, diskMatches };
+  return { scannedRoots, diskMatches, unreadablePaths };
 }
 
 /**
@@ -340,4 +345,79 @@ export async function reloadCaddyConfig(caddyConfigPath, containerName = "clawql
     "--adapter",
     "caddyfile",
   ]);
+}
+
+export const IMAGE_COMMIT_LABEL = "org.opencontainers.image.revision";
+export const COMPOSE_PROJECT = "clawql-launch-journey";
+
+/**
+ * The commit that all three product images were built from, as `boot.sh` labelled them.
+ * Throws when a label is missing or the images came from different commits.
+ */
+export async function builtImagesCommit(refs) {
+  const commits = [];
+  for (const ref of refs) {
+    const { stdout } = await docker([
+      "image",
+      "inspect",
+      "--format",
+      `{{index .Config.Labels "${IMAGE_COMMIT_LABEL}"}}`,
+      ref,
+    ]);
+    const commit = stdout.trim();
+    if (!/^[0-9a-f]{40}$/.test(commit)) {
+      throw new Error(`${ref} has no ${IMAGE_COMMIT_LABEL} label. Build it with boot.sh.`);
+    }
+    commits.push(commit);
+  }
+  if (new Set(commits).size !== 1) {
+    throw new Error(`product images come from different commits: ${commits.join(", ")}`);
+  }
+  return commits[0];
+}
+
+/** Every image behind a journey container, with its image id and registry digests. */
+export async function journeyImages(extraRefs = []) {
+  const { stdout } = await docker([
+    "ps",
+    "-a",
+    "--filter",
+    `label=com.docker.compose.project=${COMPOSE_PROJECT}`,
+    "--format",
+    "{{.Names}}",
+  ]);
+  const byRef = new Map();
+  for (const name of stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)) {
+    const inspected = await docker(["inspect", "--format", "{{.Config.Image}} {{.Image}}", name]);
+    const [ref, imageId] = inspected.stdout.trim().split(" ");
+    const row = byRef.get(ref) ?? { ref, imageId, containers: [] };
+    if (row.imageId !== imageId) throw new Error(`${ref} ran as two different images`);
+    row.containers.push(name);
+    byRef.set(ref, row);
+  }
+  for (const ref of extraRefs) {
+    if (byRef.has(ref)) continue;
+    const { stdout: id } = await docker(["image", "inspect", "--format", "{{.Id}}", ref]);
+    byRef.set(ref, { ref, imageId: id.trim(), containers: [] });
+  }
+  const rows = [];
+  for (const row of byRef.values()) {
+    const { stdout: digests } = await docker([
+      "image",
+      "inspect",
+      "--format",
+      "{{json .RepoDigests}}",
+      row.imageId,
+    ]);
+    rows.push({
+      ref: row.ref,
+      imageId: row.imageId,
+      repoDigests: JSON.parse(digests.trim() || "null") ?? [],
+      containers: row.containers.sort(),
+    });
+  }
+  return rows.sort((a, b) => a.ref.localeCompare(b.ref));
 }
