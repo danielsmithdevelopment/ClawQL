@@ -33,6 +33,8 @@ type FakeSession = {
   readonly userId: string;
   readonly signedInAtSec: number;
   refreshToken: string;
+  /** Still accepted for a few seconds, for requests that were already on their way. */
+  previousRefresh?: { readonly token: string; readonly untilMs: number };
   alive: boolean;
 };
 
@@ -67,6 +69,8 @@ export type SupabaseAuthFake = {
   liveSessions: (userId: string) => number;
   close: () => Promise<void>;
 };
+
+const REFRESH_REUSE_MS = 10_000;
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
@@ -183,12 +187,22 @@ export async function startSupabaseAuthFake(
       }
       if (grant === "refresh_token") {
         const session = [...sessions.values()].find(
-          (s) => s.alive && s.refreshToken === body.refresh_token
+          (s) =>
+            s.alive &&
+            (s.refreshToken === body.refresh_token ||
+              (s.previousRefresh?.token === body.refresh_token &&
+                s.previousRefresh.untilMs > Date.now()))
         );
         if (!session) {
           return refuse(400, "refresh_token_not_found", "Invalid Refresh Token: Not Found");
         }
-        session.refreshToken = randomBytes(12).toString("base64url");
+        if (session.refreshToken === body.refresh_token) {
+          session.previousRefresh = {
+            token: session.refreshToken,
+            untilMs: Date.now() + REFRESH_REUSE_MS,
+          };
+          session.refreshToken = randomBytes(12).toString("base64url");
+        }
         return send(200, tokenBody(session, issue(session)));
       }
       return refuse(400, "unsupported_grant_type", "Unsupported grant");

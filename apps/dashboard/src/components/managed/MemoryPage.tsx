@@ -31,6 +31,7 @@ import {
   resolveSelectedMemoryNote,
 } from "@/lib/managed/memory-note-select";
 import { cn } from "@/lib/utils";
+import { managedFetch } from "@/lib/managed/managed-fetch";
 
 type Tab = "explorer" | "uploads";
 
@@ -142,7 +143,7 @@ export function MemoryPage() {
   };
 
   const loadAdminPrivate = () => {
-    void fetch("/api/managed/memory?view=admin-private")
+    void managedFetch("/api/managed/memory?view=admin-private")
       .then(async (res) => {
         if (!res.ok) {
           setAdminPrivate(null);
@@ -588,7 +589,7 @@ export function MemoryPage() {
                       size="sm"
                       variant="outline"
                       onClick={() => {
-                        void fetch("/api/managed/memory", {
+                        void managedFetch("/api/managed/memory", {
                           method: "POST",
                           headers: { "Content-Type": "application/json" },
                           body: JSON.stringify({
@@ -606,7 +607,7 @@ export function MemoryPage() {
                       size="sm"
                       variant="outline"
                       onClick={() => {
-                        void fetch("/api/managed/memory", {
+                        void managedFetch("/api/managed/memory", {
                           method: "POST",
                           headers: { "Content-Type": "application/json" },
                           body: JSON.stringify({
@@ -803,7 +804,7 @@ export function MemoryPage() {
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    void fetch("/api/managed/memory", {
+                    void managedFetch("/api/managed/memory", {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({ action: "erase_private", id: item.id }),

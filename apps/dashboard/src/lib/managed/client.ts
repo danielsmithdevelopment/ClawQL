@@ -16,6 +16,8 @@ import type {
   ManagedTeamRole,
 } from "@/lib/managed/live/team";
 import type { ManagedUsageSnapshot } from "@/lib/managed/live/usage";
+// Every call here goes to the console's own API, where 401 means the session is over.
+import { managedFetch as fetch } from "@/lib/managed/managed-fetch";
 
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { cache: "no-store" });

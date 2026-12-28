@@ -21,6 +21,7 @@ import type {
   ManagedDocumentsListResponse,
 } from "@/lib/managed/live/documents";
 import { cn } from "@/lib/utils";
+import { managedFetch } from "@/lib/managed/managed-fetch";
 
 const PAGE_SIZE = 50;
 const MAX_MB = Math.round(DOCUMENT_UPLOAD_MAX_BYTES / (1024 * 1024));
@@ -79,7 +80,7 @@ export function DocumentsPage() {
       if (opts.status && opts.status !== "all") qs.set("status", opts.status);
       qs.set("offset", String(opts.off));
       qs.set("limit", String(PAGE_SIZE));
-      const res = await fetch(`/api/managed/documents?${qs.toString()}`, {
+      const res = await managedFetch(`/api/managed/documents?${qs.toString()}`, {
         credentials: "same-origin",
         cache: "no-store",
       });
@@ -160,7 +161,7 @@ export function DocumentsPage() {
         for (const f of chunk) {
           form.append("files", f, f.name);
         }
-        const res = await fetch("/api/managed/documents", {
+        const res = await managedFetch("/api/managed/documents", {
           method: "POST",
           credentials: "same-origin",
           body: form,
@@ -191,7 +192,7 @@ export function DocumentsPage() {
   const handleJobAction = async (action: "cancel" | "retry" | "retry_all", jobId?: string) => {
     setErrorMessage(null);
     try {
-      const res = await fetch("/api/managed/documents/jobs", {
+      const res = await managedFetch("/api/managed/documents/jobs", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -211,7 +212,7 @@ export function DocumentsPage() {
     setDeletingId(doc.id);
     setErrorMessage(null);
     try {
-      const res = await fetch("/api/managed/documents", {
+      const res = await managedFetch("/api/managed/documents", {
         method: "DELETE",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },

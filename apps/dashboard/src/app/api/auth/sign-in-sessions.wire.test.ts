@@ -266,6 +266,85 @@ describe("sign-in, reset and sessions", () => {
     expect(page.headers.getSetCookie()).toEqual([]);
   });
 
+  function expireAccess(browser: Browser): void {
+    browser.jar.delete(ACCESS);
+    browser.jar.delete("sb-access-token");
+  }
+
+  /** Middleware first, then the route with whatever the middleware passed on. */
+  async function throughMiddleware(
+    browser: Browser,
+    path: string,
+    handler: (req: Request) => Promise<Response>,
+    init: { method?: string; body?: unknown } = {}
+  ): Promise<Response> {
+    const { middleware } = await import("@/middleware");
+    const first = browser.keep(await middleware(browser.request(path, init)));
+    if (first.headers.get("x-middleware-next") !== "1") return first;
+    const passedOn = browser.request(path, init);
+    const cookie = first.headers.get("x-middleware-request-cookie");
+    if (cookie !== null) passedOn.headers.set("cookie", cookie);
+    return browser.keep(await handler(passedOn));
+  }
+
+  it("AUTH-12: an expired access token is renewed without the person noticing", async () => {
+    const browser = new Browser();
+    await logIn(browser);
+    const team = await import("../managed/team/route");
+    const settings = await import("../managed/settings/route");
+    const session = await import("@/app/session/enforce/route");
+    const before = browser.jar.get(ACCESS);
+
+    expireAccess(browser);
+    expect((await throughMiddleware(browser, "/api/managed/team", team.GET)).status).toBe(200);
+    expect(browser.jar.get(ACCESS)).toBeTruthy();
+    expect(browser.jar.get(ACCESS)).not.toBe(before);
+
+    expireAccess(browser);
+    const save = await throughMiddleware(browser, "/api/managed/settings", settings.POST, {
+      body: { name: "Saved after expiry" },
+    });
+    expect(save.status).toBe(200);
+    expireAccess(browser);
+    expect(
+      (await throughMiddleware(browser, "/session/enforce", session.POST, { body: {} })).status
+    ).toBe(200);
+
+    // Several requests notice at the same moment.
+    expireAccess(browser);
+    const together = await Promise.all(
+      [1, 2, 3].map(() => throughMiddleware(browser, "/api/managed/team", team.GET))
+    );
+    expect(together.map((r) => r.status)).toEqual([200, 200, 200]);
+
+    const { middleware } = await import("@/middleware");
+    for (const path of ["/", "/documents", "/audit"]) {
+      expireAccess(browser);
+      const page = browser.keep(await middleware(browser.request(path)));
+      expect(page.headers.get("location"), path).toBeNull();
+      expect(browser.jar.get(ACCESS), path).toBeTruthy();
+    }
+  });
+
+  it("AUTH-12: when the session cannot be renewed, pages go to sign-in and requests get 401", async () => {
+    const browser = new Browser();
+    await logIn(browser);
+    expireAccess(browser);
+    browser.jar.set(REFRESH, "no-longer-valid");
+    const team = await import("../managed/team/route");
+    expect((await throughMiddleware(browser, "/api/managed/team", team.GET)).status).toBe(401);
+    const { middleware } = await import("@/middleware");
+    const page = await middleware(browser.request("/documents?view=mine"));
+    expect(page.headers.get("location")).toBe(`${ORIGIN}/login?next=%2Fdocuments%3Fview%3Dmine`);
+  });
+
+  it("AUTH-12: an outage of the sign-in service is not reported as being signed out", async () => {
+    const browser = new Browser();
+    await logIn(browser);
+    process.env.NEXT_PUBLIC_SUPABASE_URL = "http://127.0.0.1:9";
+    expect(await useConsole(browser)).toBe(503);
+  });
+
   it("AUTH-14: ending another session signs that device out on its next request", async () => {
     const [mac, phone] = [new Browser(), new Browser("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)")];
     await logIn(mac);

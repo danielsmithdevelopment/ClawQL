@@ -2,8 +2,10 @@ import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { cookies, headers } from "next/headers";
 import { Geist } from "next/font/google";
+import { redirect } from "next/navigation";
 
 import { ManagedBareShell, ManagedShell } from "@/components/managed/ManagedShell";
+import { NoOrganizationPage } from "@/components/managed/NoOrganizationPage";
 import { RegisterPwa } from "@/components/managed/RegisterPwa";
 import { managedPageSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
@@ -80,10 +82,19 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
     // No token + mock disallowed → render children without resolving (404s must not 500).
     // Must await: token paths hit async Supabase user lookup (runSync → AsyncFiberError).
     const layoutSession = await resolveManagedLayoutSession({ accessToken });
+    if (layoutSession.kind === "signed-out") {
+      const next =
+        pathname && pathname !== "/" ? `?${new URLSearchParams({ next: pathname })}` : "";
+      redirect(`/login${next}`);
+    }
     if (layoutSession.kind === "session") {
       const session = await managedPageSession(layoutSession.session);
       const pairPage = pathname === "/local-inference/pair";
-      body = pairPage ? (
+      // An invite is how someone without an organization gets into one.
+      const needsOrg = session.mode === "supabase" && !session.orgId && pathname !== "/invite";
+      body = needsOrg ? (
+        <NoOrganizationPage email={session.email} />
+      ) : pairPage ? (
         <ManagedBareShell session={session}>{children}</ManagedBareShell>
       ) : (
         <ManagedShell session={session}>{children}</ManagedShell>
