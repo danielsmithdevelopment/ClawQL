@@ -166,10 +166,11 @@ function pythonBin(): string {
 
 /** A missing helper would otherwise show only as a terminal that closes at once. */
 function assertPtyHelperInstalled(bin: string, env: NodeJS.ProcessEnv): void {
+  // Without PATH the system looks in its own default folders, which this cannot see.
+  if (env.PATH === undefined) return;
   const candidates = isAbsolute(bin)
     ? [bin]
-    : (env.PATH ?? "")
-        .split(delimiter)
+    : env.PATH.split(delimiter)
         .filter(Boolean)
         .map((dir) => join(dir, bin));
   for (const candidate of candidates) {
