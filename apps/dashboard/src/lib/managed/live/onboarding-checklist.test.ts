@@ -155,6 +155,10 @@ describe("T34 first-run onboarding checklist (admin & member)", () => {
       "connect_tool",
       "invite_team",
     ]);
+    // The document choice is under Data & privacy, not on the first Settings page.
+    expect(initial.items.find((i) => i.id === "document_policy")?.href).toBe(
+      "/settings?section=privacy"
+    );
     // Ontologiql customer-facing wording: "computer", never "runner/node/host".
     for (const item of initial.items) {
       expect(item.done).toBe(false);
