@@ -2,7 +2,12 @@
  * Shared per-turn signals for cloud-model streaming across dashboard replicas.
  * Small records avoid decrypting the full session journal on every stop poll.
  */
-import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
+import {
+  deleteJsonObjectFile,
+  readJsonObjectFile,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -122,7 +127,26 @@ export const clearCloudTurnSignalEffect = (input: {
     const path = yield* recordPathEffect(input).pipe(Effect.orElseSucceed(() => ""));
     if (!path) return;
     yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, { cleared: true }),
+      try: () =>
+        writeJsonObjectFileAtomic(path, { cleared: true }, { env: input.env ?? process.env }),
       catch: () => undefined,
     }).pipe(Effect.orElseSucceed(() => undefined));
+  });
+
+/**
+ * Permanently delete `Dashboard/agent-chat-cloud-turn/<sessionId>.json` in both
+ * Postgres `clawql_state` and file mode (T35 Decision 8).
+ */
+export const deleteCloudTurnSignalEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const path = yield* recordPathEffect(input);
+    const env = input.env ?? process.env;
+    yield* Effect.tryPromise({
+      try: () => deleteJsonObjectFile(path, env).then(() => undefined),
+      catch: toError,
+    });
   });

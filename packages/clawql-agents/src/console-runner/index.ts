@@ -370,6 +370,7 @@ export {
   loadStoredWorktreeRecord,
   loadStoredWorktreeRecordEffect,
   projectDisplayName,
+  listSessionWorktreeRecords,
   readSessionWorktreeRecord,
   readThreadLastPushedCommit,
   readThreadOwnedBranches,
@@ -434,8 +435,10 @@ export type {
 export {
   clearRunnerCredentials,
   newProjectId,
+  purgeRunnerLocalOrgCopies,
   readRunnerCredentials,
   readRunnerProjects,
   writeRunnerCredentials,
   writeRunnerProjects,
 } from "./runner-files.js";
+export type { RunnerLocalOrgPurgeReport } from "./runner-files.js";

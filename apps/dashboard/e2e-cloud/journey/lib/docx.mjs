@@ -1,5 +1,5 @@
 /**
- * Minimal Office Open XML .docx with a known word. Not a product fixture.
+ * Minimal Office Open XML .docx with real Heading styles and a known word. Not a product fixture.
  */
 import { crc32 } from "node:zlib";
 
@@ -101,8 +101,9 @@ function escapeXml(value) {
     .replace(/"/g, "&quot;");
 }
 
-export function buildJourneyDocx(word) {
+export function buildJourneyDocx(word, heading = "Journey Findings") {
   const body = escapeXml(word);
+  const safeHeading = escapeXml(heading);
   return zipStored([
     {
       name: "[Content_Types].xml",
@@ -135,9 +136,18 @@ export function buildJourneyDocx(word) {
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
   <w:body>
     <w:p>
-      <w:r>
-        <w:t>Journey Word heading Intro. The answer word is ${body}.</w:t>
-      </w:r>
+      <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+      <w:r><w:t>Overview</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>Launch journey Office document.</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
+      <w:r><w:t>${safeHeading}</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:r><w:t>The answer word is ${body}.</w:t></w:r>
     </w:p>
   </w:body>
 </w:document>

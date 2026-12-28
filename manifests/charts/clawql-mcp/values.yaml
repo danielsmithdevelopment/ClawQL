@@ -715,6 +715,14 @@ pendingDatabaseUrl: ""
 pendingDatabaseUrlExistingSecret:
   name: ""
   key: url
+# Shared WORM Postgres store for gateway and console (T35-5 cross-store lost-key guard).
+# Set ONCE here to inject CLAWQL_WORM_POSTGRES_URL via valueFrom.secretKeyRef into BOTH
+# the gateway Deployment and the console/dashboard Deployment (when dashboard.enabled=true).
+# Refuses to render if CLAWQL_WORM_POSTGRES_URL is injected on only one side via extraEnv,
+# extraEnvAppend, or dashboard.extraEnv.
+wormPostgresUrlExistingSecret:
+  name: ""
+  key: wormPostgresUrl
 pendingRequirePostgres: false
 # MCP Events / inference SSE: require EventStreamPublisher → NATS JetStream (fail-closed at service construction).
 # Chart injects CLAWQL_EVENTS_REQUIRE_JETSTREAM=1 when this is true, replicaCount > 1, or managedGateway.enabled.

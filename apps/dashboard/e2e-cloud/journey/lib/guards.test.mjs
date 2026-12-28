@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { assertHarnessOff, harnessFlagsSet, redactSecrets } from "./guards.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 describe("launch journey guards", () => {
   it("refuses CLAWQL_E2E_HARNESS=1", () => {
@@ -22,5 +27,25 @@ describe("launch journey guards", () => {
   it("redacts tokens from evidence text", () => {
     const token = "clrnr_exampletokenvalue";
     assert.equal(redactSecrets(`used ${token} here`, [token]), "used [redacted] here");
+  });
+
+  it("keeps harness flags out of both compose files and publishes no ports on runner containers", async () => {
+    for (const rel of ["../compose/docker-compose.yml", "../compose/docker-compose.ha.yml"]) {
+      const yml = await readFile(join(here, rel), "utf8");
+      assert.doesNotMatch(yml, /CLAWQL_E2E_HARNESS\s*[:=]\s*["']?(?:1|true)/i, rel);
+      assert.doesNotMatch(yml, /CLAWQL_MANAGED_AUTH_MOCK\s*[:=]\s*["']?(?:1|true)/i, rel);
+      assert.doesNotMatch(yml, /CLAWQL_DESKTOP_MANAGED_FIXTURE\s*[:=]\s*["']?(?:1|true)/i, rel);
+    }
+
+    const base = await readFile(join(here, "../compose/docker-compose.yml"), "utf8");
+    for (const svc of ["runner", "runner-member-b"]) {
+      const start = base.search(new RegExp(`^  ${svc}:`, "m"));
+      assert.notEqual(start, -1, `missing service ${svc}`);
+      const rest = base.slice(start + 1);
+      const next = rest.search(/^  [A-Za-z0-9_-]+:|^networks:|^volumes:/m);
+      const block = next === -1 ? base.slice(start) : base.slice(start, start + 1 + next);
+      assert.doesNotMatch(block, /^\s+ports:/m, `${svc} must not publish ports`);
+      assert.doesNotMatch(block, /^\s+expose:/m, `${svc} must not expose ports`);
+    }
   });
 });
