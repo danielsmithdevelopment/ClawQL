@@ -2,7 +2,8 @@
  * Who can see a document, through every console route that could show it: the VIS rows
  * of the launch test plan, with real uploads.
  */
-import { readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
 
 import { resetOrgCreditsForTests } from "clawql-payments";
@@ -203,6 +204,22 @@ describe("who can see a document", { timeout: 30_000 }, () => {
     expect(counts(after)).toEqual(counts(before));
   });
 
+  it("VIS-01: a private document that is still being read, or could not be read, is not counted either", async () => {
+    const { POST } = await import("./route");
+    const form = new FormData();
+    form.append("files", new File(["not a pdf"], `${SECRET}.pdf`, { type: "application/pdf" }));
+    form.set("visibility", "private");
+    const sent = await POST(request(ana, "/api/managed/documents", { method: "POST", body: form }));
+    expect(sent.status).toBe(202);
+    const quiet = { documents: [], total: 0, activeJobsCount: 0, failedJobsCount: 0 };
+    expect(await documents(max)).toMatchObject(quiet);
+    await vi.waitFor(async () => {
+      await Effect.runPromise(processNextDocumentJobEffect({ orgId: ORG }));
+      expect((await documents(ana)).failedJobsCount).toBe(1);
+    });
+    expect(await documents(max)).toMatchObject(quiet);
+  });
+
   it("VIS-01: a private document stays unseen after its owner deletes it", async () => {
     const item = await upload(ana, "private");
     const { DELETE } = await import("./route");
@@ -260,7 +277,12 @@ describe("who can see a document", { timeout: 30_000 }, () => {
     };
     expect(body.count).toBe(1);
     expect(body.items).toEqual([
-      { id: expect.any(String), sizeBytes: expect.any(Number), ownerUserId: ana.id },
+      {
+        id: expect.any(String),
+        sizeBytes: expect.any(Number),
+        ownerUserId: ana.id,
+        ownerEmail: "ana@company.test",
+      },
     ]);
     expect(body.items[0]!.sizeBytes).toBeGreaterThan(0);
     expect(placesShowing(await everywhere(admin, item))).toEqual([]);
@@ -301,6 +323,85 @@ describe("who can see a document", { timeout: 30_000 }, () => {
     const { GET: original } = await import("./original/route");
     const path = `/api/managed/documents/original?notePath=${encodeURIComponent(copy.notePath)}`;
     expect((await original(request(max, path))).status).toBe(200);
+  });
+
+  it("VIS-05: an answer that used a private document stays private, and a guest link is refused with the reason", async () => {
+    const item = await upload(ana, "private");
+    const seen: string[] = [];
+    const model = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        if (req.method === "GET") return res.end(JSON.stringify({ data: [{ id: "fake-model" }] }));
+        seen.push(body);
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: {"choices":[{"delta":{"content":"The ${SECRET} answer"}}]}\n\n`);
+        res.end(`data: {"choices":[{"finish_reason":"stop","delta":{}}]}\n\ndata: [DONE]\n\n`);
+      });
+    });
+    await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = model.address() as { port: number };
+      const orgHome = join(home, "orgs", ORG);
+      await mkdir(join(orgHome, "vault"), { recursive: true });
+      await mkdir(join(orgHome, "Dashboard"), { recursive: true });
+      await writeFile(
+        join(orgHome, "vault", "providers.json"),
+        JSON.stringify({ openaiApiKey: "sk-test-private-documents" })
+      );
+      await writeFile(
+        join(orgHome, "Dashboard", "data-policy.json"),
+        JSON.stringify({
+          version: 1,
+          documents: "cloud_allowed",
+          allowedProviders: ["openai"],
+          changedBy: "adam",
+          changedAt: "2026-12-25T00:00:00.000Z",
+        })
+      );
+      // The model address can only be changed for tests outside production.
+      process.env.CLAWQL_E2E_HARNESS = "1";
+      process.env.CLAWQL_OPENAI_BASE_URL = `http://127.0.0.1:${port}/v1`;
+
+      const chat = await import("../agent-chat/route");
+      const post = (who: Person, body: Record<string, unknown>) =>
+        chat.POST(
+          request(who, "/api/managed/agent-chat", { method: "POST", body: JSON.stringify(body) })
+        );
+      const threads = async (who: Person) =>
+        (await chat.GET(request(who, "/api/managed/agent-chat"))).text();
+      const sent = await post(ana, {
+        prompt: "What does the agreement say?",
+        providerId: "openai",
+        modelId: "fake-model",
+        attachedNotePaths: [item.notePath],
+      });
+      expect(sent.status, await sent.clone().text()).toBe(200);
+      const { session } = (await sent.json()) as { session: { id: string } };
+      await vi.waitFor(async () => expect(await threads(ana)).toContain(`The ${SECRET} answer`), {
+        timeout: 8_000,
+      });
+      expect(seen.at(-1)).toContain("agreement body has more than");
+
+      for (const who of [max, admin]) {
+        const list = await threads(who);
+        expect(list).not.toContain(SECRET);
+        expect(list).not.toContain("What does the agreement say?");
+      }
+      const link = await post(ana, { action: "create_guest_link", sessionId: session.id });
+      expect(link.status).toBe(403);
+      expect(((await link.json()) as { error: string }).error).toBe(
+        "This thread used a private note or document, so it cannot be shared by guest link."
+      );
+      // Making the document company-wide afterwards does not open the old answer.
+      expect((await setVisibility(ana, item.notePath, "org")).status).toBe(200);
+      expect((await post(ana, { action: "create_guest_link", sessionId: session.id })).status).toBe(
+        403
+      );
+    } finally {
+      model.closeAllConnections();
+      await new Promise((resolve) => model.close(resolve));
+    }
   });
 
   /** Stored originals and page pictures, by name. */

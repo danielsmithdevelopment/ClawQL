@@ -66,14 +66,9 @@ const erasePrivateNoteEffect = (input: {
           executeMemoryEraseCore({
             path: input.path,
             originalRelPath: upload?.originalPath,
-            // The same file uploaded by someone else is stored once.
-            isDocumentOriginalStillInUse: (original, sha256) =>
-              uploads.some(
-                (u) =>
-                  !u.erased &&
-                  u.notePath !== input.path &&
-                  (u.originalPath?.toLowerCase() === original.toLowerCase() || u.sha256 === sha256)
-              ) || Effect.runPromise(hasActiveDocumentJobForHashEffect({ orgId, sha256, env })),
+            // A job still reading the same file needs it.
+            isDocumentOriginalStillInUse: (_original, sha256) =>
+              Effect.runPromise(hasActiveDocumentJobForHashEffect({ orgId, sha256, env })),
           })
         ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -154,7 +149,13 @@ export const listAdminPrivateNotesEffect = (input: {
 }): Effect.Effect<
   {
     readonly count: number;
-    readonly items: readonly { id: string; sizeBytes: number; ownerUserId: string | null }[];
+    readonly items: readonly {
+      id: string;
+      sizeBytes: number;
+      ownerUserId: string | null;
+      /** Null when no current member has that id. */
+      ownerEmail: string | null;
+    }[];
   },
   Error
 > =>
@@ -170,7 +171,23 @@ export const listAdminPrivateNotesEffect = (input: {
       try: () => listPrivateNoteMetaForAdmin({ memoryRoot }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    return { count: items.length, items };
+    const org = yield* Effect.tryPromise({
+      try: () => getOrg(input.session.orgId, env),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+    const emailById = new Map<string, string>();
+    for (const member of org?.members ?? []) {
+      if (!member.email) continue;
+      const { aliases } = yield* resolveOrgMemberAliasesEffect(member.memberTenantId, env);
+      for (const id of aliases) emailById.set(id, member.email);
+    }
+    return {
+      count: items.length,
+      items: items.map((item) => ({
+        ...item,
+        ownerEmail: (item.ownerUserId && emailById.get(item.ownerUserId)) || null,
+      })),
+    };
   });
 
 function rewriteOwner(markdown: string, ownerUserId: string): string {

@@ -24,7 +24,7 @@ import {
   startSupabaseStub,
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
-import { createSoftAuthenticator } from "@/test-utils/soft-webauthn";
+import { corruptAssertionSignature, createSoftAuthenticator } from "@/test-utils/soft-webauthn";
 
 const ORG = "org_hosted_passkey";
 
@@ -446,6 +446,13 @@ describe("hosted passkey request path", () => {
     clock.mockRestore();
     expect(await listed(token)).toContain(a.credentialId);
 
+    // A challenge is spent by the first attempt, even a failed one.
+    const spent = await startRevoke(token, a);
+    const good = assertWith(b, spent.body.challenge);
+    expect((await finishRevoke(token, a, corruptAssertionSignature(good))).status).toBe(403);
+    expect((await finishRevoke(token, a, good)).status).toBe(403);
+    expect(await listed(token)).toContain(a.credentialId);
+
     const again = await startRevoke(token, a);
     const proof = assertWith(b, again.body.challenge);
     expect((await finishRevoke(token, a, proof)).status).toBe(200);
@@ -463,11 +470,13 @@ describe("hosted passkey request path", () => {
       CLAWQL_EMAIL_RESEND_API_KEY: "re_test",
     });
     const sent: { to: string; text: string }[] = [];
+    let providerWorks = true;
     const network = globalThis.fetch;
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       if (String(input) !== "https://api.resend.com/emails") return network(input, init);
       const mail = JSON.parse(String(init?.body)) as { to: string[]; text: string };
       sent.push({ to: mail.to[0]!, text: mail.text });
+      if (!providerWorks) return new Response("down", { status: 503 });
       return Response.json({ id: "re_1" });
     });
     await person("other-admin", { orgRole: "billing_admin" });
@@ -485,6 +494,14 @@ describe("hosted passkey request path", () => {
           body: JSON.stringify(body),
         })
       ).then(answer);
+    providerWorks = false;
+    const unsent = await recovery(token, { action: "request", reason: "provider is down" });
+    expect(unsent.body.request).toMatchObject({ noticeCount: 3, noticesSent: 0 });
+    const { id: unsentId } = unsent.body.request as { id: string };
+    expect((await recovery(token, { action: "cancel", requestId: unsentId })).status).toBe(200);
+    providerWorks = true;
+    sent.length = 0;
+
     const requested = await recovery(token, { action: "request", reason: "lost both my keys" });
     expect(requested.status, JSON.stringify(requested.body)).toBe(200);
     const request = requested.body.request as Record<string, unknown>;
@@ -514,8 +531,10 @@ describe("hosted passkey request path", () => {
     const first = await enroll(token);
     const second = await enroll(token, first);
     expect(await listed(token)).toEqual([first.credentialId, second.credentialId].sort());
-    for (const step of ["request", "complete"]) {
-      expect(await auditOf(`passkey.recovery.${step}`), step).toHaveLength(1);
-    }
+    expect((await auditOf("passkey.recovery.request")).map((e) => e.outcome)).toEqual([
+      expect.stringContaining("3 notices recorded, 3 sent"),
+      expect.stringContaining("3 notices recorded, 0 sent"),
+    ]);
+    expect(await auditOf("passkey.recovery.complete")).toHaveLength(1);
   });
 });

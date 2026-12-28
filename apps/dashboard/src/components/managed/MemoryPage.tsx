@@ -35,6 +35,13 @@ import { managedFetch } from "@/lib/managed/managed-fetch";
 
 type Tab = "explorer" | "uploads";
 
+type AdminPrivateItem = {
+  id: string;
+  sizeBytes: number;
+  ownerUserId: string | null;
+  ownerEmail: string | null;
+};
+
 function isLiveMemoryUploadRecord(
   upload: ManagedMemoryUpload
 ): upload is ManagedMemoryUploadRecord {
@@ -94,7 +101,7 @@ export function MemoryPage() {
   const [uploadVisibility, setUploadVisibility] = useState<"org" | "private">("org");
   const [adminPrivate, setAdminPrivate] = useState<{
     count: number;
-    items: { id: string; sizeBytes: number; ownerUserId: string | null }[];
+    items: AdminPrivateItem[];
   } | null>(null);
 
   const loadExplorer = (q?: string, preferredId?: string | null) => {
@@ -151,7 +158,7 @@ export function MemoryPage() {
         }
         const body = (await res.json()) as {
           count?: number;
-          items?: { id: string; sizeBytes: number; ownerUserId: string | null }[];
+          items?: AdminPrivateItem[];
         };
         setAdminPrivate({
           count: body.count ?? 0,
@@ -797,7 +804,7 @@ export function MemoryPage() {
             {adminPrivate.items.map((item) => (
               <li key={item.id} className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-mono text-xs text-slate-600">
-                  {item.id} · {item.ownerUserId ?? "unknown owner"} · {item.sizeBytes} bytes
+                  {item.id} · {item.ownerEmail ?? item.ownerUserId ?? "unknown owner"} · {item.sizeBytes} bytes
                 </span>
                 <Button
                   type="button"
