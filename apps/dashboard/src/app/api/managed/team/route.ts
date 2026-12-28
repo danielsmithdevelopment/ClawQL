@@ -171,6 +171,12 @@ export async function POST(req: Request) {
     );
   } catch (cause: unknown) {
     const msg = cause instanceof Error ? cause.message : String(cause);
+    if (msg.includes("identity_store_unavailable")) {
+      return NextResponse.json(
+        { error: "identity_store_unavailable", detail: msg },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ error: "not_billing_admin", detail: msg }, { status: 403 });
   }
 

@@ -16,6 +16,11 @@ export type ManagedOrgActor = {
   readonly stableId: string;
   readonly aliases: readonly string[];
   readonly emailVerified: boolean;
+  /**
+   * The identity store could not be read, so `aliases` may be incomplete. A caller
+   * about to refuse access must answer "try again" (503), not "not a member".
+   */
+  readonly lookupFailed: boolean;
 };
 
 export async function resolveManagedOrgActor(
@@ -26,6 +31,7 @@ export async function resolveManagedOrgActor(
   const aliases = new Set<string>();
   if (subject) aliases.add(subject);
   let stableId = subject;
+  let lookupFailed = false;
   if (session.mode === "supabase" && subject) {
     try {
       const user = await Effect.runPromise(
@@ -44,14 +50,18 @@ export async function resolveManagedOrgActor(
         const id = identity.subject.trim();
         if (id) aliases.add(id);
       }
-    } catch {
+    } catch (cause) {
       stableId = subject;
+      lookupFailed = true;
+      const detail = cause instanceof Error ? cause.message : String(cause);
+      console.error(`[managed-auth] Identity store lookup failed: ${detail.slice(0, 160)}`);
     }
   }
   return {
     stableId,
     aliases: [...aliases],
     emailVerified: session.emailVerified === true,
+    lookupFailed,
   };
 }
 
@@ -101,18 +111,7 @@ export const resolveOrgMemberAliasesEffect = (
       return yield* store.getByLinkedIdentity("supabase", id);
     }).pipe(
       Effect.provide(identityStoreLiveLayer(env)),
-      Effect.mapError(
-        (cause) =>
-          new IdentityAliasLookupError({
-            message:
-              cause && typeof cause === "object" && "reason" in cause
-                ? String((cause as { reason: unknown }).reason)
-                : cause instanceof Error
-                  ? cause.message
-                  : "Identity store lookup failed",
-            cause,
-          })
-      )
+      Effect.mapError((cause) => new IdentityAliasLookupError({ message: cause.reason, cause }))
     );
 
     if (record) {

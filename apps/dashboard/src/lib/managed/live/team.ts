@@ -677,6 +677,10 @@ export const changeManagedTeamMemberRoleEffect = (input: {
       try: () => getOrg(input.orgId, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    // Before the change: a failure here must leave the role as it was.
+    const { supabaseUserId } = yield* resolveOrgMemberAliasesEffect(memberTenantId, env).pipe(
+      Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`))
+    );
     const org = yield* changeOrgMemberRoleEffect(
       {
         orgId: input.orgId,
@@ -690,10 +694,6 @@ export const changeManagedTeamMemberRoleEffect = (input: {
 
     const member = org.members.find((m) => m.memberTenantId === memberTenantId);
     const role = member?.orgRole ?? parseOrgMemberRole(input.role);
-
-    const { supabaseUserId } = yield* resolveOrgMemberAliasesEffect(memberTenantId, env).pipe(
-      Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`))
-    );
 
     yield* bindSupabaseOrgMembershipEffect({
       userId: supabaseUserId ?? memberTenantId,
@@ -791,7 +791,7 @@ export const removeManagedTeamMemberEffect = (input: {
     if (input.privateItems === "transfer") {
       const to = input.transferToUserId?.trim() || "";
       if (!to) return yield* Effect.fail(new Error("transfer_target_required"));
-      if (to === memberTenantId) {
+      if (memberAliases.includes(to)) {
         return yield* Effect.fail(new Error("transfer_target_invalid"));
       }
       const target = current?.members.find((m) => m.memberTenantId === to && m.status === "active");
@@ -858,7 +858,7 @@ export const removeManagedTeamMemberEffect = (input: {
 
     const runnerRevoke: RunnerRevokeResult = yield* revokeRunnersForUserEffect({
       orgId: input.orgId,
-      ownerUserId: memberTenantId,
+      ownerUserIds: memberAliases,
       env,
     }).pipe(
       Effect.map((revoked) => ({ status: "ok" as const, revoked })),
@@ -948,6 +948,9 @@ export function assertSessionBillingAdminEffect(input: {
         userIds: actor.aliases,
       })
     ) {
+      if (actor.lookupFailed) {
+        return yield* Effect.fail(new Error("identity_store_unavailable"));
+      }
       return yield* Effect.fail(new Error("not_billing_admin"));
     }
   });

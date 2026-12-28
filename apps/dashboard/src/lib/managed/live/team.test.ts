@@ -550,6 +550,22 @@ describe("managed team live layer", () => {
     );
     expect(memberStillActive?.status).toBe("active");
 
+    // A role change needs the same lookup, so it must also leave the member as they were.
+    const roleExit = await Effect.runPromiseExit(
+      changeManagedTeamMemberRoleEffect({
+        orgId: "idfail",
+        memberTenantId: "usr_member_alias_1",
+        role: "manager",
+        session: adminSession,
+        env,
+      })
+    );
+    expect(roleExit._tag).toBe("Failure");
+    const orgAfterRole = await getOrg("idfail", env);
+    expect(
+      orgAfterRole?.members.find((m) => m.memberTenantId === "usr_member_alias_1")?.orgRole
+    ).toBe("member");
+
     // 2. Wire check: POST /api/managed/team { action: "remove" } returns HTTP 503 and does NOT report removal.
     const prevSurface = process.env.CLAWQL_CONSOLE_SURFACE;
     const prevDataSource = process.env.CLAWQL_MANAGED_DATA_SOURCE;

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addOrgMember, createOrg, removeOrgMember, resetOrgCreditsForTests } from "clawql-payments";
@@ -274,6 +274,34 @@ describe("assertActiveOrgMembership (TEAM-14)", () => {
       role: "Billing admin",
     });
     expect(second.ok).toBe(false);
+  });
+
+  it("answers 503, not 'not a member', when the identity store cannot be read", async () => {
+    await createOrg(
+      {
+        orgId: "outageco",
+        billingAdminTenantId: "usr_outage_admin",
+        billingAdminEmail: "admin@outageco.com",
+        planId: "team",
+        allowedEmailDomains: ["outageco.com"],
+      },
+      process.env
+    );
+    const authDir = join(process.env.CLAWQL_HOME!, "Auth");
+    await mkdir(authDir, { recursive: true });
+    await writeFile(join(authDir, "identities.json"), "{corrupt", "utf8");
+    // The member is stored as `usr_*`, so only the identity store can match this session.
+    const result = await assertActiveOrgMembership({
+      ...MOCK_MANAGED_SESSION,
+      mode: "supabase",
+      userId: "sb-outage-admin",
+      email: "admin@outageco.com",
+      emailVerified: true,
+      orgId: "outageco",
+      role: "Billing admin",
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.response.status).toBe(503);
   });
 
   it("allows an active member", async () => {

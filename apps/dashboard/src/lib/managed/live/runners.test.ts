@@ -17,6 +17,7 @@ import { resetPaymentsEffectRuntimeForTests, runPaymentsEffect } from "clawql-pa
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { POST as postAgentChat } from "@/app/api/managed/agent-chat/route";
 import { GET as listRunners, POST as mutateRunners } from "@/app/api/managed/runners/route";
 import { GET as pollRunnerCommands } from "@/app/api/runner/v1/commands/route";
 import { POST as postRunnerEvents } from "@/app/api/runner/v1/events/route";
@@ -1048,6 +1049,22 @@ describe("T07 pair a customer's computer", () => {
       authenticateRunnerTokenEffect({ token: paired.token }).pipe(Effect.flip)
     );
     expect(authUnit.reason).toBe("unavailable");
+
+    // The ownership check for a coding-agent turn answers 503 too, not 400 or 403.
+    register("tok-a", { id: "user-a", email: "a@example.test", orgId: ORG_A, role: "Member" });
+    const sendTurn = () =>
+      postAgentChat(
+        jsonRequest("tok-a", "/api/managed/agent-chat", {
+          method: "POST",
+          body: JSON.stringify({
+            prompt: "edit a file",
+            providerId: "claude",
+            modelId: "Agent default",
+            runnerId: paired.runnerId,
+          }),
+        })
+      );
+    expect((await sendTurn()).status).toBe(503);
 
     // 2. Wire checks across all /api/runner/v1/* endpoints: HTTP 503, never 401 "Pairing failed".
     const pairRes = await pairRunner(
