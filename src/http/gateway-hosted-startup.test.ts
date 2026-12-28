@@ -63,6 +63,20 @@ describe("gateway hosted startup guards", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("refuses hosted production startup with tool-call enforcement switched off", async () => {
+    const production = { ...VALID_HOSTED_ENV, NODE_ENV: "production" };
+    await expect(assertGatewayHostedStartup(production)).resolves.toBeUndefined();
+    for (const [setting, value] of [
+      ["CLAWQL_ALLOW_NO_ENFORCEMENT", "1"],
+      ["CLAWQL_OPERATION_RISK_ENFORCE", "0"],
+      ["CLAWQL_CAPABILITY_LIFECYCLE", "off"],
+    ] as const) {
+      await expect(
+        assertGatewayHostedStartup({ ...production, [setting]: value })
+      ).rejects.toThrow(setting);
+    }
+  });
+
   it("refuses hosted gateway startup when Vault is configured but unreachable", async () => {
     await expect(
       assertGatewayHostedStartup({

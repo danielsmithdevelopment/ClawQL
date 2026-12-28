@@ -12,6 +12,7 @@ import {
 } from "@/lib/managed/auth-cookies";
 import { assertManagedMutatingOrigin } from "@/lib/managed/auth-csrf";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
+import { isHostedMultiTenant } from "@/lib/managed/hosted-mode";
 import { legacyCloudHostResponse } from "@/lib/managed/legacy-cloud-host";
 import { managedUiSessionGate } from "@/lib/managed/session-gate";
 import { refreshSessionEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
@@ -122,7 +123,25 @@ async function tryRefreshSessionCookies(
   return true;
 }
 
-export async function middleware(request: NextRequest) {
+const HSTS_VALUE = "max-age=63072000; includeSubDomains; preload";
+
+/**
+ * HSTS is decided here, at request time: `headers()` in the Next config is fixed when
+ * the image is built, before the deployment's settings are known. `CLAWQL_HSTS`
+ * decides when set. Unset, it is on for hosted mode, which is HTTPS only.
+ */
+function hstsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const explicit = env.CLAWQL_HSTS?.trim();
+  return explicit ? explicit === "1" : isHostedMultiTenant(env);
+}
+
+export async function middleware(request: NextRequest): Promise<Response> {
+  const response = await routeRequest(request);
+  if (hstsEnabled()) response.headers.set("Strict-Transport-Security", HSTS_VALUE);
+  return response;
+}
+
+async function routeRequest(request: NextRequest): Promise<Response> {
   const { pathname, searchParams, search } = request.nextUrl;
   const legacy = legacyCloudHostResponse({
     host: request.headers.get("host") ?? "",

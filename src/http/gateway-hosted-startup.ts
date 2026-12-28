@@ -8,6 +8,8 @@
  *     (`CLAWQL_VECTOR_BACKEND=postgres`, `CLAWQL_MEMORY_PG_URL`,
  *     `CLAWQL_VECTOR_DATABASE_URL`, Ouroboros, Postgres inference store, or
  *     Postgres payments audit store) are configured.
+ *   - `CLAWQL_MANAGED_MULTI_TENANT=1` in production with a setting that turns off
+ *     tool-call enforcement.
  *   - `CLAWQL_MANAGED_MULTI_TENANT=1` with `VAULT_ADDR` or `VAULT_KUBERNETES_ROLE` set
  *     (customer credentials live in Vault) and Vault is unreachable, sealed, or
  *     refuses the pod's login.
@@ -53,6 +55,16 @@ function instanceSpecEnablesOuroboros(env: NodeJS.ProcessEnv): boolean {
   } catch {
     return false;
   }
+}
+
+/** The first setting that switches off tool-call enforcement, if any is set. */
+function enforcementBypassSetting(env: NodeJS.ProcessEnv): string | undefined {
+  const off = (raw: string | undefined): boolean =>
+    ["0", "false", "off", "no"].includes((raw ?? "").trim().toLowerCase());
+  if (envTruthy(env.CLAWQL_ALLOW_NO_ENFORCEMENT)) return "CLAWQL_ALLOW_NO_ENFORCEMENT";
+  if (off(env.CLAWQL_OPERATION_RISK_ENFORCE)) return "CLAWQL_OPERATION_RISK_ENFORCE";
+  if (off(env.CLAWQL_CAPABILITY_LIFECYCLE)) return "CLAWQL_CAPABILITY_LIFECYCLE";
+  return undefined;
 }
 
 export function assertGatewayHostedStartupEffect(
@@ -146,6 +158,16 @@ export function assertGatewayHostedStartupEffect(
             reason:
               "Postgres payments audit store (clawql_payments_audit / clawql_payments_audit_meta) " +
               "is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 (tables lack org_id isolation). Refusing to start.",
+          })
+        );
+      }
+
+      const bypass = enforcementBypassSetting(env);
+      if (env.NODE_ENV === "production" && bypass) {
+        return yield* Effect.fail(
+          new GatewayHostedStartupError({
+            setting: bypass,
+            reason: `${bypass} turns off tool-call enforcement and is forbidden when CLAWQL_MANAGED_MULTI_TENANT=1 in production. Refusing to start.`,
           })
         );
       }

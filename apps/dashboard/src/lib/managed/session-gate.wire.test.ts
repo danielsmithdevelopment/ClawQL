@@ -18,6 +18,8 @@ describe("managed UI session gate wire", () => {
     "CLAWQL_E2E_HARNESS",
     "NODE_ENV",
     "CLAWQL_DASHBOARD_ALLOWED_HOSTS",
+    "CLAWQL_MANAGED_MULTI_TENANT",
+    "CLAWQL_HSTS",
   ] as const;
   const prev: Record<string, string | undefined> = {};
 
@@ -110,6 +112,28 @@ describe("managed UI session gate wire", () => {
       typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
     expect(setCookie.join("")).not.toMatch(/clawql-supabase-access-token=;/);
     expect(setCookie.join("")).not.toMatch(/Max-Age=0/i);
+  });
+
+  it("SEC-08: sends HSTS on every hosted answer, and CLAWQL_HSTS overrides", async () => {
+    const { middleware } = await import("@/middleware");
+    const hsts = async (path: string) => {
+      const res = await middleware(
+        new NextRequest(`https://cloud.ontologiql.com${path}`, {
+          headers: { host: "cloud.ontologiql.com" },
+        })
+      );
+      return res.headers.get("strict-transport-security");
+    };
+    process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
+    // A page, a redirect to sign-in, a refused API call and a public API answer.
+    for (const path of ["/login", "/profile", "/api/managed/keys", "/api/status"]) {
+      expect(await hsts(path), path).toContain("max-age=63072000");
+    }
+    process.env.CLAWQL_HSTS = "0";
+    expect(await hsts("/login")).toBeNull();
+    delete process.env.CLAWQL_HSTS;
+    delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
+    expect(await hsts("/login")).toBeNull();
   });
 
   describe("SEC-03: a POST from another origin", () => {
