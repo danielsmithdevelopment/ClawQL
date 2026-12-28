@@ -708,10 +708,15 @@ export const sendAgentChatTurnEffect = (input: {
       pendingPermission: null,
       updatedAt: new Date().toISOString(),
     };
+    // Register before the thread reads as working, or a page refresh while the
+    // checkout is prepared reports this turn as lost in a console restart.
+    beginLiveTurn(session.id);
+    const endOnFailure = <A>(effect: Effect.Effect<A, Error>): Effect.Effect<A, Error> =>
+      effect.pipe(Effect.onError(() => Effect.sync(() => endLiveTurn(session.id))));
     yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, env, session),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
+    }).pipe(endOnFailure);
 
     const skipHostedLocalDisk =
       (hosted && providerKind === "local") || providerKind === "cloud-model";
@@ -722,7 +727,7 @@ export const sendAgentChatTurnEffect = (input: {
           orgId: input.orgId,
           env,
           registered,
-        });
+        }).pipe(endOnFailure);
     session = prepared.session;
     const workspace = prepared.workspace;
     const beforeCapture = skipHostedLocalDisk
@@ -736,7 +741,6 @@ export const sendAgentChatTurnEffect = (input: {
       : yield* Effect.promise(() => captureGitBeforeState(workspace, env));
     const beforeGitRef = gitBefore?.beforeGitRef ?? null;
     const beforeUntrackedPaths = gitBefore?.beforeUntrackedPaths ?? null;
-    beginLiveTurn(session.id);
 
     if (providerKind === "local") {
       const metered = yield* completeLocalAgentChatTurnEffect({
