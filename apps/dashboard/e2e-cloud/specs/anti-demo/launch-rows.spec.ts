@@ -71,7 +71,7 @@ test.describe('launch rows on a production build', () => {
   test.use({ serviceWorkers: 'block' })
   test.beforeEach(async ({ context, baseURL }) => signIn(context, baseURL))
 
-  test('UX-01: every page tells a new org what to do next', async ({ page }) => {
+  test('every page tells a new org what to do next (UX-01)', async ({ page }) => {
     expect(PAGES.map((p) => p.path).sort()).toEqual(
       [...MANAGED_PRIMARY_NAV, ...MANAGED_SECONDARY_NAV]
         .map((item) => item.href as string)
@@ -87,7 +87,7 @@ test.describe('launch rows on a production build', () => {
   })
 
   for (const failure of ['answers 500', 'does not answer'] as const) {
-    test(`UX-02, OPS-14: when the API ${failure}, every page says so, offers a retry and recovers`, async ({
+    test(`when the API ${failure}, every page says so, offers a retry and recovers (UX-02, OPS-14)`, async ({
       page,
     }) => {
       test.setTimeout(240_000)
@@ -117,7 +117,7 @@ test.describe('launch rows on a production build', () => {
     })
   }
 
-  test('UX-03: on a phone the menu opens as one column and nothing is cut off', async ({
+  test('on a phone the menu opens as one column and nothing is cut off (UX-03)', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 380, height: 844 })
@@ -151,7 +151,7 @@ test.describe('launch rows on a production build', () => {
     await expect(page).toHaveURL(/\/audit$/)
   })
 
-  test('UX-04: the keyboard alone reaches every control, and focus can be seen', async ({
+  test('the keyboard alone reaches every control, and focus can be seen (UX-04)', async ({
     page,
   }) => {
     test.setTimeout(300_000)
@@ -235,7 +235,7 @@ test.describe('launch rows on a production build', () => {
     }
   })
 
-  test('UX-07: settings, budget and document policy are the same after a reload', async ({
+  test('settings, budget and document policy are the same after a reload (UX-07)', async ({
     page,
   }) => {
     await open(page, '/settings')
@@ -284,7 +284,7 @@ test.describe('launch rows on a production build', () => {
     ).toEqual(chosen)
   })
 
-  test('GW-01, GW-02, SEC-04: the gateway address copies, a key is shown once, and its hostile name stays text', async ({
+  test('the gateway address copies, a key is shown once, and its hostile name stays text (GW-01, GW-02, SEC-04)', async ({
     page,
     context,
   }) => {
@@ -330,7 +330,7 @@ test.describe('launch rows on a production build', () => {
     expect(await page.evaluate(() => (window as { __ran?: number }).__ran)).toBeUndefined()
   })
 
-  test('SEC-04: hostile organization, person and note names show as text on every page', async ({
+  test('hostile organization, person and note names show as text on every page (SEC-04)', async ({
     page,
   }) => {
     test.setTimeout(120_000)
@@ -370,7 +370,7 @@ test.describe('launch rows on a production build', () => {
     await expect(main(page)).toContainText(hostile)
   })
 
-  test('GW-14: the hidden pages are not in the menu and say they are not available', async ({
+  test('the hidden pages are not in the menu and say they are not available (GW-14)', async ({
     page,
   }) => {
     for (const href of MANAGED_NAV_HIDDEN_UNTIL_READY) {
@@ -381,7 +381,7 @@ test.describe('launch rows on a production build', () => {
     }
   })
 
-  test('INF-15: model setup shows a command for the customer’s own computer and takes no Tailscale key', async ({
+  test('model setup shows a command for the customer’s own computer and takes no Tailscale key (INF-15)', async ({
     page,
   }) => {
     await open(page, '/local-inference')
@@ -408,7 +408,7 @@ test.describe('launch rows on a production build', () => {
     expect(refused.text).not.toContain('tskey-auth-not-a-real-key')
   })
 
-  test('BILL-01, BILL-02, BILL-03: an org without Stripe billing sees empty states, not sample data', async ({
+  test('an org without Stripe billing sees empty states, not sample data (BILL-01, BILL-02, BILL-03)', async ({
     page,
   }) => {
     await open(page, '/usage')
@@ -420,7 +420,7 @@ test.describe('launch rows on a production build', () => {
     await expect(page.getByTestId('usage-payment')).not.toContainText(/team budgets|hard stop/i)
   })
 
-  test('SEC-07: every test route answers 404', async ({ request }) => {
+  test('every test route answers 404 (SEC-07)', async ({ request }) => {
     const root = path.join(test.info().project.testDir, '../../../src/app/api/e2e')
     const routes = readdirSync(root, { recursive: true, encoding: 'utf8' })
       .filter((file) => path.basename(file) === 'route.ts')
@@ -435,7 +435,7 @@ test.describe('launch rows on a production build', () => {
     }
   })
 
-  test('SEC-08: pages, API answers and files carry the security headers', async ({ request }) => {
+  test('pages, API answers and files carry the security headers (SEC-08)', async ({ request }) => {
     for (const url of ['/', '/connections', '/login', '/api/managed/usage', '/api/k8s/health']) {
       const headers = (await request.get(url)).headers()
       expect(headers['content-security-policy'], url).toContain("frame-ancestors 'none'")

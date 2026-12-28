@@ -72,9 +72,9 @@ describe("gateway hosted startup guards", () => {
       ["CLAWQL_CAPABILITY_LIFECYCLE", "off"],
       ["CLAWQL_ENABLE_SESSION_IFC", "0"],
     ] as const) {
-      await expect(
-        assertGatewayHostedStartup({ ...production, [setting]: value })
-      ).rejects.toThrow(setting);
+      await expect(assertGatewayHostedStartup({ ...production, [setting]: value })).rejects.toThrow(
+        setting
+      );
     }
   });
 
