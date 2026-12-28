@@ -131,6 +131,18 @@ export async function middleware(request: NextRequest) {
   });
   if (legacy) return legacy;
 
+  // Cookie CSRF: SameSite=Lax does not stop sibling subdomains (e.g. docs). Every
+  // request that changes something and carries our session cookie needs an allowlisted
+  // Origin, on pages such as /account/delete as well as under /api. Auth routes run a
+  // stricter check of their own.
+  if (
+    !pathname.startsWith("/api/auth/") &&
+    cookieHeaderHasAccessToken(request.headers.get("cookie"))
+  ) {
+    const csrf = assertManagedMutatingOrigin(request);
+    if (csrf) return csrf;
+  }
+
   // Gateway-shaped console routes authenticate in the handler (API key / Stripe
   // signature). They are not document navigations and must not 404 as pages.
   if (
@@ -175,8 +187,8 @@ export async function middleware(request: NextRequest) {
       return nextWithAuthHeader(request);
     }
 
-    // Cookie CSRF: SameSite=Lax does not stop sibling subdomains (e.g. docs).
-    // Require allowlisted Origin on mutating /api/managed/* unless Bearer/desktop token.
+    // The console API needs an allowlisted Origin even without a cookie, unless the
+    // caller sends a Bearer or desktop token.
     if (pathname.startsWith("/api/managed/")) {
       const csrf = assertManagedMutatingOrigin(request);
       if (csrf) return csrf;

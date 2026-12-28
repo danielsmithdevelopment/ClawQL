@@ -2,6 +2,10 @@
  * Middleware UI session gate — unauthenticated managed pages → /login.
  * Also: strip forgeable x-clawql-auth-public on every request.
  */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NextRequest } from "next/server";
 
@@ -106,5 +110,63 @@ describe("managed UI session gate wire", () => {
       typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
     expect(setCookie.join("")).not.toMatch(/clawql-supabase-access-token=;/);
     expect(setCookie.join("")).not.toMatch(/Max-Age=0/i);
+  });
+
+  describe("SEC-03: a POST from another origin", () => {
+    const appRoot = fileURLToPath(new URL("../../app", import.meta.url));
+    /** Every handler that changes something, from the files on disk. */
+    const changing = readdirSync(appRoot, { recursive: true, encoding: "utf8" })
+      .filter((file) => file.endsWith("route.ts") && !file.startsWith("api/e2e/"))
+      .flatMap((file) => {
+        const source = readFileSync(join(appRoot, file), "utf8");
+        const path = `/${file.replace(/\/?route\.ts$/, "").replace(/\[[^\]]+\]/g, "some-id")}`;
+        return ["POST", "PUT", "PATCH", "DELETE"]
+          .filter((method) => new RegExp(`export (?:async function|const) ${method}\\b`).test(source))
+          .map((method) => ({ file, path, method }));
+      });
+
+    const send = async (
+      route: { file: string; path: string; method: string },
+      origin: string | undefined
+    ): Promise<Response> => {
+      const { middleware } = await import("@/middleware");
+      const req = new NextRequest(`https://cloud.ontologiql.com${route.path}`, {
+        method: route.method,
+        headers: {
+          host: "cloud.ontologiql.com",
+          "content-type": "application/json",
+          cookie: "clawql-supabase-access-token=signed-in",
+          ...(origin ? { origin } : {}),
+        },
+        body: "{}",
+      });
+      const gate = await middleware(req);
+      if (gate.headers.get("x-middleware-next") !== "1") return gate;
+      // Auth routes check the origin in the handler.
+      if (!route.path.startsWith("/api/auth/")) return gate;
+      const handler = (await import(join(appRoot, route.file))) as Record<
+        string,
+        (req: Request) => Promise<Response>
+      >;
+      return handler[route.method]!(req);
+    };
+
+    it("finds the routes", () => {
+      expect(changing.length).toBeGreaterThan(60);
+      expect(changing.map((route) => route.path)).toEqual(
+        expect.arrayContaining(["/account/delete", "/org/delete", "/api/managed/keys"])
+      );
+    });
+
+    it.each(changing)("$method $path is refused for a signed-in browser", async (route) => {
+      for (const origin of ["https://evil.example", "https://docs.ontologiql.com", undefined]) {
+        const res = await send(route, origin);
+        expect(res.status, `origin ${origin}`).toBe(403);
+      }
+      if (!route.path.startsWith("/api/auth/")) {
+        const own = await send(route, "https://cloud.ontologiql.com");
+        expect(own.headers.get("x-middleware-next")).toBe("1");
+      }
+    });
   });
 });
