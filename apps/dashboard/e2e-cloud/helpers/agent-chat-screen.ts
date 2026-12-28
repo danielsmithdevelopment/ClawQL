@@ -51,7 +51,11 @@ export async function startScreenServer(console: TestConsole): Promise<ScreenSer
   const address = vite.httpServer?.address();
   if (!address || typeof address === "string") throw new Error("The screen server has no port.");
   const base = `http://127.0.0.1:${address.port}/e2e-cloud/helpers/agent-chat-screen.html`;
-  const browser: Browser = await chromium.launch({ executablePath: await browserPath() });
+  const browser: Browser = await chromium.launch({
+    executablePath: await browserPath(),
+    // Its own requests must not show up in a test's record of what git contacted.
+    args: ["--no-proxy-server"],
+  });
 
   return {
     async open(person, options = {}) {

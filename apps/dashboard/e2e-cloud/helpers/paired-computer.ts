@@ -17,6 +17,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -496,6 +497,8 @@ export type TestComputer = {
   agentLog(): AgentLogRow[];
   /** What the agent does with a prompt that has no steps, such as a follow-up. */
   answerWith(steps: readonly AgentStep[] | null): void;
+  /** Take programs away, as on a computer that never had them. */
+  uninstall(...programs: string[]): void;
   /** Run a command the way the customer would, without blocking the console. */
   shell(command: string): Promise<string>;
   cli(...args: string[]): Promise<{ readonly status: number; readonly output: string }>;
@@ -577,8 +580,10 @@ export async function createTestComputer(
   let printed = "";
   let child: ChildProcess | null = null;
 
+  const systemDirs = [dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"];
+  let programDirs = systemDirs;
   const env = (): NodeJS.ProcessEnv => ({
-    PATH: [binDir, dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"].join(delimiter),
+    PATH: [binDir, ...programDirs].join(delimiter),
     HOME: userHome,
     LANG: "C.UTF-8",
     USER: "customer",
@@ -633,6 +638,17 @@ export async function createTestComputer(
         .split("\n")
         .filter(Boolean)
         .map((line) => JSON.parse(line) as AgentLogRow);
+    },
+    uninstall(...programs) {
+      const left = join(root, "programs");
+      mkdirSync(left);
+      for (const dir of systemDirs) {
+        for (const name of readdirSync(dir)) {
+          if (programs.includes(name) || existsSync(join(left, name))) continue;
+          symlinkSync(join(dir, name), join(left, name));
+        }
+      }
+      programDirs = [left];
     },
     answerWith(steps) {
       const path = join(binDir, "answer.json");
@@ -757,8 +773,11 @@ function hexAddress(raw: string): string {
   return `${ip}:${Number.parseInt(port, 16)}`;
 }
 
-/** TCP sockets the given processes hold, read from /proc the way `ss -tnp` does. */
-export function openSockets(pids: readonly number[]): OpenSocket[] {
+/** Sockets the given processes hold, read from /proc the way `ss -tnp` does. */
+export function openSockets(
+  pids: readonly number[],
+  tables: readonly string[] = ["/proc/net/tcp", "/proc/net/tcp6"]
+): OpenSocket[] {
   const owners = new Map<string, number>();
   for (const pid of pids) {
     let fds: string[] = [];
@@ -777,7 +796,7 @@ export function openSockets(pids: readonly number[]): OpenSocket[] {
     }
   }
   const rows: OpenSocket[] = [];
-  for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+  for (const table of tables) {
     for (const line of readFileSync(table, "utf8").split("\n").slice(1)) {
       const cells = line.trim().split(/\s+/);
       const pid = owners.get(cells[9] ?? "");

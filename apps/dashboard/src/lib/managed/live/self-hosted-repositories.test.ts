@@ -187,6 +187,7 @@ describe("private repositories on the self-hosted build", () => {
       turn(admin, steps("second")),
     ]);
     const rows = runner.agentLog();
+    const readme = github.git(REPO, "show", "main:README.md");
     for (const [name, thread] of [
       ["first", first],
       ["second", second],
@@ -197,7 +198,7 @@ describe("private repositories on the self-hosted build", () => {
         `${name} finished`
       );
       const ran = rows.find((row) => row.type === "ran" && row.stdout?.startsWith(name));
-      expect(ran?.stdout).toBe(`${name}private, second\n`);
+      expect(ran?.stdout).toBe(`${name}${readme}`);
       expect(readFileSync(join(leaf(thread.id), "who.txt"), "utf8")).toBe(name);
     }
     const prompts = rows.filter((row) => row.type === "prompt").slice(-2);
