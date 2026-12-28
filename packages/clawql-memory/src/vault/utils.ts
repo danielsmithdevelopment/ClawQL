@@ -89,6 +89,8 @@ export type VaultWriteLockOptions = {
    * When false (default), also reclaim immediately if the same-host PID is dead.
    */
   readonly crossHost?: boolean;
+  /** Test-only hook invoked after `open(lockPath, "wx")` and before writing holder metadata. */
+  readonly onAfterCreateBeforeWriteForTests?: () => void | Promise<void>;
 };
 
 type OwnedVaultLock = {
@@ -165,20 +167,53 @@ async function isVaultLockStale(
 
 async function stampOwnedVaultLock(
   lockPath: string,
-  fh: Awaited<ReturnType<typeof open>>
-): Promise<OwnedVaultLock> {
+  fh: Awaited<ReturnType<typeof open>>,
+  onAfterCreateBeforeWriteForTests?: () => void | Promise<void>
+): Promise<OwnedVaultLock | null> {
+  const preSt = await fh.stat().catch(() => null);
+  let fdSt: { readonly ino: number | bigint; readonly dev: number | bigint } | null = preSt
+    ? { ino: preSt.ino, dev: preSt.dev }
+    : null;
   try {
+    if (onAfterCreateBeforeWriteForTests) {
+      await onAfterCreateBeforeWriteForTests();
+    }
     await fh.writeFile(
       `${JSON.stringify({ pid: process.pid, host: hostname(), acquiredAt: Date.now() })}\n`,
       "utf8"
     );
     const st = await fh.stat();
-    return { fh, ino: st.ino, dev: st.dev };
+    fdSt = { ino: st.ino, dev: st.dev };
   } catch (err) {
     await fh.close().catch(() => undefined);
-    await unlink(lockPath).catch(() => undefined);
+    try {
+      if (fdSt) {
+        const cur = await stat(lockPath);
+        if (cur.ino === fdSt.ino && cur.dev === fdSt.dev) {
+          await unlink(lockPath);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
     throw err;
   }
+
+  // Verify the lock path on disk still refers to our own inode/device. If we stalled
+  // between create and write while another server reclaimed the empty lock, back off
+  // without touching the winner's lock and let the caller retry cleanly.
+  let pathSt: { readonly ino: number | bigint; readonly dev: number | bigint };
+  try {
+    pathSt = await stat(lockPath);
+  } catch {
+    await fh.close().catch(() => undefined);
+    return null;
+  }
+  if (pathSt.ino !== fdSt.ino || pathSt.dev !== fdSt.dev) {
+    await fh.close().catch(() => undefined);
+    return null;
+  }
+  return { fh, ino: fdSt.ino, dev: fdSt.dev };
 }
 
 async function tryCleanAbandonedVaultReclaimLock(
@@ -218,7 +253,11 @@ async function tryCleanAbandonedVaultReclaimLock(
  */
 async function tryAtomicReclaimAndAcquireVaultLock(
   lockPath: string,
-  opts: { readonly staleMs: number; readonly crossHost: boolean }
+  opts: {
+    readonly staleMs: number;
+    readonly crossHost: boolean;
+    readonly onAfterCreateBeforeWriteForTests?: () => void | Promise<void>;
+  }
 ): Promise<OwnedVaultLock | null> {
   try {
     const preSt = await stat(lockPath);
@@ -273,7 +312,7 @@ async function tryAtomicReclaimAndAcquireVaultLock(
       if ((e as NodeJS.ErrnoException)?.code === "EEXIST") return null;
       throw e;
     }
-    return await stampOwnedVaultLock(lockPath, fh);
+    return await stampOwnedVaultLock(lockPath, fh, opts.onAfterCreateBeforeWriteForTests);
   } finally {
     await reclaimFh.close().catch(() => undefined);
     try {
@@ -360,8 +399,20 @@ export function withVaultWriteLockEffect<A, E>(
     for (;;) {
       const openExit = yield* Effect.exit(fromPromise(() => open(lockPath, "wx")));
       if (Exit.isSuccess(openExit)) {
-        owned = yield* fromPromise(() => stampOwnedVaultLock(lockPath, openExit.value));
-        break;
+        const stamped = yield* fromPromise(() =>
+          stampOwnedVaultLock(lockPath, openExit.value, options?.onAfterCreateBeforeWriteForTests)
+        );
+        if (stamped) {
+          owned = stamped;
+          break;
+        }
+        if (Date.now() - started >= timeoutMs) {
+          return yield* Effect.fail(
+            new Error(`Vault write lock timeout after ${timeoutMs}ms: ${lockPath}`)
+          );
+        }
+        yield* Effect.sleep(Duration.millis(pollMs));
+        continue;
       }
       const err = openExit.cause;
       const errCode = (() => {
@@ -379,7 +430,11 @@ export function withVaultWriteLockEffect<A, E>(
         }
       }
       const reclaimed = yield* fromPromise(() =>
-        tryAtomicReclaimAndAcquireVaultLock(lockPath, { staleMs, crossHost })
+        tryAtomicReclaimAndAcquireVaultLock(lockPath, {
+          staleMs,
+          crossHost,
+          onAfterCreateBeforeWriteForTests: options?.onAfterCreateBeforeWriteForTests,
+        })
       );
       if (reclaimed) {
         owned = reclaimed;

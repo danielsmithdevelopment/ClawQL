@@ -154,6 +154,76 @@ describe("withWxFileLock", () => {
     await expect(access(`${lockPath}.reclaim.lock`)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("retries without overlapping when paused between create and write while another waiter takes over the empty lock", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "clawql-wx-empty-stall-"));
+    const path = join(dir, "data.json");
+    const lockPath = `${path}.lock`;
+
+    let signalCreated!: () => void;
+    const emptyLockCreated = new Promise<void>((resolve) => {
+      signalCreated = resolve;
+    });
+    let signalWinnerInside!: () => void;
+    const winnerInside = new Promise<void>((resolve) => {
+      signalWinnerInside = resolve;
+    });
+
+    const events: string[] = [];
+    let active = 0;
+    let maxActive = 0;
+    let stalledOnce = false;
+    let winnerLockUnchanged = false;
+
+    const waiter1 = withWxFileLock(
+      path,
+      async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        events.push("waiter1:start");
+        await new Promise((r) => setTimeout(r, 30));
+        events.push("waiter1:end");
+        active -= 1;
+      },
+      {
+        staleMs: 5_000,
+        timeoutMs: 10_000,
+        onAfterCreateBeforeWriteForTests: async () => {
+          if (stalledOnce) return;
+          stalledOnce = true;
+          signalCreated();
+          // Remain stalled until waiter2 reclaims the empty lock after 500ms and enters its critical section.
+          await winnerInside;
+        },
+      }
+    );
+
+    await emptyLockCreated;
+
+    const waiter2 = withWxFileLock(
+      path,
+      async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        events.push("waiter2:start");
+        const before = await stat(lockPath);
+        // Release waiter1 RIGHT WHILE waiter2 holds the lock to prove waiter1 detects inode mismatch and backs off.
+        signalWinnerInside();
+        await new Promise((r) => setTimeout(r, 150));
+        const after = await stat(lockPath);
+        winnerLockUnchanged = before.ino === after.ino && before.dev === after.dev;
+        events.push("waiter2:end");
+        active -= 1;
+      },
+      { staleMs: 5_000, timeoutMs: 10_000 }
+    );
+
+    await Promise.all([waiter1, waiter2]);
+    expect(maxActive).toBe(1);
+    expect(winnerLockUnchanged).toBe(true);
+    expect(events).toEqual(["waiter2:start", "waiter2:end", "waiter1:start", "waiter1:end"]);
+    await expect(access(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+  }, 15_000);
+
   it("does not retry fn when fn throws EEXIST", async () => {
     const dir = await mkdtemp(join(tmpdir(), "clawql-wx-fn-"));
     const path = join(dir, "data.json");

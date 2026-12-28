@@ -235,6 +235,101 @@ describe("vault write lock two-process stale takeover (T29 step 10)", () => {
     await expect(access(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("retries without overlapping when paused between create and write while another process takes over the empty lock", async () => {
+    const vault = await freshVault();
+    const lockPath = join(vault, VAULT_WRITE_LOCK_NAME);
+
+    let signalCreated!: () => void;
+    const emptyLockCreated = new Promise<void>((resolve) => {
+      signalCreated = resolve;
+    });
+    let signalChildInside!: () => void;
+    const childInside = new Promise<void>((resolve) => {
+      signalChildInside = resolve;
+    });
+
+    const events: string[] = [];
+    let stalledOnce = false;
+
+    const proc1 = withVaultWriteLock(
+      vault,
+      async () => {
+        events.push("proc1:start");
+        await new Promise((r) => setTimeout(r, 30));
+        events.push("proc1:end");
+      },
+      {
+        staleMs: 5_000,
+        timeoutMs: 10_000,
+        pollMs: 20,
+        onAfterCreateBeforeWriteForTests: async () => {
+          if (stalledOnce) return;
+          stalledOnce = true;
+          signalCreated();
+          // Remain stalled until the second OS process reclaims the empty lock after 500ms and holds it.
+          await childInside;
+        },
+      }
+    );
+
+    await emptyLockCreated;
+
+    // Separate OS process takes over the empty lock once the 500ms grace period passes and holds it for 200ms.
+    const proc2Code = `
+      import { stat } from "node:fs/promises";
+      import { join } from "node:path";
+      import { VAULT_WRITE_LOCK_NAME, withVaultWriteLock } from ${JSON.stringify(utilsUrl)};
+      const vault = process.argv[1];
+      const lockPath = join(vault, VAULT_WRITE_LOCK_NAME);
+      await withVaultWriteLock(
+        vault,
+        async () => {
+          const before = await stat(lockPath);
+          process.stdout.write("PROC2_INSIDE\\n");
+          await new Promise((r) => setTimeout(r, 200));
+          const after = await stat(lockPath);
+          if (before.ino !== after.ino || before.dev !== after.dev) {
+            throw new Error("proc2 lock inode changed while held");
+          }
+          process.stdout.write("PROC2_DONE\\n");
+        },
+        { staleMs: 5000, timeoutMs: 10000, pollMs: 20 }
+      );
+    `;
+
+    const proc2Done = new Promise<void>((resolve, reject) => {
+      const child = spawn(process.execPath, ["--import", "tsx", "-e", proc2Code, vault], {
+        env: { ...process.env },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      let err = "";
+      child.stdout?.on("data", (chunk: Buffer) => {
+        const text = chunk.toString("utf8");
+        out += text;
+        if (text.includes("PROC2_INSIDE")) {
+          events.push("proc2:start");
+          signalChildInside();
+        }
+        if (text.includes("PROC2_DONE")) {
+          events.push("proc2:end");
+        }
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        err += chunk.toString("utf8");
+      });
+      child.on("error", reject);
+      child.on("exit", (code) => {
+        if (code === 0 && out.includes("PROC2_DONE")) resolve();
+        else reject(new Error(`proc2 exited ${code}: ${err}`));
+      });
+    });
+
+    await Promise.all([proc1, proc2Done]);
+    expect(events).toEqual(["proc2:start", "proc2:end", "proc1:start", "proc1:end"]);
+    await expect(access(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+  }, 20_000);
+
   it("does not steal a lock held by a live process even across staleMs via heartbeat", async () => {
     const vault = await freshVault();
     const events: string[] = [];

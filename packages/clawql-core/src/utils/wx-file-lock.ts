@@ -33,6 +33,8 @@ export type WxFileLockOptions = {
   readonly label?: string;
   /** Sweep `.*.tmp-*` siblings older than this many ms (default 1 day). Set 0 to skip. */
   readonly tempSweepOlderThanMs?: number;
+  /** Test-only hook invoked after `open(lockPath, "wx")` and before writing holder metadata. */
+  readonly onAfterCreateBeforeWriteForTests?: () => void | Promise<void>;
 };
 
 export const DEFAULT_WX_LOCK_STALE_MS = 15_000;
@@ -123,20 +125,53 @@ async function isLockStale(
 
 async function stampOwnedLock(
   lockPath: string,
-  fh: Awaited<ReturnType<typeof open>>
-): Promise<OwnedLock> {
+  fh: Awaited<ReturnType<typeof open>>,
+  onAfterCreateBeforeWriteForTests?: () => void | Promise<void>
+): Promise<OwnedLock | null> {
+  const preSt = await fh.stat().catch(() => null);
+  let fdSt: { readonly ino: number | bigint; readonly dev: number | bigint } | null = preSt
+    ? { ino: preSt.ino, dev: preSt.dev }
+    : null;
   try {
+    if (onAfterCreateBeforeWriteForTests) {
+      await onAfterCreateBeforeWriteForTests();
+    }
     await fh.writeFile(
       `${JSON.stringify({ pid: process.pid, host: hostname(), acquiredAt: Date.now() })}\n`,
       "utf8"
     );
     const st = await fh.stat();
-    return { fh, ino: st.ino, dev: st.dev };
+    fdSt = { ino: st.ino, dev: st.dev };
   } catch (err) {
     await fh.close().catch(() => undefined);
-    await unlink(lockPath).catch(() => undefined);
+    try {
+      if (fdSt) {
+        const cur = await stat(lockPath);
+        if (cur.ino === fdSt.ino && cur.dev === fdSt.dev) {
+          await unlink(lockPath);
+        }
+      }
+    } catch {
+      /* ignore */
+    }
     throw err;
   }
+
+  // Verify the lock path on disk still refers to our own inode/device. If we stalled
+  // between create and write while another server reclaimed the empty lock, back off
+  // without touching the winner's lock and let the caller retry cleanly.
+  let pathSt: { readonly ino: number | bigint; readonly dev: number | bigint };
+  try {
+    pathSt = await stat(lockPath);
+  } catch {
+    await fh.close().catch(() => undefined);
+    return null;
+  }
+  if (pathSt.ino !== fdSt.ino || pathSt.dev !== fdSt.dev) {
+    await fh.close().catch(() => undefined);
+    return null;
+  }
+  return { fh, ino: fdSt.ino, dev: fdSt.dev };
 }
 
 async function tryCleanAbandonedReclaimLock(reclaimPath: string, staleMs: number): Promise<void> {
@@ -174,7 +209,11 @@ async function tryCleanAbandonedReclaimLock(reclaimPath: string, staleMs: number
  */
 async function tryAtomicReclaimAndAcquire(
   lockPath: string,
-  opts: { readonly staleMs: number; readonly crossHost: boolean }
+  opts: {
+    readonly staleMs: number;
+    readonly crossHost: boolean;
+    readonly onAfterCreateBeforeWriteForTests?: () => void | Promise<void>;
+  }
 ): Promise<OwnedLock | null> {
   // Fast pre-check so live contention does not touch reclaim.lock.
   try {
@@ -233,7 +272,7 @@ async function tryAtomicReclaimAndAcquire(
       if ((e as NodeJS.ErrnoException)?.code === "EEXIST") return null;
       throw e;
     }
-    return await stampOwnedLock(lockPath, fh);
+    return await stampOwnedLock(lockPath, fh, opts.onAfterCreateBeforeWriteForTests);
   } finally {
     await reclaimFh.close().catch(() => undefined);
     try {
@@ -308,7 +347,11 @@ export async function withWxFileLock<A>(
       fh = await open(lockPath, "wx");
     } catch (e: unknown) {
       if ((e as NodeJS.ErrnoException)?.code !== "EEXIST") throw e;
-      const reclaimed = await tryAtomicReclaimAndAcquire(lockPath, { staleMs, crossHost });
+      const reclaimed = await tryAtomicReclaimAndAcquire(lockPath, {
+        staleMs,
+        crossHost,
+        onAfterCreateBeforeWriteForTests: opts?.onAfterCreateBeforeWriteForTests,
+      });
       if (reclaimed) {
         owned = reclaimed;
         break;
@@ -319,8 +362,15 @@ export async function withWxFileLock<A>(
       await new Promise((r) => setTimeout(r, 2 + Math.floor(Math.random() * 18)));
       continue;
     }
-    owned = await stampOwnedLock(lockPath, fh);
-    break;
+    const stamped = await stampOwnedLock(lockPath, fh, opts?.onAfterCreateBeforeWriteForTests);
+    if (stamped) {
+      owned = stamped;
+      break;
+    }
+    if (Date.now() - started >= timeoutMs) {
+      throw new Error(`file lock timeout: ${label}`);
+    }
+    await new Promise((r) => setTimeout(r, 2 + Math.floor(Math.random() * 18)));
   }
 
   const heartbeatMs = Math.max(25, Math.floor(staleMs / 3));
