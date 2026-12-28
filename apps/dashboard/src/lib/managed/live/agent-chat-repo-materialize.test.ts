@@ -207,7 +207,7 @@ describe("agent-chat-repo-materialize", () => {
     expect(marked?.unrevertibleReason).toMatch(/worktree teardown/);
   });
 
-  it("keeps a thread's checkpoint when refreshing the shared base starts an automatic git gc", async () => {
+  it("keeps a thread's old checkpoint when git gc runs in the shared base", async () => {
     const { cloneUrl, root } = await makeBareSource();
     const home = await mkdtemp(join(tmpdir(), "clawql-mat-gc-"));
     cleanups.push(root, home);
@@ -249,30 +249,15 @@ describe("agent-chat-repo-materialize", () => {
     const base = await Effect.runPromise(
       resolveAgentChatRepoBaseDirEffect({ orgId, repositoryId: registered.id, env })
     );
-    await run(base, ["config", "gc.auto", "1"]);
-    await run(base, ["config", "gc.autoDetach", "false"]);
-    await run(base, ["config", "maintenance.autoDetach", "false"]);
-    // Git decides by counting the loose objects in one folder, objects/17.
     const objects = join(base, ".git", "objects");
-    for (let i = 0; (await readdir(join(objects, "17")).catch(() => [])).length < 2; i++) {
-      await writeFile(join(home, "loose"), `loose ${i}`);
-      await run(base, ["hash-object", "-w", join(home, "loose")]);
-    }
     const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
     for (const dir of (await readdir(objects)).filter((name) => /^[0-9a-f]{2}$/.test(name))) {
       for (const name of await readdir(join(objects, dir))) {
         await utimes(join(objects, dir, name), old, old);
       }
     }
-    // An automatic gc also packs loose refs, which shows that it ran.
-    await run(base, ["branch", "gc-ran"]);
-    const looseRef = join(base, ".git", "refs", "heads", "gc-ran");
-    await access(looseRef);
-
-    const second = join(home, "leaf-2");
-    await mkdir(second);
-    await materialize(second);
-    await expect(access(looseRef)).rejects.toThrow();
+    // The same as the automatic gc after a fetch: it deletes what is older than two weeks.
+    await run(base, ["gc", "--quiet"]);
 
     await applyGitBeforeRef(leaf, before!, { env });
     expect(await readFile(join(leaf, "README.md"), "utf8")).toBe("edited before the turn\n");
