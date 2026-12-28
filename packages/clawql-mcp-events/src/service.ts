@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Layer } from "effect";
+import { Cause, Context, Deferred, Effect, Layer } from "effect";
 import { EventPayloadId, name } from "clawql-gdp";
 import { defaultMcpEventsAccessCheck } from "./access-check.js";
 import { BUILTIN_MCP_EVENT_CATALOG, findEventDefinition } from "./catalog.js";
@@ -60,12 +60,25 @@ import {
   publishEventStreamEffect,
   type EventStreamPublisher,
 } from "./nats-subjects.js";
-import { matchesEventFiltersEffect } from "./subscription-match.js";
+import { eventTenantId, matchesEventFiltersEffect } from "./subscription-match.js";
 import { makeWebhookFetch, type WebhookFetch } from "./webhook-fetch.js";
 
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
 const MIN_TTL_MS = 60_000;
 const SECRET_ROTATION_MS = 5 * 60_000;
+
+/** Attempts a caller of `emit` waits for. Later attempts run in the background. */
+const DEFAULT_FIRST_ATTEMPTS = 5;
+const MAX_RETRY_DELAY_MS = 60_000;
+/** Keep retrying a receiver that is down for this long. */
+const DEFAULT_RETRY_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** Deliveries one process may hold for receivers that are down. */
+const MAX_BACKGROUND_RETRIES = 1_000;
+
+const positiveEnvNumber = (key: string, fallback: number): number => {
+  const n = Number(process.env[key] ?? "");
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
 
 export type McpEventsConfig = {
   catalog?: readonly McpEventDefinition[];
@@ -95,6 +108,17 @@ const toPublic = (s: StoredSubscription): PublicSubscription => ({
   createdAt: s.createdAt,
   updatedAt: s.updatedAt,
 });
+
+/** W3: drop client-supplied tenant filters and bind the verified claims tenant instead. */
+function bindTenantArgument(
+  args: Record<string, unknown>,
+  claimsTenant: string | undefined
+): Record<string, unknown> {
+  const { tenant_id: _tid, tenant: _t, ...safeArgs } = args;
+  void _tid;
+  void _t;
+  return claimsTenant ? { ...safeArgs, tenant_id: claimsTenant } : safeArgs;
+}
 
 function topicFromSubscription(sub: StoredSubscription): string | null {
   const t = sub.arguments?.topic;
@@ -160,6 +184,7 @@ export function makeMcpEventsService(
   const eventStream = config.eventStream ?? createEventStreamBuffer();
   const eventStreamPublisher = config.eventStreamPublisher;
   Effect.runSync(assertEventStreamPublisherForManagedEffect(eventStreamPublisher));
+  let backgroundRetries = 0;
 
   const audit = (type: string, payload: Record<string, unknown>) =>
     Effect.tryPromise({
@@ -190,12 +215,56 @@ export function makeMcpEventsService(
         } satisfies DeliveryOutcome;
       }
 
-      const attemptsRaw = Number(process.env.CLAWQL_EVENTS_DELIVERY_ATTEMPTS ?? "");
-      const delayRaw = Number(process.env.CLAWQL_EVENTS_DELIVERY_BASE_DELAY_MS ?? "");
-      const outcome = yield* sendSignedEvent(sub, screened, webhookFetch, {
-        maxAttempts: Number.isFinite(attemptsRaw) && attemptsRaw > 0 ? attemptsRaw : undefined,
-        baseDelayMs: Number.isFinite(delayRaw) && delayRaw > 0 ? delayRaw : undefined,
-      });
+      const firstAttempts = positiveEnvNumber(
+        "CLAWQL_EVENTS_DELIVERY_ATTEMPTS",
+        DEFAULT_FIRST_ATTEMPTS
+      );
+      const retryUntil =
+        Date.now() + positiveEnvNumber("CLAWQL_EVENTS_RETRY_WINDOW_MS", DEFAULT_RETRY_WINDOW_MS);
+      const answer = yield* Deferred.make<DeliveryOutcome>();
+      let inBackground = false;
+
+      // One send for the whole life of the delivery, so every attempt carries the same event.
+      const delivery = sendSignedEvent(sub, screened, webhookFetch, {
+        maxAttempts: Number.POSITIVE_INFINITY,
+        baseDelayMs: positiveEnvNumber("CLAWQL_EVENTS_DELIVERY_BASE_DELAY_MS", 200),
+        maxDelayMs: MAX_RETRY_DELAY_MS,
+        stopRetrying: ({ attempts, status }) =>
+          Effect.gen(function* () {
+            if (attempts < firstAttempts) return undefined;
+            if (!inBackground) {
+              const full = backgroundRetries >= MAX_BACKGROUND_RETRIES;
+              const reason = full ? "retries_exhausted" : "retrying";
+              const interim = { accepted: false, status, attempts, stopped: false, reason };
+              yield* Deferred.succeed(answer, interim);
+              yield* recordDelivery(sub, screened, interim);
+              if (full) return reason;
+              inBackground = true;
+              backgroundRetries += 1;
+            }
+            if (Date.now() >= retryUntil) return "retries_exhausted";
+            return (yield* store.get(sub.id)) ? undefined : "no_longer_subscribed";
+          }),
+      }).pipe(
+        Effect.tap((outcome) =>
+          Effect.gen(function* () {
+            const answered = !(yield* Deferred.succeed(answer, outcome));
+            if (answered && !inBackground) return;
+            if (inBackground) backgroundRetries -= 1;
+            yield* recordDelivery(sub, screened, outcome);
+          })
+        )
+      );
+      yield* Effect.forkDetach(delivery);
+      return yield* Deferred.await(answer);
+    });
+
+  const recordDelivery = (
+    sub: StoredSubscription,
+    screened: DeliverableEvent,
+    outcome: DeliveryOutcome
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
       yield* feedback.record({
         subscriptionId: sub.id,
         eventName: screened.name,
@@ -219,7 +288,6 @@ export function makeMcpEventsService(
           notifyStreamTopicReleased(topic, "gone");
         }
       }
-      return outcome;
     });
 
   const flushCoalescedInternal = (): Effect.Effect<readonly DeliveryOutcome[]> =>
@@ -325,13 +393,7 @@ export function makeMcpEventsService(
         yield* assertCallbackAllowlisted(safeUrl, enterprise.callbackAllowlist);
 
         const claimsTenant = params.claimsTenant?.trim() || undefined;
-        // W3: strip client-supplied tenant filters; bind verified claims tenant instead.
-        const { tenant_id: _tid, tenant: _t, ...safeArgs } = args;
-        void _tid;
-        void _t;
-        if (claimsTenant) {
-          (safeArgs as Record<string, unknown>).tenant_id = claimsTenant;
-        }
+        const safeArgs = bindTenantArgument(args, claimsTenant);
 
         const id = deriveSubscriptionId({
           principal: params.principal,
@@ -406,7 +468,7 @@ export function makeMcpEventsService(
           principal: params.principal,
           url: params.delivery.url,
           name: params.name,
-          arguments: params.arguments ?? {},
+          arguments: bindTenantArgument(params.arguments ?? {}, params.claimsTenant?.trim()),
         });
         const existing = yield* store.findByIdentity(id);
         if (existing && existing.principal === params.principal) {
@@ -443,10 +505,12 @@ export function makeMcpEventsService(
             return [] as DeliveryOutcome[];
           }
           const redactedData = prepared.data;
-          const screened: DeliverableEvent = { ...event, data: redactedData };
+          const tenantId = eventTenantId(event) || undefined;
+          const screened: DeliverableEvent = { ...event, data: redactedData, tenantId };
           const streamRecord = yield* eventStream.append(screened);
           if (eventStreamPublisher) {
-            const tenantRaw = redactedData.tenant ?? redactedData.topic;
+            // Deleting an org purges its messages by this subject.
+            const tenantRaw = tenantId ?? redactedData.topic;
             const tenant =
               typeof tenantRaw === "string" && tenantRaw.trim() ? tenantRaw.trim() : "default";
             const subject = yield* natsEventSubjectEffect(screened.name, tenant);
@@ -484,9 +548,13 @@ export function makeMcpEventsService(
           const matches: StoredSubscription[] = [];
           for (const s of all) {
             if (!s.verified || s.name !== screened.name) continue;
-            if (yield* matchesEventFiltersEffect(s.arguments, redactedData, s.claimsTenant)) {
-              matches.push(s);
-            }
+            const mayReceive = yield* matchesEventFiltersEffect(
+              s.arguments,
+              redactedData,
+              s.claimsTenant,
+              tenantId
+            );
+            if (mayReceive) matches.push(s);
           }
 
           const outcomes: DeliveryOutcome[] = [];

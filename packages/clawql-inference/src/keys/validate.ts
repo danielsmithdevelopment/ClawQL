@@ -50,6 +50,7 @@ export async function validateVirtualKey(
         emitBudgetExhausted({
           budget_id: key.id,
           scope: key.team,
+          tenantId: key.team,
         });
       })
       .catch(() => undefined);
