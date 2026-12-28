@@ -28,7 +28,7 @@ import {
   waitFor,
   type ComputerHandle,
   type PairedConsole,
-} from "@/test-utils/paired-computer-harness";
+} from "../../../../test-utils/paired-computer-harness";
 
 const ORG = "org_checkpoint_store";
 const MISSING =
