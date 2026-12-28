@@ -130,6 +130,15 @@ test("the diff separates regressions, unchecked rows, and runner problems", () =
   assert.doesNotMatch(markdown, /\| A-4 \|/);
 });
 
+test("a reason with pipes and backslashes stays in one table cell", () => {
+  const { markdown } = report({
+    baseline: [{ id: "A-1", status: "pass", notes: "" }],
+    current: [{ id: "A-1", status: "fail", notes: String.raw`a|b\|c` }],
+    problems: [],
+  });
+  assert.ok(markdown.includes(String.raw`| A-1 | pass | fail | a\|b\\\|c |`), markdown);
+});
+
 test("token shapes are masked", () => {
   const key = `cqk_${"a".repeat(16)}_${"S".repeat(32)}`;
   const masked = maskText(

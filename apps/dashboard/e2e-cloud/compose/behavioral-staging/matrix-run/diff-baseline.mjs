@@ -43,7 +43,7 @@ export function report({ baseline, current, problems }) {
     if (!rows.length) return;
     lines.push(`### ${title}`, "", "| ID | Baseline | Current | Reason |", "| --- | --- | --- | --- |");
     for (const row of rows) {
-      const reason = row.notes.replace(/\s+/g, " ").replace(/\|/g, "\\|").slice(0, 220);
+      const reason = row.notes.replace(/\s+/g, " ").slice(0, 220).replace(/[\\|]/g, "\\$&");
       lines.push(`| ${row.id} | ${row.before} | ${row.after} | ${reason} |`);
     }
     lines.push("");
