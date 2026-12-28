@@ -2081,6 +2081,8 @@ export async function appendPostgresAuditChainRecord<
   readonly retry?: boolean;
   readonly seal: (prev: PostgresAuditChainTip) => T;
   readonly env?: NodeJS.ProcessEnv;
+  /** Once aborted, nothing is saved, so a caller that gave up gets no late record. */
+  readonly signal?: AbortSignal;
 }): Promise<T> {
   return runStatePromise(async () => {
     const env = input.env ?? process.env;
@@ -2090,6 +2092,7 @@ export async function appendPostgresAuditChainRecord<
       await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
         `clawql_audit_chain:${JSON.stringify([homeKey, orgId])}`,
       ]);
+      input.signal?.throwIfAborted();
       if (input.retry) {
         const existing = await client.query<{ record: unknown }>(
           `SELECT record FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
@@ -2127,6 +2130,7 @@ export async function appendPostgresAuditChainRecord<
           sealed.writtenAt,
         ]
       );
+      input.signal?.throwIfAborted();
       return sealed;
     });
   });
@@ -2785,7 +2789,7 @@ export function appendPostgresAuditChainRecordEffect<
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<T, StateDatabaseError> {
   return Effect.tryPromise({
-    try: () => appendPostgresAuditChainRecord(input),
+    try: (signal) => appendPostgresAuditChainRecord({ ...input, signal }),
     catch: (cause) =>
       cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "audit-chain-append"),
   });
