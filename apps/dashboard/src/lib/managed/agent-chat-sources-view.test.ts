@@ -79,6 +79,10 @@ describe("agent-chat sources view (T15 step 5)", () => {
       join(dashboardSrc, "components/managed/agent-chat/widgets.tsx"),
       "utf8"
     );
+    const markdown = readFileSync(
+      join(dashboardSrc, "components/managed/agent-chat/MarkdownMessage.tsx"),
+      "utf8"
+    );
     const dialogs = readFileSync(
       join(dashboardSrc, "components/managed/agent-chat/AgentChatDialogs.tsx"),
       "utf8"
@@ -88,7 +92,8 @@ describe("agent-chat sources view (T15 step 5)", () => {
       "utf8"
     );
     expect(widgets).toContain("NOTES_GIVEN_TO_MODEL_LABEL");
-    expect(widgets).toContain("parseMessageCitations");
+    expect(widgets).toContain("MarkdownMessage");
+    expect(markdown).toContain("parseMessageCitations");
     expect(widgets).toContain("Save to memory");
     expect(dialogs).toContain("agent-chat-save-memory-dialog");
     expect(dialogs).toContain("Only me");

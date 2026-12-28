@@ -45,3 +45,4 @@ export * from "./risk/index.js";
 export * from "./pending/index.js";
 export * from "./policy/index.js";
 export * from "./toolkits/index.js";
+export * from "./observability/index.js";

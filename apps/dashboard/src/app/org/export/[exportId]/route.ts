@@ -7,6 +7,7 @@ import {
   getOrgExportJobEffect,
   openOrgExportDownloadEffect,
 } from "@/lib/managed/live/org-export";
+import { refuseCrossOrgRequestParam } from "@/lib/managed/org-scope";
 
 import {
   extractOrgExportError,
@@ -41,6 +42,13 @@ export async function GET(req: Request, context: RouteContext) {
 
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return withNoStore(auth.response);
+
+  const crossOrg = refuseCrossOrgRequestParam({
+    req,
+    trustedOrgId: auth.session.orgId,
+    surface: "export",
+  });
+  if (crossOrg) return withNoStore(crossOrg);
 
   const resolvedParams = await Promise.resolve(context.params);
   const exportId = resolvedParams.exportId?.trim() ?? "";

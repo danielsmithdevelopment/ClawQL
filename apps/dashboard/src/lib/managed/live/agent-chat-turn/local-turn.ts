@@ -1,6 +1,7 @@
 /**
  * Agent Chat local-model turn.
  */
+import { recordAgentTurnMetric } from "clawql-api";
 import { Effect } from "effect";
 
 import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
@@ -206,8 +207,10 @@ export const completeLocalAgentChatTurnEffect = (input: {
         session: metered,
         env,
       });
+      recordAgentTurnMetric({ turnType: "local_model", outcome: "ok" });
       return metered;
     } catch (error) {
+      recordAgentTurnMetric({ turnType: "local_model", outcome: "error" });
       endLiveTurn(session.id);
       const reason = error instanceof Error ? error.message : String(error);
       const current =

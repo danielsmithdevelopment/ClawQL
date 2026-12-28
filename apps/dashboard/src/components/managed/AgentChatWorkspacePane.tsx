@@ -157,7 +157,7 @@ export function AgentChatWorkspacePane({
             reason:
               error instanceof Error
                 ? error.message
-                : "The terminal is unavailable because the console runner is not reachable.",
+                : "The terminal is unavailable because the connected computer is not reachable. Check that it is online and try again.",
             approval: "required",
             pty: null,
             hostLabel: null,
@@ -396,7 +396,7 @@ export function AgentChatWorkspacePane({
               <li key={path}>
                 <button
                   type="button"
-                  className="truncate text-left underline-offset-2 hover:underline"
+                  className="inline-flex min-h-11 max-w-full items-center truncate text-left underline-offset-2 hover:underline"
                   onClick={() => {
                     if (!session) return;
                     setOpenPath(path);
@@ -455,13 +455,13 @@ export function AgentChatWorkspacePane({
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-terminal">
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-command-limits">
             {hostExecution
-              ? "Interactive terminal on the console runner. The working directory is this session workspace. Run setup and Run checks still record that command's exit status."
+              ? "Interactive terminal on this computer. The working directory is this session workspace. Run setup and Run checks still record that command's exit status."
               : "Interactive terminal on your paired computer inside this thread's worktree. Only you can use it, and it closes automatically after 30 minutes of inactivity."}
           </p>
           {canUseTerminal ? null : (
             <p className="text-sm text-muted-foreground" data-testid="agent-chat-shell-admin">
               {hostExecution
-                ? "The terminal is limited to org admins. It runs on the runner, outside the gateway, and opening it still requires approval."
+                ? "The terminal is limited to org admins. It runs on this computer, outside the gateway, and opening it still requires approval."
                 : "Only the thread owner can open the terminal on their own computer."}
             </p>
           )}
@@ -472,7 +472,7 @@ export function AgentChatWorkspacePane({
             >
               {effectiveTerminal.reason ??
                 (hostExecution
-                  ? "The terminal is unavailable because the console runner is not reachable."
+                  ? "The terminal is unavailable because this computer is not reachable. Check that it is online and try again."
                   : "Your computer is offline. Reconnect your computer to use the terminal.")}
             </p>
           ) : null}
@@ -641,7 +641,7 @@ export function AgentChatWorkspacePane({
         <div className="flex min-h-0 flex-1 flex-col gap-2 p-3" data-testid="agent-chat-preview">
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-browser-limits">
             {hostExecution
-              ? "Headless Chromium runs on the console runner. This pane streams that page and forwards clicks and typing. Discovered local servers for this session are listed below. Starting the org-stored command is an explicit action; a typed URL does not start a server."
+              ? "Headless Chromium runs on this computer. This pane streams that page and forwards clicks and typing. Discovered local servers for this session are listed below. Starting the org-stored command is an explicit action; a typed URL does not start a server."
               : "Preview browser runs on your computer with a fresh empty profile and zero cookies from your personal browser. Live frames are never stored on Ontologiql's servers unless you click Capture."}
           </p>
           {!session ? (

@@ -4,9 +4,9 @@
  * diff when the workspace had `.git`). Branch/unstaged prefer git on git
  * workspaces and fall back to snapshots otherwise.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
+import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
 import { Effect } from "effect";
 
 import { getAgentChatCheckpointEffect } from "@/lib/managed/live/agent-chat-checkpoints";
@@ -61,22 +61,16 @@ export const persistAgentChatTipSnapshotEffect = (input: {
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
     const path = tipSnapshotFile(dir);
     yield* Effect.tryPromise({
-      try: async () => {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(
+      try: () =>
+        writeJsonObjectFileAtomic(
           path,
-          `${JSON.stringify(
-            {
-              sessionId: input.sessionId,
-              at: new Date().toISOString(),
-              files: serializeWorkspaceSnapshot(input.snapshot),
-            },
-            null,
-            2
-          )}\n`,
-          "utf8"
-        );
-      },
+          {
+            sessionId: input.sessionId,
+            at: new Date().toISOString(),
+            files: serializeWorkspaceSnapshot(input.snapshot),
+          },
+          { mode: 0o600, env: input.env }
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });
@@ -96,11 +90,11 @@ export const readAgentChatTipSnapshotEffect = (input: {
     return yield* Effect.tryPromise({
       try: async () => {
         try {
-          const raw = JSON.parse(await readFile(path, "utf8")) as {
+          const raw = (await readJsonObjectFile(path, input.env)) as {
             sessionId?: unknown;
             files?: unknown;
-          };
-          if (raw.sessionId !== input.sessionId) return null;
+          } | null;
+          if (!raw || raw.sessionId !== input.sessionId) return null;
           return deserializeWorkspaceSnapshot(raw.files).files;
         } catch {
           return null;

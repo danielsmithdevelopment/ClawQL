@@ -7,8 +7,20 @@ import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { Context, Data, Effect, Layer, Semaphore } from "effect";
 import { readJsonObjectFile, updateJsonObject } from "clawql-core";
+import type {
+  ScheduledComputerWipe,
+  UpstreamOAuthRevocationWarning,
+} from "./org-deletion-side-effects.js";
 
-export const ACCOUNT_DELETION_STEPS = ["keys", "org", "stripe", "vault", "supabase"] as const;
+export const ACCOUNT_DELETION_STEPS = [
+  "runners",
+  "oauth",
+  "keys",
+  "org",
+  "stripe",
+  "vault",
+  "supabase",
+] as const;
 export type AccountDeletionStepId = (typeof ACCOUNT_DELETION_STEPS)[number];
 
 export type AccountDeletionStepStatus = "pending" | "completed" | "skipped" | "failed";
@@ -17,6 +29,10 @@ export type AccountDeletionStepState = {
   readonly status: AccountDeletionStepStatus;
   readonly error?: string;
   readonly completedAt?: string;
+  readonly runnersRevoked?: number;
+  readonly scheduledComputers?: readonly ScheduledComputerWipe[];
+  readonly oauthTokensRevoked?: number;
+  readonly upstreamRevocationWarnings?: readonly UpstreamOAuthRevocationWarning[];
   readonly keysRevoked?: number;
   readonly orgsDeleted?: number;
   readonly stripeCustomersDeleted?: number;
@@ -99,6 +115,8 @@ export const emptyAccountDeletionStepsEffect = (): Effect.Effect<
   Record<AccountDeletionStepId, AccountDeletionStepState>
 > =>
   Effect.sync(() => ({
+    runners: emptyStep(),
+    oauth: emptyStep(),
     keys: emptyStep(),
     org: emptyStep(),
     stripe: emptyStep(),
@@ -140,14 +158,68 @@ function errMsg(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function migrateJobSteps(job: AccountDeletionJob): AccountDeletionJob {
-  const steps = { ...job.steps };
-  for (const id of ACCOUNT_DELETION_STEPS) {
-    steps[id] = migrateAccountDeletionStepState(
-      steps[id] as AccountDeletionStepState & LegacyVaultStepFields
-    );
+export function stripScheduledComputerLabels(
+  list: readonly ScheduledComputerWipe[] | undefined
+): readonly ScheduledComputerWipe[] | undefined {
+  if (!list) return list;
+  let changed = false;
+  const cleaned = list.map((item) => {
+    if (!("label" in item)) return item;
+    changed = true;
+    const { label: _dropLabel, ...rest } = item;
+    return rest;
+  });
+  return changed ? cleaned : list;
+}
+
+/**
+ * Keep computer labels ONLY while a deletion job is unfinished; once a job is
+ * `completed`, strip `label` from `scheduledComputers` so personal computer
+ * names never persist long-term in `Auth/account-deletion-jobs.json`.
+ */
+export function stripCompletedJobScheduledComputerLabels(
+  job: AccountDeletionJob
+): AccountDeletionJob {
+  if (job.status !== "completed") return job;
+  const runnersStep = job.steps.runners;
+  const cleanedStepList = stripScheduledComputerLabels(runnersStep?.scheduledComputers);
+  let nextJob = job;
+  if (runnersStep && cleanedStepList !== runnersStep.scheduledComputers) {
+    nextJob = {
+      ...nextJob,
+      steps: {
+        ...nextJob.steps,
+        runners: {
+          ...runnersStep,
+          scheduledComputers: cleanedStepList,
+        },
+      },
+    };
   }
-  return { ...job, steps };
+  const jobWithExtra = nextJob as AccountDeletionJob & {
+    readonly scheduledComputers?: readonly ScheduledComputerWipe[];
+  };
+  if (Array.isArray(jobWithExtra.scheduledComputers)) {
+    const cleanedTop = stripScheduledComputerLabels(jobWithExtra.scheduledComputers);
+    if (cleanedTop !== jobWithExtra.scheduledComputers) {
+      nextJob = { ...jobWithExtra, scheduledComputers: cleanedTop } as AccountDeletionJob;
+    }
+  }
+  return nextJob;
+}
+
+function migrateJobSteps(job: AccountDeletionJob): AccountDeletionJob {
+  const steps = { ...job.steps } as Record<AccountDeletionStepId, AccountDeletionStepState>;
+  for (const id of ACCOUNT_DELETION_STEPS) {
+    if (!steps[id]) {
+      steps[id] = { status: job.status === "completed" ? "skipped" : "pending" };
+    } else {
+      steps[id] = migrateAccountDeletionStepState(
+        steps[id] as AccountDeletionStepState & LegacyVaultStepFields
+      );
+    }
+  }
+  return stripCompletedJobScheduledComputerLabels({ ...job, steps });
 }
 
 /** Missing → empty; corrupt / wrong shape throws (fail closed). */
@@ -255,25 +327,39 @@ export function createAccountDeletionJobStoreLayer(
             })
           )
         ),
-      create: (job) =>
-        mutate((file) =>
-          Effect.succeed({
-            store: { version: 1 as const, jobs: [...file.jobs, job] },
-            value: job,
-          })
-        ),
-      save: (job) =>
-        mutate((file) =>
+      create: (job) => {
+        const sanitized = stripCompletedJobScheduledComputerLabels(job);
+        return mutate((file) =>
           Effect.succeed({
             store: {
               version: 1 as const,
-              jobs: file.jobs.some((j) => j.jobId === job.jobId)
-                ? file.jobs.map((j) => (j.jobId === job.jobId ? job : j))
-                : [...file.jobs, job],
+              jobs: [
+                ...file.jobs.map((j) => stripCompletedJobScheduledComputerLabels(j)),
+                sanitized,
+              ],
             },
-            value: job,
+            value: sanitized,
           })
-        ),
+        );
+      },
+      save: (job) => {
+        const sanitized = stripCompletedJobScheduledComputerLabels(job);
+        return mutate((file) =>
+          Effect.succeed({
+            store: {
+              version: 1 as const,
+              jobs: file.jobs.some((j) => j.jobId === sanitized.jobId)
+                ? file.jobs.map((j) =>
+                    j.jobId === sanitized.jobId
+                      ? sanitized
+                      : stripCompletedJobScheduledComputerLabels(j)
+                  )
+                : [...file.jobs.map((j) => stripCompletedJobScheduledComputerLabels(j)), sanitized],
+            },
+            value: sanitized,
+          })
+        );
+      },
     })
   );
 }

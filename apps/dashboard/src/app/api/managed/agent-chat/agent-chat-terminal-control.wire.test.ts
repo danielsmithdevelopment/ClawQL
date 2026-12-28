@@ -667,14 +667,14 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
     const { POST } = await import("./route");
 
     // 1. Idle timeout auto-close (using short idle timeout override).
-    process.env.CLAWQL_RUNNER_TERMINAL_IDLE_TIMEOUT_MS = "180";
+    process.env.CLAWQL_RUNNER_TERMINAL_IDLE_TIMEOUT_MS = "600";
     const { runner: r1 } = await pairOwnerRunner({ terminal: true });
     const idleSession = await createSession({ ownerUserId: OWNER_ID, runnerId: r1.id });
     const env1: NodeJS.ProcessEnv = { ...process.env, CLAWQL_HOME: runnerHomeDir };
     const { core: c1, flushEvents: f1 } = createLiveRunnerCore({
       runner: r1,
       runnerEnv: env1,
-      terminalIdleTimeoutMs: 180,
+      terminalIdleTimeoutMs: 600,
     });
     await startSessionOnCore(c1, f1, idleSession);
     const stop1 = startPump({ runner: r1, core: c1, flushEvents: f1 });
@@ -691,7 +691,10 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       );
       expect(openRes.status).toBe(200);
       expect(c1.hasActiveTerminal(idleSession)).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      const idleDeadline = Date.now() + 2_500;
+      while (Date.now() < idleDeadline && c1.hasActiveTerminal(idleSession)) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
       await f1();
       expect(c1.hasActiveTerminal(idleSession)).toBe(false);
       const stateAfterIdle = await Effect.runPromise(

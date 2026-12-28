@@ -15,6 +15,12 @@ const allowlistedNames = [
   "issued-api-key-orgs.json",
   "org-credits.json",
   "agent-sessions.json",
+  "webauthn-credentials.json",
+  "passkey-recovery.json",
+  "agent-chat-usage.json",
+  "review-evidence.json",
+  "memory-erasure.json",
+  "console-sessions",
 ];
 
 const baseline = new Set(["src/composition/gateway-auth.ts", "src/onboarding/gateway-cli.ts"]);

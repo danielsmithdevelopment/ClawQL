@@ -56,6 +56,16 @@ const KIND_MAP: Record<PaymentEventKind, Classified> = {
     taxTreatment: "taxable_revenue",
     counterpartyKind: "customer",
   },
+  STRIPE_WEBHOOK_RETRIED: {
+    direction: "internal",
+    category: "other",
+    taxTreatment: "non_taxable",
+  },
+  STRIPE_WEBHOOK_DISMISSED: {
+    direction: "internal",
+    category: "other",
+    taxTreatment: "non_taxable",
+  },
   X402_PAYMENT_RECEIVED: {
     direction: "inflow",
     category: "micropayment_revenue",

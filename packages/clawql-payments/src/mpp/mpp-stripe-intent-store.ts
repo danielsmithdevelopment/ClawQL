@@ -5,9 +5,8 @@
  */
 
 import { join } from "node:path";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolvePaymentsDir } from "../config/paths.js";
-import { withPaymentsJsonFileLock } from "../stripe/payments-json-file-lock.js";
 
 export type MppStripeIntent = {
   readonly durableId: string;
@@ -28,12 +27,8 @@ export function mppStripeIntentsPath(env: NodeJS.ProcessEnv = process.env): stri
 }
 
 async function loadStoreUnlocked(env: NodeJS.ProcessEnv): Promise<IntentStore> {
-  const parsed = await readJsonObjectFile(mppStripeIntentsPath(env));
+  const parsed = await readJsonObjectFile(mppStripeIntentsPath(env), env);
   return (parsed as IntentStore | null) ?? {};
-}
-
-async function saveStoreUnlocked(env: NodeJS.ProcessEnv, store: IntentStore): Promise<void> {
-  await writeJsonObjectFileAtomic(mppStripeIntentsPath(env), store);
 }
 
 export async function loadMppStripeIntent(
@@ -49,14 +44,23 @@ export async function ensureMppStripeIntent(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<MppStripeIntent> {
   const path = mppStripeIntentsPath(env);
-  return withPaymentsJsonFileLock(path, async () => {
-    const store = await loadStoreUnlocked(env);
-    const existing = store[intent.durableId];
-    if (existing) return existing;
-    store[intent.durableId] = intent;
-    await saveStoreUnlocked(env, store);
-    return intent;
-  });
+  let result = intent;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const store: IntentStore = current ? { ...(current as IntentStore) } : {};
+      const existing = store[intent.durableId];
+      if (existing) {
+        result = existing;
+        return store as unknown as Record<string, unknown>;
+      }
+      store[intent.durableId] = intent;
+      result = intent;
+      return store as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return result;
 }
 
 export async function attachMppStripePaymentIntentId(
@@ -65,20 +69,30 @@ export async function attachMppStripePaymentIntentId(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<MppStripeIntent> {
   const path = mppStripeIntentsPath(env);
-  return withPaymentsJsonFileLock(path, async () => {
-    const store = await loadStoreUnlocked(env);
-    const existing = store[durableId.trim()];
-    if (!existing) {
-      throw new Error(`Unknown MPP Stripe intent: ${durableId}`);
-    }
-    if (existing.paymentIntentId) return existing;
-    const next: MppStripeIntent = {
-      ...existing,
-      paymentIntentId: paymentIntentId.trim(),
-      updatedAt: new Date().toISOString(),
-    };
-    store[durableId.trim()] = next;
-    await saveStoreUnlocked(env, store);
-    return next;
-  });
+  const key = durableId.trim();
+  let result!: MppStripeIntent;
+  await updateJsonObject(
+    path,
+    (current) => {
+      const store: IntentStore = current ? { ...(current as IntentStore) } : {};
+      const existing = store[key];
+      if (!existing) {
+        throw new Error(`Unknown MPP Stripe intent: ${durableId}`);
+      }
+      if (existing.paymentIntentId) {
+        result = existing;
+        return store as unknown as Record<string, unknown>;
+      }
+      const next: MppStripeIntent = {
+        ...existing,
+        paymentIntentId: paymentIntentId.trim(),
+        updatedAt: new Date().toISOString(),
+      };
+      store[key] = next;
+      result = next;
+      return store as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return result;
 }

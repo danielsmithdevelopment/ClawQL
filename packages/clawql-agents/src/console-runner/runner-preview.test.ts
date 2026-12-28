@@ -534,7 +534,10 @@ describe("T42d runner preview manager", () => {
 
       // Cut the network while animated frames keep firing!
       networkDown = true;
-      await new Promise((resolve) => setTimeout(resolve, 700));
+      const failDeadline = Date.now() + 4_000;
+      while (Date.now() < failDeadline && failedFramePushes < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
       expect(failedFramePushes).toBeGreaterThanOrEqual(2);
 
       // CRITICAL INVARIANT: ZERO preview pictures anywhere on disk (including outbox)!

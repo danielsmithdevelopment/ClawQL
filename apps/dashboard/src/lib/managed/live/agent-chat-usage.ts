@@ -2,9 +2,7 @@
  * Per-session Agent Chat metering. Records turns and optional token counts.
  * Does not invent dollar amounts — spend still comes from WORM / inference.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
-
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
@@ -33,15 +31,19 @@ async function usagePath(orgId: string, env: NodeJS.ProcessEnv): Promise<string>
   );
 }
 
+function parseUsageFile(parsed: Record<string, unknown> | null): AgentChatUsageFile {
+  if (!parsed) return EMPTY;
+  const raw = parsed as Partial<AgentChatUsageFile>;
+  return { sessions: Array.isArray(raw.sessions) ? raw.sessions : [] };
+}
+
 export async function readAgentChatUsage(
   orgId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AgentChatUsageFile> {
   try {
-    const raw = JSON.parse(
-      await readFile(await usagePath(orgId, env), "utf8")
-    ) as AgentChatUsageFile;
-    return { sessions: Array.isArray(raw.sessions) ? raw.sessions : [] };
+    const parsed = await readJsonObjectFile(await usagePath(orgId, env), env);
+    return parseUsageFile(parsed);
   } catch {
     return EMPTY;
   }
@@ -56,17 +58,28 @@ export async function recordAgentChatUsage(input: {
 }): Promise<AgentChatUsageRow> {
   const env = input.env ?? process.env;
   const path = await usagePath(input.orgId, env);
-  const current = await readAgentChatUsage(input.orgId, env);
-  const existing = current.sessions.find((row) => row.sessionId === input.sessionId);
-  const next: AgentChatUsageRow = {
-    sessionId: input.sessionId,
-    turns: (existing?.turns ?? 0) + 1,
-    promptTokens: (existing?.promptTokens ?? 0) + Math.max(0, input.promptTokens ?? 0),
-    completionTokens: (existing?.completionTokens ?? 0) + Math.max(0, input.completionTokens ?? 0),
-    updatedAt: new Date().toISOString(),
-  };
-  const sessions = [...current.sessions.filter((row) => row.sessionId !== input.sessionId), next];
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify({ sessions }, null, 2)}\n`, "utf8");
-  return next;
+  let recorded!: AgentChatUsageRow;
+  await updateJsonObject(
+    path,
+    (parsed) => {
+      const current = parseUsageFile(parsed);
+      const existing = current.sessions.find((row) => row.sessionId === input.sessionId);
+      const next: AgentChatUsageRow = {
+        sessionId: input.sessionId,
+        turns: (existing?.turns ?? 0) + 1,
+        promptTokens: (existing?.promptTokens ?? 0) + Math.max(0, input.promptTokens ?? 0),
+        completionTokens:
+          (existing?.completionTokens ?? 0) + Math.max(0, input.completionTokens ?? 0),
+        updatedAt: new Date().toISOString(),
+      };
+      recorded = next;
+      const sessions = [
+        ...current.sessions.filter((row) => row.sessionId !== input.sessionId),
+        next,
+      ];
+      return { sessions };
+    },
+    env
+  );
+  return recorded;
 }

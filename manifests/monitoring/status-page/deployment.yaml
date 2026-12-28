@@ -1,0 +1,117 @@
+# T31 Step 4 — Standalone Independent Status Page Manifest.
+#
+# Deploy this in a SEPARATE cluster, cloud account, or isolated namespace from
+# the product (`clawql`) so the status page remains online even if the product
+# cluster, database, NATS, or Vault suffers a complete outage.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ontologiql-status-independent
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ontologiql-status-page
+  namespace: ontologiql-status-independent
+  labels:
+    app: ontologiql-status-page
+    app.kubernetes.io/part-of: independent-status-monitor
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: ontologiql-status-page
+  template:
+    metadata:
+      labels:
+        app: ontologiql-status-page
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: status-page
+          image: ghcr.io/danielsmithdevelopment/clawql-status-page:latest
+          imagePullPolicy: IfNotPresent
+          command: ["node", "/app/scripts/ops/status-page-server.mjs"]
+          ports:
+            - name: http
+              containerPort: 3090
+              protocol: TCP
+          env:
+            - name: STATUS_PAGE_HOST
+              value: "0.0.0.0"
+            - name: STATUS_PAGE_PORT
+              value: "3090"
+            - name: STATUS_CONSOLE_URL
+              value: "https://cloud.ontologiql.com"
+            - name: STATUS_GATEWAY_URL
+              value: "https://cloud.ontologiql.com"
+            - name: STATUS_PROBE_TIMEOUT_MS
+              value: "3000"
+            - name: STATUS_PAGE_TITLE
+              value: "Ontologiql System Status"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ontologiql-status-page
+  namespace: ontologiql-status-independent
+spec:
+  type: ClusterIP
+  selector:
+    app: ontologiql-status-page
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ontologiql-status-page
+  namespace: ontologiql-status-independent
+spec:
+  rules:
+    - host: status.ontologiql.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ontologiql-status-page
+                port:
+                  number: 80

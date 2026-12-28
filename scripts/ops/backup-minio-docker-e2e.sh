@@ -35,16 +35,17 @@ BACKUP_IMG="${CLAWQL_BACKUP_TEST_IMAGE:-clawql-backup:e2e-${RAND}}"
 WORK_DIR="$(mktemp -d /tmp/clawql-t32-s3-e2e-XXXXXX)"
 SRC_HOME_DIR="${WORK_DIR}/src-home"
 SRC_TOMB_DIR="${WORK_DIR}/src-tombstones"
+BACKUP_STATUS_DIR="${WORK_DIR}/backup-status"
 DST_HOME_DIR="${WORK_DIR}/dst-home"
 DST_TOMB_DIR="${WORK_DIR}/dst-tombstones"
-mkdir -p "${SRC_HOME_DIR}" "${SRC_TOMB_DIR}" "${DST_HOME_DIR}" "${DST_TOMB_DIR}"
-chmod 0777 "${SRC_HOME_DIR}" "${SRC_TOMB_DIR}" "${DST_HOME_DIR}" "${DST_TOMB_DIR}"
+mkdir -p "${SRC_HOME_DIR}" "${SRC_TOMB_DIR}" "${BACKUP_STATUS_DIR}" "${DST_HOME_DIR}" "${DST_TOMB_DIR}"
+chmod 0777 "${SRC_HOME_DIR}" "${SRC_TOMB_DIR}" "${BACKUP_STATUS_DIR}" "${DST_HOME_DIR}" "${DST_TOMB_DIR}"
 
 cleanup() {
   docker rm -f "${PG_SRC_CTR}" "${PG_DST_CTR}" "${S3_CTR}" >/dev/null 2>&1 || true
   if [[ -d "${WORK_DIR}" ]] && docker image inspect "${BACKUP_IMG}" >/dev/null 2>&1; then
     docker run --rm -v "${WORK_DIR}:/wipe" --entrypoint sh "${BACKUP_IMG}" \
-      -c 'rm -rf /wipe/src-home/* /wipe/src-tombstones/* /wipe/dst-home/* /wipe/dst-tombstones/*' >/dev/null 2>&1 || true
+      -c 'rm -rf /wipe/src-home/* /wipe/src-tombstones/* /wipe/backup-status/* /wipe/dst-home/* /wipe/dst-tombstones/*' >/dev/null 2>&1 || true
   fi
   rm -rf "${WORK_DIR}" >/dev/null 2>&1 || true
 }
@@ -337,6 +338,7 @@ log "4/8 Running REAL backup image as NON-SUPERUSER BYPASSRLS login (clawql_back
 docker run --rm --network host \
   -v "${SRC_HOME_DIR}:/data/clawql:ro" \
   -v "${SRC_TOMB_DIR}:/data/tombstones:ro" \
+  -v "${BACKUP_STATUS_DIR}:/var/lib/clawql-backup-status" \
   -e CLAWQL_HOME=/data/clawql \
   -e DATABASE_URL="${SRC_BACKUP_URL}" \
   -e CLAWQL_BACKUP_BUCKET=clawql-backups-e2e \
@@ -350,7 +352,22 @@ docker run --rm --network host \
   -e CLAWQL_BACKUP_REQUIRE_PITR=1 \
   -e CLAWQL_BACKUP_REQUIRE_IMMUTABLE=1 \
   -e CLAWQL_ERASURE_TOMBSTONES_PATH=/data/tombstones/tombstones.enc.json \
+  -e CLAWQL_BACKUP_STATUS_PATH=/var/lib/clawql-backup-status/last-backup-status.json \
   "${BACKUP_IMG}"
+
+# Verify last-backup-status.json was written atomically to the shared writable status mount.
+if [[ ! -f "${BACKUP_STATUS_DIR}/last-backup-status.json" ]]; then
+  echo "FAIL: expected ${BACKUP_STATUS_DIR}/last-backup-status.json to be written by backup-daily-job.sh" >&2
+  exit 1
+fi
+node -e '
+  const fs = require("node:fs");
+  const s = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  if (s.ok !== true || typeof s.lastSuccessTimestampSeconds !== "number" || s.lastSuccessTimestampSeconds <= 0) {
+    throw new Error("Invalid backup status payload: " + JSON.stringify(s));
+  }
+' "${BACKUP_STATUS_DIR}/last-backup-status.json"
+log "Verified shared writable backup status stamp (${BACKUP_STATUS_DIR}/last-backup-status.json)"
 
 # Ensure post-backup erasure timestamps are strictly > backup createdAt (second precision).
 sleep 2

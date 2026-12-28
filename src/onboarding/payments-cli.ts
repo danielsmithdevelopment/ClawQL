@@ -14,6 +14,9 @@ import {
   runPaymentsStripeSubscriptionCreate,
   runPaymentsStripeWebhookListen,
   runPaymentsStripeWebhookVerify,
+  runPaymentsStripeWebhookList,
+  runPaymentsStripeWebhookRetry,
+  runPaymentsStripeWebhookDismiss,
   runPaymentsStripeMeterReport,
   runPaymentsStripeCatalogEnsure,
   runPaymentsStripeCatalogValidate,
@@ -321,6 +324,38 @@ export async function runPaymentsStripeWebhookVerifyCmd(
     process: options.process,
     tenantId: options.tenantId,
     correlationId: options.correlationId,
+    json: options.json,
+  });
+}
+
+export async function runPaymentsStripeWebhookListCmd(
+  options: PaymentsCliOptions = {}
+): Promise<number> {
+  return runPaymentsStripeWebhookList({
+    json: options.json,
+  });
+}
+
+export async function runPaymentsStripeWebhookRetryCmd(
+  options: PaymentsCliOptions & { eventId?: string } = {}
+): Promise<number> {
+  return runPaymentsStripeWebhookRetry({
+    eventId: options.eventId,
+    payloadPath: options.payloadPath,
+    operator: options.principal,
+    tenantId: options.tenantId,
+    json: options.json,
+  });
+}
+
+export async function runPaymentsStripeWebhookDismissCmd(
+  options: PaymentsCliOptions & { eventId?: string } = {}
+): Promise<number> {
+  return runPaymentsStripeWebhookDismiss({
+    eventId: options.eventId,
+    reason: options.reason,
+    operator: options.principal,
+    tenantId: options.tenantId,
     json: options.json,
   });
 }

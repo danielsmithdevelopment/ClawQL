@@ -9,6 +9,9 @@ import { loadManagedAuthConfigEffect } from "@/lib/managed/session";
 
 export class SupabaseClientError extends Data.TaggedError("SupabaseClientError")<{
   readonly reason: string;
+  readonly status?: number;
+  readonly errorCode?: string;
+  readonly invalidCredentials?: boolean;
 }> {}
 
 export type SupabasePublicConfig = {
@@ -30,10 +33,30 @@ type AuthRestBody = {
   expires_in?: number;
   user?: { id?: string; email?: string };
   error?: string;
+  error_code?: string;
   error_description?: string;
   msg?: string;
   message?: string;
 };
+
+/**
+ * True ONLY when Supabase explicitly rejected the email/password pair as invalid
+ * credentials — never for 5xx outages, 429s, network errors, or timeouts.
+ */
+export function isSupabaseInvalidCredentialsResponse(
+  status: number,
+  body: Pick<AuthRestBody, "error" | "error_code" | "error_description" | "msg" | "message">
+): boolean {
+  if (status !== 400 && status !== 401) return false;
+  const code = (body.error_code ?? "").trim().toLowerCase();
+  if (code === "invalid_credentials") return true;
+  const err = (body.error ?? "").trim().toLowerCase();
+  const msg = (body.error_description || body.msg || body.message || "").trim();
+  if (err === "invalid_grant" && /invalid\s+login\s+credentials|invalid\s+email\s+or\s+password/i.test(msg)) {
+    return true;
+  }
+  return /invalid\s+login\s+credentials|invalid\s+email\s+or\s+password/i.test(msg);
+}
 
 export function loadSupabasePublicConfig(
   env: NodeJS.ProcessEnv = process.env
@@ -62,20 +85,28 @@ const authRest = (input: {
       });
       const json = (await res.json().catch(() => ({}))) as AuthRestBody;
       if (!res.ok) {
-        throw new Error(
+        const reason =
           json.error_description ||
-            json.msg ||
-            json.message ||
-            json.error ||
-            `Supabase Auth failed (${res.status})`
-        );
+          json.msg ||
+          json.message ||
+          json.error ||
+          `Supabase Auth failed (${res.status})`;
+        throw new SupabaseClientError({
+          reason,
+          status: res.status,
+          errorCode: json.error_code ?? json.error,
+          invalidCredentials: isSupabaseInvalidCredentialsResponse(res.status, json),
+        });
       }
       return json;
     },
     catch: (cause) =>
-      new SupabaseClientError({
-        reason: cause instanceof Error ? cause.message : "Supabase Auth request failed",
-      }),
+      cause instanceof SupabaseClientError
+        ? cause
+        : new SupabaseClientError({
+            reason: cause instanceof Error ? cause.message : "Supabase Auth request failed",
+            invalidCredentials: false,
+          }),
   });
 
 function tokensFromBody(
@@ -97,7 +128,7 @@ function tokensFromBody(
       refreshToken: body.refresh_token,
       expiresIn: typeof body.expires_in === "number" ? body.expires_in : undefined,
       userId,
-      email: body.user?.email ?? fallbackEmail,
+      email: (body.user?.email ?? fallbackEmail)?.trim().toLowerCase(),
     };
   });
 }
@@ -116,12 +147,13 @@ export const signInWithPasswordEffect = (input: {
         })
       );
     }
+    const email = input.email.trim().toLowerCase();
     const body = yield* authRest({
       cfg,
       path: "/token?grant_type=password",
-      body: { email: input.email.trim(), password: input.password },
+      body: { email, password: input.password },
     });
-    return yield* tokensFromBody(body, input.email.trim());
+    return yield* tokensFromBody(body, email);
   });
 
 export const requestMagicLinkEffect = (input: {
@@ -138,11 +170,12 @@ export const requestMagicLinkEffect = (input: {
         })
       );
     }
+    const email = input.email.trim().toLowerCase();
     yield* authRest({
       cfg,
       path: "/otp",
       body: {
-        email: input.email.trim(),
+        email,
         create_user: false,
         options: { email_redirect_to: input.redirectTo },
       },
@@ -216,10 +249,11 @@ export const requestPasswordResetEffect = (input: {
         })
       );
     }
+    const email = input.email.trim().toLowerCase();
     yield* authRest({
       cfg,
       path: "/recover",
-      body: { email: input.email.trim(), redirect_to: input.redirectTo },
+      body: { email, redirect_to: input.redirectTo },
     });
   });
 
@@ -322,7 +356,8 @@ export const verifyAccessTokenEffect = (input: {
         new SupabaseClientError({ reason: "Supabase user response missing id" })
       );
     }
-    return { userId, email: body.user?.email ?? body.email };
+    const rawEmail = body.user?.email ?? body.email;
+    return { userId, email: rawEmail?.trim().toLowerCase() };
   });
 
 /** Exchange a refresh token for a new access session. */

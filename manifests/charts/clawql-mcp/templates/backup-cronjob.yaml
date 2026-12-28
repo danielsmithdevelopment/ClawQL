@@ -149,6 +149,8 @@ spec:
                   value: {{ ternary "1" "0" $requireImmutable | quote }}
                 - name: CLAWQL_ERASURE_TOMBSTONES_PATH
                   value: {{ $tombstonesPath | quote }}
+                - name: CLAWQL_BACKUP_STATUS_PATH
+                  value: "/var/lib/clawql-backup-status/last-backup-status.json"
                 - name: CLAWQL_BACKUP_ENCRYPTION_KEY
                   valueFrom:
                     secretKeyRef:
@@ -173,6 +175,10 @@ spec:
                 - name: erasure-tombstones
                   mountPath: {{ $tombMount | quote }}
                   readOnly: true
+                - name: backup-status
+                  mountPath: "/var/lib/clawql-backup-status"
+                  subPath: backup-status
+                  readOnly: false
                 - name: backup-tmp
                   mountPath: /tmp
           volumes:
@@ -184,6 +190,9 @@ spec:
               emptyDir: {}
               {{- end }}
             - name: erasure-tombstones
+              persistentVolumeClaim:
+                claimName: {{ $tombClaim | quote }}
+            - name: backup-status
               persistentVolumeClaim:
                 claimName: {{ $tombClaim | quote }}
             - name: backup-tmp

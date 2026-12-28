@@ -115,6 +115,18 @@ metrics:
     labels: {}
     interval: 30s
     scrapeTimeout: 10s
+  # T31: Bearer token Secret required to scrape /metrics and /api/metrics in hosted mode.
+  # Wired into console/gateway env (CLAWQL_METRICS_TOKEN) and ServiceMonitor bearerTokenSecret.
+  tokenExistingSecret:
+    name: ""
+    key: metricsToken
+  # T31 Step 2: monitoring.coreos.com/v1 PrometheusRule for launch SLO, audit,
+  # cross-org isolation, backup age, queue stall, and dependency health alerts.
+  launchAlerts:
+    enabled: false
+    namespace: ""
+    labels: {}
+    runbookBaseUrl: "https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks"
 
 # Bundled OpenAPI/GraphQL catalog is **available** in the image but **not loaded** by default.
 # Opt in via `providers.pack` (`default` | `all-providers` | `google` | `aws` | `atlassian` | `none`)
@@ -715,6 +727,14 @@ pendingDatabaseUrl: ""
 pendingDatabaseUrlExistingSecret:
   name: ""
   key: url
+# Shared WORM Postgres store for gateway and console (T35-5 cross-store lost-key guard).
+# Set ONCE here to inject CLAWQL_WORM_POSTGRES_URL via valueFrom.secretKeyRef into BOTH
+# the gateway Deployment and the console/dashboard Deployment (when dashboard.enabled=true).
+# Refuses to render if CLAWQL_WORM_POSTGRES_URL is injected on only one side via extraEnv,
+# extraEnvAppend, or dashboard.extraEnv.
+wormPostgresUrlExistingSecret:
+  name: ""
+  key: wormPostgresUrl
 pendingRequirePostgres: false
 # MCP Events / inference SSE: require EventStreamPublisher → NATS JetStream (fail-closed at service construction).
 # Chart injects CLAWQL_EVENTS_REQUIRE_JETSTREAM=1 when this is true, replicaCount > 1, or managedGateway.enabled.
@@ -1519,6 +1539,12 @@ dashboard:
     stateSystemDatabaseUrlExistingSecret:
       name: ""
       key: stateSystemDatabaseUrl
+    # Per-pool Postgres connection cap for the console (`CLAWQL_STATE_PG_POOL_MAX`).
+    # Each replica holds 2 pools (tenant + system), so 2 consoles × 2 × 16 = 64 connections.
+    statePgPoolMax: 16
+    # Per-pool Postgres connection cap for the MCP gateway (`CLAWQL_STATE_PG_POOL_MAX`).
+    # Each replica holds 2 pools (tenant + system), so 2 gateways × 2 × 8 = 32 connections.
+    gatewayStatePgPoolMax: 8
     vaultAddr: ""
     supabaseAnonKeyExistingSecret:
       name: ""
@@ -1526,6 +1552,11 @@ dashboard:
     supabaseJwtSecretExistingSecret:
       name: ""
       key: supabaseJwtSecret
+    # Required in managed mode: dedicated >=32-char HMAC secret for keying auth &
+    # failed-login rate-limit bucket keys (never reuse connection or JWT secrets).
+    rateLimitHmacSecretExistingSecret:
+      name: ""
+      key: rateLimitHmacSecret
     natsExistingSecret:
       name: ""
       userKey: ""

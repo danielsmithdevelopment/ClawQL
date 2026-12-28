@@ -1,15 +1,20 @@
 # Staging environment (T30b)
 
-Staging must mirror production topology with **separate** Postgres, Vault, Supabase sign-in, and Stripe test mode. Never copy production customer data into staging.
+Staging mirrors production architecture using `manifests/charts/clawql-mcp/values-managed-staging.yaml` with **isolated** staging dependencies: separate Postgres, separate Vault, separate Supabase staging project, dedicated NATS over TLS with credentials, dedicated RWX PVCs, and Stripe test mode. **Never copy production customer data into staging.**
 
 ## Required configuration
 
-- `CLAWQL_CONSOLE_SURFACE=managed`, `CLAWQL_MANAGED_MULTI_TENANT=1`, `CLAWQL_HOSTED_BILLING=1`
-- Dedicated `CLAWQL_STATE_DATABASE_URL`, `CLAWQL_STATE_SYSTEM_DATABASE_URL`, and `CLAWQL_PENDING_DATABASE_URL` (all via `secretKeyRef`, never plaintext values)
-- `CLAWQL_CONSOLE_ORIGIN` and `CLAWQL_PASSKEY_RP_ID` for the staging host
-- Shared persistent `CLAWQL_HOME` volume (`dashboard.home.existingClaim`) mountable by both console and gateway pods with matching UID/GID `1000`
-- NATS over TLS (`tls://` or `wss://`) with credentials via `secretKeyRef` (never set `CLAWQL_NATS_ALLOW_INSECURE`)
-- Stripe test keys and webhook endpoint pointed at staging
+Base chart values: `manifests/charts/clawql-mcp/values-managed-staging.yaml` (validated with `helm lint` and `kubeconform` via `make helm-lint` and `bash scripts/kubernetes/test-helm-dashboard-templates.sh`).
+
+- `CLAWQL_CONSOLE_SURFACE=managed`, `CLAWQL_MANAGED_MULTI_TENANT=1`, `CLAWQL_HOSTED_BILLING=1`, `dashboard.allowSync=false`
+- Dedicated staging `CLAWQL_STATE_DATABASE_URL`, `CLAWQL_STATE_SYSTEM_DATABASE_URL`, and `CLAWQL_PENDING_DATABASE_URL` (all via `secretKeyRef`, never plaintext values)
+- `CLAWQL_CONSOLE_ORIGIN=https://staging.ontologiql.com` and `CLAWQL_PASSKEY_RP_ID=staging.ontologiql.com`
+- Dedicated staging Supabase project (`dashboard.managed.supabaseUrl` + `supabaseAnonKeyExistingSecret`)
+- Dedicated staging `CLAWQL_RATE_LIMIT_HMAC_SECRET` via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, >=32-character dedicated secret used only for keyed HMAC auth/failed-login rate-limit bucket keys — never reuse connection or JWT secrets, and never share with production)
+- Dedicated staging Vault instance (`dashboard.managed.vaultAddr` + `gatewayVault.kubernetesAuth.role: clawql-gateway-staging`)
+- Shared persistent staging `CLAWQL_HOME` volume (`dashboard.home.existingClaim`) and out-of-band erasure tombstones RWX volume (`dashboard.managed.erasureTombstonesExistingClaim`) mountable by both console and gateway pods with matching UID/GID `1000`
+- NATS over TLS (`tls://` or `wss://`) with credentials via `secretKeyRef` (never plain `nats://` and never `CLAWQL_NATS_ALLOW_INSECURE=1`)
+- Stripe **test mode** keys (`sk_test_...`) and staging webhook secret injected via Vault/Secrets only (never live keys)
 
 ## GitHub Environments (`staging` and `production`)
 
@@ -17,25 +22,32 @@ Staging must mirror production topology with **separate** Postgres, Vault, Supab
 
 - **Secrets:**
   - `KUBECONFIG_B64` (required): base64-encoded kubeconfig scoped to the target cluster/namespace.
-  - `HELM_VALUES_YAML` or `HELM_VALUES_B64` (required for initial install; optional on subsequent upgrades if reusing existing release values): environment-specific Helm overlay applied on top of `manifests/charts/clawql-mcp/values-managed-production.yaml`.
+  - `HELM_VALUES_YAML` or `HELM_VALUES_B64` (required for initial install; optional on subsequent upgrades if reusing existing release values): environment-specific Helm overlay applied on top of `manifests/charts/clawql-mcp/values-managed-staging.yaml` (for `staging`) or `manifests/charts/clawql-mcp/values-managed-production.yaml` (for `production`).
+  - `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` (staging, optional for `t22_journey_mode=full`).
 - **Variables:**
-  - `CONSOLE_URL` (recommended): public base URL of the console (for example `https://staging.ontologiql.com` or `https://cloud.ontologiql.com`). When omitted, `scripts/deploy/deploy-console-helm.sh` probes the dashboard Service over `kubectl port-forward`.
-  - `GATEWAY_URL` (optional): reachable base URL for the gateway `/healthz` check. When omitted, `scripts/deploy/deploy-console-helm.sh` probes the gateway Service over `kubectl port-forward`.
+  - `CONSOLE_URL` (recommended): public base URL of the console (for example `https://staging.ontologiql.com` or `https://cloud.ontologiql.com`). When omitted, `scripts/deploy/deploy-console-helm.sh` and `scripts/deploy/staging-smoke-gate.sh` probe the dashboard Service over `kubectl port-forward`.
+  - `GATEWAY_URL` (optional): reachable base URL for the gateway `/healthz` and `/mcp` checks. When omitted, scripts probe the gateway Service over `kubectl port-forward`.
   - `HELM_RELEASE` (optional, default `clawql`)
   - `KUBE_NAMESPACE` (optional, default `clawql`)
   - `DASHBOARD_DEPLOYMENT` / `DASHBOARD_SERVICE` and `GATEWAY_DEPLOYMENT` / `GATEWAY_SERVICE` (optional; discovered automatically by Helm release labels when omitted)
   - `ROLLOUT_TIMEOUT` (optional, default `5m`)
+  - `CHECK_LEGACY_HOST` (optional, default `0`; set `1` when verifying `cloud.clawql.com` 308/410 behavior)
 
 ## Deploy flow
 
 Start `.github/workflows/deploy-console.yml` manually with `workflow_dispatch`:
 
-1. **Build, scan, push, and sign both images from the same commit (`build-console`, `build-gateway`, `build`):**
-   - Builds **both** the console (`apps/dashboard/Dockerfile` -> `ghcr.io/danielsmithdevelopment/clawql-dashboard`) and the gateway (`docker/Dockerfile` `--target runtime` -> `ghcr.io/danielsmithdevelopment/clawql-mcp`) from the exact same commit into local multi-arch OCI layouts (`linux/amd64,linux/arm64`), scans both with Trivy (`HIGH,CRITICAL`), pushes the exact scanned bytes via `skopeo`, signs both immutable digests with Cosign v2 keyless OIDC (`--recursive`), and verifies both signatures.
-   - If an operator supplies pre-built digests (`image_digest` and `gateway_image_digest`), both must be provided together so console and gateway stay aligned; both are passed strictly via `env:`, validated against `^sha256:[0-9a-f]{64}$`, and verified with `cosign verify` before any deploy step runs.
+1. **Build, scan, push, and sign once from the same commit (`build-console`, `build-gateway`, `build-backup`, `build`):**
+   - Builds the console (`apps/dashboard/Dockerfile` -> `ghcr.io/danielsmithdevelopment/clawql-dashboard`), gateway (`docker/Dockerfile` `--target runtime` -> `ghcr.io/danielsmithdevelopment/clawql-mcp`), and backup (`docker/Dockerfile.backup` -> `ghcr.io/danielsmithdevelopment/clawql-backup`) from the exact same commit into local multi-arch OCI layouts (`linux/amd64,linux/arm64`), scans each with Trivy (`HIGH,CRITICAL`), pushes the exact scanned bytes via `skopeo`, signs each immutable digest with Cosign v2 keyless OIDC (`--recursive`), verifies signatures, and asserts matching `org.opencontainers.image.revision` labels via `scripts/deploy/verify-image-revisions.sh`.
+   - If an operator supplies pre-built digests (`image_digest` and `gateway_image_digest`), both must be provided together so console and gateway stay aligned; both are passed strictly via `env:`, validated against `^sha256:[0-9a-f]{64}$`, and verified with `cosign verify` and `verify-image-revisions.sh` before any deploy step runs.
 2. **Deploy console and gateway together to `staging` by digest (`staging` job):**
-   - Runs `scripts/deploy/deploy-console-helm.sh` in one atomic Helm release with `dashboard.image.digest=sha256:...` and `image.digest=sha256:...` (rendering `ghcr.io/danielsmithdevelopment/clawql-dashboard@sha256:...` and `ghcr.io/danielsmithdevelopment/clawql-mcp@sha256:...`), waits for `kubectl rollout status` on both Deployments, verifies both live container image digests, and probes console `/api/k8s/health` (`200`, `syncAllowed: false`), `/api/status` (`200`, `console: true`, `ok: true`), `/api/e2e/reset` (`404`), and gateway `/healthz` (`200`, `status: ok`).
-   - Any failed upgrade, rollout, digest check, or health check on either workload automatically triggers `helm rollback` to the previous deployed revision.
-3. **Promote the exact same digest pair to `production` (`production` job):**
-   - Runs only on `main` when `deploy_target=staging-and-production` (after `staging` succeeds and T22 Part 1 checks pass) or `deploy_target=production-rollback` (with explicit verified `image_digest` and `gateway_image_digest`), gated by manual approval on the protected `production` GitHub Environment.
-   - Re-verifies both Cosign signatures and deploys the exact same console and gateway `sha256:...` digests with the same rollout checks, health checks, and automatic rollback.
+   - Runs `scripts/deploy/deploy-console-helm.sh` with `values-managed-staging.yaml` in one atomic Helm release with `dashboard.image.digest=sha256:...` and `image.digest=sha256:...`, waits for `kubectl rollout status` on both Deployments, verifies both live container image digests, and probes console `/api/k8s/health` (`200`, `syncAllowed: false`), `/api/status` (`200`, `console: true`, `ok: true`), `/api/e2e/{control,reset,scenario,audit}` (`404`), and gateway `/healthz` (`200`, `status: ok`).
+   - Any failed upgrade, rollout, digest check, or health/`404` check on either workload automatically triggers `helm rollback` to the previous deployed revision.
+3. **Run live staging smoke & T22 Part 1 gate (`staging-gate` job):**
+   - Runs `scripts/deploy/staging-smoke-gate.sh` against the live staging cluster (verifies exact live digests, zero forbidden harness/mock/insecure-NATS env vars, health endpoints, `/api/e2e/*` `404`, unauthenticated `POST /api/managed/agent-chat` refusal, and gateway `/healthz` + `/mcp`).
+   - Runs T22 Part 1 journey guards (`node --test apps/dashboard/e2e-cloud/journey/lib/*.test.mjs`) and executes the T22 Part 1 boot or full journey (`t22_journey_mode`: `boot` default, `full`, or `smoke-only`) directly against the exact verified immutable digests, uploading results as a workflow artifact.
+4. **Promote the exact same digest pair to `production` (`production` job):**
+   - Runs only on `main` when `deploy_target=staging-and-production` (after both `staging` and `staging-gate` succeed) or `deploy_target=production-rollback` (with explicit verified `image_digest` and `gateway_image_digest`), gated by manual approval from Daniel on the protected `production` GitHub Environment.
+   - Re-verifies Cosign signatures and revisions and deploys the exact same `sha256:...` digests with `values-managed-production.yaml`, rollout checks, post-deploy health/`404` checks, and automatic `helm rollback` on failure.
+
+Related runbooks: [`go-live-day.md`](./go-live-day.md) · [`ontologiql-dns-and-cloudflare.md`](./ontologiql-dns-and-cloudflare.md)

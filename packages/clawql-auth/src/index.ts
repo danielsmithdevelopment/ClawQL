@@ -60,6 +60,38 @@ export {
   EmailNormalizeService,
   type NormalizeEmailIdentityOptions,
 } from "./email-normalize.js";
+export {
+  DISPOSABLE_EMAIL_DOMAINS,
+  DEFAULT_PASSWORD_THROTTLE_PAIR_MAX_FAILURES,
+  DEFAULT_PASSWORD_THROTTLE_IP_MAX_FAILURES,
+  DEFAULT_PASSWORD_EMAIL_SLOWDOWN_THRESHOLD,
+  DEFAULT_PASSWORD_EMAIL_SLOWDOWN_BASE_MS,
+  DEFAULT_PASSWORD_EMAIL_SLOWDOWN_MAX_MS,
+  CLAWQL_ABUSE_PROTECTION_TAG,
+  EmailAbuseError,
+  AbuseProtectionService,
+  AbuseProtectionLive,
+  emailDomainOf,
+  isDisposableEmailDomain,
+  canonicalAbuseEmailKey,
+  assertEmailNotDisposableEffect,
+  consumeAbuseWindowEffect,
+  passwordThrottleConfig,
+  createInMemoryPasswordThrottleStore,
+  postgresPasswordThrottleStore,
+  shouldUseSharedPostgresPasswordThrottle,
+  resolvePasswordThrottleStore,
+  checkPasswordLoginProtectionEffect,
+  recordPasswordLoginFailureEffect,
+  clearPasswordLoginFailuresEffect,
+  resetAbuseProtectionStateForTests,
+  type AbuseErrorCode,
+  type ConsumeAbuseWindowInput,
+  type PasswordCounterBucket,
+  type PasswordLoginProtectionCheckResult,
+  type PasswordThrottleConfig,
+  type PasswordThrottleStore,
+} from "./abuse-protection.js";
 export * from "./org-idp-routing.js";
 export * from "./create-auth.js";
 export * from "./auth-layer.js";

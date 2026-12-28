@@ -18,6 +18,7 @@
  * destruction. Legacy plain entries without `cryptoVersion` still verify and
  * display cleanly alongside `v1` entries.
  */
+import { recordAuditChainCheckMetric, recordAuditRecordUnsavedMetric } from "clawql-api";
 import {
   AUDIT_ACTION_NAMES,
   AUDIT_CRYPTO_VERSION,
@@ -714,7 +715,10 @@ export const appendManagedAuditChainEntryEffect = (input: {
             prevHash: prev.hash,
             key,
           }),
-      }).pipe(Effect.mapError((cause) => new Error(cause.reason, { cause: cause.cause })));
+      }).pipe(
+        Effect.tapError(() => Effect.sync(() => recordAuditRecordUnsavedMetric("console"))),
+        Effect.mapError((cause) => new Error(cause.reason, { cause: cause.cause }))
+      );
       return hydrateRawAuditRecord(sealed, key);
     });
   }
@@ -803,6 +807,7 @@ export const appendManagedAuditChainEntryEffect = (input: {
         });
         return hydrateRawAuditRecord(sealed, key);
       }).pipe(
+        Effect.tapError(() => Effect.sync(() => recordAuditRecordUnsavedMetric("console"))),
         Effect.ensuring(
           Effect.sync(() => {
             if (call.finished || !call.settled) return;
@@ -864,6 +869,7 @@ export const verifyManagedAuditChainEffect = (input: {
       { requireGenesis: true }
     );
     if (result.ok) {
+      recordAuditChainCheckMetric({ ok: true, entries: result.records });
       return {
         status: "verified" as const,
         verifiedAt,
@@ -871,6 +877,7 @@ export const verifyManagedAuditChainEffect = (input: {
         latestRoot: shortRoot(result.head_hash),
       };
     }
+    recordAuditChainCheckMetric({ ok: false, entries: result.records });
     const issue = result.issues[0];
     return {
       status: "failed" as const,

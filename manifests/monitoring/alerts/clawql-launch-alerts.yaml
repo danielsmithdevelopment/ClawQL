@@ -1,0 +1,210 @@
+# T31 Step 2 — Launch Production Prometheus / Alertmanager Alert Rules.
+#
+# Every alert targets a concrete operator-actionable condition and links directly
+# to its exact runbook in docs/runbooks/. Evaluated by Prometheus / Mimir /
+# Alertmanager and verified in CI by automated alert-firing tests proving each
+# rule fires when triggered and stays silent when healthy.
+groups:
+  - name: clawql-launch-availability
+    interval: 30s
+    rules:
+      - alert: ClawQLSignInDown
+        expr: min(clawql_signin_service_up) == 0 or absent(clawql_signin_service_up)
+        for: 1m
+        labels:
+          severity: critical
+          team: platform
+          category: availability
+        annotations:
+          summary: Sign-in service is down
+          description: Sign-in availability probe or identity provider health check reports down (clawql_signin_service_up == 0). Customers cannot authenticate.
+          runbook_path: docs/runbooks/sign-in-down.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/sign-in-down.md
+
+      - alert: ClawQLHighErrorRate
+        expr: (sum(rate(clawql_http_request_errors_total[5m])) / clamp_min(sum(rate(clawql_http_requests_total[5m])), 1e-9)) > 0.005
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+          category: availability
+        annotations:
+          summary: HTTP 5xx error rate exceeded 0.5% for 5 minutes
+          description: Aggregate console and gateway HTTP 5xx error ratio exceeded 0.5% over a sustained 5-minute window.
+          runbook_path: docs/runbooks/bad-deploy.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/bad-deploy.md
+
+      - alert: ClawQLChatFailing
+        expr: (sum(rate(clawql_agent_turns_total{outcome=~"error|timeout"}[5m])) / clamp_min(sum(rate(clawql_agent_turns_total[5m])), 1e-9)) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+          team: platform
+          category: chat
+        annotations:
+          summary: Agent chat turns are failing above 5%
+          description: More than 5% of agent chat turns are ending in error or timeout over the last 5 minutes.
+          runbook_path: docs/runbooks/model-provider-down.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/model-provider-down.md
+
+      - alert: ClawQLBillingWebhooksFailing
+        expr: sum(rate(clawql_webhook_failures_total{provider="stripe"}[5m])) > 0 or max(clawql_billing_webhook_backlog) > 0
+        for: 2m
+        labels:
+          severity: critical
+          team: billing
+          category: billing
+        annotations:
+          summary: Billing webhooks are failing or backed up
+          description: Stripe billing webhook deliveries are failing or a billing webhook backlog has accumulated.
+          runbook_path: docs/runbooks/billing-webhook-backlog.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/billing-webhook-backlog.md
+
+      - alert: ClawQLDocumentQueueStalled
+        expr: max(clawql_document_jobs_oldest_waiting_age_seconds) > 600
+        for: 2m
+        labels:
+          severity: warning
+          team: platform
+          category: documents
+        annotations:
+          summary: Document processing queue older than 10 minutes
+          description: The oldest waiting T44 document conversion job has been queued for more than 600 seconds (10 minutes).
+          runbook_path: docs/runbooks/nats-down.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/nats-down.md
+
+      - alert: ClawQLRunnerEventFailuresHigh
+        expr: sum(rate(clawql_runner_events_failed_total[5m])) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+          team: platform
+          category: runners
+        annotations:
+          summary: Elevated runner protocol event failures
+          description: Remote runner event processing is experiencing sustained failures above 0.1 events/s.
+          runbook_path: docs/runbooks/runner-problems.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/runner-problems.md
+
+  - name: clawql-launch-security-and-audit
+    interval: 15s
+    rules:
+      - alert: ClawQLAuditChainCheckFailed
+        expr: min(clawql_audit_chain_check_ok) == 0
+        for: 0m
+        labels:
+          severity: critical
+          team: security
+          category: audit
+        annotations:
+          summary: Audit hash-chain integrity check failed
+          description: The cryptographic hash-chain verification over clawql_audit_chain failed (clawql_audit_chain_check_ok == 0).
+          runbook_path: docs/runbooks/suspected-data-leak.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/suspected-data-leak.md
+
+      - alert: ClawQLAuditRecordUnsaved
+        expr: sum(increase(clawql_audit_record_unsaved_total[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+          team: security
+          category: audit
+        annotations:
+          summary: Audit record could not be saved durably (T45)
+          description: One or more audit records failed durable sealing into clawql_audit_chain. Fail-closed approvals are blocking execution until resolved.
+          runbook_path: docs/runbooks/database-down.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/database-down.md
+
+      - alert: ClawQLCrossOrgRefusalDetected
+        expr: sum(increase(clawql_cross_org_refusals_total[5m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+          team: security
+          category: isolation
+        annotations:
+          summary: Cross-organization access refusal detected
+          description: Any cross-org refusal fired (clawql_cross_org_refusals_total increased). Investigate immediately as a potential attack or tenant-isolation bug.
+          runbook_path: docs/runbooks/suspected-data-leak.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/suspected-data-leak.md
+
+  - name: clawql-launch-infrastructure
+    interval: 30s
+    rules:
+      - alert: ClawQLBackupTooOld
+        expr: max(clawql_backup_age_seconds) > 93600 or absent(clawql_backup_age_seconds)
+        for: 5m
+        labels:
+          severity: critical
+          team: platform
+          category: backup
+        annotations:
+          summary: Latest verified backup is older than 26 hours
+          description: Time since the last verified daily backup exceeded 26 hours (93600 seconds).
+          runbook_path: docs/runbooks/database-down.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/database-down.md
+
+      - alert: ClawQLDiskUsageHigh
+        expr: max by (mount) (clawql_disk_usage_ratio) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+          category: storage
+        annotations:
+          summary: Disk usage exceeded 80%
+          description: A monitored filesystem mount exceeded 80% utilization (clawql_disk_usage_ratio > 0.80).
+          runbook_path: docs/runbooks/bad-deploy.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/bad-deploy.md
+
+      - alert: ClawQLDatabaseDown
+        expr: min(clawql_dependency_up{dependency="postgres"}) == 0 or absent(clawql_dependency_up{dependency="postgres"})
+        for: 1m
+        labels:
+          severity: critical
+          team: platform
+          category: dependency
+        annotations:
+          summary: Postgres database health check failing
+          description: Postgres dependency probe reports down or missing (clawql_dependency_up{dependency="postgres"} == 0 or absent).
+          runbook_path: docs/runbooks/database-down.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/database-down.md
+
+      - alert: ClawQLNatsDown
+        expr: min(clawql_dependency_up{dependency="nats"}) == 0 or absent(clawql_dependency_up{dependency="nats"})
+        for: 1m
+        labels:
+          severity: critical
+          team: platform
+          category: dependency
+        annotations:
+          summary: NATS messaging health check failing
+          description: NATS dependency probe reports down or missing (clawql_dependency_up{dependency="nats"} == 0 or absent).
+          runbook_path: docs/runbooks/nats-down.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/nats-down.md
+
+      - alert: ClawQLVaultDownOrSealed
+        expr: min(clawql_dependency_up{dependency="vault"}) == 0 or absent(clawql_dependency_up{dependency="vault"})
+        for: 1m
+        labels:
+          severity: critical
+          team: security
+          category: dependency
+        annotations:
+          summary: HashiCorp Vault is sealed or unreachable
+          description: Vault health probe reports down, sealed, or missing (clawql_dependency_up{dependency="vault"} == 0 or absent).
+          runbook_path: docs/runbooks/vault-sealed.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/vault-sealed.md
+
+      - alert: ClawQLTlsCertExpiringSoon
+        expr: min by (cert) (clawql_tls_cert_expiry_seconds) < 1209600
+        for: 10m
+        labels:
+          severity: warning
+          team: security
+          category: tls
+        annotations:
+          summary: TLS certificate expires in less than 14 days
+          description: A monitored TLS certificate has less than 14 days (1209600 seconds) remaining before expiry.
+          runbook_path: docs/runbooks/bad-deploy.md
+          runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/bad-deploy.md

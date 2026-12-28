@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { useDialogA11y } from "@/components/managed/use-dialog-a11y";
 import { Button } from "@/components/ui/button";
 import {
   enableManagedConnection,
@@ -23,16 +24,18 @@ export function AddConnectionModal({
   const [selected, setSelected] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useDialogA11y({ open, onClose, containerRef: dialogRef });
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     void fetchConnectionCatalog()
       .then((entries) => {
         if (cancelled) return;
+        setError(null);
         setCatalog(entries);
         if (entries[0]) setSelected(entries[0].id);
       })
@@ -59,7 +62,11 @@ export function AddConnectionModal({
       aria-modal="true"
       aria-labelledby="add-connection-title"
     >
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-xl">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white shadow-xl outline-none"
+      >
         <div className="p-6">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -73,7 +80,7 @@ export function AddConnectionModal({
             </div>
             <button
               type="button"
-              className="text-slate-400 hover:text-slate-700"
+              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               onClick={onClose}
               aria-label="Close"
             >

@@ -582,6 +582,12 @@ export function readSessionWorktreeRecord(input: {
   return readSessionWorktrees(env).find((item) => item.sessionId === id) ?? null;
 }
 
+export function listSessionWorktreeRecords(
+  env: NodeJS.ProcessEnv = process.env
+): readonly SessionWorktreeRecord[] {
+  return readSessionWorktrees(env);
+}
+
 export function readSessionStartCommit(input: {
   readonly sessionId?: string;
   readonly worktree?: string;

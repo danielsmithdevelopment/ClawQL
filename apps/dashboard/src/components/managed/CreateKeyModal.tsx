@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
+import { useDialogA11y } from "@/components/managed/use-dialog-a11y";
 import { Button } from "@/components/ui/button";
 import { issueManagedKey } from "@/lib/managed/client";
 import type { ApiKeyItem } from "@/lib/managed/fixtures";
@@ -55,8 +56,7 @@ export function CreateKeyModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [issued, setIssued] = useState<{ key: ApiKeyItem; secret: string } | null>(null);
-
-  if (!open) return null;
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   const resetAndClose = () => {
     setPhase("create");
@@ -66,6 +66,10 @@ export function CreateKeyModal({
     setSubmitting(false);
     onClose();
   };
+
+  useDialogA11y({ open, onClose: resetAndClose, containerRef: dialogRef });
+
+  if (!open) return null;
 
   const secret = issued?.secret ?? "";
   const createdKey = issued?.key;
@@ -77,7 +81,11 @@ export function CreateKeyModal({
       aria-modal="true"
       aria-labelledby="create-key-title"
     >
-      <div className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white shadow-xl">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl bg-white shadow-xl outline-none"
+      >
         {phase === "create" ? (
           <div className="p-6">
             <div className="flex items-start justify-between gap-3">
@@ -92,7 +100,8 @@ export function CreateKeyModal({
               </div>
               <button
                 type="button"
-                className="text-slate-400 hover:text-slate-700"
+                aria-label="Close"
+                className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 onClick={resetAndClose}
               >
                 ✕
@@ -104,7 +113,7 @@ export function CreateKeyModal({
               <input
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="mt-1.5 h-9 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:ring-2 focus:ring-slate-300"
+                className="mt-1.5 min-h-11 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:ring-2 focus:ring-slate-300"
               />
             </label>
 
@@ -147,8 +156,7 @@ export function CreateKeyModal({
                 />
               </div>
               <p className="mt-1 text-xs text-slate-500">
-                Soft UI limit for now — enforcement lands with metering. Requests stop until
-                midnight UTC once it&apos;s reached.
+                Daily spending limit recorded on this key for tracking.
               </p>
             </label>
 
@@ -208,7 +216,7 @@ export function CreateKeyModal({
                   Key created: {createdKey?.name || name || "unnamed"}
                 </h2>
                 <p className="mt-1 text-sm text-slate-600">
-                  Issued via IssuedApiKeyStore. Copy the secret now — it won&apos;t be shown again.
+                  Copy the secret now — it won&apos;t be shown again.
                 </p>
               </div>
             </div>
@@ -264,8 +272,7 @@ export function CreateKeyModal({
             </label>
             <div className="mt-4 flex items-center justify-between gap-3">
               <p className="text-xs text-slate-500">
-                Recorded against org keys under{" "}
-                <span className="font-mono text-sky-700">$CLAWQL_HOME</span>.
+                Recorded in your organization&apos;s key list.
               </p>
               <Button type="button" disabled={!saved} onClick={resetAndClose}>
                 Done
