@@ -317,9 +317,10 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
     const spec = {
       openapi: "3.0.0",
       info: { title: "Pets", version: "1" },
-      servers: [{ url: "https://pets.example.test" }],
+      servers: [{ url: "https://1.1.1.1" }],
       paths: { "/pets": { get: { operationId: "listPets", responses: { "200": {} } } } },
     };
+    // Public addresses, so the server-request check needs no DNS. Nothing is fetched from them.
     const propose = async (host: string): Promise<string> => {
       const proposed = await Effect.runPromise(
         proposeSourceEffect({
@@ -351,7 +352,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
     const decide = (body: Record<string, unknown>) =>
       review.POST(managedRequest(token, { method: "POST", body: JSON.stringify(body) }));
 
-    const declined = await propose("declined.example.test");
+    const declined = await propose("1.1.1.1");
     expect(await waiting()).toEqual([declined]);
     expect(await connections()).toEqual(["waiting-review"]);
     const decline = await decide({ id: declined, kind: "source", decision: "decline" });
@@ -359,7 +360,7 @@ describe("D6b dashboard review wire (DB1–DB5, DB8, DB9)", () => {
     expect(await waiting()).toEqual([]);
     expect(await connections()).toEqual([]);
 
-    const approved = await propose("approved.example.test");
+    const approved = await propose("1.0.0.1");
     const challengeRes = await decide({
       action: "approve_challenge",
       id: approved,
