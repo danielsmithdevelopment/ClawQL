@@ -3,10 +3,12 @@
 import {
   fetchManagedAudit,
   fetchManagedGateway,
+  fetchManagedOnboardingChecklist,
   fetchManagedReview,
   fetchManagedUsage,
   type ManagedAuditApiChain,
 } from "@/lib/managed/client";
+import type { OnboardingChecklistState } from "@/lib/managed/live/onboarding-checklist";
 
 const PREFETCH_TTL_MS = 30_000;
 const HANDOFF_WAIT_MS = 2_000;
@@ -24,6 +26,7 @@ export type ManagedHomeBundle = {
   usage: Awaited<ReturnType<typeof fetchManagedUsage>> | null;
   audit: Awaited<ReturnType<typeof fetchManagedAudit>>;
   gateway: Awaited<ReturnType<typeof fetchManagedGateway>> | null;
+  onboarding?: OnboardingChecklistState | null;
 };
 
 let inflight: Promise<ManagedHomeBundle> | null = null;
@@ -50,7 +53,16 @@ export function loadManagedHome(): Promise<ManagedHomeBundle> {
       source: "live" as const,
     })),
     fetchManagedGateway().catch(() => null),
-  ]).then(([review, usage, audit, gateway]) => ({ review, usage, audit, gateway }));
+    fetchManagedOnboardingChecklist()
+      .then((res) => res.checklist)
+      .catch(() => null),
+  ]).then(([review, usage, audit, gateway, onboarding]) => ({
+    review,
+    usage,
+    audit,
+    gateway,
+    onboarding,
+  }));
 }
 
 export function prefetchManagedHome(): Promise<ManagedHomeBundle> {

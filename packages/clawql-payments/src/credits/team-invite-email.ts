@@ -9,15 +9,14 @@
  * is enabled — see docs/legal/DRAFT-subprocessors.md and /data-handling.
  */
 
-import { PRODUCT_NAME, PRODUCT_NOREPLY_EMAIL } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import {
-  creditsInviteEmailFrom,
   creditsInviteEmailProvider,
   isCreditsInviteEmailDryRun,
   type InviteEmailProvider,
   type InviteEmailResult,
 } from "./invite-email.js";
+import { DEFAULT_TRANSACTIONAL_EMAIL_FROM } from "./transactional-email.js";
 
 function parseTruthy(value: string | undefined): boolean {
   if (value === undefined) return false;
@@ -43,21 +42,27 @@ export function isTeamInviteEmailEnabled(env: NodeJS.ProcessEnv = process.env): 
 export function isTeamInviteEmailDryRun(env: NodeJS.ProcessEnv = process.env): boolean {
   if (parseFalsey(env.CLAWQL_TEAM_INVITE_EMAIL_DRY_RUN)) return false;
   if (parseTruthy(env.CLAWQL_TEAM_INVITE_EMAIL_DRY_RUN)) return true;
+  if (parseFalsey(env.CLAWQL_EMAIL_DRY_RUN)) return false;
+  if (parseTruthy(env.CLAWQL_EMAIL_DRY_RUN)) return true;
   return isCreditsInviteEmailDryRun(env);
 }
 
 export function teamInviteEmailProvider(env: NodeJS.ProcessEnv = process.env): InviteEmailProvider {
   if (isTeamInviteEmailDryRun(env)) return "dry-run";
-  const raw = (env.CLAWQL_TEAM_INVITE_EMAIL_PROVIDER ?? "").trim().toLowerCase();
+  const raw = (env.CLAWQL_TEAM_INVITE_EMAIL_PROVIDER ?? env.CLAWQL_EMAIL_PROVIDER ?? "")
+    .trim()
+    .toLowerCase();
   if (raw === "webhook" || raw === "resend" || raw === "dry-run") return raw;
   if (
     env.CLAWQL_TEAM_INVITE_EMAIL_RESEND_API_KEY?.trim() ||
+    env.CLAWQL_EMAIL_RESEND_API_KEY?.trim() ||
     env.CLAWQL_CREDITS_INVITE_EMAIL_RESEND_API_KEY?.trim()
   ) {
     return "resend";
   }
   if (
     env.CLAWQL_TEAM_INVITE_EMAIL_WEBHOOK_URL?.trim() ||
+    env.CLAWQL_EMAIL_WEBHOOK_URL?.trim() ||
     env.CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_URL?.trim()
   ) {
     return "webhook";
@@ -68,8 +73,9 @@ export function teamInviteEmailProvider(env: NodeJS.ProcessEnv = process.env): I
 export function teamInviteEmailFrom(env: NodeJS.ProcessEnv = process.env): string {
   return (
     env.CLAWQL_TEAM_INVITE_EMAIL_FROM?.trim() ||
-    creditsInviteEmailFrom(env) ||
-    `${PRODUCT_NAME} <${PRODUCT_NOREPLY_EMAIL}>`
+    env.CLAWQL_EMAIL_FROM?.trim() ||
+    env.CLAWQL_CREDITS_INVITE_EMAIL_FROM?.trim() ||
+    DEFAULT_TRANSACTIONAL_EMAIL_FROM
   );
 }
 
@@ -198,12 +204,14 @@ async function sendTeamInviteEmailImpl(
     if (provider === "webhook") {
       const url =
         env.CLAWQL_TEAM_INVITE_EMAIL_WEBHOOK_URL?.trim() ||
+        env.CLAWQL_EMAIL_WEBHOOK_URL?.trim() ||
         env.CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_URL?.trim();
       if (!url) {
         return { ...base, ok: false, error: "team invite email webhook URL not set" };
       }
       const token =
         env.CLAWQL_TEAM_INVITE_EMAIL_WEBHOOK_TOKEN?.trim() ||
+        env.CLAWQL_EMAIL_WEBHOOK_TOKEN?.trim() ||
         env.CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_TOKEN?.trim();
       const res = await fetchImpl(url, {
         method: "POST",
@@ -235,6 +243,7 @@ async function sendTeamInviteEmailImpl(
     if (provider === "resend") {
       const apiKey =
         env.CLAWQL_TEAM_INVITE_EMAIL_RESEND_API_KEY?.trim() ||
+        env.CLAWQL_EMAIL_RESEND_API_KEY?.trim() ||
         env.CLAWQL_CREDITS_INVITE_EMAIL_RESEND_API_KEY?.trim();
       if (!apiKey) {
         return { ...base, ok: false, error: "Resend API key not set for team invites" };

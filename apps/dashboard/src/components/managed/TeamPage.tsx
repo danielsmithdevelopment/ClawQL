@@ -156,10 +156,13 @@ export function TeamPage() {
         role: inviteRole,
         sendEmail: true,
       });
+      const normalizedEmail = inviteEmail.trim().toLowerCase();
       setInviteNotice(
         res.acceptUrl
-          ? `Invite sent to ${inviteEmail}. They must sign in as that email within 7 days.`
-          : `Invite recorded for ${inviteEmail}.`
+          ? res.emailDryRun
+            ? `Invite created for ${normalizedEmail}. Email delivery is in preview mode — share the invite link directly.`
+            : `Invite email sent to ${normalizedEmail}. They must sign in as that email within 7 days.`
+          : `Invite recorded for ${normalizedEmail}.`
       );
       setInviteEmail("");
       setInviteName("");
@@ -366,7 +369,7 @@ export function TeamPage() {
         <PageErrorState
           title="Could not update team"
           detail={formatActionableError(inviteError)}
-          nextStep="Check the email address or permissions and try again."
+          nextStep="Check the email address, email delivery settings, or permissions and try again."
           onRetry={() => setInviteError(null)}
           testId="team-invite-error"
         />
