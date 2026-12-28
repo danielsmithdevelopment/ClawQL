@@ -3,9 +3,10 @@
  * service does with its copy. Everything here goes through the real routes, for people
  * who joined by invite and for the person who signed the company up.
  */
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { resetAbuseProtectionStateForTests } from "clawql-auth";
+import { resetAbuseProtectionStateForTests, defaultIdentitiesPathEffect } from "clawql-auth";
 import { createOrg, resetOrgCreditsForTests, resetOrgTeamInvitesForTests } from "clawql-payments";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -512,6 +513,20 @@ describe("a role change takes effect on the next request", { timeout: 30_000 }, 
       privateItems: "delete",
     });
     expect(await page()).toBe("Member");
+  });
+
+  it("changes nothing, and says to try again, while people's linked ids cannot be read", async () => {
+    const amy = await joinByInvite(ana, "amy@team.test", "billing_admin");
+    const id = await memberId(ana, "amy@team.test");
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const store = Effect.runSync(defaultIdentitiesPathEffect(process.env));
+    const saved = await readFile(store, "utf8");
+    await writeFile(store, "not json");
+    const refused = await team(ana, { action: "change_role", memberTenantId: id, role: "member" });
+    expect(refused.status).toBe(503);
+    await writeFile(store, saved);
+    expect((await team(amy)).status).toBe(200);
+    expect(await roleAudit()).toEqual([]);
   });
 
   it("treats approver, manager and owner separately", async () => {

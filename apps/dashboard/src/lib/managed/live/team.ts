@@ -693,6 +693,10 @@ export const changeManagedTeamMemberRoleEffect = (input: {
       try: () => getOrg(input.orgId, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    // Before the change: a failure here must leave the role as it was.
+    const { supabaseUserId } = yield* resolveOrgMemberAliasesEffect(memberTenantId, env).pipe(
+      Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`))
+    );
     const org = yield* changeOrgMemberRoleEffect(
       {
         orgId: input.orgId,
@@ -707,8 +711,8 @@ export const changeManagedTeamMemberRoleEffect = (input: {
     const member = org.members.find((m) => m.memberTenantId === memberTenantId);
     const role = member?.orgRole ?? parseOrgMemberRole(input.role);
 
-    const { supabaseUserId } = yield* resolveOrgMemberAliasesEffect(memberTenantId, env);
-    const identitySync: IdentityRoleSync = yield* bindSupabaseOrgMembershipEffect({
+    let identitySync: IdentityRoleSync = "ok";
+    yield* bindSupabaseOrgMembershipEffect({
       userId: supabaseUserId ?? memberTenantId,
       orgId: input.orgId,
       orgName: input.session.orgName || input.orgId,
@@ -716,13 +720,14 @@ export const changeManagedTeamMemberRoleEffect = (input: {
       planLabel: input.session.planLabel || "Team plan",
       env,
     }).pipe(
-      Effect.map(() => "ok" as const),
-      Effect.catch((cause) => {
-        console.error(
-          `[managed-team] Identity service did not record the role change for ${memberTenantId}: ${cause.message.slice(0, 160)}`
-        );
-        return Effect.succeed("failed" as const);
-      })
+      Effect.catch((cause) =>
+        Effect.sync(() => {
+          identitySync = "failed";
+          console.error(
+            `[managed-team] Identity service did not record the role change for ${memberTenantId}: ${cause.message.slice(0, 160)}`
+          );
+        })
+      )
     );
 
     yield* appendManagedAuditRuntimeEffect({
@@ -949,6 +954,9 @@ export function assertSessionBillingAdminEffect(input: {
         userIds: actor.aliases,
       })
     ) {
+      if (actor.lookupFailed) {
+        return yield* Effect.fail(new Error("identity_store_unavailable"));
+      }
       return yield* Effect.fail(new Error("not_billing_admin"));
     }
   });
