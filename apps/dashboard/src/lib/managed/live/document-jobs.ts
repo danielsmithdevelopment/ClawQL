@@ -1443,6 +1443,79 @@ export const retryDocumentJobEffect = (input: {
     return ok ? updated : null;
   });
 
+/** Private jobs of one person, including files that have not become a note yet. */
+export const listPrivateDocumentJobsForOwnerEffect = (input: {
+  readonly orgId: string;
+  readonly ownerUserId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<readonly DocumentConversionJob[], Error> =>
+  readDocumentJobsEffect(input).pipe(
+    Effect.map((jobs) =>
+      jobs.filter((j) => j.visibility === "private" && j.uploaderUserId === input.ownerUserId)
+    )
+  );
+
+/** Change who may see the job behind a note. The jobs list carries the file name. */
+export const setDocumentJobVisibilityEffect = (input: {
+  readonly orgId: string;
+  readonly notePath: string;
+  readonly visibility: "org" | "private";
+  readonly ownerUserId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const jobs = yield* readDocumentJobsEffect(input);
+    for (const job of jobs.filter((j) => j.notePath === input.notePath)) {
+      yield* mutateOneJobEffect({
+        orgId: input.orgId,
+        jobId: job.id,
+        env: input.env,
+        change: (cur) =>
+          cur
+            ? {
+                ...cur,
+                visibility: input.visibility,
+                uploaderUserId: input.ownerUserId ?? cur.uploaderUserId,
+              }
+            : null,
+      });
+    }
+  });
+
+/**
+ * Give one person's private jobs to another person.
+ * A job being read goes back to waiting without its lease. The reader then drops what it made
+ * for the old owner, and the next read creates the note for the new owner.
+ */
+export const reassignPrivateDocumentJobsEffect = (input: {
+  readonly orgId: string;
+  readonly fromUserId: string;
+  readonly toUserId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<number, Error> =>
+  Effect.gen(function* () {
+    const jobs = yield* listPrivateDocumentJobsForOwnerEffect({
+      orgId: input.orgId,
+      ownerUserId: input.fromUserId,
+      env: input.env,
+    });
+    for (const job of jobs) {
+      yield* mutateOneJobEffect({
+        orgId: input.orgId,
+        jobId: job.id,
+        env: input.env,
+        change: (cur) => {
+          if (!cur) return null;
+          const next = { ...cur, uploaderUserId: input.toUserId };
+          return cur.status === "reading"
+            ? { ...next, status: "waiting", leaseOwner: undefined, leaseExpiresAt: undefined }
+            : next;
+        },
+      });
+    }
+    return jobs.length;
+  });
+
 export const deleteDocumentJobRecordsEffect = (input: {
   readonly orgId: string;
   readonly notePath?: string | null;

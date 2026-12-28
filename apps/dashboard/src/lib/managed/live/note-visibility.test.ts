@@ -133,6 +133,7 @@ describe("console note visibility (T43)", () => {
 
     const moved = await Effect.runPromise(
       applyRemovedMemberPrivateItemsEffect({
+        session: session("org_a", "user-admin", "Org admin"),
         orgId: "org_a",
         memberUserId: "user-a",
         disposition: "transfer",
@@ -184,6 +185,7 @@ describe("console note visibility (T43)", () => {
     await expect(
       Effect.runPromise(
         applyRemovedMemberPrivateItemsEffect({
+          session: session("org_a", "user-admin", "Org admin"),
           orgId: "org_a",
           memberUserId: "user-a",
           disposition: "transfer",
@@ -198,6 +200,7 @@ describe("console note visibility (T43)", () => {
     await expect(
       Effect.runPromise(
         applyRemovedMemberPrivateItemsEffect({
+          session: session("org_a", "user-admin", "Org admin"),
           orgId: "org_a",
           memberUserId: "user-a",
           disposition: "delete",

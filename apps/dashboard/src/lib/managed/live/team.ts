@@ -747,23 +747,15 @@ export const removeManagedTeamMemberEffect = (input: {
       try: () => getOrg(input.orgId, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    const { listPrivateNoteMetaForAdmin } = yield* Effect.promise(
-      () => import("clawql-memory/visibility/admin-private")
-    );
-    const { resolveOrgMemoryRootEffect } = yield* Effect.promise(
-      () => import("@/lib/managed/live/memory-vault")
-    );
-    const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env });
-    const privateItems = yield* Effect.tryPromise({
-      try: () =>
-        listPrivateNoteMetaForAdmin({
-          memoryRoot,
-          ownerUserId: memberTenantId,
-        }),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    const { applyRemovedMemberPrivateItemsEffect, countMemberPrivateItemsEffect } =
+      yield* Effect.promise(() => import("@/lib/managed/live/memory-visibility"));
+    const privateItemCount = yield* countMemberPrivateItemsEffect({
+      orgId: input.orgId,
+      memberUserId: memberTenantId,
+      env,
     });
     if (
-      privateItems.length > 0 &&
+      privateItemCount > 0 &&
       input.privateItems !== "delete" &&
       input.privateItems !== "transfer"
     ) {
@@ -789,14 +781,12 @@ export const removeManagedTeamMemberEffect = (input: {
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
 
     if (
-      privateItems.length > 0 ||
+      privateItemCount > 0 ||
       input.privateItems === "delete" ||
       input.privateItems === "transfer"
     ) {
-      const { applyRemovedMemberPrivateItemsEffect } = yield* Effect.promise(
-        () => import("@/lib/managed/live/memory-visibility")
-      );
       yield* applyRemovedMemberPrivateItemsEffect({
+        session: input.session,
         orgId: input.orgId,
         memberUserId: memberTenantId,
         disposition: input.privateItems === "transfer" ? "transfer" : "delete",
