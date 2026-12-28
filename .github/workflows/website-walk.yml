@@ -69,7 +69,7 @@ concurrency:
 jobs:
   walk:
     name: ${{ inputs.start == 'website' && 'Website to cited answer' || 'Console sign-in to cited answer (website not covered)' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
