@@ -6,10 +6,7 @@ import { useDialogA11y } from "@/components/managed/use-dialog-a11y";
 import { Button } from "@/components/ui/button";
 import { issueManagedKey } from "@/lib/managed/client";
 import type { ApiKeyItem } from "@/lib/managed/fixtures";
-import { PRODUCT_CLOUD_ORIGIN } from "clawql-core/product-identity";
 import { cn } from "@/lib/utils";
-
-const DEFAULT_GATEWAY_BASE = PRODUCT_CLOUD_ORIGIN;
 
 const CAPABILITIES = [
   { id: "models", label: "Models", path: "/v1", scopes: ["inference", "models"] },
@@ -34,13 +31,13 @@ export function CreateKeyModal({
   open,
   onClose,
   onCreated,
-  gatewayBase = DEFAULT_GATEWAY_BASE,
+  gatewayBase,
 }: {
   open: boolean;
   onClose: () => void;
   onCreated?: (key: ApiKeyItem) => void;
   /** Public gateway origin for env snippet (not fixture Acme host). */
-  gatewayBase?: string;
+  gatewayBase: string | null;
 }) {
   const [phase, setPhase] = useState<Phase>("create");
   const [name, setName] = useState("");
@@ -223,7 +220,7 @@ export function CreateKeyModal({
             <div className="mt-4">
               <p className="text-sm font-medium text-slate-800">Use it</p>
               <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-900 p-3 font-mono text-[11px] leading-relaxed text-slate-100">
-                {`OPENAI_BASE_URL=${gatewayBase.replace(/\/$/, "")}/v1\nOPENAI_API_KEY=${secret.slice(0, 14)}...${secret.slice(-3)}`}
+                {`OPENAI_BASE_URL=${gatewayBase ?? "<your gateway address, on Home>"}/v1\nOPENAI_API_KEY=${secret.slice(0, 14)}...${secret.slice(-3)}`}
               </pre>
               <p className="mt-2 text-xs text-slate-500">
                 For an MCP client, use the same key with{" "}

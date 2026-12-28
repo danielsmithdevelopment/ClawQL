@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { PRODUCT_CLOUD_ORIGIN } from "clawql-core/product-identity";
 import { FirstRunChecklist } from "@/components/managed/FirstRunChecklist";
 import { PageChrome } from "@/components/managed/PageChrome";
 import { PageErrorState, PageLoadingState } from "@/components/managed/PageState";
@@ -117,7 +116,7 @@ function homeViewFromBundle(bundle: ManagedHomeBundle, orgName: string) {
       kind: e.action,
       summary: `${e.actor} · ${e.outcome}`,
     })),
-    gatewayBase: bundle.gateway?.base?.trim() || PRODUCT_CLOUD_ORIGIN,
+    gatewayBase: bundle.gateway?.base?.trim() || null,
     endpoints: Array.isArray(bundle.gateway?.endpoints) ? bundle.gateway.endpoints : [],
   };
 }
@@ -131,7 +130,7 @@ export function HomePage() {
   const [spend, setSpend] = useState<SpendVsForecast | null>(initial?.spend ?? null);
   const [activity, setActivity] = useState<HomeActivityItem[]>(initial?.activity ?? []);
   const [chain, setChain] = useState<ManagedAuditApiChain>(initial?.chain ?? UNVERIFIED_CHAIN);
-  const [gatewayBase, setGatewayBase] = useState(initial?.gatewayBase ?? PRODUCT_CLOUD_ORIGIN);
+  const [gatewayBase, setGatewayBase] = useState(initial?.gatewayBase ?? null);
   const [endpoints, setEndpoints] = useState<readonly { path: string; description: string }[]>(
     initial?.endpoints ?? []
   );
@@ -495,14 +494,16 @@ export function HomePage() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-slate-900">Your gateway</h2>
           <div className="flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 font-mono text-xs text-slate-700">
-            <span className="break-all">{gatewayBase}</span>
-            <button
-              type="button"
-              className="inline-flex min-h-11 items-center px-2 font-sans text-xs font-medium text-sky-700 hover:underline"
-              onClick={() => handleCopy("gateway", gatewayBase)}
-            >
-              {copiedTarget === "gateway" ? "Copied" : "Copy"}
-            </button>
+            <span className="break-all">{gatewayBase ?? NOT_LOADED}</span>
+            {gatewayBase ? (
+              <button
+                type="button"
+                className="inline-flex min-h-11 items-center px-2 font-sans text-xs font-medium text-sky-700 hover:underline"
+                onClick={() => handleCopy("gateway", gatewayBase)}
+              >
+                {copiedTarget === "gateway" ? "Copied" : "Copy"}
+              </button>
+            ) : null}
           </div>
         </div>
         <ul className="mt-4 divide-y divide-slate-100">
@@ -512,13 +513,15 @@ export function HomePage() {
                 <p className="break-all font-mono text-sm font-medium text-slate-900">{ep.path}</p>
                 <p className="text-xs text-slate-500">{ep.description}</p>
               </div>
-              <button
-                type="button"
-                className="inline-flex min-h-11 items-center px-2 text-xs font-medium text-sky-700 hover:underline"
-                onClick={() => handleCopy(ep.path, `${gatewayBase}${ep.path}`)}
-              >
-                {copiedTarget === ep.path ? "Copied" : "Copy"}
-              </button>
+              {gatewayBase ? (
+                <button
+                  type="button"
+                  className="inline-flex min-h-11 items-center px-2 text-xs font-medium text-sky-700 hover:underline"
+                  onClick={() => handleCopy(ep.path, `${gatewayBase}${ep.path}`)}
+                >
+                  {copiedTarget === ep.path ? "Copied" : "Copy"}
+                </button>
+              ) : null}
             </li>
           ))}
         </ul>

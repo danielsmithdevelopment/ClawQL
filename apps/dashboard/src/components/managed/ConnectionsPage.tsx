@@ -25,7 +25,6 @@ import {
 } from "@/lib/managed/client";
 import { type ApiKeyItem, type ConnectionItem } from "@/lib/managed/fixtures";
 import { buildKeyGroupMatrix } from "@/lib/managed/key-groups";
-import { PRODUCT_CLOUD_ORIGIN } from "clawql-core/product-identity";
 import { cn } from "@/lib/utils";
 
 type Tab = "connections" | "keys" | "groups";
@@ -48,7 +47,8 @@ export function ConnectionsPage() {
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
   const [keysSource, setKeysSource] = useState<PageSource>("loading");
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [gatewayBase, setGatewayBase] = useState(PRODUCT_CLOUD_ORIGIN);
+  /** Null until loaded. A guessed address would send the customer's key to the wrong server. */
+  const [gatewayBase, setGatewayBase] = useState<string | null>(null);
   const selected = useMemo(
     () => connections.find((c) => c.id === selectedId) ?? connections[0] ?? null,
     [connections, selectedId]
@@ -102,6 +102,14 @@ export function ConnectionsPage() {
       });
   }, []);
 
+  const loadGatewayBase = useCallback(
+    () =>
+      fetchManagedGateway()
+        .then((res) => setGatewayBase(res?.base?.replace(/\/$/, "") || null))
+        .catch(() => setGatewayBase(null)),
+    []
+  );
+
   useEffect(() => {
     let cancelled = false;
     void fetchManagedKeys()
@@ -145,18 +153,11 @@ export function ConnectionsPage() {
           )
         );
       });
-    void fetchManagedGateway()
-      .then((res) => {
-        if (cancelled || !res?.base) return;
-        setGatewayBase(res.base.replace(/\/$/, ""));
-      })
-      .catch(() => {
-        /* keep default product cloud origin */
-      });
+    void loadGatewayBase();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [loadGatewayBase]);
 
   return (
     <>
@@ -223,6 +224,7 @@ export function ConnectionsPage() {
             onRetry={() => {
               void reloadConnections();
               void reloadKeys();
+              void loadGatewayBase();
             }}
             testId="connections-load-error"
           />

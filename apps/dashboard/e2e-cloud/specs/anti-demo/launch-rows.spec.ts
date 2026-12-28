@@ -113,6 +113,24 @@ test.describe('launch rows on a production build', () => {
         await expect(alert, `${href} after retry`).toBeHidden()
         await expect(nextStep(page, next), `${href} after retry`).toBeVisible()
         if (empty && href !== '/team') await expect(main(page), href).toContainText(empty)
+        // A key goes to the address on screen, so a guess is never shown for one that did not load.
+        if (href === '/') {
+          expect(text).not.toMatch(/https:\/\//)
+          await expect(main(page)).toContainText(GATEWAY)
+        }
+        if (href === '/connections') {
+          await page.getByTestId('connections-tab-keys').click()
+          await page.getByRole('button', { name: 'Create a key' }).first().click()
+          const dialog = page.getByRole('dialog')
+          await dialog.getByLabel('Name', { exact: true }).fill('after a retry')
+          await dialog.getByRole('button', { name: 'Create key' }).click()
+          await expect(dialog).toContainText(`OPENAI_BASE_URL=${GATEWAY}/v1`)
+          await dialog.getByRole('checkbox', { name: /saved this key/ }).check()
+          await dialog.getByRole('button', { name: 'Done' }).click()
+          page.once('dialog', (confirm) => void confirm.accept())
+          await page.getByRole('button', { name: 'Revoke after a retry' }).click()
+          await expect(page.getByTestId('keys-empty')).toBeVisible()
+        }
       }
     })
   }
