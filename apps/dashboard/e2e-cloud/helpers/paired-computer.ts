@@ -15,6 +15,7 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -88,6 +89,8 @@ export type TestConsole = {
   ): Promise<ConsoleReply>;
   chat(person: ConsolePerson, body: Record<string, unknown>): Promise<ConsoleReply>;
   thread(orgId: string, id: string): Promise<AgentChatSession>;
+  /** A closed thread stays in the journal. */
+  deletedThread(orgId: string, id: string): Promise<AgentChatSession>;
   waitForThread(
     orgId: string,
     id: string,
@@ -293,6 +296,13 @@ export async function startTestConsole(input: {
       return person;
     },
     thread,
+    async deletedThread(orgId, id) {
+      const session = await Effect.runPromise(
+        getAgentChatSessionEffect({ id, orgId, includeDeleted: true })
+      );
+      if (!session?.deletedAt) throw new Error(`Thread ${id} is not deleted.`);
+      return session;
+    },
     async waitForThread(orgId, id, check, ms = 20_000) {
       let last: AgentChatSession | null = null;
       try {
@@ -336,7 +346,7 @@ export async function startTestConsole(input: {
  * It records what it was started with, so a test can read what really ran.
  */
 const FAKE_AGENT = `#!${process.execPath}
-const { appendFileSync, mkdirSync, writeFileSync } = require("node:fs");
+const { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } = require("node:fs");
 const { spawnSync } = require("node:child_process");
 const { basename, dirname, join } = require("node:path");
 const log = (row) => appendFileSync(join(dirname(__filename), "agent-log.jsonl"), JSON.stringify({ at: Date.now(), pid: process.pid, agent: basename(process.argv[1]), ...row }) + "\\n");
@@ -387,8 +397,10 @@ process.stdin.on("data", (chunk) => {
       promptId = msg.id;
       const text = msg.params.prompt.map((part) => part.text || "").join("\\n");
       log({ type: "prompt", text });
-      const at = text.lastIndexOf("STEPS:");
-      const steps = at >= 0 ? JSON.parse(text.slice(at + 6).split("\\n")[0]) : [{ say: "done" }];
+      const current = text.slice(text.lastIndexOf("Current message:") + 1);
+      const at = current.lastIndexOf("STEPS:");
+      const saved = join(dirname(__filename), "answer.json");
+      const steps = at >= 0 ? JSON.parse(current.slice(at + 6).split("\\n")[0]) : existsSync(saved) ? JSON.parse(readFileSync(saved, "utf8")) : [{ say: "done" }];
       follow(steps).then(() => { if (!cancelled) { log({ type: "finished" }); send({ id: promptId, result: { stopReason: "end_turn" } }); } });
     } else if (msg.method === "session/cancel") {
       cancelled = true;
@@ -482,6 +494,10 @@ export type TestComputer = {
   env(): NodeJS.ProcessEnv;
   installAgent(...binaries: string[]): void;
   agentLog(): AgentLogRow[];
+  /** What the agent does with a prompt that has no steps, such as a follow-up. */
+  answerWith(steps: readonly AgentStep[] | null): void;
+  /** Run a command the way the customer would, without blocking the console. */
+  shell(command: string): Promise<string>;
   cli(...args: string[]): Promise<{ readonly status: number; readonly output: string }>;
   pair(code: string, label: string): Promise<{ readonly status: number; readonly output: string }>;
   addProject(name: string): Promise<{ readonly id: string; readonly folder: string }>;
@@ -545,7 +561,10 @@ async function startLink(
 }
 
 /** A customer's computer: its own home folder, PATH, projects, and runner process. */
-export async function createTestComputer(consoleUrl: string): Promise<TestComputer> {
+export async function createTestComputer(
+  consoleUrl: string,
+  extraEnv: Record<string, string> = {}
+): Promise<TestComputer> {
   if (!existsSync(RUNNER_CLI)) {
     throw new Error(`${RUNNER_CLI} is missing. Run \`npm run build\` at the repository root.`);
   }
@@ -563,6 +582,7 @@ export async function createTestComputer(consoleUrl: string): Promise<TestComput
     HOME: userHome,
     LANG: "C.UTF-8",
     USER: "customer",
+    ...extraEnv,
   });
   // Never synchronous: the console answers from this same process.
   const cli: TestComputer["cli"] = (...args) =>
@@ -614,6 +634,22 @@ export async function createTestComputer(consoleUrl: string): Promise<TestComput
         .filter(Boolean)
         .map((line) => JSON.parse(line) as AgentLogRow);
     },
+    answerWith(steps) {
+      const path = join(binDir, "answer.json");
+      if (steps) writeFileSync(path, JSON.stringify(steps));
+      else rmSync(path, { force: true });
+    },
+    shell: (command) =>
+      new Promise((resolve, reject) => {
+        const ran = spawn("bash", ["-c", command], { env: env(), cwd: userHome });
+        let output = "";
+        ran.stdout.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
+        ran.stderr.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
+        ran.once("error", reject);
+        ran.once("close", (code) =>
+          code === 0 ? resolve(output) : reject(new Error(`${command}: ${output}`))
+        );
+      }),
     cli,
     pair: (code, label) => cli("pair", "--code", code, "--url", link.url, "--label", label),
     async addProject(name) {
