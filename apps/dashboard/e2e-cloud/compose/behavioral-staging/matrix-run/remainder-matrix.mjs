@@ -765,7 +765,6 @@ notChecked("OPS-04", "Postgres and CLAWQL_HOME are local; a scratch restore is a
 record("OPS-05", "blocked", "Image rollback needs two release images.", []);
 record("OPS-07", "blocked", "Paging needs an on-call sink.", []);
 record("OPS-08", "blocked", "Support channel is a human inbox.", []);
-record("OPS-09", "blocked", "10-minute 50-user load was not run on this VM.", []);
 record("OPS-10", "blocked", "Published npm install is a registry check.", []);
 
 record("UX-05", "blocked", "Automated a11y scan needs axe on each page; videos cover keyboard and phone width separately.", []);

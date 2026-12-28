@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "./paths.mjs";
-import { writeFileSync, mkdirSync } from "node:fs";
+import { evid, record } from "./matrix-lib.mjs";
 
 const BASE = "http://localhost:13040";
 const started = Date.now();
@@ -50,8 +49,14 @@ const report = {
   err,
   errorRate: latencies.length ? err / latencies.length : 1,
   p95Ms: p95,
-  targetP95Ms: 2000,
+  targetP95Ms: 500,
 };
-mkdirSync(`${evidenceDir}/OPS/OPS-09`, { recursive: true });
-writeFileSync(`${evidenceDir}/OPS/OPS-09/load.json`, JSON.stringify(report, null, 2));
 console.log(JSON.stringify(report));
+// The row also needs 20 gateway calls a second, gateway overhead and audit
+// counts, on a sized environment. This script measures only the console.
+record(
+  "OPS-09",
+  "blocked",
+  `Console part only: 50 users for ${Math.round(report.durationMs / 1000)} s, p95 ${p95} ms (target under 500 ms), ${err} errors in ${report.requests} requests. Gateway overhead and audit counts were not measured, and this host is not a sized environment.`,
+  [evid("OPS-09", "load.json", report)]
+);
