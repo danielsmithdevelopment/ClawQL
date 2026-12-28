@@ -1,0 +1,237 @@
+# Environment variables that the hosted console or gateway code reads and the chart
+# does not set. scripts/kubernetes/test-helm-hosted-env-templates.sh fails when the
+# code starts to read a name that is in none of these places:
+#
+#   1. the chart (the normal answer: add a setting to dashboard.managed),
+#   2. "missing" here: hosted needs it, the chart has no setting for it yet, and
+#      this is what goes wrong,
+#   3. "not_needed" here, with the reason,
+#   4. baseline.txt: names that existed when this check was added. They were not
+#      reviewed one by one. Do not add names there.
+#
+# Credentials, and names that the chart sets for only one of the two pods, are never
+# taken from the baseline. They have to be listed here. An entry covers both pods
+# unless it has "pods", and then only those. "affects" is for the reader.
+
+missing:
+  - names: CLAWQL_PENDING_DATABASE_URL
+    pods: gateway
+    effect: >-
+      Approvals requested through the gateway go to a local SQLite file. The console
+      reads Postgres, so they never appear for review. The top-level
+      pendingDatabaseUrlExistingSecret sets it, but managed mode does not require it.
+  - names: CLAWQL_MCP_OAUTH_SIGNING_SECRET
+    affects: console gateway
+    effect: >-
+      Coding agents on a paired computer get no Ontologiql tools, so those tool calls
+      never reach the gateway's checks. The console and the gateway need the same value.
+  - names: CLAWQL_EMAIL_RESEND_API_KEY CLAWQL_EMAIL_DRY_RUN
+    affects: console
+    effect: >-
+      No email is sent. Team invites show a link to share instead. Sending also needs
+      CLAWQL_EMAIL_DRY_RUN=0.
+  - names: CLAWQL_BILLING_ALERT_EMAIL
+    affects: console
+    effect: >-
+      Billing retention alerts only go to the console log.
+  - names: STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET CLAWQL_CPC_PROVISION_TOKEN
+    affects: console gateway
+    effect: >-
+      Hosted billing rules are on, but checkout, Stripe webhooks and creating a company
+      after checkout cannot work. Waits for the price decision (T48).
+  - names: CLAWQL_ONCALL_WEBHOOK_URL
+    affects: console
+    effect: >-
+      Server errors are logged but nobody is alerted.
+  - names: CLAWQL_SUPPORT_RECOVERY_TOKEN CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL
+    affects: console
+    effect: >-
+      Support cannot help a customer who lost their passkey, and recovery notices are
+      not sent.
+  - names: CLAWQL_PASSKEY_ENROLL_NOTIFY_URL
+    affects: console
+    effect: >-
+      New passkeys are recorded, but nobody is notified.
+  - names: CLAWQL_OAUTH_SLACK_CLIENT_ID CLAWQL_OAUTH_SLACK_CLIENT_SECRET CLAWQL_OAUTH_MICROSOFT_CLIENT_ID CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET
+    affects: console
+    effect: >-
+      Customers cannot connect Slack or Microsoft by signing in.
+  - names: CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET
+    affects: console
+    effect: >-
+      Every GitHub webhook for Agent Chat is refused, so chats do not follow up on pull
+      request events.
+  - names: CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET
+    affects: console
+    effect: >-
+      Pairing a phone for local models fails with an error that names this setting.
+  - names: CLAWQL_WORM_S3_ACCESS_KEY_ID CLAWQL_WORM_S3_SECRET_ACCESS_KEY
+    affects: console gateway
+    effect: >-
+      The second, locked copy of the audit log is kept only in memory. The chart has no
+      setting for CLAWQL_WORM_REMOTE or its bucket either.
+  - names: CLAWQL_CONSOLE_SURFACE
+    pods: gateway
+    effect: >-
+      With one replica, the gateway starts and drops event streaming quietly when NATS
+      is down, instead of refusing to start.
+
+not_needed:
+  - reason: >-
+      Set when the matching chart option is on (backups, NATS token login, metrics,
+      Supabase JWT secret, Docling, TLS for gRPC).
+    names: >-
+      AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN CLAWQL_BACKUP_ACCESS_KEY_ID
+      CLAWQL_BACKUP_ENCRYPTION_KEY CLAWQL_BACKUP_SECRET_ACCESS_KEY
+      CLAWQL_BACKUP_SESSION_TOKEN CLAWQL_DOCLING_API_KEY CLAWQL_ERASURE_TOMBSTONES_KEY
+      CLAWQL_GCS_HMAC_SECRET CLAWQL_METRICS_SCRAPE_TOKEN CLAWQL_METRICS_TOKEN
+      CLAWQL_NATS_TOKEN CLAWQL_R2_API_TOKEN CLAWQL_SUPABASE_JWT_SECRET
+      CLAWQL_SYNC_ACCESS_KEY_ID CLAWQL_SYNC_SECRET_ACCESS_KEY CLAWQL_SYNC_SESSION_TOKEN
+      CLOUDFLARE_API_TOKEN DOCLING_API_KEY GCS_HMAC_SECRET GRPC_TLS_KEY_PATH
+      R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY
+  - reason: >-
+      The gateway must never get it. Only the console may hold this key.
+    pods: gateway
+    names: >-
+      CLAWQL_SUPABASE_SERVICE_ROLE_KEY
+  - reason: >-
+      The gateway does not sign anyone in, serve passkeys or send invites. The console
+      does.
+    pods: gateway
+    names: >-
+      CLAWQL_CLIENT_IP_SOURCE CLAWQL_CONSOLE_ORIGIN CLAWQL_PASSKEY_RP_ID
+      CLAWQL_SUPABASE_ANON_KEY CLAWQL_SUPABASE_URL
+  - reason: >-
+      The gateway gets it with #1975. Until then its webhook limiter stores addresses
+      without a keyed hash.
+    pods: gateway
+    names: >-
+      CLAWQL_RATE_LIMIT_HMAC_SECRET
+  - reason: >-
+      Gateway composition. The console does not load gateway plugins.
+    pods: console
+    names: >-
+      CLAWQL_AUTH_MODE CLAWQL_BUNDLED_OFFLINE CLAWQL_INSTANCE_SPEC CLAWQL_TIER ENABLE_GRPC
+  - reason: >-
+      The gateway's own key. It comes from gatewayAuth.existingSecret or envFromSecret.
+    names: >-
+      CLAWQL_API_KEY
+  - reason: >-
+      Another name or an optional extra for the email settings listed under missing.
+    names: >-
+      CLAWQL_CREDITS_INVITE_EMAIL CLAWQL_CREDITS_INVITE_EMAIL_ALERT_TO
+      CLAWQL_CREDITS_INVITE_EMAIL_DRY_RUN CLAWQL_CREDITS_INVITE_EMAIL_FROM
+      CLAWQL_CREDITS_INVITE_EMAIL_PROVIDER CLAWQL_CREDITS_INVITE_EMAIL_RESEND_API_KEY
+      CLAWQL_CREDITS_INVITE_EMAIL_SUBJECT CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_TOKEN
+      CLAWQL_CREDITS_INVITE_EMAIL_WEBHOOK_URL CLAWQL_EMAIL_FROM CLAWQL_EMAIL_PROVIDER
+      CLAWQL_EMAIL_WEBHOOK_TOKEN CLAWQL_EMAIL_WEBHOOK_URL CLAWQL_ORG_ADMIN_NOTIFY_EMAILS
+      CLAWQL_TEAM_INVITE_EMAIL CLAWQL_TEAM_INVITE_EMAIL_DRY_RUN
+      CLAWQL_TEAM_INVITE_EMAIL_FROM CLAWQL_TEAM_INVITE_EMAIL_PROVIDER
+      CLAWQL_TEAM_INVITE_EMAIL_RESEND_API_KEY CLAWQL_TEAM_INVITE_EMAIL_SUBJECT
+      CLAWQL_TEAM_INVITE_EMAIL_WEBHOOK_TOKEN CLAWQL_TEAM_INVITE_EMAIL_WEBHOOK_URL
+  - reason: >-
+      Payment providers and wallets that the hosted service does not offer.
+    names: >-
+      ADYEN_API_KEY ADYEN_CLIENT_KEY ADYEN_HMAC_KEY CDP_API_KEY_ID CDP_API_KEY_SECRET
+      CLAWQL_ALLOW_OPERATOR_APPROVE_KEY_PLAINTEXT CLAWQL_AP2_HMAC_SECRET
+      CLAWQL_OPERATOR_APPROVE_KEY CLAWQL_OPERATOR_APPROVE_KEY_HASH
+      CLAWQL_PAYMENTS_DB_PASSWORD CLAWQL_PAYOUTS_USDC_PRIVATE_KEY CLAWQL_VALKEY_URL
+      CLOUDFLARE_WALLETS_API_TOKEN MOONPAY_API_KEY MOONPAY_WEBHOOK_KEY
+      MOONPAY_WEBHOOK_SECRET PAYPAL_CLIENT_ID PAYPAL_CLIENT_SECRET RAMP_CLIENT_ID
+      RAMP_CLIENT_SECRET TRANSAK_ACCESS_TOKEN TRANSAK_API_KEY TRANSAK_API_SECRET
+      TRANSAK_WEBHOOK_SECRET
+  - reason: >-
+      Other secret stores. Hosted uses Vault with Kubernetes sign-in.
+    names: >-
+      BAO_TOKEN CLAWQL_DASHBOARD_VAULT_TOKEN CLAWQL_SECRET_CONNECTION_SECRETS_KEY
+      CLAWQL_SECRET_SCHEDULE_PROJECTION_KEY CLAWQL_SECRET_STORE CLAWQL_SECRET_STORE_PATH
+      INFISICAL_CLIENT_ID INFISICAL_CLIENT_SECRET OP_CONNECT_TOKEN VAULTWARDEN_TOKEN
+      VAULT_KUBERNETES_TOKEN_PATH VAULT_TOKEN
+  - reason: >-
+      Provider and model credentials. In hosted mode each company saves its own under
+      Connections, or the feature stays off.
+    names: >-
+      ANTHROPIC_API_KEY CLAWQL_ANTHROPIC_API_KEY CLAWQL_ATLASSIAN_TOKEN
+      CLAWQL_AWS_ACCESS_KEY_ID CLAWQL_AWS_SECRET_ACCESS_KEY CLAWQL_AWS_SESSION_TOKEN
+      CLAWQL_BEARER_TOKEN CLAWQL_CLOUDFLARE_API_TOKEN CLAWQL_CLOUDFLARE_EMAIL
+      CLAWQL_CLOUDFLARE_GLOBAL_API_KEY CLAWQL_CLOUDFLARE_SANDBOX_API_TOKEN
+      CLAWQL_CONESHARE_API_TOKEN CLAWQL_DECISIONS_OPENAI_API_KEY
+      CLAWQL_DECISIONS_OPENROUTER_API_KEY CLAWQL_EMBEDDING_API_KEY
+      CLAWQL_FAST_DECISION_GLINER_TOKEN CLAWQL_FAST_DECISION_JUDGE_TOKEN
+      CLAWQL_GEMINI_API_KEY CLAWQL_GITHUB_TOKEN CLAWQL_GOOGLE_ACCESS_TOKEN
+      CLAWQL_GOOGLE_API_KEY CLAWQL_HERMES_API_KEY CLAWQL_JIRA_TOKEN CLAWQL_LAYA_API_TOKEN
+      CLAWQL_LINEAR_API_KEY CLAWQL_LLAMACPP_API_KEY CLAWQL_MUSE_INFERENCE_API_KEY
+      CLAWQL_N8N_API_KEY CLAWQL_NEXTCLOUD_APP_PASSWORD CLAWQL_NOTION_API_TOKEN
+      CLAWQL_ONYX_API_TOKEN CLAWQL_OPENAI_API_KEY CLAWQL_OPENCLAW_GATEWAY_TOKEN
+      CLAWQL_PAPERLESS_API_TOKEN CLAWQL_SENTRY_AUTH_TOKEN CLAWQL_SENTRY_TOKEN
+      CLAWQL_SLACK_BOT_TOKEN CLAWQL_SLACK_TOKEN CLAWQL_STIRLING_API_KEY CLAWQL_VLLM_API_KEY
+      CLAWQL_XAI_API_KEY GH_TOKEN GITHUB_TOKEN HERMES_API_SERVER_KEY NEXTCLOUD_APP_PASSWORD
+      OPENAI_API_KEY OPENCLAW_GATEWAY_TOKEN OPENROUTER_API_KEY TELEGRAM_BOT_TOKEN
+  - reason: >-
+      Google sign-in for connections is turned off in hosted mode, and the rest are
+      public default addresses or an optional way to end a GitHub grant.
+    names: >-
+      CLAWQL_OAUTH_GITHUB_CLIENT_ID CLAWQL_OAUTH_GITHUB_CLIENT_SECRET
+      CLAWQL_OAUTH_GOOGLE_CLIENT_ID CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET
+      CLAWQL_OAUTH_GOOGLE_TOKEN_URL CLAWQL_OAUTH_MICROSOFT_TOKEN_URL
+      CLAWQL_OAUTH_SLACK_TOKEN_URL GITHUB_OAUTH_CLIENT_ID GITHUB_OAUTH_CLIENT_SECRET
+  - reason: >-
+      Other names for a webhook secret or signing setting listed under missing, or a
+      public default.
+    names: >-
+      CLAWQL_AGENT_CHAT_RUNNER_TOKEN_ISSUER CLAWQL_AGENT_CHAT_TURN_TOKEN_AUDIENCE
+      CLAWQL_AGENT_CHAT_TURN_TOKEN_ISSUER CLAWQL_AGENT_CHAT_TURN_TOKEN_TTL_SECONDS
+      CLAWQL_EVENTS_INBOUND_FIGMA_SECRET CLAWQL_EVENTS_INBOUND_GITHUB_SECRET
+      CLAWQL_EVENTS_INBOUND_STRIPE_SECRET CLAWQL_ID_JAG_ISSUER_KEY_ID
+      CLAWQL_ID_JAG_ISSUER_PRIVATE_KEY_PEM CLAWQL_ID_JAG_ISSUER_PRIVATE_KEY_PEM_PATH
+      CLAWQL_ID_JAG_ISSUER_PUBLIC_KEY_PEM CLAWQL_ID_JAG_ISSUER_PUBLIC_KEY_PEM_PATH
+      CLAWQL_ID_JAG_ISSUER_SIGNING_SECRET CLAWQL_MCP_OAUTH_GRANT_AS_KEY
+      CLAWQL_MCP_OAUTH_SIGNING_KEY_ID CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM
+      CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM_PATH CLAWQL_MCP_OAUTH_SIGNING_PUBLIC_KEY_PEM
+      CLAWQL_MCP_OAUTH_SIGNING_PUBLIC_KEY_PEM_PATH CLAWQL_MCP_OAUTH_TOKEN_TTL_SECONDS
+      CLAWQL_STRIPE_WEBHOOK_SECRET FIGMA_WEBHOOK_SECRET GITHUB_WEBHOOK_SECRET
+  - reason: >-
+      Self-hosted, desktop or test only. Refused or ignored in hosted mode.
+    names: >-
+      CLAWQL_AGENT_CHAT_MCP_TOKEN CLAWQL_AGENT_CHAT_MCP_TOKEN_ALLOW_STATIC
+      CLAWQL_AGENT_CHAT_RUNNER_TOKEN CLAWQL_ALLOW_DISPOSABLE_EMAILS
+      CLAWQL_AUTH_API_KEY_STORE_PATH CLAWQL_AUTH_OIDC_ALLOWED_EMAIL_DOMAINS
+      CLAWQL_AUTH_OIDC_EMAIL_CLAIM CLAWQL_AUTH_OIDC_HS256_SECRET
+      CLAWQL_AUTH_OIDC_PUBLIC_KEY_PEM_PATH CLAWQL_AUTH_OIDC_REQUIRE_EMAIL_DOMAIN
+      CLAWQL_C17_CANARY_SECRET CLAWQL_DASHBOARD_SYNC_TOKEN CLAWQL_DESKTOP_API_TOKEN
+      CLAWQL_DEV_AUDIT_KEY CLAWQL_DISABLE_SECRET_SCRUB CLAWQL_GATEWAY_TOKEN
+      CLAWQL_INFERENCE_DB_PASSWORD CLAWQL_MCP_TOKEN CLAWQL_OUROBOROS_DB_PASSWORD
+      NEXT_PUBLIC_CLAWQL_DASHBOARD_K8S_SECRET_NAME
+  - reason: >-
+      Gateway tools and stacks that the managed values do not turn on.
+    names: >-
+      CLAWQL_BRAVE_API_KEY CLAWQL_BROWSER_RUN_API_TOKEN CLAWQL_CONESHARE_NOTIFY_CHANNEL
+      CLAWQL_CONESHARE_WEBHOOK_TOKEN CLAWQL_ENABLE_NOTIFY CLAWQL_FIRECRAWL_API_KEY
+      CLAWQL_HEADSCALE_AUTHKEY CLAWQL_HITL_WEBHOOK_TOKEN CLAWQL_IDP_PIPELINE_RUN_TOKEN
+      CLAWQL_LABEL_STUDIO_API_TOKEN CLAWQL_LANGFUSE_WEBHOOK_TOKEN CLAWQL_LOKI_BEARER_TOKEN
+      CLAWQL_NATS_AGENT_BRIDGE_NOTIFY_CHANNEL CLAWQL_NATS_HITL_RESUME_TOKEN
+      CLAWQL_NETWORK_REGISTRY_TOKEN CLAWQL_NEXTCLOUD_WEBHOOK_TOKEN
+      CLAWQL_OBSERVABILITY_API_KEY CLAWQL_OPENSEARCH_API_KEY CLAWQL_OPENSEARCH_PASSWORD
+      CLAWQL_OUTBOUND_REAUTH_NOTIFY CLAWQL_RELEASE_ESCROW_KEY
+      CLAWQL_SANDBOX_AGENT_SUBSTRATE_API_TOKEN CLAWQL_SCHEDULE_NOTIFY_CHANNEL
+      CLAWQL_SCHEDULE_NOTIFY_ON_FAILURE CLAWQL_SCHEDULE_NOTIFY_ON_RECOVERY
+      CLAWQL_SCHEDULE_PROJECTION_KEY CLAWQL_SCHEDULE_PROJECTION_KEY_STRICT
+      CLAWQL_TAVILY_API_KEY CLAWQL_TELEMETRY_JWT_VAULT_TOKEN CLAWQL_WORKFLOW_NOTIFY_CHANNEL
+      CLAWQL_WORKFLOW_NOTIFY_ON_TERMINAL JWT_SIGNING_KEY LANGFUSE_PUBLIC_KEY
+      LANGFUSE_SECRET_KEY TELEMETRY_JWT_SIGNING_KEY
+  - reason: >-
+      Tuning, file locations or an optional second key. The code has a safe default.
+    names: >-
+      CLAWQL_API_KEY_GROUP CLAWQL_API_KEY_ID CLAWQL_API_KEY_INDEX_REBUILD_WAIT_MS
+      CLAWQL_AUDIT_API_KEY CLAWQL_AUDIT_QR_ENCRYPTION_KEY CLAWQL_AUDIT_QR_HMAC_KEY
+      CLAWQL_CONNECTION_SECRETS_KEY_ID CLAWQL_CONNECTION_SECRETS_KEY_STRICT
+      CLAWQL_EMAIL_PLUS_NORMALIZE CLAWQL_EXTRA_BLOCKED_EMAIL_DOMAINS
+      CLAWQL_INFERENCE_TLS_KEY CLAWQL_INFERENCE_TOKEN_BUDGET CLAWQL_MEMORY_GIT_AUTHOR_EMAIL
+      CLAWQL_PASSKEY_ENABLED CLAWQL_PASSKEY_ORIGIN CLAWQL_PASSKEY_RECOVERY_HOLD_MS
+      CLAWQL_PASSWORD_EMAIL_SLOWDOWN_BASE_MS CLAWQL_PASSWORD_EMAIL_SLOWDOWN_MAX_MS
+      CLAWQL_PASSWORD_EMAIL_SLOWDOWN_THRESHOLD CLAWQL_PASSWORD_THROTTLE_BASE_SEC
+      CLAWQL_PASSWORD_THROTTLE_IP_MAX_FAILURES CLAWQL_PASSWORD_THROTTLE_MAX_FAILURES
+      CLAWQL_PASSWORD_THROTTLE_MAX_SEC CLAWQL_PASSWORD_THROTTLE_WINDOW_MS
+      CLAWQL_PLAIN_PROXY_KEY_GROUPS CLAWQL_SIGNUP_MAX_PER_EMAIL_PER_HOUR CLAWQL_WORM_API_KEY
+      CLAWQL_WORM_TEE_PRIVATE_KEY_PEM CLAWQL_WORM_TEE_PRIVATE_KEY_PEM_PATH
+      CLAWQL_WORM_TEE_PUBLIC_KEY_PEM CLAWQL_WORM_TEE_PUBLIC_KEY_PEM_PATH EXPO_ACCESS_TOKEN

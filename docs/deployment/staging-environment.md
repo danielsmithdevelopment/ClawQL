@@ -12,6 +12,7 @@ Base chart values: `manifests/charts/clawql-mcp/values-managed-staging.yaml` (va
 - Dedicated staging Supabase project (`dashboard.managed.supabaseUrl` + `supabaseAnonKeyExistingSecret`)
 - Dedicated staging `CLAWQL_RATE_LIMIT_HMAC_SECRET` via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, >=32-character dedicated secret used only for keyed HMAC auth/failed-login rate-limit bucket keys — never reuse connection or JWT secrets, and never share with production)
 - Dedicated staging Vault instance (`dashboard.managed.vaultAddr` + `gatewayVault.kubernetesAuth.role: clawql-gateway-staging`)
+- Staging project's `CLAWQL_SUPABASE_SERVICE_ROLE_KEY` via `dashboard.managed.supabaseServiceRoleKeyExistingSecret` (`secretKeyRef`, console only). Required before the next deploy. See [Supabase service role key](#supabase-service-role-key)
 - Dedicated staging `CLAWQL_CONNECTION_SECRETS_KEY` via `dashboard.managed.connectionSecretsKeyExistingSecret` (`secretKeyRef`). Required before the next deploy. See [Connection secrets key](#connection-secrets-key)
 - Shared persistent staging `CLAWQL_HOME` volume (`dashboard.home.existingClaim`) and out-of-band erasure tombstones RWX volume (`dashboard.managed.erasureTombstonesExistingClaim`) mountable by both console and gateway pods with matching UID/GID `1000`
 - NATS over TLS (`tls://` or `wss://`) with credentials via `secretKeyRef` (never plain `nats://` and never `CLAWQL_NATS_ALLOW_INSECURE=1`)
@@ -44,6 +45,31 @@ dashboard:
 ```
 
 If the key was set before through `dashboard.extraEnv`, `extraEnv` or `extraEnvAppend`, remove it there. Helm refuses to render with both.
+
+## Supabase service role key
+
+The console uses `CLAWQL_SUPABASE_SERVICE_ROLE_KEY` to link invited people and buyers to their company, and to change or clear roles at the sign-in service. Copy it from the Supabase project's API settings.
+
+- **Both staging and production need this Secret before their next deploy.** Helm refuses to render without `dashboard.managed.supabaseServiceRoleKeyExistingSecret.name`, and the console refuses to start without the key.
+- **This key can read and change every account.** Only the console gets it. Helm refuses it in any `extraEnv`, and the console refuses to start if the same value is also set as a public setting, such as the anon key.
+- **Put it in its own Secret.** Helm refuses a Secret that other pods load through `envFromSecret`, `envFromSecrets` or the backup credentials.
+
+To create the Secret, paste the key when the command waits, then press Enter and Ctrl-D:
+
+```bash
+tr -d '\n' | kubectl -n clawql create secret generic clawql-supabase-service-role \
+  --from-file=supabaseServiceRoleKey=/dev/stdin
+```
+
+Then set it in the environment's Helm values:
+
+```yaml
+dashboard:
+  managed:
+    supabaseServiceRoleKeyExistingSecret:
+      name: clawql-supabase-service-role
+      key: supabaseServiceRoleKey
+```
 
 ## GitHub Environments (`staging` and `production`)
 
