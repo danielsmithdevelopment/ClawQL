@@ -130,7 +130,7 @@ export const saveManagedDocumentDataPolicyEffect = (input: {
       env
     );
     yield* Effect.tryPromise({
-      try: () => writeJsonObjectFileAtomic(path, next, { mode: 0o600 }),
+      try: () => writeJsonObjectFileAtomic(path, next, { mode: 0o600, env }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     return next;

@@ -9,7 +9,7 @@ import { mkdir, readdir, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Context, Data, Effect, Layer } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolvePendingActionsDir } from "../config/paths.js";
 import { compensationActionTtlSec, compensationApprovalBaseUrl } from "./config.js";
 import type { HighImpactClassification } from "./high-impact.js";
@@ -117,7 +117,7 @@ async function stagePendingActionImpl(
     expiresAt: new Date(now + ttlMs).toISOString(),
     status: "pending",
   };
-  await writeJsonObjectFileAtomic(actionPath(actionId, env), record, { mode: 0o600 });
+  await writeJsonObjectFileAtomic(actionPath(actionId, env), record, { mode: 0o600, env });
   return record;
 }
 
@@ -161,7 +161,7 @@ async function loadPendingActionImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<PendingActionRecord | undefined> {
   const path = actionPath(actionId.trim(), env);
-  const parsed = await readJsonObjectFile(path);
+  const parsed = await readJsonObjectFile(path, env);
   if (!parsed) return undefined;
   return parsed as unknown as PendingActionRecord;
 }
@@ -189,7 +189,11 @@ async function savePendingActionImpl(
   record: PendingActionRecord,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
-  await writeJsonObjectFileAtomic(actionPath(record.actionId, env), record, { mode: 0o600 });
+  await updateJsonObject(
+    actionPath(record.actionId, env),
+    () => record as unknown as Record<string, unknown>,
+    env
+  );
 }
 
 export function savePendingActionEffect(

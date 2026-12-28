@@ -2,10 +2,9 @@
  * Durable Stripe webhook event ids and last-applied subscription timestamps.
  * Repeated events are ignored. Older events do not overwrite newer subscription state.
  */
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { join } from "node:path";
 import { resolvePaymentsDir } from "../config/paths.js";
-import { withPaymentsJsonFileLock } from "./payments-json-file-lock.js";
 
 type WebhookEventFile = {
   version: 1;
@@ -23,17 +22,20 @@ function emptyFile(): WebhookEventFile {
   return { version: 1, processedEventIds: [], subscriptionUpdatedAt: {} };
 }
 
-async function loadFile(env: NodeJS.ProcessEnv): Promise<WebhookEventFile> {
-  const parsed = await readJsonObjectFile(stripeWebhookEventStorePath(env));
+function parseWebhookEventFile(parsed: Record<string, unknown> | null): WebhookEventFile {
   if (!parsed || parsed.version !== 1) return emptyFile();
   const processedEventIds = Array.isArray(parsed.processedEventIds)
     ? parsed.processedEventIds.filter((id): id is string => typeof id === "string")
     : [];
   const subscriptionUpdatedAt =
     parsed.subscriptionUpdatedAt && typeof parsed.subscriptionUpdatedAt === "object"
-      ? (parsed.subscriptionUpdatedAt as Record<string, number>)
+      ? { ...(parsed.subscriptionUpdatedAt as Record<string, number>) }
       : {};
-  return { version: 1, processedEventIds, subscriptionUpdatedAt };
+  return { version: 1, processedEventIds: [...processedEventIds], subscriptionUpdatedAt };
+}
+
+async function loadFile(env: NodeJS.ProcessEnv): Promise<WebhookEventFile> {
+  return parseWebhookEventFile(await readJsonObjectFile(stripeWebhookEventStorePath(env), env));
 }
 
 export async function hasProcessedStripeEvent(
@@ -49,16 +51,20 @@ export async function markStripeEventProcessed(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
   const path = stripeWebhookEventStorePath(env);
-  await withPaymentsJsonFileLock(path, async () => {
-    const file = await loadFile(env);
-    if (!file.processedEventIds.includes(eventId)) {
-      file.processedEventIds.push(eventId);
-      if (file.processedEventIds.length > MAX_EVENT_IDS) {
-        file.processedEventIds = file.processedEventIds.slice(-MAX_EVENT_IDS);
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseWebhookEventFile(current);
+      if (!file.processedEventIds.includes(eventId)) {
+        file.processedEventIds.push(eventId);
+        if (file.processedEventIds.length > MAX_EVENT_IDS) {
+          file.processedEventIds = file.processedEventIds.slice(-MAX_EVENT_IDS);
+        }
       }
-    }
-    await writeJsonObjectFileAtomic(path, file);
-  });
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
 }
 
 /** True when this event is at least as new as the last applied subscription event. */
@@ -79,12 +85,16 @@ export async function markSubscriptionEventApplied(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
   const path = stripeWebhookEventStorePath(env);
-  await withPaymentsJsonFileLock(path, async () => {
-    const file = await loadFile(env);
-    const last = file.subscriptionUpdatedAt[subscriptionId] ?? 0;
-    if (eventCreatedUnix >= last) {
-      file.subscriptionUpdatedAt[subscriptionId] = eventCreatedUnix;
-    }
-    await writeJsonObjectFileAtomic(path, file);
-  });
+  await updateJsonObject(
+    path,
+    (current) => {
+      const file = parseWebhookEventFile(current);
+      const last = file.subscriptionUpdatedAt[subscriptionId] ?? 0;
+      if (eventCreatedUnix >= last) {
+        file.subscriptionUpdatedAt[subscriptionId] = eventCreatedUnix;
+      }
+      return file as unknown as Record<string, unknown>;
+    },
+    env
+  );
 }

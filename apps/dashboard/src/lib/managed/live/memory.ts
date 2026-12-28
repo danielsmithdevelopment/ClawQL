@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { recordErasedNoteTombstoneEffect } from "clawql-core";
+import {
+  readJsonObjectFile,
+  recordErasedNoteTombstoneEffect,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { name, PrincipalId, VaultPath } from "clawql-gdp";
 import {
   eraseAuthorizedEffect,
@@ -9,8 +14,7 @@ import { runWithVaultRoot } from "clawql-memory/vault/config";
 import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
 import { readVaultTextFile } from "clawql-memory/vault/utils";
 import { Effect } from "effect";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { mkdir } from "node:fs/promises";
 
 import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
 import {
@@ -115,23 +119,46 @@ const resolveErasePathEffect = (input: {
     env: input.env,
   }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
 
+function parseErasedSubjects(parsed: Record<string, unknown> | null): string[] {
+  if (!parsed) return [];
+  const raw = parsed as { subjects?: string[] };
+  return Array.isArray(raw.subjects) ? [...raw.subjects] : [];
+}
+
 const readErasedSubjectsEffect = (input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<string[], Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* resolveErasePathEffect(input);
     return yield* Effect.tryPromise({
-      try: async () => {
-        try {
-          const raw = await readFile(path, "utf8");
-          const parsed = JSON.parse(raw) as { subjects?: string[] };
-          return Array.isArray(parsed.subjects) ? parsed.subjects : [];
-        } catch (e: unknown) {
-          if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-          throw e;
-        }
-      },
+      try: async () => parseErasedSubjects(await readJsonObjectFile(path, env)),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    });
+  });
+
+const appendErasedSubjectEffect = (
+  subject: string,
+  input: {
+    readonly orgId?: string | null;
+    readonly env?: NodeJS.ProcessEnv;
+  }
+): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const path = yield* resolveErasePathEffect(input);
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          (parsed) => {
+            const existing = parseErasedSubjects(parsed);
+            const subjects = existing.includes(subject) ? existing : [...existing, subject];
+            return { version: 1, subjects, updatedAt: new Date().toISOString() };
+          },
+          env
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });
@@ -144,16 +171,15 @@ const writeErasedSubjectsEffect = (
   }
 ): Effect.Effect<void, Error> =>
   Effect.gen(function* () {
+    const env = input.env ?? process.env;
     const path = yield* resolveErasePathEffect(input);
     yield* Effect.tryPromise({
-      try: async () => {
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(
+      try: () =>
+        writeJsonObjectFileAtomic(
           path,
-          `${JSON.stringify({ version: 1, subjects, updatedAt: new Date().toISOString() }, null, 2)}\n`,
-          "utf8"
-        );
-      },
+          { version: 1, subjects, updatedAt: new Date().toISOString() },
+          { mode: 0o600, env }
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });
@@ -503,9 +529,7 @@ export const eraseManagedMemorySubjectEffect = (input: {
     // durable erased-subjects tombstone + opaque certificate.
     if (dataSource === "fixture" || !isVaultNote) {
       const scope = { orgId: input.orgId, env };
-      const existing = yield* readErasedSubjectsEffect(scope);
-      const next = existing.includes(subjectRaw) ? existing : [...existing, subjectRaw];
-      yield* writeErasedSubjectsEffect(next, scope);
+      yield* appendErasedSubjectEffect(subjectRaw, scope);
       const subjectHash = createHash("sha256").update(subjectRaw, "utf8").digest("hex");
       return {
         ok: true as const,
@@ -636,9 +660,7 @@ export const eraseManagedMemorySubjectEffect = (input: {
     }
 
     const scope = { orgId, env };
-    const existing = yield* readErasedSubjectsEffect(scope);
-    const next = existing.includes(notePath) ? existing : [...existing, notePath];
-    yield* writeErasedSubjectsEffect(next, scope);
+    yield* appendErasedSubjectEffect(notePath, scope);
     yield* markManagedMemoryUploadErasedEffect({
       orgId,
       notePath,

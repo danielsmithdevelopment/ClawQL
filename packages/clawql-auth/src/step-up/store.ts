@@ -8,7 +8,7 @@
  */
 
 import { Context, Data, Effect, Layer } from "effect";
-import { readJsonObjectFile, writeJsonObjectFileAtomic } from "clawql-core";
+import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 
 import { generateTotpSecretEffect, totpOtpauthUrlEffect, verifyTotpEffect } from "./totp.js";
 
@@ -82,9 +82,23 @@ function loadFileEffect(path: string): Effect.Effect<StepUpFile, StepUpStoreErro
   });
 }
 
-function saveFileEffect(path: string, file: StepUpFile): Effect.Effect<void, StepUpStoreError> {
+function updateFileEffect<T>(
+  path: string,
+  change: (file: StepUpFile) => { readonly file: StepUpFile; readonly result: T }
+): Effect.Effect<T, StepUpStoreError> {
   return Effect.tryPromise({
-    try: () => writeJsonObjectFileAtomic(path, file, { mode: 0o600 }),
+    try: async () => {
+      let result!: T;
+      await updateJsonObject(path, (parsed) => {
+        const current = parsed
+          ? parseStepUpObject(parsed)
+          : ({ subjects: {} } satisfies StepUpFile);
+        const out = change({ subjects: { ...current.subjects } });
+        result = out.result;
+        return out.file as unknown as Record<string, unknown>;
+      });
+      return result;
+    },
     catch: (cause) =>
       new StepUpStoreError({ reason: `Failed to write step-up store: ${errMsg(cause)}`, cause }),
   });
@@ -129,39 +143,31 @@ export function stepUpStoreServiceFromPath(path: string) {
         if (!subjectId) {
           return yield* Effect.fail(new StepUpStoreError({ reason: "subjectId required" }));
         }
-        const file = yield* loadFileEffect(path);
-        const existing = file.subjects[subjectId];
         const issuer = input.issuer ?? "Ontologiql";
-        if (existing) {
-          const otpauthUrl = yield* totpOtpauthUrlEffect({
-            secretBase32: existing.secretBase32,
-            accountName: subjectId,
-            issuer,
-          });
-          return {
-            enrollment: existing,
-            otpauthUrl,
-            created: false,
-          } satisfies StepUpEnrollResult;
-        }
-        const secretBase32 = input.secretBase32?.trim() || (yield* generateTotpSecretEffect());
-        const enrollment: StepUpTotpEnrollment = {
-          subjectId,
-          secretBase32,
-          enrolledAt: new Date().toISOString(),
-          label: input.label?.trim() || undefined,
-        };
-        file.subjects[subjectId] = enrollment;
-        yield* saveFileEffect(path, file);
+        const candidateSecret = input.secretBase32?.trim() || (yield* generateTotpSecretEffect());
+        const { enrollment, created } = yield* updateFileEffect(path, (file) => {
+          const existing = file.subjects[subjectId];
+          if (existing) {
+            return { file, result: { enrollment: existing, created: false } };
+          }
+          const createdEnrollment: StepUpTotpEnrollment = {
+            subjectId,
+            secretBase32: candidateSecret,
+            enrolledAt: new Date().toISOString(),
+            label: input.label?.trim() || undefined,
+          };
+          file.subjects[subjectId] = createdEnrollment;
+          return { file, result: { enrollment: createdEnrollment, created: true } };
+        });
         const otpauthUrl = yield* totpOtpauthUrlEffect({
-          secretBase32,
+          secretBase32: enrollment.secretBase32,
           accountName: subjectId,
           issuer,
         });
         return {
           enrollment,
           otpauthUrl,
-          created: true,
+          created,
         } satisfies StepUpEnrollResult;
       }),
     verify: (subjectId, token) =>
