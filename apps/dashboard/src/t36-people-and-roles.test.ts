@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { enrollApproveCredentialEffect } from "@/lib/managed/approve-webauthn";
+import { issueManagedKeyEffect } from "@/lib/managed/live/keys";
 import {
   enqueueDocumentConversionJobEffect,
   readDocumentJobsEffect,
@@ -481,6 +482,18 @@ describe("T36 — people in one company", { timeout: 60_000 }, () => {
     expect((await jobs()).map((job) => job.id)).toEqual([theirs.id]);
   });
 
+  /** Only admins can make keys now, so this one is made without the route. */
+  async function keyFromWhenTheyWereAdmin(): Promise<string> {
+    const { key } = await Effect.runPromise(
+      issueManagedKeyEffect({
+        name: "theirs",
+        subjectId: PEOPLE["a.formerAdmin"].userId,
+        orgId: ORG_A,
+      })
+    );
+    return key.id;
+  }
+
   describe("after an admin removes a person", () => {
     const remove = (extra: Record<string, unknown> = {}) =>
       w.call(
@@ -490,11 +503,9 @@ describe("T36 — people in one company", { timeout: 60_000 }, () => {
       );
 
     it("their API keys, computer and sessions stop working", async () => {
-      const made = await w.call("api/managed/keys", "a.formerAdmin", post({ name: "theirs" }));
-      expect(made.status, made.text).toBe(200);
+      const theirKey = await keyFromWhenTheyWereAdmin();
       const others = await w.call("api/managed/keys", "a.admin", post({ name: "someone else's" }));
       expect(others.status, others.text).toBe(200);
-      const theirKey = (made.json.key as { id: string }).id;
       const runner = await w.seedRunner("a.formerAdmin");
       const hello = () =>
         w.call("api/runner/v1/commands", "nobody", { method: "GET", bearer: runner.token });
@@ -535,8 +546,7 @@ describe("T36 — people in one company", { timeout: 60_000 }, () => {
   });
 
   it("an ordinary member can delete their own account, and their API keys go too", async () => {
-    const made = await w.call("api/managed/keys", "a.formerAdmin", post({ name: "theirs" }));
-    expect(made.status, made.text).toBe(200);
+    await keyFromWhenTheyWereAdmin();
     const res = await w.call(
       "account/delete",
       "a.formerAdmin",
