@@ -58,7 +58,6 @@ export type ConsolePerson = {
 
 export type ConsoleReply = {
   readonly status: number;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- route bodies differ per action
   readonly body: any;
   readonly text: string;
 };

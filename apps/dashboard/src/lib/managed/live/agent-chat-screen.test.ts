@@ -637,7 +637,8 @@ describe("Agent Chat on Cloud", () => {
     const said = { id: "msg_1", role: "operator" as const, text: "keep this", at: "2026-12-27" };
     const id = await savedThread({ title: "to be deleted", messages: [said] });
     const chain = join(cloud.home, "orgs", ORG, "Dashboard", "audit-chain.jsonl");
-    const entries = () => readFileSync(chain, "utf8").trim().split("\n").length;
+    const entries = () =>
+      existsSync(chain) ? readFileSync(chain, "utf8").trim().split("\n").length : 0;
     const before = entries();
     // While the audit entry is still being written, the thread is as it was.
     const finishWriting = holdManagedAuditChainAppendForTests();
