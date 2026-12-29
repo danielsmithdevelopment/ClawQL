@@ -368,11 +368,30 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
 
       running = await startGateway({ env, port });
       provider.intercept = undefined;
-      const stale = await client.listTools().then(
-        () => "ok",
-        (error: unknown) => (error as { code?: number }).code
+      // Hosted sessions live in shared Postgres state, so the restarted gateway can
+      // still answer the old session id. The interrupted write must not run again.
+      expect(provider.requests.filter((r) => r.method === "POST")).toHaveLength(1);
+      const resumed = await client.listTools();
+      expect(resumed.tools.length).toBeGreaterThan(0);
+
+      const sessionId = client.transport?.sessionId;
+      expect(sessionId).toBeTruthy();
+      const other = await org.issueKey(ana);
+      const foreign = await fetch(`${running.baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${other.secret}`,
+          "mcp-session-id": sessionId!,
+          "mcp-protocol-version": "2025-06-18",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list", params: {} }),
+      });
+      expect(foreign.status).toBe(403);
+      expect(await foreign.text()).toContain(
+        "Forbidden: this MCP session was not opened by this user or API key."
       );
-      expect(stale, "an old session is answered with 404 so clients start a new one").toBe(404);
 
       const again = await connectClient();
       expect((await again.listTools()).tools.length).toBeGreaterThan(0);
