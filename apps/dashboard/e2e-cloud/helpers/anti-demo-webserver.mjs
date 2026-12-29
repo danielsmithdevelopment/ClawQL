@@ -177,6 +177,8 @@ async function main() {
     CLAWQL_CONSOLE_ORIGIN: `http://127.0.0.1:${port}`,
     CLAWQL_PASSKEY_RP_ID: "localhost",
     CLAWQL_RATE_LIMIT_HMAC_SECRET: "anti-demo-rate-limit-secret-0123456789",
+    // Must differ from the public anon key. Hosted startup refuses a shared value.
+    CLAWQL_SUPABASE_SERVICE_ROLE_KEY: "anti-demo-service-role-key",
     CLAWQL_ERASURE_TOMBSTONES_PATH: path.join(tmpdir(), "clawql-anti-demo-tombstones.json"),
     CLAWQL_CONNECTION_SECRETS_KEY: "a".repeat(64),
     VAULT_ADDR: `http://127.0.0.1:${vault.address().port}`,

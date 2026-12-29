@@ -133,6 +133,8 @@ export async function startGateway(input: {
       PORT: String(port),
       CLAWQL_AUTH_MODE: "apiKey",
       CLAWQL_MANAGED_MULTI_TENANT: "1",
+      // Hosted gateway startup refuses to boot without this. Callers may override it.
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: "gateway-harness-hmac-secret-0123456789ab",
       CLAWQL_BUNDLED_PROVIDERS: "github,slack",
       CLAWQL_BUNDLED_OFFLINE: "1",
       CLAWQL_CATALOG_SQLITE: "0",
