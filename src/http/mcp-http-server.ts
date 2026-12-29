@@ -517,20 +517,19 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     }
   }
 
-  const applyGatewayAuth = gatewayAuthMiddleware(nonMcpAuthConfig);
-  const applyMcpAuth = gatewayAuthMiddleware(gatewayAuthConfig);
+  // Express sets req.route.path to the registered pattern, so a client cannot forge it.
+  // Any other route, or none, gets the config that refuses hosted turn tokens.
+  const turnTokenRoutes = new Set<unknown>([mcpPath, `${mcpPath}/discover`]);
 
-  function gatewayAuthMiddleware(authConfig: GatewayAuthConfig): import("express").RequestHandler {
-    return (req, res, next) => applyAuthConfig(authConfig, req, res, next);
-  }
-
-  function applyAuthConfig(
-    authConfig: GatewayAuthConfig,
+  function applyGatewayAuth(
     req: import("express").Request,
     res: import("express").Response,
     next: import("express").NextFunction
   ): void {
     void (async () => {
+      const authConfig = turnTokenRoutes.has(req.route?.path)
+        ? gatewayAuthConfig
+        : nonMcpAuthConfig;
       const result = await Effect.runPromise(
         resolveAtrClaimsFromHeadersEffect(req.headers, authConfig).pipe(
           Effect.map((claims) => ({ ok: true, claims }) as const),
@@ -940,7 +939,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   });
 
   const mcpToolHits = new Map<string, number[]>();
-  app.post(mcpPath, applyMcpAuth, async (req, res) => {
+  app.post(mcpPath, applyGatewayAuth, async (req, res) => {
     const limitRaw = process.env.CLAWQL_MCP_TOOL_RATE_LIMIT_PER_MIN?.trim();
     const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 0;
     if (Number.isFinite(limit) && limit > 0) {
@@ -1262,7 +1261,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   });
 
   // Explicit discover endpoint (blog / edge clients).
-  app.post(`${mcpPath}/discover`, applyMcpAuth, async (req, res) => {
+  app.post(`${mcpPath}/discover`, applyGatewayAuth, async (req, res) => {
     const protocolVersion = resolveHttpMcpProtocolVersion(
       req.header("mcp-protocol-version") ?? MCP_PROTOCOL_VERSION_2026_07_28
     );
@@ -1281,7 +1280,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     );
   });
 
-  app.get(mcpPath, applyMcpAuth, async (req, res) => {
+  app.get(mcpPath, applyGatewayAuth, async (req, res) => {
     const sessionId = req.header("mcp-session-id");
     if (!sessionId) {
       jsonRpcError(res, "Bad Request: missing mcp-session-id.");
@@ -1327,7 +1326,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     );
   });
 
-  app.delete(mcpPath, applyMcpAuth, async (req, res) => {
+  app.delete(mcpPath, applyGatewayAuth, async (req, res) => {
     const sessionId = req.header("mcp-session-id");
     if (!sessionId) {
       jsonRpcError(res, "Bad Request: missing mcp-session-id.");

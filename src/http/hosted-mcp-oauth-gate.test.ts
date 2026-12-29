@@ -262,6 +262,11 @@ describe("MCP OAuth server and the shared signing secret", { timeout: 60_000 }, 
     expect(await status(base, "GET", "/health", key)).toBe(200);
     expect(await status(base, "POST", "/mcp/discover", token)).toBe(200);
 
+    expect(await status(base, "GET", "/HEALTH", token)).toBe(401);
+    expect(await status(base, "GET", "/health?path=/mcp", token)).toBe(401);
+    expect(await status(base, "GET", "/mcp", token)).not.toBe(401);
+    expect(await status(base, "DELETE", "/mcp", token)).not.toBe(401);
+
     // gRPC uses this config too.
     const refused = await Effect.runPromiseExit(
       resolveAtrClaimsFromHeadersEffect(auth(token), buildNonMcpGatewayAuthConfig(process.env))
