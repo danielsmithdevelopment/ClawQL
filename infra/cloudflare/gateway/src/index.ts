@@ -4,7 +4,7 @@ import type { GatewayEnv, TenantRow } from "./env.js";
 import { isIdpTier } from "./env.js";
 import { correlationId, jsonResponse, optionsResponse } from "./http.js";
 import { buildIdpProxyInit, resolveIdpProxyOrigin } from "./idp-proxy.js";
-import { processStripeEventForTenants, verifyStripeWebhook } from "./stripe-webhook.js";
+import { receiveStripeEvent, verifyStripeWebhook } from "./stripe-webhook.js";
 import { resolveTenantFromRequest } from "./tenants.js";
 import {
   listMcpTools,
@@ -283,22 +283,8 @@ export default {
       if (!verified.ok) {
         return jsonResponse({ error: verified.reason }, 400, { "X-Correlation-Id": corr });
       }
-      const result = await processStripeEventForTenants(env, verified.event, corr);
-      // Never echo apiToken in webhook response logs publicly — include only for operator debugging when present
-      return jsonResponse(
-        {
-          received: true,
-          handled: result.handled,
-          eventType: result.eventType,
-          eventId: result.eventId,
-          tenantId: result.tenantId,
-          apiTokenMinted: Boolean(result.apiToken),
-          // Token returned once so operators / Stripe destination can store it securely.
-          ...(result.apiToken ? { apiToken: result.apiToken } : {}),
-        },
-        200,
-        { "X-Correlation-Id": corr }
-      );
+      const reply = await receiveStripeEvent(env, verified.event, corr);
+      return jsonResponse(reply.body, reply.status, { "X-Correlation-Id": corr });
     }
 
     // Interactive demo (no signup) — 5-minute sandboxed tenant

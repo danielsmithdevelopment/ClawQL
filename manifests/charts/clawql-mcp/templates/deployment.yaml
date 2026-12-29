@@ -574,6 +574,7 @@ spec:
                   name: {{ $gwBackupEncSecret.name | quote }}
                   key: {{ ($gwBackupEncSecret.key | default "backupEncryptionKey") | quote }}
             {{- end }}
+            {{- include "clawql-mcp.connectionSecretsKeyEnv" . | nindent 12 }}
             - name: CLAWQL_HOSTED_BILLING
               value: "1"
             {{- $gwNatsUrl := trim ($dashManaged.natsUrl | default "") }}
@@ -607,6 +608,13 @@ spec:
                   key: {{ $gwNatsSecret.tokenKey | quote }}
             {{- end }}
             {{- end }}
+            {{- /* The webhook limiter hashes client IPs before storing them; hosted startup refuses without this. */}}
+            {{- $gwRateLimitHmacSecret := $dashManaged.rateLimitHmacSecretExistingSecret | default dict }}
+            - name: CLAWQL_RATE_LIMIT_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $gwRateLimitHmacSecret.name | quote }}
+                  key: {{ $gwRateLimitHmacSecret.key | default "rateLimitHmacSecret" | quote }}
             {{- $gwStateSecret := $dashManaged.stateDatabaseUrlExistingSecret | default dict }}
             {{- if trim ($gwStateSecret.name | default "") }}
             - name: CLAWQL_STATE_DATABASE_URL
@@ -679,7 +687,9 @@ spec:
             {{- if and .Values.dashboard.enabled ($dashManagedMount.enabled | default false) $gwTombClaimMount }}
             - name: erasure-tombstones
               mountPath: {{ ($dashManagedMount.erasureTombstonesMountPath | default ((.Values.backups | default dict).erasureTombstonesMountPath | default "/var/lib/clawql-tombstones")) | quote }}
-            - name: backup-status
+            # The same volume again: a pod that references one claim through two
+            # volumes never starts (the kubelet waits for the second mount).
+            - name: erasure-tombstones
               mountPath: "/var/lib/clawql-backup-status"
               subPath: backup-status
               readOnly: true
@@ -740,9 +750,6 @@ spec:
         {{- $gwTombClaimVol := trim ($dashManagedVol.erasureTombstonesExistingClaim | default ((.Values.backups | default dict).erasureTombstonesExistingClaim | default "")) }}
         {{- if and .Values.dashboard.enabled ($dashManagedVol.enabled | default false) $gwTombClaimVol }}
         - name: erasure-tombstones
-          persistentVolumeClaim:
-            claimName: {{ $gwTombClaimVol | quote }}
-        - name: backup-status
           persistentVolumeClaim:
             claimName: {{ $gwTombClaimVol | quote }}
         {{- end }}

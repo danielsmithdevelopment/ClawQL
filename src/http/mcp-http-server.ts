@@ -21,6 +21,11 @@ import {
   resolveSessionMax,
   startSessionIdleWatcher,
 } from "./mcp-session-idle.js";
+import {
+  createMcpSessionOwners,
+  MCP_SESSION_FORBIDDEN_MESSAGE,
+  type McpSessionClaims,
+} from "./mcp-session-owner.js";
 import { createRegisteredMcpServer } from "../mcp/mcp-server-factory.js";
 import { runWithMcpRequestContext, tenantScopedSessionId } from "../mcp/mcp-request-context.js";
 import { runWithAgentChatTurnContext } from "../mcp/agent-chat-turn-context.js";
@@ -334,6 +339,14 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
   const mcpPath = options.mcpPath?.trim() || process.env.MCP_PATH?.trim() || DEFAULT_MCP_PATH;
   const transports = new Map<string, StreamableHTTPServerTransport>();
+  const sessionOwners = createMcpSessionOwners();
+  const refuseForeignMcpSession = (res: import("express").Response): void => {
+    res.status(403).json({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: MCP_SESSION_FORBIDDEN_MESSAGE },
+      id: null,
+    });
+  };
   const sessionIdleMs = Effect.runSync(resolveSessionIdleMs());
   const sessionMax = Effect.runSync(resolveSessionMax());
   const sessionIdle = Effect.runSync(startSessionIdleWatcher(transports, sessionIdleMs));
@@ -946,11 +959,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     const protocolVersion = resolveHttpMcpProtocolVersion(req.header("mcp-protocol-version"));
     res.setHeader("mcp-protocol-version", protocolVersion);
 
-    const billingClaims = (
-      req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; orgId?: string };
-      }
-    ).clawqlClaims;
+    const billingClaims = (req as import("express").Request & { clawqlClaims?: McpSessionClaims })
+      .clawqlClaims;
     if (await refuseMcpBilling(req, res, billingClaims)) return;
 
     // MCP 2026-07-28 capability discovery — no session required.
@@ -1043,6 +1053,10 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       let transport: StreamableHTTPServerTransport | undefined;
 
       if (!useStateless && sessionId && transports.has(sessionId)) {
+        if (!sessionOwners.allows(sessionId, billingClaims)) {
+          refuseForeignMcpSession(res);
+          return;
+        }
         transport = transports.get(sessionId);
         if (sessionId) sessionIdle?.touch(sessionId);
       } else if (useStateless) {
@@ -1058,6 +1072,10 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         await server.connect(transport);
         closeTransportAfter = true;
       } else if (!sessionId && isInitializeRequest(req.body)) {
+        if (!sessionOwners.canOpen(billingClaims)) {
+          refuseForeignMcpSession(res);
+          return;
+        }
         sessionIdle?.sweep();
         if (transports.size >= sessionMax) {
           res.status(503).json({
@@ -1077,6 +1095,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (sid) => {
             transports.set(sid, transport!);
+            sessionOwners.record(sid, billingClaims);
             sessionIdle?.touch(sid);
             // 8.0 session-scope hooks (spec §5) — fire-and-forget; never block init.
             void import("../composition/clawql-api-adapters.js")
@@ -1097,6 +1116,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
           const sid = transport!.sessionId;
           if (sid) {
             transports.delete(sid);
+            sessionOwners.forget(sid);
             clearSessionLabelsSync(sid);
             void import("../composition/clawql-api-adapters.js")
               .then(({ getClawqlApi }) => {
@@ -1275,12 +1295,16 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       res.status(405).setHeader("Allow", "POST, DELETE").end();
       return;
     }
-    sessionIdle?.touch(sessionId);
     const getClaims = (
       req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; sessionId?: string; tokenUse?: string };
+        clawqlClaims?: McpSessionClaims & { sessionId?: string; tokenUse?: string };
       }
     ).clawqlClaims;
+    if (!sessionOwners.allows(sessionId, getClaims)) {
+      refuseForeignMcpSession(res);
+      return;
+    }
+    sessionIdle?.touch(sessionId);
     await prefetchOrgConnectionSecrets(getClaims?.tenantId);
     await runWithOptionalX402Context(req, () =>
       runWithMcpRequestContext(
@@ -1290,6 +1314,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
             tokenUse: getClaims?.tokenUse,
             claimSessionId: getClaims?.sessionId,
           }),
+          tenantId: getClaims?.tenantId?.trim() || undefined,
+          orgId: getClaims?.orgId?.trim() || getClaims?.tenantId?.trim() || undefined,
         },
         () => transport.handleRequest(req, res)
       )
@@ -1309,9 +1335,13 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     }
     const deleteClaims = (
       req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; sessionId?: string; tokenUse?: string };
+        clawqlClaims?: McpSessionClaims & { sessionId?: string; tokenUse?: string };
       }
     ).clawqlClaims;
+    if (!sessionOwners.allows(sessionId, deleteClaims)) {
+      refuseForeignMcpSession(res);
+      return;
+    }
     await prefetchOrgConnectionSecrets(deleteClaims?.tenantId);
     await runWithOptionalX402Context(req, () =>
       runWithMcpRequestContext(
@@ -1321,6 +1351,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
             tokenUse: deleteClaims?.tokenUse,
             claimSessionId: deleteClaims?.sessionId,
           }),
+          tenantId: deleteClaims?.tenantId?.trim() || undefined,
+          orgId: deleteClaims?.orgId?.trim() || deleteClaims?.tenantId?.trim() || undefined,
         },
         () => transport.handleRequest(req, res)
       )

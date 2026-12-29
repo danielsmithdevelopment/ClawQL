@@ -10,11 +10,66 @@ Base chart values: `manifests/charts/clawql-mcp/values-managed-staging.yaml` (va
 - Dedicated staging `CLAWQL_STATE_DATABASE_URL`, `CLAWQL_STATE_SYSTEM_DATABASE_URL`, and `CLAWQL_PENDING_DATABASE_URL` (all via `secretKeyRef`, never plaintext values)
 - `CLAWQL_CONSOLE_ORIGIN=https://staging.ontologiql.com` and `CLAWQL_PASSKEY_RP_ID=staging.ontologiql.com`
 - Dedicated staging Supabase project (`dashboard.managed.supabaseUrl` + `supabaseAnonKeyExistingSecret`)
-- Dedicated staging `CLAWQL_RATE_LIMIT_HMAC_SECRET` via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, >=32-character dedicated secret used only for keyed HMAC auth/failed-login rate-limit bucket keys — never reuse connection or JWT secrets, and never share with production)
+- Dedicated staging `CLAWQL_RATE_LIMIT_HMAC_SECRET` via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, >=32-character dedicated secret set on the console and the gateway, and used only for keyed HMAC rate-limit bucket keys — never reuse connection or JWT secrets, and never share with production)
 - Dedicated staging Vault instance (`dashboard.managed.vaultAddr` + `gatewayVault.kubernetesAuth.role: clawql-gateway-staging`)
+- Staging project's `CLAWQL_SUPABASE_SERVICE_ROLE_KEY` via `dashboard.managed.supabaseServiceRoleKeyExistingSecret` (`secretKeyRef`, console only). Required before the next deploy. See [Supabase service role key](#supabase-service-role-key)
+- Dedicated staging `CLAWQL_CONNECTION_SECRETS_KEY` via `dashboard.managed.connectionSecretsKeyExistingSecret` (`secretKeyRef`). Required before the next deploy. See [Connection secrets key](#connection-secrets-key)
 - Shared persistent staging `CLAWQL_HOME` volume (`dashboard.home.existingClaim`) and out-of-band erasure tombstones RWX volume (`dashboard.managed.erasureTombstonesExistingClaim`) mountable by both console and gateway pods with matching UID/GID `1000`
 - NATS over TLS (`tls://` or `wss://`) with credentials via `secretKeyRef` (never plain `nats://` and never `CLAWQL_NATS_ALLOW_INSECURE=1`)
 - Stripe **test mode** keys (`sk_test_...`) and staging webhook secret injected via Vault/Secrets only (never live keys)
+
+## Connection secrets key
+
+`CLAWQL_CONNECTION_SECRETS_KEY` encrypts every saved connection, such as customers' model keys. The chart gives the same key to the console and the gateway from one Secret.
+
+- **Both staging and production need this Secret before their next deploy.** Helm refuses to render without `dashboard.managed.connectionSecretsKeyExistingSecret.name`.
+- **If the environment already has saved connections, reuse its current key.** A new key makes every saved connection unreadable, and customers would have to enter them again.
+- **Create a new key only for an environment with no saved connections.** Use a different key for staging and production, and keep a backup.
+- **Format:** 64 hex characters, or base64 of exactly 32 bytes. Any other value is refused when a connection is saved or read.
+
+To create the Secret with a new key, without printing the key:
+
+```bash
+openssl rand -hex 32 | tr -d '\n' | kubectl -n clawql create secret generic clawql-connection-secrets-key \
+  --from-file=connectionSecretsKey=/dev/stdin
+```
+
+Then set it in the environment's Helm values:
+
+```yaml
+dashboard:
+  managed:
+    connectionSecretsKeyExistingSecret:
+      name: clawql-connection-secrets-key
+      key: connectionSecretsKey
+```
+
+If the key was set before through `dashboard.extraEnv`, `extraEnv` or `extraEnvAppend`, remove it there. Helm refuses to render with both.
+
+## Supabase service role key
+
+The console uses `CLAWQL_SUPABASE_SERVICE_ROLE_KEY` to link invited people and buyers to their company, and to change or clear roles at the sign-in service. Copy it from the Supabase project's API settings.
+
+- **Both staging and production need this Secret before their next deploy.** Helm refuses to render without `dashboard.managed.supabaseServiceRoleKeyExistingSecret.name`, and the console refuses to start without the key.
+- **This key can read and change every account.** Only the console gets it. Helm refuses it in any `extraEnv`, and the console refuses to start if the same value is also set as a public setting, such as the anon key.
+- **Put it in its own Secret.** Helm refuses a Secret that other pods load through `envFromSecret`, `envFromSecrets` or the backup credentials.
+
+To create the Secret, paste the key when the command waits, then press Enter and Ctrl-D:
+
+```bash
+tr -d '\n' | kubectl -n clawql create secret generic clawql-supabase-service-role \
+  --from-file=supabaseServiceRoleKey=/dev/stdin
+```
+
+Then set it in the environment's Helm values:
+
+```yaml
+dashboard:
+  managed:
+    supabaseServiceRoleKeyExistingSecret:
+      name: clawql-supabase-service-role
+      key: supabaseServiceRoleKey
+```
 
 ## GitHub Environments (`staging` and `production`)
 
@@ -41,7 +96,7 @@ Start `.github/workflows/deploy-console.yml` manually with `workflow_dispatch`:
    - Builds the console (`apps/dashboard/Dockerfile` -> `ghcr.io/danielsmithdevelopment/clawql-dashboard`), gateway (`docker/Dockerfile` `--target runtime` -> `ghcr.io/danielsmithdevelopment/clawql-mcp`), and backup (`docker/Dockerfile.backup` -> `ghcr.io/danielsmithdevelopment/clawql-backup`) from the exact same commit into local multi-arch OCI layouts (`linux/amd64,linux/arm64`), scans each with Trivy (`HIGH,CRITICAL`), pushes the exact scanned bytes via `skopeo`, signs each immutable digest with Cosign v2 keyless OIDC (`--recursive`), verifies signatures, and asserts matching `org.opencontainers.image.revision` labels via `scripts/deploy/verify-image-revisions.sh`.
    - If an operator supplies pre-built digests (`image_digest` and `gateway_image_digest`), both must be provided together so console and gateway stay aligned; both are passed strictly via `env:`, validated against `^sha256:[0-9a-f]{64}$`, and verified with `cosign verify` and `verify-image-revisions.sh` before any deploy step runs.
 2. **Deploy console and gateway together to `staging` by digest (`staging` job):**
-   - Runs `scripts/deploy/deploy-console-helm.sh` with `values-managed-staging.yaml` in one atomic Helm release with `dashboard.image.digest=sha256:...` and `image.digest=sha256:...`, waits for `kubectl rollout status` on both Deployments, verifies both live container image digests, and probes console `/api/k8s/health` (`200`, `syncAllowed: false`), `/api/status` (`200`, `console: true`, `ok: true`), `/api/e2e/{control,reset,scenario,audit}` (`404`), and gateway `/healthz` (`200`, `status: ok`).
+   - Runs `scripts/deploy/deploy-console-helm.sh` with `values-managed-staging.yaml` in one atomic Helm release with `dashboard.image.digest=sha256:...` and `image.digest=sha256:...`, waits for `kubectl rollout status` on both Deployments, verifies both live container image digests, and probes console `/api/healthz` (`200`), `/api/k8s/health` and `/api/runtime/dashboard` (`404`), `/api/k8s/secret-env` (`403`), `/api/status` (`200`, `console: true`, `ok: true`), `/api/e2e/{control,reset,scenario,audit}` (`404`), and gateway `/healthz` (`200`, `status: ok`).
    - Any failed upgrade, rollout, digest check, or health/`404` check on either workload automatically triggers `helm rollback` to the previous deployed revision.
 3. **Run live staging smoke & T22 Part 1 gate (`staging-gate` job):**
    - Runs `scripts/deploy/staging-smoke-gate.sh` against the live staging cluster (verifies exact live digests, zero forbidden harness/mock/insecure-NATS env vars, health endpoints, `/api/e2e/*` `404`, unauthenticated `POST /api/managed/agent-chat` refusal, and gateway `/healthz` + `/mcp`).
