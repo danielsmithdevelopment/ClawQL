@@ -79,3 +79,12 @@ export declare function breakAuditLog(log: AuditLogTarget): Promise<() => Promis
  * second server stuck halfway through one would. Returns the release.
  */
 export declare function holdAuditAppendLock(log: AuditLogTarget): Promise<() => Promise<void>>;
+/** Postgres rows of one company's long-lived stores. Empty in file mode. */
+export declare function orgStateRowsText(orgId: string, env?: Env): Promise<string>;
+/**
+ * Every Postgres state row and audit record of a home, as if each were a file there.
+ * Chat threads are decrypted, so a search finds what they hold. Empty in file mode.
+ */
+export declare function allStateRows(env?: Env): Promise<{ path: string; text: string }[]>;
+/** Forget the request counts kept in Postgres. File mode has none to forget. */
+export declare function clearStateRateLimits(env?: Env): Promise<void>;

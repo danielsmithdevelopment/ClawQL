@@ -11,6 +11,11 @@ import { encryptConnectionSecret } from "clawql-auth";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import {
+  plantFile,
+  stateUrls,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import { materializeOrgConnectionVaultDataEffect } from "@/lib/managed/live/connection-accounts";
 
 const ENC_KEY = "b".repeat(64);
@@ -19,16 +24,16 @@ const ENC_ENV = { CLAWQL_CONNECTION_SECRETS_KEY: ENC_KEY, NODE_ENV: "test" } as 
 const A_GITHUB = "ghp_consoleA_github_AAAA";
 const B_GITHUB = "ghp_consoleB_github_BBBB";
 
-function writeGithubAccount(
+async function writeGithubAccount(
   root: string,
   orgId: string,
   accountId: string,
   cipher: string
-): string {
+): Promise<string> {
   const orgHome = join(root, "orgs", orgId);
   mkdirSync(join(orgHome, "Connections"), { recursive: true });
   mkdirSync(join(orgHome, "vault"), { recursive: true });
-  writeFileSync(
+  await plantFile(
     join(orgHome, "Connections", "accounts.json"),
     JSON.stringify({
       version: 1,
@@ -44,7 +49,8 @@ function writeGithubAccount(
           lastFour: "AAAA",
         },
       ],
-    })
+    }),
+    { ...stateUrls(), CLAWQL_HOME: root }
   );
   writeFileSync(
     join(orgHome, "vault", "connection-secrets.json"),
@@ -55,6 +61,7 @@ function writeGithubAccount(
 
 describe("T36 — stored connections on the console", () => {
   let root: string | undefined;
+  const stateEnv = (): NodeJS.ProcessEnv => ({ ...ENC_ENV, ...stateUrls(), CLAWQL_HOME: root });
 
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "clawql-t36-conn-"));
@@ -73,14 +80,14 @@ describe("T36 — stored connections on the console", () => {
       orgId: "org_b",
       accountId: "acc_b",
     });
-    const aHome = writeGithubAccount(root!, "org_a", "acc_a", aCipher);
-    const bHome = writeGithubAccount(root!, "org_b", "acc_b", bCipher);
+    const aHome = await writeGithubAccount(root!, "org_a", "acc_a", aCipher);
+    const bHome = await writeGithubAccount(root!, "org_b", "acc_b", bCipher);
 
     const a = await Effect.runPromise(
-      materializeOrgConnectionVaultDataEffect({ orgHome: aHome, orgId: "org_a", env: ENC_ENV })
+      materializeOrgConnectionVaultDataEffect({ orgHome: aHome, orgId: "org_a", env: stateEnv() })
     );
     const b = await Effect.runPromise(
-      materializeOrgConnectionVaultDataEffect({ orgHome: bHome, orgId: "org_b", env: ENC_ENV })
+      materializeOrgConnectionVaultDataEffect({ orgHome: bHome, orgId: "org_b", env: stateEnv() })
     );
     expect(a.vault.githubToken).toBe(A_GITHUB);
     expect(b.vault.githubToken).toBe(B_GITHUB);
@@ -94,9 +101,9 @@ describe("T36 — stored connections on the console", () => {
       accountId: "acc_a",
     });
     // Attacker copies it into org B's home under an org B account id.
-    const bHome = writeGithubAccount(root!, "org_b", "acc_b", aCipher);
+    const bHome = await writeGithubAccount(root!, "org_b", "acc_b", aCipher);
     const b = await Effect.runPromise(
-      materializeOrgConnectionVaultDataEffect({ orgHome: bHome, orgId: "org_b", env: ENC_ENV })
+      materializeOrgConnectionVaultDataEffect({ orgHome: bHome, orgId: "org_b", env: stateEnv() })
     );
     expect(b.vault.githubToken).toBeUndefined();
     expect(b.decryptFailures).toContain("acc_b");
@@ -107,10 +114,10 @@ describe("T36 — stored connections on the console", () => {
       orgId: "org_b",
       accountId: "acc_b",
     });
-    const bHome = writeGithubAccount(root!, "org_b", "acc_b", bCipher);
+    const bHome = await writeGithubAccount(root!, "org_b", "acc_b", bCipher);
     // Materialize org_b's home but pass orgId=org_a as the AAD → decrypt must fail.
     const mismatched = await Effect.runPromise(
-      materializeOrgConnectionVaultDataEffect({ orgHome: bHome, orgId: "org_a", env: ENC_ENV })
+      materializeOrgConnectionVaultDataEffect({ orgHome: bHome, orgId: "org_a", env: stateEnv() })
     );
     expect(mismatched.vault.githubToken).toBeUndefined();
     expect(mismatched.decryptFailures).toContain("acc_b");

@@ -69,6 +69,7 @@ beforeEach(async () => {
   env = {
     CLAWQL_HOME: home,
     NODE_ENV: "production",
+    CLAWQL_CONNECTION_SECRETS_KEY: "d".repeat(64),
     CLAWQL_CREDITS_ENABLED: "1",
     CLAWQL_MANAGED_MULTI_TENANT: "1",
     CLAWQL_HOSTED_BILLING: "1",

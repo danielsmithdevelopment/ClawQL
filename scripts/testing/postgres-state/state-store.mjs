@@ -16,12 +16,14 @@ import { dirname, join } from "node:path";
 
 import {
   agentSessionIndexBody,
+  decryptAgentSessionThread,
   deleteJsonObjectFile,
   encryptAgentSessionThread,
   getPostgresDocumentJob,
   listPostgresJsonObjectsByPrefix,
   loadPostgresAuditChainRecords,
   orgIdFromStatePath,
+  pruneExpiredPostgresRateLimits,
   queryStateAsRoleForTests,
   readJsonObjectFile,
   relativeStatePath,
@@ -346,4 +348,67 @@ export async function holdAuditAppendLock(log) {
     `clawql_audit_chain:${JSON.stringify([resolveStateNamespace(env), log.orgId])}`,
   ]);
   return () => client.end();
+}
+
+/** Postgres rows of one company's long-lived stores. Empty in file mode. */
+export async function orgStateRowsText(orgId, env = process.env) {
+  if (!stateDatabaseUrl(env)) return "";
+  const read = (sql) =>
+    queryStateAsRoleForTests({
+      role: "tenant",
+      orgId,
+      env,
+      sql,
+      params: [resolveStateNamespace(env), orgId],
+    }).then((result) => result.rows);
+  return JSON.stringify([
+    await read("SELECT path, body FROM clawql_state WHERE home = $1 AND org_id = $2 ORDER BY path"),
+    await read(
+      "SELECT record FROM clawql_audit_chain WHERE home = $1 AND org_id = $2 ORDER BY seq"
+    ),
+    await read(
+      "SELECT payload FROM clawql_document_jobs WHERE home = $1 AND org_id = $2 ORDER BY job_id"
+    ),
+  ]);
+}
+
+/**
+ * Every Postgres state row and audit record of a home, as if each were a file there.
+ * Chat threads are decrypted, so a search finds what they hold. Empty in file mode.
+ */
+export async function allStateRows(env = process.env) {
+  if (!stateDatabaseUrl(env)) return [];
+  const home = resolveStateHome(env);
+  return withClient(stateTestUrls().bootstrap, async (client) => {
+    const scope = [resolveStateNamespace(env)];
+    const state = await client.query(
+      "SELECT path, org_id, body FROM clawql_state WHERE home = $1",
+      scope
+    );
+    const audit = await client.query(
+      "SELECT org_id, record FROM clawql_audit_chain WHERE home = $1",
+      scope
+    );
+    return [
+      ...state.rows.map((row) => ({
+        path: join(home, row.path),
+        text: JSON.stringify(
+          row.body.encryptedSecrets
+            ? decryptAgentSessionThread(row.body, row.org_id, env)
+            : row.body
+        ),
+      })),
+      ...audit.rows.map((row) => ({
+        path: join(home, "audit", row.org_id),
+        text: JSON.stringify(row.record),
+      })),
+    ];
+  });
+}
+
+/** Forget the request counts kept in Postgres. File mode has none to forget. */
+export async function clearStateRateLimits(env = process.env) {
+  if (stateDatabaseUrl(env)) {
+    await pruneExpiredPostgresRateLimits({ nowMs: Number.MAX_SAFE_INTEGER, env });
+  }
 }

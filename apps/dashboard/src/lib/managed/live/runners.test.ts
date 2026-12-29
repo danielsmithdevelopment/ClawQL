@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { access, mkdir, rm } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 
 import { IdentityStoreService } from "clawql-auth";
 import {
@@ -1039,7 +1039,11 @@ describe("T07 pair a customer's computer", () => {
 
     // Inject a real identity store read failure (corrupt JSON at $CLAWQL_HOME/Auth/identities.json).
     await mkdir(join(home, "Auth"), { recursive: true });
-    await writeFile(join(home, "Auth", "identities.json"), "{corrupt-identities-json", "utf8");
+    await damageState(
+      join(home, "Auth", "identities.json"),
+      process.env,
+      "{corrupt-identities-json"
+    );
 
     // 1. Unit checks: both pairing and token authentication fail with reason "unavailable" (NOT "pairing_failed").
     const pairUnit = await Effect.runPromise(

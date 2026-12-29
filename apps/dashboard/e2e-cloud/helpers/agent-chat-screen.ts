@@ -82,6 +82,11 @@ export async function startScreenServer(console: TestConsole): Promise<ScreenSer
       await page
         .getByTestId(options.page === "setup" ? "agent-chat-computers" : "agent-chat-source")
         .waitFor({ timeout: 90_000 });
+      // The first load picks a thread itself, so nothing may be clicked before it ends.
+      await page
+        .locator('[data-testid="agent-chat-loading"], :text("Loading threads")')
+        .first()
+        .waitFor({ state: "detached", timeout: 90_000 });
       return page;
     },
     async close() {
