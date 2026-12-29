@@ -51,6 +51,7 @@ export {
   dropStateTableForTests,
   getPostgresDocumentJob,
   hasActivePostgresDocumentJobForHash,
+  hashInProcessRateLimitKey,
   hashRateLimitBucketKey,
   listPostgresDocumentJobs,
   listPostgresDocumentStagingPageNumbers,

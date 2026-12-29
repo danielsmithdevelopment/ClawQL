@@ -12,7 +12,7 @@
       "id": "console",
       "name": "Console",
       "type": "http",
-      "url": "https://cloud.ontologiql.com/api/k8s/health",
+      "url": "https://cloud.ontologiql.com/api/healthz",
       "interval": 30,
       "retryInterval": 15,
       "maxretries": 2,

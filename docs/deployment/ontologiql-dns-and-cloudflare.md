@@ -116,6 +116,8 @@ dashboard:
 
 ## 5. Apply, verify, and rollback commands
 
+The commands below use `--skip-redirects`. Without it, the script also turns on the `clawql.com` and `docs.clawql.com` redirects. Those must wait until [#1925](https://github.com/danielsmithdevelopment/ClawQL/pull/1925) is merged and deployed: see [Step 7 of go-live day](./go-live-day.md#step-7--redirect-clawqlcom-and-docsclawqlcom-later-not-on-go-live-day). `cloud.clawql.com` is still pointed at the new console.
+
 ### Dry-run first (read-only)
 
 ```bash
@@ -125,7 +127,7 @@ export ONTOLOGIQL_CLOUD_RECORD_TYPE="CNAME"          # or A
 export ONTOLOGIQL_STAGING_ORIGIN_TARGET="<staging-ingress-lb-host-or-ip>"
 export ONTOLOGIQL_STAGING_RECORD_TYPE="CNAME"        # or A
 
-bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh --dry-run
+bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh --dry-run --skip-redirects
 ```
 
 ### Snapshot + Apply (Daniel only for production DNS cutover)
@@ -136,7 +138,8 @@ bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh --dry-run
 mkdir -p /tmp/ontologiql-dns-backups
 bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
   --apply \
-  --snapshot "/tmp/ontologiql-dns-backups/pre-cutover-$(date -u +%Y%m%dT%H%M%SZ).json"
+  --snapshot "/tmp/ontologiql-dns-backups/pre-cutover-$(date -u +%Y%m%dT%H%M%SZ).json" \
+  --skip-redirects
 ```
 
 ### Verify DNS, TLS, health, `/api/e2e/*` 404, and T41 redirects
@@ -145,7 +148,10 @@ bash scripts/deploy/configure-ontologiql-dns-cloudflare.sh \
 # Staging only:
 bash scripts/deploy/verify-ontologiql-edge.sh --staging-only
 
-# Full production + T41 redirect check:
+# Production, before the redirects are on:
+bash scripts/deploy/verify-ontologiql-edge.sh --skip-redirects
+
+# Production, after go-live Step 7 turned the redirects on:
 bash scripts/deploy/verify-ontologiql-edge.sh
 ```
 

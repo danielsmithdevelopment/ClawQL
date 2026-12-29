@@ -8,6 +8,11 @@ import {
   readAgentChatGuestViewEffect,
   refuseAgentChatGuestWrite,
 } from "@/lib/managed/live/agent-chat-guest-links";
+import {
+  clientIpFromRequest,
+  enforceManagedRateLimitAsync,
+  UNKNOWN_CLIENT_IP,
+} from "@/lib/managed/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -40,6 +45,13 @@ function guestTokenFromRequest(req: Request): { orgId: string; token: string } {
 export async function GET(req: Request) {
   const denied = managedOnly();
   if (denied) return denied;
+  const ip = clientIpFromRequest(req);
+  const limited = await enforceManagedRateLimitAsync({
+    req,
+    route: "agent-chat-guest",
+    userId: ip === UNKNOWN_CLIENT_IP ? "agent-chat-guest" : ip,
+  });
+  if (limited) return limited;
   const { orgId, token } = guestTokenFromRequest(req);
   const exit = await Effect.runPromiseExit(
     readAgentChatGuestViewEffect({ orgId, token, env: process.env })

@@ -114,7 +114,7 @@ export async function startDesktopServices({ devMode, repoRoot }) {
     })
   }
 
-  await waitForHttp(`http://127.0.0.1:${DASHBOARD_PORT}/api/runtime/dashboard`)
+  await waitForHttp(`http://127.0.0.1:${DASHBOARD_PORT}/api/healthz`)
   return { home, url: `http://127.0.0.1:${DASHBOARD_PORT}` }
 }
 

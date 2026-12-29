@@ -112,6 +112,7 @@ export function normalizeTelemetryRoute(rawPath: string | undefined | null): str
   if (path === "/api/runner/v1/preview-frame") return "/api/runner/v1/preview-frame";
   if (path === "/api/status") return "/api/status";
   if (path === "/api/metrics") return "/api/metrics";
+  if (path === "/api/healthz") return "/api/healthz";
   if (path === "/api/k8s/health") return "/api/k8s/health";
   if (path === "/mcp" || path.startsWith("/mcp/")) return "/mcp";
   if (path === "/healthz") return "/healthz";

@@ -1549,6 +1549,12 @@ dashboard:
     supabaseAnonKeyExistingSecret:
       name: ""
       key: supabaseAnonKey
+    # Required in managed mode. The console uses it to link invited people and buyers to their
+    # company, and to change or clear roles at the sign-in service. It can read and change every
+    # account, so only the console gets it. Put it in a Secret that no other pod loads.
+    supabaseServiceRoleKeyExistingSecret:
+      name: ""
+      key: supabaseServiceRoleKey
     supabaseJwtSecretExistingSecret:
       name: ""
       key: supabaseJwtSecret
@@ -1557,6 +1563,13 @@ dashboard:
     rateLimitHmacSecretExistingSecret:
       name: ""
       key: rateLimitHmacSecret
+    # Required in managed mode: the key that encrypts saved connections such as model keys.
+    # Format: 64 hex characters, or base64 of exactly 32 bytes. The console and the gateway
+    # both get it. If the environment already has saved connections, REUSE its current key:
+    # a new key makes them unreadable.
+    connectionSecretsKeyExistingSecret:
+      name: ""
+      key: connectionSecretsKey
     natsExistingSecret:
       name: ""
       userKey: ""
@@ -1628,21 +1641,21 @@ dashboard:
       memory: 768Mi
   startupProbe:
     httpGet:
-      path: /api/k8s/health
+      path: /api/healthz
       port: http
     periodSeconds: 10
     failureThreshold: 30
     timeoutSeconds: 5
   readinessProbe:
     httpGet:
-      path: /api/k8s/health
+      path: /api/healthz
       port: http
     periodSeconds: 5
     timeoutSeconds: 3
     failureThreshold: 3
   livenessProbe:
     httpGet:
-      path: /api/k8s/health
+      path: /api/healthz
       port: http
     periodSeconds: 30
     timeoutSeconds: 5

@@ -34,7 +34,7 @@ const timeoutMs = Number.parseInt(process.env.STATUS_PROBE_TIMEOUT_MS?.trim() ||
 const title = process.env.STATUS_PAGE_TITLE?.trim() || "Ontologiql System Status";
 
 const probes = [
-  { id: "console", name: "Console", url: `${consoleBase}/api/k8s/health` },
+  { id: "console", name: "Console", url: `${consoleBase}/api/healthz` },
   {
     id: "chat",
     name: "Chat",
