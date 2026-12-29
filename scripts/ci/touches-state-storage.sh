@@ -18,7 +18,8 @@ helpers='JsonObjectFile|updateJsonObject|PostgresJson|[sS]tateDatabaseUrl|STATE_
 code=()
 while IFS= read -r file; do
   case "$file" in
-    scripts/testing/postgres-state/* | scripts/ci/touches-state-storage.sh | *vitest.postgres.config.mjs)
+    scripts/testing/postgres-state/* | scripts/ci/*state-storage* | scripts/ci/postgres-suites* | \
+      .github/workflows/postgres-suites.yml | *vitest.postgres.config.mjs)
       echo "state storage: $file"
       exit 0
       ;;

@@ -80,7 +80,7 @@ All multi-replica tests run against real Postgres 16 in CI (`state-postgres-json
 
 ### Whole suites with state in Postgres
 
-The gateway and dashboard suites run with files by default. The same job runs them a second time with state in Postgres on every code push to `main`, in the nightly run, and on pull requests that touch storage (`scripts/ci/touches-state-storage.sh` decides). Locally, start Postgres 16 on `127.0.0.1:5432` with superuser, password and database from `scripts/testing/postgres-state/urls.mjs`, then:
+The gateway and dashboard suites run with files by default. `.github/workflows/postgres-suites.yml` runs them a second time with state in Postgres: by hand, on pull requests that touch storage or have the `full-run` label, and once a night when `main` has changed since the suites last passed (`scripts/ci/postgres-suites-should-run.sh` decides). Locally, start Postgres 16 on `127.0.0.1:5432` with superuser, password and database from `scripts/testing/postgres-state/urls.mjs`, then:
 
 ```bash
 npm run test:postgres-state

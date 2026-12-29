@@ -57,7 +57,6 @@ jobs:
       openbench: ${{ steps.filter.outputs.openbench }}
       pg_pending: ${{ steps.filter.outputs.pg_pending }}
       pg_state: ${{ steps.filter.outputs.pg_state }}
-      state_suites: ${{ steps.filter.outputs.state_suites }}
       pg_worm: ${{ steps.filter.outputs.pg_worm }}
       code: ${{ steps.filter.outputs.code }}
       needs_build: ${{ steps.filter.outputs.needs_build }}
@@ -80,7 +79,7 @@ jobs:
 
           ALL_KEYS=(
             docs_astro dashboard panguard mcp_image npm_pack supply_chain
-            ontology audit_wedge openbench pg_pending pg_state state_suites pg_worm code
+            ontology audit_wedge openbench pg_pending pg_state pg_worm code
           )
 
           is_draft=false
@@ -115,7 +114,6 @@ jobs:
               && [ -n "${MERGE_BASE}" ]; then
               echo "PR merge-base diff: ${MERGE_BASE}..${PR_HEAD_SHA} (base=${PR_BASE_SHA})"
               mapfile -t files < <(git diff --name-only "${PR_BASE_SHA}...${PR_HEAD_SHA}")
-              DIFF_BASE="${MERGE_BASE}"
             else
               echo "::warning::Could not resolve merge-base for ${PR_BASE_SHA}...${PR_HEAD_SHA}; falling back to full run"
               emit_all_true
@@ -198,14 +196,6 @@ jobs:
           if match '^(packages/clawql-audit/|packages/clawql-merkle/|package\.json$|package-lock\.json$)'; then pg_worm=true; fi
           if match '^(src/|packages/|apps/|bin/|scripts/|formal/|vitest\.config|eslint\.config|tsconfig|turbo\.json|package\.json$|package-lock\.json$)'; then code=true; fi
 
-          # Whole suites with state in Postgres: every code push to main, and PRs that touch storage.
-          state_suites=false
-          if [ "${EVENT_NAME}" = "push" ]; then
-            state_suites="$code"
-          elif printf '%s\n' "${files[@]+"${files[@]}"}" | bash scripts/ci/touches-state-storage.sh "${DIFF_BASE}" "${PR_HEAD_SHA}"; then
-            state_suites=true
-          fi
-
           needs_build=false
           if [ "$code" = "true" ]; then
             needs_build=true
@@ -226,7 +216,6 @@ jobs:
           out openbench "$openbench"
           out pg_pending "$pg_pending"
           out pg_state "$pg_state"
-          out state_suites "$state_suites"
           out pg_worm "$pg_worm"
           out code "$code"
           out needs_build "$needs_build"
@@ -302,9 +291,7 @@ jobs:
         run: npm run check:state-direct-reads
 
       - name: All Postgres integration tests are wired in workflows
-        run: |
-          npm run check:postgres-tests-in-workflows
-          node --test scripts/ci/touches-state-storage.test.mjs
+        run: npm run check:postgres-tests-in-workflows
 
       - name: Plan prices on the website and published docs match the price file (BILL-11)
         run: npm run check:pricing-catalog
@@ -1231,9 +1218,9 @@ jobs:
   state-postgres-json:
     name: JSON state Postgres helper
     needs: [changes, lint, workflow-scripts, build]
-    if: needs.changes.outputs.is_draft != 'true' && (needs.changes.outputs.pg_state == 'true' || needs.changes.outputs.state_suites == 'true')
+    if: needs.changes.outputs.is_draft != 'true' && needs.changes.outputs.pg_state == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16-alpine
@@ -1377,19 +1364,6 @@ jobs:
               src/app/api/managed/memory/erase-records.postgres.integration.test.ts \
               src/lib/managed/live/t35-org-delete-canary.postgres.integration.test.ts
           )
-
-      # File mode is the default run, in the `test` job. See scripts/testing/postgres-state/.
-      - name: Gateway and package suite with state in Postgres
-        if: needs.changes.outputs.state_suites == 'true'
-        env:
-          CLAWQL_EMBEDDING_LOAD_TIMEOUT_MS: "30000"
-          TRANSFORMERS_OFFLINE: "1"
-          CLAWQL_BUNDLED_OFFLINE: "1"
-        run: npm run test:postgres-state
-
-      - name: Dashboard suite with state in Postgres
-        if: needs.changes.outputs.state_suites == 'true'
-        run: npm run test:postgres-state --prefix apps/dashboard
 
   worm-postgres-least-privilege:
     name: WORM Postgres least-privilege app role
