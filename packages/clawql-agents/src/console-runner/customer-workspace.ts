@@ -84,6 +84,18 @@ export function assertProjectFolderAllowed(
   return real;
 }
 
+/** The agent works in a git worktree, so a folder without git cannot be a project. */
+export function assertProjectIsGitRepository(folder: string): void {
+  try {
+    runGitBeforeAgent(folder, ["rev-parse", "--is-inside-work-tree"]);
+  } catch {
+    throw new CustomerWorkspaceError(
+      "project_not_git",
+      "That project is not a git repository. The runner works only in a git worktree."
+    );
+  }
+}
+
 export function projectDisplayName(folder: string): string {
   return basename(folder) || "project";
 }
@@ -340,14 +352,7 @@ export function ensureProjectWorktree(input: {
 }): string {
   const env = input.env ?? process.env;
   const folder = assertProjectFolderAllowed(input.projectFolder, env);
-  try {
-    runGitBeforeAgent(folder, ["rev-parse", "--is-inside-work-tree"]);
-  } catch {
-    throw new CustomerWorkspaceError(
-      "project_not_git",
-      "That project is not a git repository. The runner works only in a git worktree."
-    );
-  }
+  assertProjectIsGitRepository(folder);
   const sessionId = assertSessionId(input.sessionId);
   const worktree = join(runnerHome(env), "worktrees", sessionId);
   mkdirSync(join(runnerHome(env), "worktrees"), { recursive: true, mode: 0o700 });

@@ -11,6 +11,7 @@ export * from "./plugins/presidio-gateway-plugin.js";
 export * from "./plugins/privacy-filter-gateway-plugin.js";
 export * from "./plugins/webmcp-draft-gateway-plugin.js";
 export * from "./clawql-api-service.js";
+export * from "./config/hosted-gateway-mode.js";
 export * from "./config/optional-flags.js";
 export * from "./config/providers-composition.js";
 export * from "./config/horizontal-composition.js";

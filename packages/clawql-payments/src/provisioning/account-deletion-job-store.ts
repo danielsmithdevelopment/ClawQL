@@ -107,6 +107,8 @@ export class AccountDeletionJobStoreError extends Data.TaggedError("AccountDelet
 
 export type AccountDeletionJobStoreOptions = {
   readonly path: string;
+  /** Environment that selects file or Postgres state. Defaults to `process.env`. */
+  readonly env?: NodeJS.ProcessEnv;
 };
 
 const emptyStep = (): AccountDeletionStepState => ({ status: "pending" });
@@ -235,8 +237,8 @@ function parseJobs(parsed: Record<string, unknown> | null, path: string): Accoun
   };
 }
 
-async function loadJobs(path: string): Promise<AccountDeletionJobFile> {
-  return parseJobs(await readJsonObjectFile(path), path);
+async function loadJobs(path: string, env?: NodeJS.ProcessEnv): Promise<AccountDeletionJobFile> {
+  return parseJobs(await readJsonObjectFile(path, env), path);
 }
 
 const isOpenStatus = (status: AccountDeletionJobStatus): boolean =>
@@ -272,7 +274,7 @@ export function createAccountDeletionJobStoreLayer(
 
   const load = (): Effect.Effect<AccountDeletionJobFile, AccountDeletionJobStoreError> =>
     Effect.tryPromise({
-      try: () => loadJobs(options.path),
+      try: () => loadJobs(options.path, options.env),
       catch: (cause) =>
         new AccountDeletionJobStoreError({
           reason: `Failed to load deletion jobs: ${errMsg(cause)}`,
@@ -290,12 +292,16 @@ export function createAccountDeletionJobStoreLayer(
         let value: A | undefined;
         yield* Effect.tryPromise({
           try: () =>
-            updateJsonObject(options.path, async (current) => {
-              const parsed = parseJobs(current, options.path);
-              const changed = await Effect.runPromise(fn(parsed));
-              value = changed.value;
-              return changed.store;
-            }),
+            updateJsonObject(
+              options.path,
+              async (current) => {
+                const parsed = parseJobs(current, options.path);
+                const changed = await Effect.runPromise(fn(parsed));
+                value = changed.value;
+                return changed.store;
+              },
+              options.env
+            ),
           catch: (cause) =>
             new AccountDeletionJobStoreError({
               reason: `Failed to save deletion jobs: ${errMsg(cause)}`,
@@ -368,5 +374,5 @@ export function accountDeletionJobStoreLiveLayer(
   env: NodeJS.ProcessEnv = process.env
 ): Layer.Layer<AccountDeletionJobStoreService> {
   const path = Effect.runSync(defaultAccountDeletionJobsPathEffect(env));
-  return createAccountDeletionJobStoreLayer({ path });
+  return createAccountDeletionJobStoreLayer({ path, env });
 }

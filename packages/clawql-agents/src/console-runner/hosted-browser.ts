@@ -63,8 +63,33 @@ export const BROWSER_NAVIGATION_REFUSED =
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
+/**
+ * Extract the literal authority host before WHATWG `new URL()` normalizes octal
+ * (`0177.0.0.1`), hex (`0x7f000001`), decimal integer (`2130706433`), or short (`127.1`) IPv4.
+ */
+function rawUrlAuthorityHost(raw: string): string | null {
+  const trimmed = raw.trim();
+  const schemeEnd = trimmed.indexOf("://");
+  if (schemeEnd < 0) return null;
+  const afterScheme = trimmed.slice(schemeEnd + 3);
+  const slashIdx = afterScheme.search(/[/?#]/);
+  const authority = slashIdx >= 0 ? afterScheme.slice(0, slashIdx) : afterScheme;
+  if (!authority || authority.includes("@")) return null;
+  if (authority.startsWith("[")) {
+    const closeIdx = authority.indexOf("]");
+    if (closeIdx < 0) return null;
+    return authority.slice(0, closeIdx + 1).toLowerCase();
+  }
+  const colonIdx = authority.lastIndexOf(":");
+  return (colonIdx >= 0 ? authority.slice(0, colonIdx) : authority).toLowerCase();
+}
+
 /** A navigation target is a discovered loopback port plus a path. */
 export function confineHostedBrowserUrl(raw: string): URL {
+  const literalHost = rawUrlAuthorityHost(raw);
+  if (!literalHost || !LOOPBACK_HOSTS.has(literalHost)) {
+    throw new Error(BROWSER_NAVIGATION_REFUSED);
+  }
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -390,13 +415,23 @@ function continueOrBlockPausedRequest(
   cdp: CdpClient,
   params: CdpResult,
   allowedLoopbackPorts: ReadonlySet<number> | null,
-  sessionId?: string
+  sessionId?: string,
+  excludedPorts?: ReadonlySet<number> | null
 ): void {
   const requestId = typeof params.requestId === "string" ? params.requestId : "";
   const request = params.request as { url?: string } | undefined;
   const target = typeof request?.url === "string" ? request.url : "";
   if (!requestId) return;
-  if (hostedBrowserRequestAllowed(target, allowedLoopbackPorts)) {
+  let allowed = hostedBrowserRequestAllowed(target, allowedLoopbackPorts);
+  if (allowed && excludedPorts && excludedPorts.size > 0) {
+    try {
+      const confined = confineHostedBrowserUrl(target);
+      if (excludedPorts.has(hostedBrowserPort(confined))) allowed = false;
+    } catch {
+      // Non-URL schemes (about:/data:/blob:) are not loopback ports.
+    }
+  }
+  if (allowed) {
     void cdp.send("Fetch.continueRequest", { requestId }, sessionId).catch(() => undefined);
     return;
   }
@@ -496,6 +531,7 @@ export class HostedBrowserSession {
   private unavailableReason: string | null = null;
   private currentSandboxMode: PreviewBrowserSandboxMode = "browser_sandbox";
   private allowedLoopbackPorts: Set<number> | null = null;
+  private devtoolsPort: number | null = null;
   private currentViewport: { width: number; height: number } = {
     width: HOSTED_BROWSER_VIEWPORT.width,
     height: HOSTED_BROWSER_VIEWPORT.height,
@@ -622,6 +658,7 @@ export class HostedBrowserSession {
     try {
       proxy = await buildProxy({
         getAllowedPorts: () => this.allowedLoopbackPorts,
+        getExcludedPorts: () => (this.devtoolsPort !== null ? new Set([this.devtoolsPort]) : null),
       });
     } catch {
       this.unavailableReason = BROWSER_UNAVAILABLE_MESSAGE;
@@ -724,6 +761,11 @@ export class HostedBrowserSession {
     this.child = child;
     try {
       const browserWs = await waitForDebuggerUrl(child);
+      const parsedBrowserWsPort = Number.parseInt(new URL(browserWs).port, 10);
+      this.devtoolsPort =
+        Number.isInteger(parsedBrowserWsPort) && parsedBrowserWsPort > 0
+          ? parsedBrowserWsPort
+          : null;
       const pageWs = await pageWebSocketUrl(browserWs);
       const primaryTargetId = pageTargetId(pageWs);
       const cdp = new CdpClient(pageWs);
@@ -733,15 +775,29 @@ export class HostedBrowserSession {
       await cdp.send("Page.enable");
       await cdp.send("Runtime.enable");
       await cdp.send("DOM.enable");
+      const excludedPorts = () =>
+        this.devtoolsPort !== null ? new Set([this.devtoolsPort]) : null;
       cdp.onEvent((method, params) => {
         if (method !== "Fetch.requestPaused") return;
-        continueOrBlockPausedRequest(cdp, params, this.allowedLoopbackPorts);
+        continueOrBlockPausedRequest(
+          cdp,
+          params,
+          this.allowedLoopbackPorts,
+          undefined,
+          excludedPorts()
+        );
       });
       await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
       let attachChain = Promise.resolve();
       browserCdp.onEvent((method, params, sessionId) => {
         if (method === "Fetch.requestPaused") {
-          continueOrBlockPausedRequest(browserCdp, params, this.allowedLoopbackPorts, sessionId);
+          continueOrBlockPausedRequest(
+            browserCdp,
+            params,
+            this.allowedLoopbackPorts,
+            sessionId,
+            excludedPorts()
+          );
           return;
         }
         if (method !== "Target.attachedToTarget") return;
@@ -828,9 +884,10 @@ export class HostedBrowserSession {
   async navigate(url: string): Promise<HostedBrowserStatus> {
     const cdp = this.requireCdp();
     const parsed = confineHostedBrowserUrl(url);
+    const targetPort = hostedBrowserPort(parsed);
     if (
-      this.allowedLoopbackPorts !== null &&
-      !this.allowedLoopbackPorts.has(hostedBrowserPort(parsed))
+      (this.devtoolsPort !== null && targetPort === this.devtoolsPort) ||
+      (this.allowedLoopbackPorts !== null && !this.allowedLoopbackPorts.has(targetPort))
     ) {
       throw new Error(BROWSER_NAVIGATION_REFUSED);
     }
@@ -1147,6 +1204,7 @@ export class HostedBrowserSession {
     }
     this.currentUrl = null;
     this.currentTitle = null;
+    this.devtoolsPort = null;
   }
 }
 

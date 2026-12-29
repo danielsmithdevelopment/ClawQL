@@ -34,9 +34,10 @@ function readJsonSilent<T>(path: string): T | null {
 export function materializeConnectionVaultData(
   orgHome: string,
   env: NodeJS.ProcessEnv = process.env,
-  orgId = "local"
+  orgId = "local",
+  accounts?: Parameters<typeof materializeOrgConnectionSecrets>[3]
 ): Record<string, string> {
-  return materializeOrgConnectionSecrets(orgHome, orgId, env).vault;
+  return materializeOrgConnectionSecrets(orgHome, orgId, env, accounts).vault;
 }
 
 /**

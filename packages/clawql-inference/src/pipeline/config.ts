@@ -1,6 +1,11 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Effect } from "effect";
+import {
+  readJsonObjectFile,
+  shouldUsePostgresJsonState,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { DEFAULT_PIPELINE_CONFIG, type InferencePipelineConfig } from "./types.js";
 
 const FILE_NAME = "pipeline.json";
@@ -16,14 +21,20 @@ function asError(e: unknown): Error {
 
 export function loadPipelineConfigEffect(
   env: NodeJS.ProcessEnv = process.env
-): Effect.Effect<InferencePipelineConfig | null> {
+): Effect.Effect<InferencePipelineConfig | null, Error> {
   return Effect.tryPromise({
     try: async () => {
-      const raw = await readFile(resolvePipelineConfigPath(env), "utf8");
-      return JSON.parse(raw) as InferencePipelineConfig;
+      const path = resolvePipelineConfigPath(env);
+      try {
+        return (await readJsonObjectFile(path, env)) as InferencePipelineConfig | null;
+      } catch (cause) {
+        // A damaged file reads as "not set up". A database failure must not.
+        if (shouldUsePostgresJsonState(path, env)) throw cause;
+        return null;
+      }
     },
     catch: asError,
-  }).pipe(Effect.orElseSucceed(() => null));
+  });
 }
 
 /** Promise façade. */
@@ -40,8 +51,7 @@ export function savePipelineConfigEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolvePipelineConfigPath(env);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+      await writeJsonObjectFileAtomic(path, config, { env });
       return path;
     },
     catch: asError,
@@ -54,6 +64,21 @@ export async function savePipelineConfig(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string> {
   return Effect.runPromise(savePipelineConfigEffect(config, env));
+}
+
+/**
+ * Record how a run went. Changes only the run fields, so an operator who edits or
+ * turns off the pipeline during a run is not overruled when it ends.
+ */
+export async function recordPipelineRun(
+  run: Required<Pick<InferencePipelineConfig, "lastRunAt" | "lastRunStatus" | "lastRunDetail">>,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<void> {
+  await updateJsonObject(
+    resolvePipelineConfigPath(env),
+    (current) => ({ ...current, ...run, updatedAt: new Date().toISOString() }),
+    env
+  );
 }
 
 export function buildPipelineConfig(

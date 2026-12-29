@@ -19,7 +19,7 @@
  *   clears ephemeral frames and preview metadata.
  */
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -36,6 +36,11 @@ import {
 } from "clawql-agents";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  breakAuditLog,
+  stateRowsContaining,
+} from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   HOSTED_EXECUTION_BLOCKED_CODE,
@@ -234,12 +239,10 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
     "CLAWQL_MANAGED_MULTI_TENANT",
     "CLAWQL_CONNECTION_SECRETS_KEY",
     "CLAWQL_CONSOLE_ORIGIN",
-    "CLAWQL_STATE_DATABASE_URL",
   ] as const;
 
   beforeEach(async () => {
     for (const k of envKeys) prevEnv[k] = process.env[k];
-    delete process.env.CLAWQL_STATE_DATABASE_URL;
     resetManagedRateLimitBucketsForTests();
     resetEphemeralPreviewFramesForTests();
     stub = await startSupabaseStub();
@@ -728,6 +731,7 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
       // 5. CRITICAL PRIVACY INVARIANT: ZERO preview frame bytes persisted anywhere under server CLAWQL_HOME!
       const allDiskFiles = await readAllFilesUnder(home);
       expect(allDiskFiles.some((text) => text.includes(UNIQUE_FRAME_MARKER))).toBe(false);
+      expect(await stateRowsContaining(UNIQUE_FRAME_MARKER)).toEqual([]);
 
       // 6. Forward click, type, scroll, and resize over T08 channel
       const clickRes = await POST(
@@ -1236,10 +1240,11 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
     const sessionId = await setupBoundSession({ runner });
     const { POST } = await import("./route");
 
-    // Break audit-chain.jsonl by placing a directory at its path.
-    const auditChainPath = join(home, "orgs", ORG_A, "Dashboard", "audit-chain.jsonl");
-    await rm(auditChainPath, { recursive: true, force: true });
-    await mkdir(auditChainPath, { recursive: true });
+    const auditLog = {
+      path: join(home, "orgs", ORG_A, "Dashboard", "audit-chain.jsonl"),
+      orgId: ORG_A,
+    };
+    const repairAuditLog = await breakAuditLog(auditLog);
 
     const decideRes = await POST(
       makeReq("tok-owner", {
@@ -1258,8 +1263,8 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
     );
     expect(stateAfterFailedDecide).toBeNull();
 
-    // Restore audit-chain.jsonl, record allow-once, then break it before start!
-    await rm(auditChainPath, { recursive: true, force: true });
+    // Repair the audit log, record allow-once, then break it before start!
+    await repairAuditLog();
     const okDecide = await POST(
       makeReq("tok-owner", {
         method: "POST",
@@ -1273,8 +1278,7 @@ describe("T42d hosted Preview Browser over runner channel (wire)", () => {
     );
     expect(okDecide.status).toBe(200);
 
-    await rm(auditChainPath, { recursive: true, force: true });
-    await mkdir(auditChainPath, { recursive: true });
+    await breakAuditLog(auditLog);
 
     const failedStart = await POST(
       makeReq("tok-owner", {

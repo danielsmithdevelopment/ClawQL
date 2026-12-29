@@ -1,7 +1,11 @@
-import { generateApiToken } from "./auth.js";
 import type { GatewayEnv } from "./env.js";
 import { appendAudit } from "./audit.js";
-import { forwardCheckoutSessionToCpc } from "./cpc-provision-forward.js";
+import {
+  checkoutAsksForOrg,
+  forwardCheckoutSessionToCpc,
+  safeReason,
+} from "./cpc-provision-forward.js";
+import { claimDelivery, settleDelivery } from "./stripe-deliveries.js";
 import { tierFromStripePlan, upsertTenant, getTenantByStripeCustomer } from "./tenants.js";
 
 export type StripeEventLike = {
@@ -84,19 +88,111 @@ function meta(obj: Record<string, unknown>): Record<string, string> {
 export type ProvisionResult = {
   handled: boolean;
   tenantId?: string;
-  apiToken?: string;
   eventType: string;
   eventId: string;
-  /** Present when CLAWQL_CPC_PROVISION_URL was used. */
-  cpcForwarded?: boolean;
-  cpcForwardOk?: boolean;
-  cpcForwardStatus?: number;
 };
+
+/** A delivery that must be retried. `code` is safe to show to Stripe; `message` is for operators. */
+export class StripeDeliveryError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly mayStillRun = false
+  ) {
+    super(message);
+    this.name = "StripeDeliveryError";
+  }
+}
+
+const HANDLED_EVENTS = new Set([
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "checkout.session.completed",
+  "invoice.paid",
+]);
+
+/** Stripe can send two events for one checkout, so a checkout is claimed by its own id. */
+function deliveryKey(event: StripeEventLike): string {
+  const checkoutId =
+    event.type === "checkout.session.completed" ? String(event.data?.object?.id ?? "") : "";
+  return checkoutId ? `checkout:${checkoutId}` : event.id;
+}
+
+export type StripeReply = { status: number; body: Record<string, unknown> };
+
+/**
+ * Apply one verified Stripe event and say what to answer.
+ *
+ * Any answer that is not 2xx makes Stripe send the event again, so a failure is never
+ * answered with 200. Stripe also keeps every answer, so none may contain a token or an
+ * internal error message.
+ */
+export async function receiveStripeEvent(
+  env: GatewayEnv,
+  event: StripeEventLike,
+  correlationId: string
+): Promise<StripeReply> {
+  const base = { eventType: event.type, eventId: event.id };
+  if (!HANDLED_EVENTS.has(event.type)) {
+    return { status: 200, body: { received: true, handled: false, ...base } };
+  }
+
+  const db = env.CLAWQL_TENANTS;
+  const key = deliveryKey(event);
+  let attempt = 0;
+  try {
+    if (!db) throw new StripeDeliveryError("not_configured", "D1 tenants binding is missing");
+    const claim = await claimDelivery(db, { key, eventId: event.id, eventType: event.type });
+    if (claim.state === "already_done") {
+      return { status: 200, body: { received: true, handled: true, duplicate: true, ...base } };
+    }
+    if (claim.state === "in_progress") {
+      return { status: 409, body: { received: false, error: "already_in_progress", ...base } };
+    }
+    attempt = claim.attempt;
+    const result = await processStripeEventForTenants(env, event, correlationId);
+    await settleDelivery(db, key, attempt, { status: "done" });
+    return {
+      status: 200,
+      body: { received: true, handled: result.handled, tenantId: result.tenantId, ...base },
+    };
+  } catch (cause) {
+    const code = cause instanceof StripeDeliveryError ? cause.code : "internal_error";
+    const reason = safeReason(cause instanceof Error ? cause.message : cause);
+    console.error(
+      JSON.stringify({
+        msg: "stripe_delivery_failed",
+        ...base,
+        correlationId,
+        attempt,
+        code,
+        reason,
+      })
+    );
+    if (db && attempt > 0) {
+      await settleDelivery(db, key, attempt, {
+        status: "failed",
+        reason: `${code}: ${reason}`,
+        mayStillRun: cause instanceof StripeDeliveryError && cause.mayStillRun,
+      }).catch((error: unknown) => {
+        console.error(
+          JSON.stringify({
+            msg: "stripe_delivery_not_recorded",
+            ...base,
+            correlationId,
+            reason: safeReason(error instanceof Error ? error.message : error),
+          })
+        );
+      });
+    }
+    return { status: 500, body: { received: false, error: code, ...base } };
+  }
+}
 
 /**
  * Stripe → D1 tenant provisioning for Phase 1.
  * Creates/updates tenants on subscription created / trialing / invoice paid.
- * Returns a one-time apiToken only when a new token is minted (caller should deliver out-of-band).
+ * No edge API token is made here: a webhook has nobody to give it to.
  */
 export async function processStripeEventForTenants(
   env: GatewayEnv,
@@ -121,9 +217,10 @@ export async function processStripeEventForTenants(
         (Array.isArray(obj.items)
           ? ""
           : String(
-              (obj.items as { data?: Array<{ price?: { nickname?: string; id?: string } }> })?.data?.[0]
-                ?.price?.nickname ??
-                (obj.items as { data?: Array<{ price?: { id?: string } }> })?.data?.[0]?.price?.id ??
+              (obj.items as { data?: Array<{ price?: { nickname?: string; id?: string } }> })
+                ?.data?.[0]?.price?.nickname ??
+                (obj.items as { data?: Array<{ price?: { id?: string } }> })?.data?.[0]?.price
+                  ?.id ??
                 ""
             ));
       const tier =
@@ -136,15 +233,11 @@ export async function processStripeEventForTenants(
       let existing = customerId
         ? await getTenantByStripeCustomer(env.CLAWQL_TENANTS, customerId)
         : null;
-      const mintToken = !existing?.api_token_hash;
-      const apiToken = mintToken ? generateApiToken() : undefined;
-
       const trialEnd = obj.trial_end ? new Date(Number(obj.trial_end) * 1000).toISOString() : null;
 
       await upsertTenant(env.CLAWQL_TENANTS, {
         tenantId: existing?.tenant_id ?? tenantId,
         tier,
-        apiToken,
         stripeCustomerId: customerId || null,
         stripeSubscriptionId: subId || null,
         expiresAt: tier === "trial" ? trialEnd : null,
@@ -163,7 +256,6 @@ export async function processStripeEventForTenants(
       return {
         handled: true,
         tenantId: existing?.tenant_id ?? tenantId,
-        apiToken,
         eventType: event.type,
         eventId: event.id,
       };
@@ -186,28 +278,18 @@ export async function processStripeEventForTenants(
       const existing = customerId
         ? await getTenantByStripeCustomer(env.CLAWQL_TENANTS, customerId)
         : null;
-      const mintToken = !existing?.api_token_hash;
-      const apiToken = mintToken ? generateApiToken() : undefined;
       const resolvedTenantId = existing?.tenant_id ?? tenantId;
 
       await upsertTenant(env.CLAWQL_TENANTS, {
         tenantId: resolvedTenantId,
         tier,
-        apiToken,
         stripeCustomerId: customerId || null,
         featureFlags: { stripe: true, unlimited_mcp_executions: true },
       });
 
+      const wantsOrg = checkoutAsksForOrg(metadata);
       const cpc = await forwardCheckoutSessionToCpc(env, obj, { correlationId });
-      if (cpc.forwarded && !cpc.ok) {
-        await appendAudit(env.CLAWQL_TENANTS, {
-          correlationId,
-          tenantId: resolvedTenantId,
-          eventKind: "STRIPE_CHECKOUT_CPC_FORWARD_FAILED",
-          summary: `CPC provision forward failed status=${cpc.status}`,
-          payload: { status: cpc.status, body: cpc.bodyText.slice(0, 500) },
-        });
-      } else if (cpc.forwarded) {
+      if (cpc.forwarded && cpc.ok) {
         await appendAudit(env.CLAWQL_TENANTS, {
           correlationId,
           tenantId: resolvedTenantId,
@@ -215,6 +297,20 @@ export async function processStripeEventForTenants(
           summary: `CPC provision forward ok status=${cpc.status}`,
           payload: { status: cpc.status },
         });
+      } else if (wantsOrg || (cpc.forwarded && cpc.status !== 422)) {
+        // 422 without organization metadata is Node saying "not an organization checkout".
+        await appendAudit(env.CLAWQL_TENANTS, {
+          correlationId,
+          tenantId: resolvedTenantId,
+          eventKind: "STRIPE_CHECKOUT_CPC_FORWARD_FAILED",
+          summary: `Organization not created: ${cpc.reason}`,
+          payload: { event_id: event.id, status: cpc.forwarded ? cpc.status : null },
+        });
+        throw new StripeDeliveryError(
+          "organization_not_created",
+          cpc.forwarded ? `Node answered ${cpc.status || "nothing"}: ${cpc.reason}` : cpc.reason,
+          cpc.forwarded && cpc.status === 0
+        );
       }
 
       await appendAudit(env.CLAWQL_TENANTS, {
@@ -231,12 +327,8 @@ export async function processStripeEventForTenants(
       return {
         handled: true,
         tenantId: resolvedTenantId,
-        apiToken,
         eventType: event.type,
         eventId: event.id,
-        cpcForwarded: cpc.forwarded,
-        cpcForwardOk: cpc.forwarded ? cpc.ok : undefined,
-        cpcForwardStatus: cpc.forwarded ? cpc.status : undefined,
       };
     }
     case "invoice.paid": {

@@ -216,7 +216,7 @@ function noteRequiresLocalOnlyThread(note: PreparedNote, policy: DocumentDataPol
 }
 
 function containsClosingNotesMarker(text: string): boolean {
-  return /<\/notes-/i.test(text);
+  return /<\s*\/\s*notes-/i.test(text);
 }
 
 function formatTurnContextBlock(notes: readonly PreparedNote[]): string {
@@ -439,6 +439,7 @@ export const buildTurnContextEffect = (
               vault,
               sessionId,
               notes: allowed.map((n) => ({ markdown: n.markdown })),
+              env: input.env,
             }),
           catch: () => new Error("private_thread_mark_failed"),
         }).pipe(Effect.result);

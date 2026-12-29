@@ -2016,7 +2016,6 @@ export function registerPushDeviceEffect(input: {
     const config = yield* loadMobileConfigEffect();
     const device: PushDevice = {
       id: `push_${input.platform}_${input.token.slice(-12)}`,
-      token: input.token,
       platform: input.platform,
       label: input.label,
       registeredAtMs: Date.now(),
@@ -2048,7 +2047,7 @@ export function registerPushDeviceEffect(input: {
     }
     yield* Ref.update(stateRef, (s) => ({
       ...s,
-      pushDevices: [device, ...s.pushDevices.filter((d) => d.token !== device.token)],
+      pushDevices: [device, ...s.pushDevices.filter((d) => d.id !== device.id)],
     }));
     return device;
   });

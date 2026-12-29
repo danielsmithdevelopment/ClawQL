@@ -46,6 +46,7 @@ export async function GET(req: Request) {
       token,
       ack: ack != null && Number.isFinite(ack) ? ack : null,
       wipedCommandId,
+      signal: req.signal,
     })
   );
   if (exit._tag === "Failure") {

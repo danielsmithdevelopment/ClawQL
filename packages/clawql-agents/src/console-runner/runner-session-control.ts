@@ -863,6 +863,13 @@ export async function handleRunnerControlInvoke(
         if (!options?.preview) {
           return controlErrorResult(requestId, "Preview browser is not enabled on this runner.");
         }
+        const expectedCommandHash = command.expectedCommandHash?.trim() ?? "";
+        if (!expectedCommandHash) {
+          return controlErrorResult(
+            requestId,
+            "command_hash_required: expectedCommandHash is required to start the dev server."
+          );
+        }
         return buildSuccessResult(
           requestId,
           await options.preview.startDevServer({
@@ -870,7 +877,7 @@ export async function handleRunnerControlInvoke(
             sessionId: session.sessionId,
             workspaceRoot: session.workspaceRoot,
             command: command.command,
-            expectedCommandHash: command.expectedCommandHash,
+            expectedCommandHash,
           }),
           meta
         );

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { AddressInfo } from "node:net";
 
 import { Effect } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MOCK_MANAGED_SESSION } from "@/lib/managed/session";
 import { resolveAgentChatModelSecretsEffect } from "@/lib/managed/live/agent-chat-model-secrets";
@@ -124,6 +124,13 @@ describe("secrets manager Connect import", () => {
   let fake: FakeConnect | undefined;
   const prevHome = process.env.CLAWQL_HOME;
   const prevMt = process.env.CLAWQL_MANAGED_MULTI_TENANT;
+  const prevOrg = process.env.CLAWQL_MANAGED_ORG_ID;
+
+  // The fake server listens on 127.0.0.1. A deployment bound to one company may use such an
+  // address. A shared console may not: see t36-hosted-addresses.test.ts.
+  beforeEach(() => {
+    process.env.CLAWQL_MANAGED_ORG_ID = "org_secrets_deploy";
+  });
 
   afterEach(async () => {
     if (fake) await fake.close();
@@ -134,6 +141,8 @@ describe("secrets manager Connect import", () => {
     else process.env.CLAWQL_HOME = prevHome;
     if (prevMt === undefined) delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
     else process.env.CLAWQL_MANAGED_MULTI_TENANT = prevMt;
+    if (prevOrg === undefined) delete process.env.CLAWQL_MANAGED_ORG_ID;
+    else process.env.CLAWQL_MANAGED_ORG_ID = prevOrg;
   });
 
   function envFor(orgHomeRoot: string): NodeJS.ProcessEnv {

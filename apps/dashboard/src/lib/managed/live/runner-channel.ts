@@ -856,25 +856,27 @@ export const enqueueRunnerCommandsEffect = (input: {
     if (input.envelopes.length === 0) return [];
     const env = input.env ?? process.env;
     yield* expireRunnerCommandsEffect(input);
-    const sessionId = input.envelopes[0]!.sessionId;
-    const session = yield* getAgentChatSessionEffect({
-      id: sessionId,
-      orgId: input.orgId,
-      env: input.env,
-      includeDeleted: true,
-    }).pipe(
-      Effect.mapError(
-        () =>
-          new RunnerChannelError({
-            status: 503,
-            body: { error: "The channel is temporarily unavailable" },
-          })
-      )
-    );
-    if (!session || session.runnerId !== input.runnerId) {
-      return yield* Effect.fail(
-        new RunnerChannelError({ status: 403, body: { error: "Forbidden" } })
+    const uniqueSessionIds = new Set(input.envelopes.map((env) => env.sessionId));
+    for (const sessionId of uniqueSessionIds) {
+      const session = yield* getAgentChatSessionEffect({
+        id: sessionId,
+        orgId: input.orgId,
+        env: input.env,
+        includeDeleted: true,
+      }).pipe(
+        Effect.mapError(
+          () =>
+            new RunnerChannelError({
+              status: 503,
+              body: { error: "The channel is temporarily unavailable" },
+            })
+        )
       );
+      if (!session || session.runnerId !== input.runnerId) {
+        return yield* Effect.fail(
+          new RunnerChannelError({ status: 403, body: { error: "Forbidden" } })
+        );
+      }
     }
     const path = yield* channelPathEffect({ ...input, file: "commands.json" });
     const now = input.now ?? new Date();
@@ -1515,6 +1517,11 @@ export const waitForRunnerCommandsEffect = (input: {
   readonly wipedCommandId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly waitMs?: number;
+  /**
+   * The request's abort signal. A computer that stopped mid-poll must not be marked
+   * as seen when the poll ends, or it stays "online" for the poll plus the online window.
+   */
+  readonly signal?: AbortSignal;
   /** Test hook: observe each poll interval chosen (50 ms with open terminal vs 300 ms idle). */
   readonly onPollDelay?: (delayMs: number) => void;
 }): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
@@ -1563,6 +1570,8 @@ export const waitForRunnerCommandsEffect = (input: {
       };
 
       while (true) {
+        // Unacknowledged commands stay queued, so the next poll still gets them.
+        if (input.signal?.aborted) return [];
         const nowMs = Date.now();
         if (!auth || nowMs - lastAuthAt >= RUNNER_POLL_REAUTH_INTERVAL_MS) {
           const authExit = await Effect.runPromiseExit(

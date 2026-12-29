@@ -1,9 +1,19 @@
 import { NextResponse } from 'next/server'
 
 import { createChatThread, getChatVaultInfo, importChatThreadsFromLocal, listChatThreads } from '@/lib/chat-vault-store.server'
+import { isManagedConsole } from '@/lib/console-surface'
 import { requireManagedApiSession } from "@/lib/api-auth";
 
+function refuseManaged(): NextResponse | null {
+  if (isManagedConsole()) {
+    return NextResponse.json({ error: 'Not available in managed console' }, { status: 404 })
+  }
+  return null
+}
+
 export async function GET(req: Request) {
+  const denied = refuseManaged()
+  if (denied) return denied
   const auth = await requireManagedApiSession(req);
   if (!auth.ok) return auth.response;
 
@@ -23,6 +33,8 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const denied = refuseManaged()
+  if (denied) return denied
   const auth = await requireManagedApiSession(req);
   if (!auth.ok) return auth.response;
 
@@ -45,6 +57,8 @@ export async function POST(req: Request) {
 
 /** One-time import from browser localStorage → vault files. */
 export async function PUT(req: Request) {
+  const denied = refuseManaged()
+  if (denied) return denied
   const auth = await requireManagedApiSession(req);
   if (!auth.ok) return auth.response;
 

@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   assertProjectFolderAllowed,
+  assertProjectIsGitRepository,
   clearRunnerCheckpoints,
   clearRunnerCredentials,
   newProjectId,
@@ -235,6 +236,7 @@ export async function runRunnerCli(input: {
       }
       try {
         const real = assertProjectFolderAllowed(folder, env);
+        assertProjectIsGitRepository(real);
         const id = newProjectId();
         writeRunnerProjects([...projects, { id, folder: real }], env);
         console.log(`${id}  ${projectDisplayName(real)}`);

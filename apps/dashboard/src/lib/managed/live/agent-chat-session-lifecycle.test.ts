@@ -1,9 +1,14 @@
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import {
+  damageState,
+  hasState,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   AGENT_CHAT_DELETED_SESSION_RETENTION_MS,
@@ -166,7 +171,7 @@ describe("assertCanMutateAgentChatSession", () => {
       // Corrupt Dashboard/agent-chat-private-threads.json -> must fail closed for all threads in one read.
       const dashDir = join(home, "orgs", "org_corrupt", "Dashboard");
       await mkdir(dashDir, { recursive: true });
-      await writeFile(join(dashDir, "agent-chat-private-threads.json"), "{not-valid-json", "utf8");
+      await damageState(join(dashDir, "agent-chat-private-threads.json"), env, "{not-valid-json");
 
       const corruptFiltered = await Effect.runPromise(
         filterAgentChatSessionsForActorEffect({
@@ -296,14 +301,10 @@ describe("assertCanMutateAgentChatSession", () => {
         })
       );
 
-      await expect(
-        access(join(home, "orgs", orgId, "Dashboard", "agent-chat-partials", `${freshSession.id}.json`))
-      ).rejects.toThrow();
-      await expect(
-        access(
-          join(home, "orgs", orgId, "Dashboard", "agent-chat-cloud-turn", `${freshSession.id}.json`)
-        )
-      ).rejects.toThrow();
+      for (const folder of ["agent-chat-partials", "agent-chat-cloud-turn"]) {
+        const path = join(home, "orgs", orgId, "Dashboard", folder, `${freshSession.id}.json`);
+        expect(await hasState(path, env)).toBe(false);
+      }
       await expect(
         access(join(home, "orgs", orgId, "Dashboard", "agent-checkpoints", freshSession.id))
       ).rejects.toThrow();

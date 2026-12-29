@@ -575,6 +575,7 @@ export async function runCloudClient(options: CloudClientOptions): Promise<void>
     }
   } finally {
     core.closeAllTerminals("Computer disconnected.");
+    await core.closeAllAgents();
     await core.closeAllPreviews("Computer disconnected.").catch(() => undefined);
   }
 }

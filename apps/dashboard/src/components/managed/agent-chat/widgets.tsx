@@ -71,6 +71,77 @@ import type {
 } from "@/lib/managed/client";
 import { cn } from "@/lib/utils";
 
+function TextWithLinks({ text }: { text: string }) {
+  return text.split(/(https:\/\/[^\s<>"']+)/).map((part, index) =>
+    index % 2 === 1 ? (
+      <a
+        key={index}
+        href={part}
+        target="_blank"
+        rel="noreferrer"
+        className="text-sky-700 underline-offset-2 hover:underline"
+      >
+        {part}
+      </a>
+    ) : (
+      part
+    )
+  );
+}
+
+type PullRequestApproval = {
+  readonly repository: string;
+  readonly branch: string;
+  readonly base: string;
+  readonly title: string;
+  readonly body: string;
+  readonly files: readonly string[];
+};
+
+function parsePullRequestApproval(raw: string | null | undefined): PullRequestApproval | null {
+  if (!raw) return null;
+  try {
+    const args = JSON.parse(raw) as Partial<PullRequestApproval> & { kind?: string };
+    if (args.kind !== "open_pull_request") return null;
+    return {
+      repository: args.repository ?? "",
+      branch: args.branch ?? "",
+      base: args.base ?? "",
+      title: args.title ?? "",
+      body: args.body ?? "",
+      files: args.files ?? [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Everything a person approves when a thread asks to push and open a pull request. */
+export function PullRequestApprovalDetails({ argumentsJson }: { argumentsJson?: string | null }) {
+  const approval = parsePullRequestApproval(argumentsJson);
+  if (!approval) return null;
+  const rows: readonly (readonly [string, string])[] = [
+    ["Repository", approval.repository],
+    ["Branch", `${approval.branch} → ${approval.base}`],
+    ["Title", approval.title],
+    ["Text", approval.body || "(empty)"],
+    [`Files (${approval.files.length})`, approval.files.join("\n")],
+  ];
+  return (
+    <dl
+      className="mt-2 grid max-h-64 grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 overflow-y-auto text-xs"
+      data-testid="agent-chat-pr-approval"
+    >
+      {rows.map(([label, value]) => (
+        <div key={label} className="contents">
+          <dt className="font-medium">{label}</dt>
+          <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export const ThreadMessage = memo(function ThreadMessage({
   message,
   agentLabel,
@@ -102,7 +173,7 @@ export const ThreadMessage = memo(function ThreadMessage({
         <MessageContent>
           <Bubble variant="outline">
             <BubbleContent className="whitespace-pre-wrap text-muted-foreground break-words [overflow-wrap:anywhere]">
-              {message.text}
+              <TextWithLinks text={message.text} />
             </BubbleContent>
           </Bubble>
         </MessageContent>

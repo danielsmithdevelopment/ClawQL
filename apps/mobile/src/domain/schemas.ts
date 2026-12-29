@@ -312,10 +312,9 @@ export const DevicePrefs = Schema.Struct({
 });
 export type DevicePrefs = Schema.Schema.Type<typeof DevicePrefs>;
 
-/** Registered Expo / APNs / FCM push endpoint for this phone. */
+/** Registered push endpoint. The console never returns the push token, so the app does not hold it. */
 export const PushDevice = Schema.Struct({
   id: Schema.String,
-  token: Schema.String,
   platform: Schema.Literals(["ios", "android", "web"]),
   label: Schema.String,
   registeredAtMs: Schema.Number,

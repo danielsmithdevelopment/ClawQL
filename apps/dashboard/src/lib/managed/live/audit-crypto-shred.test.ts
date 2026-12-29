@@ -10,7 +10,7 @@
  * - ALL 7 REQUIRED TESTS (1..7) from Daniel's Dec 26 Approved Audit Log Decision
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -43,6 +43,12 @@ import { PaymentAuditService, StripeBillingService, runPaymentsEffect } from "cl
 import { SupabaseAuthService } from "clawql-supabase";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  readAuditLogText,
+  rewriteAuditLog,
+  stateRowsContaining,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 import { recordPasskeyEnrollmentEffect } from "@/lib/managed/approve-webauthn";
@@ -440,7 +446,6 @@ describe("T35-5 Per-Company Crypto-Shredded Append-Only Audit Log", () => {
     };
     try {
       const chainPath = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId, env }));
-      await mkdir(join(chainPath, ".."), { recursive: true });
       const legacy = sealHashChainRecord(
         {
           id: "aud_legacy_1",
@@ -455,7 +460,7 @@ describe("T35-5 Per-Company Crypto-Shredded Append-Only Audit Log", () => {
         1,
         HASH_CHAIN_GENESIS
       );
-      await writeFile(chainPath, `${JSON.stringify(legacy)}\n`, "utf8");
+      await rewriteAuditLog({ path: chainPath, orgId, env }, `${JSON.stringify(legacy)}\n`);
 
       await Effect.runPromise(
         appendManagedAuditChainEntryEffect({
@@ -645,6 +650,8 @@ describe("T35-5 Per-Company Crypto-Shredded Append-Only Audit Log", () => {
       // Take a pre-deletion backup of disk + Vault (for Required Test 6!).
       const vaultPreDeleteBackup = vault.snapshot();
       await cp(home, join(backupDir, "home-backup"), { recursive: true });
+      const chainPath = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId, env }));
+      const backedUpChainText = await readAuditLogText({ path: chainPath, orgId, env });
 
       // Delete the organization via AccountDeletionService (exact deletion order!).
       const deleted = await runPaymentsEffect(
@@ -674,6 +681,10 @@ describe("T35-5 Per-Company Crypto-Shredded Append-Only Audit Log", () => {
         uploadedFilename,
       ]);
       expect(paymentsHits).toEqual([]);
+      for (const needle of [personName, personEmail, uploadedFilename]) {
+        const rows = await stateRowsContaining(needle, env);
+        expect(rows.filter((path) => /^(orgs|Payments)\//.test(path))).toEqual([]);
+      }
 
       // Confirm final entry is `org.delete_complete` and decrypted view shows cryptoShredded!
       const rawAfterDelete = await Effect.runPromise(
@@ -695,19 +706,21 @@ describe("T35-5 Per-Company Crypto-Shredded Append-Only Audit Log", () => {
       expect(verified.entries).toBe(rawAfterDelete.length);
 
       // REQUIRED TEST 3: Tampering with ANY encrypted entry breaks verification!
-      const chainPath = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId, env }));
-      const originalChainText = await readFile(chainPath, "utf8");
+      const originalChainText = await readAuditLogText({ path: chainPath, orgId, env });
       const lines = originalChainText.trim().split("\n");
       const firstObj = JSON.parse(lines[0]!) as Record<string, unknown>;
       firstObj.encryptedDetails = {
         ...(firstObj.encryptedDetails as Record<string, unknown>),
         ciphertext: "dGFtcGVyZWRfY2lwaGVydGV4dA==",
       };
-      await writeFile(chainPath, `${[JSON.stringify(firstObj), ...lines.slice(1)].join("\n")}\n`, "utf8");
+      await rewriteAuditLog(
+        { path: chainPath, orgId, env },
+        `${[JSON.stringify(firstObj), ...lines.slice(1)].join("\n")}\n`
+      );
       const tamperResult = await Effect.runPromise(verifyManagedAuditChainEffect({ orgId, env }));
       expect(tamperResult.status).toBe("failed");
       // Restore valid chain file for Test 6.
-      await writeFile(chainPath, originalChainText, "utf8");
+      await rewriteAuditLog({ path: chainPath, orgId, env }, originalChainText);
 
       // REQUIRED TEST 6: Restore old backup (disk + Vault snapshot) containing the deleted company
       // -> applyBackupErasureTombstonesEffect re-destroys Vault key on restore
@@ -737,11 +750,9 @@ describe("T35-5 Per-Company Crypto-Shredded Append-Only Audit Log", () => {
       const restoredChainPath = await Effect.runPromise(
         resolveManagedAuditChainPathEffect({ orgId, env: restoredEnv })
       );
-      await mkdir(join(restoredChainPath, ".."), { recursive: true });
-      await writeFile(
-        restoredChainPath,
-        await readFile(join(backupDir, "home-backup", "orgs", orgId, "Dashboard", "audit-chain.jsonl"), "utf8"),
-        "utf8"
+      await rewriteAuditLog(
+        { path: restoredChainPath, orgId, env: restoredEnv },
+        backedUpChainText
       );
       const restoredVerify = await Effect.runPromise(
         verifyManagedAuditChainEffect({ orgId, env: restoredEnv })
@@ -1354,13 +1365,16 @@ describe("T35-5 Per-Company Crypto-Shredded Append-Only Audit Log", () => {
 
       // Corrupt the second entry's ciphertext while the org's Vault key STILL EXISTS!
       const chainPath = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId, env }));
-      const lines = (await readFile(chainPath, "utf8")).trim().split("\n");
+      const lines = (await readAuditLogText({ path: chainPath, orgId, env })).trim().split("\n");
       const secondObj = JSON.parse(lines[1]!) as Record<string, unknown>;
       secondObj.encryptedDetails = {
         ...(secondObj.encryptedDetails as Record<string, unknown>),
         ciphertext: "Y29ycnVwdGVkX2NpcGhlcnRleHQ=",
       };
-      await writeFile(chainPath, `${lines[0]}\n${JSON.stringify(secondObj)}\n`, "utf8");
+      await rewriteAuditLog(
+        { path: chainPath, orgId, env },
+        `${lines[0]}\n${JSON.stringify(secondObj)}\n`
+      );
 
       const listed = await Effect.runPromise(listManagedAuditEffect({ orgId, env }));
       const badRow = listed.entries.find((e) => e.id === "aud_bad_2");

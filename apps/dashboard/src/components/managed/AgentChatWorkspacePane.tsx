@@ -642,7 +642,7 @@ export function AgentChatWorkspacePane({
           <p className="text-xs text-muted-foreground" data-testid="agent-chat-browser-limits">
             {hostExecution
               ? "Headless Chromium runs on this computer. This pane streams that page and forwards clicks and typing. Discovered local servers for this session are listed below. Starting the org-stored command is an explicit action; a typed URL does not start a server."
-              : "Preview browser runs on your computer with a fresh empty profile and zero cookies from your personal browser. Live frames are never stored on Ontologiql's servers unless you click Capture."}
+              : "Preview browser runs on your computer. It opens a server that is already listening in this thread, and does not start your app. It has a fresh empty profile and zero cookies from your personal browser. Live frames are never stored on Ontologiql's servers unless you click Capture."}
           </p>
           {!session ? (
             <p className="text-sm text-muted-foreground">

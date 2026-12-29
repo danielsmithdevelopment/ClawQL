@@ -211,13 +211,16 @@ export const requestPasskeyRecoveryEffect = (input: {
       try: () => notify(notices, env),
       catch: () => undefined,
     }).pipe(Effect.catch(() => Effect.void));
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.requestedBy,
-      action: "passkey.recovery.request",
-      outcome: `Recovery ${id} pending until ${holdUntil}; ${notices.length} admin notices recorded`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.requestedBy,
+        action: "passkey.recovery.request",
+        outcome: `Recovery ${id} pending until ${holdUntil}; ${notices.length} admin notices recorded`,
+        tone: "warn",
+      },
+      input.env
+    );
     return record;
   });
 
@@ -268,13 +271,16 @@ export const cancelPasskeyRecoveryEffect = (input: {
               "recovery_write_failed"
             ),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.cancelledBy,
-      action: "passkey.recovery.cancel",
-      outcome: `Recovery ${next.id} cancelled; credentials unchanged`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.cancelledBy,
+        action: "passkey.recovery.cancel",
+        outcome: `Recovery ${next.id} cancelled; credentials unchanged`,
+        tone: "ok",
+      },
+      input.env
+    );
     return next;
   });
 
@@ -416,12 +422,15 @@ export const completePasskeyRecoveryEffect = (input: {
             ),
     });
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: "support",
-      action: "passkey.recovery.complete",
-      outcome: `Recovery ${next.id} cleared ${removed} credential rows for the subject`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: "support",
+        action: "passkey.recovery.complete",
+        outcome: `Recovery ${next.id} cleared ${removed} credential rows for the subject`,
+        tone: "warn",
+      },
+      input.env
+    );
     return { request: next, removed };
   });

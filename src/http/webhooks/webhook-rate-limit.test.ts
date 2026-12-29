@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createWebhookRateLimiter,
@@ -7,6 +7,7 @@ import {
   enforceWebhookRateLimitAsync,
   resetWebhookRateLimitBucketsForTests,
   webhookRateLimitBucketCountForTests,
+  webhookRateLimitBucketKeysForTests,
 } from "./webhook-rate-limit.js";
 
 function mockReq(ip = "203.0.113.10"): Request {
@@ -164,5 +165,46 @@ describe("webhook rate limit (file / in-process mode)", () => {
     expect(await invoke("198.51.100.77")).toEqual({ nextCalled: true, statusCode: 200 });
     expect(await invoke("198.51.100.77")).toEqual({ nextCalled: true, statusCode: 200 });
     expect(await invoke("198.51.100.77")).toEqual({ nextCalled: false, statusCode: 429 });
+  });
+
+  it("never keeps the client IP in a bucket key", async () => {
+    const ip = "198.51.100.91";
+    const env: NodeJS.ProcessEnv = { CLAWQL_WEBHOOK_RATE_LIMIT_PER_MIN: "5" };
+    await enforceWebhookRateLimitAsync(mockReq(ip), mockRes().res, { env });
+    enforceWebhookRateLimit(mockReq(ip), mockRes().res);
+    const limiter = createWebhookRateLimiter(env);
+    await new Promise<void>((resolve) => {
+      void limiter(mockReq(ip), mockRes().res, () => resolve());
+    });
+    const keys = webhookRateLimitBucketKeysForTests();
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys.join()).not.toContain(ip);
+  });
+
+  describe("on Postgres without CLAWQL_RATE_LIMIT_HMAC_SECRET", () => {
+    const postgres: NodeJS.ProcessEnv = {
+      NODE_ENV: "production",
+      CLAWQL_STATE_DATABASE_URL: "postgres://user:pass@127.0.0.1:1/none",
+      CLAWQL_STATE_SYSTEM_DATABASE_URL: "postgres://user:pass@127.0.0.1:1/none",
+      CLAWQL_WEBHOOK_RATE_LIMIT_PER_MIN: "1",
+    };
+
+    it("refuses in hosted mode", async () => {
+      await expect(
+        enforceWebhookRateLimitAsync(mockReq(), mockRes().res, {
+          env: { ...postgres, CLAWQL_MANAGED_MULTI_TENANT: "1" },
+        })
+      ).rejects.toThrow(/CLAWQL_RATE_LIMIT_HMAC_SECRET/);
+    });
+
+    it("keeps limiting per process when self-hosted", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const call = () => enforceWebhookRateLimitAsync(mockReq(), mockRes().res, { env: postgres });
+      expect(await call()).toBe(true);
+      expect(await call()).toBe(false);
+      expect(webhookRateLimitBucketKeysForTests().join()).not.toContain("203.0.113.10");
+      expect(warn).toHaveBeenCalledTimes(1);
+      warn.mockRestore();
+    });
   });
 });

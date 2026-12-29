@@ -151,13 +151,16 @@ const freshSignInOrFail = (
         ? Math.floor(Number(maxAgeRaw))
         : ORG_DELETE_FRESH_SIGN_IN_SECONDS;
     if (!recentAuthSatisfied(authTime, maxAge)) {
-      yield* appendManagedAuditRuntimeEffect({
-        orgId: session.orgId,
-        actor: session.displayName || session.email,
-        action: "org.delete",
-        outcome: "Asked to sign in again before the key prompt",
-        tone: "warn",
-      });
+      yield* appendManagedAuditRuntimeEffect(
+        {
+          orgId: session.orgId,
+          actor: session.displayName || session.email,
+          action: "org.delete",
+          outcome: "Asked to sign in again before the key prompt",
+          tone: "warn",
+        },
+        env
+      );
       return yield* Effect.fail(
         new OrgDeleteError(
           "sign in again before deleting the org",
@@ -311,13 +314,16 @@ export const runOrgAccountDeletionEffect = (input: {
         runnerRevoke.status === "ok"
           ? `; runner revoke ok (${runnerRevoke.revoked})`
           : `; runner revoke failed: ${runnerRevoke.detail}`;
-      yield* appendManagedAuditRuntimeEffect({
-        orgId: input.session.orgId,
-        actor: input.session.displayName || input.session.email,
-        action: "org.delete",
-        outcome: `Deletion requested${runnerAudit}`,
-        tone: "warn",
-      });
+      yield* appendManagedAuditRuntimeEffect(
+        {
+          orgId: input.session.orgId,
+          actor: input.session.displayName || input.session.email,
+          action: "org.delete",
+          outcome: `Deletion requested${runnerAudit}`,
+          tone: "warn",
+        },
+        input.env
+      );
       const scheduled = runnersStep.scheduledComputers ?? [];
       const computers = yield* resolveOrgComputerWipeStatusesEffect({
         computers: scheduled,

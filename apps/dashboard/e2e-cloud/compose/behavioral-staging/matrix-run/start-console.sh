@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="${CLAWQL_REPO_ROOT:-$(cd "$(dirname "$0")/../../../../../.." && pwd)}"
+MATRIX_DIR="$(cd "$(dirname "$0")" && pwd)"
 RUNTIME_DIR="${CLAWQL_BEHAVIORAL_RUNTIME:-$ROOT/.behavioral-staging-runtime}"
 HOME_DIR="${CLAWQL_HOME:-$RUNTIME_DIR/clawql-home}"
 mkdir -p "$HOME_DIR/Memory" "$HOME_DIR/orgs/org-a" "$HOME_DIR/orgs/org-b"
@@ -26,7 +27,7 @@ export CLAWQL_MANAGED_DATA_SOURCE=live
 export CLAWQL_MANAGED_MULTI_TENANT=1
 export CLAWQL_CREDITS_ENABLED=1
 export CLAWQL_TEAM_INVITE_TTL_MS="${CLAWQL_TEAM_INVITE_TTL_MS:-60000}"
-export CLAWQL_CONSOLE_ORIGIN=http://127.0.0.1:13040
+export CLAWQL_CONSOLE_ORIGIN=http://localhost:13040
 export CLAWQL_PASSKEY_RP_ID=localhost
 export CLAWQL_RATE_LIMIT_HMAC_SECRET="${CLAWQL_RATE_LIMIT_HMAC_SECRET:-b8e7d6c5a4f39281706e5d4c3b2a1908b8e7d6c5a4f39281706e5d4c3b2a1908}"
 export CLAWQL_PUBLIC_GATEWAY_URL=http://127.0.0.1:18080
@@ -53,7 +54,8 @@ export VAULT_TOKEN=behavioral-staging-root
 export NATS_URL=nats://127.0.0.1:15422
 export CLAWQL_NATS_ALLOW_INSECURE=1
 export STRIPE_SECRET_KEY=sk_test_throwaway
-export STRIPE_API_BASE=http://127.0.0.1:12111
+# The production console refuses STRIPE_API_BASE. The preload is the network stand-in.
+export NODE_OPTIONS="--require $MATRIX_DIR/stripe-mock-preload.cjs"
 export CLAWQL_STRIPE_CUSTOMER_ID=cus_test_org_a
 export STRIPE_WEBHOOK_SECRET=whsec_throwaway
 export CLAWQL_OAUTH_SLACK_CLIENT_ID=staging-slack
@@ -64,6 +66,8 @@ export CLAWQL_OAUTH_GOOGLE_CLIENT_ID=staging-google
 export CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET=staging-google-secret
 export CLAWQL_OAUTH_GOOGLE_AUTH_URL=http://127.0.0.1:18084/authorize
 export CLAWQL_OAUTH_GOOGLE_TOKEN_URL=http://127.0.0.1:18084/token
+export DOCLING_BASE_URL=http://127.0.0.1:18190
+export CLAWQL_PRICE_FILE="$MATRIX_DIR/stripe-prices.staging.json"
 export NEXT_TELEMETRY_DISABLED=1
 unset CLAWQL_E2E_HARNESS || true
 unset CLAWQL_MANAGED_AUTH_MOCK || true

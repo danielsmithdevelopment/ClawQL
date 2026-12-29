@@ -2,6 +2,7 @@ import { Effect } from "effect";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 
+import { extractAccessToken } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { accessTokenLifetimeFromJwt } from "@/lib/managed/access-token-lifetime";
 import {
@@ -10,9 +11,12 @@ import {
   SSO_CODE_VERIFIER_COOKIE,
 } from "@/lib/managed/auth-cookies";
 import { safeNextPath } from "@/lib/managed/auth-paths";
+import { wouldReplaceAnotherPersonEffect } from "@/lib/managed/sign-in-as-someone-else";
+import { ALREADY_SIGNED_IN_AS_SOMEONE_ELSE } from "@/lib/managed/sign-in-link-error";
 import {
   exchangeAuthCodeEffect,
   SupabaseClientError,
+  verifyAccessTokenEffect,
   verifyRecoveryTokenEffect,
 } from "@/lib/managed/supabase-client";
 
@@ -96,6 +100,18 @@ export async function GET(req: Request) {
         )
       );
     }
+  }
+
+  // A `code` works only with the cookie from this browser's own sign-in. A `token_hash` does not.
+  if (result.ok && !code && extractAccessToken(req)) {
+    const { accessToken } = result.tokens;
+    const refused = await Effect.runPromise(
+      verifyAccessTokenEffect({ accessToken }).pipe(
+        Effect.flatMap((user) => wouldReplaceAnotherPersonEffect(req, user.userId)),
+        Effect.catchTag("SupabaseClientError", () => Effect.succeed(true))
+      )
+    );
+    if (refused) result = { ok: false, error: ALREADY_SIGNED_IN_AS_SOMEONE_ELSE };
   }
 
   if (!result.ok) {

@@ -161,7 +161,11 @@ describe("production Helm chart rendered env -> startup + sign-in", () => {
         "--set",
         "dashboard.managed.supabaseAnonKeyExistingSecret.name=prod-console-secrets",
         "--set",
+        "dashboard.managed.supabaseServiceRoleKeyExistingSecret.name=prod-console-secrets",
+        "--set",
         "dashboard.managed.rateLimitHmacSecretExistingSecret.name=prod-console-secrets",
+        "--set",
+        "dashboard.managed.connectionSecretsKeyExistingSecret.name=prod-console-secrets",
         "--set",
         "dashboard.managed.natsExistingSecret.name=prod-console-secrets",
         "--set",
@@ -176,7 +180,9 @@ describe("production Helm chart rendered env -> startup + sign-in", () => {
     const secretFixtureByKey: Record<string, string> = {
       pendingDatabaseUrl: "postgresql://pending:pw@pg.internal:5432/clawql",
       supabaseAnonKey: "prod-stub-anon-key",
+      supabaseServiceRoleKey: "prod-stub-service-role-key",
       rateLimitHmacSecret: "prod-rendered-hmac-secret-9f8e7d6c5b4a39281706f5e4d3c2b1a0",
+      connectionSecretsKey: "c".repeat(64),
       natsUser: "clawql-console",
       natsPass: "nats-prod-pass",
       wormPostgresUrl: "postgresql://worm:pw@pg.internal:5432/clawql",
@@ -195,11 +201,14 @@ describe("production Helm chart rendered env -> startup + sign-in", () => {
       renderedEnv[ref.envName] = value;
     }
 
-    // Confirm dedicated HMAC secret is rendered via secretKeyRef and NO fallback secrets exist.
+    // Confirm the HMAC secret is dedicated: its own secretKeyRef, and no other secret it could fall back to.
     expect(
       secretRefs.some((r) => r.envName === "CLAWQL_RATE_LIMIT_HMAC_SECRET")
     ).toBe(true);
-    expect(renderedEnv.CLAWQL_CONNECTION_SECRETS_KEY).toBeUndefined();
+    expect(renderedEnv.CLAWQL_CONNECTION_SECRETS_KEY).toBe(secretFixtureByKey.connectionSecretsKey);
+    expect(renderedEnv.CLAWQL_RATE_LIMIT_HMAC_SECRET).not.toBe(
+      renderedEnv.CLAWQL_CONNECTION_SECRETS_KEY
+    );
     expect(renderedEnv.CLAWQL_SESSION_SECRET).toBeUndefined();
     expect(renderedEnv.CLAWQL_SUPABASE_JWT_SECRET).toBeUndefined();
     expect(renderedEnv.CLAWQL_MANAGED_MULTI_TENANT).toBe("1");

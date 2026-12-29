@@ -10,11 +10,15 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  plantFile,
+  readDocumentJob,
+} from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
+import {
   enqueueDocumentConversionJobEffect,
   getDocumentJobEffect,
   processNextDocumentJobEffect,
 } from "@/lib/managed/live/document-jobs";
-import { readFile, writeFile } from "node:fs/promises";
 import type { ManagedSession } from "@/lib/managed/session";
 
 const cleanupDirs: string[] = [];
@@ -31,12 +35,14 @@ const testSession: ManagedSession = {
   role: "Org admin",
 };
 
+let activeSession: ManagedSession = testSession;
+
 vi.mock("@/lib/console-surface", () => ({
   isManagedConsole: () => true,
 }));
 
 vi.mock("@/lib/api-auth", () => ({
-  requireManagedOrgSession: async () => ({ ok: true as const, session: testSession }),
+  requireManagedOrgSession: async () => ({ ok: true as const, session: activeSession }),
 }));
 
 vi.mock("@/lib/managed/rate-limit", () => ({
@@ -59,7 +65,6 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
     const prevMt = process.env.CLAWQL_MANAGED_MULTI_TENANT;
     const prevDs = process.env.CLAWQL_MANAGED_DATA_SOURCE;
     const prevDb = process.env.CLAWQL_MEMORY_DB;
-    const prevStateDb = process.env.CLAWQL_STATE_DATABASE_URL;
     const prevBilling = process.env.CLAWQL_HOSTED_BILLING;
 
     process.env.CLAWQL_HOME = home;
@@ -67,7 +72,6 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
     process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
     process.env.CLAWQL_MEMORY_DB = "0";
     process.env.CLAWQL_HOSTED_BILLING = "0";
-    delete process.env.CLAWQL_STATE_DATABASE_URL;
 
     try {
       await createOrg(
@@ -178,8 +182,8 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
         "document-jobs",
         `${privJob.id}.json`
       );
-      const rawPriv = JSON.parse(await readFile(privJobFile, "utf8")) as Record<string, unknown>;
-      await writeFile(
+      const rawPriv = await readDocumentJob<Record<string, unknown>>(privJobFile);
+      await plantFile(
         privJobFile,
         JSON.stringify({
           ...rawPriv,
@@ -192,19 +196,19 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
             completedPages: [{ page: 1, text: secretText, fromScan: true }],
             unreadablePages: [],
           },
-        }),
-        "utf8"
+        })
       );
 
-      // Admin GET /jobs does not leak Bob's private job or page text.
+      // T43 + T36 (F-10): Admin must NEVER list, retry, or cancel another user's private job
+      // (returns 404 and leaks neither filename nor `batchProgress` / page text).
       const adminListRes = await jobsRoute.GET(
         new Request("http://127.0.0.1/api/managed/documents/jobs")
       );
       const adminListText = await adminListRes.text();
       expect(adminListText).not.toContain(secretText);
       expect(adminListText).not.toContain("batchProgress");
+      expect(adminListText).not.toContain("bob-private-scan.pdf");
 
-      // Admin retry response must NEVER contain page text or `batchProgress`.
       const adminRetryRes = await jobsRoute.POST(
         new Request("http://127.0.0.1/api/managed/documents/jobs", {
           method: "POST",
@@ -212,12 +216,12 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
           body: JSON.stringify({ action: "retry", jobId: privJob.id }),
         })
       );
-      expect(adminRetryRes.status).toBe(200);
+      expect(adminRetryRes.status).toBe(404);
       const adminRetryText = await adminRetryRes.text();
       expect(adminRetryText).not.toContain(secretText);
       expect(adminRetryText).not.toContain("batchProgress");
+      expect(adminRetryText).not.toContain("bob-private-scan.pdf");
 
-      // Admin cancel response must NEVER contain page text or `batchProgress`, and storage clears it!
       const adminCancelRes = await jobsRoute.POST(
         new Request("http://127.0.0.1/api/managed/documents/jobs", {
           method: "POST",
@@ -225,10 +229,42 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
           body: JSON.stringify({ action: "cancel", jobId: privJob.id }),
         })
       );
-      expect(adminCancelRes.status).toBe(200);
+      expect(adminCancelRes.status).toBe(404);
       const adminCancelText = await adminCancelRes.text();
       expect(adminCancelText).not.toContain(secretText);
       expect(adminCancelText).not.toContain("batchProgress");
+      expect(adminCancelText).not.toContain("bob-private-scan.pdf");
+
+      // Owner (Bob) CAN retry and cancel their own private job; responses still NEVER leak
+      // page text or `batchProgress`, and cancel clears `batchProgress` in storage!
+      activeSession = bobSession;
+      try {
+        const ownerRetryRes = await jobsRoute.POST(
+          new Request("http://127.0.0.1/api/managed/documents/jobs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "retry", jobId: privJob.id }),
+          })
+        );
+        expect(ownerRetryRes.status).toBe(200);
+        const ownerRetryText = await ownerRetryRes.text();
+        expect(ownerRetryText).not.toContain(secretText);
+        expect(ownerRetryText).not.toContain("batchProgress");
+
+        const ownerCancelRes = await jobsRoute.POST(
+          new Request("http://127.0.0.1/api/managed/documents/jobs", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "cancel", jobId: privJob.id }),
+          })
+        );
+        expect(ownerCancelRes.status).toBe(200);
+        const ownerCancelText = await ownerCancelRes.text();
+        expect(ownerCancelText).not.toContain(secretText);
+        expect(ownerCancelText).not.toContain("batchProgress");
+      } finally {
+        activeSession = testSession;
+      }
 
       const storedAfterCancel = await Effect.runPromise(
         getDocumentJobEffect({ orgId: testSession.orgId, jobId: privJob.id, env: process.env })
@@ -246,8 +282,6 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
       else process.env.CLAWQL_MEMORY_DB = prevDb;
       if (prevBilling === undefined) delete process.env.CLAWQL_HOSTED_BILLING;
       else process.env.CLAWQL_HOSTED_BILLING = prevBilling;
-      if (prevStateDb === undefined) delete process.env.CLAWQL_STATE_DATABASE_URL;
-      else process.env.CLAWQL_STATE_DATABASE_URL = prevStateDb;
     }
   });
 });

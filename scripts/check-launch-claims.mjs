@@ -19,6 +19,13 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  compareWithKnown,
+  KNOWN_ISSUES_PATH,
+  loadKnownIssues,
+} from "./docs-checks/known-issues.mjs";
+import { LIMIT_CLAIMS } from "./launch-claims-limits.mjs";
+
 const defaultRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 const REQUIRED_DRAFTS = [
@@ -127,11 +134,53 @@ function parseCoveragePaths(text) {
   return paths;
 }
 
-function proofPath(proof) {
-  const cleaned = proof.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").trim();
-  if (!cleaned || cleaned === "—" || cleaned.startsWith("none")) return null;
-  const token = cleaned.split(/\s+/)[0].replace(/[.,;]$/, "");
-  return token;
+const LIMITS_TEST = "scripts/launch-claims-limits.test.mjs";
+
+const PROOF_FILE_RE = /\.(?:[cm]?[jt]sx?|sh|py|rs|go|tla|json|csv)$/;
+
+/** Files that state or index claims. They cannot also prove them. */
+const STATES_CLAIMS = [
+  { re: /^README\.md$|\.mdx?$/, why: "is a page or document" },
+  { re: /^docs\/(?!benchmarks\/|examples\/)/, why: "is documentation" },
+  { re: /^apps\/docs-astro\/(?:src\/content|public)\//, why: "is a published docs page" },
+  {
+    re: /^apps\/www\/(?:public|src\/(?:app|lib|components\/sections))\/(?!.*\.test\.)/,
+    why: "is website page content",
+  },
+  { re: /^scripts\/(?:check-[^/]+|launch-claims-limits)\.mjs$/, why: "is a checker script" },
+];
+
+/** Returns the reasons that a claim's Proof cell is not acceptable. */
+function proofProblems(row, root) {
+  const paths = row.proof
+    .split(/[\s,;]+/)
+    .filter((token) => token.includes("/") || /\.\w+$/.test(token));
+  if (row.status === "unproven-hold") {
+    return row.proof === "not proven"
+      ? []
+      : ['an unproven-hold claim must have the proof "not proven"'];
+  }
+  if (paths.length === 0)
+    return [`a ${row.status} claim must name a test, code or measurement file`];
+  return paths.flatMap((path) => {
+    if (path === row.surface) return [`it uses its own page as proof: ${path}`];
+    if (!existsSync(join(root, path)) || !statSync(join(root, path)).isFile()) {
+      return [`the proof file does not exist: ${path}`];
+    }
+    if (path === LIMITS_TEST) {
+      // This test reads the page text. It can keep a stated limit in place, not prove a feature.
+      if (row.status === "proven")
+        return [`${path} only reads the page, so it cannot prove a claim`];
+      return LIMIT_CLAIMS.some(({ id }) => id === row.id)
+        ? []
+        : [`${path} does not check ${row.id}`];
+    }
+    const states = STATES_CLAIMS.find(({ re }) => re.test(path));
+    if (states) return [`the proof ${states.why}, not a test, code or measurement: ${path}`];
+    return PROOF_FILE_RE.test(path)
+      ? []
+      : [`the proof is not a test, code or measurement: ${path}`];
+  });
 }
 
 function scanUptime(root) {
@@ -194,17 +243,23 @@ function check(root) {
         `${row.id}: status must be proven, accurate-limit, unproven-hold, or not-published`
       );
     }
-    if (row.status === "proven" || row.status === "accurate-limit") {
-      const p = proofPath(row.proof);
-      if (!p) {
-        errors.push(`${row.id}: ${row.status} claims need a proof path`);
-      } else if (!existsSync(join(root, p))) {
-        errors.push(`${row.id}: proof path does not exist: ${p}`);
-      }
-    }
+    for (const problem of proofProblems(row, root)) errors.push(`${row.id}: ${problem}`);
     if (row.status === "unproven-hold" && !/hold|remove|later|T37|Daniel/i.test(row.later)) {
       errors.push(`${row.id}: unproven-hold rows must say what happens later`);
     }
+  }
+
+  if (existsSync(join(root, KNOWN_ISSUES_PATH))) {
+    const unproven = rows
+      .filter((row) => row.status === "unproven-hold")
+      .map((row) => ({
+        page: row.surface,
+        subject: row.id,
+        problem: `No test, code or measurement proves: ${row.claim}`,
+      }));
+    errors.push(...compareWithKnown(unproven, loadKnownIssues(root).unprovenClaims).errors);
+  } else {
+    errors.push(`missing required file: ${KNOWN_ISSUES_PATH}`);
   }
 
   const pricing = readFileSync(join(root, "apps/www/src/app/pricing/page.tsx"), "utf8");
@@ -306,10 +361,12 @@ function minimalRepo() {
     .join("\n");
   const claimRows = Array.from({ length: 20 }, (_, i) => {
     const n = i + 1;
-    return `| C${n} | \`README.md\` | claim ${n} | proven | \`README.md\` | keep |`;
+    return `| C${n} | \`README.md\` | claim ${n} | proven | \`src/feature.test.ts\` | keep |`;
   }).join("\n");
   return {
     "README.md": "ClawQL README\n",
+    "src/feature.test.ts": "test\n",
+    [KNOWN_ISSUES_PATH]: JSON.stringify({ unprovenClaims: [] }),
     "apps/www/src/app/page.tsx": "export default function Page() { return null }\n",
     "apps/www/src/app/pricing/page.tsx":
       "Developer: 'None published'\nProfessional: 'Order Form only'\n",
@@ -367,6 +424,32 @@ function selfTest() {
     const missingHits = check(dir);
     if (!missingHits.some((e) => e.includes("does not cover") || e.includes("too few"))) {
       throw new Error("self-test expected incomplete claims list to fail");
+    }
+
+    const withRow = (row) => {
+      const files = minimalRepo();
+      files["docs/launch/claims-list.md"] += `${row}\n`;
+      writeFixture(dir, files);
+      return check(dir);
+    };
+    const badRows = [
+      ["| X1 | `README.md` | c | proven | `README.md` | keep |", "own page as proof"],
+      ["| X2 | `README.md` | c | proven | `src/gone.test.ts` | keep |", "does not exist"],
+      ["| X3 | `README.md` | c | proven | see the code | keep |", "must name a test"],
+      ["| X4 | `README.md` | c | proven | `docs/getting-started/cloud.md` | keep |", "is a page"],
+      ["| X5 | `README.md` | c | proven | `apps/www/src/app/page.tsx` | keep |", "page content"],
+      ["| X6 | `README.md` | c | unproven-hold | not proven | Hold |", "NEW  README.md"],
+    ];
+    for (const [row, expected] of badRows) {
+      if (!withRow(row).some((error) => error.includes(expected))) {
+        throw new Error(`self-test expected "${expected}" for: ${row}`);
+      }
+    }
+    writeFixture(dir, minimalRepo());
+    const stale = [{ pages: ["README.md"], items: ["C1"], problem: "p", fix: "f" }];
+    writeFixture(dir, { [KNOWN_ISSUES_PATH]: JSON.stringify({ unprovenClaims: stale }) });
+    if (!check(dir).some((error) => error.includes("FIXED but still listed"))) {
+      throw new Error("self-test expected a proven claim that is still a known issue to fail");
     }
 
     console.log("check-launch-claims self-test OK");

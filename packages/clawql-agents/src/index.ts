@@ -447,6 +447,7 @@ export {
   runCloudClient,
   acceptSessionWorktreeGitConfig,
   assertProjectFolderAllowed,
+  assertProjectIsGitRepository,
   assertWorktreeMatchesStoredRecord,
   ensureProjectWorktree,
   ensureStandaloneSessionRepo,

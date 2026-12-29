@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "./paths.mjs";
+import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
+import { evid, passIfTools, record, section, tool } from "./matrix-lib.mjs";
+import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 const { chromium } = require("playwright");
@@ -13,25 +14,8 @@ const BASE = "http://localhost:13040";
 const GW = "http://127.0.0.1:18080";
 const ROOT = `${evidenceDir}`;
 const HOME = `${runtimeDir}/clawql-home`;
-const resultsPath = join(ROOT, "_staging/run-results.json");
-const prior = JSON.parse(readFileSync(resultsPath, "utf8"));
-const byId = new Map((prior.results || []).map((r) => [r.id, r]));
 const CHROME = chromeExecutable();
 
-function evid(id, name, body) {
-  const dir = join(ROOT, id.split("-")[0], id);
-  mkdirSync(dir, { recursive: true });
-  const p = join(dir, name);
-  writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body, null, 2));
-  return p;
-}
-function record(id, status, notes, evidence_paths = []) {
-  if (status === true) status = "pass";
-  if (status === false) status = "fail";
-  byId.set(id, { id, status, notes, evidence_paths });
-  evid(id, "result.json", { id, status, notes, evidence_paths, at: new Date().toISOString() });
-  console.log(`${status.toUpperCase()} ${id} ${notes}`);
-}
 
 async function loginCookies(email, password, ua) {
   const res = await fetch(`${BASE}/api/auth/login`, {
@@ -254,48 +238,102 @@ if (original.trim()) {
 record("AUD-04", audPass ? "pass" : "fail", audNotes, [join(ROOT, "AUD/AUD-04/verify.json")]);
 
 // --- DEL-03 / DEL-04 ---
-const plantDir = join(HOME, "orgs/org-a/Memory/export-cap");
-mkdirSync(plantDir, { recursive: true });
-for (let i = 0; i < 5100; i++) writeFileSync(join(plantDir, `f${i}.txt`), "x");
-const over = await api("/org/export", ana);
-record(
-  "DEL-03",
-  over.status === 413 && /hello@clawql.com/.test(over.text),
-  `export over cap ${over.status} ${over.text.slice(0, 220)}`,
-  [evid("DEL-03", "export.json", { status: over.status, body: over.json ?? over.text.slice(0, 300) })],
-);
-rmSync(plantDir, { recursive: true, force: true });
-
-const badJson = join(HOME, "orgs/org-a/Memory/damaged-export.json");
-writeFileSync(badJson, "{not-json");
-const exported = await api("/org/export", ana);
-let del4 = false;
-let del4notes = `export ${exported.status}`;
-if (exported.status === 200) {
-  const zipPath = join(ROOT, "DEL/DEL-04/export.zip");
-  mkdirSync(join(ROOT, "DEL/DEL-04"), { recursive: true });
-  writeFileSync(zipPath, exported.buf);
-  const py = `
-import zipfile, json, sys
-z=zipfile.ZipFile(sys.argv[1])
-names=z.namelist()
-man=None
-for n in names:
-    if n.endswith("export-manifest.json"):
-        man=json.loads(z.read(n))
-print(json.dumps({"names_has_damaged": any("damaged-export.json" in n for n in names), "manifest": man}, default=str)[:4000])
+// DEL-03: an org over 5,000 files, then one over 100 MiB. Each export succeeds
+// and is complete: every planted file is in the zip and opens with the same bytes.
+const checkZip = `
+import hashlib, json, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+want = json.load(open(sys.argv[2]))
+names = z.namelist()
+by_tail = {n.split("/export-cap/", 1)[1]: n for n in names if "/export-cap/" in n}
+missing = [k for k in want if k not in by_tail]
+changed = [k for k in want if k in by_tail and hashlib.sha256(z.read(by_tail[k])).hexdigest() != want[k]]
+report = next((json.loads(z.read(n)) for n in names if n.endswith("export-report.json")), {})
+print(json.dumps({
+    "files": len(names), "bytes": sum(i.file_size for i in z.infolist()), "corrupt": z.testzip(),
+    "missing": len(missing), "changed": len(changed), "sample": (missing + changed)[:5],
+    "skipped": report.get("skippedUnreadable"),
+}))
 `;
-  const unzip = spawnSync("python3", ["-c", py, zipPath], { encoding: "utf8" });
-  const parsed = JSON.parse(unzip.stdout || "{}");
-  const skipped = JSON.stringify(parsed.manifest || {});
-  del4 = parsed.names_has_damaged === false && /damaged-export|unparseable_json/.test(skipped);
-  del4notes = `zip damaged copied=${parsed.names_has_damaged} skipped=${skipped.slice(0, 240)}`;
-  evid("DEL-04", "manifest-check.json", parsed);
-} else {
-  del4notes = `export ${exported.status} ${exported.text.slice(0, 200)}`;
+async function exportOrg() {
+  const first = await api("/org/export", ana);
+  if (first.status !== 429) return first;
+  await new Promise((r) => setTimeout(r, (Number(first.headers["retry-after"]) + 1) * 1000));
+  return api("/org/export", ana);
 }
-rmSync(badJson, { force: true });
-record("DEL-04", del4 ? "pass" : "fail", del4notes, [join(ROOT, "DEL/DEL-04/manifest-check.json")].filter((p) => existsSync(p)));
+async function exportPlanted(label, count, body) {
+  const plantDir = join(HOME, "orgs/org-a/Memory/export-cap");
+  const workDir = join(runtimeDir, "export-check");
+  mkdirSync(plantDir, { recursive: true });
+  mkdirSync(workDir, { recursive: true });
+  const want = {};
+  let bytes = 0;
+  for (let i = 0; i < count; i++) {
+    const text = body(i);
+    writeFileSync(join(plantDir, `f${i}.md`), text);
+    want[`f${i}.md`] = createHash("sha256").update(text).digest("hex");
+    bytes += Buffer.byteLength(text);
+  }
+  const res = await exportOrg();
+  rmSync(plantDir, { recursive: true, force: true });
+  const out = { label, planted: count, plantedBytes: bytes, status: res.status };
+  if (res.status !== 200) return { ...out, complete: false, error: res.text.slice(0, 300) };
+  writeFileSync(join(workDir, "export.zip"), res.buf);
+  writeFileSync(join(workDir, "want.json"), JSON.stringify(want));
+  const check = tool("python3", ["-c", checkZip, join(workDir, "export.zip"), join(workDir, "want.json")]);
+  rmSync(workDir, { recursive: true, force: true });
+  if (!check.ok) return { ...out, complete: false, tool: check, error: check.error || check.stderr.slice(-300) };
+  const zip = JSON.parse(check.stdout);
+  const complete =
+    zip.corrupt === null && zip.missing === 0 && zip.changed === 0 && Array.isArray(zip.skipped) && zip.skipped.length === 0;
+  return { ...out, ...zip, complete };
+}
+await section(async () => {
+  const exports = [
+    await exportPlanted("over 5,000 files", 5100, (i) => `# Export note ${i}\n`),
+    // Random text does not compress, so the zip itself is over 100 MiB too.
+    await exportPlanted("over 100 MiB", 110, () => `# Large note\n${randomBytes(768 * 1024).toString("base64")}\n`),
+  ];
+  passIfTools(
+    "DEL-03",
+    exports.map((e) => e.tool || { missing: false }),
+    exports[1].plantedBytes > 100 * 1024 * 1024 && exports.every((e) => e.status === 200 && e.complete),
+    exports.map((e) => `${e.label}: ${e.status} planted ${e.planted} (${e.plantedBytes} bytes) missing ${e.missing} changed ${e.changed} corrupt ${e.corrupt} skipped ${JSON.stringify(e.skipped)?.slice(0, 120)} ${e.error || ""}`).join("; "),
+    [evid("DEL-03", "export.json", exports)],
+  );
+});
+
+// DEL-04: a stray damaged file and a damaged saved conversation. The export
+// still succeeds, copies neither, and lists the conversation it left out.
+const strayDamaged = join(HOME, "orgs/org-a/Memory/damaged-export.json");
+const damagedThread = join(HOME, "orgs/org-a/Dashboard/agent-sessions/damaged-thread-1.json");
+mkdirSync(join(HOME, "orgs/org-a/Dashboard/agent-sessions"), { recursive: true });
+writeFileSync(strayDamaged, "{not-json");
+writeFileSync(damagedThread, "{not-json");
+const damagedExport = await exportOrg();
+rmSync(strayDamaged, { force: true });
+rmSync(damagedThread, { force: true });
+await section(async () => {
+  const zipPath = join(runtimeDir, "damaged-export.zip");
+  writeFileSync(zipPath, damagedExport.buf);
+  const py = `
+import json, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+names = z.namelist()
+manifest = next((json.loads(z.read(n)) for n in names if n.endswith("export-manifest.json")), {})
+print(json.dumps({"copied": [n for n in names if "damaged-" in n], "raw": [n for n in names if b"{not-json" in z.read(n)], "skipped": manifest.get("skipped")}))
+`;
+  const check = damagedExport.status === 200 ? tool("python3", ["-c", py, zipPath]) : null;
+  rmSync(zipPath, { force: true });
+  const zip = check?.ok ? JSON.parse(check.stdout) : {};
+  passIfTools(
+    "DEL-04",
+    check ? [check] : [],
+    zip.copied?.length === 0 && zip.raw?.length === 0 && (zip.skipped || []).some((f) => /damaged-thread-1/.test(f.path)),
+    `export ${damagedExport.status}; ${damagedExport.status === 200 ? JSON.stringify(zip) : damagedExport.text.slice(0, 200)}`,
+    [evid("DEL-04", "manifest-check.json", { status: damagedExport.status, ...zip })],
+  );
+});
 
 // --- MEM-11 / MEM-12 ---
 const tainted = join(HOME, "orgs/org-a/Memory/tainted-drive-note.md");
@@ -384,7 +422,7 @@ if (KEY) {
 }
 
 // --- WebAuthn review / passkey revoke ---
-await withPage(async (page) => {
+await section(() => withPage(async (page) => {
   await pageLogin(page);
   const { writeFileSync: writeCreds } = await import("node:fs");
   writeCreds(`${runtimeDir}/clawql-home/orgs/org-a/Dashboard/webauthn-credentials.json`, '{"version":1,"credentials":[]}\n');
@@ -543,7 +581,7 @@ await withPage(async (page) => {
           const res = await fetch("/api/managed/review", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { kind: "webauthn", response: assertion } }),
+            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: assertion } }),
           });
           return { status: res.status, body: await res.json().catch(() => ({})) };
         }, { id: pending.id, assertion });
@@ -551,7 +589,7 @@ await withPage(async (page) => {
           const res = await fetch("/api/managed/review", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { kind: "webauthn", response: assertion } }),
+            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: assertion } }),
           });
           return { status: res.status, body: await res.json().catch(() => ({})) };
         }, { id: pending.id, assertion });
@@ -599,7 +637,7 @@ await withPage(async (page) => {
   record("UX-05", serious.length === 0 ? "pass" : "fail", `serious/critical=${serious.length} ${serious.slice(0, 12).join(", ")}`, [evid("UX-05", "axe.json", axeReport)]);
 
   void authA; void authB; void home;
-});
+}));
 
 // REV-06 / REV-08 need a parked item and hash bind; probe decline-less pending after a new park
 if (KEY) {
@@ -612,9 +650,9 @@ if (KEY) {
 const opsDir = "/tmp/ops10-npm";
 rmSync(opsDir, { recursive: true, force: true });
 mkdirSync(opsDir, { recursive: true });
-const view = spawnSync("npm", ["view", "clawql-mcp", "version"], { encoding: "utf8" });
+const view = tool("npm", ["view", "clawql-mcp", "version"], { encoding: "utf8" });
 const published = (view.stdout || "").trim();
-const inst = spawnSync("npm", ["install", `clawql-mcp@${published || "latest"}`, "--omit=dev"], { cwd: opsDir, encoding: "utf8", timeout: 120000 });
+const inst = tool("npm", ["install", `clawql-mcp@${published || "latest"}`, "--omit=dev"], { cwd: opsDir, encoding: "utf8", timeout: 120000 });
 const bin = join(opsDir, "node_modules/clawql-mcp/package.json");
 record(
   "OPS-10",
@@ -623,13 +661,3 @@ record(
   [evid("OPS-10", "install.json", { published, status: inst.status, stdout: (inst.stdout || "").slice(0, 400), stderr: (inst.stderr || "").slice(0, 400) })],
 );
 
-// persist aggregate
-const results = [...byId.values()];
-const summary = {
-  pass: results.filter((r) => r.status === "pass").length,
-  fail: results.filter((r) => r.status === "fail").length,
-  blocked: results.filter((r) => r.status === "blocked").length,
-  deferred: results.filter((r) => r.status === "deferred").length,
-};
-writeFileSync(resultsPath, JSON.stringify({ ...prior, results, summary, updatedAt: new Date().toISOString() }, null, 2));
-console.log("SUMMARY", summary);

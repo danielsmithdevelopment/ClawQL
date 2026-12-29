@@ -5,6 +5,7 @@
 
 import { resolveSecretStore } from "clawql-auth";
 import {
+  assertSafeSourceFetchUrl,
   defineRegisteringProviderPlugin,
   ExecuteBatchRegistry,
   getMcpRequestContext,
@@ -33,32 +34,10 @@ function parseTruthy(value: string | undefined): boolean {
 
 /** Audit 6.02: outbound payment targets must be public HTTPS. */
 function assertSafeOutboundResourceUrl(raw: string): void {
-  let parsed: URL;
+  if (!/^https:/i.test(raw.trim())) throw new Error("resourceUrl must use HTTPS");
   try {
-    parsed = new URL(raw.trim());
+    assertSafeSourceFetchUrl(raw);
   } catch {
-    throw new Error("resourceUrl is not a valid URL");
-  }
-  if (parsed.protocol !== "https:") {
-    throw new Error("resourceUrl must use HTTPS");
-  }
-  let host = parsed.hostname.toLowerCase();
-  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, -1);
-  if (
-    !host ||
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host === "127.0.0.1" ||
-    host === "::1" ||
-    host === "0.0.0.0" ||
-    host.startsWith("10.") ||
-    host.startsWith("192.168.") ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-    host.startsWith("169.254.") ||
-    host.startsWith("fc") ||
-    host.startsWith("fd") ||
-    host.startsWith("fe80:")
-  ) {
     throw new Error("resourceUrl must not target private or loopback hosts");
   }
 }

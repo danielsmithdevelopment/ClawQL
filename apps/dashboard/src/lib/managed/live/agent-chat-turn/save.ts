@@ -386,7 +386,7 @@ async function flushMissedAgentChatAuditUnlocked(input: {
   readonly deadlineMs?: number;
 }): Promise<void> {
   const path = await missedAuditPath(input.orgId, input.env);
-  const pending = asMissedRecords(await readJsonObjectFile(path));
+  const pending = asMissedRecords(await readJsonObjectFile(path, input.env));
   if (pending.length === 0) return;
   await waitIfFlushHoldRequested(input.env);
   const savedIds = new Set<string>();
@@ -416,9 +416,13 @@ async function flushMissedAgentChatAuditUnlocked(input: {
     }
   }
   if (savedIds.size === 0) return;
-  await updateJsonObject(path, (current) => ({
-    records: asMissedRecords(current).filter((record) => !savedIds.has(record.id)),
-  }));
+  await updateJsonObject(
+    path,
+    (current) => ({
+      records: asMissedRecords(current).filter((record) => !savedIds.has(record.id)),
+    }),
+    input.env
+  );
 }
 
 export async function flushMissedAgentChatAudit(input: {
@@ -476,22 +480,26 @@ export async function keepMissedAgentChatAudit(input: {
   try {
     const path = await missedAuditPath(orgId, input.env);
     const attempt = allocateAuditAttempt({ ...input, orgId });
-    await updateJsonObject(path, (current) => {
-      const records = asMissedRecords(current);
-      if (records.some((record) => record.id === attempt.id)) {
+    await updateJsonObject(
+      path,
+      (current) => {
+        const records = asMissedRecords(current);
+        if (records.some((record) => record.id === attempt.id)) {
+          return { records };
+        }
+        records.push({
+          id: attempt.id,
+          orgId,
+          actor: input.actor,
+          action: input.action,
+          outcome: input.outcome,
+          tone: input.tone,
+          time: input.time ?? attempt.time,
+        });
         return { records };
-      }
-      records.push({
-        id: attempt.id,
-        orgId,
-        actor: input.actor,
-        action: input.action,
-        outcome: input.outcome,
-        tone: input.tone,
-        time: input.time ?? attempt.time,
-      });
-      return { records };
-    });
+      },
+      input.env
+    );
   } catch {
     captureManagedServerError(new Error("Missed Agent Chat audit record could not be queued"), {
       route: "agent-chat-audit",

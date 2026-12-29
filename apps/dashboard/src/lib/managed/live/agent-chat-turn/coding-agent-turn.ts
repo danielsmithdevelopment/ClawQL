@@ -202,7 +202,8 @@ export const runCodingAgentTurnEffect = (input: {
             input.actor,
             kind === "thought" ? "agent_chat.thought" : "agent_chat.tool",
             `${title}: ${detail.slice(0, 200)}`,
-            "ok"
+            "ok",
+            env
           )
         );
         const gatewayTaint = mcpAttached ? gatewayTaintLabelsFromText(detail) : null;
@@ -547,7 +548,7 @@ export const runCodingAgentTurnEffect = (input: {
       diffFallbackNote: diff.fallbackNote,
     });
     yield* Effect.promise(() =>
-      audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok")
+      audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok", env)
     );
     const saved = yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, env, finished),
