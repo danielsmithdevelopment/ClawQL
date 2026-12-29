@@ -153,3 +153,104 @@ describe("website headers", () => {
     assert.equal(headersForPath(rules, "/index.md")["content-type"], "text/markdown");
   });
 });
+
+const workflowPath = new URL("../../../../../.github/workflows/website-walk.yml", import.meta.url);
+
+function jobBlock(yml, jobId) {
+  const start = yml.search(new RegExp(`^  ${jobId}:`, "m"));
+  assert.notEqual(start, -1, `missing job ${jobId}`);
+  const rest = yml.slice(start + 1);
+  const next = rest.search(/^  [A-Za-z0-9_-]+:/m);
+  return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
+}
+
+function walkIf(yml) {
+  const block = jobBlock(yml, "walk");
+  const start = block.indexOf("    if: >-");
+  assert.notEqual(start, -1, "the full walk job has no if");
+  const end = block.indexOf("    runs-on:", start);
+  return block.slice(start, end);
+}
+
+describe("website walk CI", () => {
+  it("runs only the guard tests on a pull request without the full-run label", async () => {
+    const yml = await readFile(workflowPath, "utf8");
+    assert.match(yml, /^  pull_request:$/m);
+    assert.match(yml, /name: Walk guards/);
+    const guards = jobBlock(yml, "guards");
+    assert.match(
+      guards,
+      /node --test apps\/dashboard\/e2e-cloud\/website-walk\/lib\/walk\.test\.mjs/
+    );
+    assert.doesNotMatch(guards, /boot\.sh|run\.mjs/);
+    const condition = walkIf(yml);
+    assert.match(
+      condition,
+      /github\.event_name == 'pull_request' && contains\(github\.event\.pull_request\.labels\.\*\.name, 'full-run'\)/
+    );
+    assert.doesNotMatch(condition, /draft|ready_for_review/);
+  });
+
+  it("starts the full walk by hand, by the full-run label, and once a night", async () => {
+    const yml = await readFile(workflowPath, "utf8");
+    // Without "labeled", adding the label would not start a run.
+    assert.match(yml, /^    types: \[opened, synchronize, reopened, labeled\]$/m);
+    assert.match(yml, /^  workflow_dispatch:$/m);
+    assert.match(yml, /^  schedule:$/m);
+    assert.equal((yml.match(/- cron:/g) ?? []).length, 1);
+    const condition = walkIf(yml);
+    assert.match(condition, /github\.event_name == 'workflow_dispatch'/);
+    assert.match(condition, /github\.event_name == 'schedule'/);
+  });
+
+  it("skips the nightly run when main has not changed since the last successful one", async () => {
+    const yml = await readFile(workflowPath, "utf8");
+    const walk = jobBlock(yml, "walk");
+    assert.match(walk, /gh run list --workflow website-walk\.yml --branch main/);
+    assert.match(walk, /--status success/);
+    assert.match(walk, /git diff --quiet "\$\{last\}" "\$\{GITHUB_SHA\}"/);
+    assert.match(walk, /echo "run=false" >> "\$\{GITHUB_OUTPUT\}"/);
+    for (const step of [
+      "Install dashboard dependencies and Chromium",
+      "Build and start the production images",
+      "Walk to a cited answer",
+    ]) {
+      const at = walk.indexOf(`- name: ${step}`);
+      assert.notEqual(at, -1, step);
+      assert.match(walk.slice(at, at + 120), /if: steps\.changed\.outputs\.run != 'false'/);
+    }
+  });
+
+  it("keeps every walk check, and uploads this run's results even when it fails", async () => {
+    const yml = await readFile(workflowPath, "utf8");
+    const walk = jobBlock(yml, "walk");
+    assert.match(walk, /run: bash apps\/dashboard\/e2e-cloud\/website-walk\/boot\.sh$/m);
+    assert.match(walk, /run: node apps\/dashboard\/e2e-cloud\/website-walk\/run\.mjs \$/);
+    assert.match(walk, /CLAWQL_ALLOW_TEST_INTERNAL_ORG: "1"/);
+    for (const step of ["Build and start the production images", "Walk to a cited answer"]) {
+      const at = walk.indexOf(`- name: ${step}`);
+      assert.notEqual(at, -1, step);
+      const next = walk.indexOf("\n      - name:", at + 1);
+      const body = next === -1 ? walk.slice(at) : walk.slice(at, next);
+      assert.doesNotMatch(body, /continue-on-error|BOOT_ONLY|SKIP_BUILD|\|\| true\b/);
+    }
+    const upload = walk.split("- name: Upload the recording and results")[1];
+    assert.match(upload, /if: \$\{\{ always\(\) && steps\.changed\.outputs\.run != 'false' \}\}/);
+    assert.match(upload, /website-walk\/results\/walk\.json$/m);
+    assert.match(upload, /website-walk\/results\/walk\.webm$/m);
+  });
+});
+
+describe("website walk nightly failures", () => {
+  it("opens an issue when the nightly run fails", async () => {
+    const name = /^name: (.+)$/m.exec(await readFile(workflowPath, "utf8"))[1];
+    const reporter = await readFile(
+      new URL("../../../../../.github/workflows/nightly-failure-issue.yml", import.meta.url),
+      "utf8"
+    );
+    // GitHub matches workflows by this name, so a rename must change both files.
+    // Prettier may wrap the list onto the next line once it grows past one line.
+    const watched = JSON.parse(/workflows:\s*(\[[\s\S]*?\])/m.exec(reporter)[1]);
+    assert.ok(watched.includes(name), `nightly-failure-issue.yml does not watch "${name}"`);
+  });
+});

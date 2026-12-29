@@ -15,9 +15,12 @@ The answer word is new on every run.
 
 ## What CI covers
 
-Pull requests and `main` run `run.mjs --console`. That is console sign-in through the
+Pull requests run only the walk's guard tests, unless the pull request is labelled
+`full-run`. The console walk, `run.mjs --console`, runs by hand, on a pull request
+labelled `full-run`, and once a night on `main`. That walk is console sign-in through the
 first-run checklist to a cited answer. It makes the account with the same requests the
-sign-up form would send. A pass says nothing about website sign-up.
+sign-up form would send. A pass says nothing about website sign-up. The nightly run is
+skipped when `main` has not changed since the last successful one.
 
 CI does **not** cover:
 
