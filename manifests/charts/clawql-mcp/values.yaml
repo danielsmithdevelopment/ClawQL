@@ -1604,8 +1604,15 @@ dashboard:
     passkeyEnrollNotifyUrlExistingSecret:
       name: ""
       key: passkeyEnrollNotifyUrl
-    # Slack and Microsoft connection sign-in. Console only. Google connect stays
-    # refused in hosted mode until each org brings its own Google app.
+    # Google, Slack and Microsoft connection sign-in and token refresh.
+    # Console and gateway both get the same Secrets. Empty is allowed.
+    # New Google connects stay refused in hosted mode until T20.
+    oauthGoogleClientIdExistingSecret:
+      name: ""
+      key: oauthGoogleClientId
+    oauthGoogleClientSecretExistingSecret:
+      name: ""
+      key: oauthGoogleClientSecret
     oauthSlackClientIdExistingSecret:
       name: ""
       key: oauthSlackClientId

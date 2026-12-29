@@ -604,6 +604,7 @@ spec:
             {{- end }}
             {{- include "clawql-mcp.connectionSecretsKeyEnv" . | nindent 12 }}
             {{- include "clawql-mcp.mcpOAuthSigningSecretEnv" . | nindent 12 }}
+            {{- include "clawql-mcp.managedOAuthClientEnv" . | nindent 12 }}
             {{- include "clawql-mcp.managedWormRemoteEnv" . | nindent 12 }}
             - name: CLAWQL_HOSTED_BILLING
               value: "1"

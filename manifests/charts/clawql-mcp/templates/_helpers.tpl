@@ -668,6 +668,21 @@ by the dashboard managed profile before this runs.
 {{- end }}
 
 {{/*
+Google, Slack and Microsoft OAuth client id and secret. The console uses them
+to start a connection sign-in. The gateway uses them to refresh an expired
+connection. Both Deployments read the same Secrets. Empty names render nothing.
+*/}}
+{{- define "clawql-mcp.managedOAuthClientEnv" -}}
+{{- $managed := .Values.dashboard.managed | default dict -}}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthGoogleClientIdExistingSecret | default dict) "envName" "CLAWQL_OAUTH_GOOGLE_CLIENT_ID" "defaultKey" "oauthGoogleClientId") }}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthGoogleClientSecretExistingSecret | default dict) "envName" "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" "defaultKey" "oauthGoogleClientSecret") }}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthSlackClientIdExistingSecret | default dict) "envName" "CLAWQL_OAUTH_SLACK_CLIENT_ID" "defaultKey" "oauthSlackClientId") }}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthSlackClientSecretExistingSecret | default dict) "envName" "CLAWQL_OAUTH_SLACK_CLIENT_SECRET" "defaultKey" "oauthSlackClientSecret") }}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthMicrosoftClientIdExistingSecret | default dict) "envName" "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID" "defaultKey" "oauthMicrosoftClientId") }}
+{{- include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.oauthMicrosoftClientSecretExistingSecret | default dict) "envName" "CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET" "defaultKey" "oauthMicrosoftClientSecret") }}
+{{- end }}
+
+{{/*
 Locked audit copy for the managed profile. Both the console and the gateway
 write WORM entries, so both Deployments render this fragment when
 dashboard.managed.wormRemote is set.

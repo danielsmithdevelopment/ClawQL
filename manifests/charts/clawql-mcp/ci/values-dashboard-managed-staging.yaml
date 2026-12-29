@@ -79,6 +79,12 @@ dashboard:
     passkeyEnrollNotifyUrlExistingSecret:
       name: clawql-dashboard-staging-hosted
       key: passkeyEnrollNotifyUrl
+    oauthGoogleClientIdExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: oauthGoogleClientId
+    oauthGoogleClientSecretExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: oauthGoogleClientSecret
     oauthSlackClientIdExistingSecret:
       name: clawql-dashboard-staging-hosted
       key: oauthSlackClientId

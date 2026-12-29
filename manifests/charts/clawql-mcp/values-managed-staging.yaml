@@ -113,6 +113,12 @@ dashboard:
     passkeyEnrollNotifyUrlExistingSecret:
       name: ""
       key: passkeyEnrollNotifyUrl
+    oauthGoogleClientIdExistingSecret:
+      name: ""
+      key: oauthGoogleClientId
+    oauthGoogleClientSecretExistingSecret:
+      name: ""
+      key: oauthGoogleClientSecret
     oauthSlackClientIdExistingSecret:
       name: ""
       key: oauthSlackClientId

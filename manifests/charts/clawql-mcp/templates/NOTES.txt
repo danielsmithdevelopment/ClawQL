@@ -90,13 +90,17 @@ Hosted console:
 {{- if not (trim ((($managedNotes.passkeyEnrollNotifyUrlExistingSecret | default dict).name | default ""))) }}
   No passkey enroll notice URL is set. New passkeys are recorded, and nobody is notified.
 {{- end }}
+  New Google connects stay unavailable in hosted mode, even when a Google client id and secret are set.
+{{- if or (not (trim ((($managedNotes.oauthGoogleClientIdExistingSecret | default dict).name | default "")))) (not (trim ((($managedNotes.oauthGoogleClientSecretExistingSecret | default dict).name | default "")))) }}
+  Google client id or secret is missing. An expired Google connection cannot be refreshed until the client is set.
+{{- end }}
 {{- if or (not (trim ((($managedNotes.oauthSlackClientIdExistingSecret | default dict).name | default "")))) (not (trim ((($managedNotes.oauthSlackClientSecretExistingSecret | default dict).name | default "")))) }}
-  Slack client id or secret is missing. Customers cannot connect Slack by signing in.
+  Slack client id or secret is missing. Customers cannot connect Slack by signing in. An expired Slack connection cannot be refreshed until the client is set.
 {{- end }}
 {{- if or (not (trim ((($managedNotes.oauthMicrosoftClientIdExistingSecret | default dict).name | default "")))) (not (trim ((($managedNotes.oauthMicrosoftClientSecretExistingSecret | default dict).name | default "")))) }}
-  Microsoft client id or secret is missing. Customers cannot connect Microsoft by signing in.
+  Microsoft client id or secret is missing. Customers cannot connect Microsoft by signing in. An expired Microsoft connection cannot be refreshed until the client is set.
 {{- end }}
-  Google connect stays off in hosted mode. The chart does not set a shared Google client id or secret.
+  The gateway gets the same Google, Slack and Microsoft client Secrets as the console. An expired connection cannot be refreshed until that client is set.
 {{- if not (trim ((($managedNotes.agentChatGithubWebhookSecretExistingSecret | default dict).name | default ""))) }}
   No Agent Chat GitHub webhook secret is set. Pull request events do not follow up in Agent Chat.
 {{- end }}

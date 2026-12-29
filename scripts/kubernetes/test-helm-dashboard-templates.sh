@@ -207,6 +207,8 @@ must_refuse_managed "refuses plaintext dashboard.managed.passkeyRecoveryNotifyUr
   --set-string dashboard.managed.passkeyRecoveryNotifyUrl=https://hooks.example.test/recovery
 must_refuse_managed "refuses plaintext dashboard.managed.passkeyEnrollNotifyUrl" "plaintext enroll notify URL" \
   --set-string dashboard.managed.passkeyEnrollNotifyUrl=https://hooks.example.test/enroll
+must_refuse_managed "refuses plaintext dashboard.managed.oauthGoogleClientSecret" "plaintext Google client secret" \
+  --set-string dashboard.managed.oauthGoogleClientSecret=plaintext-google
 must_refuse_managed "refuses plaintext dashboard.managed.oauthSlackClientSecret" "plaintext Slack client secret" \
   --set-string dashboard.managed.oauthSlackClientSecret=plaintext-slack
 must_refuse_managed "refuses plaintext dashboard.managed.oauthMicrosoftClientSecret" "plaintext Microsoft client secret" \
@@ -236,6 +238,9 @@ for list in dashboard.extraEnv extraEnv extraEnvAppend; do
   must_refuse_managed "CLAWQL_WORM_S3_ACCESS_KEY_ID" "worm access key in ${list}" \
     --set "${list}[0].name=CLAWQL_WORM_S3_ACCESS_KEY_ID" \
     --set "${list}[0].value=plaintext-worm-key"
+  must_refuse_managed "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" "Google client secret in ${list}" \
+    --set "${list}[0].name=CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" \
+    --set "${list}[0].value=plaintext-google"
 done
 # Optional features may be left unset. The render must still succeed.
 if ! helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "${CI_PROD}" \
@@ -246,6 +251,8 @@ if ! helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "$
   --set dashboard.managed.supportRecoveryTokenExistingSecret.name="" \
   --set dashboard.managed.passkeyRecoveryNotifyUrlExistingSecret.name="" \
   --set dashboard.managed.passkeyEnrollNotifyUrlExistingSecret.name="" \
+  --set dashboard.managed.oauthGoogleClientIdExistingSecret.name="" \
+  --set dashboard.managed.oauthGoogleClientSecretExistingSecret.name="" \
   --set dashboard.managed.oauthSlackClientIdExistingSecret.name="" \
   --set dashboard.managed.oauthSlackClientSecretExistingSecret.name="" \
   --set dashboard.managed.oauthMicrosoftClientIdExistingSecret.name="" \
@@ -491,6 +498,8 @@ secret_envs = [
     "CLAWQL_SUPPORT_RECOVERY_TOKEN",
     "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL",
     "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL",
+    "CLAWQL_OAUTH_GOOGLE_CLIENT_ID",
+    "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET",
     "CLAWQL_OAUTH_SLACK_CLIENT_ID",
     "CLAWQL_OAUTH_SLACK_CLIENT_SECRET",
     "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID",
@@ -672,10 +681,6 @@ for console_only in (
     "CLAWQL_SUPPORT_RECOVERY_TOKEN",
     "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL",
     "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL",
-    "CLAWQL_OAUTH_SLACK_CLIENT_ID",
-    "CLAWQL_OAUTH_SLACK_CLIENT_SECRET",
-    "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID",
-    "CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET",
     "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET",
 ):
     if extract_secret_ref(console_dep, console_only) is None:
@@ -684,9 +689,22 @@ for console_only in (
     if extract_secret_ref(gateway, console_only) is not None or f"name: {console_only}" in gateway:
         print(f"FAIL: the gateway must not get {console_only}", file=sys.stderr)
         sys.exit(1)
-if "CLAWQL_OAUTH_GOOGLE_CLIENT_ID" in console_dep or "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" in console_dep:
-    print("FAIL: hosted Google connect stays off; the chart must not set a shared Google client", file=sys.stderr)
-    sys.exit(1)
+for oauth_name, oauth_key in (
+    ("CLAWQL_OAUTH_GOOGLE_CLIENT_ID", "oauthGoogleClientId"),
+    ("CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET", "oauthGoogleClientSecret"),
+    ("CLAWQL_OAUTH_SLACK_CLIENT_ID", "oauthSlackClientId"),
+    ("CLAWQL_OAUTH_SLACK_CLIENT_SECRET", "oauthSlackClientSecret"),
+    ("CLAWQL_OAUTH_MICROSOFT_CLIENT_ID", "oauthMicrosoftClientId"),
+    ("CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET", "oauthMicrosoftClientSecret"),
+):
+    console_oauth = extract_secret_ref(console_dep, oauth_name)
+    gateway_oauth = extract_secret_ref(gateway, oauth_name)
+    if console_oauth != ("clawql-dashboard-hosted", oauth_key) or gateway_oauth != console_oauth:
+        print(
+            f"FAIL: {oauth_name} must render identically on gateway ({gateway_oauth!r}) and console ({console_oauth!r})",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 gw_worm_key = extract_secret_ref(gateway, "CLAWQL_WORM_S3_ACCESS_KEY_ID")
 console_worm_key = extract_secret_ref(console_dep, "CLAWQL_WORM_S3_ACCESS_KEY_ID")
 if gw_worm_key != ("clawql-dashboard-hosted", "wormS3AccessKeyId") or console_worm_key != gw_worm_key:
@@ -838,6 +856,8 @@ for name in (
     "CLAWQL_SUPPORT_RECOVERY_TOKEN",
     "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL",
     "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL",
+    "CLAWQL_OAUTH_GOOGLE_CLIENT_ID",
+    "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET",
     "CLAWQL_OAUTH_SLACK_CLIENT_ID",
     "CLAWQL_OAUTH_SLACK_CLIENT_SECRET",
     "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID",
@@ -910,6 +930,22 @@ gw_hmac = extract_secret_ref(gateway, "CLAWQL_RATE_LIMIT_HMAC_SECRET")
 if not gw_hmac or not gw_hmac[0] or gw_hmac != extract_secret_ref(console_dep, "CLAWQL_RATE_LIMIT_HMAC_SECRET"):
     print(f"FAIL: gateway CLAWQL_RATE_LIMIT_HMAC_SECRET must use the console's secretKeyRef, got {gw_hmac!r}", file=sys.stderr)
     sys.exit(1)
+for oauth_name, oauth_key in (
+    ("CLAWQL_OAUTH_GOOGLE_CLIENT_ID", "oauthGoogleClientId"),
+    ("CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET", "oauthGoogleClientSecret"),
+    ("CLAWQL_OAUTH_SLACK_CLIENT_ID", "oauthSlackClientId"),
+    ("CLAWQL_OAUTH_SLACK_CLIENT_SECRET", "oauthSlackClientSecret"),
+    ("CLAWQL_OAUTH_MICROSOFT_CLIENT_ID", "oauthMicrosoftClientId"),
+    ("CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET", "oauthMicrosoftClientSecret"),
+):
+    console_oauth = extract_secret_ref(console_dep, oauth_name)
+    gateway_oauth = extract_secret_ref(gateway, oauth_name)
+    if console_oauth != ("clawql-dashboard-staging-hosted", oauth_key) or gateway_oauth != console_oauth:
+        print(
+            f"FAIL: staging {oauth_name} must render identically on gateway ({gateway_oauth!r}) and console ({console_oauth!r})",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 if console_dep.count("path: /api/healthz") != 3 or "/api/k8s/health" in console_dep:
     print("FAIL: console startup, readiness, and liveness probes must use /api/healthz (/api/k8s/health is 404 when hosted)", file=sys.stderr)
     sys.exit(1)

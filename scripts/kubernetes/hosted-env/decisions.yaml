@@ -113,12 +113,11 @@ not_needed:
     names: >-
       CLAWQL_EMAIL_RESEND_API_KEY CLAWQL_EMAIL_DRY_RUN CLAWQL_BILLING_ALERT_EMAIL
   - reason: >-
-      Hosted Google connect stays refused until T20, and T20 then uses each company's
-      own Google app. A shared Google client id and secret must not be the hosted path.
-      The other names are public default addresses or an optional way to end a GitHub grant.
+      Public default token addresses, or an optional way to end a GitHub grant.
+      Hosted Google connect stays refused until T20. The Google, Slack and Microsoft
+      client id and secret are set by the chart when the operator names their Secrets.
     names: >-
       CLAWQL_OAUTH_GITHUB_CLIENT_ID CLAWQL_OAUTH_GITHUB_CLIENT_SECRET
-      CLAWQL_OAUTH_GOOGLE_CLIENT_ID CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET
       CLAWQL_OAUTH_GOOGLE_TOKEN_URL CLAWQL_OAUTH_MICROSOFT_TOKEN_URL
       CLAWQL_OAUTH_SLACK_TOKEN_URL GITHUB_OAUTH_CLIENT_ID GITHUB_OAUTH_CLIENT_SECRET
   - reason: >-
