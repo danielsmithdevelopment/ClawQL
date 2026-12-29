@@ -66,6 +66,7 @@ import { createWebhookRateLimiter } from "./webhooks/webhook-rate-limit.js";
 import { createMcpOAuthRateLimiter } from "./mcp-oauth-rate-limit.js";
 import rateLimit from "express-rate-limit";
 import {
+  isMcpOAuthEnabledFromEnv,
   resolveAtrClaimsFromHeadersEffect,
   warnIfMcpOAuthAuditDisabled,
   warnIfMcpOAuthHs256Only,
@@ -77,6 +78,7 @@ import {
 import { Effect } from "effect";
 import {
   buildGatewayAuthConfig,
+  buildNonMcpGatewayAuthConfig,
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
 import { applySecurityHeadersMiddleware } from "./security-headers.js";
@@ -134,21 +136,12 @@ async function maybeConfigureMcpEventsProcessEmitter(): Promise<void> {
 }
 
 /**
- * Cheap Ready gate for MCP OAuth AS (mirrors clawql-auth isMcpOAuthEnabled env flags).
- * Full config (incl. signing-material auto-enable) loads only after dynamic import.
+ * Cheap Ready gate for MCP OAuth AS. Shares one rule with clawql-auth isMcpOAuthEnabled:
+ * in hosted multi-tenant mode the signing secret alone does not start the server.
+ * Full config loads only after dynamic import.
  */
 function mcpOAuthEnvLikelyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = (name: string) => {
-    const raw = env[name]?.trim().toLowerCase();
-    return raw === "1" || raw === "true" || raw === "yes";
-  };
-  return (
-    v("CLAWQL_MCP_OAUTH_ENABLED") ||
-    v("CLAWQL_MCP_OAUTH") ||
-    Boolean(env.CLAWQL_MCP_OAUTH_SIGNING_SECRET?.trim()) ||
-    Boolean(env.CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM?.trim()) ||
-    Boolean(env.CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM_PATH?.trim())
-  );
+  return isMcpOAuthEnabledFromEnv(env);
 }
 
 function idJagIssuerEnvLikelyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -421,10 +414,14 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
    * from `/oauth/token` are also accepted in hybrid mode alongside apiKey/oidc.
    */
   const gatewayAuthConfig = buildGatewayAuthConfig(process.env, mcpOAuthRuntime?.validateBearer);
-  lastHttpGatewayAuthConfig = gatewayAuthConfig;
+  const nonMcpAuthConfig = buildNonMcpGatewayAuthConfig(
+    process.env,
+    mcpOAuthRuntime?.validateBearer
+  );
+  lastHttpGatewayAuthConfig = nonMcpAuthConfig;
 
   const resolveEmaAdminClaims = (req: import("express").Request) =>
-    resolveAtrClaimsFromHeadersEffect(req.headers, gatewayAuthConfig).pipe(
+    resolveAtrClaimsFromHeadersEffect(req.headers, nonMcpAuthConfig).pipe(
       Effect.map((claims) => claims),
       Effect.catch(() => Effect.succeed(null as AtrClaims | null))
     );
@@ -459,7 +456,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       jwks: mcpOAuthRuntime?.jwks,
       resolveAuthorizeClaims: mcpOAuthRuntime
         ? async (req) =>
-            Effect.runPromise(resolveAtrClaimsFromHeadersEffect(req.headers, gatewayAuthConfig))
+            Effect.runPromise(resolveAtrClaimsFromHeadersEffect(req.headers, nonMcpAuthConfig))
         : undefined,
       emaAdmin:
         mcpOAuthRuntime && emaAdminConfigured
@@ -507,7 +504,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     attachPaymentsWellKnownRoutes(app, { serverName: "ClawQL MCP" });
     // HTMX forms on /credits/* (invite claim / accept / decline)
     app.use("/credits", express.urlencoded({ extended: false }));
-    attachCreditsHateoasRoutes(app, { authConfig: gatewayAuthConfig });
+    attachCreditsHateoasRoutes(app, { authConfig: nonMcpAuthConfig });
     // Gap A gateway registry HTTP (Bearer CLAWQL_NETWORK_REGISTRY_TOKEN or PUBLIC=1)
     attachGatewayRegistryRoutes(app, {
       env: process.env,
@@ -520,14 +517,22 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     }
   }
 
-  function applyGatewayAuth(
+  const applyGatewayAuth = gatewayAuthMiddleware(nonMcpAuthConfig);
+  const applyMcpAuth = gatewayAuthMiddleware(gatewayAuthConfig);
+
+  function gatewayAuthMiddleware(authConfig: GatewayAuthConfig): import("express").RequestHandler {
+    return (req, res, next) => applyAuthConfig(authConfig, req, res, next);
+  }
+
+  function applyAuthConfig(
+    authConfig: GatewayAuthConfig,
     req: import("express").Request,
     res: import("express").Response,
     next: import("express").NextFunction
   ): void {
     void (async () => {
       const result = await Effect.runPromise(
-        resolveAtrClaimsFromHeadersEffect(req.headers, gatewayAuthConfig).pipe(
+        resolveAtrClaimsFromHeadersEffect(req.headers, authConfig).pipe(
           Effect.map((claims) => ({ ok: true, claims }) as const),
           Effect.catch((err: GatewayAuthError) =>
             Effect.succeed({
@@ -801,7 +806,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
   const attachOptionalGatewayClaims = (req: import("express").Request): Promise<void> =>
     Effect.runPromise(
-      resolveAtrClaimsFromHeadersEffect(req.headers, gatewayAuthConfig).pipe(
+      resolveAtrClaimsFromHeadersEffect(req.headers, nonMcpAuthConfig).pipe(
         Effect.map((claims) => {
           (req as import("express").Request & { clawqlClaims?: typeof claims }).clawqlClaims =
             claims;
@@ -935,7 +940,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   });
 
   const mcpToolHits = new Map<string, number[]>();
-  app.post(mcpPath, applyGatewayAuth, async (req, res) => {
+  app.post(mcpPath, applyMcpAuth, async (req, res) => {
     const limitRaw = process.env.CLAWQL_MCP_TOOL_RATE_LIMIT_PER_MIN?.trim();
     const limit = limitRaw ? Number.parseInt(limitRaw, 10) : 0;
     if (Number.isFinite(limit) && limit > 0) {
@@ -1257,7 +1262,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   });
 
   // Explicit discover endpoint (blog / edge clients).
-  app.post(`${mcpPath}/discover`, applyGatewayAuth, async (req, res) => {
+  app.post(`${mcpPath}/discover`, applyMcpAuth, async (req, res) => {
     const protocolVersion = resolveHttpMcpProtocolVersion(
       req.header("mcp-protocol-version") ?? MCP_PROTOCOL_VERSION_2026_07_28
     );
@@ -1276,7 +1281,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     );
   });
 
-  app.get(mcpPath, applyGatewayAuth, async (req, res) => {
+  app.get(mcpPath, applyMcpAuth, async (req, res) => {
     const sessionId = req.header("mcp-session-id");
     if (!sessionId) {
       jsonRpcError(res, "Bad Request: missing mcp-session-id.");
@@ -1322,7 +1327,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     );
   });
 
-  app.delete(mcpPath, applyGatewayAuth, async (req, res) => {
+  app.delete(mcpPath, applyMcpAuth, async (req, res) => {
     const sessionId = req.header("mcp-session-id");
     if (!sessionId) {
       jsonRpcError(res, "Bad Request: missing mcp-session-id.");
@@ -1398,7 +1403,7 @@ export async function startMcpHttpServer(): Promise<void> {
   await logStartupSummary();
   const { maybeStartGrpcMcpServer } = await import("mcp-grpc-transport");
   // Same composition as HTTP (virtual keys + MCP OAuth), not bare loadGatewayAuthConfig.
-  const grpcAuthConfig = lastHttpGatewayAuthConfig ?? buildGatewayAuthConfig(process.env);
+  const grpcAuthConfig = lastHttpGatewayAuthConfig ?? buildNonMcpGatewayAuthConfig(process.env);
   const grpcPromise = maybeStartGrpcMcpServer({
     createMcpServer: () => createRegisteredMcpServer(),
     authorizeMetadata: async (metadata) => {
