@@ -255,9 +255,9 @@ describe("MCP OAuth server and the shared signing secret", { timeout: 60_000 }, 
     const key = await issueKey(["execute", "search", "memory"]);
     const base = await startGateway();
     const token = await turnToken();
-    for (const path of ["/credits", "/health"]) {
-      expect(await status(base, "GET", path, token), path).toBe(401);
-    }
+    // Hosted gateways no longer serve /credits at all, so it answers 404 before auth.
+    expect(await status(base, "GET", "/credits", token)).toBe(404);
+    expect(await status(base, "GET", "/health", token)).toBe(401);
     expect(await status(base, "POST", "/webmcp-draft/bound-execute", token)).toBe(401);
     expect(await status(base, "GET", "/health", key)).toBe(200);
     expect(await status(base, "POST", "/mcp/discover", token)).toBe(200);
