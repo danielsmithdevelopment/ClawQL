@@ -158,6 +158,8 @@ test.beforeAll(async () => {
         CLAWQL_PUBLIC_GATEWAY_URL: "https://gateway.example.test",
         CLAWQL_SUPABASE_URL: stub.baseUrl,
         CLAWQL_SUPABASE_ANON_KEY: stub.anonKey,
+        // Hosted startup refuses to run without it. Same test value as hosted-startup.test.ts.
+        CLAWQL_SUPABASE_SERVICE_ROLE_KEY: "test-service-role-key",
         NEXT_PUBLIC_SUPABASE_URL: stub.baseUrl,
         NEXT_PUBLIC_SUPABASE_ANON_KEY: stub.anonKey,
         CLAWQL_PENDING_STORE: "sqlite",
@@ -170,7 +172,7 @@ test.beforeAll(async () => {
   await waitFor(
     "the console to start",
     () =>
-      fetch(`${direct}/api/k8s/health`).then(
+      fetch(`${direct}/api/healthz`).then(
         (response) => response.ok,
         () => false
       ),
