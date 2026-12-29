@@ -6,7 +6,7 @@
  */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -297,6 +297,12 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
     const secondHome = await mkdtemp(join(tmpdir(), "clawql-keys-gateway-b-"));
     const homes = [org.gatewayHome, secondHome];
     const files = homes.map((home) => join(home, "orgs", ORG_A, "Auth", "api-keys.json"));
+    // The launch row leaves the old key files on disk on purpose. The disk check
+    // still fails if the console or a gateway writes a key store itself.
+    const fixtures = ((
+      globalThis as { __clawqlDiskStateFixtures?: Set<string> }
+    ).__clawqlDiskStateFixtures ??= new Set());
+    for (const file of files) fixtures.add(resolve(file));
     for (const file of files) {
       await mkdir(join(file, ".."), { recursive: true });
       await writeFile(file, oldFile);

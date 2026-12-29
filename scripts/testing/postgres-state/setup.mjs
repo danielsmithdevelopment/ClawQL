@@ -79,7 +79,9 @@ afterAll(async () => {
     }
     return false;
   };
-  const onDisk = [...jsonWrites].filter(isStateStore);
+  /** Paths a test placed on disk on purpose, such as a leftover key file. */
+  const fixtures = globalThis.__clawqlDiskStateFixtures ?? new Set();
+  const onDisk = [...jsonWrites].filter((path) => isStateStore(path) && !fixtures.has(path));
   if (onDisk.length > 0) {
     throw new Error(
       `Postgres state mode: ${testFile} wrote ${onDisk.length} state store(s) to disk:\n` +

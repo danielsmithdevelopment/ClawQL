@@ -4,6 +4,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { waitForOrgExportJobForTests } from "@/lib/managed/live/org-export";
 import { resetManagedRateLimitBucketsForTests } from "@/lib/managed/rate-limit";
 import {
   applyManagedEnv,
@@ -108,8 +109,17 @@ describe("rate limits on sensitive routes", () => {
     const handler = await route.load();
     const ana = await admin("user-limit-ana");
     const bea = await admin("user-limit-bea");
-    const call = (token: string) =>
-      handler(managedRequest(token, { method: "POST", body: JSON.stringify(route.body) }));
+    const exportIds: string[] = [];
+    const call = async (token: string) => {
+      const response = await handler(
+        managedRequest(token, { method: "POST", body: JSON.stringify(route.body) })
+      );
+      if (route.name === "org export" && response.status === 202) {
+        const body = (await response.clone().json()) as { exportId?: string };
+        if (body.exportId) exportIds.push(body.exportId);
+      }
+      return response;
+    };
 
     for (let i = 0; i < LIMIT; i += 1) {
       expect((await call(ana)).status, `request ${i + 1}`).not.toBe(429);
@@ -118,5 +128,10 @@ describe("rate limits on sensitive routes", () => {
     expect(limited.status).toBe(429);
     expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
     expect((await call(bea)).status).not.toBe(429);
+    // Background export writes the job record after the response. Wait while this
+    // test's home and state database URL are still set, or those writes land on disk.
+    for (const exportId of exportIds) {
+      await waitForOrgExportJobForTests(exportId);
+    }
   });
 });

@@ -140,6 +140,9 @@ export async function startGateway(input: {
       CLAWQL_CATALOG_SQLITE: "0",
       CLAWQL_STREAMABLE_HTTP_JSON_RESPONSE: "1",
       CLAWQL_ENABLE_MCP_EVENTS: "0",
+      // The Postgres suite names each write by this test file. The gateway is a
+      // child process, so it has to carry the same name.
+      ...(process.env.PGAPPNAME ? { PGAPPNAME: process.env.PGAPPNAME } : {}),
       ...input.env,
     },
     stdio: ["ignore", "pipe", "pipe"],

@@ -35,7 +35,11 @@ export type ConsoleOrg = {
   readonly gatewayEnv: NodeJS.ProcessEnv;
   readonly signIn: (
     userId: string,
-    input: { readonly role: ConsoleOrgRole; readonly orgId?: string; readonly authAgeSeconds?: number }
+    input: {
+      readonly role: ConsoleOrgRole;
+      readonly orgId?: string;
+      readonly authAgeSeconds?: number;
+    }
   ) => Promise<string>;
   /** Create an API key through the console route. Returns the full key and its id. */
   readonly issueKey: (
@@ -45,15 +49,26 @@ export type ConsoleOrg = {
   readonly close: () => Promise<void>;
 };
 
+/** Local default. The Postgres suite deletes the admin URL before each file. */
+const defaultAdminDbUrl =
+  "postgres://clawql_state_admin:clawql_state_admin@127.0.0.1:5432/clawql_state";
+
 export async function startConsoleOrg(input: {
   readonly orgIds: readonly string[];
   readonly consoleEnv?: Record<string, string | undefined>;
   readonly sharedEnv?: Record<string, string | undefined>;
 }): Promise<ConsoleOrg> {
   const savedEnv = { ...process.env };
-  await acquireStatePostgresTestLock();
+  // Lock and truncate need the table owner. Pass that URL only into those calls.
+  // The console and the gateway keep the app login.
+  const adminEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    CLAWQL_STATE_DATABASE_ADMIN_URL:
+      process.env.CLAWQL_STATE_DATABASE_ADMIN_URL?.trim() || defaultAdminDbUrl,
+  };
+  await acquireStatePostgresTestLock(adminEnv);
   await resetStatePostgresPoolForTests();
-  await truncateStateTableForTests();
+  await truncateStateTableForTests(adminEnv);
   resetOrgAuditKeyCacheForTests();
 
   const stub = await startSupabaseStub();
@@ -120,7 +135,7 @@ export async function startConsoleOrg(input: {
     },
     close: async () => {
       await stub.close();
-      await truncateStateTableForTests();
+      await truncateStateTableForTests(adminEnv);
       await resetStatePostgresPoolForTests();
       await releaseStatePostgresTestLock();
       for (const key of Object.keys(process.env)) {
