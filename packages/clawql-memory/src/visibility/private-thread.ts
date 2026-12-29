@@ -22,23 +22,28 @@ function storePathForVault(vault: string): string {
 export const markAgentChatThreadUsedPrivateNoteEffect = (input: {
   readonly vault: string;
   readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<void, Error> =>
   Effect.tryPromise({
     try: async () => {
       const sessionId = input.sessionId.trim();
       if (!sessionId) return;
       const path = storePathForVault(input.vault);
-      await updateJsonObject(path, (current) => {
-        const sessions =
-          current &&
-          typeof current === "object" &&
-          current.sessions &&
-          typeof current.sessions === "object"
-            ? { ...(current.sessions as PrivateThreadStore["sessions"]) }
-            : {};
-        sessions[sessionId] = { usedPrivateNote: true, markedAt: new Date().toISOString() };
-        return { version: 1, sessions };
-      });
+      await updateJsonObject(
+        path,
+        (current) => {
+          const sessions =
+            current &&
+            typeof current === "object" &&
+            current.sessions &&
+            typeof current.sessions === "object"
+              ? { ...(current.sessions as PrivateThreadStore["sessions"]) }
+              : {};
+          sessions[sessionId] = { usedPrivateNote: true, markedAt: new Date().toISOString() };
+          return { version: 1, sessions };
+        },
+        input.env
+      );
     },
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
@@ -56,6 +61,7 @@ export async function markReturnedPrivateNotes(input: {
   readonly notes: readonly { readonly markdown: string }[];
   /** Explicit Agent Chat session id when called outside an MCP request context. */
   readonly sessionId?: string | null;
+  readonly env?: NodeJS.ProcessEnv;
 }): Promise<boolean> {
   const { noteAccessFromMarkdown } = await import("./can-read-note.js");
   const usedPrivate = input.notes.some(
@@ -71,7 +77,7 @@ export async function markReturnedPrivateNotes(input: {
   }
   if (!sessionId) return false;
   await Effect.runPromise(
-    markAgentChatThreadUsedPrivateNoteEffect({ vault: input.vault, sessionId })
+    markAgentChatThreadUsedPrivateNoteEffect({ vault: input.vault, sessionId, env: input.env })
   );
   return true;
 }
@@ -79,12 +85,13 @@ export async function markReturnedPrivateNotes(input: {
 export const agentChatThreadUsedPrivateNoteEffect = (input: {
   readonly vault: string;
   readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<boolean, Error> =>
   Effect.tryPromise({
     try: async () => {
       const sessionId = input.sessionId.trim();
       if (!sessionId) return false;
-      const parsed = await readJsonObjectFile(storePathForVault(input.vault));
+      const parsed = await readJsonObjectFile(storePathForVault(input.vault), input.env);
       if (!parsed || typeof parsed !== "object") return false;
       const sessions = (parsed as PrivateThreadStore).sessions;
       return Boolean(sessions?.[sessionId]?.usedPrivateNote);
@@ -95,10 +102,11 @@ export const agentChatThreadUsedPrivateNoteEffect = (input: {
 /** Read `Dashboard/agent-chat-private-threads.json` once and return all marked session ids. */
 export const listPrivateAgentChatThreadIdsEffect = (input: {
   readonly vault: string;
+  readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<ReadonlySet<string>, Error> =>
   Effect.tryPromise({
     try: async () => {
-      const parsed = await readJsonObjectFile(storePathForVault(input.vault));
+      const parsed = await readJsonObjectFile(storePathForVault(input.vault), input.env);
       if (!parsed || typeof parsed !== "object") return new Set<string>();
       const sessions = (parsed as PrivateThreadStore).sessions;
       if (!sessions || typeof sessions !== "object") return new Set<string>();

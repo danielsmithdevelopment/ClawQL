@@ -30,6 +30,10 @@ import { bindAgentChatSessionToRunnerEffect } from "@/lib/managed/live/runner-ch
 import { uploadManagedMemoryFileEffect } from "@/lib/managed/live/memory-upload";
 import { resolveManagedOrgActor } from "@/lib/managed/org-actor";
 import { resetManagedRateLimitBucketsForTests } from "@/lib/managed/rate-limit";
+import {
+  clearStateRateLimits,
+  orgStateRowsText,
+} from "../../../../scripts/testing/postgres-state/state-store.mjs";
 import type { ManagedSession } from "@/lib/managed/session";
 import {
   applyManagedEnv,
@@ -337,6 +341,7 @@ export async function startTwoCompanyWorld(extra: Record<string, string | undefi
     const form = hasBody ? spec.form?.() : undefined;
     if (hasBody && !form) headers.set("content-type", "application/json");
     resetManagedRateLimitBucketsForTests();
+    await clearStateRateLimits();
     const abort = new AbortController();
     const res = (await (
       handler as (
@@ -373,7 +378,7 @@ export async function startTwoCompanyWorld(extra: Record<string, string | undefi
 
   /** Everything stored for one company: its folder and its company record. */
   async function snapshot(orgId: string): Promise<string> {
-    return `${await hashTree(join(home, "orgs", orgId))}\n${JSON.stringify(await getOrg(orgId))}`;
+    return `${await hashTree(join(home, "orgs", orgId))}\n${await orgStateRowsText(orgId)}\n${JSON.stringify(await getOrg(orgId))}`;
   }
 
   async function seedThread(

@@ -11,6 +11,8 @@ import { join } from "node:path";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { allStateRows } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import {
   agentPrompt,
   connectComputer,
@@ -170,7 +172,7 @@ describe("the runner program against the real console routes", () => {
       "token secret": token.split(".").at(-1)!,
     };
     const places = {
-      "console files": readTree(cloud.home),
+      "console files": [...readTree(cloud.home), ...(await allStateRows())],
       "computer files": readTree(laptop.userHome).filter((file) => file.path !== credentialsPath),
       "agent records": readTree(laptop.binDir),
       "runner output": [{ path: "stdout and stderr", text: laptop.output() }],
@@ -584,7 +586,9 @@ describe("the runner program against the real console routes", () => {
     const sent = runnerPosts.filter((row) => !row.body.includes('"terminal.output"'));
     expect(sent.some((row) => row.body.includes("shop-front"))).toBe(true);
     expect(sent.filter((row) => row.body.includes(laptop.root)).map((row) => row.body)).toEqual([]);
-    const saved = readTree(cloud.home).filter((file) => file.text.includes(laptop.root));
+    const saved = [...readTree(cloud.home), ...(await allStateRows())].filter((file) =>
+      file.text.includes(laptop.root)
+    );
     expect(saved.map((file) => file.path.slice(cloud.home.length))).toEqual([]);
   }, 60_000);
 });

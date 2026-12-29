@@ -11,7 +11,7 @@ import {
   executeMemoryEraseAuthorizedEffect,
 } from "clawql-memory/erase/erase";
 import { runWithVaultRoot } from "clawql-memory/vault/config";
-import { canReadNoteMarkdown, noteAccessFromMarkdown } from "clawql-memory/visibility/can-read-note";
+import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
 import { readVaultTextFile } from "clawql-memory/vault/utils";
 import { Effect } from "effect";
 import { mkdir } from "node:fs/promises";
@@ -600,13 +600,6 @@ export const eraseManagedMemorySubjectEffect = (input: {
           ? matchingUpload.originalPath.trim()
           : undefined;
 
-    // The erased list is shown to the whole org, and a private note's path can carry its title.
-    const wasOrgVisible = yield* Effect.tryPromise({
-      try: async () =>
-        noteAccessFromMarkdown(await readVaultTextFile(vault, notePath)).visibility === "org",
-      catch: () => false,
-    }).pipe(Effect.catch(() => Effect.succeed(false)));
-
     // T32 step 4: record the durable backup erasure tombstone BEFORE erasing the note.
     // Fail closed if recording fails so the note stays intact.
     yield* recordErasedNoteTombstoneEffect({
@@ -616,6 +609,11 @@ export const eraseManagedMemorySubjectEffect = (input: {
       reason: "console_memory_erase",
       env,
     }).pipe(Effect.mapError((cause) => new Error(cause.reason)));
+
+    const wasPrivate = yield* Effect.tryPromise(() => readVaultTextFile(vault, notePath)).pipe(
+      Effect.map((raw) => !canReadNoteMarkdown(raw, null)),
+      Effect.catch(() => Effect.succeed(true))
+    );
 
     const eraseResult = yield* Effect.tryPromise({
       try: async () => {
@@ -674,7 +672,8 @@ export const eraseManagedMemorySubjectEffect = (input: {
     }
 
     const scope = { orgId, env };
-    yield* appendErasedSubjectEffect(wasOrgVisible ? notePath : eraseResult.pathId, scope);
+    // This list goes to every member, and a file name can say what a private item was about.
+    yield* appendErasedSubjectEffect(wasPrivate ? eraseResult.pathId : notePath, scope);
     yield* markManagedMemoryUploadErasedEffect({
       orgId,
       notePath,

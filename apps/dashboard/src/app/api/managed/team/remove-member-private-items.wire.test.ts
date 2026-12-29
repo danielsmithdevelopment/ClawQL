@@ -141,7 +141,7 @@ describe("removing a member who has private notes and documents (DEL-16)", () =>
     const { pdfNote } = await maxUploadsPrivateItems();
 
     const res = await removeMax({});
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(409);
     expect(await res.text()).toContain("private_items_choice_required");
 
     expect(await activeMembers()).toContain(max.userId);
@@ -234,7 +234,7 @@ describe("removing a member who has private notes and documents (DEL-16)", () =>
     expect(await filesHolding(orgHome, "maxwaitingword")).not.toEqual([]);
 
     const asked = await removeMax({});
-    expect(asked.status).toBe(400);
+    expect(asked.status).toBe(409);
     expect(await asked.text()).toContain("private_items_choice_required");
 
     const res = await removeMax({ privateItems: "delete" });
@@ -357,7 +357,7 @@ describe("removing a member who has private notes and documents (DEL-16)", () =>
     expect(await filesHolding(orgHome, UPLOAD_ALIAS_WORD)).not.toEqual([]);
 
     const asked = await removeMax({});
-    expect(asked.status).toBe(400);
+    expect(asked.status).toBe(409);
     expect(await asked.text()).toContain("private_items_choice_required");
 
     const res = await removeMax({ privateItems: "delete" });

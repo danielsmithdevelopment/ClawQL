@@ -10,7 +10,13 @@ import { join } from "node:path";
 
 import { Effect } from "effect";
 import type { Page } from "@playwright/test";
+import { stateDatabaseUrl } from "clawql-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import {
+  holdAuditAppendLock,
+  readAuditLogText,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 /** Every program the console starts, by any of Node's ways to start one. */
 const startedPrograms = vi.hoisted(() => [] as string[]);
@@ -49,7 +55,10 @@ import {
   type TestComputer,
   type TestConsole,
 } from "../../../../e2e-cloud/helpers/paired-computer";
-import { holdManagedAuditChainAppendForTests } from "@/lib/managed/live/audit-chain";
+import {
+  holdManagedAuditChainAppendForTests,
+  loadRawManagedAuditChainRecordsEffect,
+} from "@/lib/managed/live/audit-chain";
 import {
   createAgentChatSession,
   mutateAgentChatJournalEffect,
@@ -637,24 +646,34 @@ describe("Agent Chat on Cloud", () => {
     const said = { id: "msg_1", role: "operator" as const, text: "keep this", at: "2026-12-27" };
     const id = await savedThread({ title: "to be deleted", messages: [said] });
     const chain = join(cloud.home, "orgs", ORG, "Dashboard", "audit-chain.jsonl");
-    const entries = () =>
-      existsSync(chain) ? readFileSync(chain, "utf8").trim().split("\n").length : 0;
-    const before = entries();
+    const auditLog = { path: chain, orgId: ORG };
+    const entries = async () => {
+      if (stateDatabaseUrl()) {
+        const records = await Effect.runPromise(
+          loadRawManagedAuditChainRecordsEffect({ orgId: ORG })
+        );
+        return records.length;
+      }
+      return existsSync(chain) ? readFileSync(chain, "utf8").trim().split("\n").length : 0;
+    };
+    const before = await entries();
     // While the audit entry is still being written, the thread is as it was.
-    const finishWriting = holdManagedAuditChainAppendForTests();
+    const finishWriting = stateDatabaseUrl()
+      ? await holdAuditAppendLock(auditLog)
+      : holdManagedAuditChainAppendForTests();
     const deleting = cloud.chat(ana, { action: "delete_session", sessionId: id });
     await sleep(1_000);
-    expect(entries()).toBe(before);
+    expect(await entries()).toBe(before);
     expect((await cloud.thread(ORG, id)).deletedAt).toBeNull();
-    finishWriting();
+    await finishWriting();
     const deleted = await deleting;
     expect(deleted.status, deleted.text).toBe(200);
-    expect(entries()).toBeGreaterThan(before);
+    expect(await entries()).toBeGreaterThan(before);
 
     const journal = await cloud.deletedThread(ORG, id);
     expect(journal.messages.map((row) => row.text)).toEqual(["keep this"]);
     const row = journal.activity!.find((item) => item.title === "Deleted thread")!;
-    const sealed = readFileSync(chain, "utf8")
+    const sealed = (await readAuditLogText(auditLog))
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as { id: string; time?: string });

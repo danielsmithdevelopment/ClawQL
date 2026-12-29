@@ -10,6 +10,7 @@ import {
   readManagedDataSource,
   resolveWithFallbackEffect,
 } from "@/lib/managed/data-source";
+import { isHostedMultiTenant } from "@/lib/managed/hosted-mode";
 import { loadManagedUsageLimitsEffect } from "@/lib/managed/live/usage-limits";
 import { readAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
 import { MANAGED_LAUNCH_INCLUDED_SURFACES } from "@/lib/managed/nav";
@@ -279,7 +280,7 @@ export const loadManagedUsageEffect = (
         };
       });
       const inferenceSpent = yield* Effect.tryPromise({
-        try: () => inferenceSpendUsd(env),
+        try: () => inferenceSpendUsd(orgId, env),
         catch: () => 0,
       }).pipe(Effect.catch(() => Effect.succeed(0)));
       const agentChatUsage = yield* Effect.tryPromise({
@@ -436,7 +437,8 @@ const INFERENCE_RATES_PER_1M: Record<string, { input: number; output: number }> 
   "openai/gpt-4o": { input: 2.5, output: 10 },
 };
 
-async function inferenceSpendUsd(env: NodeJS.ProcessEnv): Promise<number> {
+/** The call log is one file for the whole server, so a hosted company counts only its own rows. */
+async function inferenceSpendUsd(orgId: string, env: NodeJS.ProcessEnv): Promise<number> {
   const home = env.CLAWQL_HOME?.trim();
   if (!home) return 0;
   let raw = "";
@@ -450,9 +452,12 @@ async function inferenceSpendUsd(env: NodeJS.ProcessEnv): Promise<number> {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line) as {
+        orgId?: string;
         modelId?: string;
         usage?: { inputTokens?: number; outputTokens?: number };
       };
+      const rowOrg = row.orgId?.trim().toLowerCase();
+      if (rowOrg ? rowOrg !== orgId.trim().toLowerCase() : isHostedMultiTenant(env)) continue;
       const rates = INFERENCE_RATES_PER_1M[String(row.modelId || "").toLowerCase()];
       if (!rates) continue;
       const input = row.usage?.inputTokens ?? 0;

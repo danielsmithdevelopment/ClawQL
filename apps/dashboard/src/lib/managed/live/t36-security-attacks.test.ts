@@ -37,6 +37,7 @@ import {
   LOCAL_ONLY_DOCUMENT_POLICY,
   decideDocumentRelease,
   runWithMcpRequestContext,
+  stateDatabaseUrl,
   tenantScopedSessionId,
 } from "clawql-core";
 import { OfficeDocumentError, extractOfficeDocumentSync } from "clawql-memory/recall/recall";
@@ -61,6 +62,7 @@ import {
 } from "@/lib/managed/live/agent-chat-runner-preview";
 import {
   ephemeralPreviewFrameCountForTests,
+  readPreviewFrameEffect,
   resetEphemeralPreviewFramesForTests,
 } from "@/lib/managed/live/agent-chat-preview-ephemeral";
 import { recordHostedPreviewBrowserOpenEffect } from "@/lib/managed/live/agent-chat-preview-store";
@@ -279,19 +281,19 @@ describe("T36 — Security Attack Review (all 6 surfaces)", () => {
       orgId: ORG_A,
       userId: "user-a-admin",
       email: "admin-a@alpha.example",
-      role: "billing_admin",
+      orgRole: "billing_admin",
     });
     await ensureInternalWireMember({
       orgId: ORG_A,
       userId: "user-a-member",
       email: "member-a@alpha.example",
-      role: "member",
+      orgRole: "member",
     });
     await ensureInternalWireMember({
       orgId: ORG_B,
       userId: "user-b-admin",
       email: "admin-b@beta.example",
-      role: "billing_admin",
+      orgRole: "billing_admin",
     });
   });
 
@@ -995,7 +997,19 @@ describe("T36 — Security Attack Review (all 6 surfaces)", () => {
         })
       );
       expect(ownerFrameRes.status).toBe(200);
-      expect(ephemeralPreviewFrameCountForTests()).toBe(1);
+      // Postgres keeps frames in a shared table instead of this process.
+      const frameCount = stateDatabaseUrl()
+        ? Number(
+            (await Effect.runPromise(
+              readPreviewFrameEffect({
+                orgId: ORG_A,
+                sessionId: sessionA1.id,
+                actorUserId: "user-a-member",
+              })
+            )) !== null
+          )
+        : ephemeralPreviewFrameCountForTests();
+      expect(frameCount).toBe(1);
 
       const agentChatRoute = await import("@/app/api/managed/agent-chat/route");
       const getFrameRes = await agentChatRoute.GET(

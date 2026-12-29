@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { plantFile } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import {
   exportArtifactPath,
   ORG_EXPORT_ENC_MAGIC,
@@ -130,7 +132,7 @@ describe("Org & member export HTTP wire", () => {
       join(orgRoot, "Documents", "pages", aliceSha, "page-1.png"),
       Buffer.from([0x89, 0x50, 0x4e, 0x47])
     );
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Auth", "memory-uploads.json"),
       JSON.stringify({
         version: 1,
@@ -145,13 +147,11 @@ describe("Org & member export HTTP wire", () => {
             visibility: "private",
           },
         ],
-      }),
-      "utf8"
+      })
     );
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Dashboard", "settings.json"),
-      JSON.stringify({ name: "Wire Org", securityContact: "sec@wire.example" }),
-      "utf8"
+      JSON.stringify({ name: "Wire Org", securityContact: "sec@wire.example" })
     );
 
     const nowSec = Math.floor(Date.now() / 1000);

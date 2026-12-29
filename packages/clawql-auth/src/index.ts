@@ -171,6 +171,7 @@ export {
   warnIfMcpOAuthBootstrapInvalid,
   warnIfIdJagIssuerSharesMcpOAuthKey,
 } from "./audit/mcp-oauth-startup-warnings.js";
+export { isMcpOAuthEnabledFromEnv } from "./inbound/mcp-oauth-enabled.js";
 export * from "./api-keys/index.js";
 export * from "./oauth/index.js";
 export * from "./inbound/index.js";

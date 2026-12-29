@@ -5,6 +5,13 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
+  breakAuditLog,
+  damageState,
+  readAuditLogText,
+  readStateText,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
+import {
   loadManagedDocumentDataPolicyBundleEffect,
   loadManagedDocumentDataPolicyEffect,
   saveManagedDocumentDataPolicyEffect,
@@ -25,11 +32,15 @@ describe("managed document data policy", () => {
   });
 
   it("marks policyLoadFailed when the stored JSON is corrupt", async () => {
-    const { mkdir, writeFile } = await import("node:fs/promises");
+    const { mkdir } = await import("node:fs/promises");
     const dir = mkdtempSync(join(tmpdir(), "clawql-data-policy-bundle-bad-"));
     const policyPath = join(dir, "orgs", "org_a", "Dashboard", "data-policy.json");
     await mkdir(join(dir, "orgs", "org_a", "Dashboard"), { recursive: true });
-    await writeFile(policyPath, "{not-json", "utf8");
+    await damageState(
+      policyPath,
+      { CLAWQL_HOME: dir, CLAWQL_MANAGED_ORG_ID: "org_a" },
+      "{not-json"
+    );
     const bundle = await Effect.runPromise(
       loadManagedDocumentDataPolicyBundleEffect({
         orgId: "org_a",
@@ -93,7 +104,6 @@ describe("managed document data policy", () => {
   });
 
   it("writes the audit record before the policy file changes", async () => {
-    const { readFile } = await import("node:fs/promises");
     const dir = mkdtempSync(join(tmpdir(), "clawql-data-policy-audit-"));
     const env = { CLAWQL_HOME: dir, CLAWQL_MANAGED_ORG_ID: "org_a" };
     await Effect.runPromise(
@@ -104,24 +114,26 @@ describe("managed document data policy", () => {
         env,
       })
     );
-    const audit = await readFile(
-      join(dir, "orgs", "org_a", "Dashboard", "audit-chain.jsonl"),
-      "utf8"
-    );
+    const audit = await readAuditLogText({
+      path: join(dir, "orgs", "org_a", "Dashboard", "audit-chain.jsonl"),
+      orgId: "org_a",
+      env,
+    });
     expect(audit).toContain("data_policy.update");
-    const policy = await readFile(
+    const policy = await readStateText(
       join(dir, "orgs", "org_a", "Dashboard", "data-policy.json"),
-      "utf8"
+      { CLAWQL_HOME: dir, CLAWQL_MANAGED_ORG_ID: "org_a" }
     );
     expect(policy).toContain("cloud_allowed");
   });
 
   it("does not save the policy when the durable audit record fails", async () => {
-    const { mkdir } = await import("node:fs/promises");
     const dir = mkdtempSync(join(tmpdir(), "clawql-data-policy-audit-fail-"));
     const env = { CLAWQL_HOME: dir, CLAWQL_MANAGED_ORG_ID: "org_a" };
-    await mkdir(join(dir, "orgs", "org_a", "Dashboard", "audit-chain.jsonl"), {
-      recursive: true,
+    await breakAuditLog({
+      path: join(dir, "orgs", "org_a", "Dashboard", "audit-chain.jsonl"),
+      orgId: "org_a",
+      env,
     });
     await expect(
       Effect.runPromise(

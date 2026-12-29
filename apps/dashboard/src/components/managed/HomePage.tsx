@@ -49,7 +49,6 @@ function homeViewFromBundle(bundle: ManagedHomeBundle, orgName: string) {
   const nextChain = bundle.audit?.chain ?? UNVERIFIED_CHAIN
   const chainCopy = auditChainStatusCopy(nextChain)
   const cards: HomeStatusCard[] = [
-    { id: 'inference', label: 'Inference', value: 'Healthy', tone: 'ok' },
     {
       id: 'review',
       label: 'Needs you',
@@ -273,7 +272,7 @@ export function HomePage() {
         />
       </div>
 
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5" aria-label="Status">
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4" aria-label="Status">
         {(loading ? [] : status).map((card) => (
           <div
             key={card.id}

@@ -10,6 +10,8 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { allStateRows } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import {
   agentPrompt,
   readTree,
@@ -146,7 +148,12 @@ describe("private repositories on the self-hosted build", () => {
     const checkout = readTree(leaf(thread.id));
     const base = join(cloud.home, "Dashboard", "repo-bases", repositoryId);
     expect(checkout.some((file) => file.path.endsWith("README.md"))).toBe(true);
-    const everything = [...checkout, ...readTree(base), ...readTree(cloud.home)];
+    const everything = [
+      ...checkout,
+      ...readTree(base),
+      ...readTree(cloud.home),
+      ...(await allStateRows()),
+    ];
     expect(everything.filter((file) => file.path !== vault && file.text.includes(start))).toEqual(
       []
     );

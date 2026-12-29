@@ -4,17 +4,31 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Cause, Effect, Exit, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  damageState,
+  readState,
+  readStateText,
+  removeState,
+  seedState,
+  stateRowsContaining,
+} from "../../../../scripts/testing/postgres-state/state-store.mjs";
 import {
   IdentityStoreService,
   IssuedApiKeyStoreService,
   identityStoreLiveLayer,
 } from "clawql-auth";
-import { AuditLive, resetDefaultAuditRingBufferForTests } from "clawql-core";
+import {
+  AuditLive,
+  resetDefaultAuditRingBufferForTests,
+  resetOrgAuditKeyCacheForTests,
+  stateDatabaseUrl,
+} from "clawql-core";
 import { SupabaseAuthError, SupabaseAuthService } from "clawql-supabase";
 import { listPaymentAuditEntries, resetPaymentAuditStoreForTests } from "../audit/worm.js";
 import { lokiPushLiveLayer } from "../audit/loki.js";
 import { paymentsConfigLiveLayer } from "../config/payments-config-service.js";
-import { resolveClawqlHome, resolveOrgCreditsPath } from "../config/paths.js";
+import { resolveClawqlHome } from "../config/paths.js";
 import {
   getOrg,
   getOrgEffect,
@@ -22,6 +36,7 @@ import {
   resetOrgCreditsForTests,
   OrgCreditsService,
 } from "../credits/org.js";
+import { loadOrgCreditsStore, mutateOrgCreditsRecord } from "../credits/org-credits-store.js";
 import { CreditsLedgerService } from "../credits/ledger.js";
 import { paymentAuditLiveLayer } from "../plugin/payment-audit-service.js";
 import {
@@ -170,6 +185,8 @@ describe("AccountDeletionService", () => {
     process.env.CLAWQL_MANAGED_HOSTING = "1";
     process.env.CLAWQL_PAYMENTS_AUDIT_STORE = "memory";
     resetDefaultAuditRingBufferForTests();
+    // Tests here delete the same org id, and without Vault a deleted key is remembered in memory.
+    resetOrgAuditKeyCacheForTests();
     resetPaymentsEffectRuntimeForTests();
     await resetPaymentAuditStoreForTests(process.env);
     await resetOrgCreditsForTests(process.env);
@@ -608,8 +625,7 @@ describe("AccountDeletionService", () => {
     );
 
     expect(await getOrg(orgId, process.env)).toBeUndefined();
-    const creditsRaw = await readFile(resolveOrgCreditsPath(process.env), "utf8");
-    expect(creditsRaw).not.toContain(orgId);
+    expect(await loadOrgCreditsStore(process.env)).toEqual({ version: 1, orgs: {} });
 
     const hits = await collectPathsWithNeedle(home, orgId, [
       "Payments/audit.jsonl",
@@ -618,6 +634,9 @@ describe("AccountDeletionService", () => {
       ".clawql/backup-erasure-tombstones.json",
     ]);
     expect(hits).toEqual([]);
+    expect(await stateRowsContaining(orgId)).toEqual(
+      stateDatabaseUrl() ? ["Auth/account-deletion-jobs.json"] : []
+    );
     const tombstonesRaw = await readFile(
       join(home, ".clawql", "backup-erasure-tombstones.json"),
       "utf8"
@@ -677,23 +696,13 @@ describe("AccountDeletionService", () => {
     );
 
     // Simulate inconsistent store: still billing admin, membership row removed.
-    const creditsPath = resolveOrgCreditsPath(process.env);
-    const file = JSON.parse(await readFile(creditsPath, "utf8")) as {
-      version: 1;
-      orgs: Record<
-        string,
-        {
-          billingAdminTenantIds: string[];
-          members: Array<{ memberTenantId: string }>;
-        }
-      >;
-    };
-    const org = file.orgs[orgId.toLowerCase()];
-    expect(org).toBeTruthy();
-    expect(org!.billingAdminTenantIds).toContain(userId);
-    org!.members = org!.members.filter((m) => m.memberTenantId !== userId);
-    expect(org!.members.some((m) => m.memberTenantId === userId)).toBe(false);
-    await writeFile(creditsPath, JSON.stringify(file, null, 2), "utf8");
+    await mutateOrgCreditsRecord(orgId, process.env, (org) => {
+      expect(org).toBeTruthy();
+      expect(org!.billingAdminTenantIds).toContain(userId);
+      const members = org!.members.filter((m) => m.memberTenantId !== userId);
+      expect(members.length).toBe(org!.members.length - 1);
+      return { next: { ...org!, members }, result: undefined };
+    });
 
     const err = await runDeletion(
       Effect.gen(function* () {
@@ -867,61 +876,45 @@ describe("AccountDeletionService", () => {
     process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
     const { userId, orgId } = await provisionUser();
     // Seed system-level stores for orgId and a sibling org.
-    await mkdir(join(home, "Dashboard", "runner-channel-watch"), { recursive: true });
     await mkdir(join(home, "idp-archive", orgId, "objects", "d1"), { recursive: true });
     await mkdir(join(home, "idp-archive", "keeporg", "objects", "d2"), { recursive: true });
-    await mkdir(join(home, "Payments", "credits-balances"), { recursive: true });
-    await mkdir(join(home, "Payments", "credits-transfers"), { recursive: true });
-    await mkdir(join(home, "Payments", "credits-history", orgId), { recursive: true });
-    await writeFile(
-      join(home, "Dashboard", "runner-channel-watch", "rnr_1111111111111111.json"),
-      JSON.stringify({ orgId, runnerId: "rnr_1111111111111111" })
-    );
-    await writeFile(
-      join(home, "Dashboard", "agent-chat-automation-index.json"),
-      JSON.stringify({
-        version: 1,
-        entries: [
-          { tokenHash: "gone", orgId, automationId: "aut_1" },
-          { tokenHash: "keep", orgId: "keeporg", automationId: "aut_2" },
-        ],
-      })
-    );
+    await seedState(join(home, "Dashboard", "runner-channel-watch", "rnr_1111111111111111.json"), {
+      orgId,
+      runnerId: "rnr_1111111111111111",
+    });
+    await seedState(join(home, "Dashboard", "agent-chat-automation-index.json"), {
+      version: 1,
+      entries: [
+        { tokenHash: "gone", orgId, automationId: "aut_1" },
+        { tokenHash: "keep", orgId: "keeporg", automationId: "aut_2" },
+      ],
+    });
     await writeFile(join(home, "idp-archive", orgId, "objects", "d1", "extracted.md"), "SECRET");
     await writeFile(join(home, "idp-archive", "keeporg", "objects", "d2", "extracted.md"), "KEEP");
-    await writeFile(join(home, "Payments", "credits-balances", `${orgId}.json`), "{}");
-    await writeFile(join(home, "Payments", "credits-transfers", `${orgId}.json`), "{}");
-    await writeFile(join(home, "Payments", "credits-history", orgId, "2026-12.json"), "{}");
-    await writeFile(
-      join(home, "Payments", "org-team-invites.json"),
-      JSON.stringify({
-        version: 1,
-        invites: {
-          inv_gone: { inviteId: "inv_gone", orgId, email: "invitee@deleted.example" },
-          inv_keep: { inviteId: "inv_keep", orgId: "keeporg", email: "invitee@keep.example" },
-        },
-      })
-    );
-    await writeFile(
-      join(home, "Payments", "usage.json"),
-      JSON.stringify({
-        records: [
-          { tenantId: orgId, month: "2026-12", inferenceCalls: 9 },
-          { tenantId: "keeporg", month: "2026-12", inferenceCalls: 2 },
-        ],
-        memoryStoredMb: { [orgId]: 30, keeporg: 5 },
-      })
-    );
-    await writeFile(
-      join(home, "Payments", "cancelled-org-reminder-claims.json"),
-      JSON.stringify({
-        version: 1,
-        claims: {
-          [`${orgId}:1700000000:1`]: { claimedAtUnix: 1700000001, pid: 1, sent: true },
-          "keeporg:1700000000:1": { claimedAtUnix: 1700000001, pid: 1, sent: true },
-        },
-      })
-    );
+    await seedState(join(home, "Payments", "credits-balances", `${orgId}.json`), {});
+    await seedState(join(home, "Payments", "credits-transfers", `${orgId}.json`), {});
+    await seedState(join(home, "Payments", "credits-history", orgId, "2026-12.json"), {});
+    await seedState(join(home, "Payments", "org-team-invites.json"), {
+      version: 1,
+      invites: {
+        inv_gone: { inviteId: "inv_gone", orgId, email: "invitee@deleted.example" },
+        inv_keep: { inviteId: "inv_keep", orgId: "keeporg", email: "invitee@keep.example" },
+      },
+    });
+    await seedState(join(home, "Payments", "usage.json"), {
+      records: [
+        { tenantId: orgId, month: "2026-12", inferenceCalls: 9 },
+        { tenantId: "keeporg", month: "2026-12", inferenceCalls: 2 },
+      ],
+      memoryStoredMb: { [orgId]: 30, keeporg: 5 },
+    });
+    await seedState(join(home, "Payments", "cancelled-org-reminder-claims.json"), {
+      version: 1,
+      claims: {
+        [`${orgId}:1700000000:1`]: { claimedAtUnix: 1700000001, pid: 1, sent: true },
+        "keeporg:1700000000:1": { claimedAtUnix: 1700000001, pid: 1, sent: true },
+      },
+    });
 
     // 1-person org account deletion refuses when requireSoleOrgConfirmation is true.
     const soleConfirmErr = await runDeletion(
@@ -955,33 +948,31 @@ describe("AccountDeletionService", () => {
     expect(deleted.registryCoverage.executedStoreIds).toContain("state.sys.idp_archive");
     expect(deleted.registryCoverage.executedStoreIds).toContain("obj.team_vault_sync_bucket");
 
-    const invitesAfter = JSON.parse(
-      await readFile(join(home, "Payments", "org-team-invites.json"), "utf8")
-    ) as { invites: Record<string, unknown> };
+    const invitesAfter = await readState<{ invites: Record<string, unknown> }>(
+      join(home, "Payments", "org-team-invites.json")
+    );
     expect(Object.keys(invitesAfter.invites)).toEqual(["inv_keep"]);
 
-    const usageAfter = JSON.parse(await readFile(join(home, "Payments", "usage.json"), "utf8")) as {
+    const usageAfter = await readState<{
       records: Array<{ tenantId: string }>;
       memoryStoredMb: Record<string, number>;
-    };
+    }>(join(home, "Payments", "usage.json"));
     expect(usageAfter.records.map((r) => r.tenantId)).toEqual(["keeporg"]);
     expect(usageAfter.memoryStoredMb).toEqual({ keeporg: 5 });
 
-    const autoAfter = JSON.parse(
-      await readFile(join(home, "Dashboard", "agent-chat-automation-index.json"), "utf8")
-    ) as { entries: Array<{ orgId: string }> };
+    const autoAfter = await readState<{ entries: Array<{ orgId: string }> }>(
+      join(home, "Dashboard", "agent-chat-automation-index.json")
+    );
     expect(autoAfter.entries.map((e) => e.orgId)).toEqual(["keeporg"]);
 
-    const jobsFile = JSON.parse(
-      await readFile(join(home, "Auth", "account-deletion-jobs.json"), "utf8")
-    ) as {
+    const jobsFile = await readState<{
       jobs: Array<{
         jobId: string;
         status: string;
         stripeCustomerIds: string[];
         supabaseSubjects: string[];
       }>;
-    };
+    }>(join(home, "Auth", "account-deletion-jobs.json"));
     const savedJob = jobsFile.jobs.find((j) => j.jobId === deleted.jobId)!;
     expect(savedJob.status).toBe("completed");
     expect(savedJob.stripeCustomerIds).toEqual([]);
@@ -1047,8 +1038,6 @@ describe("AccountDeletionService", () => {
     const runnersDir = join(home, "orgs", orgId, "Dashboard");
     const connsDir = join(home, "orgs", orgId, "Connections");
     const vaultDir = join(home, "orgs", orgId, "vault");
-    await mkdir(runnersDir, { recursive: true });
-    await mkdir(connsDir, { recursive: true });
     await mkdir(vaultDir, { recursive: true });
     const runnerId = "rnr_1234567890abcdef";
     const runnersPath = join(runnersDir, "runners.json");
@@ -1068,29 +1057,25 @@ describe("AccountDeletionService", () => {
       ],
       pairingCodes: [],
     });
-    await writeFile(runnersPath, validRunnersBody, "utf8");
-    await writeFile(
-      join(connsDir, "accounts.json"),
-      JSON.stringify({
-        version: 1,
-        accounts: [
-          {
-            id: "acc_slack_1",
-            connectionId: "slack",
-            providerId: "slack",
-            handle: "Acme Slack",
-            ownership: "org",
-            authMethod: "oauth_code",
-            lastFour: "9999",
-            status: "connected",
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            createdByUserId: userId,
-          },
-        ],
-      }),
-      "utf8"
-    );
+    await seedState(runnersPath, JSON.parse(validRunnersBody));
+    await seedState(join(connsDir, "accounts.json"), {
+      version: 1,
+      accounts: [
+        {
+          id: "acc_slack_1",
+          connectionId: "slack",
+          providerId: "slack",
+          handle: "Acme Slack",
+          ownership: "org",
+          authMethod: "oauth_code",
+          lastFour: "9999",
+          status: "connected",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          createdByUserId: userId,
+        },
+      ],
+    });
 
     const upstreamCalls: string[] = [];
     const trackingFetch: typeof fetch = async (input) => {
@@ -1114,15 +1099,15 @@ describe("AccountDeletionService", () => {
 
     expect(upstreamCalls).toHaveLength(0);
     await expect(
-      readFile(join(home, "Dashboard", "runner-pending-org-wipe", `${runnerId}.json`), "utf8")
+      readStateText(join(home, "Dashboard", "runner-pending-org-wipe", `${runnerId}.json`))
     ).rejects.toThrow();
-    const runnersAfterRefusal = JSON.parse(await readFile(runnersPath, "utf8")) as {
+    const runnersAfterRefusal = await readState<{
       runners: Array<{ revokedAt: string | null }>;
-    };
+    }>(runnersPath);
     expect(runnersAfterRefusal.runners[0]?.revokedAt).toBeNull();
 
     // 2. Corrupt runners.json -> durable `runners` step FAILS (not swallowed!), job stays incomplete & resumable.
-    await writeFile(runnersPath, "{corrupt-json", "utf8");
+    await damageState(runnersPath);
     const incompleteErr = await runDeletion(
       Effect.gen(function* () {
         const del = yield* AccountDeletionService;
@@ -1144,7 +1129,7 @@ describe("AccountDeletionService", () => {
     expect(failedJob.wormWritten).toBe(false);
 
     // 3. Fix runners.json and resume -> runners step completes, pending wipe written, computer reported "waiting to connect".
-    await writeFile(runnersPath, validRunnersBody, "utf8");
+    await seedState(runnersPath, JSON.parse(validRunnersBody));
     const resumed = await runDeletion(
       Effect.gen(function* () {
         const del = yield* AccountDeletionService;
@@ -1157,59 +1142,50 @@ describe("AccountDeletionService", () => {
     expect(resumed.computers).toEqual([
       { runnerId, label: "CEO Laptop", status: "waiting to connect" },
     ]);
-    const pendingWipe = JSON.parse(
-      await readFile(join(home, "Dashboard", "runner-pending-org-wipe", `${runnerId}.json`), "utf8")
-    ) as Record<string, unknown>;
+    const pendingWipe = await readState<Record<string, unknown>>(
+      join(home, "Dashboard", "runner-pending-org-wipe", `${runnerId}.json`)
+    );
     expect(String(pendingWipe.commandId)).toMatch(/^cmd_wipe_/);
     expect("label" in pendingWipe).toBe(false);
     expect(Date.parse(String(pendingWipe.expiresAt))).toBeGreaterThan(
       Date.now() + 300 * 86_400_000
     );
-    const savedJobsRaw = await readFile(join(home, "Auth", "account-deletion-jobs.json"), "utf8");
+    const savedJobsRaw = await readStateText(join(home, "Auth", "account-deletion-jobs.json"));
     expect(savedJobsRaw).not.toContain("CEO Laptop");
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
   });
 
   it("Review Fix 8: sweepExpiredPendingOrgWipesEffect removes pending wipes older than 12 months (365d), keeps younger ones, and strips legacy label", async () => {
     const wipeDir = join(home, "Dashboard", "runner-pending-org-wipe");
-    await mkdir(wipeDir, { recursive: true });
     const nowMs = Date.parse("2026-12-27T12:00:00.000Z");
     const oldCreated = new Date(nowMs - PENDING_ORG_WIPE_TTL_MS - 60_000).toISOString();
     const oldExpires = new Date(nowMs - 60_000).toISOString();
     const youngCreated = new Date(nowMs - 10 * 86_400_000).toISOString();
     const youngExpires = new Date(nowMs + 355 * 86_400_000).toISOString();
 
-    await writeFile(
-      join(wipeDir, "rnr_1111111111111111.json"),
-      JSON.stringify({
-        version: 1,
-        runnerId: "rnr_1111111111111111",
-        orgId: "org_old",
-        createdAt: oldCreated,
-        expiresAt: oldExpires,
-      }),
-      "utf8"
-    );
-    await writeFile(
-      join(wipeDir, "rnr_2222222222222222.json"),
-      JSON.stringify({
-        version: 1,
-        runnerId: "rnr_2222222222222222",
-        orgId: "org_young",
-        label: "Legacy Personal Laptop",
-        createdAt: youngCreated,
-        expiresAt: youngExpires,
-      }),
-      "utf8"
-    );
+    await seedState(join(wipeDir, "rnr_1111111111111111.json"), {
+      version: 1,
+      runnerId: "rnr_1111111111111111",
+      orgId: "org_old",
+      createdAt: oldCreated,
+      expiresAt: oldExpires,
+    });
+    await seedState(join(wipeDir, "rnr_2222222222222222.json"), {
+      version: 1,
+      runnerId: "rnr_2222222222222222",
+      orgId: "org_young",
+      label: "Legacy Personal Laptop",
+      createdAt: youngCreated,
+      expiresAt: youngExpires,
+    });
 
     const swept = await Effect.runPromise(
       sweepExpiredPendingOrgWipesEffect({ nowMs, env: process.env })
     );
     expect(swept.expiredCount).toBe(1);
     expect(swept.removedRunnerIds).toEqual(["rnr_1111111111111111"]);
-    await expect(readFile(join(wipeDir, "rnr_1111111111111111.json"), "utf8")).rejects.toThrow();
-    const youngAfter = await readFile(join(wipeDir, "rnr_2222222222222222.json"), "utf8");
+    await expect(readStateText(join(wipeDir, "rnr_1111111111111111.json"))).rejects.toThrow();
+    const youngAfter = await readStateText(join(wipeDir, "rnr_2222222222222222.json"));
     expect(youngAfter).toContain("org_young");
     expect(youngAfter).not.toContain("Legacy Personal Laptop");
     expect("label" in (JSON.parse(youngAfter) as Record<string, unknown>)).toBe(false);
@@ -1220,43 +1196,38 @@ describe("AccountDeletionService", () => {
     const { userId, orgId } = await provisionUser();
 
     const runnersDir = join(home, "orgs", orgId, "Dashboard");
-    await mkdir(runnersDir, { recursive: true });
     const runnersPath = join(runnersDir, "runners.json");
     const onlineRunnerId = "rnr_aaaa1111bbbb2222";
     const offlineRunnerId = "rnr_cccc3333dddd4444";
     const nowIso = new Date().toISOString();
     const offlineSeenIso = new Date(Date.now() - 20 * 60_000).toISOString();
-    await writeFile(
-      runnersPath,
-      JSON.stringify({
-        runners: [
-          {
-            id: onlineRunnerId,
-            ownerUserId: userId,
-            label: "Online Mac Studio",
-            platform: "darwin",
-            tokenHash: "1".repeat(64),
-            createdAt: nowIso,
-            lastSeenAt: nowIso,
-            revokedAt: null,
-            capabilities: null,
-          },
-          {
-            id: offlineRunnerId,
-            ownerUserId: userId,
-            label: "Offline Laptop",
-            platform: "darwin",
-            tokenHash: "2".repeat(64),
-            createdAt: nowIso,
-            lastSeenAt: offlineSeenIso,
-            revokedAt: null,
-            capabilities: null,
-          },
-        ],
-        pairingCodes: [],
-      }),
-      "utf8"
-    );
+    await seedState(runnersPath, {
+      runners: [
+        {
+          id: onlineRunnerId,
+          ownerUserId: userId,
+          label: "Online Mac Studio",
+          platform: "darwin",
+          tokenHash: "1".repeat(64),
+          createdAt: nowIso,
+          lastSeenAt: nowIso,
+          revokedAt: null,
+          capabilities: null,
+        },
+        {
+          id: offlineRunnerId,
+          ownerUserId: userId,
+          label: "Offline Laptop",
+          platform: "darwin",
+          tokenHash: "2".repeat(64),
+          createdAt: nowIso,
+          lastSeenAt: offlineSeenIso,
+          revokedAt: null,
+          capabilities: null,
+        },
+      ],
+      pairingCodes: [],
+    });
 
     // Build a test layer whose job store simulates a server crash RIGHT AFTER
     // revoking computers and BEFORE saving the completed `runners` step!
@@ -1313,9 +1284,9 @@ describe("AccountDeletionService", () => {
 
     // Verify both computers were ALREADY revoked on disk (0 non-revoked runners left!)
     // and both pending wipe records exist.
-    const runnersAfterCrash = JSON.parse(await readFile(runnersPath, "utf8")) as {
+    const runnersAfterCrash = await readState<{
       runners: Array<{ id: string; revokedAt: string | null }>;
-    };
+    }>(runnersPath);
     expect(runnersAfterCrash.runners.every((r) => Boolean(r.revokedAt))).toBe(true);
     const onlinePendingPath = join(
       home,
@@ -1329,13 +1300,13 @@ describe("AccountDeletionService", () => {
       "runner-pending-org-wipe",
       `${offlineRunnerId}.json`
     );
-    const offlinePendingBeforeRetry = JSON.parse(await readFile(offlinePendingPath, "utf8")) as {
+    const offlinePendingBeforeRetry = await readState<{
       commandId: string;
-    };
+    }>(offlinePendingPath);
     expect(offlinePendingBeforeRetry.commandId).toMatch(/^cmd_wipe_/);
 
     // Simulate the online computer wiping and confirming its commandId while the server was down.
-    await rm(onlinePendingPath, { force: true });
+    expect(await removeState(onlinePendingPath)).toBe(true);
 
     // Attempt 2 (server restarts and retries deleteOrg): MUST NOT return an empty computer list!
     const retried = await runDeletion(
@@ -1359,15 +1330,12 @@ describe("AccountDeletionService", () => {
     ]);
 
     // Confirmed online computer's pending wipe was NOT recreated, and offline computer kept its exact commandId.
-    await expect(readFile(onlinePendingPath, "utf8")).rejects.toThrow();
-    const offlinePendingAfterRetry = JSON.parse(
-      await readFile(offlinePendingPath, "utf8")
-    ) as Record<string, unknown>;
+    await expect(readStateText(onlinePendingPath)).rejects.toThrow();
+    const offlinePendingAfterRetry = await readState<Record<string, unknown>>(offlinePendingPath);
     expect(offlinePendingAfterRetry.commandId).toBe(offlinePendingBeforeRetry.commandId);
     expect("label" in offlinePendingAfterRetry).toBe(false);
-    const savedJobsAfterRetry = await readFile(
-      join(home, "Auth", "account-deletion-jobs.json"),
-      "utf8"
+    const savedJobsAfterRetry = await readStateText(
+      join(home, "Auth", "account-deletion-jobs.json")
     );
     expect(savedJobsAfterRetry).not.toContain("Online Mac Studio");
     expect(savedJobsAfterRetry).not.toContain("Offline Laptop");

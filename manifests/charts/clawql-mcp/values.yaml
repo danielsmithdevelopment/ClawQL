@@ -1570,6 +1570,15 @@ dashboard:
     connectionSecretsKeyExistingSecret:
       name: ""
       key: connectionSecretsKey
+    # Required in managed mode: signs the per-turn token the console gives a coding agent,
+    # which the gateway checks before it runs an Ontologiql tool. The console and the gateway
+    # both get it. Make it with a password generator, for example: openssl rand -hex 32.
+    # Use a different secret for staging and production. Restart both pods after changing
+    # it. Tokens signed with the old secret stop working, so turns already sent lose
+    # their tools. Setting it does not start the MCP OAuth server in multi-tenant mode.
+    mcpOAuthSigningSecretExistingSecret:
+      name: ""
+      key: mcpOAuthSigningSecret
     natsExistingSecret:
       name: ""
       userKey: ""

@@ -54,6 +54,9 @@ dashboard:
     connectionSecretsKeyExistingSecret:
       name: clawql-dashboard-hosted
       key: connectionSecretsKey
+    mcpOAuthSigningSecretExistingSecret:
+      name: clawql-dashboard-hosted
+      key: mcpOAuthSigningSecret
     natsExistingSecret:
       name: clawql-dashboard-hosted
       userKey: natsUser

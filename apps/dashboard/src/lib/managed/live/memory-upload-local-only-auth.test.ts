@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { seedState } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import { createOrg } from "clawql-payments";
 import { readIfcLabelsFromMarkdown as readIfcLabels } from "clawql-memory/edit/ifc-note-labels";
 import { filterMemoryRecallResult } from "clawql-memory/recall/document-release";
@@ -134,7 +136,7 @@ describe("set_upload_local_only authorization and recall", () => {
       changedBy: "admin",
       changedAt: new Date().toISOString(),
     };
-    await writeFile(join(vault, "Dashboard", "data-policy.json"), JSON.stringify(cloudPolicy), "utf8");
+    await seedState(join(vault, "Dashboard", "data-policy.json"), cloudPolicy, env);
     await writeFile(
       join(vault, rel),
       `---\ntitle: Contract\nifc_labels: ["source:untrusted-upload"]\n---\nThe secret word is ${UNIQUE}.\n`,

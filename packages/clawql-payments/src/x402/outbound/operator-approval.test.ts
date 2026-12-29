@@ -106,7 +106,7 @@ describe("outbound operator approval (audit 6.02 / Y3)", () => {
       quoteDigest: "digest-exp",
       principal: "ops@example.com",
       tenantId: "t1",
-      env: { CLAWQL_OUTBOUND_APPROVAL_TTL_SEC: "60" },
+      env: { ...process.env, CLAWQL_OUTBOUND_APPROVAL_TTL_SEC: "60" },
     });
     const past = Date.parse(a.expiresAt) + 1_000;
     expect(

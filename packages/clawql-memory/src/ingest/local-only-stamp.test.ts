@@ -1,7 +1,9 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+
+import { seedState } from "../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { runWithMcpRequestContext } from "clawql-core";
 import { runMemoryIngest } from "./ingest.js";
@@ -28,16 +30,16 @@ describe("local-only stamp on ingest", () => {
     const vault = join(home, "vault");
     await mkdir(join(vault, "Memory"), { recursive: true });
     await mkdir(join(home, "Dashboard"), { recursive: true });
-    await writeFile(
+    await seedState(
       join(home, "Dashboard", "data-policy.json"),
-      JSON.stringify({
+      {
         version: 1,
         documents: "cloud_allowed",
         allowedProviders: ["anthropic"],
         changedBy: "admin",
         changedAt: "2026-12-24T00:00:00.000Z",
-      }),
-      "utf8"
+      },
+      { CLAWQL_HOME: home }
     );
     process.env.CLAWQL_HOME = home;
     process.env.CLAWQL_MANAGED_MULTI_TENANT = "0";

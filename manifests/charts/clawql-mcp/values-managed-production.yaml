@@ -82,6 +82,10 @@ dashboard:
     connectionSecretsKeyExistingSecret:
       name: ""
       key: connectionSecretsKey
+    # Signs the per-turn token a coding agent uses for Ontologiql tools. Console and gateway both get it.
+    mcpOAuthSigningSecretExistingSecret:
+      name: ""
+      key: mcpOAuthSigningSecret
     webPushExistingSecret:
       name: ""
       publicKey: publicKey

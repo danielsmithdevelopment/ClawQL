@@ -285,7 +285,7 @@ export async function startTestConsole(input: {
         orgId,
         userId: person.userId,
         email: person.email,
-        orgRole: role === "Admin" ? "manager" : "member",
+        orgRole: role === "Admin" ? "billing_admin" : "member",
       });
       stub.users.set(person.token, {
         id: person.userId,

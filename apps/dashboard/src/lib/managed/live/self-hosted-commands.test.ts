@@ -7,7 +7,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { stateDatabaseUrl } from "clawql-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  breakAuditLog,
+  readAuditLogText,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   agentPrompt,
@@ -151,6 +157,8 @@ describe("commands, terminal, and preview on the self-hosted build", () => {
 
   /** The audit chain cannot be written while \`work\` runs. */
   async function withoutAudit<T>(work: () => Promise<T>): Promise<T> {
+    if (stateDatabaseUrl())
+      return work().finally(await breakAuditLog({ path: chain(), orgId: ORG }));
     renameSync(chain(), `${chain()}.kept`);
     mkdirSync(chain());
     try {
@@ -164,8 +172,24 @@ describe("commands, terminal, and preview on the self-hosted build", () => {
   it("journals and seals a command before it starts, and never runs one it cannot seal (ACO-02)", async () => {
     const thread = await turn([{ say: "done" }]);
     // The command itself reads the journal and the chain, so it reports what was there first.
-    const command = `grep -o 'grep -o' "${journal()}" | head -n 1; tail -n 1 "${chain()}" | grep -o 'aud_[0-9a-f]*' | head -n 1`;
-    const ran = await run(thread.id, { kind: "shell", command });
+    // With Postgres, it waits while this test copies both to files.
+    const inPostgres = Boolean(stateDatabaseUrl());
+    const journalSeen = inPostgres ? join(cloud.home, "journal-copy") : journal();
+    const chainSeen = inPostgres ? join(cloud.home, "chain-copy") : chain();
+    const started = join(cloud.home, "command-started");
+    const copied = join(cloud.home, "command-copied");
+    const waitForCopy = inPostgres
+      ? `touch "${started}"; while [ ! -e "${copied}" ]; do sleep 0.05; done; `
+      : "";
+    const command = `${waitForCopy}grep -o 'grep -o' "${journalSeen}" | head -n 1; tail -n 1 "${chainSeen}" | grep -o 'aud_[0-9a-f]*' | head -n 1`;
+    const running = run(thread.id, { kind: "shell", command });
+    if (inPostgres) {
+      await waitFor("the command to start", () => existsSync(started));
+      writeFileSync(journalSeen, JSON.stringify(await cloud.thread(ORG, thread.id)));
+      writeFileSync(chainSeen, await readAuditLogText({ path: chain(), orgId: ORG }));
+      writeFileSync(copied, "");
+    }
+    const ran = await running;
     expect(ran.status, ran.text).toBe(200);
     const session = ran.body.session as AgentChatSession;
     expect(session.lastCommandResult).toMatchObject({ kind: "shell", command, exitCode: 0 });

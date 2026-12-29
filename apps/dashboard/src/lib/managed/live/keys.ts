@@ -90,7 +90,7 @@ export const listManagedKeysEffect = (input: {
         return [];
       }
       const path = yield* resolveKeysPathEffect({ orgId, env }).pipe(Effect.orDie);
-      const store = createIssuedApiKeyStore({ path });
+      const store = createIssuedApiKeyStore({ path, env });
       const records = yield* store.listActive({ orgId });
       return records.map(mapIssuedKeyToUi);
     }),
@@ -133,7 +133,7 @@ export const issueManagedKeyEffect = (input: {
         reason: e.message,
       }))
     );
-    const store = createIssuedApiKeyStore({ path });
+    const store = createIssuedApiKeyStore({ path, env });
     if (orgId) {
       // No key without a record of who made it.
       yield* appendManagedAuditRuntimeStrictEffect(
@@ -145,9 +145,7 @@ export const issueManagedKeyEffect = (input: {
           tone: "ok",
         },
         env
-      ).pipe(
-        Effect.mapError((e) => ({ _tag: "ManagedKeysError" as const, reason: e.message }))
-      );
+      ).pipe(Effect.mapError((e) => ({ _tag: "ManagedKeysError" as const, reason: e.message })));
     }
     const result = yield* store
       .issue({
@@ -194,7 +192,7 @@ export const revokeManagedKeyEffect = (input: {
         reason: e.message,
       }))
     );
-    const store = createIssuedApiKeyStore({ path });
+    const store = createIssuedApiKeyStore({ path, env });
     const existing = yield* store.findById(input.keyId).pipe(
       Effect.mapError((e) => {
         const reason =
@@ -269,7 +267,7 @@ export const setManagedKeyAiProviderEffect = (input: {
         reason: e.message,
       }))
     );
-    const store = createIssuedApiKeyStore({ path });
+    const store = createIssuedApiKeyStore({ path, env });
     const existing = yield* store.findById(input.keyId).pipe(
       Effect.mapError((e) => ({
         _tag: "ManagedKeysError" as const,

@@ -18,12 +18,22 @@ import {
 import { Effect } from "effect";
 
 import { isDesktopMode } from "@/lib/desktop-mode";
+import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import { managedOrgId } from "@/lib/managed/data-source";
 import { isDeletedOrg } from "@/lib/managed/deleted-org";
 import { assertConsoleDeviceSessionNotRevokedEffect } from "@/lib/managed/live/console-sessions";
 import { isProdManagedConsole } from "@/lib/managed/prod-harness-refuse";
 import { resolveManagedOrgActor } from "@/lib/managed/org-actor";
-import { type ManagedSession, resolveManagedSessionEffect } from "@/lib/managed/session";
+import {
+  activeOrgMember,
+  sessionRoleFromOrgMember,
+  sessionRoleWithoutOrgRecord,
+} from "@/lib/managed/org-role";
+import {
+  type ManagedSession,
+  ManagedSessionError,
+  resolveManagedSessionEffect,
+} from "@/lib/managed/session";
 
 /** Prefer Response over NextResponse so unit tests do not need the Next package. */
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
@@ -171,6 +181,17 @@ export async function requireManagedApiSession(req: Request): Promise<ApiSession
     if (isDesktopMode()) {
       return { ok: true, session: DESKTOP_LOCAL_SESSION };
     }
+    const failure = firstEffectFailureError(exit.cause);
+    if (accessToken && failure instanceof ManagedSessionError && !failure.tokenRefused) {
+      // Not the caller's fault: signing in again would not help while it is down.
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: "The sign-in service is not answering. Try again in a moment." },
+          { status: 503 }
+        ),
+      };
+    }
     return {
       ok: false,
       response: jsonResponse({ error: "Authentication required" }, { status: 401 }),
@@ -190,8 +211,10 @@ export async function requireManagedApiSession(req: Request): Promise<ApiSession
 
 /**
  * TEAM-14: JWT / app_metadata.org_id can outlive member removal. When the org
- * store has a record, require an **active** membership for session.userId.
- * Missing org store → allow (fixture / pre-provision paths).
+ * store has a record, require an **active** membership for session.userId, and put that
+ * member's role on the returned session. Callers must use the returned session: the one
+ * passed in still carries the role from the sign-in token.
+ * Missing org store → allow (fixture / pre-provision paths), never as admin when hosted.
  */
 export async function assertActiveOrgMembership(
   session: ManagedSession,
@@ -228,7 +251,10 @@ export async function assertActiveOrgMembership(
         ),
       };
     }
-    return { ok: true, session };
+    return {
+      ok: true,
+      session: { ...session, role: sessionRoleWithoutOrgRecord(session.role, env) },
+    };
   }
 
   const actor = await resolveManagedOrgActor(session, env);
@@ -273,10 +299,8 @@ export async function assertActiveOrgMembership(
   }
 
   const refreshed = aliasMatch ? org : ((await getOrg(orgId, env)) ?? org);
-  const active = refreshed.members.some(
-    (m) => m.status === "active" && actor.aliases.includes(m.memberTenantId)
-  );
-  if (!active) {
+  const member = activeOrgMember(refreshed, actor.aliases);
+  if (!member) {
     return {
       ok: false,
       response: jsonResponse(
@@ -288,7 +312,24 @@ export async function assertActiveOrgMembership(
       ),
     };
   }
-  return { ok: true, session };
+  return {
+    ok: true,
+    session: { ...session, role: sessionRoleFromOrgMember(member, session.role) },
+  };
+}
+
+/**
+ * Session for rendering a page. A page never refuses (the API does). A person the org no
+ * longer lists gets a session without an org; while the record cannot be read they are
+ * shown the page as a plain member.
+ */
+export async function managedPageSession(session: ManagedSession): Promise<ManagedSession> {
+  if (session.mode !== "supabase" || !session.orgId.trim()) return session;
+  const membership = await assertActiveOrgMembership(session);
+  if (membership.ok) return membership.session;
+  return membership.response.status === 401
+    ? { ...session, role: "Member", orgId: "", orgName: "" }
+    : { ...session, role: "Member" };
 }
 
 /**

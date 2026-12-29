@@ -773,6 +773,7 @@ export const recoverInterruptedDocumentJobsEffect = (input: {
           }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
+      for (let i = 0; i < result.failed; i += 1) recordDocumentJobFailureMetric("extract");
       if (result.failed > 0) {
         const jobs = yield* readDocumentJobsEffect({ orgId: input.orgId, env }).pipe(
           Effect.catch(() => Effect.succeed([] as DocumentConversionJob[]))

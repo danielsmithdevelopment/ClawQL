@@ -1,10 +1,7 @@
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
-import {
-  requireManagedOrgSession,
-  sessionCanApprove,
-} from "@/lib/api-auth";
+import { requireManagedOrgSession, sessionCanApprove } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 import {
@@ -34,7 +31,7 @@ export async function GET(req: Request) {
   if (!auth.ok) return auth.response;
 
   const keys = await Effect.runPromise(
-    listApproveCredentialsEffect(auth.session.userId, process.env, auth.session.orgId),
+    listApproveCredentialsEffect(auth.session.userId, process.env, auth.session.orgId)
   );
   return NextResponse.json({
     keys: keys.map((k) => ({
@@ -66,7 +63,7 @@ export async function POST(req: Request) {
   if (!sessionCanApprove(session)) {
     return NextResponse.json(
       { error: "Approver role required to manage passkeys" },
-      { status: 403 },
+      { status: 403 }
     );
   }
 
@@ -95,7 +92,7 @@ export async function POST(req: Request) {
           userId: session.userId,
           rpId,
           orgId: session.orgId,
-        }),
+        })
       );
       if (exit._tag === "Failure") {
         return NextResponse.json(
@@ -103,7 +100,7 @@ export async function POST(req: Request) {
             error:
               "Could not issue enroll gate challenge — enroll a first passkey after a fresh sign-in if you have none yet",
           },
-          { status: 403 },
+          { status: 403 }
         );
       }
       return NextResponse.json({ options: exit.value.options, challenge: exit.value.challenge });
@@ -122,7 +119,7 @@ export async function POST(req: Request) {
             accessTokenAuthTimeSec(session.accessToken) ??
             (session.mode === "mock" ? Math.floor(Date.now() / 1000) : undefined),
           orgId: session.orgId,
-        }),
+        })
       );
       if (exit._tag === "Failure") {
         const detail = effectExitFailureMessage(exit, "");
@@ -153,7 +150,7 @@ export async function POST(req: Request) {
           rpId,
           origin,
           label: body.label,
-        }),
+        })
       );
       if (exit._tag === "Failure") {
         return NextResponse.json({ error: "Enroll verification failed" }, { status: 403 });
@@ -180,7 +177,7 @@ export async function POST(req: Request) {
           credentialId,
           rpId,
           orgId: session.orgId,
-        }),
+        })
       );
       if (exit._tag === "Failure") {
         const detail = effectExitFailureMessage(exit, "");
@@ -191,7 +188,7 @@ export async function POST(req: Request) {
               explanation: "Add a replacement key first, then remove the lost one",
               detail: detail || undefined,
             },
-            { status: 403 },
+            { status: 403 }
           );
         }
         if (detail.includes("credential_not_found")) {
@@ -204,7 +201,7 @@ export async function POST(req: Request) {
               : "Could not issue revoke challenge",
             detail: detail || undefined,
           },
-          { status: 403 },
+          { status: 403 }
         );
       }
       return NextResponse.json({
@@ -231,7 +228,7 @@ export async function POST(req: Request) {
           authTimeSec:
             accessTokenAuthTimeSec(session.accessToken) ??
             (session.mode === "mock" ? Math.floor(Date.now() / 1000) : undefined),
-        }),
+        })
       );
       if (exit._tag === "Failure") {
         const detail = effectExitFailureMessage(exit, "");
@@ -242,7 +239,7 @@ export async function POST(req: Request) {
               explanation: "Add a replacement key first, then remove the lost one",
               detail: detail || undefined,
             },
-            { status: 403 },
+            { status: 403 }
           );
         }
         if (detail.includes("credential_not_found")) {
@@ -251,16 +248,15 @@ export async function POST(req: Request) {
         if (detail.includes("recent_sign_in") || detail.includes("other_passkey_required")) {
           return NextResponse.json(
             {
-              error:
-                "Confirm with a different passkey, or sign in again before removing this key",
+              error: "Confirm with a different passkey, or sign in again before removing this key",
               detail: detail || undefined,
             },
-            { status: 403 },
+            { status: 403 }
           );
         }
         return NextResponse.json(
           { error: "Revoke verification failed", detail: detail || undefined },
-          { status: 403 },
+          { status: 403 }
         );
       }
       return NextResponse.json({
@@ -278,7 +274,7 @@ export async function POST(req: Request) {
         error:
           "action must be enroll_gate_challenge, enroll_challenge, enroll_verify, revoke_challenge, or revoke_verify",
       },
-      { status: 400 },
+      { status: 400 }
     );
   } catch (cause) {
     captureManagedServerError(cause, {

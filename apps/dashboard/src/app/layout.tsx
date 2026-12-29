@@ -2,10 +2,13 @@ import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { cookies, headers } from "next/headers";
 import { Geist } from "next/font/google";
+import { redirect } from "next/navigation";
 
 import { DeletedOrgPage } from "@/components/managed/DeletedOrgPage";
 import { ManagedBareShell, ManagedShell } from "@/components/managed/ManagedShell";
+import { NoOrganizationPage } from "@/components/managed/NoOrganizationPage";
 import { RegisterPwa } from "@/components/managed/RegisterPwa";
+import { managedPageSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
 import { isDeletedOrg } from "@/lib/managed/deleted-org";
@@ -81,6 +84,11 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
     // No token + mock disallowed → render children without resolving (404s must not 500).
     // Must await: token paths hit async Supabase user lookup (runSync → AsyncFiberError).
     const layoutSession = await resolveManagedLayoutSession({ accessToken });
+    if (layoutSession.kind === "signed-out") {
+      const next =
+        pathname && pathname !== "/" ? `?${new URLSearchParams({ next: pathname })}` : "";
+      redirect(`/login${next}`);
+    }
     if (
       layoutSession.kind === "session" &&
       layoutSession.session.orgId &&
@@ -88,11 +96,16 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
     ) {
       body = <DeletedOrgPage orgName={layoutSession.session.orgName} />;
     } else if (layoutSession.kind === "session") {
+      const session = await managedPageSession(layoutSession.session);
       const pairPage = pathname === "/local-inference/pair";
-      body = pairPage ? (
-        <ManagedBareShell session={layoutSession.session}>{children}</ManagedBareShell>
+      // An invite is how someone without an organization gets into one.
+      const needsOrg = session.mode === "supabase" && !session.orgId && pathname !== "/invite";
+      body = needsOrg ? (
+        <NoOrganizationPage email={session.email} />
+      ) : pairPage ? (
+        <ManagedBareShell session={session}>{children}</ManagedBareShell>
       ) : (
-        <ManagedShell session={layoutSession.session}>{children}</ManagedShell>
+        <ManagedShell session={session}>{children}</ManagedShell>
       );
     }
   }
