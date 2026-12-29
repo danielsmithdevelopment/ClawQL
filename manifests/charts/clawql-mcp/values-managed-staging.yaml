@@ -88,6 +88,56 @@ dashboard:
     mcpOAuthSigningSecretExistingSecret:
       name: ""
       key: mcpOAuthSigningSecret
+    # Required. Dedicated staging phone-pairing secret. Console only. At least 16 characters.
+    localInferencePairingSecretExistingSecret:
+      name: ""
+      key: localInferencePairingSecret
+    # Optional. Leave a Secret name empty to leave that feature off.
+    # Sending mail also needs emailDryRun=0. Use staging credentials, never production.
+    emailDryRun: "1"
+    emailResendApiKeyExistingSecret:
+      name: ""
+      key: emailResendApiKey
+    oncallWebhookUrlExistingSecret:
+      name: ""
+      key: oncallWebhookUrl
+    billingAlertEmailExistingSecret:
+      name: ""
+      key: billingAlertEmail
+    supportRecoveryTokenExistingSecret:
+      name: ""
+      key: supportRecoveryToken
+    passkeyRecoveryNotifyUrlExistingSecret:
+      name: ""
+      key: passkeyRecoveryNotifyUrl
+    passkeyEnrollNotifyUrlExistingSecret:
+      name: ""
+      key: passkeyEnrollNotifyUrl
+    oauthSlackClientIdExistingSecret:
+      name: ""
+      key: oauthSlackClientId
+    oauthSlackClientSecretExistingSecret:
+      name: ""
+      key: oauthSlackClientSecret
+    oauthMicrosoftClientIdExistingSecret:
+      name: ""
+      key: oauthMicrosoftClientId
+    oauthMicrosoftClientSecretExistingSecret:
+      name: ""
+      key: oauthMicrosoftClientSecret
+    agentChatGithubWebhookSecretExistingSecret:
+      name: ""
+      key: agentChatGithubWebhookSecret
+    wormRemote: ""
+    wormS3Bucket: ""
+    wormS3Endpoint: ""
+    wormS3ObjectLock: "compliance"
+    wormS3AccessKeyIdExistingSecret:
+      name: ""
+      key: wormS3AccessKeyId
+    wormS3SecretAccessKeyExistingSecret:
+      name: ""
+      key: wormS3SecretAccessKey
     webPushExistingSecret:
       name: ""
       publicKey: publicKey

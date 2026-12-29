@@ -188,6 +188,78 @@ for list in dashboard.extraEnv extraEnv extraEnvAppend; do
     --set "${list}[0].name=CLAWQL_MCP_OAUTH_SIGNING_SECRET" \
     --set "${list}[0].value=plaintext-signing-secret-value"
 done
+# Phone pairing is a launch feature and does not borrow the signing secret.
+must_refuse_managed "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET secretKeyRef is missing" "missing phone pairing secret" \
+  --set dashboard.managed.localInferencePairingSecretExistingSecret.name=""
+must_refuse_managed "refuses plaintext dashboard.managed.localInferencePairingSecret" "plaintext phone pairing secret" \
+  --set-string dashboard.managed.localInferencePairingSecret=plaintext-pairing-secret
+must_refuse_managed "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET secretKeyRef key is empty" "empty phone pairing secret key" \
+  --set-string dashboard.managed.localInferencePairingSecretExistingSecret.key=" "
+must_refuse_managed "refuses plaintext dashboard.managed.emailResendApiKey" "plaintext Resend API key" \
+  --set-string dashboard.managed.emailResendApiKey=re_plaintext
+must_refuse_managed "refuses plaintext dashboard.managed.oncallWebhookUrl" "plaintext on-call webhook" \
+  --set-string dashboard.managed.oncallWebhookUrl=https://hooks.example.test/oncall
+must_refuse_managed "refuses plaintext dashboard.managed.billingAlertEmail" "plaintext billing alert email" \
+  --set-string dashboard.managed.billingAlertEmail=alerts@example.test
+must_refuse_managed "refuses plaintext dashboard.managed.supportRecoveryToken" "plaintext support recovery token" \
+  --set-string dashboard.managed.supportRecoveryToken=plaintext-recovery
+must_refuse_managed "refuses plaintext dashboard.managed.passkeyRecoveryNotifyUrl" "plaintext recovery notify URL" \
+  --set-string dashboard.managed.passkeyRecoveryNotifyUrl=https://hooks.example.test/recovery
+must_refuse_managed "refuses plaintext dashboard.managed.passkeyEnrollNotifyUrl" "plaintext enroll notify URL" \
+  --set-string dashboard.managed.passkeyEnrollNotifyUrl=https://hooks.example.test/enroll
+must_refuse_managed "refuses plaintext dashboard.managed.oauthSlackClientSecret" "plaintext Slack client secret" \
+  --set-string dashboard.managed.oauthSlackClientSecret=plaintext-slack
+must_refuse_managed "refuses plaintext dashboard.managed.oauthMicrosoftClientSecret" "plaintext Microsoft client secret" \
+  --set-string dashboard.managed.oauthMicrosoftClientSecret=plaintext-microsoft
+must_refuse_managed "refuses plaintext dashboard.managed.agentChatGithubWebhookSecret" "plaintext Agent Chat webhook secret" \
+  --set-string dashboard.managed.agentChatGithubWebhookSecret=plaintext-webhook
+must_refuse_managed "CLAWQL_WORM_S3_BUCKET is missing" "s3 worm remote without a bucket" \
+  --set dashboard.managed.wormRemote=s3 \
+  --set dashboard.managed.wormS3Bucket=""
+must_refuse_managed "CLAWQL_WORM_S3_ACCESS_KEY_ID secretKeyRef is missing" "s3 worm remote without access key" \
+  --set dashboard.managed.wormS3AccessKeyIdExistingSecret.name=""
+must_refuse_managed "CLAWQL_WORM_S3_SECRET_ACCESS_KEY secretKeyRef is missing" "s3 worm remote without secret key" \
+  --set dashboard.managed.wormS3SecretAccessKeyExistingSecret.name=""
+for list in dashboard.extraEnv extraEnv extraEnvAppend; do
+  must_refuse_managed "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET" "phone pairing secret in ${list}" \
+    --set "${list}[0].name=CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET" \
+    --set "${list}[0].value=plaintext-pairing-secret"
+  must_refuse_managed "CLAWQL_EMAIL_RESEND_API_KEY" "Resend API key in ${list}" \
+    --set "${list}[0].name=CLAWQL_EMAIL_RESEND_API_KEY" \
+    --set "${list}[0].value=re_plaintext"
+  must_refuse_managed "CLAWQL_ONCALL_WEBHOOK_URL" "on-call webhook in ${list}" \
+    --set "${list}[0].name=CLAWQL_ONCALL_WEBHOOK_URL" \
+    --set "${list}[0].value=https://hooks.example.test/oncall"
+  must_refuse_managed "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET" "Agent Chat webhook secret in ${list}" \
+    --set "${list}[0].name=CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET" \
+    --set "${list}[0].value=plaintext-webhook"
+  must_refuse_managed "CLAWQL_WORM_S3_ACCESS_KEY_ID" "worm access key in ${list}" \
+    --set "${list}[0].name=CLAWQL_WORM_S3_ACCESS_KEY_ID" \
+    --set "${list}[0].value=plaintext-worm-key"
+done
+# Optional features may be left unset. The render must still succeed.
+if ! helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set dashboard.managed.emailResendApiKeyExistingSecret.name="" \
+  --set dashboard.managed.oncallWebhookUrlExistingSecret.name="" \
+  --set dashboard.managed.billingAlertEmailExistingSecret.name="" \
+  --set dashboard.managed.supportRecoveryTokenExistingSecret.name="" \
+  --set dashboard.managed.passkeyRecoveryNotifyUrlExistingSecret.name="" \
+  --set dashboard.managed.passkeyEnrollNotifyUrlExistingSecret.name="" \
+  --set dashboard.managed.oauthSlackClientIdExistingSecret.name="" \
+  --set dashboard.managed.oauthSlackClientSecretExistingSecret.name="" \
+  --set dashboard.managed.oauthMicrosoftClientIdExistingSecret.name="" \
+  --set dashboard.managed.oauthMicrosoftClientSecretExistingSecret.name="" \
+  --set dashboard.managed.agentChatGithubWebhookSecretExistingSecret.name="" \
+  --set dashboard.managed.wormRemote="" \
+  --set dashboard.managed.wormS3Bucket="" \
+  --set dashboard.managed.wormS3AccessKeyIdExistingSecret.name="" \
+  --set dashboard.managed.wormS3SecretAccessKeyExistingSecret.name="" >/dev/null 2>"${TMP_ERR}"; then
+  echo "FAIL: managed render must succeed when optional hosted secrets are empty" >&2
+  cat "${TMP_ERR}" >&2
+  exit 1
+fi
+echo "OK: managed render accepts empty optional hosted secrets"
 # The gateway must park approvals in the console's database, not in its own SQLite file.
 must_refuse_managed "differs from the console's" "gateway approvals Secret differs from the console's" \
   --set pendingDatabaseUrlExistingSecret.name=some-other-pending-db
@@ -390,6 +462,9 @@ required_plain = [
     "name: CLAWQL_NATS_URL",
     'name: CLAWQL_DASHBOARD_ALLOW_K8S_SYNC\n              value: "0"',
     'name: CLAWQL_HOSTED_BILLING\n              value: "1"',
+    'name: CLAWQL_EMAIL_DRY_RUN\n              value: "0"',
+    'name: CLAWQL_WORM_REMOTE\n              value: "s3"',
+    'name: CLAWQL_WORM_S3_BUCKET\n              value: "clawql-worm-ci"',
     "cloud.ontologiql.com",
     'name: CLAWQL_DASHBOARD_VAULT_ADDR\n              value: "http://vault.managed.test:8200"',
     'value: "tls://nats.example.test:4222"',
@@ -409,6 +484,20 @@ secret_envs = [
     "NEXT_PUBLIC_SUPABASE_ANON_KEY",
     "CLAWQL_RATE_LIMIT_HMAC_SECRET",
     "CLAWQL_NATS_PASS",
+    "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET",
+    "CLAWQL_EMAIL_RESEND_API_KEY",
+    "CLAWQL_ONCALL_WEBHOOK_URL",
+    "CLAWQL_BILLING_ALERT_EMAIL",
+    "CLAWQL_SUPPORT_RECOVERY_TOKEN",
+    "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL",
+    "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL",
+    "CLAWQL_OAUTH_SLACK_CLIENT_ID",
+    "CLAWQL_OAUTH_SLACK_CLIENT_SECRET",
+    "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID",
+    "CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET",
+    "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET",
+    "CLAWQL_WORM_S3_ACCESS_KEY_ID",
+    "CLAWQL_WORM_S3_SECRET_ACCESS_KEY",
 ]
 for name in secret_envs:
     marker = f"name: {name}\n              valueFrom:\n                secretKeyRef:"
@@ -454,8 +543,11 @@ if gateway is None:
     print("FAIL: production render missing gateway Deployment", file=sys.stderr)
     sys.exit(1)
 for needle in (
+    'name: CLAWQL_CONSOLE_SURFACE\n              value: "managed"',
+    'name: CLAWQL_AGENT_CHAT_CONSOLE_URL\n              value: "https://cloud.ontologiql.com"',
     'name: CLAWQL_MANAGED_MULTI_TENANT\n              value: "1"',
     'name: CLAWQL_HOME\n              value: "/app/.clawql"',
+    'name: CLAWQL_WORM_REMOTE\n              value: "s3"',
     'name: CLAWQL_ERASURE_TOMBSTONES_PATH\n              value: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json"',
     'claimName: "clawql-dashboard-home"',
     'claimName: "clawql-erasure-tombstones"',
@@ -566,6 +658,44 @@ if gw_worm_pg != ("clawql-dashboard-hosted", "wormPostgresUrl") or console_worm_
 
 if extract_secret_ref(console_dep, "CLAWQL_SUPABASE_SERVICE_ROLE_KEY") != ("clawql-dashboard-hosted", "supabaseServiceRoleKey"):
     print("FAIL: the console must get CLAWQL_SUPABASE_SERVICE_ROLE_KEY from its Secret", file=sys.stderr)
+    sys.exit(1)
+if extract_secret_ref(console_dep, "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET") != ("clawql-dashboard-hosted", "localInferencePairingSecret"):
+    print("FAIL: the console must get CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET from its Secret", file=sys.stderr)
+    sys.exit(1)
+if extract_secret_ref(gateway, "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET") is not None:
+    print("FAIL: the gateway must not get the phone pairing secret", file=sys.stderr)
+    sys.exit(1)
+for console_only in (
+    "CLAWQL_EMAIL_RESEND_API_KEY",
+    "CLAWQL_ONCALL_WEBHOOK_URL",
+    "CLAWQL_BILLING_ALERT_EMAIL",
+    "CLAWQL_SUPPORT_RECOVERY_TOKEN",
+    "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL",
+    "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL",
+    "CLAWQL_OAUTH_SLACK_CLIENT_ID",
+    "CLAWQL_OAUTH_SLACK_CLIENT_SECRET",
+    "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID",
+    "CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET",
+    "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET",
+):
+    if extract_secret_ref(console_dep, console_only) is None:
+        print(f"FAIL: the console must get {console_only} from a Secret", file=sys.stderr)
+        sys.exit(1)
+    if extract_secret_ref(gateway, console_only) is not None or f"name: {console_only}" in gateway:
+        print(f"FAIL: the gateway must not get {console_only}", file=sys.stderr)
+        sys.exit(1)
+if "CLAWQL_OAUTH_GOOGLE_CLIENT_ID" in console_dep or "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" in console_dep:
+    print("FAIL: hosted Google connect stays off; the chart must not set a shared Google client", file=sys.stderr)
+    sys.exit(1)
+gw_worm_key = extract_secret_ref(gateway, "CLAWQL_WORM_S3_ACCESS_KEY_ID")
+console_worm_key = extract_secret_ref(console_dep, "CLAWQL_WORM_S3_ACCESS_KEY_ID")
+if gw_worm_key != ("clawql-dashboard-hosted", "wormS3AccessKeyId") or console_worm_key != gw_worm_key:
+    print("FAIL: CLAWQL_WORM_S3_ACCESS_KEY_ID must render identically on gateway and console", file=sys.stderr)
+    sys.exit(1)
+gw_worm_secret = extract_secret_ref(gateway, "CLAWQL_WORM_S3_SECRET_ACCESS_KEY")
+console_worm_secret = extract_secret_ref(console_dep, "CLAWQL_WORM_S3_SECRET_ACCESS_KEY")
+if gw_worm_secret != ("clawql-dashboard-hosted", "wormS3SecretAccessKey") or console_worm_secret != gw_worm_secret:
+    print("FAIL: CLAWQL_WORM_S3_SECRET_ACCESS_KEY must render identically on gateway and console", file=sys.stderr)
     sys.exit(1)
 others = [d for d in text.split("---") if d != console_dep and re.search("service_?role_?key", d, re.I)]
 if others:
@@ -701,6 +831,20 @@ for name in (
     "NEXT_PUBLIC_SUPABASE_ANON_KEY",
     "CLAWQL_RATE_LIMIT_HMAC_SECRET",
     "CLAWQL_NATS_PASS",
+    "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET",
+    "CLAWQL_EMAIL_RESEND_API_KEY",
+    "CLAWQL_ONCALL_WEBHOOK_URL",
+    "CLAWQL_BILLING_ALERT_EMAIL",
+    "CLAWQL_SUPPORT_RECOVERY_TOKEN",
+    "CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL",
+    "CLAWQL_PASSKEY_ENROLL_NOTIFY_URL",
+    "CLAWQL_OAUTH_SLACK_CLIENT_ID",
+    "CLAWQL_OAUTH_SLACK_CLIENT_SECRET",
+    "CLAWQL_OAUTH_MICROSOFT_CLIENT_ID",
+    "CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET",
+    "CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET",
+    "CLAWQL_WORM_S3_ACCESS_KEY_ID",
+    "CLAWQL_WORM_S3_SECRET_ACCESS_KEY",
 ):
     marker = f"name: {name}\n              valueFrom:\n                secretKeyRef:"
     if marker not in joined:
@@ -733,6 +877,9 @@ if gateway is None:
     print("FAIL: staging render missing gateway Deployment", file=sys.stderr)
     sys.exit(1)
 for needle in (
+    'name: CLAWQL_CONSOLE_SURFACE\n              value: "managed"',
+    'name: CLAWQL_AGENT_CHAT_CONSOLE_URL\n              value: "https://staging.ontologiql.com"',
+    'name: CLAWQL_WORM_REMOTE\n              value: "s3"',
     'name: CLAWQL_MANAGED_MULTI_TENANT\n              value: "1"',
     'name: VAULT_ADDR\n              value: "http://vault.staging.test:8200"',
     'name: VAULT_KUBERNETES_ROLE\n              value: "clawql-gateway-staging"',

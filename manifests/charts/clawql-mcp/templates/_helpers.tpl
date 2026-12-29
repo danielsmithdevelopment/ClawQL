@@ -650,6 +650,50 @@ render this one fragment and read the same Secret key.
       key: {{ trim (($signSecret.key | default "mcpOAuthSigningSecret") | toString) | quote }}
 {{- end }}
 
+{{/*
+Optional managed secretKeyRef. Renders nothing when the Secret name is empty,
+so an operator can leave a feature off. A set name with an empty key is refused
+by the dashboard managed profile before this runs.
+*/}}
+{{- define "clawql-mcp.managedOptionalSecretEnv" -}}
+{{- $secret := .secret | default dict -}}
+{{- $secretName := trim ($secret.name | default "") -}}
+{{- if $secretName }}
+- name: {{ .envName }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $secretName | quote }}
+      key: {{ trim (($secret.key | default .defaultKey) | toString) | quote }}
+{{- end -}}
+{{- end }}
+
+{{/*
+Locked audit copy for the managed profile. Both the console and the gateway
+write WORM entries, so both Deployments render this fragment when
+dashboard.managed.wormRemote is set.
+*/}}
+{{- define "clawql-mcp.managedWormRemoteEnv" -}}
+{{- $managed := .Values.dashboard.managed | default dict -}}
+{{- $remote := trim ($managed.wormRemote | default "") | lower -}}
+{{- if $remote }}
+- name: CLAWQL_WORM_REMOTE
+  value: {{ $remote | quote }}
+{{- if eq $remote "s3" }}
+- name: CLAWQL_WORM_S3_BUCKET
+  value: {{ trim ($managed.wormS3Bucket | default "") | quote }}
+{{- $endpoint := trim ($managed.wormS3Endpoint | default "") }}
+{{- if $endpoint }}
+- name: CLAWQL_WORM_S3_ENDPOINT
+  value: {{ $endpoint | quote }}
+{{- end }}
+- name: CLAWQL_WORM_S3_OBJECT_LOCK
+  value: {{ (trim ($managed.wormS3ObjectLock | default "compliance")) | quote }}
+{{ include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.wormS3AccessKeyIdExistingSecret | default dict) "envName" "CLAWQL_WORM_S3_ACCESS_KEY_ID" "defaultKey" "wormS3AccessKeyId") }}
+{{ include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.wormS3SecretAccessKeyExistingSecret | default dict) "envName" "CLAWQL_WORM_S3_SECRET_ACCESS_KEY" "defaultKey" "wormS3SecretAccessKey") }}
+{{- end }}
+{{- end }}
+{{- end }}
+
 {{/* Hosted console Vault address. Empty managed.vaultAddr uses the in-cluster Vault service. */}}
 {{- define "clawql-mcp.dashboardManagedVaultAddr" -}}
 {{- $managed := .Values.dashboard.managed | default dict -}}

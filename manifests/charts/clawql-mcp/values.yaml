@@ -1579,6 +1579,60 @@ dashboard:
     mcpOAuthSigningSecretExistingSecret:
       name: ""
       key: mcpOAuthSigningSecret
+    # Required in managed mode: phone pairing for local models. Hosted mode does not
+    # fall back to CLAWQL_MCP_OAUTH_SIGNING_SECRET. At least 16 characters. Console only.
+    localInferencePairingSecretExistingSecret:
+      name: ""
+      key: localInferencePairingSecret
+    # Optional. Sending mail also needs emailDryRun=0. Console only.
+    emailDryRun: "1"
+    emailResendApiKeyExistingSecret:
+      name: ""
+      key: emailResendApiKey
+    oncallWebhookUrlExistingSecret:
+      name: ""
+      key: oncallWebhookUrl
+    billingAlertEmailExistingSecret:
+      name: ""
+      key: billingAlertEmail
+    supportRecoveryTokenExistingSecret:
+      name: ""
+      key: supportRecoveryToken
+    passkeyRecoveryNotifyUrlExistingSecret:
+      name: ""
+      key: passkeyRecoveryNotifyUrl
+    passkeyEnrollNotifyUrlExistingSecret:
+      name: ""
+      key: passkeyEnrollNotifyUrl
+    # Slack and Microsoft connection sign-in. Console only. Google connect stays
+    # refused in hosted mode until each org brings its own Google app.
+    oauthSlackClientIdExistingSecret:
+      name: ""
+      key: oauthSlackClientId
+    oauthSlackClientSecretExistingSecret:
+      name: ""
+      key: oauthSlackClientSecret
+    oauthMicrosoftClientIdExistingSecret:
+      name: ""
+      key: oauthMicrosoftClientId
+    oauthMicrosoftClientSecretExistingSecret:
+      name: ""
+      key: oauthMicrosoftClientSecret
+    agentChatGithubWebhookSecretExistingSecret:
+      name: ""
+      key: agentChatGithubWebhookSecret
+    # Locked audit copy. Empty leaves the second copy in memory. "s3" needs a
+    # bucket and both keys. Console and gateway both write the copy.
+    wormRemote: ""
+    wormS3Bucket: ""
+    wormS3Endpoint: ""
+    wormS3ObjectLock: "compliance"
+    wormS3AccessKeyIdExistingSecret:
+      name: ""
+      key: wormS3AccessKeyId
+    wormS3SecretAccessKeyExistingSecret:
+      name: ""
+      key: wormS3SecretAccessKey
     natsExistingSecret:
       name: ""
       userKey: ""

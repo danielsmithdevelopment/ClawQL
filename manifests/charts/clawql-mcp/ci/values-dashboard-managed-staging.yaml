@@ -57,6 +57,53 @@ dashboard:
     mcpOAuthSigningSecretExistingSecret:
       name: clawql-dashboard-staging-hosted
       key: mcpOAuthSigningSecret
+    localInferencePairingSecretExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: localInferencePairingSecret
+    emailDryRun: "0"
+    emailResendApiKeyExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: emailResendApiKey
+    oncallWebhookUrlExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: oncallWebhookUrl
+    billingAlertEmailExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: billingAlertEmail
+    supportRecoveryTokenExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: supportRecoveryToken
+    passkeyRecoveryNotifyUrlExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: passkeyRecoveryNotifyUrl
+    passkeyEnrollNotifyUrlExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: passkeyEnrollNotifyUrl
+    oauthSlackClientIdExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: oauthSlackClientId
+    oauthSlackClientSecretExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: oauthSlackClientSecret
+    oauthMicrosoftClientIdExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: oauthMicrosoftClientId
+    oauthMicrosoftClientSecretExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: oauthMicrosoftClientSecret
+    agentChatGithubWebhookSecretExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: agentChatGithubWebhookSecret
+    wormRemote: "s3"
+    wormS3Bucket: "clawql-worm-staging-ci"
+    wormS3Endpoint: "https://s3.staging.example.test"
+    wormS3ObjectLock: "compliance"
+    wormS3AccessKeyIdExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: wormS3AccessKeyId
+    wormS3SecretAccessKeyExistingSecret:
+      name: clawql-dashboard-staging-hosted
+      key: wormS3SecretAccessKey
     natsExistingSecret:
       name: clawql-dashboard-staging-hosted
       userKey: natsUser

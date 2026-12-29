@@ -14,57 +14,11 @@
 # unless it has "pods", and then only those. "affects" is for the reader.
 
 missing:
-  - names: CLAWQL_EMAIL_RESEND_API_KEY CLAWQL_EMAIL_DRY_RUN
-    affects: console
-    effect: >-
-      No email is sent. Team invites show a link to share instead. Sending also needs
-      CLAWQL_EMAIL_DRY_RUN=0.
-  - names: CLAWQL_BILLING_ALERT_EMAIL
-    affects: console
-    effect: >-
-      Billing retention alerts only go to the console log.
   - names: STRIPE_SECRET_KEY STRIPE_WEBHOOK_SECRET CLAWQL_CPC_PROVISION_TOKEN
     affects: console gateway
     effect: >-
       Hosted billing rules are on, but checkout, Stripe webhooks and creating a company
       after checkout cannot work. Waits for the price decision (T48).
-  - names: CLAWQL_ONCALL_WEBHOOK_URL
-    affects: console
-    effect: >-
-      Server errors are logged but nobody is alerted.
-  - names: CLAWQL_SUPPORT_RECOVERY_TOKEN CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL
-    affects: console
-    effect: >-
-      Support cannot help a customer who lost their passkey, and recovery notices are
-      not sent.
-  - names: CLAWQL_PASSKEY_ENROLL_NOTIFY_URL
-    affects: console
-    effect: >-
-      New passkeys are recorded, but nobody is notified.
-  - names: CLAWQL_OAUTH_SLACK_CLIENT_ID CLAWQL_OAUTH_SLACK_CLIENT_SECRET CLAWQL_OAUTH_MICROSOFT_CLIENT_ID CLAWQL_OAUTH_MICROSOFT_CLIENT_SECRET
-    affects: console
-    effect: >-
-      Customers cannot connect Slack or Microsoft by signing in.
-  - names: CLAWQL_AGENT_CHAT_GITHUB_WEBHOOK_SECRET
-    affects: console
-    effect: >-
-      Every GitHub webhook for Agent Chat is refused, so chats do not follow up on pull
-      request events.
-  - names: CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET
-    affects: console
-    effect: >-
-      Pairing a phone for local models fails with an error that names this setting.
-      In hosted mode it does not fall back to CLAWQL_MCP_OAUTH_SIGNING_SECRET.
-  - names: CLAWQL_WORM_S3_ACCESS_KEY_ID CLAWQL_WORM_S3_SECRET_ACCESS_KEY
-    affects: console gateway
-    effect: >-
-      The second, locked copy of the audit log is kept only in memory. The chart has no
-      setting for CLAWQL_WORM_REMOTE or its bucket either.
-  - names: CLAWQL_CONSOLE_SURFACE
-    pods: gateway
-    effect: >-
-      With one replica, the gateway starts and drops event streaming quietly when NATS
-      is down, instead of refusing to start.
 
 not_needed:
   - reason: >-
@@ -152,8 +106,16 @@ not_needed:
       CLAWQL_XAI_API_KEY GH_TOKEN GITHUB_TOKEN HERMES_API_SERVER_KEY NEXTCLOUD_APP_PASSWORD
       OPENAI_API_KEY OPENCLAW_GATEWAY_TOKEN OPENROUTER_API_KEY TELEGRAM_BOT_TOKEN
   - reason: >-
-      Google sign-in for connections is turned off in hosted mode, and the rest are
-      public default addresses or an optional way to end a GitHub grant.
+      The console sends invite and recovery mail. The gateway package includes the same
+      mail helpers, but the hosted gateway does not send that mail. These stay on the
+      console only.
+    pods: gateway
+    names: >-
+      CLAWQL_EMAIL_RESEND_API_KEY CLAWQL_EMAIL_DRY_RUN CLAWQL_BILLING_ALERT_EMAIL
+  - reason: >-
+      Hosted Google connect stays refused until T20, and T20 then uses each company's
+      own Google app. A shared Google client id and secret must not be the hosted path.
+      The other names are public default addresses or an optional way to end a GitHub grant.
     names: >-
       CLAWQL_OAUTH_GITHUB_CLIENT_ID CLAWQL_OAUTH_GITHUB_CLIENT_SECRET
       CLAWQL_OAUTH_GOOGLE_CLIENT_ID CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET

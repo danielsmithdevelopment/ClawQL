@@ -65,6 +65,48 @@ Chat bridge (POST /v1/chat): {{ include "clawql-mcp.openclawChatBridgeUrl" . }} 
 
 Goose agent pool (enabled): {{ .Values.goose.replicaCount }} replica(s); CLAWQL_MCP_URL wired when goose.clawqlMcp.enabled. Scale via `goose.replicaCount` (max {{ .Values.goose.maxReplicas }} planned for HPA).
 {{- end }}
+{{- $managedNotes := (.Values.dashboard.managed | default dict) -}}
+{{- if and .Values.dashboard.enabled ($managedNotes.enabled | default false) }}
+
+Hosted console:
+  Phone pairing needs dashboard.managed.localInferencePairingSecretExistingSecret. Helm refuses to render without it.
+{{- if not (trim ((($managedNotes.emailResendApiKeyExistingSecret | default dict).name | default ""))) }}
+  No Resend API key is set. The console will not send invite or recovery email. Team invites show a link to share instead.
+{{- else if ne (trim ($managedNotes.emailDryRun | default "1")) "0" }}
+  A Resend API key is set, but emailDryRun is not 0, so the console still will not send email.
+{{- end }}
+{{- if not (trim ((($managedNotes.oncallWebhookUrlExistingSecret | default dict).name | default ""))) }}
+  No on-call webhook is set. Server errors are logged, and nobody is alerted.
+{{- end }}
+{{- if not (trim ((($managedNotes.billingAlertEmailExistingSecret | default dict).name | default ""))) }}
+  No billing alert email is set. Billing retention alerts only go to the console log.
+{{- end }}
+{{- if not (trim ((($managedNotes.supportRecoveryTokenExistingSecret | default dict).name | default ""))) }}
+  No support recovery token is set. Support cannot help a customer who lost a passkey.
+{{- end }}
+{{- if not (trim ((($managedNotes.passkeyRecoveryNotifyUrlExistingSecret | default dict).name | default ""))) }}
+  No passkey recovery notice URL is set. Recovery notices are not sent.
+{{- end }}
+{{- if not (trim ((($managedNotes.passkeyEnrollNotifyUrlExistingSecret | default dict).name | default ""))) }}
+  No passkey enroll notice URL is set. New passkeys are recorded, and nobody is notified.
+{{- end }}
+{{- if or (not (trim ((($managedNotes.oauthSlackClientIdExistingSecret | default dict).name | default "")))) (not (trim ((($managedNotes.oauthSlackClientSecretExistingSecret | default dict).name | default "")))) }}
+  Slack client id or secret is missing. Customers cannot connect Slack by signing in.
+{{- end }}
+{{- if or (not (trim ((($managedNotes.oauthMicrosoftClientIdExistingSecret | default dict).name | default "")))) (not (trim ((($managedNotes.oauthMicrosoftClientSecretExistingSecret | default dict).name | default "")))) }}
+  Microsoft client id or secret is missing. Customers cannot connect Microsoft by signing in.
+{{- end }}
+  Google connect stays off in hosted mode. The chart does not set a shared Google client id or secret.
+{{- if not (trim ((($managedNotes.agentChatGithubWebhookSecretExistingSecret | default dict).name | default ""))) }}
+  No Agent Chat GitHub webhook secret is set. Pull request events do not follow up in Agent Chat.
+{{- end }}
+{{- if ne (trim ($managedNotes.wormRemote | default "") | lower) "s3" }}
+  The locked audit copy is not set to s3. The second copy of the audit log stays in memory and is lost when the pod restarts.
+{{- end }}
+  The gateway gets CLAWQL_CONSOLE_SURFACE=managed, so it refuses to start when NATS is down instead of dropping events.
+  The gateway gets CLAWQL_AGENT_CHAT_CONSOLE_URL from dashboard.managed.consoleOrigin, so Agent Chat child-thread tools can reach the console.
+{{- end }}
+
 {{- if .Values.enableWorkflow }}
 
 Workflow tool (Argo): enableWorkflow is on — namespace allowlist: {{ include "clawql-mcp.workflowNamespaceList" . }}

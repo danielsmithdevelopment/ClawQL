@@ -57,6 +57,53 @@ dashboard:
     mcpOAuthSigningSecretExistingSecret:
       name: clawql-dashboard-hosted
       key: mcpOAuthSigningSecret
+    localInferencePairingSecretExistingSecret:
+      name: clawql-dashboard-hosted
+      key: localInferencePairingSecret
+    emailDryRun: "0"
+    emailResendApiKeyExistingSecret:
+      name: clawql-dashboard-hosted
+      key: emailResendApiKey
+    oncallWebhookUrlExistingSecret:
+      name: clawql-dashboard-hosted
+      key: oncallWebhookUrl
+    billingAlertEmailExistingSecret:
+      name: clawql-dashboard-hosted
+      key: billingAlertEmail
+    supportRecoveryTokenExistingSecret:
+      name: clawql-dashboard-hosted
+      key: supportRecoveryToken
+    passkeyRecoveryNotifyUrlExistingSecret:
+      name: clawql-dashboard-hosted
+      key: passkeyRecoveryNotifyUrl
+    passkeyEnrollNotifyUrlExistingSecret:
+      name: clawql-dashboard-hosted
+      key: passkeyEnrollNotifyUrl
+    oauthSlackClientIdExistingSecret:
+      name: clawql-dashboard-hosted
+      key: oauthSlackClientId
+    oauthSlackClientSecretExistingSecret:
+      name: clawql-dashboard-hosted
+      key: oauthSlackClientSecret
+    oauthMicrosoftClientIdExistingSecret:
+      name: clawql-dashboard-hosted
+      key: oauthMicrosoftClientId
+    oauthMicrosoftClientSecretExistingSecret:
+      name: clawql-dashboard-hosted
+      key: oauthMicrosoftClientSecret
+    agentChatGithubWebhookSecretExistingSecret:
+      name: clawql-dashboard-hosted
+      key: agentChatGithubWebhookSecret
+    wormRemote: "s3"
+    wormS3Bucket: "clawql-worm-ci"
+    wormS3Endpoint: "https://s3.example.test"
+    wormS3ObjectLock: "compliance"
+    wormS3AccessKeyIdExistingSecret:
+      name: clawql-dashboard-hosted
+      key: wormS3AccessKeyId
+    wormS3SecretAccessKeyExistingSecret:
+      name: clawql-dashboard-hosted
+      key: wormS3SecretAccessKey
     natsExistingSecret:
       name: clawql-dashboard-hosted
       userKey: natsUser
