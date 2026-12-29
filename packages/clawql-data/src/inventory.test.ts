@@ -1,10 +1,12 @@
 import { mkdtemp, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import {
   catalogMatterFiles,
   detectCapitalMarkets,
+  extractDocxText,
   extractKeyTermsFromText,
   inferDocType,
 } from "./inventory.js";
@@ -102,5 +104,30 @@ describe("catalogMatterFiles", () => {
     const lock = rows.find((r) => r.filename === "form-of-lock-up-agreement.docx");
     expect(lock?.doc_type).toBe("lock-up-agreement");
     expect(lock?.ext).toBe("docx");
+  });
+});
+
+describe("extractDocxText", () => {
+  const docx = Buffer.from(zipSync({ "word/document.xml": strToU8("<w:t>hello</w:t>") }));
+
+  it("reads the document text", () => {
+    expect(extractDocxText(docx)).toBe("hello");
+  });
+
+  it("rejects a docx whose ZIP64 record claims more entries than it holds", () => {
+    // fflate 0.8.3 loops over the claimed count, so a claim near 2^32 hangs the process.
+    const end = docx.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    const record = Buffer.alloc(76);
+    record.writeUInt32LE(0x06064b50, 0);
+    record.writeUInt32LE(44, 4);
+    record.writeUInt32LE(100_000, 24);
+    record.writeUInt32LE(100_000, 32);
+    record.writeUInt32LE(docx.readUInt32LE(end + 12), 40);
+    record.writeUInt32LE(docx.readUInt32LE(end + 16), 48);
+    record.writeUInt32LE(0x07064b50, 56);
+    record.writeUInt32LE(end, 64);
+    record.writeUInt32LE(1, 72);
+    const crafted = Buffer.concat([docx.subarray(0, end), record, docx.subarray(end)]);
+    expect(extractDocxText(crafted)).toBe("");
   });
 });

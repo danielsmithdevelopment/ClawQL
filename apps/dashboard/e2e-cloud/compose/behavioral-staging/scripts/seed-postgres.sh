@@ -23,7 +23,7 @@ done
 
 run_sql() {
   docker exec -i clawql-staging-postgres \
-    psql -U clawql_owner -d clawql_staging -v ON_ERROR_STOP=1 "$@"
+    psql -U clawql_owner -d clawql_staging -v ON_ERROR_STOP=1
 }
 
 # Owner schema. CREATE TABLE IF NOT EXISTS does not repair an older staging
@@ -138,11 +138,30 @@ CREATE OR REPLACE TRIGGER worm_entries_abort_delete
   FOR EACH ROW
   EXECUTE FUNCTION worm_entries_append_only();
 
+-- An earlier seed created a placeholder table that the product cannot read.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'pending_executions' AND column_name = 'payload'
+  ) THEN
+    DROP TABLE pending_executions;
+  END IF;
+END $$;
+
+-- Same shape as packages/clawql-api/src/pending/pending-execution-postgres.ts.
+-- The app role owns it because the product runs its own CREATE INDEX and ALTER.
 CREATE TABLE IF NOT EXISTS pending_executions (
-  id text PRIMARY KEY,
-  org_id text,
-  created_at timestamptz NOT NULL DEFAULT NOW(),
-  payload jsonb NOT NULL DEFAULT '{}'::jsonb
+  execution_id text PRIMARY KEY,
+  org_id text NOT NULL DEFAULT '',
+  payload_json jsonb NOT NULL,
+  status text NOT NULL,
+  args_hash text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  consumed_at timestamptz,
+  consumed_by text,
+  last_error text,
+  updated_at timestamptz NOT NULL DEFAULT NOW()
 );
 
 -- worm_entries stays SELECT/INSERT. The outbox is a queue the reconciler deletes
@@ -150,7 +169,7 @@ CREATE TABLE IF NOT EXISTS pending_executions (
 GRANT SELECT, INSERT ON worm_entries TO clawql_worm_app;
 GRANT SELECT, INSERT, DELETE ON worm_outbox TO clawql_worm_app;
 GRANT SELECT, INSERT, UPDATE ON worm_merkle_roots TO clawql_worm_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON pending_executions TO clawql_pending_app;
+ALTER TABLE pending_executions OWNER TO clawql_pending_app;
 SQL
 
 echo "postgres-grants-ok"

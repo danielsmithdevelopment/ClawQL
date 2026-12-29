@@ -1,6 +1,11 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Context, Effect, Layer } from "effect";
+import {
+  readJsonObjectFile,
+  shouldUsePostgresJsonState,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import type { ModelTier, ModelTierMap } from "../routing/types.js";
 
 export type TierMapOverrides = Partial<ModelTierMap>;
@@ -21,11 +26,12 @@ export function loadTierMapOverridesEffect(
 ): Effect.Effect<TierMapOverrides, Error> {
   return Effect.tryPromise({
     try: async () => {
+      const path = resolveTierMapPath(env);
       try {
-        const raw = await readFile(resolveTierMapPath(env), "utf8");
-        const parsed = JSON.parse(raw) as TierMapOverrides;
-        return parsed ?? {};
-      } catch {
+        return ((await readJsonObjectFile(path, env)) ?? {}) as TierMapOverrides;
+      } catch (cause) {
+        // A damaged file falls back to the built-in tiers. A database failure must not.
+        if (shouldUsePostgresJsonState(path, env)) throw cause;
         return {};
       }
     },
@@ -47,8 +53,7 @@ export function saveTierMapOverridesEffect(
   return Effect.tryPromise({
     try: async () => {
       const path = resolveTierMapPath(env);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, `${JSON.stringify(overrides, null, 2)}\n`, "utf8");
+      await writeJsonObjectFileAtomic(path, overrides, { env });
       return path;
     },
     catch: asError,
@@ -68,11 +73,17 @@ export function registerModelToTierEffect(
   modelId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<{ path: string; tierMap: TierMapOverrides }, Error> {
-  return Effect.gen(function* () {
-    const current = yield* loadTierMapOverridesEffect(env);
-    const next = { ...current, [tier]: modelId };
-    const path = yield* saveTierMapOverridesEffect(next, env);
-    return { path, tierMap: next };
+  return Effect.tryPromise({
+    try: async () => {
+      const path = resolveTierMapPath(env);
+      const next = await updateJsonObject(
+        path,
+        (current) => ({ ...current, [tier]: modelId }),
+        env
+      );
+      return { path, tierMap: next as TierMapOverrides };
+    },
+    catch: asError,
   });
 }
 

@@ -265,6 +265,19 @@ createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === "DELETE" && url.pathname.startsWith("/auth/v1/admin/users/")) {
+    const service = process.env.CLAWQL_SUPABASE_SERVICE_ROLE_KEY?.trim() || "staging-service-role";
+    if (bearer !== service) {
+      json(res, 401, { msg: "service role required" });
+      return;
+    }
+    const id = decodeURIComponent(url.pathname.slice("/auth/v1/admin/users/".length));
+    for (const [email, row] of usersByEmail) if (row.user.id === id) usersByEmail.delete(email);
+    for (const [token, user] of tokenIndex) if (user?.id === id) tokenIndex.delete(token);
+    json(res, 200, { ok: true, id });
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/auth/v1/user") {
     const user = userFromBearer(bearer);
     if (!user) {

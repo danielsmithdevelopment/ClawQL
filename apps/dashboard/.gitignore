@@ -9,3 +9,5 @@ node_modules/
 # Copied from node_modules/pdfjs-dist on predev/prebuild for same-origin PDF rendering.
 public/pdf.min.mjs
 public/pdf.worker.min.mjs
+# Playwright reports from the cloud specs.
+e2e-cloud/results/

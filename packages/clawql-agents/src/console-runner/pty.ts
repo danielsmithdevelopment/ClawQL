@@ -4,8 +4,8 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { statSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 
 import { Effect } from "effect";
@@ -164,6 +164,28 @@ function pythonBin(): string {
   return process.env.CLAWQL_AGENT_CHAT_PTY_PYTHON?.trim() || "python3";
 }
 
+/** A missing helper would otherwise show only as a terminal that closes at once. */
+function assertPtyHelperInstalled(bin: string, env: NodeJS.ProcessEnv): void {
+  // Without PATH the system looks in its own default folders, which this cannot see.
+  if (env.PATH === undefined) return;
+  const candidates = isAbsolute(bin)
+    ? [bin]
+    : env.PATH.split(delimiter)
+        .filter(Boolean)
+        .map((dir) => join(dir, bin));
+  for (const candidate of candidates) {
+    try {
+      accessSync(candidate, constants.X_OK);
+      return;
+    } catch {
+      // Try the next folder on PATH.
+    }
+  }
+  throw new Error(
+    "The terminal needs python3, and this computer does not have it. Install it first."
+  );
+}
+
 function clampSize(value: number | undefined, fallback: number): number {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
   return Math.min(400, Math.max(2, Math.floor(value)));
@@ -265,8 +287,10 @@ export class ConsoleRunnerPtyRegistry {
       TERM: "xterm-256color",
       SHELL: "/bin/bash",
     };
+    const python = pythonBin();
+    assertPtyHelperInstalled(python, childEnv);
     const baseSpec: ConsoleRunnerPtyCommandSpec = {
-      command: pythonBin(),
+      command: python,
       args: ["-c", CONSOLE_RUNNER_PTY_HELPER, cwd, String(cols), String(rows), "bash"],
       cwd,
       env: childEnv,

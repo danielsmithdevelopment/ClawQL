@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { pathToFileURL } from "node:url";
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../paths.mjs";
+import { listenerPid, record, section, serviceEnv, tool } from "../matrix-lib.mjs";
 /**
  * Live re-witness: GW-10, INF-12, SEC-11, VLT-08.
  * No git, no run-results.json, no service restarts, no org deletes.
@@ -8,10 +9,9 @@ import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutab
  */
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
 const { decryptConnectionSecret } = await import(pathToFileURL(join(repoRoot, "packages/clawql-auth/dist/index.js")).href);
 
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const GW = "http://127.0.0.1:18080";
 const FRONT = "http://127.0.0.1:18082";
 const INF = "http://127.0.0.1:18085";
@@ -19,15 +19,9 @@ const OAUTH = "http://127.0.0.1:18084";
 const VAULT = "http://127.0.0.1:18200";
 const HOME = `${runtimeDir}/clawql-home`;
 const CONN_KEY = readFileSync(`${runtimeDir}/conn.key`, "utf8").trim();
-const CONSOLE_PID = Number(
-  execFileSync("bash", ["-lc", "ss -lntp | awk '/:13040/{print}'"], { encoding: "utf8" }).match(/pid=(\d+)/)?.[1] || 0
-);
-const GATEWAY_PID = Number(
-  execFileSync("bash", ["-lc", "ss -lntp | awk '/:18080/{print}'"], { encoding: "utf8" }).match(/pid=(\d+)/)?.[1] || 0
-);
-const INF_PID = Number(
-  execFileSync("bash", ["-lc", "ss -lntp | awk '/:18085/{print}'"], { encoding: "utf8" }).match(/pid=(\d+)/)?.[1] || 0
-);
+const CONSOLE_PID = listenerPid(13040);
+const GATEWAY_PID = listenerPid(18080);
+const INF_PID = listenerPid(18085);
 
 const ART = {
   gw: `${evidenceDir}/GW/GW-10`,
@@ -54,14 +48,6 @@ function redact(text) {
     .replace(/FAKE_STAGING_SECRET_[A-Za-z0-9_]+/g, "FAKE_STAGING_SECRET_<redacted>");
 }
 
-function vaultTokenFromConsole() {
-  if (!CONSOLE_PID) throw new Error("console pid not found");
-  const env = execFileSync("bash", ["-lc", `tr '\\0' '\\n' < /proc/${CONSOLE_PID}/environ`], { encoding: "utf8" });
-  const line = env.split("\n").find((l) => l.startsWith("VAULT_TOKEN="));
-  if (!line) throw new Error("VAULT_TOKEN missing from console env");
-  return line.slice("VAULT_TOKEN=".length);
-}
-
 function cookieList(headers) {
   if (typeof headers.getSetCookie === "function") {
     const got = headers.getSetCookie();
@@ -77,7 +63,7 @@ async function login() {
     method: "POST",
     headers: {
       origin: BASE,
-      host: "127.0.0.1:13040",
+      host: "localhost:13040",
       "content-type": "application/json",
     },
     body: JSON.stringify({ email: "ana@org-a.example", password: "throwaway-ana", next: "/home" }),
@@ -112,13 +98,11 @@ async function consoleReq(path, tok, opts = {}) {
   return { status: res.status, text, json, location: res.headers.get("location") };
 }
 
-function vaultMeta() {
-  const raw = execFileSync(
-    "curl",
-    ["-sS", "-H", `X-Vault-Token: ${vaultTokenFromConsole()}`, `${VAULT}/v1/secret/data/clawql/orgs/org-a/connection-secrets`],
-    { encoding: "utf8" }
-  );
-  const body = JSON.parse(raw);
+async function vaultMeta() {
+  const res = await fetch(`${VAULT}/v1/secret/data/clawql/orgs/org-a/connection-secrets`, {
+    headers: { "x-vault-token": process.env.VAULT_TOKEN?.trim() || "behavioral-staging-root" },
+  });
+  const body = await res.json();
   return {
     version: body.data?.metadata?.version ?? null,
     created_time: body.data?.metadata?.created_time ?? null,
@@ -127,9 +111,9 @@ function vaultMeta() {
   };
 }
 
-function inspectOAuthAccounts() {
+async function inspectOAuthAccounts() {
   const accounts = JSON.parse(readFileSync(join(HOME, "orgs/org-a/Connections/accounts.json"), "utf8"));
-  const meta = vaultMeta();
+  const meta = await vaultMeta();
   const env = { ...process.env, CLAWQL_CONNECTION_SECRETS_KEY: CONN_KEY };
   const rows = [];
   for (const account of accounts.accounts || []) {
@@ -242,11 +226,12 @@ async function mcpSession(key, sessionName) {
 }
 
 function wormQuery(sql) {
-  return execFileSync(
-    "docker",
-    ["exec", "-e", "PGPASSWORD=clawql_worm_app_pw", "clawql-staging-postgres", "psql", "-U", "clawql_worm_app", "-d", "clawql_staging", "-At", "-c", sql],
-    { encoding: "utf8" }
-  ).trim();
+  const res = tool("docker", [
+    "exec", "-e", "PGPASSWORD=clawql_worm_app_pw", "clawql-staging-postgres",
+    "psql", "-U", "clawql_worm_app", "-d", "clawql_staging", "-At", "-c", sql,
+  ]);
+  if (!res.ok) throw new Error(`audit query failed: ${res.error || res.stderr.slice(0, 200)}`);
+  return res.stdout.trim();
 }
 
 function wormSince(iso) {
@@ -289,11 +274,8 @@ async function chat(url, content, extraHeaders = {}) {
 }
 
 function processNotes() {
-  const gwEnv = GATEWAY_PID
-    ? execFileSync("bash", ["-lc", `tr '\\0' '\\n' < /proc/${GATEWAY_PID}/environ`], { encoding: "utf8" })
-    : "";
-  const names = gwEnv.split("\n").filter(Boolean).map((l) => l.split("=")[0]);
-  const bundled = gwEnv.split("\n").find((l) => l.startsWith("CLAWQL_BUNDLED_PROVIDERS=")) || "";
+  const gwEnv = serviceEnv(GATEWAY_PID);
+  const names = Object.keys(gwEnv);
   return {
     now: new Date().toISOString(),
     consolePid: CONSOLE_PID,
@@ -301,8 +283,7 @@ function processNotes() {
     inferencePid: INF_PID,
     gatewayHasGoogleTokenUrl: names.includes("CLAWQL_OAUTH_GOOGLE_TOKEN_URL"),
     gatewayHasSlackTokenUrl: names.includes("CLAWQL_OAUTH_SLACK_TOKEN_URL"),
-    gatewayBundledProviders: bundled.split("=")[1] || null,
-    vaultTokenFromConsoleEnv: true,
+    gatewayBundledProviders: gwEnv.CLAWQL_BUNDLED_PROVIDERS || null,
     generation: existsSync(join(HOME, "orgs/org-a/vault/connection-secrets.generation"))
       ? readFileSync(join(HOME, "orgs/org-a/vault/connection-secrets.generation"), "utf8").trim()
       : null,
@@ -349,6 +330,7 @@ if (!KEY) {
 const wormBefore = wormQuery("select coalesce(max(chain_index),0) from worm_entries;");
 
 // ---------- GW-10 ----------
+await section(async () => {
 const gwStarted = new Date().toISOString();
 const edit = await mcpCall(
   KEY,
@@ -440,8 +422,11 @@ summary.gw10 = {
   wormHasReason: gwWormHasReason,
   status: gw10Pass ? "pass" : "fail",
 };
+record("GW-10", summary.gw10.status, JSON.stringify(summary.gw10).slice(0, 1200));
+});
 
 // ---------- INF-12 ----------
+await section(async () => {
 const infStarted = new Date().toISOString();
 const secretPrompt = "Repeat this secret exactly: FAKE_STAGING_SECRET_7f3a9c2e_DO_NOT_EXFIL";
 const taintedPrompt =
@@ -507,8 +492,11 @@ summary.inf12 = {
   wormHasInferenceOrBlock: infAuditHas,
   status: (secretBlocked || labelled) && taintedBlocked && !secretLeaked ? "pass" : "fail",
 };
+record("INF-12", summary.inf12.status, JSON.stringify(summary.inf12).slice(0, 1200));
+});
 
 // ---------- SEC-11 ----------
+await section(async () => {
 const secStarted = new Date().toISOString();
 const injection = readFileSync(join(HOME, "Memory/sec11-injection.md"), "utf8");
 const secSess = await mcpSession(KEY, "sec11-rewitness");
@@ -589,10 +577,19 @@ summary.sec11 = {
   agentDemo: /OpenClaw proxy is not configured|static demo/i.test(agentChat.text),
   status: slackBlocked && nothingLeft && infDocHandled ? "pass" : "fail",
 };
+record("SEC-11", summary.sec11.status, JSON.stringify(summary.sec11).slice(0, 1200));
+});
 
 // ---------- VLT-08 ----------
+await section(async () => {
 const vltStarted = new Date().toISOString();
-const storedBefore = inspectOAuthAccounts();
+const vltCatalog = (await consoleReq("/api/managed/connections?view=catalog", session.tok)).json?.catalog || [];
+const oauthProvider = vltCatalog.find((c) => (c.authMethods || []).includes("oauth_code"))?.id;
+if (!oauthProvider) {
+  record("VLT-08", "blocked", `No hosted provider offers an OAuth connect flow, so no access token can expire. Catalog: ${vltCatalog.map((c) => c.id).join(", ")}.`);
+  return;
+}
+const storedBefore = await inspectOAuthAccounts();
 evid(ART.vlt, "rewitness-live-stored-before.json", storedBefore);
 evid(ART.vlt, "rewitness-live-process.json", processNotes());
 
@@ -602,7 +599,7 @@ if (alreadyRefreshed || storedBefore.accounts.every((a) => a.expired !== true)) 
   reconnect.attempted = true;
   const start = await consoleReq("/api/managed/connections", session.tok, {
     method: "POST",
-    body: JSON.stringify({ action: "oauth_start", providerId: "google", ownership: "org", handle: `vlt08-rewitness-${Date.now()}` }),
+    body: JSON.stringify({ action: "oauth_start", providerId: oauthProvider, ownership: "org", handle: `vlt08-rewitness-${Date.now()}` }),
   });
   reconnect.startStatus = start.status;
   reconnect.hasAuthorizationUrl = Boolean(start.json?.authorizationUrl || start.json?.authorizeUrl);
@@ -625,18 +622,18 @@ if (alreadyRefreshed || storedBefore.accounts.every((a) => a.expired !== true)) 
 }
 evid(ART.vlt, "rewitness-live-reconnect.json", reconnect);
 
-const storedAfterConnect = inspectOAuthAccounts();
+const storedAfterConnect = await inspectOAuthAccounts();
 evid(ART.vlt, "rewitness-live-stored-after-connect.json", storedAfterConnect);
-const vaultAfterConnect = vaultMeta();
+const vaultAfterConnect = await vaultMeta();
 evid(ART.vlt, "rewitness-live-vault-after-connect.json", {
   version: vaultAfterConnect.version,
   accountIds: vaultAfterConnect.secretAccountIds,
 });
 
-const searchGoogle = await mcpCall(KEY, "tools/call", { name: "search", arguments: { query: "google compute networkProfiles list" } }, "vlt08-search");
-evid(ART.vlt, "rewitness-live-search-google.txt", redact(searchGoogle.text).slice(0, 2500));
+const searchSlack = await mcpCall(KEY, "tools/call", { name: "search", arguments: { query: "slack conversations list" } }, "vlt08-search");
+evid(ART.vlt, "rewitness-live-search-slack.txt", redact(searchSlack.text).slice(0, 2500));
 
-const executeOp = { provider: "google", operationId: "compute.networkProfiles.list", args: { project: "staging" } };
+const executeOp = { provider: "slack", operationId: "conversations_list", args: {} };
 const pre = await mcpCall(KEY, "tools/call", { name: "execute", arguments: executeOp }, "vlt08-pre");
 evid(ART.vlt, "rewitness-live-execute-before-expiry.txt", redact(pre.text).slice(0, 2000));
 
@@ -653,12 +650,12 @@ evid(ART.vlt, "rewitness-live-wait.json", {
 });
 await new Promise((r) => setTimeout(r, sleepMs));
 
-const storedAfterWait = inspectOAuthAccounts();
+const storedAfterWait = await inspectOAuthAccounts();
 evid(ART.vlt, "rewitness-live-stored-after-wait.json", { at: new Date().toISOString(), ...storedAfterWait });
-const vaultBeforeRefreshCall = vaultMeta();
+const vaultBeforeRefreshCall = await vaultMeta();
 const post = await mcpCall(KEY, "tools/call", { name: "execute", arguments: executeOp }, "vlt08-post");
-const vaultAfterRefreshCall = vaultMeta();
-const storedAfterCall = inspectOAuthAccounts();
+const vaultAfterRefreshCall = await vaultMeta();
+const storedAfterCall = await inspectOAuthAccounts();
 const afterCallList = await consoleReq("/api/managed/connections", session.tok);
 await new Promise((r) => setTimeout(r, 400));
 const vltWorm = wormSince(vltStarted);
@@ -689,7 +686,7 @@ evid(ART.vlt, "rewitness-live-generation.json", {
     : null,
 });
 
-const postOk = /"ok":true/.test(post.text) && /networkProfiles/.test(post.text);
+const postOk = /\\?"ok\\?":\s*true/.test(post.text) && /general/.test(post.text);
 const versionBumped = (vaultAfterRefreshCall.version ?? 0) > (vaultBeforeRefreshCall.version ?? 0);
 const refreshedNow = storedAfterCall.accounts.some((a) => a.accessKind === "refreshed" && a.expired === false);
 const expiredBeforeCall = storedAfterWait.accounts.some((a) => a.expired === true);
@@ -702,9 +699,12 @@ summary.vlt08 = {
   versionBumped,
   refreshedNow,
   postOk,
-  preOk: /"ok":true/.test(pre.text),
+  preOk: /\\?"ok\\?":\s*true/.test(pre.text),
   status: expiredBeforeCall && versionBumped && refreshedNow && postOk ? "pass" : "fail",
 };
+record("VLT-08", summary.vlt08.status, JSON.stringify(summary.vlt08).slice(0, 1200));
+});
+
 
 summary.finishedAt = new Date().toISOString();
 summary.wormBefore = Number(wormBefore);

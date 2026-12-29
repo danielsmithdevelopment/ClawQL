@@ -124,12 +124,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
     def do_GET(self):
         cfg = json.load(open(state_path, encoding="utf-8"))
-        if self.path == "/api/k8s/health":
-            body = json.dumps({"ok": True, "syncAllowed": cfg["syncAllowed"]}).encode()
+        if self.path == "/api/healthz":
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
             self.end_headers()
-            self.wfile.write(body)
+        elif self.path in ("/api/k8s/health", "/api/runtime/dashboard"):
+            self.send_response(cfg.get("diagnosticsCode", 404))
+            self.end_headers()
+        elif self.path == "/api/k8s/secret-env":
+            self.send_response(401 if cfg["syncAllowed"] else 403)
+            self.end_headers()
         elif self.path == "/api/status":
             body = json.dumps({"console": True, "ok": cfg["statusOk"]}).encode()
             self.send_response(200)
@@ -250,7 +253,7 @@ fi
 grep -q "ROLLBACK:rollback clawql 7 -n clawql-production --wait --timeout 5m" "${TMP_DIR}/rb.log"
 echo "OK: non-404 /api/e2e/control triggers automatic helm rollback to revision 7"
 
-# (d) /api/k8s/health returning syncAllowed=true triggers automatic helm rollback
+# (d) Kubernetes secret sync being enabled triggers automatic helm rollback
 cat >"${STATE_FILE}" <<'JSON'
 {
   "syncAllowed": true,
@@ -269,6 +272,27 @@ if run_deploy production 2>"${TMP_DIR}/err.txt"; then
 fi
 grep -q "ROLLBACK:rollback clawql 7 -n clawql-production --wait --timeout 5m" "${TMP_DIR}/rb.log"
 echo "OK: syncAllowed=true triggers automatic helm rollback"
+
+# (d2) A managed console that still serves self-hosted diagnostics triggers rollback
+cat >"${STATE_FILE}" <<'JSON'
+{
+  "syncAllowed": false,
+  "diagnosticsCode": 200,
+  "statusOk": true,
+  "e2eControlCode": 404,
+  "e2eResetCode": 404,
+  "e2eScenarioCode": 404,
+  "e2eAuditCode": 404,
+  "gatewayCode": 200,
+  "gatewayStatus": "ok"
+}
+JSON
+if run_deploy production 2>"${TMP_DIR}/err.txt"; then
+  echo "FAIL: expected reachable diagnostics to fail deploy" >&2
+  exit 1
+fi
+grep -q "ROLLBACK:rollback clawql 7 -n clawql-production --wait --timeout 5m" "${TMP_DIR}/rb.log"
+echo "OK: reachable self-hosted diagnostics trigger automatic helm rollback"
 
 # (e) Gateway /healthz HTTP 503 triggers automatic helm rollback
 cat >"${STATE_FILE}" <<'JSON'

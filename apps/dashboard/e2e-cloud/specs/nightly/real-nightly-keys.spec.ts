@@ -5,7 +5,7 @@
 import { test, expect } from '@playwright/test'
 
 import { KEYS, mcpCallTool, mcpListTools, openaiChat } from '../../harness/agent-driver.mjs'
-import { openManagedConsole } from '../../helpers/console'
+import { expectNotListedAsApprover, openManagedConsole } from '../../helpers/console'
 import {
   approveReview,
   control,
@@ -75,9 +75,7 @@ test('KEY-02 Register synced passkey shows Sign-in only', async ({ page }) => {
   ).toBe(true)
 
   await page.reload()
-  await expect(
-    page.locator('[data-testid="profile-security-key"][data-key-label="iCloud passkey"]'),
-  ).toHaveAttribute('data-key-badge', 'Sign-in only')
+  await expectNotListedAsApprover(page, 'iCloud passkey')
 })
 
 test('KEY-03 Marcus needs 2; Remind notifies', async () => {

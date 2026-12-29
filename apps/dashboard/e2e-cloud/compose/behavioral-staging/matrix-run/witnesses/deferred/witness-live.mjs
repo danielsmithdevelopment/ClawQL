@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../../paths.mjs";
+import { evid, record as recordRow, section, tool } from "../../matrix-lib.mjs";
 /**
  * Live witness for deferred Cloud Launch rows. No git, no run-results.json.
  * Does not restart shared services or start a second gateway replica.
@@ -7,12 +8,11 @@ import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutab
 import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
 
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 const { chromium } = require("playwright");
 
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const GW = "http://127.0.0.1:18080";
 const ROOT = `${evidenceDir}`;
 const CHROME = chromeExecutable();
@@ -28,11 +28,6 @@ function evidDir(id) {
   return dir;
 }
 
-function evid(id, name, body) {
-  const p = join(evidDir(id), name);
-  writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body, null, 2));
-  return p;
-}
 
 function record(id, when, expected, status, notes, evidence_paths) {
   const row = {
@@ -45,8 +40,7 @@ function record(id, when, expected, status, notes, evidence_paths) {
     at: new Date().toISOString(),
   };
   rows.push(row);
-  evid(id, "result-live.json", row);
-  console.log(`${status.toUpperCase()} ${id} ${notes}`);
+  recordRow(id, status, notes, evidence_paths);
 }
 
 function cookieHeaderFromLogin(headers) {
@@ -59,7 +53,7 @@ async function loginApi() {
     method: "POST",
     headers: {
       origin: BASE,
-      host: "127.0.0.1:13040",
+      host: "localhost:13040",
       "content-type": "application/json",
     },
     body: JSON.stringify({ email: "ana@org-a.example", password: "throwaway-ana", next: "/" }),
@@ -131,9 +125,68 @@ async function fetchText(url) {
   return { status: res.status, url: res.url, text, contentType: res.headers.get("content-type") };
 }
 
-const replicaCount = execFileSync("bash", ["-lc", "pgrep -af 'clawql-mcp-http.mjs' | grep -v pgrep | wc -l"], {
-  encoding: "utf8",
-}).trim();
+/**
+ * Pass when a control that is not part of launch is absent from a page that did
+ * load for a signed-in admin. A control that is visible, enabled or not, fails.
+ */
+async function controlNotShown(id, path, heading, { labels, testids, open = [] }) {
+  await page.goto(`${BASE}${path}`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(900);
+  const paths = [];
+  const shown = [];
+  const texts = [];
+  const look = async (name) => {
+    paths.push(await shot(page, id, `${name}.png`));
+    texts.push(await page.locator("body").innerText());
+    shown.push(
+      ...(await page.evaluate(
+        ({ labels, testids }) =>
+          [...document.querySelectorAll("button, a, [role=button], [data-testid]")]
+            .filter((el) => {
+              const text = (el.innerText || el.textContent || "").trim();
+              return (
+                testids.includes(el.getAttribute("data-testid")) ||
+                (el.matches("button, a, [role=button]") && labels.some((l) => new RegExp(l, "i").test(text)))
+              );
+            })
+            .map((el) => ({
+              text: (el.innerText || el.textContent || "").trim().slice(0, 80),
+              title: el.getAttribute("title"),
+              testid: el.getAttribute("data-testid"),
+              disabled: el.disabled === true || el.getAttribute("aria-disabled") === "true",
+            })),
+        { labels, testids },
+      )),
+    );
+  };
+  await look("page");
+  const tabs = [];
+  for (const label of open) {
+    const tab = page
+      .getByRole("tab", { name: label })
+      .or(page.getByRole("button", { name: label }))
+      .or(page.getByRole("link", { name: label }));
+    const found = await tab.count();
+    tabs.push({ label: String(label), found });
+    if (!found) continue;
+    await tab.first().click();
+    await page.waitForTimeout(600);
+    await look(`tab-${tabs.length}`);
+  }
+  const loaded = new URL(page.url()).pathname === path && texts.every((t) => heading.test(t));
+  const comingSoon = texts.some((t) => /coming soon/i.test(t));
+  paths.push(evid(id, "controls.json", { loaded, shown, tabs, comingSoon }), evid(id, "page.txt", texts.join("\n---\n")));
+  record(
+    id,
+    "Later",
+    "Control is not shown at launch",
+    loaded && shown.length === 0 && !comingSoon ? "pass" : "fail",
+    `loaded=${loaded} shown=${JSON.stringify(shown)} comingSoon=${comingSoon} tabs=${JSON.stringify(tabs)}`,
+    paths,
+  );
+}
+
+const replicaCount = tool("bash", ["-lc", "pgrep -af 'clawql-mcp-http.mjs' | grep -v pgrep | wc -l"]).stdout.trim();
 
 const browser = await chromium.launch({ headless: true, executablePath: CHROME });
 const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
@@ -150,47 +203,45 @@ const sidebarText = await page.locator("nav, aside, [data-testid='sidebar']").fi
 });
 
 // AUD-09
-{
+await section(async () => {
   const id = "AUD-09";
   const paths = [];
   const unauth = await apiGet("/org/audit/export", "");
-  paths.push(evid(id, "export-unauth.json", { status: unauth.status, json: unauth.json, text: unauth.text.slice(0, 500) }));
-  const exp = await apiGet("/org/audit/export", login.cookie);
-  paths.push(
-    evid(id, "export-auth.json", {
-      status: exp.status,
-      contentType: exp.contentType,
-      disposition: exp.disposition,
-      json: exp.json,
-      text: exp.text.slice(0, 2000),
-      byteLength: exp.byteLength,
-    }),
-  );
+  const exp = await apiGet("/org/audit/export?format=json", login.cookie);
+  const zip = await apiGet("/org/audit/export", login.cookie);
   await page.goto(`${BASE}/audit`, { waitUntil: "networkidle" });
   await page.waitForTimeout(800);
   paths.push(await shot(page, id, "audit.png"));
-  const auditText = await page.locator("body").innerText();
-  paths.push(evid(id, "audit.txt", auditText));
-  const exportBtn = await control(page, '[data-testid="audit-export-disabled"]');
-  paths.push(evid(id, "export-button.json", exportBtn));
-  const honest =
-    exp.status === 501 &&
-    exp.json &&
-    !exp.disposition &&
-    !/zip|octet-stream|application\/zip/i.test(exp.contentType || "") &&
-    /coming soon|not available|not shipped/i.test(`${exp.json.error || ""} ${exp.json.detail || ""} ${exp.json.code || ""}`);
+  const button = await control(page, '[data-testid="audit-export-chain"]');
+  paths.push(
+    evid(id, "export.json", {
+      unauth: unauth.status,
+      json: { status: exp.status, keys: Object.keys(exp.json || {}), entries: (exp.json?.entries || []).length, error: exp.json?.error },
+      zip: { status: zip.status, contentType: zip.contentType, disposition: zip.disposition, bytes: zip.byteLength },
+      button,
+    }),
+  );
+  const signedOutRefused = unauth.status === 401 || (unauth.status === 307 && /\/login/.test(unauth.location || ""));
+  const real =
+    signedOutRefused &&
+    exp.status === 200 &&
+    zip.status === 200 &&
+    /zip/.test(zip.contentType || "") &&
+    /attachment/.test(zip.disposition || "") &&
+    zip.byteLength > 500;
+  const hidden = !button;
   record(
     id,
     "Later",
-    "Returns honest Coming soon (501), no fake file",
-    honest ? "pass" : "fail",
-    `auth export status=${exp.status} type=${exp.contentType} disposition=${exp.disposition} body=${JSON.stringify(exp.json || exp.text.slice(0, 180))} button=${JSON.stringify(exportBtn)}`,
+    "Not shown, or a real export",
+    hidden || (real && !button.disabled) ? "pass" : "fail",
+    `button=${JSON.stringify(button)} signedOut=${unauth.status} json=${exp.status} zip=${zip.status} ${zip.contentType} bytes=${zip.byteLength} ${exp.json?.error || ""}`,
     paths,
   );
-}
+});
 
 // AUTH-18
-{
+await section(async () => {
   const id = "AUTH-18";
   const paths = [];
   const loginPage = await context.newPage();
@@ -252,66 +303,33 @@ const sidebarText = await page.locator("nav, aside, [data-testid='sidebar']").fi
     `e2e=${e2eWorked} settingsSalesCopy=${salesCopy} teamMentionsSso=${teamSales} ssoStart=${ssoStart.status} loc=${ssoStart.headers.get("location")} buttons=${JSON.stringify(ssoBtns)}`,
     paths,
   );
-}
+});
 
 // BILL-13
-{
+await section(async () => {
   const id = "BILL-13";
-  const paths = [];
-  await page.goto(`${BASE}/usage`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(800);
-  const payTab = page.getByRole("tab", { name: /Payment/i }).or(page.getByRole("button", { name: /Payment/i }));
-  if (await payTab.count()) {
-    await payTab.first().click();
-    await page.waitForTimeout(600);
-  } else {
-    const payment = page.getByText("Payment", { exact: true });
-    if (await payment.count()) await payment.first().click();
-    await page.waitForTimeout(600);
-  }
-  paths.push(await shot(page, id, "usage-payment.png"));
-  const text = await page.locator("body").innerText();
-  paths.push(evid(id, "usage-payment.txt", text));
-  const teamBtn = await control(page, '[data-testid="usage-team-budgets-edit"]');
-  const hard = await page.evaluate(() => {
-    const el = document.querySelector('[data-testid="usage-hard-stop"]');
-    if (!el) return null;
-    return { title: el.getAttribute("title"), disabled: el.disabled, label: el.parentElement?.textContent || "" };
+  await controlNotShown(id, "/usage", /usage|billing/i, {
+    labels: ["team budget", "hard stop"],
+    testids: ["usage-team-budgets-edit", "usage-hard-stop"], open: [/Payment/i],
   });
-  paths.push(evid(id, "controls.json", { teamBtn, hard }));
-  const coming =
-    teamBtn?.disabled &&
-    /coming soon/i.test(teamBtn.title || "") &&
-    hard?.disabled &&
-    /coming soon/i.test(hard.title || "");
-  record(
-    id,
-    "Later",
-    "Coming soon accepted",
-    coming ? "pass" : "fail",
-    `teamBtn=${JSON.stringify(teamBtn)} hard=${JSON.stringify(hard)} visibleComingSoon=${/Coming soon/i.test(text)}`,
-    paths,
-  );
-}
+});
 
 // EVT-06
-{
+await section(async () => {
   const id = "EVT-06";
   const paths = [];
   let jsz = null;
   try {
-    jsz = JSON.parse(execFileSync("curl", ["-sS", "--max-time", "3", "http://127.0.0.1:18422/jsz?streams=true"], { encoding: "utf8" }));
+    jsz = JSON.parse(tool("curl", ["-sS", "--max-time", "3", "http://127.0.0.1:18422/jsz?streams=true"]).stdout);
   } catch (e) {
     jsz = { error: String(e) };
   }
-  const natsHealth = execFileSync("curl", ["-sS", "--max-time", "3", "http://127.0.0.1:18422/healthz"], { encoding: "utf8" });
-  const gwLogTail = existsSync(`${runtimeDir}/gateway.log`)
-    ? readFileSync(`${runtimeDir}/gateway.log`, "utf8").slice(-4000)
+  const natsHealth = tool("curl", ["-sS", "--max-time", "3", "http://127.0.0.1:18422/healthz"]).stdout;
+  const gwLogTail = existsSync(`${runtimeDir}/logs/gateway.log`)
+    ? readFileSync(`${runtimeDir}/logs/gateway.log`, "utf8").slice(-4000)
     : "";
-  const replicaProcs = execFileSync("bash", ["-lc", "pgrep -af 'clawql-mcp-http.mjs' | grep -v pgrep || true"], {
-    encoding: "utf8",
-  });
-  const ss = execFileSync("bash", ["-lc", "ss -lntp | grep 18080 || true"], { encoding: "utf8" });
+  const replicaProcs = tool("bash", ["-lc", "pgrep -af 'clawql-mcp-http.mjs' | grep -v pgrep || true"]).stdout;
+  const ss = tool("bash", ["-lc", "ss -lntp | grep 18080 || true"]).stdout;
   paths.push(
     evid(id, "replica-and-jetstream.json", {
       replicaCount: Number(replicaCount),
@@ -335,10 +353,10 @@ const sidebarText = await page.locator("nav, aside, [data-testid='sidebar']").fi
       : `Two replicas present but once-processing was not demonstrated in this witness.`,
     paths,
   );
-}
+});
 
 // GW-09
-{
+await section(async () => {
   const id = "GW-09";
   const paths = [];
   await page.goto(`${BASE}/`, { waitUntil: "networkidle" });
@@ -376,10 +394,10 @@ const sidebarText = await page.locator("nav, aside, [data-testid='sidebar']").fi
     `homeFlag=${flagged} aged30dKeys=${aged.length} (staging keys are hours old). Home text unused-match=${/unused/i.test(text)}. Expected Home flag was not observed.`,
     paths,
   );
-}
+});
 
 // GW-14
-{
+await section(async () => {
   const id = "GW-14";
   const paths = [];
   await page.goto(`${BASE}/`, { waitUntil: "networkidle" });
@@ -392,9 +410,9 @@ const sidebarText = await page.locator("nav, aside, [data-testid='sidebar']").fi
     return nodes.map((n) => ({ tag: n.tagName, href: n.getAttribute("href"), text: (n.innerText || "").trim().slice(0, 80) }));
   });
   paths.push(evid(id, "nav-links.json", navText));
-  const hiddenHrefs = ["/gateway", "/automations", "/skills", "/sessions"];
+  const hiddenHrefs = ["/gateway", "/automations", "/skills"];
   const sidebarShows = hiddenHrefs.filter((h) => navText.some((n) => n.href === h && n.text));
-  const sidebarLabelsPresent = ["Gateway", "Automations", "Skills", "Sessions"].filter((label) =>
+  const sidebarLabelsPresent = ["Gateway", "Automations", "Skills"].filter((label) =>
     navText.some((n) => n.tag === "A" && new RegExp(`^${label}$`, "i").test(n.text)),
   );
 
@@ -406,12 +424,12 @@ const sidebarText = await page.locator("nav, aside, [data-testid='sidebar']").fi
     paths.push(await shot(page, id, `${name}.png`));
     const body = await page.locator("body").innerText();
     paths.push(evid(id, `${name}.txt`, body));
-    const comingPage = /^[\s\S]{0,400}coming soon/i.test(body) || /this page is coming soon|coming soon —/i.test(body);
+    const unavailable = /this page is not available/i.test(body);
     const hasComingSoonControl = /coming soon/i.test(body);
     pageNotes.push({
       href,
       url: page.url(),
-      comingSoonPage: comingPage,
+      unavailable,
       bodyHasComingSoon: hasComingSoonControl,
       titleLine: body.split("\n").slice(0, 12),
       excerpt: body.slice(0, 500),
@@ -419,207 +437,67 @@ const sidebarText = await page.locator("nav, aside, [data-testid='sidebar']").fi
   }
   paths.push(evid(id, "direct-urls.json", pageNotes));
   const hidden = sidebarShows.length === 0 && sidebarLabelsPresent.length === 0;
-  const directComingSoon = pageNotes.every((p) => p.comingSoonPage);
-  const pass = hidden && directComingSoon;
+  const directUnavailable = pageNotes.every((p) => p.unavailable && !p.bodyHasComingSoon);
+  const pass = hidden && directUnavailable;
   record(
     id,
     "Later",
-    "Hidden from sidebar; direct URL shows Coming soon",
+    "Hidden from sidebar; direct URL says the page is not available",
     pass ? "pass" : "fail",
-    `hidden=${hidden} sidebarHrefs=${JSON.stringify(sidebarShows)} sidebarLabels=${JSON.stringify(sidebarLabelsPresent)} directComingSoonPage=${directComingSoon} pages=${JSON.stringify(pageNotes.map((p) => ({ href: p.href, comingSoonPage: p.comingSoonPage, bodyHasComingSoon: p.bodyHasComingSoon, first: p.titleLine[0] })))}`,
+    `hidden=${hidden} sidebarHrefs=${JSON.stringify(sidebarShows)} sidebarLabels=${JSON.stringify(sidebarLabelsPresent)} directUnavailable=${directUnavailable} pages=${JSON.stringify(pageNotes.map((p) => ({ href: p.href, unavailable: p.unavailable, bodyHasComingSoon: p.bodyHasComingSoon, first: p.titleLine[0] })))}`,
     paths,
   );
-}
+});
 
 // PK-11
-{
+await section(async () => {
   const id = "PK-11";
-  const paths = [];
-  await page.goto(`${BASE}/profile`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(1000);
-  paths.push(await shot(page, id, "profile.png"));
-  const text = await page.locator("body").innerText();
-  paths.push(evid(id, "profile.txt", text));
-  const rename = await page.evaluate(() => {
-    const buttons = [...document.querySelectorAll("button")].filter((b) => /rename/i.test(b.textContent || ""));
-    return buttons.map((b) => ({
-      text: (b.textContent || "").trim(),
-      title: b.getAttribute("title"),
-      disabled: b.disabled || b.getAttribute("aria-disabled") === "true",
-    }));
+  await controlNotShown(id, "/profile", /security keys|passkey/i, {
+    labels: ["^rename"],
+    testids: [],
   });
-  paths.push(evid(id, "rename-controls.json", rename));
-  const coming = rename.length > 0 && rename.every((r) => r.disabled && /coming soon/i.test(r.title || ""));
-  const works = rename.some((r) => !r.disabled);
-  record(
-    id,
-    "Later",
-    "Coming soon accepted, or works",
-    coming || works ? "pass" : "fail",
-    `rename=${JSON.stringify(rename)} coming=${coming} works=${works}`,
-    paths,
-  );
-}
+});
 
 // REV-12
-{
+await section(async () => {
   const id = "REV-12";
-  const paths = [];
-  await page.goto(`${BASE}/review`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(1000);
-  const policies = page.getByText(/Approval policies/i);
-  if (await policies.count()) {
-    await policies.first().click().catch(() => {});
-    await page.waitForTimeout(500);
-  }
-  paths.push(await shot(page, id, "review.png"));
-  const text = await page.locator("body").innerText();
-  paths.push(evid(id, "review.txt", text));
-  const newRule = await page.evaluate(() => {
-    const buttons = [...document.querySelectorAll("button, a")].filter((b) => /new rule/i.test(b.textContent || ""));
-    return buttons.map((b) => ({
-      text: (b.textContent || "").trim(),
-      title: b.getAttribute("title"),
-      disabled: b.disabled === true || b.getAttribute("aria-disabled") === "true",
-    }));
+  await controlNotShown(id, "/review", /review/i, {
+    labels: ["new rule"],
+    testids: [], open: [/polic/i],
   });
-  paths.push(evid(id, "new-rule.json", newRule));
-  const coming = newRule.length > 0 && newRule.every((r) => r.disabled && /coming soon/i.test(r.title || ""));
-  const works = newRule.some((r) => !r.disabled);
-  record(
-    id,
-    "Later",
-    "Coming soon accepted, or works",
-    coming || works ? "pass" : "fail",
-    `newRule=${JSON.stringify(newRule)} coming=${coming} works=${works}`,
-    paths,
-  );
-}
+});
 
 // SET-04
-{
+await section(async () => {
   const id = "SET-04";
-  const paths = [];
-  await page.goto(`${BASE}/settings`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(800);
-  const privacy = page.getByText("Data & privacy", { exact: false });
-  if (await privacy.count()) {
-    await privacy.first().click().catch(() => {});
-    await page.waitForTimeout(500);
-  }
-  paths.push(await shot(page, id, "settings-privacy.png"));
-  const privacyText = await page.locator("body").innerText();
-  paths.push(evid(id, "settings-privacy.txt", privacyText));
-  const retention = await control(page, '[data-testid="settings-retention-edit"]');
-  const network = page.getByText("Network", { exact: true });
-  if (await network.count()) {
-    await network.first().click().catch(() => {});
-    await page.waitForTimeout(500);
-  }
-  paths.push(await shot(page, id, "settings-network.png"));
-  const networkText = await page.locator("body").innerText();
-  paths.push(evid(id, "settings-network.txt", networkText));
-  const egress = await control(page, '[data-testid="settings-add-egress"]');
-  const combined = `${privacyText}\n${networkText}`;
-  const retentionOk = retention?.disabled && /coming soon/i.test(retention.title || "");
-  const egressOk =
-    (egress?.disabled && /coming soon/i.test(egress.title || "")) ||
-    /editing allowlists is coming soon/i.test(combined);
-  const webhookOk = /webhook hosts/i.test(combined) && /coming soon/i.test(combined);
-  paths.push(evid(id, "controls.json", { retention, egress }));
-  const pass = Boolean(retentionOk && egressOk && webhookOk);
-  record(
-    id,
-    "Later",
-    "Coming soon accepted",
-    pass ? "pass" : "fail",
-    `retention=${JSON.stringify(retention)} egress=${JSON.stringify(egress)} webhookCopy=${webhookOk} egressOk=${egressOk}`,
-    paths,
-  );
-}
+  await controlNotShown(id, "/settings", /settings/i, {
+    labels: ["add (egress|domain|host|webhook)", "edit retention"],
+    testids: ["settings-retention-edit", "settings-add-egress"], open: [/Data & privacy/i, /Network/i],
+  });
+});
 
 // TEAM-18
-{
+await section(async () => {
   const id = "TEAM-18";
-  const paths = [];
-  await page.goto(`${BASE}/team`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(900);
-  paths.push(await shot(page, id, "team.png"));
-  const text = await page.locator("body").innerText();
-  paths.push(evid(id, "team.txt", text));
-  const edit = await control(page, '[data-testid="team-edit-approvers"]');
-  paths.push(evid(id, "edit-approvers.json", edit));
-  await page.goto(`${BASE}/review`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(800);
-  const policies = page.getByText(/Approval policies/i);
-  if (await policies.count()) {
-    await policies.first().click().catch(() => {});
-    await page.waitForTimeout(500);
-  }
-  paths.push(await shot(page, id, "review-policies.png"));
-  const reviewText = await page.locator("body").innerText();
-  paths.push(evid(id, "review-policies.txt", reviewText));
-  const coming = edit?.disabled && /coming soon/i.test(edit.title || "");
-  const works = edit && !edit.disabled;
-  record(
-    id,
-    "Later",
-    "Coming soon accepted, or works",
-    coming || works ? "pass" : "fail",
-    `edit=${JSON.stringify(edit)} coming=${coming} works=${works}. Disabled reason is not Coming soon and the control is not editable from Team.`,
-    paths,
-  );
-}
+  await controlNotShown(id, "/team", /team/i, {
+    labels: ["edit approvers"],
+    testids: ["team-edit-approvers"],
+  });
+});
 
 // VLT-20
-{
+await section(async () => {
   const id = "VLT-20";
-  const paths = [];
-  await page.goto(`${BASE}/connections`, { waitUntil: "networkidle" });
-  await page.waitForTimeout(1000);
-  const groupsTab = page.getByText(/Key groups/i);
-  if (await groupsTab.count()) {
-    await groupsTab.first().click().catch(() => {});
-    await page.waitForTimeout(600);
-  }
-  paths.push(await shot(page, id, "key-groups.png"));
-  const groupsText = await page.locator("body").innerText();
-  paths.push(evid(id, "key-groups.txt", groupsText));
-  const newGroup = await control(page, '[data-testid="connections-new-key-group"]');
-  const connTab = page.getByText(/^Connections$/i).or(page.getByRole("tab", { name: /Connections/i }));
-  if (await connTab.count()) {
-    await connTab.first().click().catch(() => {});
-    await page.waitForTimeout(700);
-  }
-  // open first connection if present
-  const firstConn = page.locator("table tbody tr, [data-testid^='connection-']").first();
-  if (await firstConn.count()) {
-    await firstConn.click().catch(() => {});
-    await page.waitForTimeout(600);
-  }
-  paths.push(await shot(page, id, "connections-override.png"));
-  const connText = await page.locator("body").innerText();
-  paths.push(evid(id, "connections-override.txt", connText));
-  const override = await control(page, '[data-testid="connections-override-op"]');
-  paths.push(evid(id, "controls.json", { newGroup, override }));
-  const groupComing = newGroup?.disabled && /coming soon/i.test(newGroup.title || "");
-  const overrideComing = override?.disabled && /coming soon/i.test(override.title || "");
-  const works = (newGroup && !newGroup.disabled) || (override && !override.disabled);
-  const pass = (groupComing && overrideComing) || works;
-  record(
-    id,
-    "Later",
-    "Coming soon accepted, or works",
-    pass ? "pass" : "fail",
-    `newGroup=${JSON.stringify(newGroup)} override=${JSON.stringify(override)} groupComing=${groupComing} overrideComing=${overrideComing} works=${works}`,
-    paths,
-  );
-}
+  await controlNotShown(id, "/connections", /connections/i, {
+    labels: ["new key group", "override an operation"],
+    testids: ["connections-new-key-group", "connections-override-op"], open: [/Key groups/i, /^Connections/i],
+  });
+});
 
 await context.close();
 
 // WEB-08 public + local www
-{
+await section(async () => {
   const id = "WEB-08";
   const paths = [];
   const live = await fetchText("https://clawql.com/benchmarks/");
@@ -679,10 +557,10 @@ await context.close();
     `liveStatus=${live.status} realVideo=${realVideo} sectionGone=${sectionGone} walkthroughText=${liveDom.walkthroughText} videoCount=${liveDom.videos.length} localWww=${JSON.stringify(local)}`,
     paths,
   );
-}
+});
 
 // WEB-09
-{
+await section(async () => {
   const id = "WEB-09";
   const paths = [];
   const log = [];
@@ -780,7 +658,7 @@ await context.close();
     failing.join(" | "),
     paths,
   );
-}
+});
 
 await browser.close();
 

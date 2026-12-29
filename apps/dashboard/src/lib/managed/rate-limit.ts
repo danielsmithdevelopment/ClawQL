@@ -75,30 +75,18 @@ import {
 } from "clawql-core";
 import { Data, Effect } from "effect";
 
-const HMAC_HASHED_AUTH_ROUTES: ReadonlySet<ManagedRateLimitRoute> = new Set([
-  "auth-login",
-  "auth-magic",
-  "auth-reset",
-  "auth-signup",
-]);
-
-export function isHmacHashedRateLimitRoute(route: ManagedRateLimitRoute): boolean {
-  return HMAC_HASHED_AUTH_ROUTES.has(route);
-}
-
 /**
- * Auth routes (`auth-login`, `auth-magic`, `auth-reset`, `auth-signup`) store
- * keyed HMAC-SHA256 digests so plaintext emails and IPs never enter `clawql_rate_limits`.
+ * Bucket key for every managed route. Always a keyed HMAC-SHA256 digest: the raw
+ * value can be an IP address, an email, a user id, or a runner token, and none of
+ * them may reach `clawql_rate_limits` or the in-process map. There is no per-route
+ * switch, so a new route is covered without opting in. Hosted mode throws when
+ * `CLAWQL_RATE_LIMIT_HMAC_SECRET` is missing; no other secret is used instead.
  */
-export function rateLimitBucketKeyForRoute(
-  route: ManagedRateLimitRoute,
+export function managedRateLimitBucketKey(
   rawKey: string,
   env: NodeJS.ProcessEnv = process.env
 ): string {
-  if (HMAC_HASHED_AUTH_ROUTES.has(route)) {
-    return hashRateLimitBucketKey(rawKey, env);
-  }
-  return rawKey;
+  return hashRateLimitBucketKey(rawKey, env);
 }
 
 export type ManagedRateLimitRoute =
@@ -120,6 +108,7 @@ export type ManagedRateLimitRoute =
   | "session-control"
   | "memory"
   | "agent-chat"
+  | "agent-chat-guest"
   | "agent-chat-terminal"
   | "agent-chat-preview"
   | "secrets-manager"
@@ -173,6 +162,7 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "session-control": 10,
   memory: 10,
   "agent-chat": 30,
+  "agent-chat-guest": 30,
   "agent-chat-terminal": 2400,
   "agent-chat-preview": 1200,
   "secrets-manager": 20,
@@ -185,6 +175,10 @@ const DEFAULT_USER_PER_MIN: Record<ManagedRateLimitRoute, number> = {
   "runner-preview-frame": 600,
   "runner-hello": 30,
 };
+
+export const MANAGED_RATE_LIMIT_ROUTES = Object.keys(
+  DEFAULT_USER_PER_MIN
+) as readonly ManagedRateLimitRoute[];
 
 /** Default max distinct bucket keys (IP + user) retained in-process. */
 export const DEFAULT_MAX_RATE_LIMIT_BUCKETS = 10_000;
@@ -429,7 +423,7 @@ export function enforceManagedRateLimit(input: EnforceManagedRateLimitInput): Re
   const ip = clientIpFromRequest(input.req, env);
 
   if (ip !== UNKNOWN_CLIENT_IP) {
-    const ipBucketKey = rateLimitBucketKeyForRoute(input.route, `ip:${ip}`, env);
+    const ipBucketKey = managedRateLimitBucketKey(`ip:${ip}`, env);
     const ipResult = takeTokenBucket(
       `${input.route}:ip:${ipBucketKey}`,
       perMinuteToSpec(budgets.ipPerMin),
@@ -442,7 +436,7 @@ export function enforceManagedRateLimit(input: EnforceManagedRateLimitInput): Re
   }
 
   if (input.userId?.trim()) {
-    const userBucketKey = rateLimitBucketKeyForRoute(input.route, input.userId.trim(), env);
+    const userBucketKey = managedRateLimitBucketKey(input.userId.trim(), env);
     const userResult = takeTokenBucket(
       `${input.route}:user:${userBucketKey}`,
       perMinuteToSpec(budgets.userPerMin),
@@ -503,11 +497,8 @@ export async function enforceManagedRateLimitAsync(
 
   // Compute keyed HMAC bucket keys before DB IO so missing HMAC secret in hosted
   // production fails closed instead of silently writing plaintext to Postgres.
-  const ipBucketKey =
-    ip !== UNKNOWN_CLIENT_IP
-      ? rateLimitBucketKeyForRoute(input.route, `ip:${ip}`, env)
-      : null;
-  const userBucketKey = userId ? rateLimitBucketKeyForRoute(input.route, userId, env) : null;
+  const ipBucketKey = ip !== UNKNOWN_CLIENT_IP ? managedRateLimitBucketKey(`ip:${ip}`, env) : null;
+  const userBucketKey = userId ? managedRateLimitBucketKey(userId, env) : null;
 
   try {
     if (ipBucketKey) {
