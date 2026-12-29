@@ -93,6 +93,34 @@ async function expireAccess(context: BrowserContext): Promise<void> {
 
 const signInPage = (next: string) => `${site.origin}/login?next=${encodeURIComponent(next)}`
 
+/** Chain copy stamps `verifiedAt` when that page loads, so two reads can fall in different seconds. */
+const CHAIN_VERIFIED =
+  /^Integrity verified · (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC · (\d[\d,]* (?:entry|entries))$/
+
+function chainStatusLine(text: string): string {
+  const line = text
+    .split('\n')
+    .map((part) => part.trim())
+    .find(
+      (part) =>
+        part.startsWith('Integrity verified ·') || part.startsWith('Chain verification failed'),
+    )
+  expect(line, `chain status in: ${text}`).toBeTruthy()
+  return line!
+}
+
+function chainStatusParts(text: string): { status: string; entries: string } {
+  const line = chainStatusLine(text)
+  const match = line.match(CHAIN_VERIFIED)
+  expect(match, `verified chain status: ${line}`).not.toBeNull()
+  const verifiedAtMs = Date.parse(`${match![1]!.replace(' ', 'T')}Z`)
+  expect(Number.isFinite(verifiedAtMs), `chain timestamp: ${match![1]}`).toBe(true)
+  const ageMs = Date.now() - verifiedAtMs
+  expect(ageMs, `chain timestamp is recent: ${line}`).toBeGreaterThanOrEqual(-5_000)
+  expect(ageMs, `chain timestamp is recent: ${line}`).toBeLessThan(120_000)
+  return { status: 'Integrity verified', entries: match![2]! }
+}
+
 test('AUTH-07: a signed-out visit goes to sign-in and then to the page that was asked for', async ({
   browser,
 }) => {
@@ -286,10 +314,12 @@ test('HOME-02 and HOME-03: Home shows the same items, spend, audit and chain sta
   for (const entry of audit.entries.slice(0, 8)) {
     await expect(page.getByText(entry.outcome, { exact: false }).first()).toBeVisible()
   }
-  const chain = await page
-    .locator('[data-testid="audit-live-status"], [data-testid="audit-verified"]')
-    .first()
-    .innerText()
+  const chain = chainStatusParts(
+    await page
+      .locator('[data-testid="audit-live-status"], [data-testid="audit-verified"]')
+      .first()
+      .innerText(),
+  )
 
   await page.goto(`${site.origin}/`)
   await expect(page.getByTestId('home-month-spent')).toHaveText(usage.spent)
@@ -303,8 +333,9 @@ test('HOME-02 and HOME-03: Home shows the same items, spend, audit and chain sta
   await expect(activity).toHaveText(
     audit.entries.slice(0, 8).map((e) => `${e.action}${e.actor} · ${e.outcome}`),
   )
-  const homeChain = (await text('home-audit-chain-status')).trim()
-  expect(chain).toContain(homeChain)
+  const homeChain = chainStatusParts(await text('home-audit-chain-status'))
+  expect(homeChain.status).toBe(chain.status)
+  expect(homeChain.entries).toBe(chain.entries)
   await page.context().close()
 })
 
