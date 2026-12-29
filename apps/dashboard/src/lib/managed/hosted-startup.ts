@@ -110,6 +110,31 @@ export const assertHostedConsoleStartupEffect = (
       );
     }
 
+    const serviceRoleKey = env.CLAWQL_SUPABASE_SERVICE_ROLE_KEY?.trim() ?? "";
+    if (!serviceRoleKey) {
+      yield* Effect.fail(
+        new HostedConsoleStartupError({
+          setting: "CLAWQL_SUPABASE_SERVICE_ROLE_KEY",
+          message:
+            "CLAWQL_SUPABASE_SERVICE_ROLE_KEY is required when CLAWQL_MANAGED_MULTI_TENANT=1. Without it, invited people and buyers are never linked to their company, and role changes never reach the sign-in service. Set dashboard.managed.supabaseServiceRoleKeyExistingSecret in Helm. Refusing to start.",
+        })
+      );
+    }
+    // The anon key and NEXT_PUBLIC_* values are public: the browser receives them.
+    const publicCopy = Object.entries(env).find(
+      ([name, value]) =>
+        (name.startsWith("NEXT_PUBLIC_") || name === "CLAWQL_SUPABASE_ANON_KEY") &&
+        value?.trim() === serviceRoleKey
+    );
+    if (publicCopy) {
+      yield* Effect.fail(
+        new HostedConsoleStartupError({
+          setting: "CLAWQL_SUPABASE_SERVICE_ROLE_KEY",
+          message: `CLAWQL_SUPABASE_SERVICE_ROLE_KEY has the same value as ${publicCopy[0]}, which is public. Refusing to start.`,
+        })
+      );
+    }
+
     const rawTombstones = env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
     if (!rawTombstones) {
       yield* Effect.fail(
