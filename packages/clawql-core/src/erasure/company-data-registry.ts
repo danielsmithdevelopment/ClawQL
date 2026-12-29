@@ -258,7 +258,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     containsDocText: false,
     containsPersonalOrDocText: true,
     personalDataNote:
-      "Auth and failed sign-in bucket keys (auth-login, auth-magic, auth-reset, auth:pw-fail:*) store keyed HMAC-SHA256 digests only (zero plaintext email or IP); other signed-in console routes may briefly hold opaque userId or ip keys until TTL expiry.",
+      "Every console, webhook, and failed sign-in bucket key is a keyed HMAC-SHA256 digest. No plaintext email, IP address, user id, or runner token is stored.",
   },
   {
     id: "pg.clawql_erasure_tombstones",
@@ -690,6 +690,27 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     containsPersonalOrDocText: false,
   },
   {
+    id: "state.org.mcp_sessions",
+    name: "Open MCP sessions shared by the gateways",
+    category: "auth_and_security",
+    storageKind: "clawql_state_org",
+    location: "orgs/<orgId>/Dashboard/mcp-sessions.json",
+    statePathRegexes: [/^Dashboard\/mcp-sessions\.json$/],
+    exportPolicy: "never_export",
+    privateVisibility: "not_applicable",
+    retention: "until_consumed_or_ttl",
+    retentionDescription:
+      "Hashes of the session id and its owner, the session's data labels and its last use. Dropped when the client closes the session, and on the next write after the idle limit (30 minutes by default).",
+    onOrgDelete: "delete",
+    onMemberRemoval: {
+      action: "revoke_member_credentials",
+      detail: "The removed member's API keys are revoked, so their sessions can no longer be used.",
+    },
+    onNoteErasure: NOT_APPLICABLE_NOTE,
+    containsDocText: false,
+    containsPersonalOrDocText: false,
+  },
+  {
     id: "state.org.agent_chat_control_results",
     name: "Encrypted single-read runner control results",
     category: "agent_chat",
@@ -931,7 +952,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     id: "state.org.legacy_chats",
     name: "Legacy local chat thread metadata",
     category: "agent_chat",
-    storageKind: "clawql_state_org",
+    storageKind: "filesystem",
     location: "orgs/<orgId>/Dashboard/chats/index.json & Dashboard/chats/threads/<id>/meta.json",
     statePaths: ["Dashboard/chats/index.json"],
     statePathRegexes: [/^Dashboard\/chats\/threads\/[^/]+\/meta\.json$/],
@@ -1100,7 +1121,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     category: "backups_and_tombstones",
     storageKind: "clawql_state_org",
     location:
-      "orgs/<orgId>/.clawql/(erasure-deny|erasure-tombstones|sync-local-hash-cache.v1).json & Memory/.clawql/(erasure-deny|erasure-tombstones).json",
+      "orgs/<orgId>/.clawql/(erasure-deny|erasure-tombstones).json & Memory/.clawql/(erasure-deny|erasure-tombstones).json (rows in Postgres mode, files otherwise); .clawql/sync-local-hash-cache.v1.json (always a file on each machine)",
     statePaths: [
       ".clawql/erasure-deny.json",
       ".clawql/erasure-tombstones.json",
@@ -1112,13 +1133,13 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     privateVisibility: "not_applicable",
     retention: "until_org_delete",
     retentionDescription:
-      "Internal sync and export content-hash deny-list plumbing deleted on organization deletion.",
+      "Paths and content hashes of deleted notes, kept so sync and exports refuse them. Deleted on organization deletion.",
     onOrgDelete: "delete",
     onMemberRemoval: PRESERVE_COMPANY_DEFAULT,
     onNoteErasure: {
       action: "record_tombstone_or_deny",
       detail:
-        "Appends content hash to erasure-deny.json and path tombstone to erasure-tombstones.json so sync never resurrects the erased note.",
+        "Records the content hash and the path before the note is removed, so exports leave it out and sync never resurrects it.",
     },
     containsDocText: false,
     containsPersonalOrDocText: false,
@@ -1127,7 +1148,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     id: "state.org.sources_specs",
     name: "Custom API source OpenAPI/GraphQL specs and introspection",
     category: "settings_and_config",
-    storageKind: "clawql_state_org",
+    storageKind: "filesystem",
     location: "orgs/<orgId>/sources/<id>/(spec|introspection|openapi).json",
     statePathRegexes: [/^sources\/[^/]+\/(spec|introspection|openapi)\.json$/],
     exportAllowedPrefixes: ["sources/"],
@@ -1148,7 +1169,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     category: "settings_and_config",
     storageKind: "clawql_state_org",
     location:
-      "orgs/<orgId>/(ManagedGateway/gateway|operation-risk|sync|network/network|sandbox/config|sandbox/verify-last|Inference/pipeline|Inference/fallback-chains|Inference/tier-map|Inference/tier-map.adapters).json",
+      "orgs/<orgId>/(ManagedGateway/gateway|operation-risk|sync|network/network|sandbox/config|sandbox/verify-last|Inference/pipeline|Inference/fallback-chains|Inference/tier-map|Inference/tier-map.adapters).json (Postgres mode moves only Inference/*)",
     statePaths: [
       "ManagedGateway/gateway.json",
       "operation-risk.json",
@@ -1416,8 +1437,8 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     id: "state.sys.worm_audit_meta",
     name: "System WORM audit metadata",
     category: "audit_and_compliance",
-    storageKind: "clawql_state_system",
-    location: "Web/audit.meta.json, Payments/audit.meta.json (org_id IS NULL)",
+    storageKind: "filesystem",
+    location: "Web/audit.meta.json, Payments/audit.meta.json (beside each JSONL audit log)",
     statePaths: ["Web/audit.meta.json", "Payments/audit.meta.json"],
     exportPolicy: "never_export",
     privateVisibility: "not_applicable",
@@ -1438,7 +1459,7 @@ export const COMPANY_DATA_REGISTRY: readonly CompanyDataStoreEntry[] = [
     category: "settings_and_config",
     storageKind: "clawql_state_system",
     location:
-      "agents/registry/orgs/<orgId>/instances.json & network/registry/orgs/<orgId>/gateways.json",
+      "agents/registry/orgs/<orgId>/instances.json & network/registry/orgs/<orgId>/gateways.json (org rows in Postgres mode, files otherwise)",
     statePathRegexes: [
       /^agents\/registry\/orgs\/[^/]+\/instances\.json$/,
       /^network\/registry\/orgs\/[^/]+\/gateways\.json$/,

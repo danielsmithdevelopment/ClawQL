@@ -1,0 +1,16 @@
+.git
+.cursor
+.env
+.env.*
+!.env.example
+**/.npmrc
+**/*.log
+**/.turbo
+**/.next
+.eslintcache
+.prettier-cache
+coverage
+infra/**/node_modules
+apps/*/node_modules
+apps/*/dist
+apps/*/out

@@ -357,8 +357,9 @@ export const deleteManagedDocumentEffect = (input: {
       const deletedJobs = yield* deleteDocumentJobRecordsEffect({
         orgId,
         notePath: targetNotePath,
-        jobId: input.jobId ?? matchedUpload?.jobId,
-        uploadId: matchedUpload?.id ?? input.id,
+        // Only ids that belong to the note checked above, never ones from the request.
+        jobId: matchedUpload?.jobId,
+        uploadId: matchedUpload?.id,
         env,
       });
 

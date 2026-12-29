@@ -8,13 +8,12 @@ import {
   enforceManagedRateLimit,
   enforceManagedRateLimitAsync,
   enforceManagedRateLimitEffect,
-  isHmacHashedRateLimitRoute,
   managedRateLimitBucketCountForTests,
+  MANAGED_RATE_LIMIT_ROUTES,
   managedRateLimitBucketKeysForTests,
   managedRateLimitBudgets,
   managedRateLimitMaxBuckets,
   parseClientIpSource,
-  rateLimitBucketKeyForRoute,
   resetManagedRateLimitBucketsForTests,
   takeTokenBucket,
 } from "./rate-limit";
@@ -388,53 +387,60 @@ describe("managed rate-limit token bucket", () => {
     expect(blocked?.status).toBe(429);
   });
 
-  it("hashes auth-login, auth-magic, and auth-reset bucket keys with keyed HMAC (zero plaintext email or IP) and fails closed in hosted prod without a secret", () => {
-    const rawEmail = "private.alice@acme.example";
+  describe("bucket keys never hold plaintext", () => {
     const rawIp = "198.51.100.77";
-    const env: NodeJS.ProcessEnv = {
+    const rawEmail = "private.alice@acme.example";
+    const hostedEnv: NodeJS.ProcessEnv = {
       NODE_ENV: "production",
-      CLAWQL_MANAGED_HOSTING: "1",
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
       CLAWQL_CLIENT_IP_SOURCE: "cloudflare",
       CLAWQL_RATE_LIMIT_HMAC_SECRET: "dash-test-hmac-secret-0123456789abcdef",
+      CLAWQL_CONSOLE_RATE_LIMIT_ROUTE_ADDED_LATER_PER_MIN: "5",
     };
-
-    for (const route of ["auth-login", "auth-magic", "auth-reset"] as const) {
-      expect(isHmacHashedRateLimitRoute(route)).toBe(true);
-      const req = new Request(`https://cloud.ontologiql.com/api/auth/${route}`, {
+    const request = () =>
+      new Request("https://cloud.ontologiql.com/api/x", {
         method: "POST",
         headers: { "cf-connecting-ip": rawIp },
       });
-      const userId = route === "auth-login" ? `pair:${rawEmail}|${rawIp}` : `email:${rawEmail}`;
-      expect(enforceManagedRateLimit({ req, route, userId, env })).toBeNull();
+    // A route added later must be covered without being listed anywhere.
+    const routes = [
+      ...MANAGED_RATE_LIMIT_ROUTES,
+      "route-added-later" as (typeof MANAGED_RATE_LIMIT_ROUTES)[number],
+    ];
 
-      const hashedUser = rateLimitBucketKeyForRoute(route, userId, env);
-      const hashedIp = rateLimitBucketKeyForRoute(route, `ip:${rawIp}`, env);
-      expect(hashedUser).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
-      expect(hashedIp).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
-      expect(hashedUser).not.toContain(rawEmail);
-      expect(hashedUser).not.toContain(rawIp);
-      expect(hashedIp).not.toContain(rawIp);
-    }
+    it("hashes the IP and caller on every route, including one nobody listed", () => {
+      expect(routes.length).toBeGreaterThan(25);
+      for (const route of routes) {
+        for (const userId of [rawIp, `pair:${rawEmail}|${rawIp}`, "runner-secret-token"]) {
+          resetManagedRateLimitBucketsForTests();
+          enforceManagedRateLimit({ req: request(), route, userId, env: hostedEnv });
+          const stored = managedRateLimitBucketKeysForTests();
+          expect(stored).toHaveLength(2);
+          for (const key of stored) {
+            expect(key).toMatch(/^[a-z-]+:(ip|user):hmac_v1:[0-9a-f]{64}$/);
+          }
+          expect(stored.join()).not.toContain(rawIp);
+        }
+      }
+    });
 
-    const allStoredKeys = managedRateLimitBucketKeysForTests();
-    expect(allStoredKeys.length).toBe(6);
-    for (const k of allStoredKeys) {
-      expect(k).toContain("hmac_v1:");
-      expect(k).not.toContain(rawEmail);
-      expect(k).not.toContain(rawIp);
-      expect(k).not.toContain("private.alice");
-    }
-
-    // Hosted mode without CLAWQL_RATE_LIMIT_HMAC_SECRET MUST fail closed even if
-    // CLAWQL_CONNECTION_SECRETS_KEY, CLAWQL_SESSION_SECRET, or CLAWQL_SUPABASE_JWT_SECRET are set!
-    expect(() =>
-      rateLimitBucketKeyForRoute("auth-login", `email:${rawEmail}`, {
-        NODE_ENV: "production",
-        CLAWQL_MANAGED_MULTI_TENANT: "1",
+    it("fails closed on every route in hosted mode without the dedicated secret", async () => {
+      const env = {
+        ...hostedEnv,
+        CLAWQL_RATE_LIMIT_HMAC_SECRET: undefined,
         CLAWQL_CONNECTION_SECRETS_KEY: "0".repeat(64),
         CLAWQL_SESSION_SECRET: "s".repeat(64),
         CLAWQL_SUPABASE_JWT_SECRET: "j".repeat(64),
-      })
-    ).toThrow(/CLAWQL_RATE_LIMIT_HMAC_SECRET/);
+      };
+      for (const route of routes) {
+        expect(() => enforceManagedRateLimit({ req: request(), route, env })).toThrow(
+          /CLAWQL_RATE_LIMIT_HMAC_SECRET/
+        );
+        await expect(enforceManagedRateLimitAsync({ req: request(), route, env })).rejects.toThrow(
+          /CLAWQL_RATE_LIMIT_HMAC_SECRET/
+        );
+      }
+      expect(managedRateLimitBucketKeysForTests()).toEqual([]);
+    });
   });
 });

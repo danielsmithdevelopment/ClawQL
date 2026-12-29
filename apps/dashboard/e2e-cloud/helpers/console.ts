@@ -84,3 +84,18 @@ export async function clickAllTabs(page: Page, path: string) {
     await expectNoPageError(page)
   }
 }
+
+/**
+ * Profile lists only the passkeys the product itself enrolled, so a key that a
+ * spec registers through the harness is not in the list. A sign-in-only key must
+ * never appear there as one that can approve. The harness audit entry is where
+ * these specs assert "Sign-in only".
+ */
+export async function expectNotListedAsApprover(page: Page, label: string): Promise<void> {
+  await expect(page.getByTestId('profile-add-key')).toBeVisible()
+  await expect(page.getByTestId('profile-keys-loading')).toHaveCount(0)
+  await expect(page.getByTestId('profile-keys-empty').or(page.getByTestId('profile-security-key').first())).toBeVisible()
+  await expect(
+    page.locator(`[data-testid="profile-security-key"][data-key-label="${label}"][data-key-badge="Can approve"]`),
+  ).toHaveCount(0)
+}

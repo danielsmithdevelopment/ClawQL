@@ -82,7 +82,14 @@ Pass criteria: each path returns **404** (route compiled out, or harness disable
 ```bash
 # Console with CLAWQL_E2E_HARNESS=1 + webhook :4091
 CLAWQL_CLOUD_E2E_REPEAT=3 npm run test:e2e:cloud
-CLAWQL_CLOUD_E2E_REPEAT=3 npm run test:e2e:cloud:nightly
+```
+
+The nightly specs start their own server and webhook receiver, one spec file at a
+time. They run every night on `main` in the job **Nightly console specs**
+(`.github/workflows/behavioral-staging.yml`) and never on pull requests.
+
+```bash
+CLAWQL_CLOUD_E2E_REPEAT=1 npm run test:e2e:cloud:nightly
 ```
 
 ## Anti-demo gate (production empty org)

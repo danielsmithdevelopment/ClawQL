@@ -134,6 +134,8 @@ export type OrgRecord = {
   stripeCurrentPeriodEnd?: number;
   /** Unix seconds when read-only billing access began (unpaid without ended_at). */
   billingReadOnlySinceUnix?: number;
+  /** When Stripe made the last subscription event that was applied to this record. */
+  stripeSubscriptionEventUnix?: number;
   cancelAtPeriodEnd?: boolean;
   reminderDaysSent?: number[];
   /** Unix seconds when the day-83 reminder was successfully sent. */
@@ -356,6 +358,8 @@ export async function createOrg(
 
 export type PatchOrgBillingInput = {
   orgId: string;
+  /** Checked on the stored record in the same step as the write. False changes nothing. */
+  onlyIf?: (org: OrgRecord) => boolean;
   planId?: OrgRecord["planId"];
   billingMode?: OrgBillingMode;
   createdVia?: OrgCreatedVia;
@@ -365,6 +369,7 @@ export type PatchOrgBillingInput = {
   stripePriceId?: string | null;
   stripeCurrentPeriodEnd?: number | null;
   billingReadOnlySinceUnix?: number | null;
+  stripeSubscriptionEventUnix?: number;
   cancelAtPeriodEnd?: boolean | null;
   reminderDaysSent?: number[] | null;
   reminder83SentAtUnix?: number | null;
@@ -385,6 +390,7 @@ async function patchOrgBillingImpl(
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
+    if (input.onlyIf && !input.onlyIf(org)) return org;
     if (input.planId) org.planId = input.planId;
     if (input.billingMode) org.billingMode = input.billingMode;
     if (input.createdVia) org.createdVia = input.createdVia;
@@ -400,6 +406,9 @@ async function patchOrgBillingImpl(
     if (input.stripeSubscriptionStatus === null) delete org.stripeSubscriptionStatus;
     else if (input.stripeSubscriptionStatus !== undefined) {
       org.stripeSubscriptionStatus = input.stripeSubscriptionStatus.trim() || undefined;
+    }
+    if (input.stripeSubscriptionEventUnix !== undefined) {
+      org.stripeSubscriptionEventUnix = input.stripeSubscriptionEventUnix;
     }
     if (input.stripePriceId === null) delete org.stripePriceId;
     else if (input.stripePriceId !== undefined) {
@@ -1563,8 +1572,10 @@ async function setMemberStatus(
     const key = input.orgId.trim().toLowerCase();
     const org = file.orgs[key];
     if (!org) throw new Error(`Unknown org: ${input.orgId}`);
-    assertBillingAdmin(org, input.actorTenantId);
     const memberId = input.memberTenantId.trim();
+    // Anyone may leave. Everything else about membership needs a billing admin.
+    const leavingOnTheirOwn = input.status === "left" && input.actorTenantId.trim() === memberId;
+    if (!leavingOnTheirOwn) assertBillingAdmin(org, input.actorTenantId);
     const member = org.members.find((m) => m.memberTenantId === memberId);
     if (!member) throw new Error(`Unknown member: ${memberId}`);
     if (

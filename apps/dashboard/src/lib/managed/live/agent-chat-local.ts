@@ -5,6 +5,7 @@
  */
 import { Effect } from "effect";
 
+import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
 import {
   assertAgentChatLocalModelUrl,
   isLoopbackHostname,
@@ -96,6 +97,20 @@ export const resolveLocalChatBaseUrlEffect = (input: {
     return { base, registeredHttpsUrl };
   });
 
+/**
+ * A company registers its own local model address, and it may be any address. The browser
+ * or phone calls it. A hosted server must not, or customers could use the server to reach
+ * its own network. The operator's own address, from the settings, is not a customer's.
+ */
+function assertServerMayCallLocalModel(
+  env: NodeJS.ProcessEnv,
+  registeredByCompany: string | null
+): void {
+  if (registeredByCompany && isHostedExecutionBlocked(env)) {
+    throw new Error("The hosted console does not contact local models. Your browser does.");
+  }
+}
+
 async function fetchJson(url: string, init: RequestInit, timeoutMs: number): Promise<unknown> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -184,6 +199,7 @@ export const probeLocalModelProviderEffect = (
       }
 
       try {
+        assertServerMayCallLocalModel(env, registeredHttpsUrl);
         const tags = await fetchJson(`${base}/api/tags`, { method: "GET" }, PROBE_MS);
         const models = ollamaModels(tags);
         if (models.length > 0) {
@@ -203,6 +219,7 @@ export const probeLocalModelProviderEffect = (
       }
 
       try {
+        assertServerMayCallLocalModel(env, registeredHttpsUrl);
         const listed = await fetchJson(`${base}/v1/models`, { method: "GET" }, PROBE_MS);
         const models = openAiModels(listed);
         if (models.length > 0) {
@@ -293,6 +310,7 @@ export async function completeLocalChat(input: {
   );
   const base = resolved.base;
   assertLocalHttpUrl(base, resolved.registeredHttpsUrl);
+  assertServerMayCallLocalModel(env, resolved.registeredHttpsUrl);
 
   let firstFailure: unknown = null;
   try {

@@ -162,7 +162,7 @@ export function ProviderVaultForm() {
       setHealth({ kubectl: false, syncAllowed: true })
     } else {
       fetch('/api/k8s/health')
-        .then((r) => r.json())
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
         .then((body: { kubectl?: boolean; syncAllowed?: boolean }) => {
           if (cancelled) return
           setHealth({

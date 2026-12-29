@@ -38,7 +38,7 @@ describe("T31 Step 4 — Independent Status Page", () => {
   it("reports all 5 subsystems (console, chat, gateway, runner_connections, billing) operational when product is healthy", async () => {
     const product = await listenServer(
       createServer((req, res) => {
-        if (req.url === "/api/k8s/health") {
+        if (req.url === "/api/healthz") {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true }));
           return;
@@ -104,7 +104,7 @@ describe("T31 Step 4 — Independent Status Page", () => {
   it("stays UP (HTTP 200) and reports degraded when a single subsystem (billing) fails", async () => {
     const product = await listenServer(
       createServer((req, res) => {
-        if (req.url === "/api/k8s/health" || req.url === "/healthz") {
+        if (req.url === "/api/healthz" || req.url === "/healthz") {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ ok: true }));
           return;

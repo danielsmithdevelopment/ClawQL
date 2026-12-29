@@ -9,6 +9,7 @@
 import {
   assertSafeSourceFetchUrl,
   assertSafeSourceFetchUrlResolved,
+  readBodyUpTo,
   safeSourceFetch,
 } from "clawql-core";
 import { Effect } from "effect";
@@ -112,13 +113,16 @@ async function fetchRawUrlImpl(
   const unsafe = options.unsafeFetchForTests ?? options.fetchImpl;
   const fetchImpl =
     unsafe ??
-    ((input: string, init?: RequestInit) =>
-      safeSourceFetch(input, {
-        redirect: init?.redirect,
+    ((input: string, init?: RequestInit) => {
+      // `assertSafeWebUrlResolved` let this address through, so loopback is switched on.
+      if (isLoopbackHostname(new URL(input).hostname)) return fetch(input, init);
+      return safeSourceFetch(input, {
+        redirect: "manual",
         signal: init?.signal ?? undefined,
         headers: init?.headers,
         method: init?.method,
-      }));
+      });
+    });
   const maxBytes = options.maxBytes ?? MAX_URL_RESPONSE_BYTES;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const userAgent = options.userAgent?.trim() || DEFAULT_UA;
@@ -148,8 +152,8 @@ async function fetchRawUrlImpl(
     if (len && Number.parseInt(len, 10) > maxBytes) {
       throw new Error("Content-Length exceeds cap");
     }
-    const buf = new Uint8Array(await res.arrayBuffer());
-    if (buf.byteLength > maxBytes) {
+    const { bytes: buf, truncated } = await readBodyUpTo(res, maxBytes);
+    if (truncated) {
       throw new Error("response body exceeds cap");
     }
     const rawCt = res.headers.get("content-type");

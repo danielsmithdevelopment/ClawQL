@@ -171,6 +171,7 @@ export async function middleware(request: NextRequest) {
     }
     // Liveness & Prometheus scrape for probes / desktop waitForHttp — no secrets.
     if (
+      pathname === "/api/healthz" ||
       pathname === "/api/k8s/health" ||
       pathname === "/api/runtime/dashboard" ||
       pathname === "/api/metrics" ||

@@ -8,6 +8,7 @@ import {
   chatStreamEnabled,
   type AgentChatRequestBody,
 } from '@/lib/agent-chat-upstream.server'
+import { isManagedConsole } from '@/lib/console-surface'
 import { requireManagedApiSession } from '@/lib/api-auth'
 
 type Body = { message?: string; threadTitle?: string; threadId?: string }
@@ -78,6 +79,9 @@ function simulatedSseStream(data: Awaited<ReturnType<typeof fetchAgentChatUpstre
 }
 
 export async function POST(req: Request) {
+  if (isManagedConsole()) {
+    return NextResponse.json({ error: 'Not available in managed console' }, { status: 404 })
+  }
   const auth = await requireManagedApiSession(req)
   if (!auth.ok) return auth.response
 

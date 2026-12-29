@@ -69,6 +69,7 @@ const erasePrivateNoteEffect = (input: {
             // A job still reading the same file needs it.
             isDocumentOriginalStillInUse: (_original, sha256) =>
               Effect.runPromise(hasActiveDocumentJobForHashEffect({ orgId, sha256, env })),
+            env,
           })
         ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),

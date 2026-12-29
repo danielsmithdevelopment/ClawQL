@@ -35,6 +35,11 @@ export type PreviewLoopbackProxyOptions = {
    * or `null` when any loopback port is permitted (legacy self-hosted mode).
    */
   readonly getAllowedPorts: () => ReadonlySet<number> | null;
+  /**
+   * Returns loopback ports that are ALWAYS denied (e.g., Chromium's own
+   * DevTools debugging port), even when `getAllowedPorts()` returns `null`.
+   */
+  readonly getExcludedPorts?: () => ReadonlySet<number> | null;
 };
 
 /** Parse `host:port` from HTTP `CONNECT` authority or `Host` header. */
@@ -81,12 +86,36 @@ function isLoopbackHost(host: string): boolean {
   return LOOPBACK_HOSTS.has(host.toLowerCase());
 }
 
+/**
+ * Extract the raw authority host before WHATWG `new URL()` normalizes octal
+ * (`0177.0.0.1`), hex (`0x7f000001`), integer (`2130706433`), or short (`127.1`) IPv4.
+ */
+function rawAuthorityHost(rawUrl: string): string | null {
+  const schemeEnd = rawUrl.indexOf("://");
+  if (schemeEnd < 0) return null;
+  const afterScheme = rawUrl.slice(schemeEnd + 3);
+  const slashIdx = afterScheme.search(/[/?#]/);
+  const authority = slashIdx >= 0 ? afterScheme.slice(0, slashIdx) : afterScheme;
+  if (!authority || authority.includes("@")) return null;
+  if (authority.startsWith("[")) {
+    const closeIdx = authority.indexOf("]");
+    if (closeIdx < 0) return null;
+    return authority.slice(1, closeIdx).toLowerCase();
+  }
+  const colonIdx = authority.lastIndexOf(":");
+  return (colonIdx >= 0 ? authority.slice(0, colonIdx) : authority).toLowerCase();
+}
+
 function parseHttpTarget(
   req: IncomingMessage
 ): { readonly host: string; readonly port: number; readonly path: string } | null {
   const rawUrl = req.url?.trim() ?? "";
   if (!rawUrl) return null;
   if (/^https?:\/\//i.test(rawUrl)) {
+    const rawHost = rawAuthorityHost(rawUrl);
+    if (!rawHost || !isLoopbackHost(rawHost)) {
+      return null;
+    }
     let parsed: URL;
     try {
       parsed = new URL(rawUrl);
@@ -148,6 +177,8 @@ export async function createPreviewLoopbackProxy(
     if (!isLoopbackHost(host)) return false;
     if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
     if (proxyPort > 0 && port === proxyPort) return false;
+    const excluded = options.getExcludedPorts?.();
+    if (excluded?.has(port)) return false;
     const allowed = options.getAllowedPorts();
     if (allowed === null) return true;
     return allowed.has(port);

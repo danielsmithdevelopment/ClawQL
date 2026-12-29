@@ -890,6 +890,8 @@ describe("hosted browser session lifecycle", () => {
       expect(
         dedicated.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT"))
       ).toBe(true);
+      // ACB-12: read through the page's own session, so this is Chromium's exact reason.
+      expect(dedicated).toEqual([`${secretUrl} net::ERR_BLOCKED_BY_CLIENT.Inspector`]);
       expect(
         shared.some((row) => row.includes(secretUrl) && row.includes("BLOCKED_BY_CLIENT")),
         shared.join(" | ")
@@ -905,4 +907,84 @@ describe("hosted browser session lifecycle", () => {
       );
     }
   }, 60_000);
+});
+
+describe("a page's own request to the local network (ACB-07)", () => {
+  it("fails as blocked by the client, not as a name or network error, and never arrives", async (ctx) => {
+    skipWithoutChromium(ctx);
+    const lan = Object.values(networkInterfaces())
+      .flat()
+      .find((entry) => entry && entry.family === "IPv4" && !entry.internal)?.address;
+    expect(lan).toBeTruthy();
+    const hits: string[] = [];
+    const server = createServer((req, res) => {
+      hits.push(`${req.headers.host ?? ""}${req.url ?? ""}`);
+      res.writeHead(200, { "content-type": "text/html", "access-control-allow-origin": "*" });
+      res.end("<!doctype html><title>page</title><p>SECRET-OK</p>");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "0.0.0.0", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("no port");
+    const session = new HostedBrowserSession("acs_browser_page_lan");
+    let socket: WebSocket | null = null;
+    try {
+      expect((await session.start(process.env)).running).toBe(true);
+      const pageUrl = `http://127.0.0.1:${address.port}/`;
+      const secretUrl = `http://${lan}:${address.port}/secret`;
+      await session.navigate(pageUrl);
+      const debugPort = await debugPortForPage(pageUrl);
+      const listed = (await fetch(`http://127.0.0.1:${debugPort}/json/list`).then((res) =>
+        res.json()
+      )) as { url?: string; webSocketDebuggerUrl?: string }[];
+      const page = listed.find((row) => row.url === pageUrl)?.webSocketDebuggerUrl;
+      const opened = new WebSocket(page!);
+      socket = opened;
+      await new Promise((resolve) => opened.addEventListener("open", resolve, { once: true }));
+
+      const urls = new Map<string, string>();
+      const failures: string[] = [];
+      const pageConsole: string[] = [];
+      const answers = new Map<number, (value: unknown) => void>();
+      opened.addEventListener("message", (event) => {
+        const message = JSON.parse(String(event.data));
+        const answer = answers.get(message.id);
+        if (typeof answer === "function") answer(message.result);
+        if (message.method === "Network.requestWillBeSent") {
+          urls.set(message.params.requestId, message.params.request.url);
+        }
+        if (message.method === "Network.loadingFailed") {
+          failures.push(`${urls.get(message.params.requestId)} ${message.params.errorText}`);
+        }
+        if (message.method === "Log.entryAdded") pageConsole.push(message.params.entry.text);
+      });
+      let nextId = 0;
+      const send = (method: string, params: Record<string, unknown> = {}): Promise<unknown> =>
+        new Promise((resolve) => {
+          nextId += 1;
+          answers.set(nextId, resolve);
+          opened.send(JSON.stringify({ id: nextId, method, params }));
+        });
+      await send("Network.enable");
+      await send("Log.enable");
+      const fetchFromPage = async (url: string): Promise<unknown> => {
+        const answer = (await send("Runtime.evaluate", {
+          expression: `fetch(${JSON.stringify(url)}).then((r) => r.text(), (e) => "failed: " + e.message)`,
+          awaitPromise: true,
+          returnByValue: true,
+        })) as { result: { value: unknown } };
+        return answer.result.value;
+      };
+      expect(await fetchFromPage(secretUrl)).toBe("failed: Failed to fetch");
+      // The same page can still reach its own server, so the network is not just down.
+      expect(await fetchFromPage(`${pageUrl}same`)).toContain("SECRET-OK");
+      expect(failures).toEqual([`${secretUrl} net::ERR_BLOCKED_BY_CLIENT.Inspector`]);
+      expect(pageConsole.join("\n")).toContain("ERR_BLOCKED_BY_CLIENT");
+      expect(hits.filter((hit) => hit.startsWith(lan!))).toEqual([]);
+    } finally {
+      socket?.close();
+      await session.close();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 45_000);
 });

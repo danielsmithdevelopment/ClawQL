@@ -38,6 +38,21 @@ function liveEnv(home: string): NodeJS.ProcessEnv {
 }
 
 describe("agent session journal schema v2", () => {
+  it("keeps where a source points, such as a Word heading, when a thread is reloaded", () => {
+    const source = {
+      n: 1,
+      notePath: "Memory/uploads/report.md",
+      title: "report",
+      page: null,
+      location: "Heading: Findings",
+      snippet: "The answer",
+    };
+    const loaded = normalizeAgentChatSession({
+      messages: [{ id: "msg_1", role: "agent", text: "Answer", at: "", sources: [source] }],
+    });
+    expect(loaded.messages[0]?.sources).toEqual([source]);
+  });
+
   it("maps legacy running/ended statuses", () => {
     expect(normalizeAgentChatSessionStatus("running")).toBe("working");
     expect(normalizeAgentChatSessionStatus("ended")).toBe("done");

@@ -443,6 +443,10 @@ export function ProfilePage() {
             <p className="mt-2 text-sm text-slate-700">
               Accounts you connect for yourself are listed on the connections page.
             </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Only you see results from personal accounts. They stay out of org memory and shared
+              audit content.
+            </p>
             <Link
               href="/connections"
               className="mt-2 inline-block text-xs text-sky-700 hover:underline"

@@ -46,6 +46,7 @@ import {
   childRepositoryConflict,
 } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
+import { startCloudTurnSignalEffect } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import { assertActorMayRunCodingAgentOnRunnerEffect } from "@/lib/managed/live/runners";
 
 import { codingAgentPromptText } from "./coding-agent-prompt";
@@ -181,7 +182,7 @@ export const sendAgentChatTurnEffect = (input: {
         runnerId: requestedRunnerId,
         actorUserId,
         env,
-      }).pipe(Effect.mapError((err) => new Error(err.message)));
+      });
     }
     let existing = input.sessionId
       ? yield* getAgentChatSessionEffect({
@@ -526,6 +527,9 @@ export const sendAgentChatTurnEffect = (input: {
       // immediately; without this, orphanWorkingAfterRestart treats the turn
       // as a console restart and the provision error can be swallowed.
       beginLiveTurn(running.id);
+      if (providerKind === "cloud-model") {
+        yield* startCloudTurnSignalEffect({ orgId: input.orgId, sessionId: running.id, env });
+      }
       yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, running),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -706,6 +710,9 @@ export const sendAgentChatTurnEffect = (input: {
       });
     }
 
+    if (providerKind === "cloud-model") {
+      yield* startCloudTurnSignalEffect({ orgId: input.orgId, sessionId: session.id, env });
+    }
     session = {
       ...session,
       status: "working",

@@ -32,7 +32,7 @@ export default defineConfig({
       : {
           command: "node e2e-cloud/helpers/anti-demo-webserver.mjs",
           cwd: path.join(__dirname, ".."),
-          url: `${baseURL}/api/k8s/health`,
+          url: `${baseURL}/api/healthz`,
           reuseExistingServer: process.env.CLAWQL_A11Y_REUSE === "1",
           timeout: 600_000,
           env: {
