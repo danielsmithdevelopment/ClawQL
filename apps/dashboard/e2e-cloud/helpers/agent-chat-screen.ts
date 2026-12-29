@@ -75,10 +75,22 @@ export async function startScreenServer(console: TestConsole): Promise<ScreenSer
         orgName: person.orgId,
         planLabel: "Team",
       };
+      // Both screens list repositories on load. Finish that request before returning,
+      // so a later clone check only sees hosts contacted by the clone.
+      const repositoriesListed = page.waitForResponse(
+        (response) => {
+          const url = new URL(response.url());
+          return (
+            url.pathname === "/api/managed/agent-chat" && url.searchParams.get("listRepos") === "1"
+          );
+        },
+        { timeout: 90_000 }
+      );
       await page.goto(
         `${base}?page=${options.page ?? "chat"}&session=${encodeURIComponent(JSON.stringify(session))}`,
         { waitUntil: "load", timeout: 90_000 }
       );
+      await repositoriesListed;
       await page
         .getByTestId(options.page === "setup" ? "agent-chat-computers" : "agent-chat-source")
         .waitFor({ timeout: 90_000 });

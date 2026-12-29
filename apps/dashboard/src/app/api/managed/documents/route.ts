@@ -108,10 +108,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "file_required" }, { status: 400 });
     }
 
-    const visibility = String(form.get("visibility") ?? "org").trim() === "private" ? "private" : "org";
+    const visibility =
+      String(form.get("visibility") ?? "org").trim() === "private" ? "private" : "org";
     const localOnly =
       String(form.get("localOnly") ?? "").trim() === "1" ||
-      String(form.get("localOnly") ?? "").trim().toLowerCase() === "true";
+      String(form.get("localOnly") ?? "")
+        .trim()
+        .toLowerCase() === "true";
 
     const jobs: DocumentConversionJob[] = [];
     const rejected: Array<{ readonly filename: string; readonly error: string }> = [];

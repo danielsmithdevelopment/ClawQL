@@ -90,7 +90,10 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
       form.set("visibility", "org");
       form.set("localOnly", "1");
       form.append("files", new File(["Hello document one."], "one.txt", { type: "text/plain" }));
-      form.append("files", new File(["# Heading\nMarkdown two."], "two.md", { type: "text/markdown" }));
+      form.append(
+        "files",
+        new File(["# Heading\nMarkdown two."], "two.md", { type: "text/markdown" })
+      );
       form.append("files", new File(["nope"], "bad.exe", { type: "application/octet-stream" }));
 
       const postRes = await POST(
@@ -127,7 +130,12 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
       expect(listRes.status).toBe(200);
       const listed = (await listRes.json()) as {
         total: number;
-        documents: Array<{ id: string; name: string; notePath: string | null; cloudModelsLabel: string }>;
+        documents: Array<{
+          id: string;
+          name: string;
+          notePath: string | null;
+          cloudModelsLabel: string;
+        }>;
       };
       expect(listed.total).toBe(2);
       expect(listed.documents.every((d) => d.cloudModelsLabel === "Local only")).toBe(true);

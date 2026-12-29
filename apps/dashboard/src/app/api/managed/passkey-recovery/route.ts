@@ -127,6 +127,7 @@ export async function POST(req: Request) {
         status: exit.value.status,
         holdUntil: exit.value.holdUntil,
         noticeCount: exit.value.notices.length,
+        noticesSent: exit.value.noticesSent,
       },
     });
   }

@@ -156,6 +156,13 @@ export const signInWithPasswordEffect = (input: {
     return yield* tokensFromBody(body, email);
   });
 
+/**
+ * Supabase Auth reads the return address from the query string only. In the JSON body it
+ * is ignored, and the emailed link then opens the project's default site.
+ */
+const emailLinkPath = (path: "/otp" | "/recover", redirectTo: string): string =>
+  `${path}?${new URLSearchParams({ redirect_to: redirectTo })}`;
+
 export const requestMagicLinkEffect = (input: {
   readonly email: string;
   readonly redirectTo: string;
@@ -173,7 +180,7 @@ export const requestMagicLinkEffect = (input: {
     const email = input.email.trim().toLowerCase();
     yield* authRest({
       cfg,
-      path: "/otp",
+      path: emailLinkPath("/otp", input.redirectTo),
       body: {
         email,
         create_user: false,
@@ -252,7 +259,7 @@ export const requestPasswordResetEffect = (input: {
     const email = input.email.trim().toLowerCase();
     yield* authRest({
       cfg,
-      path: "/recover",
+      path: emailLinkPath("/recover", input.redirectTo),
       body: { email, redirect_to: input.redirectTo },
     });
   });

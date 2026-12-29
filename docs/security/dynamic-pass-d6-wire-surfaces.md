@@ -110,12 +110,13 @@ message-N>1 ALS wire proof; G4 closes that gap.
 
 ### What the audit fixed
 
-| ID      | Rule                                                                                                                                 | Code                                                      |
-| ------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
-| **AA1** | Role and org come only from Supabase **`app_metadata`**, never `user_metadata` (users can forge via `updateUser`)                    | `apps/dashboard/src/lib/managed/session.ts`               |
-| **AA2** | Approve requires a **structured** WebAuthn proof (`method: "webauthn"` + `response`); raw attestation/signature strings are rejected | `isWebAuthnApprovalProof` + `POST /api/managed/review`    |
-| **BB1** | No invented org: missing `app_metadata.org_id` → 403; privileged routes need membership (admin for keys/billing)                     | `requireManagedOrgSession` / `requireManagedAdminSession` |
-| **CC2** | Recent interactive sign-in for first passkey enrollment uses **`auth_time`** (or `amr[].timestamp`), **never `iat`**                 | `accessTokenAuthTimeSec` in `approve-webauthn.ts`         |
+| ID      | Rule                                                                                                                                                              | Code                                                      |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| **AA1** | Role and org come only from Supabase **`app_metadata`**, never `user_metadata` (users can forge via `updateUser`)                                                 | `apps/dashboard/src/lib/managed/session.ts`               |
+| **AA1** | When the company has an org record, its member row decides the role; the `app_metadata` role is only a copy. Hosted mode never grants admin without an org record | `apps/dashboard/src/lib/managed/org-role.ts`              |
+| **AA2** | Approve requires a **structured** WebAuthn proof (`method: "webauthn"` + `response`); raw attestation/signature strings are rejected                              | `isWebAuthnApprovalProof` + `POST /api/managed/review`    |
+| **BB1** | No invented org: missing `app_metadata.org_id` → 403; privileged routes need membership (admin for keys/billing)                                                  | `requireManagedOrgSession` / `requireManagedAdminSession` |
+| **CC2** | Recent interactive sign-in for first passkey enrollment uses **`auth_time`** (or `amr[].timestamp`), **never `iat`**                                              | `accessTokenAuthTimeSec` in `approve-webauthn.ts`         |
 
 Route under test: `apps/dashboard/src/app/api/managed/review/route.ts`
 (`CLAWQL_CONSOLE_SURFACE=managed`). Challenge issue: `action: "approve_challenge"`.

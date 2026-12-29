@@ -1270,6 +1270,26 @@ async function removeScanPageImagesForSha(
  * without keeping a note so an original kept during an earlier note erase is not
  * stranded on disk once the blocking job ends.
  */
+/**
+ * Copy a note's owner and "who can see it" onto its upload record. The Documents list, the
+ * jobs list and the audit feed read the record, so they would keep showing the file name.
+ */
+export const syncUploadRecordAccessEffect = (input: {
+  readonly orgId: string;
+  readonly notePath: string;
+  readonly visibility: "org" | "private";
+  readonly ownerUserId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  mutateUploadRecordsEffect(input, (current) => ({
+    uploads: current.map((u) =>
+      u.notePath === input.notePath
+        ? { ...u, visibility: input.visibility, uploaderUserId: input.ownerUserId }
+        : u
+    ),
+    result: undefined,
+  }));
+
 export const cleanupUnreferencedOriginalForHashEffect = (input: {
   readonly orgId: string;
   readonly sha256: string | undefined;

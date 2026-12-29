@@ -3171,6 +3171,8 @@ export const getOrgExportJobEffect = (input: {
         new OrgExportError("You cannot access another member's export", 403, "export_forbidden")
       );
     }
+    // The person may have lost admin access since they started a whole-company export.
+    yield* assertScopeAuthorizedEffect(input.session, job.scope);
 
     // 4c: If running without heartbeat for >= 10 minutes, mark failed and clean temp files
     if (isRunningJobStuck(job, nowMs)) {

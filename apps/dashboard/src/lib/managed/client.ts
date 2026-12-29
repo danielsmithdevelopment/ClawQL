@@ -16,6 +16,8 @@ import type {
   ManagedTeamRole,
 } from "@/lib/managed/live/team";
 import type { ManagedUsageSnapshot } from "@/lib/managed/live/usage";
+// Every call here goes to the console's own API, where 401 means the session is over.
+import { managedFetch as fetch } from "@/lib/managed/managed-fetch";
 
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { cache: "no-store" });
@@ -2085,7 +2087,7 @@ export async function revokeManagedTeamInvite(inviteId: string): Promise<void> {
 export async function changeManagedTeamMemberRole(input: {
   memberTenantId: string;
   role: string;
-}): Promise<{ memberTenantId: string; role: string }> {
+}): Promise<{ memberTenantId: string; role: string; identitySync: "ok" | "failed" }> {
   const res = await fetch("/api/managed/team", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2099,13 +2101,18 @@ export async function changeManagedTeamMemberRole(input: {
     ok?: boolean;
     memberTenantId?: string;
     role?: string;
+    identitySync?: string;
     error?: string;
     detail?: string;
   };
   if (!res.ok || !body.ok || !body.memberTenantId || !body.role) {
     throw new Error(body.detail || body.error || `Change role failed (${res.status})`);
   }
-  return { memberTenantId: body.memberTenantId, role: body.role };
+  return {
+    memberTenantId: body.memberTenantId,
+    role: body.role,
+    identitySync: body.identitySync === "failed" ? "failed" : "ok",
+  };
 }
 
 export async function removeManagedTeamMember(input: {
