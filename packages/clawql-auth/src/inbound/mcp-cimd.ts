@@ -6,6 +6,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { safeSourceFetch } from "clawql-core";
 import { Context, Data, Effect, Layer } from "effect";
 import type { SecretStore } from "../stores/types.js";
 import type {
@@ -162,7 +163,8 @@ export function resolveTrustedCimdClientEffect(
 export function defaultCimdDocumentFetch(clientIdUrl: string): Effect.Effect<unknown, CimdError> {
   return Effect.tryPromise({
     try: async () => {
-      const res = await fetch(clientIdUrl, {
+      // Anyone can put an address in `client_id`, so it must not reach private networks.
+      const res = await safeSourceFetch(clientIdUrl, {
         method: "GET",
         headers: { Accept: "application/json" },
         redirect: "error",
@@ -201,9 +203,13 @@ export function resolveCimdRegisteredClientEffect(
     if (!isHttpsClientIdUrl(clientIdUrl)) {
       return yield* Effect.fail(new CimdError({ reason: "client_id_not_https_url" }));
     }
+    // Trust first: an unknown client must not make this server send a request.
+    const trusted = yield* trustedStore.get(clientIdUrl);
+    if (!trusted) {
+      return yield* Effect.fail(new CimdError({ reason: "client_not_trusted" }));
+    }
     const raw = yield* fetchDocument(clientIdUrl);
     const doc = yield* parseCimdDocumentEffect(raw);
-    const trusted = yield* trustedStore.get(clientIdUrl);
     const resolved = yield* resolveTrustedCimdClientEffect(clientIdUrl, doc, trusted);
     yield* trustedStore.upsert(resolved);
     return {

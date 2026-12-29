@@ -1,9 +1,11 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import { readStateText } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   consumeLocalInferencePairingEffect,
@@ -147,7 +149,7 @@ describe("local inference pairing", () => {
     const path = await Effect.runPromise(
       resolveLocalInferencePathEffect({ orgId: "org_local", env }),
     );
-    expect(readFileSync(path, "utf8")).not.toContain(token!);
+    expect(await readStateText(path, env)).not.toContain(token!);
 
     const consumed = await Effect.runPromise(
       consumeLocalInferencePairingEffect({

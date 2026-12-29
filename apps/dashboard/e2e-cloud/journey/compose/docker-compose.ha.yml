@@ -1,9 +1,16 @@
 # T22 Steps 20 & 21 HA + rolling-deploy overlay (two consoles + two gateways behind Caddy,
 # plus a v2 console replica for zero-downtime rolling deploy). CLAWQL_E2E_HARNESS is never set.
 services:
+  console:
+    environment:
+      CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_JOURNEY_HA_CONSOLE_URL:-http://127.0.0.1:23042}
+      CLAWQL_MANAGED_GATEWAY_URL: http://caddy-lb:28082
+      CLAWQL_PUBLIC_GATEWAY_URL: ${CLAWQL_JOURNEY_HA_GATEWAY_URL:-http://127.0.0.1:28082}
+
   gateway-2:
     image: ${CLAWQL_JOURNEY_GATEWAY_IMAGE:-clawql-mcp:journey}
     container_name: clawql-journey-gateway-2
+    user: "1000:1000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -25,7 +32,7 @@ services:
       CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
-      CLAWQL_STATE_HOME: journey-shared-home
+      CLAWQL_STATE_HOME: /data/clawql
       CLAWQL_REPLICA_ID: gateway-2
       CLAWQL_CONNECTION_SECRETS_KEY: ${CLAWQL_CONNECTION_SECRETS_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
       CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
@@ -40,10 +47,12 @@ services:
       CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
       CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
       CLAWQL_GITHUB_API_URL: http://github:8083
+      CLAWQL_GITHUB_HOST: github.journey.local
 
   console-2:
     image: ${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dashboard:journey}
     container_name: clawql-journey-console-2
+    user: "1000:1000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -67,11 +76,12 @@ services:
       CLAWQL_CONSOLE_SURFACE: managed
       CLAWQL_MANAGED_MULTI_TENANT: "1"
       CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_JOURNEY_HA_CONSOLE_URL:-http://127.0.0.1:23042}
+      CLAWQL_DASHBOARD_ALLOWED_HOSTS: "127.0.0.1,localhost,console-tls,console-tls-ha,console,console-2,console-v2,caddy-lb"
       CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
       CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
-      CLAWQL_STATE_HOME: journey-shared-home
+      CLAWQL_STATE_HOME: /data/clawql
       CLAWQL_REPLICA_ID: console-2
       CLAWQL_CONNECTION_SECRETS_KEY: ${CLAWQL_CONNECTION_SECRETS_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
       CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
@@ -88,14 +98,20 @@ services:
       CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
       CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
       CLAWQL_GITHUB_API_URL: http://github:8083
+      CLAWQL_GITHUB_HOST: github.journey.local
       DOCLING_BASE_URL: ${DOCLING_BASE_URL:-}
-      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+      NEXT_PUBLIC_SUPABASE_URL: ${CLAWQL_JOURNEY_CONTAINER_SUPABASE_URL:-http://supabase-auth:9999}
+      CLAWQL_SUPABASE_URL: ${CLAWQL_JOURNEY_CONTAINER_SUPABASE_URL:-http://supabase-auth:9999}
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
-      CLAWQL_SUPABASE_SERVICE_ROLE_KEY: ${CLAWQL_SUPABASE_SERVICE_ROLE_KEY:-journey-service-role-key}
+      CLAWQL_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+      CLAWQL_SUPABASE_SERVICE_ROLE_KEY: ${CLAWQL_SUPABASE_SERVICE_ROLE_KEY:-}
+      CLAWQL_SUPABASE_JWT_SECRET: ${GOTRUE_JWT_SECRET:-}
+      CLAWQL_SUPABASE_JWKS_URL: ""
 
   console-v2:
     image: ${CLAWQL_JOURNEY_CONSOLE_V2_IMAGE:-${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dashboard:journey}}
     container_name: clawql-journey-console-v2
+    user: "1000:1000"
     profiles: ["deploy"]
     depends_on:
       postgres:
@@ -118,11 +134,12 @@ services:
       CLAWQL_CONSOLE_SURFACE: managed
       CLAWQL_MANAGED_MULTI_TENANT: "1"
       CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_JOURNEY_HA_CONSOLE_URL:-http://127.0.0.1:23042}
+      CLAWQL_DASHBOARD_ALLOWED_HOSTS: "127.0.0.1,localhost,console-tls,console-tls-ha,console,console-2,console-v2,caddy-lb"
       CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
       CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
-      CLAWQL_STATE_HOME: journey-shared-home
+      CLAWQL_STATE_HOME: /data/clawql
       CLAWQL_REPLICA_ID: console-v2
       CLAWQL_JOURNEY_DEPLOY_VERSION: v2
       CLAWQL_CONNECTION_SECRETS_KEY: ${CLAWQL_CONNECTION_SECRETS_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
@@ -140,10 +157,15 @@ services:
       CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
       CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
       CLAWQL_GITHUB_API_URL: http://github:8083
+      CLAWQL_GITHUB_HOST: github.journey.local
       DOCLING_BASE_URL: ${DOCLING_BASE_URL:-}
-      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+      NEXT_PUBLIC_SUPABASE_URL: ${CLAWQL_JOURNEY_CONTAINER_SUPABASE_URL:-http://supabase-auth:9999}
+      CLAWQL_SUPABASE_URL: ${CLAWQL_JOURNEY_CONTAINER_SUPABASE_URL:-http://supabase-auth:9999}
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
-      CLAWQL_SUPABASE_SERVICE_ROLE_KEY: ${CLAWQL_SUPABASE_SERVICE_ROLE_KEY:-journey-service-role-key}
+      CLAWQL_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+      CLAWQL_SUPABASE_SERVICE_ROLE_KEY: ${CLAWQL_SUPABASE_SERVICE_ROLE_KEY:-}
+      CLAWQL_SUPABASE_JWT_SECRET: ${GOTRUE_JWT_SECRET:-}
+      CLAWQL_SUPABASE_JWKS_URL: ""
 
   caddy-lb:
     image: caddy:2.10-alpine

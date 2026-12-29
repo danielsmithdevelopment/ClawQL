@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { readState, seedState } from "../../../../scripts/testing/postgres-state/state-store.mjs";
 import { createOrg, inviteOrgMember, removeOrgMember, resetOrgCreditsForTests } from "./org.js";
 import { resetCreditsLedgerForTests } from "./ledger.js";
 import {
@@ -98,14 +99,13 @@ describe("org team invites", () => {
     expect(expires - createdAt).toBeGreaterThan(TEAM_INVITE_MAX_TTL_MS - 5_000);
 
     // Force expiry in the store (token hash unchanged).
-    const { readFile, writeFile } = await import("node:fs/promises");
     const { resolveOrgTeamInvitesPath } = await import("../config/paths.js");
     const path = resolveOrgTeamInvitesPath(process.env);
-    const raw = JSON.parse(await readFile(path, "utf8")) as {
+    const raw = await readState<{
       invites: Record<string, { expiresAt: string; status: string }>;
-    };
+    }>(path);
     raw.invites[created.invite.inviteId]!.expiresAt = new Date(Date.now() - 1000).toISOString();
-    await writeFile(path, JSON.stringify(raw), "utf8");
+    await seedState(path, raw);
 
     await expect(
       acceptTeamInvite(

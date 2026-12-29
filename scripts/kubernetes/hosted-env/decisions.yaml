@@ -89,7 +89,7 @@ not_needed:
       does.
     pods: gateway
     names: >-
-      CLAWQL_CLIENT_IP_SOURCE CLAWQL_CONSOLE_ORIGIN CLAWQL_PASSKEY_RP_ID
+      CLAWQL_CONSOLE_ORIGIN CLAWQL_PASSKEY_RP_ID
       CLAWQL_SUPABASE_ANON_KEY CLAWQL_SUPABASE_URL
   - reason: >-
       Gateway composition. The console does not load gateway plugins.

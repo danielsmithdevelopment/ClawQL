@@ -16,7 +16,11 @@ import {
   type OrgMemberRole,
 } from "clawql-payments";
 import { getOrgUnifiedSpendSummaryEffect } from "clawql-payments";
-import { matchingOrgActorId, resolveManagedOrgActor } from "@/lib/managed/org-actor";
+import {
+  matchingOrgActorId,
+  resolveManagedOrgActor,
+  resolveOrgMemberAliasesEffect,
+} from "@/lib/managed/org-actor";
 import { Effect, Ref } from "effect";
 
 import {
@@ -447,13 +451,16 @@ export const revokeManagedTeamInviteEffect = (input: {
       },
       env
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.invite.revoke",
-      outcome: `Revoked invite ${input.inviteId} (${revoked.email})`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.invite.revoke",
+        outcome: `Revoked invite ${input.inviteId} (${revoked.email})`,
+        tone: "warn",
+      },
+      input.env
+    );
     return { inviteId: revoked.inviteId, status: revoked.status };
   });
 
@@ -488,13 +495,16 @@ export const acceptManagedTeamInviteEffect = (input: {
       env,
     }).pipe(Effect.catch(() => Effect.void));
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: accepted.invite.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.invite.accept",
-      outcome: `Accepted invite as ${accepted.invite.orgRole}`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: accepted.invite.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.invite.accept",
+        outcome: `Accepted invite as ${accepted.invite.orgRole}`,
+        tone: "ok",
+      },
+      input.env
+    );
 
     return {
       orgId: accepted.invite.orgId,
@@ -673,6 +683,10 @@ export const changeManagedTeamMemberRoleEffect = (input: {
       try: () => getOrg(input.orgId, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    // Before the change: a failure here must leave the role as it was.
+    const { supabaseUserId } = yield* resolveOrgMemberAliasesEffect(memberTenantId, env).pipe(
+      Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`))
+    );
     const org = yield* changeOrgMemberRoleEffect(
       {
         orgId: input.orgId,
@@ -688,7 +702,7 @@ export const changeManagedTeamMemberRoleEffect = (input: {
     const role = member?.orgRole ?? parseOrgMemberRole(input.role);
 
     yield* bindSupabaseOrgMembershipEffect({
-      userId: memberTenantId,
+      userId: supabaseUserId ?? memberTenantId,
       orgId: input.orgId,
       orgName: input.session.orgName || input.orgId,
       role,
@@ -696,13 +710,16 @@ export const changeManagedTeamMemberRoleEffect = (input: {
       env,
     }).pipe(Effect.catch(() => Effect.void));
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.member.role",
-      outcome: `Changed role of ${memberTenantId} to ${role}`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.member.role",
+        outcome: `Changed role of ${memberTenantId} to ${role}`,
+        tone: "ok",
+      },
+      input.env
+    );
 
     return { memberTenantId, role, source: "live" as const };
   });
@@ -747,6 +764,12 @@ export const removeManagedTeamMemberEffect = (input: {
       try: () => getOrg(input.orgId, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    // Fail closed BEFORE removing the member if identity aliases cannot be read,
+    // so credentials/runners/sessions under a linked alias can never stay active silently.
+    const { aliases: memberAliases, supabaseUserId } = yield* resolveOrgMemberAliasesEffect(
+      memberTenantId,
+      env
+    ).pipe(Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`)));
     const { listPrivateNoteMetaForAdmin } = yield* Effect.promise(
       () => import("clawql-memory/visibility/admin-private")
     );
@@ -754,14 +777,19 @@ export const removeManagedTeamMemberEffect = (input: {
       () => import("@/lib/managed/live/memory-vault")
     );
     const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env });
-    const privateItems = yield* Effect.tryPromise({
+    const privateItemsNested = yield* Effect.tryPromise({
       try: () =>
-        listPrivateNoteMetaForAdmin({
-          memoryRoot,
-          ownerUserId: memberTenantId,
-        }),
+        Promise.all(
+          memberAliases.map((aliasId) =>
+            listPrivateNoteMetaForAdmin({
+              memoryRoot,
+              ownerUserId: aliasId,
+            })
+          )
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    const privateItems = privateItemsNested.flat();
     if (
       privateItems.length > 0 &&
       input.privateItems !== "delete" &&
@@ -772,7 +800,7 @@ export const removeManagedTeamMemberEffect = (input: {
     if (input.privateItems === "transfer") {
       const to = input.transferToUserId?.trim() || "";
       if (!to) return yield* Effect.fail(new Error("transfer_target_required"));
-      if (to === memberTenantId) {
+      if (memberAliases.includes(to)) {
         return yield* Effect.fail(new Error("transfer_target_invalid"));
       }
       const target = current?.members.find((m) => m.memberTenantId === to && m.status === "active");
@@ -796,13 +824,15 @@ export const removeManagedTeamMemberEffect = (input: {
       const { applyRemovedMemberPrivateItemsEffect } = yield* Effect.promise(
         () => import("@/lib/managed/live/memory-visibility")
       );
-      yield* applyRemovedMemberPrivateItemsEffect({
-        orgId: input.orgId,
-        memberUserId: memberTenantId,
-        disposition: input.privateItems === "transfer" ? "transfer" : "delete",
-        transferToUserId: input.transferToUserId,
-        env,
-      });
+      for (const aliasId of memberAliases) {
+        yield* applyRemovedMemberPrivateItemsEffect({
+          orgId: input.orgId,
+          memberUserId: aliasId,
+          disposition: input.privateItems === "transfer" ? "transfer" : "delete",
+          transferToUserId: input.transferToUserId,
+          env,
+        });
+      }
     }
 
     const keysPath = yield* resolveManagedStorePathEffect({
@@ -811,23 +841,33 @@ export const removeManagedTeamMemberEffect = (input: {
       overrideEnvKey: "CLAWQL_API_KEYS_PATH",
       env,
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
-    const store = createIssuedApiKeyStore({ path: keysPath });
-    const offboard = yield* offboardSubjectEffect(store, {
-      orgId: input.orgId,
-      subjectId: memberTenantId,
-    }).pipe(Effect.mapError((e) => new Error(e.reason ?? "key_revoke_failed")));
+    const store = createIssuedApiKeyStore({ path: keysPath, env });
+    const revokedKeyIdSet = new Set<string>();
+    for (const aliasId of memberAliases) {
+      const res = yield* offboardSubjectEffect(store, {
+        orgId: input.orgId,
+        subjectId: aliasId,
+      }).pipe(Effect.mapError((e) => new Error(e.reason ?? "key_revoke_failed")));
+      for (const id of res.revokedKeyIds) revokedKeyIdSet.add(id);
+    }
+    const offboard = { revokedKeyIds: [...revokedKeyIdSet] };
 
-    const sessions = yield* endAllConsoleSessionsForUserEffect({
-      orgId: input.orgId,
-      userId: memberTenantId,
-      actorLabel: input.session.displayName || input.session.email,
-      env,
-      audit: false,
-    }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
+    let endedSessionCount = 0;
+    for (const aliasId of memberAliases) {
+      const res = yield* endAllConsoleSessionsForUserEffect({
+        orgId: input.orgId,
+        userId: aliasId,
+        actorLabel: input.session.displayName || input.session.email,
+        env,
+        audit: false,
+      }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
+      endedSessionCount += res.ended;
+    }
+    const sessions = { ended: endedSessionCount };
 
     const runnerRevoke: RunnerRevokeResult = yield* revokeRunnersForUserEffect({
       orgId: input.orgId,
-      ownerUserId: memberTenantId,
+      ownerUserIds: memberAliases,
       env,
     }).pipe(
       Effect.map((revoked) => ({ status: "ok" as const, revoked })),
@@ -845,7 +885,7 @@ export const removeManagedTeamMemberEffect = (input: {
 
     // Fail-open for remove after local key/session revoke: surface IdP failures in result + audit.
     const idpSessionRevoke: IdpSessionRevokeResult = yield* clearSupabaseOrgMembershipEffect({
-      userId: memberTenantId,
+      userId: supabaseUserId ?? memberTenantId,
       env,
     }).pipe(
       Effect.catch((cause): Effect.Effect<IdpSessionRevokeResult> => {
@@ -874,15 +914,18 @@ export const removeManagedTeamMemberEffect = (input: {
         ? `; runner revoke ok (${runnerRevoke.revoked})`
         : `; runner revoke failed: ${runnerRevoke.detail}`;
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.member.remove",
-      outcome: `Removed ${memberTenantId} (revoked ${offboard.revokedKeyIds.length} key${
-        offboard.revokedKeyIds.length === 1 ? "" : "s"
-      }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"}${idpAudit}${runnerAudit})`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.member.remove",
+        outcome: `Removed ${memberTenantId} (revoked ${offboard.revokedKeyIds.length} key${
+          offboard.revokedKeyIds.length === 1 ? "" : "s"
+        }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"}${idpAudit}${runnerAudit})`,
+        tone: "warn",
+      },
+      input.env
+    );
 
     return {
       memberTenantId,
@@ -917,6 +960,9 @@ export function assertSessionBillingAdminEffect(input: {
         userIds: actor.aliases,
       })
     ) {
+      if (actor.lookupFailed) {
+        return yield* Effect.fail(new Error("identity_store_unavailable"));
+      }
       return yield* Effect.fail(new Error("not_billing_admin"));
     }
   });

@@ -2,7 +2,8 @@ import { Effect } from "effect";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { safeSourceFetch } from "../../egress/index.js";
 import {
   BoundOperationInvokerHostLive,
   DraftStoreDurableLive,
@@ -13,6 +14,11 @@ import {
   resetDefaultDraftStoreForTests,
   type BoundOperation,
 } from "./index.js";
+
+vi.mock("../../egress/index.js", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  safeSourceFetch: vi.fn(),
+}));
 
 describe("webmcp-draft bound execute", () => {
   afterEach(() => {
@@ -28,10 +34,8 @@ describe("webmcp-draft bound execute", () => {
       formAction: "https://example.test/upload",
       formMethod: "POST",
     };
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = (async () =>
-      new Response("ok", { status: 200 })) as typeof fetch;
-    try {
+    const send = vi.mocked(safeSourceFetch);
+    send.mockResolvedValue(new Response("ok", { status: 200 }));
       const out = await Effect.runPromise(
         executeBoundOperation(binding, { caption: "hi" }).pipe(
           Effect.provide(BoundOperationInvokerHostLive)
@@ -40,9 +44,8 @@ describe("webmcp-draft bound execute", () => {
       expect(out.ok).toBe(true);
       expect(out.toolName).toBe("form_upload");
       expect((out.result as { status: number }).status).toBe(200);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
+      expect(send.mock.calls[0]?.[0]).toBe("https://example.test/upload");
+      expect(send.mock.calls[0]?.[1]).toMatchObject({ method: "POST", body: "caption=hi" });
   });
 
   it("delegates openapi bindings to installed host invoker", async () => {

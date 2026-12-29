@@ -73,9 +73,9 @@ function truthyEnv(raw: string | undefined): boolean {
   return v === "1" || v === "true" || v === "yes" || v === "on";
 }
 
-async function issuedStorePresent(path: string): Promise<boolean> {
-  if (shouldUsePostgresJsonState(path)) {
-    return (await readJsonObjectFile(path)) !== null;
+async function issuedStorePresent(path: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (shouldUsePostgresJsonState(path, env)) {
+    return (await readJsonObjectFile(path, env)) !== null;
   }
   return existsSync(path);
 }
@@ -93,9 +93,12 @@ function listOrgIssuedApiKeyStorePathsFromDisk(home: string): string[] {
   }
 }
 
-async function listOrgIssuedApiKeyStorePaths(home: string): Promise<string[]> {
-  if (stateDatabaseUrl()) {
-    const rels = await listPostgresJsonStatePaths();
+async function listOrgIssuedApiKeyStorePaths(
+  home: string,
+  env: NodeJS.ProcessEnv
+): Promise<string[]> {
+  if (stateDatabaseUrl(env)) {
+    const rels = await listPostgresJsonStatePaths(env);
     return rels
       .filter((rel) => /^orgs\/[^/]+\/Auth\/api-keys\.json$/.test(rel))
       .map((rel) => join(home, rel));
@@ -116,9 +119,9 @@ async function resolveIssuedApiKeyStorePath(
   const home = env.CLAWQL_HOME?.trim();
   if (home) {
     const homeDefault = join(home, "Auth", "api-keys.json");
-    if (await issuedStorePresent(homeDefault)) return homeDefault;
+    if (await issuedStorePresent(homeDefault, env)) return homeDefault;
     // Shared multi-tenant console writes keys under orgs/<orgId>/Auth/api-keys.json.
-    const listed = orgPaths ?? (await listOrgIssuedApiKeyStorePaths(home));
+    const listed = orgPaths ?? (await listOrgIssuedApiKeyStorePaths(home, env));
     if (listed[0]) return listed[0];
   }
   return undefined;
@@ -128,7 +131,7 @@ async function resolveIssuedApiKeyStorePaths(env: NodeJS.ProcessEnv): Promise<st
   const explicit = env.CLAWQL_AUTH_API_KEY_STORE_PATH?.trim() ?? env.CLAWQL_API_KEYS_PATH?.trim();
   if (explicit) return [explicit];
   const home = env.CLAWQL_HOME?.trim();
-  const orgPaths = home ? await listOrgIssuedApiKeyStorePaths(home) : [];
+  const orgPaths = home ? await listOrgIssuedApiKeyStorePaths(home, env) : [];
   const paths: string[] = [];
   const primary = await resolveIssuedApiKeyStorePath(env, orgPaths);
   if (primary) paths.push(primary);
@@ -144,6 +147,7 @@ function createIssuedStoreAuth(path: string, env: NodeJS.ProcessEnv): ClawQLAuth
   return createClawQLAuth({
     mode: "apiKey",
     apiKeyStorePath: path,
+    apiKeyStoreEnv: env,
     authEventSink: resolveHostAuthEventSink(env),
   });
 }
@@ -201,7 +205,7 @@ function indexEntryForStore(
 
 async function rebuildIssuedKeyIndex(env: NodeJS.ProcessEnv): Promise<void> {
   const indexPath = issuedApiKeyOrgIndexPath(env);
-  const started = await readJsonObjectFile(indexPath);
+  const started = await readJsonObjectFile(indexPath, env);
   const startedIds =
     started?.keys && typeof started.keys === "object" && !Array.isArray(started.keys)
       ? Object.keys(started.keys as Record<string, unknown>)
@@ -209,7 +213,7 @@ async function rebuildIssuedKeyIndex(env: NodeJS.ProcessEnv): Promise<void> {
   const scanned: Record<string, IssuedApiKeyOrgIndexEntry> = {};
   const paths = await resolveIssuedApiKeyStorePaths(env);
   for (const path of paths) {
-    const body = await readJsonObjectFile(path);
+    const body = await readJsonObjectFile(path, env);
     const keys = Array.isArray(body?.keys) ? body.keys : [];
     for (const raw of keys) {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
@@ -228,7 +232,7 @@ async function rebuildIssuedKeyIndex(env: NodeJS.ProcessEnv): Promise<void> {
 }
 
 async function ensureIssuedKeyIndex(env: NodeJS.ProcessEnv): Promise<void> {
-  const existing = await readJsonObjectFile(issuedApiKeyOrgIndexPath(env));
+  const existing = await readJsonObjectFile(issuedApiKeyOrgIndexPath(env), env);
   if (issuedApiKeyOrgIndexIsComplete(existing)) return;
   if (!indexRebuild) {
     indexRebuild = rebuildIssuedKeyIndex(env).finally(() => {
@@ -274,11 +278,12 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
     issuedStores.clear();
     const explicit = env.CLAWQL_AUTH_API_KEY_STORE_PATH?.trim() ?? env.CLAWQL_API_KEYS_PATH?.trim();
     const home = env.CLAWQL_HOME?.trim();
-    const orgPaths = home && !stateDatabaseUrl() ? listOrgIssuedApiKeyStorePathsFromDisk(home) : [];
+    const orgPaths =
+      home && !stateDatabaseUrl(env) ? listOrgIssuedApiKeyStorePathsFromDisk(home) : [];
     const paths: string[] = [];
     if (explicit) {
       paths.push(explicit);
-    } else if (!stateDatabaseUrl()) {
+    } else if (!stateDatabaseUrl(env)) {
       if (env.CLAWQL_AUTH_ISSUED_API_KEYS?.trim() === "1" && home) {
         paths.push(join(home, "Auth", "api-keys.json"));
       } else if (home) {
@@ -289,7 +294,7 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
     }
     if (
       home &&
-      !stateDatabaseUrl() &&
+      !stateDatabaseUrl(env) &&
       (truthyEnv(env.CLAWQL_MANAGED_MULTI_TENANT) || env.CLAWQL_MANAGED_ORG_ID?.trim())
     ) {
       for (const p of orgPaths) {
@@ -322,7 +327,9 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
         }
 
         await ensureIssuedKeyIndex(issuedStoreEnv);
-        const storePath = await Effect.runPromise(lookupIssuedApiKeyStorePathEffect(parsed.id));
+        const storePath = await Effect.runPromise(
+          lookupIssuedApiKeyStorePathEffect(parsed.id, issuedStoreEnv)
+        );
         if (!storePath) {
           return { ok: false, error: "Issued API key rejected" };
         }

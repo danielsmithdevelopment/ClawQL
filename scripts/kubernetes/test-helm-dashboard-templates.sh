@@ -912,6 +912,30 @@ fi
 echo "OK: managed render succeeds without CLAWQL_STATE_DATABASE_URL"
 rm -f "${TMP_NO_STATE}"
 
+# The gateway's OAuth limits read the visitor's address from the same header as the console.
+render_gateway_ip_source() {
+  helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" \
+    --set kyverno.imageSignaturePolicy.enabled=false \
+    --show-only templates/deployment.yaml "$@" \
+    | { grep -A1 -E '^ +- name: CLAWQL_CLIENT_IP_SOURCE$' || true; } \
+    | sed -n 's/^ *value: "\(.*\)"$/\1/p'
+}
+expect_gateway_ip_source() {
+  local want="$1" got
+  shift
+  got="$(render_gateway_ip_source "$@")"
+  if [[ "${got}" != "${want}" ]]; then
+    echo "FAIL: gateway CLAWQL_CLIENT_IP_SOURCE expected '${want}', got '${got}' ($*)" >&2
+    exit 1
+  fi
+}
+expect_gateway_ip_source cloudflare -f "${PROD}" -f "${CI_PROD}"
+expect_gateway_ip_source cloudflare -f "${CI_PROD}" --set dashboard.managed.clientIpSource=""
+expect_gateway_ip_source xff:1 -f "${CI_PROD}" --set dashboard.managed.clientIpSource=xff:1
+expect_gateway_ip_source none -f "${CI_PROD}" --set dashboard.managed.clientIpSource=none
+expect_gateway_ip_source ""
+echo "OK: managed gateway takes CLAWQL_CLIENT_IP_SOURCE from dashboard.managed.clientIpSource"
+
 # Disruption budget stays off with a single copy.
 TMP_ONE="$(mktemp --suffix=.yaml)"
 helm template test "${CHART}" --namespace clawql \

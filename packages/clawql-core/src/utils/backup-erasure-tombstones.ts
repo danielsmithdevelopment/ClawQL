@@ -55,6 +55,10 @@ import {
   verifyPostgresAuditChainAppendOnlyInvariantsEffect,
   type PostgresErasureTombstoneRow,
 } from "./postgres-json-state.js";
+import {
+  appendErasureDenyRecordEffect,
+  appendErasureTombstoneRecordEffect,
+} from "./vault-erasure-records.js";
 import { withWxFileLock } from "./wx-file-lock.js";
 
 const TOMBSTONE_STORE_VERSION = 1 as const;
@@ -1789,53 +1793,30 @@ export function applyBackupErasureTombstonesEffect(input?: {
               env
             );
 
-            // Mirror tombstone into vault-level .clawql/erasure-tombstones.json so sync refuses resurrection.
-            const vaultTombstonesPath = join(vaultRoot, ".clawql", "erasure-tombstones.json");
-            await updateJsonObject(
-              vaultTombstonesPath,
-              async (current) => {
-                const existing = Array.isArray(current?.entries)
-                  ? (current.entries as Array<Record<string, unknown>>)
-                  : [];
-                const filtered = existing.filter((e) => e.path !== notePath);
-                return {
-                  version: 1,
-                  entries: [
-                    ...filtered,
-                    {
-                      path: notePath,
-                      pathId: noteEntry.pathId,
-                      contentHash: noteEntry.contentHash,
-                      erasedAt: noteEntry.erasedAt,
-                    },
-                  ],
-                };
-              },
-              env
-            );
-
-            if (noteEntry.contentHash && noteEntry.pathId) {
-              const denyPath = join(vaultRoot, ".clawql", "erasure-deny.json");
-              await updateJsonObject(
-                denyPath,
-                async (current) => {
-                  const existing = Array.isArray(current?.entries)
-                    ? (current.entries as Array<Record<string, unknown>>)
-                    : [];
-                  const filtered = existing.filter((e) => e.contentHash !== noteEntry.contentHash);
-                  return {
-                    version: 1,
-                    entries: [
-                      ...filtered,
-                      {
-                        contentHash: noteEntry.contentHash,
-                        pathId: noteEntry.pathId,
-                        erasedAt: noteEntry.erasedAt,
-                      },
-                    ],
-                  };
+            // Restore the vault's own deletion records, so sync and exports refuse the note.
+            await Effect.runPromise(
+              appendErasureTombstoneRecordEffect(
+                vaultRoot,
+                {
+                  path: notePath,
+                  pathId: noteEntry.pathId,
+                  contentHash: noteEntry.contentHash,
+                  erasedAt: noteEntry.erasedAt,
                 },
                 env
+              )
+            );
+            if (noteEntry.contentHash && noteEntry.pathId) {
+              await Effect.runPromise(
+                appendErasureDenyRecordEffect(
+                  vaultRoot,
+                  {
+                    contentHash: noteEntry.contentHash,
+                    pathId: noteEntry.pathId,
+                    erasedAt: noteEntry.erasedAt,
+                  },
+                  env
+                )
               );
             }
           }

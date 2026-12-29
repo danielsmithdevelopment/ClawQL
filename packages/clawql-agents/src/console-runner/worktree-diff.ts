@@ -405,10 +405,15 @@ export function diffSessionWorktree(
     if (!rel || seen.has(rel) || !isWorktreeRelativePathSafe(rel)) continue;
     const body = readSafeWorktreeUntrackedBody(workspaceRoot, rel);
     if (body == null) continue;
+    const added = body
+      .replace(/\n$/, "")
+      .split("\n")
+      .map((line) => `+${line}`)
+      .join("\n");
     rows.push({
       path: rel,
       status: "added",
-      diff: clipDiff(`--- /dev/null\n+++ b/${rel}\n${body}`),
+      diff: clipDiff(`--- /dev/null\n+++ b/${rel}\n${added}`),
     });
     if (rows.length >= RUNNER_DIFF_MAX_FILES) return { changes: rows, truncated: true };
   }

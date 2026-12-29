@@ -192,7 +192,7 @@ jobs:
           if match '^(packages/clawql-audit/|packages/clawql-merkle/)'; then audit_wedge=true; fi
           if match '^benchmarks/openbench/'; then openbench=true; fi
           if match '^(packages/clawql-api/|packages/clawql-core/|packages/clawql-audit/|packages/clawql-merkle/|package\.json$|package-lock\.json$)'; then pg_pending=true; fi
-          if match '^(packages/clawql-core/|packages/clawql-auth/|packages/clawql-payments/|packages/clawql-audit/|packages/clawql-api/|packages/clawql-memory/|packages/clawql-agents/|packages/clawql-supabase/|src/http/|src/onboarding/|src/composition/|apps/dashboard/src/lib/managed/|apps/dashboard/package\.json$|apps/dashboard/package-lock\.json$|package\.json$|package-lock\.json$)'; then pg_state=true; fi
+          if match '^(packages/clawql-core/|packages/clawql-auth/|packages/clawql-payments/|packages/clawql-audit/|packages/clawql-api/|packages/clawql-memory/|packages/clawql-agents/|packages/clawql-supabase/|packages/clawql-inference/|packages/clawql-network/|src/http/|src/onboarding/|src/composition/|src/home-sync/|src/provider-vault/|apps/dashboard/src/lib/managed/|apps/dashboard/src/app/api/managed/memory/|apps/dashboard/package\.json$|apps/dashboard/package-lock\.json$|package\.json$|package-lock\.json$)'; then pg_state=true; fi
           if match '^(packages/clawql-audit/|packages/clawql-merkle/|package\.json$|package-lock\.json$)'; then pg_worm=true; fi
           if match '^(src/|packages/|apps/|bin/|scripts/|formal/|vitest\.config|eslint\.config|tsconfig|turbo\.json|package\.json$|package-lock\.json$)'; then code=true; fi
 
@@ -1337,12 +1337,15 @@ jobs:
             packages/clawql-core/src/utils/backup-erasure-tombstones.test.ts \
             packages/clawql-core/src/utils/backup-erasure-tombstones.postgres.integration.test.ts \
             packages/clawql-core/src/utils/backup-object-store.test.ts \
+            packages/clawql-core/src/utils/vault-erasure-records.postgres.integration.test.ts \
             src/http/gateway-hosted-startup.test.ts \
             src/onboarding/state-cli.test.ts \
             packages/clawql-auth/src/api-keys/store.postgres.integration.test.ts \
             packages/clawql-auth/src/identity/store.postgres.integration.test.ts \
             src/composition/gateway-auth.postgres.integration.test.ts \
+            src/composition/runtime-stores.postgres.integration.test.ts \
             src/http/two-gateway.postgres.integration.test.ts \
+            src/http/mcp-shared-sessions.postgres.integration.test.ts \
             packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/ledger.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts \
@@ -1358,6 +1361,7 @@ jobs:
               src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts \
               src/lib/managed/live/audit-crypto-shred.postgres.integration.test.ts \
               src/lib/managed/live/t29-stores.postgres.integration.test.ts \
+              src/app/api/managed/memory/erase-records.postgres.integration.test.ts \
               src/lib/managed/live/t35-org-delete-canary.postgres.integration.test.ts
           )
 

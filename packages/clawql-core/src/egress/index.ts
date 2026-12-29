@@ -19,6 +19,7 @@ export {
   getSafeSourceDispatcher,
   ipv6LiteralToBytes,
   isPrivateOrLoopbackIp,
+  readBodyUpTo,
   safeSourceFetch,
   stripTrailingDnsDots,
   type AssertSafeSourceFetchUrlResolvedOptions,

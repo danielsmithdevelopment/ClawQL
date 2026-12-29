@@ -11,6 +11,8 @@ import { runWithMcpRequestContext } from "clawql-core";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { readState, seedState } from "../../scripts/testing/postgres-state/state-store.mjs";
+
 const mergedAuthHeaders = (specLabel?: string): Record<string, string> =>
   Effect.runSync(mergedAuthHeadersEffect(specLabel));
 
@@ -20,7 +22,9 @@ import {
   materializeConnectionVaultData,
 } from "./apply-connection-secrets.js";
 import {
+  bumpConnectionSecretsGenerationAsync,
   invalidateOrgConnectionSecretsCache,
+  prefetchOrgConnectionSecrets,
   registerOrgConnectionSecretsEnvLookup,
   resolveOrgConnectionProviderEnv,
 } from "./org-connection-secrets.js";
@@ -47,13 +51,18 @@ describe("apply-connection-secrets / org resolver", () => {
     delete process.env.GH_TOKEN;
   });
 
-  function writeOrgGithubSecret(root: string, orgId: string, accountId: string, secret: string) {
+  async function writeOrgGithubSecret(
+    root: string,
+    orgId: string,
+    accountId: string,
+    secret: string
+  ) {
     const orgHome = join(root, "orgs", orgId);
     mkdirSync(join(orgHome, "Connections"), { recursive: true });
     mkdirSync(join(orgHome, "vault"), { recursive: true });
-    writeFileSync(
+    await seedState(
       join(orgHome, "Connections", "accounts.json"),
-      JSON.stringify({
+      {
         version: 1,
         accounts: [
           {
@@ -67,7 +76,8 @@ describe("apply-connection-secrets / org resolver", () => {
             lastFour: secret.slice(-4),
           },
         ],
-      })
+      },
+      { CLAWQL_HOME: home }
     );
     writeFileSync(
       join(orgHome, "vault", "connection-secrets.json"),
@@ -85,18 +95,19 @@ describe("apply-connection-secrets / org resolver", () => {
         },
       })
     );
-    writeFileSync(
+    await seedState(
       join(orgHome, "Connections", "registry.json"),
-      JSON.stringify({ version: 1, providers: ["github"] })
+      { version: 1, providers: ["github"] },
+      { CLAWQL_HOME: home }
     );
   }
 
-  it("materializes org API keys without writing process.env at boot", () => {
+  it("materializes org API keys without writing process.env at boot", async () => {
     home = mkdtempSync(join(tmpdir(), "clawql-apply-conn-"));
     const orgId = "org_mat";
     const accountId = "acc_test01";
     const secret = "ghp_gateway_materialize_ABCD";
-    writeOrgGithubSecret(home, orgId, accountId, secret);
+    await writeOrgGithubSecret(home, orgId, accountId, secret);
 
     const env: NodeJS.ProcessEnv = {
       CLAWQL_CONNECTION_SECRETS_KEY: key,
@@ -105,7 +116,8 @@ describe("apply-connection-secrets / org resolver", () => {
       NODE_ENV: "test",
     };
     const orgHome = join(home, "orgs", orgId);
-    const vault = materializeConnectionVaultData(orgHome, env, orgId);
+    const accounts = await readState(join(orgHome, "Connections", "accounts.json"), env);
+    const vault = materializeConnectionVaultData(orgHome, env, orgId, accounts);
     expect(vault.githubToken).toBe(secret);
 
     applyConnectionRegistryToBundledProviders(home, env);
@@ -116,12 +128,12 @@ describe("apply-connection-secrets / org resolver", () => {
     expect(env.CLAWQL_GITHUB_TOKEN).toBeUndefined();
   });
 
-  it("resolves secrets per org and isolates Org A from Org B", () => {
+  it("resolves secrets per org and isolates Org A from Org B", async () => {
     home = mkdtempSync(join(tmpdir(), "clawql-org-iso-"));
     const secretA = "ghp_org_a_secret_AAAA";
     const secretB = "ghp_org_b_secret_BBBB";
-    writeOrgGithubSecret(home, "org_a", "acc_a", secretA);
-    writeOrgGithubSecret(home, "org_b", "acc_b", secretB);
+    await writeOrgGithubSecret(home, "org_a", "acc_a", secretA);
+    await writeOrgGithubSecret(home, "org_b", "acc_b", secretB);
 
     const env: NodeJS.ProcessEnv = {
       CLAWQL_CONNECTION_SECRETS_KEY: key,
@@ -133,6 +145,8 @@ describe("apply-connection-secrets / org resolver", () => {
     process.env.CLAWQL_MANAGED_MULTI_TENANT = "1";
     process.env.CLAWQL_CONNECTION_SECRETS_KEY = key;
 
+    await prefetchOrgConnectionSecrets("org_a", env, { rootHome: home });
+    await prefetchOrgConnectionSecrets("org_b", env, { rootHome: home });
     const envA = resolveOrgConnectionProviderEnv("org_a", env, { rootHome: home });
     const envB = resolveOrgConnectionProviderEnv("org_b", env, { rootHome: home });
     expect(envA.CLAWQL_GITHUB_TOKEN).toBe(secretA);
@@ -150,7 +164,7 @@ describe("apply-connection-secrets / org resolver", () => {
     expect(headersB.Authorization).toBe(`Bearer ${secretB}`);
   });
 
-  it("multi-tenant never falls back to gateway process.env (VLT-04 / cross-tenant)", () => {
+  it("multi-tenant never falls back to gateway process.env (VLT-04 / cross-tenant)", async () => {
     home = mkdtempSync(join(tmpdir(), "clawql-no-env-fb-"));
     // Org C has no GitHub connection. Gateway process.env has a token (e.g. ClawQL's own).
     const env: NodeJS.ProcessEnv = {
@@ -167,11 +181,13 @@ describe("apply-connection-secrets / org resolver", () => {
     process.env.GH_TOKEN = "ghp_gateway_operator_should_not_leak";
 
     mkdirSync(join(home, "orgs", "org_c", "Connections"), { recursive: true });
-    writeFileSync(
+    await seedState(
       join(home, "orgs", "org_c", "Connections", "registry.json"),
-      JSON.stringify({ version: 1, providers: [] })
+      { version: 1, providers: [] },
+      { CLAWQL_HOME: home }
     );
 
+    await prefetchOrgConnectionSecrets("org_c", env, { rootHome: home });
     registerOrgConnectionSecretsEnvLookup();
     const headers = runWithMcpRequestContext({ tenantId: "org_c", sessionId: "s-c" }, () =>
       mergedAuthHeaders("github")
@@ -182,18 +198,19 @@ describe("apply-connection-secrets / org resolver", () => {
     ).toBeUndefined();
   });
 
-  it("stops serving a secret immediately after generation bump (remove)", () => {
+  it("stops serving a secret immediately after generation bump (remove)", async () => {
     home = mkdtempSync(join(tmpdir(), "clawql-gen-bump-"));
     const orgId = "org_rm";
     const accountId = "acc_rm";
     const secret = "ghp_remove_me_now_ZZZZ";
-    writeOrgGithubSecret(home, orgId, accountId, secret);
+    await writeOrgGithubSecret(home, orgId, accountId, secret);
     const env: NodeJS.ProcessEnv = {
       CLAWQL_CONNECTION_SECRETS_KEY: key,
       CLAWQL_HOME: home,
       CLAWQL_MANAGED_MULTI_TENANT: "1",
       NODE_ENV: "test",
     };
+    await prefetchOrgConnectionSecrets(orgId, env, { rootHome: home });
     expect(
       resolveOrgConnectionProviderEnv(orgId, env, { rootHome: home }).CLAWQL_GITHUB_TOKEN
     ).toBe(secret);
@@ -205,11 +222,14 @@ describe("apply-connection-secrets / org resolver", () => {
       JSON.stringify({ version: 1, secrets: {} })
     );
     writeFileSync(join(orgHome, "vault", "connection-secrets.generation"), "2\n");
-    writeFileSync(
+    await bumpConnectionSecretsGenerationAsync(orgHome, env);
+    await seedState(
       join(orgHome, "Connections", "accounts.json"),
-      JSON.stringify({ version: 1, accounts: [] })
+      { version: 1, accounts: [] },
+      { CLAWQL_HOME: home }
     );
 
+    await prefetchOrgConnectionSecrets(orgId, env, { rootHome: home });
     expect(
       resolveOrgConnectionProviderEnv(orgId, env, { rootHome: home }).CLAWQL_GITHUB_TOKEN
     ).toBeUndefined();

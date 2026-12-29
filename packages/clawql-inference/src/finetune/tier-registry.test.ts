@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readJsonObjectFile } from "clawql-core";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { mergeTierMap, registerModelToTier, loadTierMapOverrides } from "./tier-registry.js";
@@ -14,7 +15,7 @@ describe("tier-registry", () => {
       expect(tierMap.frugal).toBe("ollama/phi4-custom");
       const loaded = await loadTierMapOverrides(env);
       expect(loaded.frugal).toBe("ollama/phi4-custom");
-      const raw = await readFile(path, "utf8");
+      const raw = JSON.stringify(await readJsonObjectFile(path, env));
       expect(raw).toContain("phi4-custom");
     } finally {
       await rm(dir, { recursive: true, force: true });

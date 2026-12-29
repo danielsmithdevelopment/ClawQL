@@ -17,6 +17,7 @@ import {
   type AtrClaims,
   type GatewayAuthConfig,
 } from "clawql-auth";
+import { billingRulesEnabled } from "./config.js";
 import { CREDITS_TRANSFER_CONFIRM_TOOL, CREDITS_TRANSFER_STAGE_TOOL } from "./credits-service.js";
 import { renderCreditsHateoasPage, wantsHtml } from "./hateoas-html.js";
 
@@ -136,6 +137,37 @@ function escapeLite(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
+const ACTING_AS = [
+  "tenant",
+  "tenantId",
+  "actorTenantId",
+  "from",
+  "fromTenantId",
+  "payerTenantId",
+] as const;
+
+/**
+ * These pages name the company and the person in the request. A key that belongs to a
+ * company may name only that company and its own holder. Returns the first name that is
+ * someone else's. A key with no company is the self-hosted operator's and may name anyone.
+ */
+export function creditsRequestActsForAnother(claims: AtrClaims, req: Request): string | null {
+  const orgId = claims.orgId?.trim();
+  if (!orgId) return null;
+  const self = new Set([orgId, claims.sub, claims.tenantId?.trim()].filter(Boolean));
+  const sent = [req.query, req.body].filter(
+    (part): part is Record<string, unknown> => Boolean(part) && typeof part === "object"
+  );
+  for (const part of sent) {
+    if (part.orgId !== undefined && part.orgId !== orgId) return "orgId";
+    const other = ACTING_AS.find(
+      (key) => part[key] !== undefined && !self.has(part[key] as string)
+    );
+    if (other) return other;
+  }
+  return null;
+}
+
 export type CreditsAuthenticatedRequest = Request & { clawqlClaims?: AtrClaims };
 
 /**
@@ -150,6 +182,11 @@ export function createCreditsHateoasAuthMiddleware(
   return (req: Request, res: Response, next: NextFunction): void => {
     void (async () => {
       try {
+        // Hosted customers use the console, which checks the person and the company.
+        if (Effect.runSync(billingRulesEnabled(env))) {
+          res.status(404).json({ error: "Not found" });
+          return;
+        }
         if (!isCreditsHateoasAuthRequired(env)) {
           next();
           return;
@@ -185,6 +222,11 @@ export function createCreditsHateoasAuthMiddleware(
           return;
         }
         const claims = exit.value;
+        const other = creditsRequestActsForAnother(claims, req);
+        if (other) {
+          sendAuthFailure(req, res, 403, "Not allowed", `${other} does not belong to this key`);
+          return;
+        }
 
         const tool = creditsHateoasHighImpactTool(req.method, rel);
         if (tool) {

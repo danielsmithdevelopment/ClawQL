@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../paths.mjs";
+import { tool } from "../matrix-lib.mjs";
 /** Second pass: model id, taint recall, C19 edit, WORM. No API keys printed. */
 import { mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const GW = "http://127.0.0.1:18080";
 const INF = "http://127.0.0.1:18085";
 const FRONT = "http://127.0.0.1:18082";
@@ -159,14 +159,14 @@ async function main() {
     body: memText.slice(0, 4000),
   });
 
-  const worm = spawnSync("docker", [
+  const worm = tool("docker", [
     "exec", "clawql-staging-postgres",
     "psql", "-U", "clawql_worm_app", "-d", "clawql_staging", "-c",
     "\\d worm_entries",
   ], { encoding: "utf8" });
   evid("GW", "GW-10", "worm-schema.txt", `${worm.stdout}\n${worm.stderr}`);
 
-  const wormRows = spawnSync("docker", [
+  const wormRows = tool("docker", [
     "exec", "clawql-staging-postgres",
     "psql", "-U", "clawql_worm_app", "-d", "clawql_staging", "-At", "-c",
     "select seq || '|' || coalesce(payload::text,'') from worm_entries order by seq desc limit 25;",

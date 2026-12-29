@@ -20,6 +20,7 @@ import {
   EmailAbuseError,
 } from "clawql-auth";
 import { name, UserId } from "clawql-gdp";
+import { trustedClientIpFromHeaders } from "clawql-core";
 import { runPaymentsEffect } from "../runtime/payments-effect-runtime.js";
 import { isClawqlPlanId } from "../plans/tiers.js";
 import { customerMayChoosePlan } from "../plans/stripe-prices.js";
@@ -130,40 +131,6 @@ function parsePositiveLimit(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-/**
- * Derive client IP only from the operator-configured `CLAWQL_CLIENT_IP_SOURCE`
- * (same contract as managed console rate-limit: never trust spoofed headers by default).
- */
-function trustedClientIpFromExpressReq(req: Request, env: NodeJS.ProcessEnv): string | null {
-  const source = env.CLAWQL_CLIENT_IP_SOURCE?.trim().toLowerCase() ?? "none";
-  if (!source || source === "none") return null;
-  if (source === "cloudflare") {
-    const cf = req.header("cf-connecting-ip")?.trim();
-    return cf ? cf.slice(0, 128) : null;
-  }
-  if (source === "vercel") {
-    const v = req.header("x-vercel-forwarded-for")?.split(",")[0]?.trim();
-    return v ? v.slice(0, 128) : null;
-  }
-  if (source === "real-ip") {
-    const r = req.header("x-real-ip")?.trim();
-    return r ? r.slice(0, 128) : null;
-  }
-  const xffMatch = /^xff:(\d+)$/.exec(source);
-  if (xffMatch) {
-    const trustedCount = Number.parseInt(xffMatch[1]!, 10);
-    const xff = req.header("x-forwarded-for");
-    if (!xff || !Number.isFinite(trustedCount) || trustedCount < 1) return null;
-    const hops = xff
-      .split(",")
-      .map((h) => h.trim())
-      .filter(Boolean);
-    if (hops.length < trustedCount) return null;
-    return hops[hops.length - trustedCount]!.slice(0, 128);
-  }
-  return null;
-}
-
 function enforceCheckoutSignupAbuseGuard(
   req: Request,
   ownerEmail: string,
@@ -172,7 +139,7 @@ function enforceCheckoutSignupAbuseGuard(
   return Effect.gen(function* () {
     yield* assertEmailNotDisposableEffect(ownerEmail, env);
     const windowMs = parsePositiveLimit(env.CLAWQL_SIGNUP_RATE_LIMIT_WINDOW_MS, 60 * 60_000);
-    const ip = trustedClientIpFromExpressReq(req, env);
+    const ip = trustedClientIpFromHeaders((name) => req.header(name), env);
     if (ip) {
       const ipLimit = parsePositiveLimit(env.CLAWQL_SIGNUP_MAX_PER_IP_PER_HOUR, 15);
       yield* consumeAbuseWindowEffect({
@@ -504,7 +471,12 @@ export function attachProvisioningRoutes(
             );
           }
         } else {
-          session = await createStripeCheckoutSession({ ...checkout, env });
+          // Nobody is signed in here, so nobody has shown that they belong to a company.
+          session = await createStripeCheckoutSession({
+            ...checkout,
+            existingOrgId: undefined,
+            env,
+          });
         }
         res.status(201).json(session);
       } catch (err) {

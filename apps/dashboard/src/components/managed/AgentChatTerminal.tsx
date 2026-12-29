@@ -121,7 +121,10 @@ export function AgentChatTerminal({
             readInFlight = false;
           });
       }, 50);
-    })();
+    })().catch((error: unknown) => {
+      if (disposed) return;
+      markClosed(error instanceof Error ? error.message : "The terminal could not start.");
+    });
 
     return () => {
       disposed = true;

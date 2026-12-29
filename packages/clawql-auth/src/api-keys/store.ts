@@ -92,17 +92,21 @@ function parseIssuedApiKeyStore(
   return { version: 1, keys: file.keys };
 }
 
-async function loadIssuedApiKeyStore(path: string): Promise<IssuedApiKeyStoreFile> {
+async function loadIssuedApiKeyStore(
+  path: string,
+  env?: NodeJS.ProcessEnv
+): Promise<IssuedApiKeyStoreFile> {
   issuedApiKeyStoresRead().add(path);
-  return parseIssuedApiKeyStore(await readJsonObjectFile(path), path);
+  return parseIssuedApiKeyStore(await readJsonObjectFile(path, env), path);
 }
 
 /** Effect: load the store. Missing → empty; corrupt → {@link ApiKeyStoreError}. */
 export function loadIssuedApiKeyStoreEffect(
-  path: string
+  path: string,
+  env?: NodeJS.ProcessEnv
 ): Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError> {
   return Effect.tryPromise({
-    try: () => loadIssuedApiKeyStore(path),
+    try: () => loadIssuedApiKeyStore(path, env),
     catch: (cause) =>
       new ApiKeyStoreError({ reason: `Failed to load API key store: ${errMsg(cause)}`, cause }),
   });
@@ -111,10 +115,11 @@ export function loadIssuedApiKeyStoreEffect(
 /** Effect: atomically persist the store (`0o600` on disk; Postgres row when configured). */
 export function saveIssuedApiKeyStoreEffect(
   path: string,
-  store: IssuedApiKeyStoreFile
+  store: IssuedApiKeyStoreFile,
+  env?: NodeJS.ProcessEnv
 ): Effect.Effect<void, ApiKeyStoreError> {
   return Effect.tryPromise({
-    try: () => writeJsonObjectFileAtomic(path, store, { mode: 0o600 }),
+    try: () => writeJsonObjectFileAtomic(path, store, { mode: 0o600, env }),
     catch: (cause) =>
       new ApiKeyStoreError({ reason: `Failed to save API key store: ${errMsg(cause)}`, cause }),
   });
@@ -122,14 +127,19 @@ export function saveIssuedApiKeyStoreEffect(
 
 function mutateIssuedApiKeyStoreEffect(
   path: string,
-  change: (store: IssuedApiKeyStoreFile) => IssuedApiKeyStoreFile
+  change: (store: IssuedApiKeyStoreFile) => IssuedApiKeyStoreFile,
+  env?: NodeJS.ProcessEnv
 ): Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError> {
   return Effect.tryPromise({
     try: async () => {
-      const next = await updateJsonObject(path, (current) => {
-        const store = parseIssuedApiKeyStore(current, path);
-        return change(store) as unknown as Record<string, unknown>;
-      });
+      const next = await updateJsonObject(
+        path,
+        (current) => {
+          const store = parseIssuedApiKeyStore(current, path);
+          return change(store) as unknown as Record<string, unknown>;
+        },
+        env
+      );
       return parseIssuedApiKeyStore(next, path);
     },
     catch: (cause) =>
@@ -146,6 +156,8 @@ export type IssuedApiKeyStoreOptions = {
   eventSink?: AuthEventSink;
   /** Clock for tests. */
   now?: () => Date;
+  /** Environment that selects file or Postgres state. Defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
 };
 
 /**
@@ -166,6 +178,13 @@ export class IssuedApiKeyStore {
     return this.options.path;
   }
 
+  private mutate(
+    change: (store: IssuedApiKeyStoreFile) => IssuedApiKeyStoreFile,
+    env = this.options.env
+  ): Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError> {
+    return mutateIssuedApiKeyStoreEffect(this.options.path, change, env);
+  }
+
   private withLock<A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> {
     return this.lock.withPermits(1)(effect);
   }
@@ -178,7 +197,7 @@ export class IssuedApiKeyStore {
   }
 
   load(): Effect.Effect<IssuedApiKeyStoreFile, ApiKeyStoreError> {
-    return loadIssuedApiKeyStoreEffect(this.options.path);
+    return loadIssuedApiKeyStoreEffect(this.options.path, this.options.env);
   }
 
   findById(id: string): Effect.Effect<IssuedApiKeyRecord | undefined, ApiKeyStoreError> {
@@ -234,12 +253,12 @@ export class IssuedApiKeyStore {
           expiresAt,
         };
 
-        yield* mutateIssuedApiKeyStoreEffect(this.options.path, (store) => ({
+        yield* this.mutate((store) => ({
           version: 1,
           keys: [...store.keys, record],
         }));
 
-        yield* recordIssuedApiKeyOrgEffect(record.id, this.options.path).pipe(
+        yield* recordIssuedApiKeyOrgEffect(record.id, this.options.path, this.options.env).pipe(
           Effect.mapError(
             (cause) =>
               new ApiKeyStoreError({
@@ -283,7 +302,9 @@ export class IssuedApiKeyStore {
         return { ok: false, reason: "bad_format" } as const;
       }
 
-      const loaded = yield* loadIssuedApiKeyStoreEffect(this.options.path).pipe(Effect.result);
+      const loaded = yield* loadIssuedApiKeyStoreEffect(this.options.path, this.options.env).pipe(
+        Effect.result
+      );
       if (loaded._tag === "Failure") {
         yield* this.notify({
           type: "API_KEY_INVALID",
@@ -353,9 +374,11 @@ export class IssuedApiKeyStore {
 
   /** Best-effort `lastUsedAt` update — fire-and-forget from {@link validate}, mutex-serialized. */
   private touchLastUsed(keyId: string): Effect.Effect<void, ApiKeyStoreError> {
+    // Runs after the caller moved on, so keep the environment the key was checked in.
+    const env = { ...(this.options.env ?? process.env) };
     return this.withLock(
       Effect.gen({ self: this }, function* () {
-        yield* mutateIssuedApiKeyStoreEffect(this.options.path, (store) => {
+        yield* this.mutate((store) => {
           const key = store.keys.find((k) => k.id === keyId);
           if (!key) return store;
           return {
@@ -364,7 +387,7 @@ export class IssuedApiKeyStore {
               k.id === keyId ? { ...k, lastUsedAt: this.now().toISOString() } : k
             ),
           };
-        });
+        }, env);
       })
     );
   }
@@ -372,11 +395,11 @@ export class IssuedApiKeyStore {
   revoke(keyId: string): Effect.Effect<IssuedApiKeyRecord | null, ApiKeyStoreError> {
     return this.withLock(
       Effect.gen({ self: this }, function* () {
-        const before = yield* loadIssuedApiKeyStoreEffect(this.options.path);
+        const before = yield* loadIssuedApiKeyStoreEffect(this.options.path, this.options.env);
         const existing = before.keys.find((k) => k.id === keyId);
         if (!existing) return null;
         if (existing.revokedAt) return existing;
-        const next = yield* mutateIssuedApiKeyStoreEffect(this.options.path, (current) => {
+        const next = yield* this.mutate((current) => {
           const key = current.keys.find((k) => k.id === keyId);
           if (!key || key.revokedAt) return current;
           const revoked: IssuedApiKeyRecord = { ...key, revokedAt: this.now().toISOString() };
@@ -387,7 +410,7 @@ export class IssuedApiKeyStore {
         });
         const revoked = next.keys.find((k) => k.id === keyId) ?? null;
         if (revoked?.revokedAt && !existing.revokedAt) {
-          yield* forgetIssuedApiKeyOrgEffect(revoked.id).pipe(
+          yield* forgetIssuedApiKeyOrgEffect(revoked.id, this.options.env).pipe(
             Effect.mapError(
               (cause) =>
                 new ApiKeyStoreError({
@@ -419,12 +442,12 @@ export class IssuedApiKeyStore {
         const needle = orgId.trim();
         if (!needle) return 0;
         let removed = 0;
-        yield* mutateIssuedApiKeyStoreEffect(this.options.path, (store) => {
+        yield* this.mutate((store) => {
           const keys = store.keys.filter((k) => (k.orgId ?? "").trim() !== needle);
           removed = store.keys.length - keys.length;
           return { version: 1, keys };
         });
-        yield* forgetIssuedApiKeyOrgsByOrgIdEffect(needle).pipe(
+        yield* forgetIssuedApiKeyOrgsByOrgIdEffect(needle, this.options.env).pipe(
           Effect.mapError(
             (cause) =>
               new ApiKeyStoreError({
@@ -459,7 +482,7 @@ export class IssuedApiKeyStore {
   ): Effect.Effect<IssuedApiKeyRecord | null, ApiKeyStoreError> {
     return this.withLock(
       Effect.gen({ self: this }, function* () {
-        const next = yield* mutateIssuedApiKeyStoreEffect(this.options.path, (current) => {
+        const next = yield* this.mutate((current) => {
           const key = current.keys.find((k) => k.id === keyId);
           if (!key || key.revokedAt) return current;
           const provider = aiProvider?.trim() || undefined;

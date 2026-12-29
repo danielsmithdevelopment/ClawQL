@@ -18,6 +18,7 @@ import { getOrg } from "clawql-payments";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { resolveOrgMemoryRootEffect } from "@/lib/managed/live/memory-vault";
+import { resolveOrgMemberAliasesEffect } from "@/lib/managed/org-actor";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
 
@@ -73,8 +74,7 @@ export const changeManagedNoteVisibilityEffect = (input: {
         outcome: `id=${noteId}; visibility=${input.visibility}`,
         tone: "ok",
         noteId,
-        privateOwnerUserId:
-          input.visibility === "private" ? input.session.userId : undefined,
+        privateOwnerUserId: input.visibility === "private" ? input.session.userId : undefined,
         privateItem: input.visibility === "private" ? true : undefined,
         details: {
           noteId,
@@ -153,6 +153,18 @@ async function assertTransferTargetIsMember(input: {
   if (!member) throw new Error("transfer_target_not_member");
 }
 
+/** Delete one note, or throw. The erase reports a failure in its result, not by throwing. */
+async function eraseOrThrow(input: {
+  readonly home: string;
+  readonly path: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const result = await runWithVaultRoot(input.home, () =>
+    executeMemoryEraseCore({ path: input.path, env: input.env })
+  );
+  if (!result.ok) throw new Error(result.error ?? "erase_failed");
+}
+
 export const applyRemovedMemberPrivateItemsEffect = (input: {
   readonly orgId: string;
   readonly memberUserId: string;
@@ -184,13 +196,16 @@ export const applyRemovedMemberPrivateItemsEffect = (input: {
         try: () => assertTransferTargetIsMember({ orgId: input.orgId, transferToUserId: to, env }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
+      // Reading a note compares the sign-in id, so that is the owner to write.
+      const { supabaseUserId } = yield* resolveOrgMemberAliasesEffect(to, env);
+      const newOwner = supabaseUserId ?? to;
       for (const item of items) {
         const raw = yield* Effect.tryPromise({
           try: () => readVaultTextFile(home, item.path),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
         yield* Effect.tryPromise({
-          try: () => writeVaultTextFileAtomic(home, item.path, rewriteOwner(raw, to)),
+          try: () => writeVaultTextFileAtomic(home, item.path, rewriteOwner(raw, newOwner)),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
       }
@@ -198,7 +213,7 @@ export const applyRemovedMemberPrivateItemsEffect = (input: {
     }
     for (const item of items) {
       yield* Effect.tryPromise({
-        try: () => runWithVaultRoot(home, () => executeMemoryEraseCore({ path: item.path })),
+        try: () => eraseOrThrow({ home, path: item.path, env }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
     }
@@ -228,7 +243,7 @@ export const eraseAdminPrivateNoteEffect = (input: {
     });
     if (!path) return yield* Effect.fail(new Error("not_found"));
     yield* Effect.tryPromise({
-      try: () => runWithVaultRoot(home, () => executeMemoryEraseCore({ path })),
+      try: () => eraseOrThrow({ home, path, env }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     yield* appendManagedAuditRuntimeEffect(

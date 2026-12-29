@@ -172,22 +172,14 @@ const POSTGRES_STATE_FILES = new Set([
   "Auth/memory-uploads.json",
   "Auth/memory-erasure.json",
   "Auth/review-evidence.json",
-  "operation-risk.json",
-  "sync.json",
-  "network/network.json",
-  "stripe-prices.clock.json",
-  "ManagedGateway/gateway.json",
-  "Web/audit.meta.json",
   "Payments/x402-gates.json",
   "Payments/usage.json",
-  "Payments/audit.meta.json",
   "Payments/payout-preferences.json",
   "Payments/credits-ledger.json",
   "Payments/agent-accounts.json",
   "Payments/org-team-invites.json",
   "Payments/contacts.json",
   "Payments/directory.json",
-  "Payments/accounting-map.json",
   "Payments/tax-profiles.json",
   "Payments/acp-checkout-sessions.json",
   "Payments/stripe-webhook-events.json",
@@ -206,11 +198,8 @@ const POSTGRES_STATE_FILES = new Set([
   "Inference/virtual-keys.json",
   ".clawql/erasure-deny.json",
   ".clawql/erasure-tombstones.json",
-  ".clawql/sync-local-hash-cache.v1.json",
   "Memory/.clawql/erasure-deny.json",
   "Memory/.clawql/erasure-tombstones.json",
-  "sandbox/config.json",
-  "sandbox/verify-last.json",
   "Dashboard/settings.json",
   "Dashboard/data-policy.json",
   "Dashboard/agent-chat-private-threads.json",
@@ -223,13 +212,13 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/agent-chat-browser-local-handoffs.json",
   "Dashboard/agent-chat-runners.json",
   "Dashboard/runners.json",
+  "Dashboard/mcp-sessions.json",
   "Dashboard/support-impersonation.json",
   "Dashboard/managed-audit-runtime.json",
   "Dashboard/local-inference.json",
   "Dashboard/onboarding-dismissed.json",
   "Dashboard/passkey-recovery.json",
   "Dashboard/webauthn-credentials.json",
-  "Dashboard/chats/index.json",
   "Connections/accounts.json",
   "Connections/registry.json",
   "Connections/secrets-generation.json",
@@ -252,9 +241,7 @@ function stripOrgHomePrefix(rel: string): string {
 
 function matchesAllowlistedPattern(rel: string): boolean {
   if (POSTGRES_STATE_FILES.has(rel)) return true;
-  if (/^sources\/[^/]+\/(spec|introspection|openapi)\.json$/.test(rel)) return true;
   if (/^Payments\/tax-evidence\/[^/]+\/evidence\.json$/.test(rel)) return true;
-  if (/^Dashboard\/chats\/threads\/[^/]+\/meta\.json$/.test(rel)) return true;
   if (/^idp-archive\/[^/]+\/objects\/[^/]+\/meta\.json$/.test(rel)) return true;
   if (/^idp-archive\/[^/]+\/idempotency\/[^/]+\.json$/.test(rel)) return true;
   if (/^agents\/registry\/orgs\/[^/]+\/instances\.json$/.test(rel)) return true;
@@ -278,6 +265,30 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^Payments\/credits-history\/[^/]+\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/credits-transfers\/[^/]+\.json$/.test(rel)) return true;
   return false;
+}
+
+/**
+ * Files that belong to one machine or to its operator, or that sit beside data
+ * that is itself on disk. An earlier `state migrate` copied them to Postgres and
+ * left them read-only although their code only uses the file. The reasons are in
+ * `docs/ops/state-stores-still-on-disk.md`.
+ */
+const FORMERLY_MIGRATED_FILES: readonly RegExp[] = [
+  /^(ManagedGateway\/gateway|network\/network|operation-risk|stripe-prices\.clock|sync)\.json$/,
+  /^sandbox\/(config|verify-last)\.json$/,
+  /^\.clawql\/sync-local-hash-cache\.v1\.json$/,
+  /^(Payments|Web)\/audit\.meta\.json$/,
+  /^Payments\/accounting-map\.json$/,
+  /^sources\/[^/]+\/(spec|introspection|openapi)\.json$/,
+  /^Dashboard\/chats\/(index|threads\/[^/]+\/meta)\.json$/,
+];
+
+/** True when an earlier migration may have left this file read-only by mistake. */
+export function wasWronglyMigratedToPostgres(path: string, home: string): boolean {
+  const rel = relativeStatePathOrNull(path, home);
+  if (!rel) return false;
+  const inOrg = stripOrgHomePrefix(rel);
+  return FORMERLY_MIGRATED_FILES.some((pattern) => pattern.test(rel) || pattern.test(inOrg));
 }
 
 /** Stores that may be copied into `clawql_state`. Everything else stays on disk. */
@@ -2081,6 +2092,8 @@ export async function appendPostgresAuditChainRecord<
   readonly retry?: boolean;
   readonly seal: (prev: PostgresAuditChainTip) => T;
   readonly env?: NodeJS.ProcessEnv;
+  /** Once aborted, nothing is saved, so a caller that gave up gets no late record. */
+  readonly signal?: AbortSignal;
 }): Promise<T> {
   return runStatePromise(async () => {
     const env = input.env ?? process.env;
@@ -2090,6 +2103,7 @@ export async function appendPostgresAuditChainRecord<
       await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [
         `clawql_audit_chain:${JSON.stringify([homeKey, orgId])}`,
       ]);
+      input.signal?.throwIfAborted();
       if (input.retry) {
         const existing = await client.query<{ record: unknown }>(
           `SELECT record FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
@@ -2127,6 +2141,7 @@ export async function appendPostgresAuditChainRecord<
           sealed.writtenAt,
         ]
       );
+      input.signal?.throwIfAborted();
       return sealed;
     });
   });
@@ -2785,7 +2800,7 @@ export function appendPostgresAuditChainRecordEffect<
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<T, StateDatabaseError> {
   return Effect.tryPromise({
-    try: () => appendPostgresAuditChainRecord(input),
+    try: (signal) => appendPostgresAuditChainRecord({ ...input, signal }),
     catch: (cause) =>
       cause instanceof StateDatabaseError ? cause : wrapDbError(cause, "audit-chain-append"),
   });
