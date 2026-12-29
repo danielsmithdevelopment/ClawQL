@@ -953,6 +953,62 @@ export const requestOpenAgentChatPullRequestEffect = (input: {
     return parked;
   });
 
+/** GitHub's own page for opening a pull request from a branch that is already pushed. */
+export function manualPullRequestUrl(input: {
+  readonly repository: string;
+  readonly base: string;
+  readonly branch: string;
+  readonly env: NodeJS.ProcessEnv;
+}): string {
+  const host = input.env.CLAWQL_GITHUB_HOST?.trim() || "github.com";
+  const ref = (name: string) => name.split("/").map(encodeURIComponent).join("/");
+  return `https://${host}/${input.repository}/compare/${ref(input.base)}...${ref(input.branch)}?expand=1`;
+}
+
+/** T42b: with GitHub not connected, the branch is pushed and the person opens the pull request. */
+const recordPushedForManualPullRequestEffect = (input: {
+  readonly session: AgentChatSession;
+  readonly repository: string;
+  readonly base: string;
+  readonly branch: string;
+  readonly orgId: string;
+  readonly actor: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Effect.Effect<AgentChatSession, Error> =>
+  Effect.gen(function* () {
+    const url = manualPullRequestUrl(input);
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.actor,
+        action: "agent_chat.open_pr",
+        outcome: `session=${input.session.id}; pushed ${input.branch}; GitHub is not connected`,
+        tone: "ok",
+        details: { sessionId: input.session.id, branch: input.branch },
+      },
+      input.env
+    ).pipe(Effect.catch(() => Effect.void));
+    return yield* mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const row = sessions.find((item) => item.id === input.session.id) ?? input.session;
+        const noted = appendAgentChatActivity(
+          appendAgentChatMessage(
+            { ...row, status: "done", pendingPermission: null },
+            "system",
+            `Branch "${input.branch}" was pushed. GitHub is not connected, so open the pull request yourself: ${url}`
+          ),
+          "status",
+          "Branch pushed",
+          url,
+          { policyDecision: { outcome: "allowed", ruleId: "agent_chat.open_pr" } }
+        );
+        return { sessions: replaceAgentChatSession(sessions, noted), result: noted };
+      },
+    });
+  });
+
 /**
  * After allow-once on an open_pull_request permission, verify immutable approval
  * fields (including exact commitHash, treeHash, and non-empty files), push that
@@ -1089,6 +1145,18 @@ export const executeOpenAgentChatPullRequestEffect = (input: {
       ) {
         pullRequest = input.session.pullRequest;
       } else {
+        const token = yield* resolveAgentChatGithubTokenEffect({ orgId: input.orgId, env });
+        if (!token) {
+          return yield* recordPushedForManualPullRequestEffect({
+            session: input.session,
+            repository: input.args.repository,
+            base: input.args.base,
+            branch: validatedBranch,
+            orgId: input.orgId,
+            actor: input.actor,
+            env,
+          });
+        }
         pullRequest = yield* Effect.tryPromise({
           try: () =>
             createPullRequestViaGithubApi({

@@ -16,7 +16,11 @@ import {
   type OrgMemberRole,
 } from "clawql-payments";
 import { getOrgUnifiedSpendSummaryEffect } from "clawql-payments";
-import { matchingOrgActorId, resolveManagedOrgActor } from "@/lib/managed/org-actor";
+import {
+  matchingOrgActorId,
+  resolveManagedOrgActor,
+  resolveOrgMemberAliasesEffect,
+} from "@/lib/managed/org-actor";
 import { Effect, Ref } from "effect";
 
 import {
@@ -641,7 +645,7 @@ const clearSupabaseOrgMembershipEffect = (input: {
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
-function memberTenantIdFromPersonId(personId: string): string {
+export function memberTenantIdFromPersonId(personId: string): string {
   const raw = personId.trim();
   if (raw.startsWith("member_")) return raw.slice("member_".length);
   return raw;
@@ -673,6 +677,10 @@ export const changeManagedTeamMemberRoleEffect = (input: {
       try: () => getOrg(input.orgId, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    // Before the change: a failure here must leave the role as it was.
+    const { supabaseUserId } = yield* resolveOrgMemberAliasesEffect(memberTenantId, env).pipe(
+      Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`))
+    );
     const org = yield* changeOrgMemberRoleEffect(
       {
         orgId: input.orgId,
@@ -688,7 +696,7 @@ export const changeManagedTeamMemberRoleEffect = (input: {
     const role = member?.orgRole ?? parseOrgMemberRole(input.role);
 
     yield* bindSupabaseOrgMembershipEffect({
-      userId: memberTenantId,
+      userId: supabaseUserId ?? memberTenantId,
       orgId: input.orgId,
       orgName: input.session.orgName || input.orgId,
       role,
@@ -747,6 +755,12 @@ export const removeManagedTeamMemberEffect = (input: {
       try: () => getOrg(input.orgId, env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
+    // Fail closed BEFORE removing the member if identity aliases cannot be read,
+    // so credentials/runners/sessions under a linked alias can never stay active silently.
+    const { aliases: memberAliases, supabaseUserId } = yield* resolveOrgMemberAliasesEffect(
+      memberTenantId,
+      env
+    ).pipe(Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`)));
     const { applyRemovedMemberPrivateItemsEffect, countMemberPrivateItemsEffect } =
       yield* Effect.promise(() => import("@/lib/managed/live/memory-visibility"));
     const privateItemCount = yield* countMemberPrivateItemsEffect({
@@ -765,7 +779,7 @@ export const removeManagedTeamMemberEffect = (input: {
     const to = memberTenantIdFromPersonId(input.transferToUserId ?? "");
     if (input.privateItems === "transfer") {
       if (!to) return yield* Effect.fail(new Error("transfer_target_required"));
-      if (to === memberTenantId) {
+      if (memberAliases.includes(to)) {
         return yield* Effect.fail(new Error("transfer_target_invalid"));
       }
       const target = current?.members.find((m) => m.memberTenantId === to && m.status === "active");
@@ -786,6 +800,7 @@ export const removeManagedTeamMemberEffect = (input: {
       input.privateItems === "delete" ||
       input.privateItems === "transfer"
     ) {
+      // One pass over every id this member is stored under, including files that are not notes yet.
       yield* applyRemovedMemberPrivateItemsEffect({
         session: input.session,
         orgId: input.orgId,
@@ -803,22 +818,32 @@ export const removeManagedTeamMemberEffect = (input: {
       env,
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
     const store = createIssuedApiKeyStore({ path: keysPath });
-    const offboard = yield* offboardSubjectEffect(store, {
-      orgId: input.orgId,
-      subjectId: memberTenantId,
-    }).pipe(Effect.mapError((e) => new Error(e.reason ?? "key_revoke_failed")));
+    const revokedKeyIdSet = new Set<string>();
+    for (const aliasId of memberAliases) {
+      const res = yield* offboardSubjectEffect(store, {
+        orgId: input.orgId,
+        subjectId: aliasId,
+      }).pipe(Effect.mapError((e) => new Error(e.reason ?? "key_revoke_failed")));
+      for (const id of res.revokedKeyIds) revokedKeyIdSet.add(id);
+    }
+    const offboard = { revokedKeyIds: [...revokedKeyIdSet] };
 
-    const sessions = yield* endAllConsoleSessionsForUserEffect({
-      orgId: input.orgId,
-      userId: memberTenantId,
-      actorLabel: input.session.displayName || input.session.email,
-      env,
-      audit: false,
-    }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
+    let endedSessionCount = 0;
+    for (const aliasId of memberAliases) {
+      const res = yield* endAllConsoleSessionsForUserEffect({
+        orgId: input.orgId,
+        userId: aliasId,
+        actorLabel: input.session.displayName || input.session.email,
+        env,
+        audit: false,
+      }).pipe(Effect.catch(() => Effect.succeed({ ended: 0 })));
+      endedSessionCount += res.ended;
+    }
+    const sessions = { ended: endedSessionCount };
 
     const runnerRevoke: RunnerRevokeResult = yield* revokeRunnersForUserEffect({
       orgId: input.orgId,
-      ownerUserId: memberTenantId,
+      ownerUserIds: memberAliases,
       env,
     }).pipe(
       Effect.map((revoked) => ({ status: "ok" as const, revoked })),
@@ -836,7 +861,7 @@ export const removeManagedTeamMemberEffect = (input: {
 
     // Fail-open for remove after local key/session revoke: surface IdP failures in result + audit.
     const idpSessionRevoke: IdpSessionRevokeResult = yield* clearSupabaseOrgMembershipEffect({
-      userId: memberTenantId,
+      userId: supabaseUserId ?? memberTenantId,
       env,
     }).pipe(
       Effect.catch((cause): Effect.Effect<IdpSessionRevokeResult> => {
@@ -908,6 +933,9 @@ export function assertSessionBillingAdminEffect(input: {
         userIds: actor.aliases,
       })
     ) {
+      if (actor.lookupFailed) {
+        return yield* Effect.fail(new Error("identity_store_unavailable"));
+      }
       return yield* Effect.fail(new Error("not_billing_admin"));
     }
   });

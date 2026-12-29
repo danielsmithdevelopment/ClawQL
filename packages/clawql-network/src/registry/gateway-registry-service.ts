@@ -3,9 +3,9 @@
  * Persistence: $CLAWQL_HOME/network/registry/orgs/<orgId>/gateways.json
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Context, Effect, Layer } from "effect";
+import { readJsonObjectFile, shouldUsePostgresJsonState, updateJsonObject } from "clawql-core";
 import { defaultClawqlHome, networkRoot } from "../internal/paths.js";
 import {
   GATEWAY_DEGRADED_AFTER_MISSED,
@@ -48,28 +48,55 @@ export const statusFromLastSeen = (
 
 const emptyFile = (): GatewayRegistryFile => ({ version: 1, gateways: {} });
 
-const loadFile = (path: string): Effect.Effect<GatewayRegistryFile> =>
-  Effect.tryPromise({
-    try: async () => {
-      const raw = await readFile(path, "utf8");
-      const parsed = JSON.parse(raw) as GatewayRegistryFile;
-      if (!parsed || typeof parsed !== "object" || !parsed.gateways) return emptyFile();
-      return { version: 1 as const, gateways: parsed.gateways };
-    },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-  }).pipe(Effect.catch(() => Effect.succeed(emptyFile())));
+/** Selects files or Postgres for the home this registry was opened with. */
+const stateEnv = (home?: string): NodeJS.ProcessEnv => ({
+  ...process.env,
+  CLAWQL_HOME: home ?? defaultClawqlHome(),
+});
 
-const saveFile = (path: string, file: GatewayRegistryFile): Effect.Effect<void> =>
+const parseFile = (body: Record<string, unknown> | null): GatewayRegistryFile => {
+  const gateways = body?.gateways;
+  return gateways && typeof gateways === "object" && !Array.isArray(gateways)
+    ? { version: 1, gateways: gateways as Record<string, GatewayRecord> }
+    : emptyFile();
+};
+
+/**
+ * A missing or damaged file is an empty registry. A database failure is not: it
+ * would show a company with nothing registered.
+ */
+const loadFile = (path: string, env: NodeJS.ProcessEnv): Effect.Effect<GatewayRegistryFile> =>
   Effect.tryPromise({
-    try: async () => {
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-    },
+    try: async () => parseFile(await readJsonObjectFile(path, env)),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-  }).pipe(Effect.catch(() => Effect.void));
+  }).pipe(
+    Effect.catch((cause) =>
+      shouldUsePostgresJsonState(path, env) ? Effect.die(cause) : Effect.succeed(emptyFile())
+    )
+  );
+
+/**
+ * One atomic change, so two servers keep each other's entries. As before, a file
+ * that cannot be written is only logged. A database failure reaches the caller.
+ */
+const changeFile = (
+  path: string,
+  env: NodeJS.ProcessEnv,
+  change: (file: GatewayRegistryFile) => GatewayRegistryFile
+): Effect.Effect<void> =>
+  Effect.tryPromise({
+    try: () => updateJsonObject(path, (current) => ({ ...change(parseFile(current)) }), env),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  }).pipe(
+    Effect.asVoid,
+    Effect.catch((cause) =>
+      shouldUsePostgresJsonState(path, env)
+        ? Effect.die(cause)
+        : Effect.sync(() =>
+            console.error(`[clawql-network] could not save the gateway registry: ${cause.message}`)
+          )
+    )
+  );
 
 const refreshStatuses = (file: GatewayRegistryFile, nowMs: number): GatewayRegistryFile => {
   const gateways: Record<string, GatewayRecord> = {};
@@ -90,7 +117,6 @@ export const gatewayRegistryLiveLayer = (home?: string): Layer.Layer<GatewayRegi
         }
         const path = gatewayRegistryPath(orgId, home);
         const now = new Date().toISOString();
-        const file = yield* loadFile(path);
         const record: GatewayRecord = {
           gatewayId,
           orgId,
@@ -101,18 +127,18 @@ export const gatewayRegistryLiveLayer = (home?: string): Layer.Layer<GatewayRegi
           lastSeen: now,
           status: "healthy",
         };
-        const next: GatewayRegistryFile = {
+        yield* changeFile(path, stateEnv(home), (file) => ({
           version: 1,
           gateways: { ...file.gateways, [gatewayId]: record },
-        };
-        yield* saveFile(path, next);
+        }));
         return record;
       }),
 
     heartbeat: (gatewayId, orgId) =>
       Effect.gen(function* () {
         const path = gatewayRegistryPath(orgId.trim(), home);
-        const file = yield* loadFile(path);
+        const env = stateEnv(home);
+        const file = yield* loadFile(path, env);
         const existing = file.gateways[gatewayId.trim()];
         if (!existing) return null;
         const now = new Date().toISOString();
@@ -121,20 +147,21 @@ export const gatewayRegistryLiveLayer = (home?: string): Layer.Layer<GatewayRegi
           lastSeen: now,
           status: "healthy",
         };
-        yield* saveFile(path, {
+        yield* changeFile(path, env, (current) => ({
           version: 1,
-          gateways: { ...file.gateways, [record.gatewayId]: record },
-        });
+          gateways: { ...current.gateways, [record.gatewayId]: record },
+        }));
         return record;
       }),
 
     listMeshPeers: (orgId) =>
       Effect.gen(function* () {
         const path = gatewayRegistryPath(orgId.trim(), home);
-        const file = yield* loadFile(path);
+        const env = stateEnv(home);
+        const file = yield* loadFile(path, env);
         const refreshed = refreshStatuses(file, Date.now());
         if (JSON.stringify(refreshed) !== JSON.stringify(file)) {
-          yield* saveFile(path, refreshed);
+          yield* changeFile(path, env, (current) => refreshStatuses(current, Date.now()));
         }
         return Object.values(refreshed.gateways).sort((a, b) =>
           a.gatewayId.localeCompare(b.gatewayId)

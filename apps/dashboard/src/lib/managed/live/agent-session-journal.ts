@@ -676,7 +676,9 @@ function normalizeTurnSources(raw: unknown): TurnSource[] | undefined {
       notePath: row.notePath.trim(),
       title: typeof row.title === "string" ? row.title : "",
       page: typeof row.page === "number" && Number.isFinite(row.page) ? row.page : null,
-      ...(typeof row.location === "string" && row.location ? { location: row.location } : {}),
+      ...(typeof row.location === "string" && row.location.trim()
+        ? { location: row.location.trim() }
+        : {}),
       snippet: typeof row.snippet === "string" ? row.snippet : "",
       ...(row.fromScan === true ? { fromScan: true } : {}),
     });

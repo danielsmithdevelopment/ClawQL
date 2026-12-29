@@ -177,6 +177,21 @@ const activeControllers = new Map<string, AbortController>();
 const activeDrains = new Map<string, Promise<void>>();
 const drainAgain = new Set<string>();
 
+function activeControllerKey(orgId: string, jobId: string): string {
+  return `${orgId.trim()}:${jobId.trim()}`;
+}
+
+function canMutateDocumentJob(
+  job: Pick<DocumentConversionJob, "visibility" | "uploaderUserId">,
+  requesterUserId: string,
+  isAdmin: boolean
+): boolean {
+  if (job.visibility === "private") {
+    return job.uploaderUserId === requesterUserId;
+  }
+  return isAdmin || job.uploaderUserId === requesterUserId;
+}
+
 function isPostgresJobsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(stateDatabaseUrl(env));
 }
@@ -944,7 +959,8 @@ export const processNextDocumentJobEffect = (
     if (!claimed) return null;
 
     const controller = new AbortController();
-    activeControllers.set(claimed.id, controller);
+    const ctrlKey = activeControllerKey(input.orgId, claimed.id);
+    activeControllers.set(ctrlKey, controller);
 
     // Renew lease periodically while reading so long OCR/Office jobs never get stolen mid-flight.
     const renewTimer = setInterval(
@@ -1306,7 +1322,7 @@ export const processNextDocumentJobEffect = (
       return finalJob ?? claimed;
     } finally {
       clearInterval(renewTimer);
-      activeControllers.delete(claimed.id);
+      activeControllers.delete(ctrlKey);
     }
   });
 
@@ -1319,8 +1335,6 @@ export const cancelDocumentJobEffect = (input: {
 }): Effect.Effect<DocumentConversionJob | null, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const controller = activeControllers.get(input.jobId);
-    if (controller) controller.abort();
 
     let allowed = false;
     let existingNotePath: string | null = null;
@@ -1333,7 +1347,7 @@ export const cancelDocumentJobEffect = (input: {
       env,
       change: (target) => {
         if (!target) return null;
-        if (!input.isAdmin && target.uploaderUserId !== input.requesterUserId) {
+        if (!canMutateDocumentJob(target, input.requesterUserId, Boolean(input.isAdmin))) {
           return null;
         }
         allowed = true;
@@ -1358,6 +1372,10 @@ export const cancelDocumentJobEffect = (input: {
     });
 
     if (!allowed || !updated) return null;
+
+    // Abort in-flight worker ONLY after org + ownership/T43 authorization succeeded.
+    const controller = activeControllers.get(activeControllerKey(input.orgId, updated.id));
+    if (controller) controller.abort();
 
     yield* Effect.tryPromise({
       try: () =>
@@ -1423,7 +1441,9 @@ export const retryDocumentJobEffect = (input: {
       env,
       change: (target) => {
         if (!target) return null;
-        if (!input.isAdmin && target.uploaderUserId !== input.requesterUserId) return null;
+        if (!canMutateDocumentJob(target, input.requesterUserId, Boolean(input.isAdmin))) {
+          return null;
+        }
         if (target.status !== "failed" || !target.stagingRelPath) return null;
         ok = true;
         const now = new Date().toISOString();
@@ -1535,7 +1555,7 @@ export const deleteDocumentJobRecordsEffect = (input: {
 
     if (isPostgresJobsEnabled(env)) {
       for (const job of matched) {
-        const ctrl = activeControllers.get(job.id);
+        const ctrl = activeControllers.get(activeControllerKey(input.orgId, job.id));
         if (ctrl) ctrl.abort();
         yield* Effect.tryPromise({
           try: () => deletePostgresDocumentJob({ orgId: input.orgId, jobId: job.id, env }),
@@ -1566,7 +1586,7 @@ export const deleteDocumentJobRecordsEffect = (input: {
 
     const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
     for (const job of matched) {
-      const ctrl = activeControllers.get(job.id);
+      const ctrl = activeControllers.get(activeControllerKey(input.orgId, job.id));
       if (ctrl) ctrl.abort();
       yield* Effect.tryPromise({
         try: () => rm(join(dir, `${safeJobId(job.id)}.json`), { force: true }),

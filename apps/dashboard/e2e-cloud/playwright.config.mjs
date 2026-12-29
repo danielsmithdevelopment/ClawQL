@@ -60,6 +60,8 @@ export default defineConfig({
     {
       name: 'nightly',
       testMatch: /nightly\/.*\.spec\.ts/,
+      // The first request for a page or route compiles it on the dev server.
+      expect: { timeout: 45_000 },
       use: { ...devices['Desktop Chrome'] },
     },
     {

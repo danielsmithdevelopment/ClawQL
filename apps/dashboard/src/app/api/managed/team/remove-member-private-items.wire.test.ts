@@ -2,10 +2,12 @@
  * DEL-16: removing a person who has private notes and private documents.
  * Every step goes through the console routes with real sign-in and roles.
  */
-import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import { IdentityStoreService, identityStoreLiveLayer } from "clawql-auth";
 import { getOrg } from "clawql-payments";
+import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
@@ -239,5 +241,187 @@ describe("removing a member who has private notes and documents (DEL-16)", () =>
     expect(res.status, await res.clone().text()).toBe(200);
     expect(await filesHolding(orgHome, "maxwaitingword")).toEqual([]);
     expect(await filesHolding(orgHome, "max-waiting.txt")).toEqual([]);
+  }, 40_000);
+
+  const NOTE_ALIAS_WORD = "maxtwoidnoteword";
+  const UPLOAD_ALIAS_WORD = "maxtwoiduploadword";
+  const NOTE_ALIAS_NAME = "max-alias-note.md";
+  const UPLOAD_ALIAS_NAME = "max-alias-waiting.txt";
+
+  async function storeMaxUnderTwoIds(): Promise<{
+    readonly firstId: string;
+    readonly secondId: string;
+  }> {
+    return Effect.runPromise(
+      Effect.gen(function* () {
+        const ids = yield* IdentityStoreService;
+        const created = yield* ids.getOrCreateFromLinkedIdentity({
+          provider: "supabase",
+          subject: max.userId,
+          email: max.email,
+        });
+        yield* ids.recordOrgId({ userId: created.userId, orgId: ORG });
+        const recipient = yield* ids.getOrCreateFromLinkedIdentity({
+          provider: "supabase",
+          subject: bea.userId,
+          email: bea.email,
+        });
+        yield* ids.recordOrgId({ userId: recipient.userId, orgId: ORG });
+        return { firstId: max.userId, secondId: created.userId };
+      }).pipe(Effect.provide(identityStoreLiveLayer(process.env)))
+    );
+  }
+
+  async function plantTwoIdPrivateItems(ids: {
+    readonly firstId: string;
+    readonly secondId: string;
+  }): Promise<void> {
+    const orgHome = join(world.home, "orgs", ORG);
+    await mkdir(join(orgHome, "Memory"), { recursive: true });
+    await writeFile(
+      join(orgHome, "Memory", NOTE_ALIAS_NAME),
+      `---\ntitle: "Alias note"\nownerUserId: ${JSON.stringify(ids.firstId)}\nvisibility: "private"\n---\n# Alias note\n\n${NOTE_ALIAS_WORD}\n`,
+      "utf8"
+    );
+
+    const { enqueueDocumentConversionJobEffect } = await import("@/lib/managed/live/document-jobs");
+    await Effect.runPromise(
+      enqueueDocumentConversionJobEffect({
+        session: {
+          mode: "supabase",
+          userId: ids.secondId,
+          email: max.email,
+          displayName: max.name,
+          role: "Member",
+          initials: "M",
+          orgId: ORG,
+          orgName: ORG,
+          planLabel: "Team plan",
+        },
+        filename: UPLOAD_ALIAS_NAME,
+        bytes: new TextEncoder().encode(`waiting upload ${UPLOAD_ALIAS_WORD}`),
+        contentType: "text/plain",
+        visibility: "private",
+        env: process.env,
+      })
+    );
+
+    const uploadsPath = join(orgHome, "Auth", "memory-uploads.json");
+    await mkdir(join(orgHome, "Auth"), { recursive: true });
+    let store: { version: number; uploads: unknown[]; updatedAt?: string } = {
+      version: 1,
+      uploads: [],
+    };
+    try {
+      store = JSON.parse(await readFile(uploadsPath, "utf8")) as typeof store;
+    } catch {
+      // The org may not have an uploads file until the first finished note.
+    }
+    store.uploads.push({
+      id: "upl_alias_waiting",
+      file: UPLOAD_ALIAS_NAME,
+      meta: "waiting",
+      addedBy: max.name,
+      uploaderUserId: ids.secondId,
+      pipeline: "memory",
+      added: new Date().toISOString(),
+      status: "waiting",
+      tone: "neutral",
+      source: "people",
+      notePath: "Memory/uploads/max-alias-waiting.md",
+      labels: [],
+      sizeBytes: 32,
+      contentType: "text/plain",
+      visibility: "private",
+    });
+    await writeFile(uploadsPath, `${JSON.stringify({ ...store, version: 1 }, null, 2)}\n`, "utf8");
+  }
+
+  async function privateStoresHolding(text: string): Promise<string[]> {
+    const orgHome = join(world.home, "orgs", ORG);
+    const hits: string[] = [];
+    for (const rel of ["Memory", "Documents", "Auth/document-jobs"]) {
+      hits.push(...(await filesHolding(join(orgHome, rel), text)));
+    }
+    const uploadsPath = join(orgHome, "Auth", "memory-uploads.json");
+    const uploads = await readFile(uploadsPath, "utf8").catch(() => "");
+    if (uploads.includes(text)) hits.push(uploadsPath);
+    return hits;
+  }
+
+  it("deletes a two-id member's private note and unfinished upload, leaving nothing behind", async () => {
+    const ids = await storeMaxUnderTwoIds();
+    await plantTwoIdPrivateItems(ids);
+    const orgHome = join(world.home, "orgs", ORG);
+    expect(await filesHolding(orgHome, NOTE_ALIAS_WORD)).not.toEqual([]);
+    expect(await filesHolding(orgHome, UPLOAD_ALIAS_WORD)).not.toEqual([]);
+
+    const asked = await removeMax({});
+    expect(asked.status).toBe(400);
+    expect(await asked.text()).toContain("private_items_choice_required");
+
+    const res = await removeMax({ privateItems: "delete" });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await activeMembers()).not.toContain(max.userId);
+    for (const text of [
+      NOTE_ALIAS_WORD,
+      UPLOAD_ALIAS_WORD,
+      NOTE_ALIAS_NAME,
+      UPLOAD_ALIAS_NAME,
+      `"uploaderUserId": "${ids.secondId}"`,
+      `"ownerUserId": "${ids.firstId}"`,
+    ]) {
+      expect(await privateStoresHolding(text), text).toEqual([]);
+    }
+  }, 40_000);
+
+  it("transfers a two-id member's private note and unfinished upload to the recipient's resolved id", async () => {
+    const ids = await storeMaxUnderTwoIds();
+    await plantTwoIdPrivateItems(ids);
+
+    const res = await removeMax({
+      privateItems: "transfer",
+      transferToUserId: `member_${bea.userId}`,
+    });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await activeMembers()).not.toContain(max.userId);
+
+    const orgHome = join(world.home, "orgs", ORG);
+    const note = await readFile(join(orgHome, "Memory", NOTE_ALIAS_NAME), "utf8");
+    expect(note).toContain(`ownerUserId: ${JSON.stringify(bea.userId)}`);
+    expect(note).not.toContain(ids.firstId);
+    expect(note).not.toContain(ids.secondId);
+
+    const jobsDir = join(orgHome, "Auth", "document-jobs");
+    const jobFiles = (await readdir(jobsDir).catch(() => [])).filter((name) =>
+      name.endsWith(".json")
+    );
+    expect(jobFiles.length).toBeGreaterThan(0);
+    for (const name of jobFiles) {
+      const job = JSON.parse(await readFile(join(jobsDir, name), "utf8")) as {
+        uploaderUserId?: string;
+        filename?: string;
+      };
+      if (job.filename === UPLOAD_ALIAS_NAME) {
+        expect(job.uploaderUserId).toBe(bea.userId);
+      }
+      expect(job.uploaderUserId).not.toBe(ids.firstId);
+      expect(job.uploaderUserId).not.toBe(ids.secondId);
+    }
+
+    const uploads = JSON.parse(
+      await readFile(join(orgHome, "Auth", "memory-uploads.json"), "utf8")
+    ) as {
+      uploads: { file: string; uploaderUserId: string; visibility?: string }[];
+    };
+    const waiting = uploads.uploads.find((row) => row.file === UPLOAD_ALIAS_NAME);
+    expect(waiting?.uploaderUserId).toBe(bea.userId);
+    expect(waiting?.visibility).toBe("private");
+
+    expect(await searchFor(ana, NOTE_ALIAS_WORD)).toEqual([]);
+    expect(await searchFor(bea, NOTE_ALIAS_WORD)).toEqual([`Memory/${NOTE_ALIAS_NAME}`]);
+    expect(await privateStoresHolding(`"uploaderUserId": "${ids.secondId}"`)).toEqual([]);
+    expect(await privateStoresHolding(`"ownerUserId": "${ids.firstId}"`)).toEqual([]);
+    expect(await privateStoresHolding(`"uploaderUserId": "${ids.firstId}"`)).toEqual([]);
   }, 40_000);
 });

@@ -636,6 +636,7 @@ export const eraseManagedMemorySubjectEffect = (input: {
                   path: notePath,
                   originalRelPath,
                   correlationId: jobId,
+                  env,
                   isDocumentOriginalStillInUse: async (originalRel, sha256) => {
                     if (sha256) {
                       const activeJob = await Effect.runPromise(

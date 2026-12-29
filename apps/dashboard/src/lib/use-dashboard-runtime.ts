@@ -24,8 +24,8 @@ export function useDashboardRuntime(): DashboardRuntime | null {
   useEffect(() => {
     let cancelled = false;
     fetch("/api/runtime/dashboard")
-      .then((r) => r.json())
-      .then((body: DashboardRuntime) => {
+      .then((r) => (r.ok ? (r.json() as Promise<DashboardRuntime>) : null))
+      .then((body) => {
         if (!cancelled) setRuntime(body);
       })
       .catch(() => {

@@ -12,7 +12,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import type { ManagedAgentChatSession } from "@/lib/managed/client";
+import type { ManagedAgentChatSession, ManagedPairedComputer } from "@/lib/managed/client";
 import { cn } from "@/lib/utils";
 
 import { useAgentChatPageModel } from "./model";
@@ -26,6 +26,43 @@ import {
   sessionLabel,
   statusLabel,
 } from "./widgets";
+
+const BOARD_STATUS_ORDER: readonly ManagedAgentChatSession["status"][] = [
+  "waiting_approval",
+  "working",
+  "blocked",
+  "idle",
+  "done",
+];
+
+/** A thread's project is its repository, or the project folder on the paired computer. */
+function boardProjectName(
+  session: ManagedAgentChatSession,
+  computers: readonly ManagedPairedComputer[]
+): string {
+  if (session.repository?.fullName) return session.repository.fullName;
+  const projects = computers.find((row) => row.id === session.runnerId)?.capabilities?.projects;
+  return projects?.find((row) => row.id === session.projectId)?.name ?? "No project";
+}
+
+function boardGroups(
+  sessions: readonly ManagedAgentChatSession[],
+  computers: readonly ManagedPairedComputer[]
+) {
+  const projects = new Map<string, ManagedAgentChatSession[]>();
+  for (const session of sessions) {
+    const name = boardProjectName(session, computers);
+    projects.set(name, [...(projects.get(name) ?? []), session]);
+  }
+  return [...projects].map(([name, rows]) => ({
+    name,
+    count: rows.length,
+    statuses: BOARD_STATUS_ORDER.map((status) => ({
+      status,
+      rows: rows.filter((session) => session.status === status),
+    })).filter((group) => group.rows.length > 0),
+  }));
+}
 
 export function AgentChatThreadList() {
   const {
@@ -136,6 +173,7 @@ export function AgentChatThreadList() {
     needsRepository,
     repositoryReady,
     threadLocked,
+    computers,
     onRequestPullRequest,
   } = useAgentChatPageModel();
   return (
@@ -201,46 +239,58 @@ export function AgentChatThreadList() {
         data-testid="agent-chat-thread-scroll"
       >
         {boardOpen ? (
-          <div className="flex flex-col gap-2 pt-1" data-testid="agent-chat-board">
-            {Object.entries(
-              sessions.reduce<Record<string, ManagedAgentChatSession[]>>((groups, session) => {
-                const key = session.repository?.fullName ?? "No repository";
-                groups[key] = [...(groups[key] ?? []), session];
-                return groups;
-              }, {})
-            ).map(([repo, rows]) => (
-              <section key={repo}>
-                <h3 className="px-1 text-xs font-medium text-muted-foreground">{repo}</h3>
-                <ul>
-                  {rows.map((session) => (
-                    <li key={session.id}>
-                        <button
-                        type="button"
-                        className="min-h-11 w-full rounded-md px-2 py-2 text-left text-sm hover:bg-muted"
-                        onClick={() => {
-                          setSelectedId(session.id);
-                          setComposingNew(false);
-                          setBoardOpen(false);
-                          setPhoneThreadOpen(true);
-                          setPhoneSurface("chat");
-                        }}
-                      >
-                        <span className="block truncate" title={threadPromptText(session)}>
-                          {threadListTitle(session, sessions)}
-                        </span>
-                        <span className="block truncate text-xs text-muted-foreground">
-                          {session.status}
-                          {session.hostLabel ? ` · ${session.hostLabel}` : ""}
-                          {session.lastCommandResult
-                            ? ` · ${session.lastCommandResult.kind} ${
-                                session.lastCommandResult.passed ? "passed" : "failed"
-                              }`
-                            : ""}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+          <div className="flex flex-col gap-3 pt-1" data-testid="agent-chat-board">
+            <p className="px-1 text-xs text-muted-foreground" data-testid="agent-chat-board-total">
+              {sessions.length} {sessions.length === 1 ? "thread" : "threads"}
+            </p>
+            {boardGroups(sessions, computers).map((project) => (
+              <section key={project.name} data-testid="agent-chat-board-project">
+                <h3 className="px-1 text-xs font-medium">
+                  {project.name} ({project.count})
+                </h3>
+                {project.statuses.map(({ status, rows }) => (
+                  <div key={status} className="mt-1" data-testid="agent-chat-board-status">
+                    <h4 className="px-1 text-xs text-muted-foreground">
+                      {statusLabel(status)} ({rows.length})
+                    </h4>
+                    <ul>
+                      {rows.map((session) => (
+                        <li key={session.id}>
+                          <button
+                            type="button"
+                            className="min-h-11 w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted"
+                            data-testid={`agent-chat-board-thread-${session.id}`}
+                            onClick={() => {
+                              setSelectedId(session.id);
+                              setComposingNew(false);
+                              setBoardOpen(false);
+                              setPhoneThreadOpen(true);
+                              setPhoneSurface("chat");
+                            }}
+                          >
+                            <span className="block truncate" title={threadPromptText(session)}>
+                              {threadListTitle(session, sessions)}
+                            </span>
+                            {session.hostLabel || session.lastCommandResult ? (
+                              <span className="block truncate text-xs text-muted-foreground">
+                                {[
+                                  session.hostLabel,
+                                  session.lastCommandResult
+                                    ? `${session.lastCommandResult.kind} ${
+                                        session.lastCommandResult.passed ? "passed" : "failed"
+                                      }`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </span>
+                            ) : null}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
               </section>
             ))}
           </div>

@@ -276,6 +276,33 @@ function scorePageText(pageText: string, queryTerms: readonly string[]): number 
   return score + matchedTerms * 1.5;
 }
 
+/** Page or slide numbers a question names, such as "page 2", "pages 2 and 3" or "slide 4". */
+function pagesNamedInQuery(query: string): ReadonlySet<number> {
+  const pages = new Set<number>();
+  const named = /\b(?:pages?|slides?|pp?\.)\s*(\d{1,5}(?:\s*(?:,|and|&)\s*\d{1,5})*)\b/gi;
+  for (const match of query.matchAll(named)) {
+    for (const digits of match[1]!.match(/\d+/g) ?? []) pages.add(Number(digits));
+  }
+  return pages;
+}
+
+/** Best match first. A page the question names beats any page that only shares words with it. */
+function rankSections(
+  sections: readonly LocationSection[],
+  query: string,
+  terms: readonly string[]
+): { readonly section: LocationSection; readonly index: number }[] {
+  const named = pagesNamedInQuery(query);
+  return sections
+    .map((section, index) => ({
+      section,
+      index,
+      named: section.page != null && named.has(section.page) ? 1 : 0,
+      score: scorePageText(`${section.label}\n${section.text}`, terms),
+    }))
+    .sort((a, b) => b.named - a.named || b.score - a.score || a.index - b.index);
+}
+
 function snippetAroundMatch(text: string, queryTerms: readonly string[], maxLen = 240): string {
   const clean = stripLocationMarkers(text);
   if (!clean) return "";
@@ -307,16 +334,7 @@ export function findMatchedPageAndSnippet(
   const terms = [...new Set(tokenizeForPageMatch(query))];
   const sections = extractLocationSections(body);
   if (sections.length > 0) {
-    let best = sections[0]!;
-    let bestScore = scorePageText(`${best.label}\n${best.text}`, terms);
-    for (let i = 1; i < sections.length; i++) {
-      const candidate = sections[i]!;
-      const score = scorePageText(`${candidate.label}\n${candidate.text}`, terms);
-      if (score > bestScore) {
-        best = candidate;
-        bestScore = score;
-      }
-    }
+    const best = rankSections(sections, query, terms)[0]!.section;
     return {
       page: best.page,
       location: best.label,
@@ -370,12 +388,7 @@ export function selectBestMatchingPagesForBudget(
     };
   }
 
-  const scored = sections.map((section, index) => ({
-    section,
-    index,
-    score: scorePageText(`${section.label}\n${section.text}`, terms),
-  }));
-  const topScored = [...scored].sort((a, b) => b.score - a.score || a.index - b.index);
+  const topScored = rankSections(sections, query, terms);
   const bestSection = topScored[0]?.section ?? null;
   const bestPage = bestSection?.page ?? null;
   const bestLocation = bestSection?.label ?? null;

@@ -26,6 +26,10 @@ import type { GrpcSourceConfig } from "./native-protocol-env.js";
 import { applyOperationRiskToLoadedOps } from "../risk/operation-risk-service.js";
 import { Effect } from "effect";
 
+/** Marks operations whose address came from a source someone added, not from the bundle. */
+const fromCustomSource = (ops: Operation[]): Operation[] =>
+  ops.map((op) => ({ ...op, customSource: true }));
+
 function mergeOps(base: Operation[], extra: Operation[]): Operation[] {
   if (extra.length === 0) return base;
   const seen = new Set(base.map((o) => o.id));
@@ -179,7 +183,7 @@ async function mergeCustomSourceOperationsImpl(loaded: LoadedSpec): Promise<Load
     const openapiLike = file.sources.filter((s) => s.kind === "openapi" || s.kind === "discovery");
     for (const entry of openapiLike) {
       const ops = await loadOpenApiLikeSource(entry, home);
-      operations = mergeOps(operations, ops);
+      operations = mergeOps(operations, fromCustomSource(ops));
       if (ops.length > 0 && entry.cachePath) {
         try {
           const built = await loadOpenAPIFromAbsolutePath(
@@ -199,7 +203,7 @@ async function mergeCustomSourceOperationsImpl(loaded: LoadedSpec): Promise<Load
     if (gqlConfigs.length) {
       const { loadGraphqlNativeOperationsFromConfigs } = await import("./graphql-native-loader.js");
       const gqlOps = await loadGraphqlNativeOperationsFromConfigs(gqlConfigs);
-      operations = mergeOps(operations, gqlOps);
+      operations = mergeOps(operations, fromCustomSource(gqlOps));
     }
 
     const grpcConfigs = file.sources

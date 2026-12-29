@@ -15,6 +15,7 @@
  */
 import {
   consumePostgresRateLimit,
+  hashInProcessRateLimitKey,
   hashRateLimitBucketKey,
   readPostgresRateLimit,
   resetPostgresRateLimitKey,
@@ -277,7 +278,7 @@ export const consumeAbuseWindowEffect = (
     const limit = Math.max(1, Math.floor(input.limit));
     const windowMs = Math.max(1_000, Math.floor(input.windowMs));
     const maxEntries = parsePositiveInt(env.CLAWQL_ABUSE_MAX_BUCKETS, DEFAULT_MAX_ABUSE_BUCKETS);
-    const fullKey = `${input.scope}:${input.key}`;
+    const fullKey = `${input.scope}:${hashInProcessRateLimitKey(input.key)}`;
     const existing = signupWindows.get(fullKey);
     const cutoff = now - windowMs;
     const recent = existing ? existing.timestamps.filter((t) => t > cutoff) : [];

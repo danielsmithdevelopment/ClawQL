@@ -13,7 +13,7 @@ export type LimitEnforcementInput = {
   requested?: number;
 };
 
-function limitForResource(entitlements: Entitlements, resource: LimitResource): number {
+export function limitForResource(entitlements: Entitlements, resource: LimitResource): number {
   switch (resource) {
     case "inference_calls":
       return entitlements.inferenceCallsPerMonth;
@@ -39,6 +39,10 @@ function usageForResource(usage: MonthlyUsage, resource: LimitResource): number 
   }
 }
 
+export function limitReachedReason(resource: LimitResource, used: number, limit: number): string {
+  return `${resource} limit reached (${used}/${limit} used this month)`;
+}
+
 export function checkEntitlementLimit(input: LimitEnforcementInput): LimitCheckResult {
   const limit = limitForResource(input.entitlements, input.resource);
   if (!Number.isFinite(limit)) {
@@ -53,7 +57,7 @@ export function checkEntitlementLimit(input: LimitEnforcementInput): LimitCheckR
     return {
       allowed: false,
       remaining: 0,
-      reason: `${input.resource} limit reached (${used}/${limit} used this month)`,
+      reason: limitReachedReason(input.resource, used, limit),
     };
   }
 

@@ -20,7 +20,20 @@ import {
 import { mkdir, readFile, unlink, writeFile, access } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Effect } from "effect";
-import { readJsonObjectFile, withWxFileLock, writeJsonObjectFileAtomic } from "clawql-core";
+import {
+  appendErasureDenyRecordEffect,
+  appendErasureTombstoneRecordEffect,
+  clearErasureTombstoneRecordEffect,
+  readErasureDenyRecordsEffect,
+  readErasureTombstoneRecordsEffect,
+  readJsonObjectFile,
+  withWxFileLock,
+  writeJsonObjectFileAtomic,
+  type ErasureDenyEntry,
+  type ErasureDenyFile,
+  type ErasureTombstoneEntry,
+  type ErasureTombstoneFile,
+} from "clawql-core";
 
 export const CRYPTO_SHRED_MARKER = "CLAWQL_ENCRYPTED_V1:";
 export const CLAWQL_META_DIR = ".clawql";
@@ -50,10 +63,6 @@ function pathMapPath(vaultRoot: string): string {
   return join(clawqlMetaDir(vaultRoot), "path-map.json");
 }
 
-function denyListPath(vaultRoot: string): string {
-  return join(clawqlMetaDir(vaultRoot), "erasure-deny.json");
-}
-
 export type PathMapEntry = {
   pathId: string;
   path: string;
@@ -70,18 +79,6 @@ export type PathMapEntry = {
 export type PathMapFile = {
   version: 1;
   entries: PathMapEntry[];
-};
-
-export type ErasureDenyEntry = {
-  contentHash: string;
-  pathId: string;
-  noteId?: string;
-  erasedAt: string;
-};
-
-export type ErasureDenyFile = {
-  version: 1;
-  entries: ErasureDenyEntry[];
 };
 
 export function isEncryptedVaultEnvelope(text: string): boolean {
@@ -169,6 +166,7 @@ export function ensureClawqlMetaGitignoredEffect(vaultRoot: string): Effect.Effe
       existing.endsWith("\n") || existing === ""
         ? `${existing}${line}\n`
         : `${existing}\n${line}\n`;
+    await mkdir(vaultRoot, { recursive: true });
     await writeFile(gi, next, "utf8");
   });
 }
@@ -349,16 +347,6 @@ export async function maybeDecryptVaultRead(
   return Effect.runPromise(maybeDecryptVaultReadEffect(vaultRoot, text, env));
 }
 
-function readJsonFileEffect<T>(path: string, fallback: T): Effect.Effect<T, Error> {
-  return fromPromise(async () => {
-    try {
-      return JSON.parse(await readFile(path, "utf8")) as T;
-    } catch {
-      return fallback;
-    }
-  });
-}
-
 /**
  * Read path-map.json via clawql-core atomic JSON helper.
  * Missing file → empty map. Corrupt / wrong shape / IO errors → throw
@@ -483,31 +471,17 @@ export async function deletePathMapEntry(
   return Effect.runPromise(deletePathMapEntryEffect(vaultRoot, path));
 }
 
+export type { ErasureDenyEntry, ErasureDenyFile, ErasureTombstoneEntry, ErasureTombstoneFile };
+
+/** Record content that must never be exported again. */
 export function appendErasureDenyEffect(
   vaultRoot: string,
-  entry: Omit<ErasureDenyEntry, "erasedAt"> & { erasedAt?: string }
+  entry: Omit<ErasureDenyEntry, "erasedAt"> & { erasedAt?: string },
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<ErasureDenyFile, Error> {
-  return Effect.gen(function* () {
-    yield* fromPromise(() =>
-      mkdir(clawqlMetaDir(vaultRoot), { recursive: true }).then(() => undefined)
-    );
-    yield* ensureClawqlMetaGitignoredEffect(vaultRoot);
-    const file = yield* readJsonFileEffect<ErasureDenyFile>(denyListPath(vaultRoot), {
-      version: 1,
-      entries: [],
-    });
-    const next: ErasureDenyEntry = {
-      contentHash: entry.contentHash,
-      pathId: entry.pathId,
-      noteId: entry.noteId,
-      erasedAt: entry.erasedAt ?? new Date().toISOString(),
-    };
-    file.entries = [...file.entries.filter((e) => e.contentHash !== next.contentHash), next];
-    yield* fromPromise(() =>
-      writeFile(denyListPath(vaultRoot), `${JSON.stringify(file, null, 2)}\n`, "utf8")
-    );
-    return file;
-  });
+  return ensureClawqlMetaGitignoredEffect(vaultRoot).pipe(
+    Effect.andThen(appendErasureDenyRecordEffect(vaultRoot, entry, env))
+  );
 }
 
 /** Promise façade. */
@@ -518,30 +492,11 @@ export async function appendErasureDeny(
   return Effect.runPromise(appendErasureDenyEffect(vaultRoot, entry));
 }
 
-export function loadErasureDenyHashesEffectInner(
-  vaultRoot: string
-): Effect.Effect<ReadonlySet<string>, Error> {
-  return Effect.gen(function* () {
-    const file = yield* readJsonFileEffect<ErasureDenyFile>(denyListPath(vaultRoot), {
-      version: 1,
-      entries: [],
-    });
-    return new Set(file.entries.map((e) => e.contentHash));
-  });
-}
-
-/** Promise façade. */
-export async function loadErasureDenyHashes(vaultRoot: string): Promise<ReadonlySet<string>> {
-  return Effect.runPromise(loadErasureDenyHashesEffectInner(vaultRoot));
-}
-
 export function loadErasureDenyFileEffect(
-  vaultRoot: string
+  vaultRoot: string,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<ErasureDenyFile, Error> {
-  return readJsonFileEffect<ErasureDenyFile>(denyListPath(vaultRoot), {
-    version: 1,
-    entries: [],
-  });
+  return readErasureDenyRecordsEffect(vaultRoot, env);
 }
 
 /** Promise façade. */
@@ -549,55 +504,36 @@ export async function loadErasureDenyFile(vaultRoot: string): Promise<ErasureDen
   return Effect.runPromise(loadErasureDenyFileEffect(vaultRoot));
 }
 
-/** Effect: load deny hashes for a vault (export gate) — soft-fail to empty set. */
-export function loadErasureDenyHashesEffect(vaultRoot: string): Effect.Effect<ReadonlySet<string>> {
-  return loadErasureDenyHashesEffectInner(vaultRoot).pipe(
-    Effect.orElseSucceed(() => new Set<string>())
+/**
+ * Effect: hashes the export gate must drop. Fails when the list cannot be read,
+ * because an empty set would let deleted content out.
+ */
+export function loadErasureDenyHashesEffect(
+  vaultRoot: string,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<ReadonlySet<string>, Error> {
+  return loadErasureDenyFileEffect(vaultRoot, env).pipe(
+    Effect.map((file) => new Set(file.entries.map((entry) => entry.contentHash)))
   );
 }
 
-function tombstoneListPath(vaultRoot: string): string {
-  return join(clawqlMetaDir(vaultRoot), "erasure-tombstones.json");
+/** Promise façade. */
+export async function loadErasureDenyHashes(
+  vaultRoot: string,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<ReadonlySet<string>> {
+  return Effect.runPromise(loadErasureDenyHashesEffect(vaultRoot, env));
 }
-
-export type ErasureTombstoneEntry = {
-  path: string;
-  pathId?: string;
-  contentHash?: string;
-  erasedAt: string;
-};
-
-export type ErasureTombstoneFile = {
-  version: 1;
-  entries: ErasureTombstoneEntry[];
-};
 
 /** Record a vault-relative path so home-sync pull deletes it instead of restoring it (audit 4.07). */
 export function appendErasureTombstoneEffect(
   vaultRoot: string,
-  entry: Omit<ErasureTombstoneEntry, "erasedAt"> & { erasedAt?: string }
+  entry: Omit<ErasureTombstoneEntry, "erasedAt"> & { erasedAt?: string },
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<ErasureTombstoneFile, Error> {
-  return Effect.gen(function* () {
-    yield* fromPromise(() =>
-      mkdir(clawqlMetaDir(vaultRoot), { recursive: true }).then(() => undefined)
-    );
-    yield* ensureClawqlMetaGitignoredEffect(vaultRoot);
-    const file = yield* readJsonFileEffect<ErasureTombstoneFile>(tombstoneListPath(vaultRoot), {
-      version: 1,
-      entries: [],
-    });
-    const next: ErasureTombstoneEntry = {
-      path: entry.path.replace(/\\/g, "/"),
-      pathId: entry.pathId,
-      contentHash: entry.contentHash,
-      erasedAt: entry.erasedAt ?? new Date().toISOString(),
-    };
-    file.entries = [...file.entries.filter((e) => e.path !== next.path), next];
-    yield* fromPromise(() =>
-      writeFile(tombstoneListPath(vaultRoot), `${JSON.stringify(file, null, 2)}\n`, "utf8")
-    );
-    return file;
-  });
+  return ensureClawqlMetaGitignoredEffect(vaultRoot).pipe(
+    Effect.andThen(appendErasureTombstoneRecordEffect(vaultRoot, entry, env))
+  );
 }
 
 export async function appendErasureTombstone(
@@ -607,14 +543,10 @@ export async function appendErasureTombstone(
   return Effect.runPromise(appendErasureTombstoneEffect(vaultRoot, entry));
 }
 
+/** Paths sync must not bring back. Fails when the list cannot be read. */
 export async function loadErasureTombstonePaths(vaultRoot: string): Promise<ReadonlySet<string>> {
-  try {
-    const raw = await readFile(tombstoneListPath(vaultRoot), "utf8");
-    const parsed = JSON.parse(raw) as ErasureTombstoneFile;
-    return new Set((parsed.entries ?? []).map((e) => e.path.replace(/\\/g, "/")));
-  } catch {
-    return new Set();
-  }
+  const file = await Effect.runPromise(readErasureTombstoneRecordsEffect(vaultRoot));
+  return new Set(file.entries.map((entry) => entry.path.replace(/\\/g, "/")));
 }
 
 /** Audit V2: drop a path tombstone so a reused note name can sync again. */
@@ -622,19 +554,7 @@ export function clearErasureTombstonePathEffect(
   vaultRoot: string,
   path: string
 ): Effect.Effect<void, Error> {
-  return Effect.gen(function* () {
-    const norm = path.replace(/\\/g, "/");
-    const file = yield* readJsonFileEffect<ErasureTombstoneFile>(tombstoneListPath(vaultRoot), {
-      version: 1,
-      entries: [],
-    });
-    const next = (file.entries ?? []).filter((e) => e.path.replace(/\\/g, "/") !== norm);
-    if (next.length === (file.entries ?? []).length) return;
-    file.entries = next;
-    yield* fromPromise(() =>
-      writeFile(tombstoneListPath(vaultRoot), `${JSON.stringify(file, null, 2)}\n`, "utf8")
-    );
-  });
+  return clearErasureTombstoneRecordEffect(vaultRoot, path);
 }
 
 export async function clearErasureTombstonePath(vaultRoot: string, path: string): Promise<void> {

@@ -70,7 +70,8 @@ describe("ops parity gateway/automations/audit/settings/memory erase", () => {
       })
     );
     const listed = await Effect.runPromise(listPushDevicesEffect(FIXTURE_SESSION));
-    expect(listed.some((d) => d.token.includes("ops-parity"))).toBe(true);
+    expect(listed.some((d) => d.label === "Ops parity phone")).toBe(true);
+    expect(JSON.stringify(listed)).not.toContain("ExponentPushToken");
     await Effect.runPromise(clearPushDevicesEffect(FIXTURE_SESSION));
     const after = await Effect.runPromise(listPushDevicesEffect(FIXTURE_SESSION));
     expect(after).toHaveLength(0);

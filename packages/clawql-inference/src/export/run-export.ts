@@ -8,6 +8,7 @@ import { formatExportLine } from "./format.js";
 import { buildDatasetManifest, buildSampleLines } from "./manifest.js";
 import { writePortalBundle } from "./portal-bundle.js";
 import { gatewayRedactionEnabled } from "clawql-api";
+import { readAllOrgErasureDenyHashesEffect } from "clawql-core";
 import { resolvePiiScrubMode, scrubExportLineEffect } from "./pii.js";
 import type { ExportFilter, ExportFormat, RunExportResult } from "./types.js";
 
@@ -71,19 +72,38 @@ function loadOkfLookupEffect(
   });
 }
 
+/**
+ * Hashes of deleted content the export must leave out. Any failure stops the
+ * export: without the list it cannot tell what was deleted.
+ */
 function loadErasureDenyHashesForExportEffect(
   options: RunInferenceExportOptions
-): Effect.Effect<ReadonlySet<string> | undefined> {
+): Effect.Effect<ReadonlySet<string> | undefined, Error> {
   return Effect.gen(function* () {
     if (options.erasedContentHashes) return options.erasedContentHashes;
+    const env = options.env ?? process.env;
+    const { isMemoryMultiTenantMode } = yield* fromPromise(
+      () => import("clawql-memory/vault/config")
+    );
+    // A hosted gateway's records hold every company's content, and it has no single vault.
+    const everyCompany =
+      isMemoryMultiTenantMode(env) && env.CLAWQL_HOME?.trim()
+        ? yield* readAllOrgErasureDenyHashesEffect(env)
+        : new Set<string>();
     const { resolveVaultPathForExport } = yield* fromPromise(() => import("./okf-vault-join.js"));
-    const vault = resolveVaultPathForExport(options.vaultPath, options.env ?? process.env);
-    if (!vault) return undefined;
-    return yield* fromPromise(async () => {
-      const { loadErasureDenyHashes } = await import("clawql-memory/crypto/shred");
-      return loadErasureDenyHashes(vault);
-    }).pipe(Effect.orElseSucceed(() => undefined));
-  }).pipe(Effect.orElseSucceed(() => undefined));
+    const vault = resolveVaultPathForExport(options.vaultPath, env);
+    if (!vault) return everyCompany;
+    const { loadErasureDenyHashes } = yield* fromPromise(
+      () => import("clawql-memory/crypto/shred")
+    );
+    const own = yield* fromPromise(() => loadErasureDenyHashes(vault, env));
+    return new Set([...everyCompany, ...own]);
+  }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new Error(`export stopped, deleted content is unknown: ${cause.message}`, { cause })
+    )
+  );
 }
 
 export function runInferenceExportEffect(

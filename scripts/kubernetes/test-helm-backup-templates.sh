@@ -152,15 +152,16 @@ assert env_map["CLAWQL_ERASURE_TOMBSTONES_PATH"]["value"] == "/var/lib/clawql-to
 assert env_map["CLAWQL_BACKUP_STATUS_PATH"]["value"] == "/var/lib/clawql-backup-status/last-backup-status.json"
 assert "secretKeyRef" in env_map["CLAWQL_BACKUP_ENCRYPTION_KEY"]["valueFrom"]
 assert "secretKeyRef" in env_map["DATABASE_URL"]["valueFrom"]
-mounts = {m["name"]: m for m in c["volumeMounts"]}
-assert mounts["dashboard-home"]["readOnly"] is True
-assert mounts["erasure-tombstones"]["readOnly"] is True
-assert mounts["backup-status"]["readOnly"] is False
-assert mounts["backup-status"]["mountPath"] == "/var/lib/clawql-backup-status"
-assert mounts["backup-status"]["subPath"] == "backup-status"
+mounts = {m["mountPath"]: m for m in c["volumeMounts"]}
+assert mounts["/app/.clawql"]["name"] == "dashboard-home"
+assert mounts["/app/.clawql"]["readOnly"] is True
+assert mounts["/var/lib/clawql-tombstones"]["name"] == "erasure-tombstones"
+assert mounts["/var/lib/clawql-tombstones"]["readOnly"] is True
+assert mounts["/var/lib/clawql-backup-status"]["name"] == "erasure-tombstones"
+assert mounts["/var/lib/clawql-backup-status"]["readOnly"] is False
+assert mounts["/var/lib/clawql-backup-status"]["subPath"] == "backup-status"
 vols = {v["name"]: v for v in pod_spec["volumes"]}
 assert vols["erasure-tombstones"]["persistentVolumeClaim"]["claimName"] == "clawql-erasure-tombstones"
-assert vols["backup-status"]["persistentVolumeClaim"]["claimName"] == "clawql-erasure-tombstones"
 assert c["securityContext"]["runAsNonRoot"] is True
 assert c["securityContext"]["allowPrivilegeEscalation"] is False
 

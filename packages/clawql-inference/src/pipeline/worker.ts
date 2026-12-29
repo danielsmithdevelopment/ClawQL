@@ -1,10 +1,9 @@
 import { Effect } from "effect";
 import { buildPipelineRunLockKey, tryAcquirePipelineAdvisoryLock } from "./advisory-lock.js";
-import { loadPipelineConfig, savePipelineConfig } from "./config.js";
+import { loadPipelineConfig, recordPipelineRun } from "./config.js";
 import { cronMatchesUtc, toMinuteKey } from "./cron.js";
 import { startPipelineWorkerFiberEffect } from "./pipeline-worker-effect.js";
 import { runPipelineOnce } from "./run.js";
-import type { InferencePipelineConfig } from "./types.js";
 
 let pipelineWorkerStop: (() => void) | null = null;
 const minuteRunCache = new Set<string>();
@@ -37,23 +36,23 @@ async function pipelineWorkerTick(env: NodeJS.ProcessEnv): Promise<void> {
 
   try {
     const result = await runPipelineOnce(config, env);
-    const updated: InferencePipelineConfig = {
-      ...config,
-      lastRunAt: now.toISOString(),
-      lastRunStatus: result.exported ? "ok" : "skipped",
-      lastRunDetail: result.skippedReason ?? `exported ${result.sampleCount} samples`,
-      updatedAt: new Date().toISOString(),
-    };
-    await savePipelineConfig(updated, env);
+    await recordPipelineRun(
+      {
+        lastRunAt: now.toISOString(),
+        lastRunStatus: result.exported ? "ok" : "skipped",
+        lastRunDetail: result.skippedReason ?? `exported ${result.sampleCount} samples`,
+      },
+      env
+    );
   } catch (error) {
-    const updated: InferencePipelineConfig = {
-      ...config,
-      lastRunAt: now.toISOString(),
-      lastRunStatus: "error",
-      lastRunDetail: error instanceof Error ? error.message : String(error),
-      updatedAt: new Date().toISOString(),
-    };
-    await savePipelineConfig(updated, env);
+    await recordPipelineRun(
+      {
+        lastRunAt: now.toISOString(),
+        lastRunStatus: "error",
+        lastRunDetail: error instanceof Error ? error.message : String(error),
+      },
+      env
+    );
   } finally {
     await lock.release();
   }
