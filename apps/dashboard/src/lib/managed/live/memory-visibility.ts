@@ -74,8 +74,7 @@ export const changeManagedNoteVisibilityEffect = (input: {
         outcome: `id=${noteId}; visibility=${input.visibility}`,
         tone: "ok",
         noteId,
-        privateOwnerUserId:
-          input.visibility === "private" ? input.session.userId : undefined,
+        privateOwnerUserId: input.visibility === "private" ? input.session.userId : undefined,
         privateItem: input.visibility === "private" ? true : undefined,
         details: {
           noteId,
@@ -154,6 +153,18 @@ async function assertTransferTargetIsMember(input: {
   if (!member) throw new Error("transfer_target_not_member");
 }
 
+/** Delete one note, or throw. The erase reports a failure in its result, not by throwing. */
+async function eraseOrThrow(input: {
+  readonly home: string;
+  readonly path: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const result = await runWithVaultRoot(input.home, () =>
+    executeMemoryEraseCore({ path: input.path, env: input.env })
+  );
+  if (!result.ok) throw new Error(result.error ?? "erase_failed");
+}
+
 export const applyRemovedMemberPrivateItemsEffect = (input: {
   readonly orgId: string;
   readonly memberUserId: string;
@@ -202,7 +213,7 @@ export const applyRemovedMemberPrivateItemsEffect = (input: {
     }
     for (const item of items) {
       yield* Effect.tryPromise({
-        try: () => runWithVaultRoot(home, () => executeMemoryEraseCore({ path: item.path })),
+        try: () => eraseOrThrow({ home, path: item.path, env }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
     }
@@ -232,7 +243,7 @@ export const eraseAdminPrivateNoteEffect = (input: {
     });
     if (!path) return yield* Effect.fail(new Error("not_found"));
     yield* Effect.tryPromise({
-      try: () => runWithVaultRoot(home, () => executeMemoryEraseCore({ path })),
+      try: () => eraseOrThrow({ home, path, env }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     yield* appendManagedAuditRuntimeEffect(

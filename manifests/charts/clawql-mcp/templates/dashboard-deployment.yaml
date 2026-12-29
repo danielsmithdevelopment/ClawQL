@@ -50,6 +50,24 @@
 {{- if not (trim ($anonSecret.name | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase anon key secretKeyRef is missing" -}}
 {{- end -}}
+{{- /* The Supabase service role key can read and change every account. Console only. */ -}}
+{{- if trim ($managed.supabaseServiceRoleKey | default "") -}}
+{{- fail "dashboard managed profile refuses plaintext dashboard.managed.supabaseServiceRoleKey; use supabaseServiceRoleKeyExistingSecret (secretKeyRef)" -}}
+{{- end -}}
+{{- $serviceRoleSecret := $managed.supabaseServiceRoleKeyExistingSecret | default dict -}}
+{{- if not (trim ($serviceRoleSecret.name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_SUPABASE_SERVICE_ROLE_KEY secretKeyRef is missing (set dashboard.managed.supabaseServiceRoleKeyExistingSecret.name)" -}}
+{{- end -}}
+{{- if contains "SUPABASE_SERVICE_ROLE_KEY" (toJson .Values) -}}
+{{- fail "dashboard managed profile refuses SUPABASE_SERVICE_ROLE_KEY in any extraEnv: only the console may have it, through dashboard.managed.supabaseServiceRoleKeyExistingSecret" -}}
+{{- end -}}
+{{- $sharedEnvSecrets := concat (list (.Values.envFromSecret | default "") ((.Values.backups | default dict).destinationCredentialsExistingSecret | default "")) (.Values.envFromSecrets | default list) -}}
+{{- if has $serviceRoleSecret.name $sharedEnvSecrets -}}
+{{- fail (printf "dashboard managed profile refuses supabaseServiceRoleKeyExistingSecret.name=%q: other pods load every key of that Secret (envFromSecret, envFromSecrets or backups.destinationCredentialsExistingSecret). Use another Secret" $serviceRoleSecret.name) -}}
+{{- end -}}
+{{- if and (eq $serviceRoleSecret.name $anonSecret.name) (eq ($serviceRoleSecret.key | default "supabaseServiceRoleKey") ($anonSecret.key | default "supabaseAnonKey")) -}}
+{{- fail "dashboard managed profile refuses to use one Secret key as both the Supabase anon key, which is public, and the service role key" -}}
+{{- end -}}
 {{- if trim ($managed.rateLimitHmacSecret | default "") -}}
 {{- fail "dashboard managed profile refuses plaintext dashboard.managed.rateLimitHmacSecret; use rateLimitHmacSecretExistingSecret (secretKeyRef)" -}}
 {{- end -}}
@@ -59,6 +77,13 @@
 {{- end -}}
 {{- if not (trim ($rateLimitHmacSecret.key | default "rateLimitHmacSecret")) -}}
 {{- fail "dashboard managed profile refuses to start: CLAWQL_RATE_LIMIT_HMAC_SECRET secretKeyRef key is empty" -}}
+{{- end -}}
+{{- if trim ($managed.connectionSecretsKey | default "") -}}
+{{- fail "dashboard managed profile refuses plaintext dashboard.managed.connectionSecretsKey; use connectionSecretsKeyExistingSecret (secretKeyRef)" -}}
+{{- end -}}
+{{- /* Without this key nobody can save a model key or any other connection. */ -}}
+{{- if not (trim (($managed.connectionSecretsKeyExistingSecret | default dict).name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_CONNECTION_SECRETS_KEY secretKeyRef is missing (set dashboard.managed.connectionSecretsKeyExistingSecret.name)" -}}
 {{- end -}}
 {{- if not (trim ($managed.supabaseUrl | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase address is missing (set dashboard.managed.supabaseUrl)" -}}
@@ -106,7 +131,7 @@
 {{- if or (not $vaultHost) (eq $vaultHost "127.0.0.1") (eq $vaultHost "localhost") (eq $vaultHost "::1") -}}
 {{- fail "dashboard managed profile refuses to start: Vault address must not be empty or loopback" -}}
 {{- end -}}
-{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_WORM_POSTGRES_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_RATE_LIMIT_HMAC_SECRET" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" "CLAWQL_BACKUP_ENCRYPTION_KEY" "CLAWQL_BACKUP_SECRET_ACCESS_KEY" -}}
+{{- $secretEnvNames := list "CLAWQL_PENDING_DATABASE_URL" "CLAWQL_STATE_DATABASE_URL" "CLAWQL_STATE_SYSTEM_DATABASE_URL" "CLAWQL_WORM_POSTGRES_URL" "CLAWQL_SUPABASE_ANON_KEY" "NEXT_PUBLIC_SUPABASE_ANON_KEY" "CLAWQL_SUPABASE_JWT_SECRET" "CLAWQL_RATE_LIMIT_HMAC_SECRET" "CLAWQL_CONNECTION_SECRETS_KEY" "CLAWQL_NATS_PASS" "CLAWQL_NATS_TOKEN" "CLAWQL_WEB_PUSH_PRIVATE_KEY" "CLAWQL_BACKUP_ENCRYPTION_KEY" "CLAWQL_BACKUP_SECRET_ACCESS_KEY" -}}
 {{- $managedLockedEnv := list "CLAWQL_MANAGED_MULTI_TENANT" "CLAWQL_CONSOLE_ORIGIN" "CLAWQL_PASSKEY_RP_ID" "CLAWQL_NATS_ALLOW_INSECURE" "CLAWQL_HOSTED_BILLING" "CLAWQL_HOME" "CLAWQL_ERASURE_TOMBSTONES_PATH" "CLAWQL_BACKUPS_ENABLED" "CLAWQL_BACKUP_BUCKET" -}}
 {{- range (.Values.dashboard.extraEnv | default list) -}}
 {{- if has .name $secretEnvNames -}}
@@ -119,6 +144,9 @@
 {{- range concat (.Values.extraEnv | default list) (.Values.extraEnvAppend | default list) -}}
 {{- if eq .name "CLAWQL_NATS_ALLOW_INSECURE" -}}
 {{- fail "dashboard managed profile refuses to start: gateway must not receive CLAWQL_NATS_ALLOW_INSECURE from extraEnv or extraEnvAppend" -}}
+{{- end -}}
+{{- if eq .name "CLAWQL_CONNECTION_SECRETS_KEY" -}}
+{{- fail "dashboard managed profile refuses CLAWQL_CONNECTION_SECRETS_KEY in extraEnv or extraEnvAppend; set dashboard.managed.connectionSecretsKeyExistingSecret so the console and the gateway share one key" -}}
 {{- end -}}
 {{- end -}}
 {{- if and (kindIs "bool" .Values.nats.allowInsecure) .Values.nats.allowInsecure -}}
@@ -409,6 +437,12 @@ spec:
                 secretKeyRef:
                   name: {{ $anonSecret.name | quote }}
                   key: {{ $anonSecret.key | default "supabaseAnonKey" | quote }}
+            {{- $serviceRoleSecret := $managed.supabaseServiceRoleKeyExistingSecret | default dict }}
+            - name: CLAWQL_SUPABASE_SERVICE_ROLE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $serviceRoleSecret.name | quote }}
+                  key: {{ $serviceRoleSecret.key | default "supabaseServiceRoleKey" | quote }}
             {{- $jwtSecret := $managed.supabaseJwtSecretExistingSecret | default dict }}
             {{- if trim ($jwtSecret.name | default "") }}
             - name: CLAWQL_SUPABASE_JWT_SECRET
@@ -423,6 +457,7 @@ spec:
                 secretKeyRef:
                   name: {{ $rateLimitHmacSecret.name | quote }}
                   key: {{ $rateLimitHmacSecret.key | default "rateLimitHmacSecret" | quote }}
+            {{- include "clawql-mcp.connectionSecretsKeyEnv" . | nindent 12 }}
             {{- $natsUrl := trim ($managed.natsUrl | default "") }}
             - name: CLAWQL_NATS_URL
               value: {{ $natsUrl | quote }}
@@ -502,7 +537,9 @@ spec:
             {{- if $managedOn }}
             - name: erasure-tombstones
               mountPath: {{ ($managed.erasureTombstonesMountPath | default ((.Values.backups | default dict).erasureTombstonesMountPath | default "/var/lib/clawql-tombstones")) | quote }}
-            - name: backup-status
+            # The same volume again: a pod that references one claim through two
+            # volumes never starts (the kubelet waits for the second mount).
+            - name: erasure-tombstones
               mountPath: "/var/lib/clawql-backup-status"
               subPath: backup-status
               readOnly: true
@@ -546,9 +583,6 @@ spec:
           {{- else }}
           {{- fail "dashboard managed profile refuses to start: erasure tombstones must use a permanent volume (set dashboard.managed.erasureTombstonesExistingClaim)" }}
           {{- end }}
-        - name: backup-status
-          persistentVolumeClaim:
-            claimName: {{ $tombClaim | quote }}
         {{- end }}
         - name: dashboard-tmp
           emptyDir: {}

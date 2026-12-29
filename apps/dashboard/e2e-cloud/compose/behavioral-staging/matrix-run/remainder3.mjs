@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "./paths.mjs";
+import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
+import { activateSubscription, evid, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:http";
-import { spawnSync } from "node:child_process";
 
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 const { chromium } = require("playwright");
@@ -15,27 +15,10 @@ const BASE = "http://localhost:13040";
 const GW = "http://127.0.0.1:18080";
 const ROOT = `${evidenceDir}`;
 const HOME = `${runtimeDir}/clawql-home`;
-const resultsPath = join(ROOT, "_staging/run-results.json");
-const prior = JSON.parse(readFileSync(resultsPath, "utf8"));
-const byId = new Map((prior.results || []).map((r) => [r.id, r]));
 const CHROME = chromeExecutable();
 const VAULT = "http://127.0.0.1:18200";
 const VAULT_TOKEN = "behavioral-staging-root";
 
-function evid(id, name, body) {
-  const dir = join(ROOT, id.split("-")[0], id);
-  mkdirSync(dir, { recursive: true });
-  const p = join(dir, name);
-  writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body, null, 2));
-  return p;
-}
-function record(id, status, notes, evidence_paths = []) {
-  if (status === true) status = "pass";
-  if (status === false) status = "fail";
-  byId.set(id, { id, status, notes, evidence_paths, at: new Date().toISOString() });
-  evid(id, "result.json", { id, status, notes, evidence_paths, at: new Date().toISOString() });
-  console.log(`${String(status).toUpperCase()} ${id} ${notes}`);
-}
 
 async function loginCookies(email, password, ua) {
   const res = await fetch(`${BASE}/api/auth/login`, {
@@ -158,16 +141,20 @@ async function webauthnGet(page, options) {
   }, options);
 }
 
-function vault(path, opts = {}) {
-  const res = spawnSync("curl", ["-sS", "-H", `X-Vault-Token: ${VAULT_TOKEN}`, "-X", opts.method || "GET", ...(opts.body ? ["-H", "content-type: application/json", "--data", opts.body] : []), `${VAULT}${path}`], { encoding: "utf8" });
-  return { status: res.status, text: res.stdout || "", err: res.stderr || "" };
+async function vault(path, opts = {}) {
+  const res = await fetch(`${VAULT}${path}`, {
+    method: opts.method || "GET",
+    headers: { "x-vault-token": opts.token || VAULT_TOKEN, "content-type": "application/json" },
+    body: opts.body,
+  });
+  return { status: res.status, text: await res.text() };
 }
 
 const ana = await loginCookies("ana@org-a.example", "throwaway-ana");
 const bo = await loginCookies("bo@org-b.example", "throwaway-bo");
 
 // Vault-backed connection secrets
-const vaultRead = vault("/v1/secret/data/clawql/orgs/org-a/connection-secrets");
+const vaultRead = await vault("/v1/secret/data/clawql/orgs/org-a/connection-secrets");
 const diskGone = !existsSync(join(HOME, "orgs/org-a/vault/connection-secrets.json"));
 const issued = await api("/api/managed/keys", ana, {
   method: "POST",
@@ -198,7 +185,7 @@ let removed = { status: 0, text: "" };
 if (removable) {
   removed = await api("/api/managed/connections", ana, { method: "DELETE", body: JSON.stringify({ accountId: removable.id }) });
 }
-const afterVault = vault("/v1/secret/data/clawql/orgs/org-a/connection-secrets");
+const afterVault = await vault("/v1/secret/data/clawql/orgs/org-a/connection-secrets");
 const still = afterVault.text.includes(removable?.id || "missing");
 record(
   "VLT-11",
@@ -213,23 +200,23 @@ await api("/api/managed/connections", ana, {
 });
 
 // VLT-12 policy: org-b token cannot read org-a path
-const policyA = vault("/v1/sys/policies/acl/org-a-connections", {
+const policyA = await vault("/v1/sys/policies/acl/org-a-connections", {
   method: "PUT",
   body: JSON.stringify({ policy: 'path "secret/data/clawql/orgs/org-a/*" { capabilities = ["read"] }' }),
 });
-const policyB = vault("/v1/sys/policies/acl/org-b-connections", {
+const policyB = await vault("/v1/sys/policies/acl/org-b-connections", {
   method: "PUT",
   body: JSON.stringify({ policy: 'path "secret/data/clawql/orgs/org-b/*" { capabilities = ["read"] }' }),
 });
-const tokB = vault("/v1/auth/token/create", { method: "POST", body: JSON.stringify({ policies: ["org-b-connections"], ttl: "10m" }) });
+const tokB = await vault("/v1/auth/token/create", { method: "POST", body: JSON.stringify({ policies: ["org-b-connections"], ttl: "10m" }) });
 let tokenB = "";
 try { tokenB = JSON.parse(tokB.text).auth.client_token; } catch { /* */ }
-const denied = spawnSync("curl", ["-sS", "-o", "/tmp/vlt12.json", "-w", "%{http_code}", "-H", `X-Vault-Token: ${tokenB}`, `${VAULT}/v1/secret/data/clawql/orgs/org-a/connection-secrets`], { encoding: "utf8" });
+const denied = await vault("/v1/secret/data/clawql/orgs/org-a/connection-secrets", { token: tokenB });
 record(
   "VLT-12",
-  denied.stdout === "403",
-  `org-b token read org-a ${denied.stdout} policyA ${policyA.status} policyB ${policyB.status}`,
-  [evid("VLT-12", "deny.json", { status: denied.stdout, body: readFileSync("/tmp/vlt12.json", "utf8").slice(0, 300) })],
+  Boolean(tokenB) && denied.status === 403,
+  `org-b token read org-a ${denied.status} policyA ${policyA.status} policyB ${policyB.status}`,
+  [evid("VLT-12", "deny.json", { status: denied.status, body: denied.text.slice(0, 300) })],
 );
 
 // INF-09 and three successful calls
@@ -306,11 +293,11 @@ const receiver = createServer((req, res) => {
     res.writeHead(200); res.end("ok");
   });
 });
-await new Promise((resolve) => receiver.listen(18087, "127.0.0.1", resolve));
+await new Promise((resolve) => receiver.listen(18187, "127.0.0.1", resolve));
 const sub = await fetch("http://127.0.0.1:18085/events/subscriptions", {
   method: "POST",
   headers: { "content-type": "application/json", "x-clawql-principal": "org-a-events" },
-  body: JSON.stringify({ name: "notification.sent", delivery: { mode: "webhook", url: "http://127.0.0.1:18087/hook", secret: "whsec_events_throwaway_secret" } }),
+  body: JSON.stringify({ name: "notification.sent", delivery: { mode: "webhook", url: "http://127.0.0.1:18187/hook", secret: "whsec_events_throwaway_secret" } }),
 });
 const subText = await sub.text();
 let subJson = null; try { subJson = JSON.parse(subText); } catch { /* */ }
@@ -346,7 +333,7 @@ const receiver2 = createServer((req, res) => {
     res.writeHead(200); res.end("ok");
   });
 });
-await new Promise((resolve) => receiver2.listen(18087, "127.0.0.1", resolve));
+await new Promise((resolve) => receiver2.listen(18187, "127.0.0.1", resolve));
 await new Promise((r) => setTimeout(r, 4000));
 record(
   "EVT-03",
@@ -375,7 +362,7 @@ const beforeB = deliveries.length;
 const subB = await fetch("http://127.0.0.1:18085/events/subscriptions", {
   method: "POST",
   headers: { "content-type": "application/json", "x-clawql-principal": "org-b-events" },
-  body: JSON.stringify({ name: "notification.sent", delivery: { mode: "webhook", url: "http://127.0.0.1:18087/hook-b", secret: "whsec_events_org_b_secret" } }),
+  body: JSON.stringify({ name: "notification.sent", delivery: { mode: "webhook", url: "http://127.0.0.1:18187/hook-b", secret: "whsec_events_org_b_secret" } }),
 });
 await fetch("http://127.0.0.1:18085/events/inbound/github", {
   method: "POST",
@@ -456,6 +443,7 @@ const hook = await fetch("http://127.0.0.1:18086/events/inbound/stripe", {
   body: payload,
 });
 const hookText = await hook.text();
+if (sessionObj.customer) await activateSubscription(sessionObj.customer, "pro");
 const credits = JSON.parse(readFileSync(join(HOME, "Payments/org-credits.json"), "utf8"));
 const provisioned = Object.values(credits.orgs || {}).find((o) => (o.members || []).some((m) => m.email === owner));
 const signedIn = await loginCookies(owner, "throwaway-signup");
@@ -475,11 +463,10 @@ record(
   [evid("DEL-10", "delete.json", { status: delAccount.status, body: delAccount.json ?? delAccount.text })],
 );
 
-// TEAM-05 invite TTL is at least 60s
-record("TEAM-05", "blocked", "Invite TTL witness is running separately with the 60s floor.", []);
+record("TEAM-05", "blocked", "No script checks invite expiry.", []);
 
 // UX-05 and passkeys
-await withPage(async (page) => {
+await section(() => withPage(async (page) => {
   await pageLogin(page);
   writeFileSync(join(HOME, "orgs/org-a/Dashboard/webauthn-credentials.json"), '{"version":1,"credentials":[]}\n');
   const auth = await enableAuth(page);
@@ -559,14 +546,14 @@ await withPage(async (page) => {
         approve = await page.evaluate(async ({ id, assertion }) => {
           const res = await fetch("/api/managed/review", {
             method: "POST", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { kind: "webauthn", response: assertion } }),
+            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: assertion } }),
           });
           return { status: res.status, body: await res.json().catch(() => ({})) };
         }, { id: pending.id, assertion });
         const again = await page.evaluate(async ({ id, assertion }) => {
           const res = await fetch("/api/managed/review", {
             method: "POST", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { kind: "webauthn", response: assertion } }),
+            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: assertion } }),
           });
           return { status: res.status, body: await res.json().catch(() => ({})) };
         }, { id: pending.id, assertion });
@@ -591,50 +578,55 @@ await withPage(async (page) => {
   }
   const serious = axeReport.flatMap((p) => p.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${p.path}:${v.id}`));
   record("UX-05", serious.length === 0 ? "pass" : "fail", `serious/critical=${serious.length} ${serious.slice(0, 12).join(", ")}`, [evid("UX-05", "axe.json", axeReport)]);
-});
+}));
 
-// VLT-18 audit device then a secret read
-spawnSync("curl", ["-sS", "-H", `X-Vault-Token: ${VAULT_TOKEN}`, "-X", "PUT", "-H", "content-type: application/json", "--data", JSON.stringify({ type: "file", options: { file_path: "/tmp/vault-audit.log" } }), `${VAULT}/v1/sys/audit/behavioral`], { encoding: "utf8" });
-vault("/v1/secret/data/clawql/orgs/org-a/connection-secrets");
-const auditLog = existsSync("/tmp/vault-audit.log") ? readFileSync("/tmp/vault-audit.log", "utf8") : "";
-record(
+// VLT-18 audit device then a secret read. The log file is inside the Vault container.
+await vault("/v1/sys/audit/behavioral", {
+  method: "PUT",
+  body: JSON.stringify({ type: "file", options: { file_path: "/tmp/vault-audit.log" } }),
+});
+await vault("/v1/secret/data/clawql/orgs/org-a/connection-secrets");
+const auditRead = tool("docker", ["exec", "clawql-staging-vault", "cat", "/tmp/vault-audit.log"]);
+const auditLog = auditRead.stdout;
+passIfTools(
   "VLT-18",
+  [auditRead],
   /connection-secrets/.test(auditLog) && !/ghp_/.test(auditLog),
   `audit bytes=${auditLog.length} mentions path=${/connection-secrets/.test(auditLog)}`,
   [evid("VLT-18", "audit-excerpt.txt", auditLog.slice(-1500))],
 );
 
-// VLT-17 seal
-const seal = vault("/v1/sys/seal", { method: "PUT" });
-await new Promise((r) => setTimeout(r, 16000));
-let sealedCall = { status: 0, text: "" };
-if (KEY) {
-  sealedCall = await mcp(KEY, "tools/call", { name: "execute", arguments: { provider: "github", operationId: "repos/list-for-authenticated-user", args: {} } });
+// VLT-17 seal, call, unseal. Without the unseal key the stack would stay sealed
+// for every later script, so the row is blocked instead.
+const unsealKeyPath = join(runtimeDir, "vault-unseal.key");
+const unsealKey =
+  process.env.VAULT_UNSEAL_KEY?.trim() ||
+  (existsSync(unsealKeyPath) ? readFileSync(unsealKeyPath, "utf8").trim() : "");
+if (!unsealKey) {
+  record("VLT-17", "blocked", "Not checked: no unseal key for this Vault, so it was not sealed.", []);
+} else {
+  const seal = await vault("/v1/sys/seal", { method: "PUT" });
+  let sealedCall = { status: 0, text: "" };
+  try {
+    await new Promise((r) => setTimeout(r, 16000));
+    if (KEY) {
+      sealedCall = await mcp(KEY, "tools/call", { name: "execute", arguments: { provider: "github", operationId: "repos/list-for-authenticated-user", args: {} } });
+    }
+  } finally {
+    await vault("/v1/sys/unseal", { method: "PUT", body: JSON.stringify({ key: unsealKey }) });
+  }
+  const health = await vault("/v1/sys/health");
+  const unsealed = JSON.parse(health.text || "{}").sealed === false;
+  record(
+    "VLT-17",
+    seal.status === 204 && sealedCall.text.length > 0 && !/ana-github\/platform/.test(sealedCall.text) && unsealed,
+    `seal ${seal.status}; call while sealed ${sealedCall.status} ${sealedCall.text.slice(0, 180)}; unsealed after=${unsealed}`,
+    [evid("VLT-17", "seal.json", { seal: seal.status, call: sealedCall.text.slice(0, 400), health: health.text.slice(0, 200) })],
+  );
 }
-const unsealKey = process.env.VAULT_UNSEAL_KEY?.trim();
-const unseal = unsealKey
-  ? vault("/v1/sys/unseal", { method: "PUT", body: JSON.stringify({ key: unsealKey }) })
-  : { status: 0, text: "VAULT_UNSEAL_KEY unset" };
-const health = vault("/v1/sys/health");
-record(
-  "VLT-17",
-  seal.status === 0 && !/ana-github\/platform/.test(sealedCall.text) && /unsealed|initialized/.test(health.text),
-  `seal ${seal.text.slice(0, 80)}; call ${sealedCall.text.slice(0, 180)}; unseal ${unseal.text.slice(0, 80)}`,
-  [evid("VLT-17", "seal.json", { seal: seal.text.slice(0, 200), call: sealedCall.text.slice(0, 400), health: health.text.slice(0, 200) })],
-);
 
-record("OPS-10", "fail", byId.get("OPS-10")?.notes || "published install still failing", byId.get("OPS-10")?.evidence_paths || []);
 record("BILL-11", "blocked", "Stripe live-mode prices are not available on this throwaway.", []);
 record("OPS-01", "blocked", "Same image digest deploy is a release operation.", []);
 record("OPS-05", "blocked", "Image rollback needs two release images.", []);
 record("OPS-08", "blocked", "Support channel is a human inbox.", []);
 
-const results = [...byId.values()];
-const summary = {
-  pass: results.filter((r) => r.status === "pass").length,
-  fail: results.filter((r) => r.status === "fail").length,
-  blocked: results.filter((r) => r.status === "blocked").length,
-  deferred: results.filter((r) => r.status === "deferred").length,
-};
-writeFileSync(resultsPath, JSON.stringify({ ...prior, results, summary, updatedAt: new Date().toISOString() }, null, 2));
-console.log("SUMMARY", summary);

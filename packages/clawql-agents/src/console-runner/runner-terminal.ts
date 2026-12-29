@@ -8,6 +8,8 @@
  * - Clean teardown on thread close, runner disconnect, or process exit
  * - Optional command wrapper hook for OS sandboxing (T11 / #1901)
  */
+import { basename } from "node:path";
+
 import {
   ConsoleRunnerPtyRegistry,
   type ConsoleRunnerPtyCommandWrapper,
@@ -224,7 +226,8 @@ export function createRunnerTerminalManager(
   ): TerminalSnapshotResult => ({
     ptyId: snap.ptyId,
     sessionId: snap.sessionId,
-    cwd: snap.cwd,
+    // The console needs the folder's name, not where it is on the customer's disk.
+    cwd: basename(snap.cwd),
     cols: snap.cols,
     rows: snap.rows,
     alive: snap.alive,

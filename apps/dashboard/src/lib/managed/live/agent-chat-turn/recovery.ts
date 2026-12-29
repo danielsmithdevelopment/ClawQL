@@ -43,6 +43,11 @@ export function withRunnerHost(
   };
 }
 
+/** Older runners sent the full path. A customer's folder locations are never kept. */
+function folderNameOnly(value: string): string | null {
+  return value.split(/[\\/]/).filter(Boolean).at(-1) ?? null;
+}
+
 export function applyRunnerEnvelopeToSession(
   session: AgentChatSession,
   envelope: SessionEnvelope
@@ -56,7 +61,9 @@ export function applyRunnerEnvelopeToSession(
         runnerKind: event.runnerKind,
         hostLabel: event.hostLabel,
         codingAgent: event.codingAgent ?? session.codingAgent,
-        workspaceLabel: session.workspaceLabel ?? event.workspaceRoot,
+        workspaceLabel: session.runnerId
+          ? folderNameOnly(session.workspaceLabel ?? event.workspaceRoot)
+          : (session.workspaceLabel ?? event.workspaceRoot),
         updatedAt: envelope.at,
       };
     case "session.status":

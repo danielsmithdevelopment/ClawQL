@@ -26,6 +26,7 @@ import {
   MCP_SESSION_FORBIDDEN_MESSAGE,
   type McpSessionClaims,
 } from "./mcp-session-owner.js";
+import { createMcpSharedSessions, restoreSessionLabels } from "./mcp-shared-sessions.js";
 import { createRegisteredMcpServer } from "../mcp/mcp-server-factory.js";
 import { runWithMcpRequestContext, tenantScopedSessionId } from "../mcp/mcp-request-context.js";
 import { runWithAgentChatTurnContext } from "../mcp/agent-chat-turn-context.js";
@@ -350,6 +351,39 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   const sessionIdleMs = Effect.runSync(resolveSessionIdleMs());
   const sessionMax = Effect.runSync(resolveSessionMax());
   const sessionIdle = Effect.runSync(startSessionIdleWatcher(transports, sessionIdleMs));
+  const sharedSessions = createMcpSharedSessions(sessionIdleMs);
+  /**
+   * The labels of a session that this caller opened on any gateway. Undefined when the
+   * caller may not use it; the refusal has then been sent.
+   */
+  const requireSharedSession = async (
+    res: import("express").Response,
+    sessionId: string,
+    claims: McpSessionClaims | undefined
+  ): Promise<readonly string[] | undefined> => {
+    const found = await sharedSessions!.lookup(sessionId, claims).catch((cause: unknown) => {
+      console.error("[clawql-mcp-http] could not read MCP sessions:", cause);
+      return null;
+    });
+    if (!found) {
+      res.status(503).json({
+        jsonrpc: "2.0",
+        error: { code: -32000, message: "MCP sessions are temporarily unavailable. Try again." },
+        id: null,
+      });
+      return undefined;
+    }
+    if (found.status === "owner") return found.labels;
+    const local = transports.get(sessionId);
+    if (found.status === "foreign" || (local && !sessionOwners.allows(sessionId, claims))) {
+      refuseForeignMcpSession(res);
+      return undefined;
+    }
+    // Expired, or closed through another gateway.
+    await local?.close().catch(() => undefined);
+    jsonRpcError(res, "Bad Request: invalid mcp-session-id.");
+    return undefined;
+  };
 
   const app = createClawqlMcpExpressApp({
     host: options.host || process.env.MCP_HOST?.trim() || "127.0.0.1",
@@ -1051,6 +1085,11 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     let closeTransportAfter = false;
     try {
       let transport: StreamableHTTPServerTransport | undefined;
+      let sharedLabels: readonly string[] | undefined;
+      if (sharedSessions && sessionId && !useStateless) {
+        sharedLabels = await requireSharedSession(res, sessionId, billingClaims);
+        if (!sharedLabels) return;
+      }
 
       if (!useStateless && sessionId && transports.has(sessionId)) {
         if (!sessionOwners.allows(sessionId, billingClaims)) {
@@ -1059,8 +1098,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         }
         transport = transports.get(sessionId);
         if (sessionId) sessionIdle?.touch(sessionId);
-      } else if (useStateless) {
-        // Per-request transport — no session affinity (MCP 2026-07-28).
+      } else if (useStateless || sharedLabels) {
+        // Per-request transport: MCP 2026-07-28, or a session opened on another gateway.
         const streamableJson = ["1", "true", "yes"].includes(
           (process.env.CLAWQL_STREAMABLE_HTTP_JSON_RESPONSE ?? "").trim().toLowerCase()
         );
@@ -1070,6 +1109,9 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         });
         const server = createRegisteredMcpServer();
         await server.connect(transport);
+        if (sharedLabels) {
+          sharedSessions?.saveLabelsBeforeSending(transport, () => sessionId, billingClaims);
+        }
         closeTransportAfter = true;
       } else if (!sessionId && isInitializeRequest(req.body)) {
         if (!sessionOwners.canOpen(billingClaims)) {
@@ -1093,7 +1135,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         );
         transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
-          onsessioninitialized: (sid) => {
+          onsessioninitialized: async (sid) => {
+            await sharedSessions?.open(sid, billingClaims);
             transports.set(sid, transport!);
             sessionOwners.record(sid, billingClaims);
             sessionIdle?.touch(sid);
@@ -1133,6 +1176,11 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
         const server = createRegisteredMcpServer();
         await server.connect(transport);
+        sharedSessions?.saveLabelsBeforeSending(
+          transport,
+          () => transport?.sessionId,
+          billingClaims
+        );
       } else {
         jsonRpcError(
           res,
@@ -1194,6 +1242,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         tokenUse: claimsForScope?.tokenUse,
         claimSessionId: claimsForScope?.sessionId,
       });
+      if (sharedLabels) restoreSessionLabels({ tenantId, sessionId: mcpSession }, sharedLabels);
       if (
         claimsForScope?.tokenUse === "agent-chat-turn" &&
         Array.isArray(claimsForScope.sessionIfcLabels) &&
@@ -1282,7 +1331,19 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       jsonRpcError(res, "Bad Request: missing mcp-session-id.");
       return;
     }
+    const getClaims = (
+      req as import("express").Request & {
+        clawqlClaims?: McpSessionClaims & { sessionId?: string; tokenUse?: string };
+      }
+    ).clawqlClaims;
+    if (sharedSessions && !(await requireSharedSession(res, sessionId, getClaims))) return;
     const transport = transports.get(sessionId);
+    if (!transport && sharedSessions) {
+      // The session was opened on another gateway, which has the stream. MCP clients
+      // carry on without the optional stream when they get a 405.
+      res.status(405).setHeader("Allow", "POST, DELETE").end();
+      return;
+    }
     if (!transport) {
       jsonRpcError(res, "Bad Request: invalid mcp-session-id.");
       return;
@@ -1295,11 +1356,6 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       res.status(405).setHeader("Allow", "POST, DELETE").end();
       return;
     }
-    const getClaims = (
-      req as import("express").Request & {
-        clawqlClaims?: McpSessionClaims & { sessionId?: string; tokenUse?: string };
-      }
-    ).clawqlClaims;
     if (!sessionOwners.allows(sessionId, getClaims)) {
       refuseForeignMcpSession(res);
       return;
@@ -1328,16 +1384,24 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       jsonRpcError(res, "Bad Request: missing mcp-session-id.");
       return;
     }
-    const transport = transports.get(sessionId);
-    if (!transport) {
-      jsonRpcError(res, "Bad Request: invalid mcp-session-id.");
-      return;
-    }
     const deleteClaims = (
       req as import("express").Request & {
         clawqlClaims?: McpSessionClaims & { sessionId?: string; tokenUse?: string };
       }
     ).clawqlClaims;
+    if (sharedSessions) {
+      if (!(await requireSharedSession(res, sessionId, deleteClaims))) return;
+      await sharedSessions.close(sessionId, deleteClaims);
+      if (!transports.has(sessionId)) {
+        res.status(200).end();
+        return;
+      }
+    }
+    const transport = transports.get(sessionId);
+    if (!transport) {
+      jsonRpcError(res, "Bad Request: invalid mcp-session-id.");
+      return;
+    }
     if (!sessionOwners.allows(sessionId, deleteClaims)) {
       refuseForeignMcpSession(res);
       return;

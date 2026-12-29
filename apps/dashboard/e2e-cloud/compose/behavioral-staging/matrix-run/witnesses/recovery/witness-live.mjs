@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../../paths.mjs";
+import { activateSubscription, record } from "../../matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -84,6 +85,7 @@ async function provision(email, orgName, customer) {
     body: payload,
   });
   const hookJson = await hook.json();
+  await activateSubscription(customer, "team");
   const credits = JSON.parse(readFileSync(join(HOME, "Payments/org-credits.json"), "utf8"));
   const org = credits.orgs[hookJson.provisionedOrgId] || Object.values(credits.orgs).find((o) => o.displayName === orgName);
   if (org) await upsertUser(email, { role: "Org admin", org_id: org.orgId, org_name: org.displayName, plan_label: "Team plan" });
@@ -255,6 +257,7 @@ const report = {
     { id: "PK-09", status: pk09Pass ? "pass" : "fail", notes: `request ${req.status} otherAdmin ${otherAdmin} early ${early.status} complete ${complete.status} removed ${completeJson?.removed} reenrolled ${(reenroll.keys?.keys || []).length}` },
   ],
 };
+mkdirSync(`${evidenceDir}/witness-reports/recovery`, { recursive: true });
 writeFileSync(`${evidenceDir + '/witness-reports'}/recovery/report-rewitness.json`, JSON.stringify(report, null, 2));
-console.log(JSON.stringify(report));
+for (const row of report.rows) record(row.id, row.status, row.notes);
 await browser.close();

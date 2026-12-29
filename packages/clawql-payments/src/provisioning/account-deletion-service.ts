@@ -571,6 +571,8 @@ const STEP_VAULT_STORE_IDS = assertRegisteredCompanyDataStoreIds([
   "fs.automations_and_repos_and_acp",
   "fs.pending_and_density_bags",
   "fs.agent_checkpoints_and_workspaces",
+  "state.org.sources_specs",
+  "state.org.legacy_chats",
   ...COMPANY_DATA_REGISTRY.filter((e) => e.storageKind === "clawql_state_org").map((e) => e.id),
 ]);
 

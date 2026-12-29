@@ -15,29 +15,78 @@ function jobBlock(yml, jobId) {
   return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
 }
 
-describe("launch journey CI split", () => {
-  it("runs only guards and boot on pull requests", async () => {
+function journeyIf(yml) {
+  const block = jobBlock(yml, "journey");
+  const start = block.indexOf("    if: >-");
+  assert.notEqual(start, -1, "the full journey job has no if");
+  const end = block.indexOf("    runs-on:", start);
+  return block.slice(start, end);
+}
+
+describe("launch journey CI", () => {
+  it("runs only the guard tests on a pull request without the full-run label", async () => {
     const yml = await readFile(workflowPath, "utf8");
-    assert.match(yml, /pull_request:/);
+    assert.match(yml, /^  pull_request:$/m);
     assert.match(yml, /name: Journey guards/);
-    assert.match(yml, /name: Production image boot check/);
-    const boot = jobBlock(yml, "boot");
-    const journey = jobBlock(yml, "journey");
-    assert.match(boot, /if: github.event_name == 'pull_request'/);
-    assert.match(boot, /boot\.sh/);
-    assert.doesNotMatch(boot, /run\.mjs/);
-    assert.doesNotMatch(journey, /github.event_name == 'pull_request'/);
+    assert.doesNotMatch(yml, /^  boot:$/m);
+    const condition = journeyIf(yml);
+    assert.match(
+      condition,
+      /github\.event_name == 'pull_request' && contains\(github\.event\.pull_request\.labels\.\*\.name, 'full-run'\)/
+    );
+    assert.doesNotMatch(condition, /draft|ready_for_review/);
   });
 
-  it("keeps the full journey off pull requests and has no schedule trigger until Stage 1", async () => {
+  it("starts the full journey by hand, by the full-run label, and once a night", async () => {
     const yml = await readFile(workflowPath, "utf8");
-    assert.doesNotMatch(yml, /^  schedule:/m);
-    assert.doesNotMatch(yml, /cron:/);
-    assert.match(yml, /name: Stage 1 production-image journey/);
+    // Without "labeled", adding the label would not start a run.
+    assert.match(yml, /^    types: \[opened, synchronize, reopened, labeled\]$/m);
+    assert.match(yml, /^  workflow_dispatch:$/m);
+    assert.match(yml, /^  schedule:$/m);
+    assert.equal((yml.match(/- cron:/g) ?? []).length, 1);
+    const condition = journeyIf(yml);
+    assert.match(condition, /github\.event_name == 'workflow_dispatch'/);
+    assert.match(condition, /github\.event_name == 'schedule'/);
+  });
+
+  it("skips the nightly run when main has not changed since the last successful one", async () => {
+    const yml = await readFile(workflowPath, "utf8");
     const journey = jobBlock(yml, "journey");
-    assert.match(journey, /github.event_name == 'workflow_dispatch'/);
-    assert.match(journey, /run: node apps\/dashboard\/e2e-cloud\/journey\/run\.mjs/);
-    const boot = jobBlock(yml, "boot");
-    assert.doesNotMatch(boot, /run: node apps\/dashboard\/e2e-cloud\/journey\/run\.mjs/);
+    assert.match(journey, /gh run list --workflow launch-journey\.yml --branch main/);
+    assert.match(journey, /--status success/);
+    assert.match(journey, /git diff --quiet "\$\{last\}" "\$\{GITHUB_SHA\}"/);
+    assert.match(journey, /echo "run=false" >> "\$\{GITHUB_OUTPUT\}"/);
+    for (const step of ["Boot production images", "Run Stage 1 journey"]) {
+      const at = journey.indexOf(`- name: ${step}`);
+      assert.notEqual(at, -1, step);
+      assert.match(journey.slice(at, at + 120), /if: steps\.changed\.outputs\.run != 'false'/);
+    }
+  });
+
+  it("keeps every journey check, and uploads this run's results even when it fails", async () => {
+    const yml = await readFile(workflowPath, "utf8");
+    const journey = jobBlock(yml, "journey");
+    assert.match(journey, /CLAWQL_JOURNEY_DOCLING: "1"/);
+    assert.match(journey, /run: node apps\/dashboard\/e2e-cloud\/journey\/run\.mjs$/m);
+    assert.doesNotMatch(journey, /continue-on-error|BOOT_ONLY|SKIP_BUILD|\|\| true/);
+    const upload = journey.split("- name: Upload journey results")[1];
+    assert.match(upload, /if: \$\{\{ always\(\) && steps\.changed\.outputs\.run != 'false' \}\}/);
+    assert.match(upload, /journey\/results\/stage-1\.json$/m);
+    assert.match(upload, /journey\/results\/fakes\/$/m);
+    assert.doesNotMatch(upload, /path:.*stage-1-run/);
+    assert.doesNotMatch(journey, /secrets\./);
+  });
+});
+
+describe("launch journey nightly failures", () => {
+  it("opens an issue when the nightly run fails", async () => {
+    const name = /^name: (.+)$/m.exec(await readFile(workflowPath, "utf8"))[1];
+    const reporter = await readFile(
+      join(dirname(workflowPath), "nightly-failure-issue.yml"),
+      "utf8"
+    );
+    // GitHub matches workflows by this name, so a rename must change both files.
+    const watched = JSON.parse(/^    workflows: (\[.*\])$/m.exec(reporter)[1]);
+    assert.ok(watched.includes(name), `nightly-failure-issue.yml does not watch "${name}"`);
   });
 });

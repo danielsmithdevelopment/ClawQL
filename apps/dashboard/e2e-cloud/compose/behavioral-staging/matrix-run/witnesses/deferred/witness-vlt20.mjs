@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 const { chromium } = require("playwright");
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const CHROME = chromeExecutable();
 const DIR = `${evidenceDir}/VLT/VLT-20`;
 mkdirSync(DIR, { recursive: true });

@@ -74,8 +74,9 @@ export function PageChrome({
       </header>
       <div
         className={cn(
-          "flex min-h-0 min-w-0 flex-1 flex-col px-4 sm:px-8",
-          fill ? "pb-4" : "pb-10"
+          "flex min-w-0 flex-col px-4 sm:px-8",
+          // A page that scrolls as a whole must not shrink its sections to fit the window.
+          fill ? "min-h-0 flex-1 pb-4" : "shrink-0 grow pb-10"
         )}
       >
         {children}
