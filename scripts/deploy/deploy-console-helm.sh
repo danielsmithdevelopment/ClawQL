@@ -362,19 +362,26 @@ check_health_once() {
   local gateway_body="${TMP_DIR}/gateway-healthz.json"
   local health_code status_code e2e_code gateway_code
 
-  health_code="$(curl -sS --max-time 10 -o "${health_body}" -w '%{http_code}' "${PROBE_BASE_URL}/api/k8s/health" || echo "000")"
+  health_code="$(curl -sS --max-time 10 -o "${health_body}" -w '%{http_code}' "${PROBE_BASE_URL}/api/healthz" || echo "000")"
   if [[ "${health_code}" != "200" ]]; then
-    echo "Health check: GET /api/k8s/health returned HTTP ${health_code}" >&2
+    echo "Health check: GET /api/healthz returned HTTP ${health_code}" >&2
     return 1
   fi
-  if ! python3 - "${health_body}" <<'PY'
-import json, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-if data.get("syncAllowed") is not False:
-    print(f"Expected syncAllowed=false on managed console, got {data!r}", file=sys.stderr)
-    sys.exit(1)
-PY
-  then
+
+  # Self-hosted diagnostics name server folders and run kubectl; hosted must not serve them.
+  local closed_path closed_code
+  for closed_path in /api/k8s/health /api/runtime/dashboard; do
+    closed_code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "${PROBE_BASE_URL}${closed_path}" || echo "000")"
+    if [[ "${closed_code}" != "404" ]]; then
+      echo "Health check: expected GET ${closed_path} to return 404 on a managed console, got HTTP ${closed_code}" >&2
+      return 1
+    fi
+  done
+
+  # 403 means Kubernetes secret sync is off. 401 would mean it is on and waiting for a token.
+  closed_code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "${PROBE_BASE_URL}/api/k8s/secret-env" || echo "000")"
+  if [[ "${closed_code}" != "403" ]]; then
+    echo "Health check: expected GET /api/k8s/secret-env to return 403 (sync disabled) on a managed console, got HTTP ${closed_code}" >&2
     return 1
   fi
 
@@ -450,6 +457,6 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     echo "- **Release:** \`${HELM_RELEASE}\` in namespace \`${KUBE_NAMESPACE}\`"
     echo "- **Base values:** \`$(basename "${BASE_VALUES_FILE}")\`"
     echo "- **Deployments:** \`${DASHBOARD_DEPLOYMENT}\`, \`${GATEWAY_DEPLOYMENT}\`"
-    echo "- **Health checks:** console \`/api/k8s/health\` (200, \`syncAllowed: false\`), \`/api/status\` (200, \`console: true\`, \`ok: true\`), \`/api/e2e/{control,reset,scenario,audit}\` (404); gateway \`/healthz\` (200, \`status: ok\`)"
+    echo "- **Health checks:** console \`/api/healthz\` (200), \`/api/k8s/health\` and \`/api/runtime/dashboard\` (404), \`/api/k8s/secret-env\` (403, sync disabled), \`/api/status\` (200, \`console: true\`, \`ok: true\`), \`/api/e2e/{control,reset,scenario,audit}\` (404); gateway \`/healthz\` (200, \`status: ok\`)"
   } >>"${GITHUB_STEP_SUMMARY}"
 fi

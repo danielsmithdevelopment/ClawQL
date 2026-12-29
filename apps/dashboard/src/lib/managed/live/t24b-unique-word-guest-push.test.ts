@@ -224,10 +224,14 @@ describe("T24b unique-word guest links and phone alerts", () => {
         },
       })
     );
-    const view = await Effect.runPromise(
+    const exit = await Effect.runPromiseExit(
       readAgentChatGuestViewEffect({ orgId, token: link.token, env })
     );
-    expect(JSON.stringify(view)).not.toContain(UNIQUE);
+    expect(exit._tag).toBe("Failure");
+    if (exit._tag === "Failure") {
+      expect(String(exit.cause)).toMatch(/local-only/i);
+      expect(String(exit.cause)).not.toContain(UNIQUE);
+    }
   });
 
   it("never sends unlabeled local-only quotes in park push bodies", async () => {

@@ -27,7 +27,7 @@ export default defineConfig({
     ? {
         /** `next start` avoids `.next/dev/lock` collisions with a developer's `next dev` on port 3040. */
         command: 'npm run build && npx next start --port 3041 --hostname 127.0.0.1',
-        url: `${e2eBaseURL}/api/k8s/health`,
+        url: `${e2eBaseURL}/api/healthz`,
         reuseExistingServer: false,
         timeout: 300_000,
         env: {

@@ -6,11 +6,17 @@
  * buckets are updated atomically per key in Postgres `clawql_rate_limits`
  * (`INSERT ... ON CONFLICT DO UPDATE`, no cross-client row contention) so
  * multiple gateway replicas enforce ONE shared quota.
+ *
+ * Bucket keys are keyed HMAC digests of the client IP; the address itself is never
+ * stored. Hosted mode requires `CLAWQL_RATE_LIMIT_HMAC_SECRET` and has no fallback.
  */
 
+import { isHostedGatewayMode } from "clawql-api";
 import {
   consumePostgresRateLimit,
   decrementPostgresRateLimit,
+  hashInProcessRateLimitKey,
+  hashRateLimitBucketKey,
   resetPostgresRateLimitKey,
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
@@ -38,6 +44,35 @@ function webhookRateLimitMaxBuckets(env: NodeJS.ProcessEnv = process.env): numbe
 
 function shouldUseSharedPostgresWebhookRateLimit(env: NodeJS.ProcessEnv): boolean {
   return Boolean(stateDatabaseUrl(env) && stateSystemDatabaseUrl(env));
+}
+
+type WebhookBucketKey = {
+  readonly key: string;
+  readonly shared: boolean;
+};
+
+let warnedMissingHmacSecret = false;
+
+/**
+ * A self-hosted gateway on Postgres that has no HMAC secret keeps limiting, but
+ * per process: without the secret there is nothing safe to share between replicas.
+ */
+function webhookBucketKey(clientIp: string, env: NodeJS.ProcessEnv): WebhookBucketKey {
+  if (!shouldUseSharedPostgresWebhookRateLimit(env)) {
+    return { key: hashInProcessRateLimitKey(`ip:${clientIp}`), shared: false };
+  }
+  try {
+    return { key: hashRateLimitBucketKey(`ip:${clientIp}`, env), shared: true };
+  } catch (err) {
+    if (isHostedGatewayMode(env)) throw err;
+    if (!warnedMissingHmacSecret) {
+      warnedMissingHmacSecret = true;
+      console.warn(
+        "[webhook-rate-limit] CLAWQL_RATE_LIMIT_HMAC_SECRET is not set; webhook limits are per process, not shared between replicas."
+      );
+    }
+    return { key: hashInProcessRateLimitKey(`ip:${clientIp}`), shared: false };
+  }
 }
 
 function pruneLocalBuckets(now: number, maxBuckets: number, keepKey?: string): void {
@@ -76,7 +111,7 @@ function incrementLocalBucket(
 }
 
 async function incrementSharedBucket(input: {
-  readonly key: string;
+  readonly clientIp: string;
   readonly windowMs: number;
   readonly limit: number;
   readonly nowMs?: number;
@@ -84,13 +119,14 @@ async function incrementSharedBucket(input: {
 }): Promise<Bucket> {
   const env = input.env ?? process.env;
   const now = input.nowMs ?? Date.now();
-  if (!shouldUseSharedPostgresWebhookRateLimit(env)) {
-    return incrementLocalBucket(input.key, input.windowMs, now, env);
+  const { key, shared } = webhookBucketKey(input.clientIp, env);
+  if (!shared) {
+    return incrementLocalBucket(key, input.windowMs, now, env);
   }
   try {
     const res = await consumePostgresRateLimit({
       scope: WEBHOOK_RATE_LIMIT_SCOPE,
-      bucketKey: input.key,
+      bucketKey: key,
       windowMs: input.windowMs,
       limit: input.limit,
       nowMs: now,
@@ -103,12 +139,13 @@ async function incrementSharedBucket(input: {
         err instanceof Error ? err.message : String(err)
       }`
     );
-    return incrementLocalBucket(input.key, input.windowMs, now, env);
+    return incrementLocalBucket(key, input.windowMs, now, env);
   }
 }
 
-async function decrementSharedBucket(key: string, env: NodeJS.ProcessEnv): Promise<void> {
-  if (!shouldUseSharedPostgresWebhookRateLimit(env)) {
+async function decrementSharedBucket(clientIp: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const { key, shared } = webhookBucketKey(clientIp, env);
+  if (!shared) {
     const existing = buckets.get(key);
     if (existing && existing.count > 0) existing.count -= 1;
     return;
@@ -125,8 +162,9 @@ async function decrementSharedBucket(key: string, env: NodeJS.ProcessEnv): Promi
   }
 }
 
-async function resetSharedBucketKey(key: string, env: NodeJS.ProcessEnv): Promise<void> {
-  if (!shouldUseSharedPostgresWebhookRateLimit(env)) {
+async function resetSharedBucketKey(clientIp: string, env: NodeJS.ProcessEnv): Promise<void> {
+  const { key, shared } = webhookBucketKey(clientIp, env);
+  if (!shared) {
     buckets.delete(key);
     return;
   }
@@ -148,10 +186,10 @@ function createWebhookRateLimitStore(env?: NodeJS.ProcessEnv): Store {
     init(options: Options): void {
       windowMs = options.windowMs;
     },
-    async increment(key: string): Promise<ClientRateLimitInfo> {
+    async increment(clientIp: string): Promise<ClientRateLimitInfo> {
       const activeEnv = env ?? process.env;
       const bucket = await incrementSharedBucket({
-        key,
+        clientIp,
         windowMs,
         limit: webhookRateLimitPerMinute(activeEnv),
         env: activeEnv,
@@ -161,11 +199,11 @@ function createWebhookRateLimitStore(env?: NodeJS.ProcessEnv): Store {
         resetTime: new Date(bucket.resetAt),
       };
     },
-    async decrement(key: string): Promise<void> {
-      await decrementSharedBucket(key, env ?? process.env);
+    async decrement(clientIp: string): Promise<void> {
+      await decrementSharedBucket(clientIp, env ?? process.env);
     },
-    async resetKey(key: string): Promise<void> {
-      await resetSharedBucketKey(key, env ?? process.env);
+    async resetKey(clientIp: string): Promise<void> {
+      await resetSharedBucketKey(clientIp, env ?? process.env);
     },
   };
 }
@@ -191,7 +229,7 @@ export function createWebhookRateLimiter(env?: NodeJS.ProcessEnv) {
  */
 export function enforceWebhookRateLimit(req: Request, res: Response): boolean {
   const max = webhookRateLimitPerMinute();
-  const key = req.ip ?? "unknown";
+  const key = hashInProcessRateLimitKey(`ip:${req.ip ?? "unknown"}`);
   const bucket = incrementLocalBucket(key, DEFAULT_WINDOW_MS, Date.now(), process.env);
   if (bucket.count > max) {
     res.status(429).json({ ok: false, error: "rate limit exceeded" });
@@ -214,9 +252,8 @@ export async function enforceWebhookRateLimitAsync(
 ): Promise<boolean> {
   const env = options?.env ?? process.env;
   const max = webhookRateLimitPerMinute(env);
-  const key = req.ip ?? "unknown";
   const bucket = await incrementSharedBucket({
-    key,
+    clientIp: req.ip ?? "unknown",
     windowMs: DEFAULT_WINDOW_MS,
     limit: max,
     nowMs: options?.nowMs,
@@ -237,4 +274,9 @@ export function resetWebhookRateLimitBucketsForTests(): void {
 /** @internal test helper */
 export function webhookRateLimitBucketCountForTests(): number {
   return buckets.size;
+}
+
+/** @internal test helper */
+export function webhookRateLimitBucketKeysForTests(): string[] {
+  return [...buckets.keys()];
 }

@@ -101,7 +101,13 @@ export async function POST(req: Request) {
     const retried = [];
     for (const j of jobs) {
       if (j.status !== "failed" || !j.stagingRelPath) continue;
-      if (!isAdmin && j.uploaderUserId !== auth.session.userId) continue;
+      if (
+        j.visibility === "private"
+          ? j.uploaderUserId !== auth.session.userId
+          : !isAdmin && j.uploaderUserId !== auth.session.userId
+      ) {
+        continue;
+      }
       const next = await Effect.runPromise(
         retryDocumentJobEffect({
           orgId: auth.session.orgId,

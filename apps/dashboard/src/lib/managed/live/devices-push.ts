@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 
@@ -13,6 +15,28 @@ export type ManagedPushDevice = {
   readonly registeredAtMs: number;
   readonly fixture: boolean;
 };
+
+/** What an API may return about a device. Never carries the push token or any part of it. */
+export type PublicPushDevice = Omit<ManagedPushDevice, "token">;
+
+function pushDeviceId(platform: ManagedPushDevice["platform"], token: string): string {
+  return `push_${platform}_${createHash("sha256").update(token, "utf8").digest("hex").slice(0, 16)}`;
+}
+
+/**
+ * Fields are copied by name so a new stored field is not returned by accident.
+ * The id is recomputed because rows saved earlier used the end of the token as their id.
+ */
+export function toPublicPushDevice(device: ManagedPushDevice): PublicPushDevice {
+  return {
+    id: pushDeviceId(device.platform, device.token),
+    platform: device.platform,
+    label: device.label,
+    userId: device.userId,
+    registeredAtMs: device.registeredAtMs,
+    fixture: device.fixture,
+  };
+}
 
 const resolveDevicesPathEffect = (input: {
   readonly orgId?: string | null;
@@ -40,6 +64,7 @@ const readDevicesFileEffect = (
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
+/** Server-side only: rows include the raw push token. API routes return {@link toPublicPushDevice}. */
 export const listManagedPushDevicesEffect = (
   input: {
     readonly orgId?: string | null;
@@ -83,7 +108,7 @@ export const registerManagedPushDeviceEffect = (input: {
     if (!token) return yield* Effect.fail(new Error("token required"));
     const path = yield* resolveDevicesPathEffect({ orgId: input.orgId, env });
     const device: ManagedPushDevice = {
-      id: `push_${input.platform}_${token.slice(-12)}`,
+      id: pushDeviceId(input.platform, token),
       token,
       platform: input.platform,
       label: input.label?.trim() || "Phone",

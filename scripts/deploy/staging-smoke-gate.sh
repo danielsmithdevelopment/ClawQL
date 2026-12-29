@@ -7,7 +7,8 @@
 #   2. Neither Deployment sets CLAWQL_E2E_HARNESS, CLAWQL_MANAGED_AUTH_MOCK,
 #      CLAWQL_DESKTOP_MANAGED_FIXTURE, or CLAWQL_NATS_ALLOW_INSECURE, and the
 #      console enforces CLAWQL_MANAGED_MULTI_TENANT=1 and sync disabled.
-#   3. Console GET /, GET /api/k8s/health (200, syncAllowed=false),
+#   3. Console GET /, GET /api/healthz (200), GET /api/k8s/health and
+#      /api/runtime/dashboard (404), GET /api/k8s/secret-env (403, sync disabled),
 #      GET /api/status (200, console=true, ok=true),
 #      GET /api/e2e/{control,reset,scenario,audit} (all 404), and
 #      unauthenticated POST /api/managed/agent-chat (401).
@@ -236,20 +237,20 @@ if [[ ! "${home_code}" =~ ^[234][0-9]{2}$ ]]; then
 fi
 echo "OK: console GET / -> HTTP ${home_code}"
 
-# 2. Console /api/k8s/health -> 200 with syncAllowed: false
-health_body="${TMP_DIR}/health.json"
-health_code="$(curl -sS --max-time 10 -o "${health_body}" -w '%{http_code}' "${PROBE_CONSOLE_URL}/api/k8s/health" || echo "000")"
-if [[ "${health_code}" != "200" ]]; then
-  echo "::error::Console GET /api/k8s/health returned HTTP ${health_code}" >&2
-  exit 1
-fi
-python3 - "${health_body}" <<'PY'
-import json, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-if data.get("syncAllowed") is not False:
-    raise SystemExit(f"Expected syncAllowed=false, got {data!r}")
-PY
-echo "OK: console GET /api/k8s/health -> 200 (syncAllowed=false)"
+# 2. Console liveness is up, self-hosted diagnostics are closed, Kubernetes secret sync is off
+expect_console_code() {
+  local path="$1" expected="$2" code
+  code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "${PROBE_CONSOLE_URL}${path}" || echo "000")"
+  if [[ "${code}" != "${expected}" ]]; then
+    echo "::error::Expected console GET ${path} to return ${expected}, got HTTP ${code}" >&2
+    exit 1
+  fi
+  echo "OK: console GET ${path} -> ${expected}"
+}
+expect_console_code /api/healthz 200
+expect_console_code /api/k8s/health 404
+expect_console_code /api/runtime/dashboard 404
+expect_console_code /api/k8s/secret-env 403
 
 # 3. Console /api/status -> 200 with console: true, ok: true
 status_body="${TMP_DIR}/status.json"
@@ -347,6 +348,6 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     echo "- **Console digest verified:** \`${EXPECTED_CONSOLE_IMAGE}\`"
     echo "- **Gateway digest verified:** \`${EXPECTED_GATEWAY_IMAGE}\`"
     echo "- **Forbidden flags absent:** \`CLAWQL_E2E_HARNESS\`, \`CLAWQL_MANAGED_AUTH_MOCK\`, \`CLAWQL_DESKTOP_MANAGED_FIXTURE\`, \`CLAWQL_NATS_ALLOW_INSECURE\`"
-    echo "- **Checks passed:** \`/\`, \`/api/k8s/health\` (\`syncAllowed: false\`), \`/api/status\`, \`/api/e2e/{control,reset,scenario,audit}\` (404), unauthenticated \`/api/managed/agent-chat\` (${chat_code}), gateway \`/healthz\` and \`/mcp\`"
+    echo "- **Checks passed:** \`/\`, \`/api/healthz\`, \`/api/k8s/health\` and \`/api/runtime/dashboard\` (404), \`/api/k8s/secret-env\` (403), \`/api/status\`, \`/api/e2e/{control,reset,scenario,audit}\` (404), unauthenticated \`/api/managed/agent-chat\` (${chat_code}), gateway \`/healthz\` and \`/mcp\`"
   } >>"${GITHUB_STEP_SUMMARY}"
 fi
