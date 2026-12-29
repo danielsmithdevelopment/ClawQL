@@ -189,7 +189,9 @@ describe("T22 review assertions", () => {
     assert.equal(isRealDocx(bytes), true);
     assert.equal(bytes.includes(Buffer.from("journey-docx-word")), true);
     assert.equal(bytes.includes(Buffer.from("Heading2")), true);
-    const scanBytes = buildScanPdf("SCAN9942");
+    const scanBytes = buildScanPdf("QREFRRF9ZE");
+    assert.equal(scanBytes.equals(buildScanPdf("QREFRTX3T7")), false);
+    assert.throws(() => buildScanPdf("QREF?"), /no scan glyph/);
     const textPdfBytes = buildTwoPagePdf({ page1: "plain text", page2: "page two" });
     assert.equal(isImageOnlyScanPdf(scanBytes), true);
     assert.equal(isImageOnlyScanPdf(textPdfBytes), false);
