@@ -271,6 +271,11 @@ export function ReviewPage() {
               <p className="mt-1 text-sm text-slate-500">
                 New pending changes and sources will show up here.
               </p>
+              <div className="mt-4 flex justify-center">
+                <Button type="button" variant="outline" onClick={() => setSection("policies")}>
+                  See approval policies
+                </Button>
+              </div>
             </div>
           ) : (
             <div className="grid gap-4 lg:grid-cols-[minmax(16rem,20rem)_1fr]">

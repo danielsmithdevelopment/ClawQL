@@ -196,12 +196,10 @@ export function DocumentDataPolicySection(input: {
         </div>
       )}
 
-      {input.compact ? null : (
-        <p className="mt-4 text-xs text-slate-500" data-testid="document-data-policy-storage">
-          Uploaded files are stored on Ontologiql&apos;s servers. &quot;Keep them on our
-          computers&quot; means Ontologiql does not send document text to cloud AI providers.
-        </p>
-      )}
+      <p className="mt-4 text-xs text-slate-500" data-testid="document-data-policy-storage">
+        Uploaded files are stored on Ontologiql&apos;s servers. &quot;Keep them on our
+        computers&quot; means Ontologiql does not send document text to cloud AI providers.
+      </p>
     </section>
   );
 }
