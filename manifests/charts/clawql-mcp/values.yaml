@@ -1570,6 +1570,14 @@ dashboard:
     connectionSecretsKeyExistingSecret:
       name: ""
       key: connectionSecretsKey
+    # Required in managed mode: signs the per-turn token the console gives a coding agent,
+    # which the gateway checks before it runs an Ontologiql tool. The console and the gateway
+    # both get it. Make it with a password generator, for example: openssl rand -hex 32.
+    # Use a different secret for staging and production. Changing it only cuts short turns
+    # that are running.
+    mcpOAuthSigningSecretExistingSecret:
+      name: ""
+      key: mcpOAuthSigningSecret
     natsExistingSecret:
       name: ""
       userKey: ""

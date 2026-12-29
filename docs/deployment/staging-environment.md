@@ -14,6 +14,8 @@ Base chart values: `manifests/charts/clawql-mcp/values-managed-staging.yaml` (va
 - Dedicated staging Vault instance (`dashboard.managed.vaultAddr` + `gatewayVault.kubernetesAuth.role: clawql-gateway-staging`)
 - Staging project's `CLAWQL_SUPABASE_SERVICE_ROLE_KEY` via `dashboard.managed.supabaseServiceRoleKeyExistingSecret` (`secretKeyRef`, console only). Required before the next deploy. See [Supabase service role key](#supabase-service-role-key)
 - Dedicated staging `CLAWQL_CONNECTION_SECRETS_KEY` via `dashboard.managed.connectionSecretsKeyExistingSecret` (`secretKeyRef`). Required before the next deploy. See [Connection secrets key](#connection-secrets-key)
+- Dedicated staging `CLAWQL_MCP_OAUTH_SIGNING_SECRET` via `dashboard.managed.mcpOAuthSigningSecretExistingSecret` (`secretKeyRef`). Required before the next deploy. See [Coding-agent signing secret](#coding-agent-signing-secret)
+- The gateway uses the same approvals database as the console, from `dashboard.managed.pendingDatabaseUrlExistingSecret`. No new Secret is needed. See [Approvals database on the gateway](#approvals-database-on-the-gateway)
 - Shared persistent staging `CLAWQL_HOME` volume (`dashboard.home.existingClaim`) and out-of-band erasure tombstones RWX volume (`dashboard.managed.erasureTombstonesExistingClaim`) mountable by both console and gateway pods with matching UID/GID `1000`
 - NATS over TLS (`tls://` or `wss://`) with credentials via `secretKeyRef` (never plain `nats://` and never `CLAWQL_NATS_ALLOW_INSECURE=1`)
 - Stripe **test mode** keys (`sk_test_...`) and staging webhook secret injected via Vault/Secrets only (never live keys)
@@ -70,6 +72,42 @@ dashboard:
       name: clawql-supabase-service-role
       key: supabaseServiceRoleKey
 ```
+
+## Coding-agent signing secret
+
+When a coding agent runs on a paired computer, the console gives it a short-lived token signed with `CLAWQL_MCP_OAUTH_SIGNING_SECRET`. The gateway checks that token before it runs an Ontologiql tool. The chart gives the same secret to the console and the gateway from one Secret.
+
+- **Both staging and production need this Secret before their next deploy.** Helm refuses to render without `dashboard.managed.mcpOAuthSigningSecretExistingSecret.name`.
+- **Without the same secret on both pods, the coding agent gets no Ontologiql tools.** Its other work is not affected, and nothing reports an error to the person.
+- **Use a new secret for each environment.** Changing it later only ends turns that are running at that moment.
+- Anyone who has this secret can make a token for any company, so treat it like the other hosted keys: a Kubernetes Secret, never a values file.
+
+To create the Secret, without printing the secret:
+
+```bash
+openssl rand -hex 32 | tr -d '\n' | kubectl -n clawql create secret generic clawql-mcp-signing-secret \
+  --from-file=mcpOAuthSigningSecret=/dev/stdin
+```
+
+Then set it in the environment's Helm values:
+
+```yaml
+dashboard:
+  managed:
+    mcpOAuthSigningSecretExistingSecret:
+      name: clawql-mcp-signing-secret
+      key: mcpOAuthSigningSecret
+```
+
+If the secret was set before through `dashboard.extraEnv`, `extraEnv` or `extraEnvAppend`, remove it there. Helm refuses to render with both.
+
+## Approvals database on the gateway
+
+An approval requested through the gateway is kept in the approvals database, and the console's review list reads the same database. In managed mode the gateway now gets `CLAWQL_PENDING_DATABASE_URL` and `CLAWQL_PENDING_STORE=postgres` from `dashboard.managed.pendingDatabaseUrlExistingSecret`, the Secret the console already uses. The console also gets `CLAWQL_PENDING_STORE=postgres`.
+
+- **No new Secret is needed.** The approvals database Secret must already exist, because the console refuses to render without it.
+- Leave the top-level `pendingDatabaseUrlExistingSecret` empty, or set it to the same Secret name and key as the console's. Helm refuses to render if they differ, if `pendingDatabaseUrl` is set in plain text, or if `CLAWQL_PENDING_DATABASE_URL` is set in `extraEnv` or `extraEnvAppend`.
+- Before this change, a hosted gateway kept these requests in a file of its own, and they never appeared for review.
 
 ## GitHub Environments (`staging` and `production`)
 

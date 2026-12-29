@@ -14,17 +14,6 @@
 # unless it has "pods", and then only those. "affects" is for the reader.
 
 missing:
-  - names: CLAWQL_PENDING_DATABASE_URL
-    pods: gateway
-    effect: >-
-      Approvals requested through the gateway go to a local SQLite file. The console
-      reads Postgres, so they never appear for review. The top-level
-      pendingDatabaseUrlExistingSecret sets it, but managed mode does not require it.
-  - names: CLAWQL_MCP_OAUTH_SIGNING_SECRET
-    affects: console gateway
-    effect: >-
-      Coding agents on a paired computer get no Ontologiql tools, so those tool calls
-      never reach the gateway's checks. The console and the gateway need the same value.
   - names: CLAWQL_EMAIL_RESEND_API_KEY CLAWQL_EMAIL_DRY_RUN
     affects: console
     effect: >-
