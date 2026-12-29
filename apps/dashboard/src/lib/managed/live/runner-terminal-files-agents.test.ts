@@ -8,7 +8,13 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { stateDatabaseUrl } from "clawql-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+import {
+  breakAuditLog,
+  readAuditLogText,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   startScreenServer,
@@ -107,6 +113,7 @@ describe("terminal, files, and agents on a paired computer", () => {
       }
     });
   const chain = () => join(cloud.home, "orgs", ORG, "Dashboard", "audit-chain.jsonl");
+  const auditLog = () => ({ path: chain(), orgId: ORG });
 
   it("journals and seals a terminal before its process starts (ACT-03)", async () => {
     const thread = await turn([{ say: "ready" }]);
@@ -122,7 +129,7 @@ describe("terminal, files, and agents on a paired computer", () => {
       )
     );
     expect(announced.wormEntryId).toMatch(/^aud_/);
-    const sealed = readFileSync(chain(), "utf8").trim().split("\n").at(-1)!;
+    const sealed = (await readAuditLogText(auditLog())).trim().split("\n").at(-1)!;
     expect(JSON.parse(sealed)).toMatchObject({ id: announced.wormEntryId });
     expect(shells()).toEqual(before);
 
@@ -137,6 +144,7 @@ describe("terminal, files, and agents on a paired computer", () => {
     const thread = await turn([{ say: "ready" }]);
     const before = shells();
     const withoutAudit = async <T>(work: () => Promise<T>): Promise<T> => {
+      if (stateDatabaseUrl()) return work().finally(await breakAuditLog(auditLog()));
       renameSync(chain(), `${chain()}.kept`);
       mkdirSync(chain());
       try {

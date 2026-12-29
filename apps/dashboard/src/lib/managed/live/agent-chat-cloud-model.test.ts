@@ -7,7 +7,12 @@ import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { shouldUsePostgresJsonState } from "clawql-core";
+import {
+  breakStateWrites,
+  stateRowsContaining,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
+import { shouldUsePostgresJsonState, stateDatabaseUrl } from "clawql-core";
 import {
   ADD_YOUR_API_KEY_MESSAGE,
   CUT_OFF_LABEL,
@@ -42,6 +47,7 @@ import {
 import { readAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
 import {
   getAgentChatSessionEffect,
+  listAgentChatSessionsEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import {
@@ -95,10 +101,6 @@ function liveEnv(home: string, baseUrl: string, extra: NodeJS.ProcessEnv = {}): 
     CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS: extra.CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS ?? "8000",
     ...extra,
   };
-  delete env.CLAWQL_STATE_DATABASE_URL;
-  delete env.CLAWQL_STATE_DATABASE_ADMIN_URL;
-  delete env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
-  return env;
 }
 
 type FakeMode =
@@ -350,6 +352,8 @@ describe("cloud-model turns", () => {
       const journal = await readTree(join(home, "orgs", ORG_A, "Dashboard"));
       expect(journal).not.toContain(ORG_A_KEY);
       expect(journal).not.toContain(SERVER_KEY);
+      expect(await stateRowsContaining(ORG_A_KEY, env)).toEqual([]);
+      expect(await stateRowsContaining(SERVER_KEY, env)).toEqual([]);
       expect(JSON.stringify(session)).not.toContain(ORG_A_KEY);
       expect(logs.join("\n")).not.toContain(ORG_A_KEY);
       const audit = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_A, env }));
@@ -516,9 +520,15 @@ describe("cloud-model turns", () => {
     try {
       const env = liveEnv(home, fake.baseUrl);
       await expect(sendCloud({ env, orgId: ORG_A, prompt: "Hello" })).rejects.toThrow(snippet);
-      const sessions = await readTree(join(home, "orgs", ORG_A, "Dashboard"));
+      // Postgres rows are encrypted, so read those threads back through the product.
+      const sessions = stateDatabaseUrl(env)
+        ? JSON.stringify(
+            await Effect.runPromise(listAgentChatSessionsEffect({ orgId: ORG_A, env }))
+          )
+        : await readTree(join(home, "orgs", ORG_A, "Dashboard"));
       expect(sessions).toContain(snippet);
       expect(sessions).not.toContain(ORG_A_KEY);
+      expect(await stateRowsContaining(ORG_A_KEY, env)).toEqual([]);
     } finally {
       await fake.close();
     }
@@ -1115,6 +1125,9 @@ describe("cloud-model turns", () => {
     const turnDir = join(home, "orgs", ORG_A, "Dashboard", "agent-chat-cloud-turn");
     await mkdir(turnDir, { recursive: true });
     await chmod(turnDir, 0o444);
+    const repair = stateDatabaseUrl(env)
+      ? await breakStateWrites(join(turnDir, "sess-stop-fail.json"), env)
+      : null;
     try {
       await expect(
         Effect.runPromise(
@@ -1126,6 +1139,7 @@ describe("cloud-model turns", () => {
         )
       ).rejects.toThrow(/stop|record|write|EACCES/i);
     } finally {
+      await repair?.();
       await chmod(turnDir, 0o755);
     }
   });

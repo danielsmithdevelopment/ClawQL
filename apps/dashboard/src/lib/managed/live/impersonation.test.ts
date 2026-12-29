@@ -1,9 +1,15 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { stateDatabaseUrl } from "clawql-core";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  breakAuditLog,
+  readAuditLogText,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { MOCK_MANAGED_SESSION } from "@/lib/managed/session";
 import {
@@ -170,8 +176,11 @@ describe("support impersonation", () => {
       })
     );
 
-    const raw = readFileSync(expected, "utf8");
-    expect(raw).toContain("SUPPORT_IMPERSONATION_START");
+    const raw = await readAuditLogText({ path: expected, orgId: MOCK_MANAGED_SESSION.orgId, env });
+    // The shared Postgres log names the event by its action.
+    expect(raw).toContain(
+      stateDatabaseUrl(env) ? "support.impersonation.start" : "SUPPORT_IMPERSONATION_START"
+    );
     expect(raw).toContain(MOCK_MANAGED_SESSION.orgId);
     expect(raw).toContain('"cryptoVersion":"v1"');
     // T35-5: target email is encrypted on disk, not stored in plaintext.
@@ -191,15 +200,13 @@ describe("support impersonation", () => {
       CLAWQL_MANAGED_MULTI_TENANT: "1",
     };
 
-    // Make the JSONL path a directory so appendFile fails without ESM spies.
     const jsonlPath = await Effect.runPromise(
       resolveImpersonationAuditJsonlPathEffect({
         orgId: MOCK_MANAGED_SESSION.orgId,
         env,
       })
     );
-    const { mkdirSync } = await import("node:fs");
-    mkdirSync(jsonlPath, { recursive: true });
+    await breakAuditLog({ path: jsonlPath, orgId: MOCK_MANAGED_SESSION.orgId, env });
 
     const failed = await Effect.runPromise(
       startImpersonationEffect({
@@ -214,7 +221,10 @@ describe("support impersonation", () => {
     expect(failed._tag).toBe("AuditWriteFailed");
 
     const active = await Effect.runPromise(
-      getActiveImpersonationEffect(MOCK_MANAGED_SESSION.userId)
+      getActiveImpersonationEffect(MOCK_MANAGED_SESSION.userId, {
+        orgId: MOCK_MANAGED_SESSION.orgId,
+        env,
+      })
     );
     expect(active).toBeNull();
   });
@@ -245,14 +255,13 @@ describe("support impersonation", () => {
         env,
       })
     );
-    const { mkdirSync, rmSync: rmFile } = await import("node:fs");
-    rmFile(jsonlPath, { force: true });
-    mkdirSync(jsonlPath, { recursive: true });
+    await breakAuditLog({ path: jsonlPath, orgId: MOCK_MANAGED_SESSION.orgId, env });
 
     const stopped = await Effect.runPromise(
       stopImpersonationEffect({
         actorUserId: MOCK_MANAGED_SESSION.userId,
         actorEmail: MOCK_MANAGED_SESSION.email,
+        orgId: MOCK_MANAGED_SESSION.orgId,
         env,
       })
     );
@@ -261,7 +270,10 @@ describe("support impersonation", () => {
     expect(stopped?.auditError).toBeTruthy();
 
     const active = await Effect.runPromise(
-      getActiveImpersonationEffect(MOCK_MANAGED_SESSION.userId)
+      getActiveImpersonationEffect(MOCK_MANAGED_SESSION.userId, {
+        orgId: MOCK_MANAGED_SESSION.orgId,
+        env,
+      })
     );
     expect(active).toBeNull();
   });

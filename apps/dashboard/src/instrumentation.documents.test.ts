@@ -58,7 +58,6 @@ describe("dashboard boot resumes waiting document jobs (T44 item #6)", () => {
     process.env.CLAWQL_PASSKEY_RP_ID = "cloud.ontologiql.com";
     process.env.CLAWQL_RATE_LIMIT_HMAC_SECRET = "boot-resume-test-hmac-secret-0123456789abcdef";
     process.env.CLAWQL_SUPABASE_SERVICE_ROLE_KEY = "boot-resume-test-service-role-key";
-    delete process.env.CLAWQL_STATE_DATABASE_URL;
     process.env.CLAWQL_TEST_BOOT_DOCUMENT_JOBS = "1";
 
     try {

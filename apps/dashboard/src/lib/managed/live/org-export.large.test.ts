@@ -103,7 +103,6 @@ describe("large company exports", () => {
   const envKeys = [
     "CLAWQL_HOME",
     "CLAWQL_MANAGED_DATA_SOURCE",
-    "CLAWQL_STATE_DATABASE_URL",
     "CLAWQL_CONNECTION_SECRETS_KEY",
   ] as const;
   const prevEnv: Record<string, string | undefined> = {};
@@ -118,7 +117,6 @@ describe("large company exports", () => {
     orgRoot = join(home, "orgs", orgId);
     await mkdir(join(orgRoot, "Memory", "bulk"), { recursive: true });
     await mkdir(join(orgRoot, "Documents"), { recursive: true });
-    delete process.env.CLAWQL_STATE_DATABASE_URL;
     process.env.CLAWQL_HOME = home;
     process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
     process.env.CLAWQL_CONNECTION_SECRETS_KEY = "a".repeat(64);

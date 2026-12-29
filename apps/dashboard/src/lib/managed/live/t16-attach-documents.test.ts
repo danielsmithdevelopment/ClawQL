@@ -10,6 +10,8 @@ import { Effect } from "effect";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { seedState } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import { memorySourceHref } from "@/lib/managed/agent-chat-sources-view";
 import { isUnsafeInlineDocument } from "@/lib/managed/document-upload-types";
 import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
@@ -177,16 +179,16 @@ describe("T16 attach documents and link answers to the page", () => {
         "utf8"
       );
       await mkdir(join(orgRoot, "Dashboard"), { recursive: true });
-      await writeFile(
+      await seedState(
         join(orgRoot, "Dashboard", "data-policy.json"),
-        JSON.stringify({
+        {
           version: 1,
           documents: "cloud_allowed",
           allowedProviders: ["openai"],
           changedBy: "admin",
           changedAt: "2026-12-26T00:00:00.000Z",
-        }),
-        "utf8"
+        },
+        env
       );
 
       const pdfBytes = await buildTextPdf([
@@ -293,16 +295,16 @@ describe("T16 attach documents and link answers to the page", () => {
         "utf8"
       );
       await mkdir(join(orgRoot, "Dashboard"), { recursive: true });
-      await writeFile(
+      await seedState(
         join(orgRoot, "Dashboard", "data-policy.json"),
-        JSON.stringify({
+        {
           version: 1,
           documents: "cloud_allowed",
           allowedProviders: ["openai"],
           changedBy: "admin",
           changedAt: "2026-12-26T00:00:00.000Z",
-        }),
-        "utf8"
+        },
+        env
       );
 
       // Write a 10-page document (> 16,000 chars total, exceeding TURN_CONTEXT_MAX_CHARS = 12,000)

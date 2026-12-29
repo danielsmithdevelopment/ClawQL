@@ -42,6 +42,11 @@ function pendingQuotesPath(home: string): string {
   return join(home, "Payments", "outbound-pending-quotes.json");
 }
 
+/** `home` decides where the store is, so the state helper must use the same home. */
+function stateEnv(input: { home: string; env?: NodeJS.ProcessEnv }): NodeJS.ProcessEnv {
+  return { ...(input.env ?? process.env), CLAWQL_HOME: input.home };
+}
+
 type StoreFile = { approvals: OutboundOperatorApproval[] };
 type PendingStore = { quotes: OutboundPendingQuote[] };
 
@@ -89,7 +94,7 @@ export function parkOutboundPendingQuoteEffect(
     try: async () => {
       const quoteDigest = input.quoteDigest.trim();
       if (!quoteDigest) throw new Error("quoteDigest required");
-      const env = input.env ?? process.env;
+      const env = stateEnv(input);
       const ttlSec = outboundApprovalTtlSec(env);
       const now = Date.now();
       const row: OutboundPendingQuote = {
@@ -140,7 +145,7 @@ export function getOutboundPendingQuoteEffect(input: {
     try: async () => {
       const nowMs = input.nowMs ?? Date.now();
       const path = pendingQuotesPath(input.home);
-      const store = parsePending(await readJsonObjectFile(path, input.env ?? process.env), path);
+      const store = parsePending(await readJsonObjectFile(path, stateEnv(input)), path);
       const row = store.quotes.find((q) => q.quoteDigest === input.quoteDigest.trim());
       if (!row) return null;
       if (Date.parse(row.expiresAt) <= nowMs) return null;
@@ -176,7 +181,7 @@ export function recordOutboundOperatorApprovalEffect(input: {
       if (!principal) throw new Error("operator principal required");
       const quoteDigest = input.quoteDigest.trim();
       if (!quoteDigest) throw new Error("quoteDigest required");
-      const env = input.env ?? process.env;
+      const env = stateEnv(input);
       const ttlSec = outboundApprovalTtlSec(env);
       const now = Date.now();
       const tenantId = input.tenantId.trim() || "default";
@@ -257,7 +262,7 @@ export function consumeOutboundOperatorApprovalEffect(input: {
   return Effect.tryPromise({
     try: async () => {
       const nowMs = input.nowMs ?? Date.now();
-      const env = input.env ?? process.env;
+      const env = stateEnv(input);
       const aPath = approvalsPath(input.home);
       let result: OutboundOperatorApproval | null = null;
       await updateJsonObject(

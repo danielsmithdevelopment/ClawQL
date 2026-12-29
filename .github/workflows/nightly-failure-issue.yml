@@ -11,7 +11,7 @@ name: Nightly failure issue
 
 on:
   workflow_run:
-    workflows: ["Behavioral staging", "Launch journey"]
+    workflows: ["Behavioral staging", "Launch journey", "Postgres state suites"]
     types: [completed]
     branches: [main]
 

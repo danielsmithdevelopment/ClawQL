@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { seedState } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import { generateAgentChatPullRequestCopy } from "@/lib/managed/live/agent-chat-pr";
 import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
 import { saveSession } from "@/lib/managed/live/agent-chat-turn/save";
@@ -77,18 +79,18 @@ describe("T24a local-only thread lock", () => {
 
   it("does not lock a thread when Anthropic is allowed to read uploads", async () => {
     const env = await liveEnv();
-    const { mkdir, writeFile } = await import("node:fs/promises");
+    const { mkdir } = await import("node:fs/promises");
     await mkdir(join(env.CLAWQL_HOME!, "Dashboard"), { recursive: true });
-    await writeFile(
+    await seedState(
       join(env.CLAWQL_HOME!, "Dashboard", "data-policy.json"),
-      JSON.stringify({
+      {
         version: 1,
         documents: "cloud_allowed",
         allowedProviders: ["anthropic"],
         changedBy: "admin",
         changedAt: "2026-12-24T00:00:00.000Z",
-      }),
-      "utf8"
+      },
+      env
     );
     const created = createAgentChatSession({
       title: "Allowed upload",
@@ -108,18 +110,18 @@ describe("T24a local-only thread lock", () => {
 
   it("does not mark a local thread local-only when cloud documents are allowed", async () => {
     const env = await liveEnv();
-    const { mkdir, writeFile } = await import("node:fs/promises");
+    const { mkdir } = await import("node:fs/promises");
     await mkdir(join(env.CLAWQL_HOME!, "Dashboard"), { recursive: true });
-    await writeFile(
+    await seedState(
       join(env.CLAWQL_HOME!, "Dashboard", "data-policy.json"),
-      JSON.stringify({
+      {
         version: 1,
         documents: "cloud_allowed",
         allowedProviders: ["anthropic"],
         changedBy: "admin",
         changedAt: "2026-12-24T00:00:00.000Z",
-      }),
-      "utf8"
+      },
+      env
     );
     const created = createAgentChatSession({
       title: "Local allowed upload",
@@ -155,18 +157,18 @@ describe("T24a local-only thread lock", () => {
 
   it("refuses a cloud send after the org switches to local_only", async () => {
     const env = await liveEnv();
-    const { mkdir, writeFile } = await import("node:fs/promises");
+    const { mkdir } = await import("node:fs/promises");
     await mkdir(join(env.CLAWQL_HOME!, "Dashboard"), { recursive: true });
-    await writeFile(
+    await seedState(
       join(env.CLAWQL_HOME!, "Dashboard", "data-policy.json"),
-      JSON.stringify({
+      {
         version: 1,
         documents: "cloud_allowed",
         allowedProviders: ["anthropic"],
         changedBy: "admin",
         changedAt: "2026-12-24T00:00:00.000Z",
-      }),
-      "utf8"
+      },
+      env
     );
     const created = createAgentChatSession({
       title: "Open thread",
@@ -182,16 +184,16 @@ describe("T24a local-only thread lock", () => {
     );
     const saved = await saveSession("org_live", env, withDoc);
     expect(saved.localOnly).not.toBe(true);
-    await writeFile(
+    await seedState(
       join(env.CLAWQL_HOME!, "Dashboard", "data-policy.json"),
-      JSON.stringify({
+      {
         version: 1,
         documents: "local_only",
         allowedProviders: [],
         changedBy: "admin",
         changedAt: "2026-12-24T00:00:01.000Z",
-      }),
-      "utf8"
+      },
+      env
     );
     await expect(
       Effect.runPromise(

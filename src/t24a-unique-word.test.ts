@@ -8,6 +8,8 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { seedAgentSessions, seedState } from "../scripts/testing/postgres-state/state-store.mjs";
 import { getSessionLabelsSync } from "clawql-api";
 import { clearAllSessionLabelsSync } from "../packages/clawql-api/src/ifc/session-label-store.js";
 import { runWithMcpRequestContext } from "clawql-core";
@@ -454,17 +456,13 @@ describe("T24a unique-word in-scope paths", () => {
 
   it("allows execute after a session reads a document the policy allows", async () => {
     await mkdir(join(home, "Dashboard"), { recursive: true });
-    await writeFile(
-      join(home, "Dashboard", "data-policy.json"),
-      JSON.stringify({
-        version: 1,
-        documents: "cloud_allowed",
-        allowedProviders: ["openai"],
-        changedBy: "admin",
-        changedAt: "2026-12-24T00:00:00.000Z",
-      }),
-      "utf8"
-    );
+    await seedState(join(home, "Dashboard", "data-policy.json"), {
+      version: 1,
+      documents: "cloud_allowed",
+      allowedProviders: ["openai"],
+      changedBy: "admin",
+      changedAt: "2026-12-24T00:00:00.000Z",
+    });
     const wrappedRecall = wrapRegisteredMcpToolHandler("memory_recall", (args) =>
       handleMemoryRecallToolInput(args)
     );
@@ -548,14 +546,9 @@ describe("T24a unique-word in-scope paths", () => {
       expect(seen.join("\n")).not.toContain(UNIQUE);
 
       await mkdir(join(home, "Dashboard"), { recursive: true });
-      await writeFile(
-        join(home, "Dashboard", "agent-sessions.json"),
-        JSON.stringify({
-          version: 2,
-          sessions: [{ id: "sess-local-note", localOnly: true }],
-        }),
-        "utf8"
-      );
+      await seedAgentSessions(join(home, "Dashboard", "agent-sessions.json"), [
+        { id: "sess-local-note", localOnly: true },
+      ]);
       const saved = await runMemoryIngest({
         title: "Saved local note",
         insights: `Thread answer included ${UNIQUE}.`,

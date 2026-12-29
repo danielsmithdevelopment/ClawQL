@@ -412,21 +412,27 @@ export const enforceConsoleSessionsEffect = (input: {
     });
 
     if (outcome.reason === "idle") {
-      yield* appendManagedAuditRuntimeEffect({
-        orgId: input.session.orgId,
-        actor: input.session.displayName || input.session.email,
-        action: "session.idle",
-        outcome: "Signed out — idle timeout",
-        tone: "warn",
-      });
+      yield* appendManagedAuditRuntimeEffect(
+        {
+          orgId: input.session.orgId,
+          actor: input.session.displayName || input.session.email,
+          action: "session.idle",
+          outcome: "Signed out — idle timeout",
+          tone: "warn",
+        },
+        input.env
+      );
     } else if (outcome.reason === "max") {
-      yield* appendManagedAuditRuntimeEffect({
-        orgId: input.session.orgId,
-        actor: input.session.displayName || input.session.email,
-        action: "session.max",
-        outcome: "Signed out — max session length",
-        tone: "warn",
-      });
+      yield* appendManagedAuditRuntimeEffect(
+        {
+          orgId: input.session.orgId,
+          actor: input.session.displayName || input.session.email,
+          action: "session.max",
+          outcome: "Signed out — max session length",
+          tone: "warn",
+        },
+        input.env
+      );
     }
 
     const snap = snapshot(outcome.store, outcome.currentId);
@@ -505,16 +511,19 @@ export const endOtherConsoleSessionsEffect = (input: {
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "session.end_others",
-      outcome:
-        outcome.ended > 0
-          ? `Signed out everywhere else (${outcome.ended} session${outcome.ended === 1 ? "" : "s"})`
-          : "Signed out everywhere else (no other sessions)",
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "session.end_others",
+        outcome:
+          outcome.ended > 0
+            ? `Signed out everywhere else (${outcome.ended} session${outcome.ended === 1 ? "" : "s"})`
+            : "Signed out everywhere else (no other sessions)",
+        tone: "warn",
+      },
+      input.env
+    );
     const snap = snapshot(outcome.store, outcome.currentId);
     return {
       ok: true as const,
@@ -598,18 +607,21 @@ export const endSingleConsoleSessionEffect = (input: {
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "session.end",
-      outcome:
-        outcome.endedCount > 1
-          ? `Signed out device: ${focusDevice} (and ${outcome.endedCount - 1} other session${
-              outcome.endedCount - 1 === 1 ? "" : "s"
-            })`
-          : `Signed out device: ${focusDevice}`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "session.end",
+        outcome:
+          outcome.endedCount > 1
+            ? `Signed out device: ${focusDevice} (and ${outcome.endedCount - 1} other session${
+                outcome.endedCount - 1 === 1 ? "" : "s"
+              })`
+            : `Signed out device: ${focusDevice}`,
+        tone: "warn",
+      },
+      input.env
+    );
     const snap = snapshot(outcome.store, currentId);
     return {
       ok: true as const,
@@ -676,13 +688,16 @@ export const endAllConsoleSessionsForUserEffect = (input: {
       return { ended: 0 };
     }
     if (input.audit !== false) {
-      yield* appendManagedAuditRuntimeEffect({
-        orgId: input.orgId,
-        actor: input.actorLabel,
-        action: "session.end_all",
-        outcome: `Ended ${ended} console session${ended === 1 ? "" : "s"} for removed member`,
-        tone: "warn",
-      });
+      yield* appendManagedAuditRuntimeEffect(
+        {
+          orgId: input.orgId,
+          actor: input.actorLabel,
+          action: "session.end_all",
+          outcome: `Ended ${ended} console session${ended === 1 ? "" : "s"} for removed member`,
+          tone: "warn",
+        },
+        input.env
+      );
     }
     return { ended };
   });

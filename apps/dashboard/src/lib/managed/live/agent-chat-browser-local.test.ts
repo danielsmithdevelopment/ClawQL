@@ -1,9 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Effect } from "effect";
 import { describe, expect, it, vi } from "vitest";
+
+import {
+  damageState,
+  readStateText,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   claimBrowserLocalCompleteEffect,
@@ -247,7 +252,7 @@ describe("mesh local browser handoff", () => {
         env,
       })
     );
-    const before = readFileSync(path, "utf8");
+    const before = await readStateText(path, env);
     const first = await Effect.runPromise(
       peekBrowserLocalCompleteEffect({
         orgId: "org_local",
@@ -266,7 +271,7 @@ describe("mesh local browser handoff", () => {
     );
     expect(first?.url).toBe("https://gpu-box.tailnet.ts.net");
     expect(second?.url).toBe("https://gpu-box.tailnet.ts.net");
-    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(await readStateText(path, env)).toBe(before);
   });
 
   it("leaves an expired handoff on disk until the next save, then drops every expired row", async () => {
@@ -305,7 +310,7 @@ describe("mesh local browser handoff", () => {
         env,
       })
     );
-    expect(readFileSync(path, "utf8")).toContain("acs_old");
+    expect(await readStateText(path, env)).toContain("acs_old");
     await Effect.runPromise(
       rememberBrowserLocalCompleteEffect({
         orgId: "org_local",
@@ -320,7 +325,7 @@ describe("mesh local browser handoff", () => {
         now: later,
       })
     );
-    const stored = readFileSync(path, "utf8");
+    const stored = await readStateText(path, env);
     expect(stored).not.toContain("acs_old");
     expect(stored).toContain("acs_new");
   });
@@ -336,7 +341,7 @@ describe("mesh local browser handoff", () => {
       })
     );
     mkdirSync(join(path, ".."), { recursive: true });
-    writeFileSync(path, "{not-json", "utf8");
+    await damageState(path, env, "{not-json");
     const failed = await Effect.runPromiseExit(
       peekBrowserLocalCompleteEffect({
         orgId: "org_local",

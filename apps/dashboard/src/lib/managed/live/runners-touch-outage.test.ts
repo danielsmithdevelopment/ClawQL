@@ -5,10 +5,13 @@
 import { chmod } from "node:fs/promises";
 import { dirname } from "node:path";
 
+import { stateDatabaseUrl } from "clawql-core";
 import { resetOrgCreditsForTests } from "clawql-payments";
 import { resetPaymentsEffectRuntimeForTests } from "clawql-payments/plugin";
 import { Effect, Exit } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { breakStateWrites } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { POST as postRunnerHello } from "@/app/api/runner/v1/hello/route";
 import { firstEffectFailureError } from "@/lib/effect-exit-message";
@@ -34,6 +37,7 @@ const ORG = "org_touch_outage";
 describe("runner check-in when the runner store cannot be written", () => {
   let stub: SupabaseStub;
   let storeDir = "";
+  let repairRow: (() => Promise<void>) | undefined;
   const previousEnv = { ...process.env };
 
   beforeEach(async () => {
@@ -47,10 +51,6 @@ describe("runner check-in when the runner store cannot be written", () => {
         CLAWQL_CREDITS_ENABLED: "1",
       },
     });
-    // The file store, so the test can make exactly the runner file's folder read-only.
-    for (const key of Object.keys(process.env)) {
-      if (key.startsWith("CLAWQL_STATE_") && key.includes("DATABASE")) delete process.env[key];
-    }
     resetPaymentsEffectRuntimeForTests();
     await resetOrgCreditsForTests(process.env);
     await provisionInternalWireOrg(ORG);
@@ -60,6 +60,8 @@ describe("runner check-in when the runner store cannot be written", () => {
   afterEach(async () => {
     if (storeDir) await chmod(storeDir, 0o700).catch(() => undefined);
     storeDir = "";
+    await repairRow?.();
+    repairRow = undefined;
     resetPaymentsEffectRuntimeForTests();
     await stub.close();
     process.env = { ...previousEnv };
@@ -80,11 +82,15 @@ describe("runner check-in when the runner store cannot be written", () => {
     return paired.token;
   }
 
-  /** Reads still work. A write needs a new file in this folder, which is now refused. */
+  /** Reads still work. Writes are refused: to a new file in this folder, or to the row. */
   async function makeStoreReadOnly(): Promise<void> {
     const storePath = await Effect.runPromise(
       resolveManagedStorePathEffect({ orgId: ORG, segments: ["Dashboard", "runners.json"] })
     );
+    if (stateDatabaseUrl()) {
+      repairRow = await breakStateWrites(storePath);
+      return;
+    }
     storeDir = dirname(storePath);
     await chmod(storeDir, 0o500);
   }
@@ -124,7 +130,8 @@ describe("runner check-in when the runner store cannot be written", () => {
     expect((await hello()).status).toBe(200);
     await makeStoreReadOnly();
     expect((await hello()).status).toBe(503);
-    await chmod(storeDir, 0o700);
+    if (repairRow) await repairRow();
+    else await chmod(storeDir, 0o700);
     expect((await hello()).status).toBe(200);
   });
 });

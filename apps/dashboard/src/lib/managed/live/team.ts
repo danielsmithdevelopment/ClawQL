@@ -451,13 +451,16 @@ export const revokeManagedTeamInviteEffect = (input: {
       },
       env
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.invite.revoke",
-      outcome: `Revoked invite ${input.inviteId} (${revoked.email})`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.invite.revoke",
+        outcome: `Revoked invite ${input.inviteId} (${revoked.email})`,
+        tone: "warn",
+      },
+      input.env
+    );
     return { inviteId: revoked.inviteId, status: revoked.status };
   });
 
@@ -492,13 +495,16 @@ export const acceptManagedTeamInviteEffect = (input: {
       env,
     }).pipe(Effect.catch(() => Effect.void));
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: accepted.invite.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.invite.accept",
-      outcome: `Accepted invite as ${accepted.invite.orgRole}`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: accepted.invite.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.invite.accept",
+        outcome: `Accepted invite as ${accepted.invite.orgRole}`,
+        tone: "ok",
+      },
+      input.env
+    );
 
     return {
       orgId: accepted.invite.orgId,
@@ -731,16 +737,19 @@ export const changeManagedTeamMemberRoleEffect = (input: {
       )
     );
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.member.role",
-      outcome:
-        identitySync === "ok"
-          ? `Changed role of ${memberTenantId} to ${role}`
-          : `Changed role of ${memberTenantId} to ${role}; the identity service did not record it`,
-      tone: identitySync === "ok" ? "ok" : "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.member.role",
+        outcome:
+          identitySync === "ok"
+            ? `Changed role of ${memberTenantId} to ${role}`
+            : `Changed role of ${memberTenantId} to ${role}; the identity service did not record it`,
+        tone: identitySync === "ok" ? "ok" : "warn",
+      },
+      env
+    );
 
     return { memberTenantId, role, identitySync, source: "live" as const };
   });
@@ -862,7 +871,7 @@ export const removeManagedTeamMemberEffect = (input: {
       overrideEnvKey: "CLAWQL_API_KEYS_PATH",
       env,
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
-    const store = createIssuedApiKeyStore({ path: keysPath });
+    const store = createIssuedApiKeyStore({ path: keysPath, env });
     const revokedKeyIdSet = new Set<string>();
     for (const aliasId of memberAliases) {
       const res = yield* offboardSubjectEffect(store, {
@@ -935,15 +944,18 @@ export const removeManagedTeamMemberEffect = (input: {
         ? `; runner revoke ok (${runnerRevoke.revoked})`
         : `; runner revoke failed: ${runnerRevoke.detail}`;
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.member.remove",
-      outcome: `Removed ${memberTenantId} (revoked ${offboard.revokedKeyIds.length} key${
-        offboard.revokedKeyIds.length === 1 ? "" : "s"
-      }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"}${idpAudit}${runnerAudit})`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.member.remove",
+        outcome: `Removed ${memberTenantId} (revoked ${offboard.revokedKeyIds.length} key${
+          offboard.revokedKeyIds.length === 1 ? "" : "s"
+        }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"}${idpAudit}${runnerAudit})`,
+        tone: "warn",
+      },
+      input.env
+    );
 
     return {
       memberTenantId,

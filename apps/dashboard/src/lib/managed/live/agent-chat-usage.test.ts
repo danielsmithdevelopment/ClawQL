@@ -1,7 +1,9 @@
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+
+import { breakStateWrites } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { readAgentChatUsage, recordAgentChatUsage } from "./agent-chat-usage";
 
@@ -42,7 +44,7 @@ describe("agent chat usage metering", () => {
       CLAWQL_MANAGED_MULTI_TENANT: "0",
     };
     const blocked = join(home, "Dashboard", "agent-chat-usage.json");
-    await mkdir(blocked, { recursive: true });
+    await breakStateWrites(blocked, env);
     await expect(
       recordAgentChatUsage({
         orgId: "org_live",

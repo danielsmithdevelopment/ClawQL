@@ -21,9 +21,6 @@ async function liveEnv(): Promise<NodeJS.ProcessEnv> {
     CLAWQL_E2E_HARNESS: "1",
     CLAWQL_AGENT_CHAT_RUNNER_DISABLED: "1",
   };
-  delete env.CLAWQL_STATE_DATABASE_URL;
-  delete env.CLAWQL_STATE_DATABASE_ADMIN_URL;
-  delete env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
   return env;
 }
 
