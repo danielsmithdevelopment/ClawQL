@@ -1345,6 +1345,7 @@ jobs:
             src/composition/gateway-auth.postgres.integration.test.ts \
             src/composition/runtime-stores.postgres.integration.test.ts \
             src/http/two-gateway.postgres.integration.test.ts \
+            src/http/mcp-shared-sessions.postgres.integration.test.ts \
             packages/clawql-payments/src/provisioning/account-deletion-job-store.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/ledger.postgres.integration.test.ts \
             packages/clawql-payments/src/credits/org-credits.postgres.integration.test.ts \

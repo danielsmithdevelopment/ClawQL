@@ -78,6 +78,33 @@ export const readCloudTurnSignalEffect = (input: {
     return asRecord(raw, input.sessionId);
   });
 
+/**
+ * First heartbeat of a turn; also forgets a stop request left by an earlier turn.
+ * Write it before the thread is saved as `working`. Another replica that reads a
+ * working thread with no heartbeat marks the turn as lost in a restart.
+ */
+export const startCloudTurnSignalEffect = (input: {
+  readonly orgId: string;
+  readonly sessionId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const path = yield* recordPathEffect(input);
+    yield* Effect.tryPromise({
+      try: () =>
+        updateJsonObject(
+          path,
+          () => ({
+            sessionId: input.sessionId,
+            heartbeatAt: new Date().toISOString(),
+            turnStopRequestedAt: null,
+          }),
+          input.env
+        ),
+      catch: toError,
+    });
+  });
+
 export const touchCloudTurnHeartbeatEffect = (input: {
   readonly orgId: string;
   readonly sessionId: string;

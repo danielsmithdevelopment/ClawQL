@@ -1310,7 +1310,9 @@ function asPendingOrgWipeRecord(raw: Record<string, unknown> | null): PendingOrg
   const expiresAt =
     typeof raw.expiresAt === "string"
       ? raw.expiresAt
-      : new Date((Number.isFinite(createdMs) ? createdMs : Date.now()) + PENDING_ORG_WIPE_TTL_MS).toISOString();
+      : new Date(
+          (Number.isFinite(createdMs) ? createdMs : Date.now()) + PENDING_ORG_WIPE_TTL_MS
+        ).toISOString();
   return {
     version: 1,
     runnerId: raw.runnerId,
@@ -1515,6 +1517,11 @@ export const waitForRunnerCommandsEffect = (input: {
   readonly wipedCommandId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly waitMs?: number;
+  /**
+   * The request's abort signal. A computer that stopped mid-poll must not be marked
+   * as seen when the poll ends, or it stays "online" for the poll plus the online window.
+   */
+  readonly signal?: AbortSignal;
   /** Test hook: observe each poll interval chosen (50 ms with open terminal vs 300 ms idle). */
   readonly onPollDelay?: (delayMs: number) => void;
 }): Effect.Effect<readonly QueuedCommand[], RunnerChannelError> =>
@@ -1563,6 +1570,8 @@ export const waitForRunnerCommandsEffect = (input: {
       };
 
       while (true) {
+        // Unacknowledged commands stay queued, so the next poll still gets them.
+        if (input.signal?.aborted) return [];
         const nowMs = Date.now();
         if (!auth || nowMs - lastAuthAt >= RUNNER_POLL_REAUTH_INTERVAL_MS) {
           const authExit = await Effect.runPromiseExit(
