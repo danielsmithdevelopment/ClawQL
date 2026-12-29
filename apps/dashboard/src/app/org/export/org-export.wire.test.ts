@@ -352,6 +352,14 @@ describe("Org & member export HTTP wire", () => {
     // A new admin each time: exports are rate limited per person.
     const runExport = async (userId: string) => {
       const admin = mintAccessTokenJwt({ sub: userId, auth_time: Math.floor(Date.now() / 1000) });
+      await registerUser({
+        token: admin,
+        userId,
+        email: `${userId}@example.com`,
+        role: "Org admin",
+        orgId: ORG,
+        orgRole: "billing_admin",
+      });
       const started = (await (
         await rootRoute.POST(
           exportRequest(admin, "/org/export", {
