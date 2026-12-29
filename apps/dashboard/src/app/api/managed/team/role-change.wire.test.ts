@@ -3,7 +3,6 @@
  * service does with its copy. Everything here goes through the real routes, for people
  * who joined by invite and for the person who signed the company up.
  */
-import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { resetAbuseProtectionStateForTests, defaultIdentitiesPathEffect } from "clawql-auth";
@@ -25,6 +24,11 @@ import {
 } from "@/lib/managed/live/impersonation";
 import { waitForOrgExportJobForTests } from "@/lib/managed/live/org-export";
 import { resetManagedRateLimitBucketsForTests } from "@/lib/managed/rate-limit";
+import {
+  damageState,
+  plantFile,
+  readStateText,
+} from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
 import { resolveManagedSession } from "@/lib/managed/session";
 import { makeClawqlHome, parkHighRiskChange } from "@/test-utils/d6b-wire-harness";
 import { createSoftAuthenticator } from "@/test-utils/soft-webauthn";
@@ -520,11 +524,11 @@ describe("a role change takes effect on the next request", { timeout: 30_000 }, 
     const id = await memberId(ana, "amy@team.test");
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const store = Effect.runSync(defaultIdentitiesPathEffect(process.env));
-    const saved = await readFile(store, "utf8");
-    await writeFile(store, "not json");
+    const saved = await readStateText(store, process.env);
+    await damageState(store, process.env, "not json");
     const refused = await team(ana, { action: "change_role", memberTenantId: id, role: "member" });
     expect(refused.status).toBe(503);
-    await writeFile(store, saved);
+    await plantFile(store, saved, process.env);
     expect((await team(amy)).status).toBe(200);
     expect(await roleAudit()).toEqual([]);
   });

@@ -19,6 +19,7 @@ import {
 } from "@/test-utils/d6b-wire-harness";
 import { startSupabaseAuthFake, type SupabaseAuthFake } from "@/test-utils/supabase-auth-fake";
 import { Effect } from "effect";
+import { seedState } from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 const ORIGIN = "https://cloud.ontologiql.com";
 const ORG = "org_private_docs";
@@ -349,16 +350,13 @@ describe("who can see a document", { timeout: 30_000 }, () => {
         join(orgHome, "vault", "providers.json"),
         JSON.stringify({ openaiApiKey: "sk-test-private-documents" })
       );
-      await writeFile(
-        join(orgHome, "Dashboard", "data-policy.json"),
-        JSON.stringify({
-          version: 1,
-          documents: "cloud_allowed",
-          allowedProviders: ["openai"],
-          changedBy: "adam",
-          changedAt: "2026-12-25T00:00:00.000Z",
-        })
-      );
+      await seedState(join(orgHome, "Dashboard", "data-policy.json"), {
+        version: 1,
+        documents: "cloud_allowed",
+        allowedProviders: ["openai"],
+        changedBy: "adam",
+        changedAt: "2026-12-25T00:00:00.000Z",
+      });
       // The model address can only be changed for tests outside production.
       process.env.CLAWQL_E2E_HARNESS = "1";
       process.env.CLAWQL_OPENAI_BASE_URL = `http://127.0.0.1:${port}/v1`;
