@@ -212,11 +212,14 @@ export function AgentChatPage() {
   const [saveMemoryDraft, setSaveMemoryDraft] = useState<AgentChatSaveMemoryDraft>(null);
   const [savedMemoryNotice, setSavedMemoryNotice] = useState<AgentChatSavedMemoryNotice>(null);
   // Not window.location: after a click on a link it still holds the previous page's address.
+  // The screen harness renders this page outside Next, where useSearchParams is null.
   const params = useSearchParams();
+  const search =
+    params ?? (typeof window === "undefined" ? null : new URLSearchParams(window.location.search));
   const [attachments, setAttachments] = useState<AgentChatAttachment[]>(() => {
-    const notePath = params.get("attachNote")?.trim() ?? "";
+    const notePath = search?.get("attachNote")?.trim() ?? "";
     if (!notePath) return [];
-    const filename = params.get("attachName")?.trim() || notePath.split("/").pop() || "Document";
+    const filename = search?.get("attachName")?.trim() || notePath.split("/").pop() || "Document";
     return [{ id: `doc_${notePath}`, filename, status: "ready", notePath }];
   });
   const [partialSessionId, setPartialSessionId] = useState<string | null>(null);
@@ -233,7 +236,7 @@ export function AgentChatPage() {
   const [runnerId, setRunnerId] = useState("");
   const [projectId, setProjectId] = useState("");
   const [composingNew, setComposingNew] = useState<boolean>(() =>
-    Boolean(params.get("attachNote")?.trim())
+    Boolean(search?.get("attachNote")?.trim())
   );
   const [openChange, setOpenChange] = useState<string | null>(null);
   const [checkpointView, setCheckpointView] = useState<string | "latest">("latest");
