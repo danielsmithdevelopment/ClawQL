@@ -77,6 +77,7 @@ export {
   warnIfMcpOAuthBootstrapInvalid,
   warnIfIdJagIssuerSharesMcpOAuthKey,
 } from "../audit/mcp-oauth-startup-warnings.js";
+export { isMcpOAuthEnabledFromEnv } from "../inbound/mcp-oauth-enabled.js";
 // Issued API keys: import `clawql-auth/api-keys` (createClawQLAuth createRequires it).
 export {
   resolveSecretStore,

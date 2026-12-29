@@ -113,6 +113,8 @@ Also shipped: **`ClientCredentialsFlow`**, **`AuthorizationCodeFlow` (PKCE)**, p
 
 ## Inbound MCP OAuth + EMA (Enterprise-Managed Authorization)
 
+On a self-hosted gateway, `CLAWQL_MCP_OAUTH_SIGNING_SECRET` alone also turns the server on. With `CLAWQL_MANAGED_MULTI_TENANT=1` that secret does not; it signs Agent Chat turn tokens, which the gateway accepts without the server. To start the server there, set `CLAWQL_MCP_OAUTH_ENABLED=1` or `CLAWQL_MCP_OAUTH=1` (or configure an RS256 signing key).
+
 When `CLAWQL_MCP_OAUTH_ENABLED=1`, `server-http` exposes:
 
 - `POST /oauth/token` — `client_credentials`, `refresh_token`, `authorization_code` (+ PKCE S256), and ID-JAG (`urn:ietf:params:oauth:grant-type:jwt-bearer`). Client auth: `client_secret_post` or `Authorization: Basic`.

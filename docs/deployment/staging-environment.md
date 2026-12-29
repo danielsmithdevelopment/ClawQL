@@ -14,6 +14,8 @@ Base chart values: `manifests/charts/clawql-mcp/values-managed-staging.yaml` (va
 - Dedicated staging Vault instance (`dashboard.managed.vaultAddr` + `gatewayVault.kubernetesAuth.role: clawql-gateway-staging`)
 - Staging project's `CLAWQL_SUPABASE_SERVICE_ROLE_KEY` via `dashboard.managed.supabaseServiceRoleKeyExistingSecret` (`secretKeyRef`, console only). Required before the next deploy. See [Supabase service role key](#supabase-service-role-key)
 - Dedicated staging `CLAWQL_CONNECTION_SECRETS_KEY` via `dashboard.managed.connectionSecretsKeyExistingSecret` (`secretKeyRef`). Required before the next deploy. See [Connection secrets key](#connection-secrets-key)
+- Dedicated staging `CLAWQL_MCP_OAUTH_SIGNING_SECRET` via `dashboard.managed.mcpOAuthSigningSecretExistingSecret` (`secretKeyRef`). Required before the next deploy. See [Coding-agent signing secret](#coding-agent-signing-secret)
+- The gateway uses the same approvals database as the console, from `dashboard.managed.pendingDatabaseUrlExistingSecret`. No new Secret is needed. See [Approvals database on the gateway](#approvals-database-on-the-gateway)
 - Shared persistent staging `CLAWQL_HOME` volume (`dashboard.home.existingClaim`) and out-of-band erasure tombstones RWX volume (`dashboard.managed.erasureTombstonesExistingClaim`) mountable by both console and gateway pods with matching UID/GID `1000`
 - NATS over TLS (`tls://` or `wss://`) with credentials via `secretKeyRef` (never plain `nats://` and never `CLAWQL_NATS_ALLOW_INSECURE=1`)
 - Stripe **test mode** keys (`sk_test_...`) and staging webhook secret injected via Vault/Secrets only (never live keys)
@@ -70,6 +72,50 @@ dashboard:
       name: clawql-supabase-service-role
       key: supabaseServiceRoleKey
 ```
+
+## Coding-agent signing secret
+
+When a coding agent runs on a paired computer, the console gives it a short-lived token signed with `CLAWQL_MCP_OAUTH_SIGNING_SECRET`. The gateway checks that token before it runs an Ontologiql tool. The chart gives the same secret to the console and the gateway from one Secret. The console mints the token when it sends a turn to the computer. The token lasts 15 minutes by default.
+
+- **Both staging and production need this Secret before their next deploy.** Helm refuses to render without `dashboard.managed.mcpOAuthSigningSecretExistingSecret.name`.
+- **Without the secret on the console**, the turn still runs, without Ontologiql tools. The chat's activity log gets the entry "Ontologiql tools not attached" with the reason.
+- **If the two pods have different secrets, or only the console has one**, the activity log still says "Ontologiql tools attached", because the console does not check with the gateway. The gateway then refuses the agent's token with `401`.
+- **Changing the secret:** use a different secret for each environment. Kubernetes does not reload a changed Secret into running pods, so restart both the console and the gateway after changing it. Until both pods have restarted, the gateway refuses the tokens the console mints. Once the gateway has the new secret, it refuses every token signed with the old one. This affects turns that are running and turns sent but not yet picked up by the computer. Changing the secret does not stop those turns, but their Ontologiql tool calls fail. Turns sent after both pods restart get a valid token. Paired computers stay connected and customers' API keys keep working.
+- Anyone who has this secret can make a token for any company, so treat it like the other hosted keys: a Kubernetes Secret, never a values file.
+
+To create the Secret, without printing the secret:
+
+```bash
+openssl rand -hex 32 | tr -d '\n' | kubectl -n clawql create secret generic clawql-mcp-signing-secret \
+  --from-file=mcpOAuthSigningSecret=/dev/stdin
+```
+
+Then set it in the environment's Helm values:
+
+```yaml
+dashboard:
+  managed:
+    mcpOAuthSigningSecretExistingSecret:
+      name: clawql-mcp-signing-secret
+      key: mcpOAuthSigningSecret
+```
+
+If the secret was set before through `dashboard.extraEnv`, `extraEnv` or `extraEnvAppend`, remove it there. Helm refuses to render with both.
+
+### What the signing secret turns on
+
+- **MCP endpoint:** in hosted multi-tenant mode (`CLAWQL_MANAGED_MULTI_TENANT=1`) the gateway accepts turn tokens only on the Streamable HTTP MCP endpoint (`/mcp` and `/mcp/discover`). Other gateway routes, such as `/credits`, `/health` and gRPC, refuse them.
+- **Child threads:** the console's `POST /api/managed/agent-chat/env` accepts the same token to list, start, prompt and wait on child threads of that turn. The gateway's `agent_chat_*` tools call this route only when `CLAWQL_AGENT_CHAT_CONSOLE_URL` or `CLAWQL_MANAGED_CONSOLE_URL` is set on the gateway. The chart sets neither.
+- **MCP OAuth server stays off.** On a self-hosted gateway this secret also starts the built-in MCP OAuth server. In hosted multi-tenant mode it does not, so the OAuth discovery routes and `/oauth/*` stay `404`. Leave it off: the EMA admin routes it serves accept any issued key whose scope is `ema:admin` or `*`, or whose role is `admin`. It starts only with `CLAWQL_MCP_OAUTH_ENABLED=1`, `CLAWQL_MCP_OAUTH=1`, or an RS256 key in `CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM` or `CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM_PATH`. If it is on, changing the secret also ends the OAuth access tokens signed with it.
+- **Other features do not borrow it.** In hosted multi-tenant mode, pairing a phone for local models needs `CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET`, and the ID-JAG issuer does not sign with this secret while the OAuth server is off.
+
+## Approvals database on the gateway
+
+An approval requested through the gateway is kept in the approvals database, and the console's review list reads the same database. In managed mode the gateway now gets `CLAWQL_PENDING_DATABASE_URL` and `CLAWQL_PENDING_STORE=postgres` from `dashboard.managed.pendingDatabaseUrlExistingSecret`, the Secret the console already uses. The console also gets `CLAWQL_PENDING_STORE=postgres`.
+
+- **No new Secret is needed.** The approvals database Secret must already exist, because the console refuses to render without it.
+- Leave the top-level `pendingDatabaseUrlExistingSecret` empty, or set it to the same Secret name and key as the console's. Helm refuses to render if they differ, if `pendingDatabaseUrl` is set in plain text, or if `CLAWQL_PENDING_DATABASE_URL` is set in `extraEnv` or `extraEnvAppend`.
+- Before this change, a hosted gateway kept these requests in a file of its own, and they never appeared for review.
 
 ## GitHub Environments (`staging` and `production`)
 
