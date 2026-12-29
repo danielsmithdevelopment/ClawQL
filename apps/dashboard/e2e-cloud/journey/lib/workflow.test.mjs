@@ -77,3 +77,16 @@ describe("launch journey CI", () => {
     assert.doesNotMatch(journey, /secrets\./);
   });
 });
+
+describe("launch journey nightly failures", () => {
+  it("opens an issue when the nightly run fails", async () => {
+    const name = /^name: (.+)$/m.exec(await readFile(workflowPath, "utf8"))[1];
+    const reporter = await readFile(
+      join(dirname(workflowPath), "nightly-failure-issue.yml"),
+      "utf8"
+    );
+    // GitHub matches workflows by this name, so a rename must change both files.
+    const watched = JSON.parse(/^    workflows: (\[.*\])$/m.exec(reporter)[1]);
+    assert.ok(watched.includes(name), `nightly-failure-issue.yml does not watch "${name}"`);
+  });
+});
