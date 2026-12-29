@@ -4,12 +4,14 @@ import { cookies, headers } from "next/headers";
 import { Geist } from "next/font/google";
 import { redirect } from "next/navigation";
 
+import { DeletedOrgPage } from "@/components/managed/DeletedOrgPage";
 import { ManagedBareShell, ManagedShell } from "@/components/managed/ManagedShell";
 import { NoOrganizationPage } from "@/components/managed/NoOrganizationPage";
 import { RegisterPwa } from "@/components/managed/RegisterPwa";
 import { managedPageSession } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
+import { isDeletedOrg } from "@/lib/managed/deleted-org";
 import { MANAGED_PWA_MANIFEST_HREF } from "@/lib/managed/pwa";
 import { resolveManagedLayoutSession } from "@/lib/managed/session";
 import { cn } from "@/lib/utils";
@@ -87,7 +89,13 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
         pathname && pathname !== "/" ? `?${new URLSearchParams({ next: pathname })}` : "";
       redirect(`/login${next}`);
     }
-    if (layoutSession.kind === "session") {
+    if (
+      layoutSession.kind === "session" &&
+      layoutSession.session.orgId &&
+      (await isDeletedOrg(layoutSession.session.orgId))
+    ) {
+      body = <DeletedOrgPage orgName={layoutSession.session.orgName} />;
+    } else if (layoutSession.kind === "session") {
       const session = await managedPageSession(layoutSession.session);
       const pairPage = pathname === "/local-inference/pair";
       // An invite is how someone without an organization gets into one.

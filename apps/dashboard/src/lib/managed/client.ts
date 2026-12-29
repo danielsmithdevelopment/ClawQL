@@ -320,14 +320,10 @@ export async function uploadManagedMemoryFile(
     truncated?: boolean;
     notice?: string;
     error?: string;
-    maxBytes?: number;
+    message?: string;
   };
   if (!res.ok || !body.ok || !body.upload || !body.notePath) {
-    const detail =
-      body.error === "file_too_large" && body.maxBytes
-        ? `File too large (max ${body.maxBytes} bytes)`
-        : body.error || `Upload failed (${res.status})`;
-    throw new Error(detail);
+    throw new Error(body.message || body.error || `Upload failed (${res.status})`);
   }
   return {
     ok: true,
@@ -411,6 +407,7 @@ export type ManagedAgentChatTurnSource = {
   readonly page: number | null;
   readonly location?: string | null;
   readonly snippet: string;
+  readonly fromScan?: boolean;
 };
 
 export type ManagedAgentChatMessage = {
@@ -1854,6 +1851,8 @@ export async function fetchManagedAutomations(): Promise<
 export type ManagedAuditApiEntry = {
   id: string;
   time: string;
+  /** Full date and time. Absent for sample data. */
+  writtenAt?: string;
   actor: string;
   action: string;
   outcome: string;

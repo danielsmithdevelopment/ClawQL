@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
+import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
 import {
   PageErrorState,
@@ -11,6 +13,7 @@ import {
 } from "@/components/managed/PageState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { fetchManagedDocumentDataPolicy } from "@/lib/managed/client";
 import {
   DOCUMENT_UPLOAD_MAX_BYTES,
   SUPPORTED_DOCUMENT_ACCEPT_ATTR,
@@ -46,6 +49,9 @@ function toneBadgeClass(tone: ManagedDocumentListItem["tone"]): string {
 export function DocumentsPage() {
   const filesInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+
+  const isAdmin = /admin|owner/i.test(useManagedSession().role);
+  const [needsPolicyChoice, setNeedsPolicyChoice] = useState(false);
 
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -113,6 +119,22 @@ export function DocumentsPage() {
       cancelled = true;
     };
   }, [appliedQuery, statusFilter, offset, fetchDocuments]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchManagedDocumentDataPolicy()
+      .then((bundle) => {
+        if (!cancelled) setNeedsPolicyChoice(bundle.needsAdminChoice);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setErrorMessage("Could not load the document policy. Reload the page to try again.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Poll while background jobs are waiting or reading.
   useEffect(() => {
@@ -324,6 +346,25 @@ export function DocumentsPage() {
           </label>
         </div>
 
+        {needsPolicyChoice && data.total > 0 ? (
+          isAdmin ? (
+            <DocumentDataPolicySection
+              readOnly={false}
+              onSaved={() => {
+                setNeedsPolicyChoice(false);
+                void reloadNow();
+              }}
+            />
+          ) : (
+            <p
+              className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950"
+              data-testid="documents-policy-admin-needed"
+            >
+              An admin must choose before cloud AI models can read uploaded documents.
+            </p>
+          )
+        ) : null}
+
         {/* Active job progress banner */}
         {data.activeJobsCount > 0 ? (
           <div
@@ -346,7 +387,10 @@ export function DocumentsPage() {
                 <p className="font-semibold">
                   Some files could not be read ({failedRows.length + rejectedFiles.length})
                 </p>
-                <p className="mt-0.5 text-[11px] text-rose-800" data-testid="documents-failed-retention-notice">
+                <p
+                  className="mt-0.5 text-[11px] text-rose-800"
+                  data-testid="documents-failed-retention-notice"
+                >
                   Failed files are kept for 7 days for retry, then removed.
                 </p>
               </div>

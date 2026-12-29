@@ -800,35 +800,23 @@ export const removeManagedTeamMemberEffect = (input: {
       memberTenantId,
       env
     ).pipe(Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`)));
-    const { listPrivateNoteMetaForAdmin } = yield* Effect.promise(
-      () => import("clawql-memory/visibility/admin-private")
-    );
-    const { resolveOrgMemoryRootEffect } = yield* Effect.promise(
-      () => import("@/lib/managed/live/memory-vault")
-    );
-    const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env });
-    const privateItemsNested = yield* Effect.tryPromise({
-      try: () =>
-        Promise.all(
-          memberAliases.map((aliasId) =>
-            listPrivateNoteMetaForAdmin({
-              memoryRoot,
-              ownerUserId: aliasId,
-            })
-          )
-        ),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    const { applyRemovedMemberPrivateItemsEffect, countMemberPrivateItemsEffect } =
+      yield* Effect.promise(() => import("@/lib/managed/live/memory-visibility"));
+    const privateItemCount = yield* countMemberPrivateItemsEffect({
+      orgId: input.orgId,
+      memberUserId: memberTenantId,
+      env,
     });
-    const privateItems = privateItemsNested.flat();
     if (
-      privateItems.length > 0 &&
+      privateItemCount > 0 &&
       input.privateItems !== "delete" &&
       input.privateItems !== "transfer"
     ) {
       return yield* Effect.fail(new Error("private_items_choice_required"));
     }
+    // The Team page sends the row id (`member_<user id>`), as it does for the person being removed.
+    const to = memberTenantIdFromPersonId(input.transferToUserId ?? "");
     if (input.privateItems === "transfer") {
-      const to = memberTenantIdFromPersonId(input.transferToUserId ?? "");
       if (!to) return yield* Effect.fail(new Error("transfer_target_required"));
       if (memberAliases.includes(to)) {
         return yield* Effect.fail(new Error("transfer_target_invalid"));
@@ -847,22 +835,19 @@ export const removeManagedTeamMemberEffect = (input: {
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
 
     if (
-      privateItems.length > 0 ||
+      privateItemCount > 0 ||
       input.privateItems === "delete" ||
       input.privateItems === "transfer"
     ) {
-      const { applyRemovedMemberPrivateItemsEffect } = yield* Effect.promise(
-        () => import("@/lib/managed/live/memory-visibility")
-      );
-      for (const aliasId of memberAliases) {
-        yield* applyRemovedMemberPrivateItemsEffect({
-          orgId: input.orgId,
-          memberUserId: aliasId,
-          disposition: input.privateItems === "transfer" ? "transfer" : "delete",
-          transferToUserId: input.transferToUserId,
-          env,
-        });
-      }
+      // One pass over every id this member is stored under, including files that are not notes yet.
+      yield* applyRemovedMemberPrivateItemsEffect({
+        session: input.session,
+        orgId: input.orgId,
+        memberUserId: memberTenantId,
+        disposition: input.privateItems === "transfer" ? "transfer" : "delete",
+        transferToUserId: to,
+        env,
+      });
     }
 
     const keysPath = yield* resolveManagedStorePathEffect({

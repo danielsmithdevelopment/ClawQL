@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
@@ -48,6 +48,12 @@ function isLiveMemoryUploadRecord(
   return "notePath" in upload && typeof upload.notePath === "string";
 }
 
+/** Also re-read after mount: a click on a link sets the address only once the page has rendered. */
+function subscribeToHash(onChange: () => void): () => void {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
+}
+
 export function MemoryPage() {
   const session = useManagedSession();
   const isAdmin = /admin|owner/i.test(session.role);
@@ -58,14 +64,13 @@ export function MemoryPage() {
   const initialPageRaw = Number.parseInt(searchParams.get("page")?.trim() ?? "", 10);
   const initialPage =
     Number.isFinite(initialPageRaw) && initialPageRaw >= 1 ? initialPageRaw : null;
-  const [hashPassage, setHashPassage] = useState<string>(() =>
-    typeof window !== "undefined" ? parsePassageFromHash(window.location.hash) : ""
+  const hashPassage = parsePassageFromHash(
+    useSyncExternalStore(
+      subscribeToHash,
+      () => window.location.hash,
+      () => ""
+    )
   );
-  useEffect(() => {
-    const onHashChange = () => setHashPassage(parsePassageFromHash(window.location.hash));
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const firstUploadModalRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>("explorer");
@@ -275,9 +280,12 @@ export function MemoryPage() {
         setTab("explorer");
         loadExplorer(query || res.upload.file.replace(/\.[^.]+$/, ""));
         loadUploads();
-        if (isAdmin && needsAdminChoice) {
-          setShowFirstUploadPolicy(true);
-        }
+        if (!isAdmin) return;
+        // Ask now, not from page state: a quick upload can finish before that has loaded.
+        return fetchManagedDocumentDataPolicy().then((bundle) => {
+          setNeedsAdminChoice(bundle.needsAdminChoice);
+          if (bundle.needsAdminChoice) setShowFirstUploadPolicy(true);
+        });
       })
       .catch((err: unknown) => {
         setActionError(err instanceof Error ? err.message : String(err));
@@ -501,6 +509,19 @@ export function MemoryPage() {
                         </ul>
                       ) : null}
                       <p className="mt-1 text-xs text-slate-500 line-clamp-2">{r.summary}</p>
+                      {r.updatedAt ? (
+                        <time
+                          dateTime={r.updatedAt}
+                          className="mt-1 block text-xs text-slate-500"
+                          data-testid={`memory-date-${r.id}`}
+                        >
+                          {new Date(r.updatedAt).toLocaleDateString(undefined, {
+                            year: "numeric",
+                            month: "short",
+                            day: "numeric",
+                          })}
+                        </time>
+                      ) : null}
                     </button>
                   </li>
                 ))}
@@ -688,10 +709,7 @@ export function MemoryPage() {
             tabIndex={-1}
             className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl bg-white p-4 shadow-lg outline-none"
           >
-            <h2
-              id="memory-first-upload-title"
-              className="text-base font-semibold text-slate-900"
-            >
+            <h2 id="memory-first-upload-title" className="text-base font-semibold text-slate-900">
               Can cloud AI models read your documents?
             </h2>
             <p className="mt-1 text-sm text-slate-600">
@@ -700,7 +718,6 @@ export function MemoryPage() {
             <div className="mt-4">
               <DocumentDataPolicySection
                 readOnly={false}
-                compact
                 onSaved={() => {
                   setNeedsAdminChoice(false);
                   setShowFirstUploadPolicy(false);

@@ -20,6 +20,7 @@ import { Effect } from "effect";
 import { isDesktopMode } from "@/lib/desktop-mode";
 import { firstEffectFailureError } from "@/lib/effect-exit-message";
 import { managedOrgId } from "@/lib/managed/data-source";
+import { isDeletedOrg } from "@/lib/managed/deleted-org";
 import { assertConsoleDeviceSessionNotRevokedEffect } from "@/lib/managed/live/console-sessions";
 import { isProdManagedConsole } from "@/lib/managed/prod-harness-refuse";
 import { resolveManagedOrgActor } from "@/lib/managed/org-actor";
@@ -240,6 +241,16 @@ export async function assertActiveOrgMembership(
   }
 
   if (!org) {
+    // A token outlives its org. The billing check below would refuse it as "no plan".
+    if (await isDeletedOrg(orgId, env)) {
+      return {
+        ok: false,
+        response: jsonResponse(
+          { error: "This organization was deleted.", code: "org_deleted" },
+          { status: 410 }
+        ),
+      };
+    }
     return {
       ok: true,
       session: { ...session, role: sessionRoleWithoutOrgRecord(session.role, env) },

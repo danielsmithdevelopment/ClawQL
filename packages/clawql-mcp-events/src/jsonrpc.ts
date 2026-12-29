@@ -102,6 +102,7 @@ export function handleMcpEventsJsonRpc(
             url: String(delivery.url ?? ""),
           },
           principal,
+          claimsTenant,
         };
         const result = yield* svc.unsubscribe(unsub);
         return { jsonrpc: "2.0" as const, id, result };

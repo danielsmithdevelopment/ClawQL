@@ -277,8 +277,7 @@ export function TeamPage() {
       }
     >
       <p className="mb-3 text-xs text-slate-500" data-testid="team-data-source">
-        Team source:{" "}
-        {source === "loading" ? "…" : source === "live" ? "Org roster" : "Sample data"}
+        Team source: {source === "loading" ? "…" : source === "live" ? "Org roster" : "Sample data"}
       </p>
       {loadError ? (
         <PageErrorState

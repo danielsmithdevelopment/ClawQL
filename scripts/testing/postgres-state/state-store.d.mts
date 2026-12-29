@@ -17,6 +17,12 @@ export declare function seedAgentSessions(
   env?: Env,
   version?: number
 ): Promise<void>;
+/** Leave a document job that export and readers cannot accept. */
+export declare function damageDocumentJob(
+  path: string,
+  env?: Env,
+  fileText?: string
+): Promise<void>;
 /** One saved document job, by its file path. */
 export declare function readDocumentJob<T>(path: string, env?: Env): Promise<T>;
 /**
@@ -57,6 +63,11 @@ export declare function listState(dir: string, env?: Env): Promise<string[]>;
  * mode: search the disk there.
  */
 export declare function stateRowsContaining(needle: string, env?: Env): Promise<string[]>;
+/**
+ * Document jobs and staged bytes that mention `needle`. Empty in file mode:
+ * search the disk there.
+ */
+export declare function documentStoresContaining(needle: string, env?: Env): Promise<string[]>;
 /** Make every write to a store fail. Returns the repair. */
 export declare function breakStateWrites(path: string, env?: Env): Promise<() => Promise<void>>;
 export type AuditLogTarget = {
