@@ -1,8 +1,10 @@
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+
+import { seedState } from "../../scripts/testing/postgres-state/state-store.mjs";
 import { decryptConnectionSecret, encryptConnectionSecret } from "clawql-auth";
 import {
   invalidateOrgConnectionSecretsCache,
@@ -39,9 +41,9 @@ describe("prefetchOrgConnectionSecrets", () => {
     );
     const orgHome = join(home, "orgs", orgId);
     mkdirSync(join(orgHome, "Connections"), { recursive: true });
-    writeFileSync(
+    await seedState(
       join(orgHome, "Connections", "accounts.json"),
-      JSON.stringify({
+      {
         version: 1,
         accounts: [
           {
@@ -52,7 +54,8 @@ describe("prefetchOrgConnectionSecrets", () => {
             providerId: "github",
           },
         ],
-      })
+      },
+      { CLAWQL_HOME: home }
     );
 
     let sawTokenHeader = false;
@@ -119,9 +122,9 @@ describe("prefetchOrgConnectionSecrets", () => {
     const orgHome = join(home, "orgs", orgId);
     mkdirSync(join(orgHome, "Connections"), { recursive: true });
     mkdirSync(join(orgHome, "vault"), { recursive: true });
-    writeFileSync(
+    await seedState(
       join(orgHome, "Connections", "accounts.json"),
-      JSON.stringify({
+      {
         version: 1,
         accounts: [
           {
@@ -141,7 +144,8 @@ describe("prefetchOrgConnectionSecrets", () => {
             providerId: "slack",
           },
         ],
-      })
+      },
+      { CLAWQL_HOME: home }
     );
 
     let vaultVersion = 1;
@@ -285,9 +289,9 @@ describe("prefetchOrgConnectionSecrets", () => {
     const orgHome = join(home, "orgs", orgId);
     mkdirSync(join(orgHome, "Connections"), { recursive: true });
     mkdirSync(join(orgHome, "vault"), { recursive: true });
-    writeFileSync(
+    await seedState(
       join(orgHome, "Connections", "accounts.json"),
-      JSON.stringify({
+      {
         version: 1,
         accounts: [
           {
@@ -299,7 +303,8 @@ describe("prefetchOrgConnectionSecrets", () => {
             providerId: "slack",
           },
         ],
-      })
+      },
+      { CLAWQL_HOME: home }
     );
 
     let vaultVersion = 1;

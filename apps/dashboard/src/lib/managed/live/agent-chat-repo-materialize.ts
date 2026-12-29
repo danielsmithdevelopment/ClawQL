@@ -711,13 +711,16 @@ export const evictAgentChatRepositoryBaseEffect = (input: {
       try: () => rm(baseDir, { recursive: true, force: true }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.actor,
-      action: "agent_chat.repository.evict_base",
-      outcome: `Evicted base ${input.repositoryId} at ${baseDir}`,
-      tone: "warn",
-    }).pipe(Effect.ignore);
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.actor,
+        action: "agent_chat.repository.evict_base",
+        outcome: `Evicted base ${input.repositoryId} at ${baseDir}`,
+        tone: "warn",
+      },
+      input.env
+    ).pipe(Effect.ignore);
     return {
       repositoryId: input.repositoryId,
       baseDir,

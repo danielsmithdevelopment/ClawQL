@@ -1,8 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addOrgMember, createOrg, removeOrgMember, resetOrgCreditsForTests } from "clawql-payments";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { damageState } from "../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   assertActiveOrgMembership,
@@ -289,7 +291,7 @@ describe("assertActiveOrgMembership (TEAM-14)", () => {
     );
     const authDir = join(process.env.CLAWQL_HOME!, "Auth");
     await mkdir(authDir, { recursive: true });
-    await writeFile(join(authDir, "identities.json"), "{corrupt", "utf8");
+    await damageState(join(authDir, "identities.json"), process.env, "{corrupt");
     // The member is stored as `usr_*`, so only the identity store can match this session.
     const result = await assertActiveOrgMembership({
       ...MOCK_MANAGED_SESSION,

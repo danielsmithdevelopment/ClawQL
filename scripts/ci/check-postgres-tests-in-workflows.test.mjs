@@ -69,4 +69,19 @@ describe("check-postgres-tests-in-workflows", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("reports a test that takes the state database lock, whatever its name", () => {
+    const dir = mkdtempSync(join(tmpdir(), "clawql-pg-check-lock-"));
+    try {
+      mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src", "locked.test.ts"), "await acquireStatePostgresTestLock();\n");
+      writeFileSync(join(dir, "src", "plain.test.ts"), "// test\n");
+      writeFileSync(join(dir, ".github", "workflows", "ci.yml"), "jobs: {}\n");
+
+      assert.deepEqual(checkPostgresTestsInWorkflows(dir).orphaned, ["src/locked.test.ts"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

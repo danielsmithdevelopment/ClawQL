@@ -79,7 +79,7 @@ function absoluteStorePath(relOrAbs: string, home: string): string {
 
 async function loadIndex(env: NodeJS.ProcessEnv): Promise<IssuedApiKeyOrgIndexFile> {
   const path = issuedApiKeyOrgIndexPath(env);
-  return parseIndex(await readJsonObjectFile(path), path);
+  return parseIndex(await readJsonObjectFile(path, env), path);
 }
 
 /** Effect: remember which store owns `keyId`. No-op when the store is outside home. */
@@ -95,14 +95,18 @@ export function recordIssuedApiKeyOrgEffect(
       if (!rel) return;
       const orgId = orgIdFromStatePath(storePath, home);
       const indexPath = issuedApiKeyOrgIndexPath(env);
-      await updateJsonObject(indexPath, (current) => {
-        const index = parseIndex(current, indexPath);
-        return {
-          version: 1,
-          complete: index.complete,
-          keys: { ...index.keys, [keyId]: { orgId, path: rel } },
-        };
-      });
+      await updateJsonObject(
+        indexPath,
+        (current) => {
+          const index = parseIndex(current, indexPath);
+          return {
+            version: 1,
+            complete: index.complete,
+            keys: { ...index.keys, [keyId]: { orgId, path: rel } },
+          };
+        },
+        env
+      );
     },
     catch: (cause) =>
       new ApiKeyOrgIndexError({
@@ -120,15 +124,19 @@ export function forgetIssuedApiKeyOrgEffect(
   return Effect.tryPromise({
     try: async () => {
       const indexPath = issuedApiKeyOrgIndexPath(env);
-      const current = await readJsonObjectFile(indexPath);
+      const current = await readJsonObjectFile(indexPath, env);
       if (!current) return;
-      await updateJsonObject(indexPath, (parsed) => {
-        const index = parseIndex(parsed, indexPath);
-        if (!(keyId in index.keys)) return index as unknown as Record<string, unknown>;
-        const keys = { ...index.keys };
-        delete keys[keyId];
-        return { version: 1, complete: index.complete, keys };
-      });
+      await updateJsonObject(
+        indexPath,
+        (parsed) => {
+          const index = parseIndex(parsed, indexPath);
+          if (!(keyId in index.keys)) return index as unknown as Record<string, unknown>;
+          const keys = { ...index.keys };
+          delete keys[keyId];
+          return { version: 1, complete: index.complete, keys };
+        },
+        env
+      );
     },
     catch: (cause) =>
       new ApiKeyOrgIndexError({
@@ -148,17 +156,21 @@ export function forgetIssuedApiKeyOrgsByOrgIdEffect(
       const needle = orgId.trim();
       if (!needle) return;
       const indexPath = issuedApiKeyOrgIndexPath(env);
-      const current = await readJsonObjectFile(indexPath);
+      const current = await readJsonObjectFile(indexPath, env);
       if (!current) return;
-      await updateJsonObject(indexPath, (parsed) => {
-        const index = parseIndex(parsed, indexPath);
-        const keys: Record<string, IssuedApiKeyOrgIndexEntry> = {};
-        for (const [id, entry] of Object.entries(index.keys)) {
-          if ((entry.orgId ?? "").trim() === needle) continue;
-          keys[id] = entry;
-        }
-        return { version: 1, complete: index.complete, keys };
-      });
+      await updateJsonObject(
+        indexPath,
+        (parsed) => {
+          const index = parseIndex(parsed, indexPath);
+          const keys: Record<string, IssuedApiKeyOrgIndexEntry> = {};
+          for (const [id, entry] of Object.entries(index.keys)) {
+            if ((entry.orgId ?? "").trim() === needle) continue;
+            keys[id] = entry;
+          }
+          return { version: 1, complete: index.complete, keys };
+        },
+        env
+      );
     },
     catch: (cause) =>
       new ApiKeyOrgIndexError({
@@ -188,15 +200,19 @@ export function commitIssuedApiKeyOrgIndexRebuildEffect(input: {
     try: async () => {
       const indexPath = issuedApiKeyOrgIndexPath(env);
       const started = new Set(input.startedIds);
-      await updateJsonObject(indexPath, (current) => {
-        const index = parseIndex(current, indexPath);
-        const keys: Record<string, IssuedApiKeyOrgIndexEntry> = { ...input.scanned };
-        for (const [id, entry] of Object.entries(index.keys)) keys[id] = entry;
-        for (const id of started) {
-          if (!(id in index.keys)) delete keys[id];
-        }
-        return { version: 1, complete: true, keys };
-      });
+      await updateJsonObject(
+        indexPath,
+        (current) => {
+          const index = parseIndex(current, indexPath);
+          const keys: Record<string, IssuedApiKeyOrgIndexEntry> = { ...input.scanned };
+          for (const [id, entry] of Object.entries(index.keys)) keys[id] = entry;
+          for (const id of started) {
+            if (!(id in index.keys)) delete keys[id];
+          }
+          return { version: 1, complete: true, keys };
+        },
+        env
+      );
     },
     catch: (cause) =>
       new ApiKeyOrgIndexError({

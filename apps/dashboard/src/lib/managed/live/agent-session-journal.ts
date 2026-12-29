@@ -741,7 +741,7 @@ async function readThreadSession(
   env: NodeJS.ProcessEnv
 ): Promise<AgentChatSession | null> {
   if (!isSafeAgentSessionId(sessionId)) return null;
-  const row = await readJsonObjectFile(threadPathFor(journalPath, sessionId));
+  const row = await readJsonObjectFile(threadPathFor(journalPath, sessionId), env);
   if (!row || isThreadTombstone(row)) return null;
   const orgId = journalOrgId(journalPath, env);
   return normalizeAgentChatSession(decryptAgentSessionThread(row, orgId, env));
@@ -760,7 +760,7 @@ async function readJournal(
     }
     return { version: AGENT_CHAT_JOURNAL_VERSION, sessions };
   }
-  const parsed = await readJsonObjectFile(path);
+  const parsed = await readJsonObjectFile(path, env);
   if (!parsed) return { version: AGENT_CHAT_JOURNAL_VERSION, sessions: [] };
   if ((parsed.version !== 1 && parsed.version !== 2) || !Array.isArray(parsed.sessions)) {
     throw new Error(`corrupt agent session journal: ${path}`);
@@ -794,34 +794,52 @@ async function persistJournal(
     for (const session of normalized) {
       const before = prevById.get(session.id);
       if (before && JSON.stringify(before) === JSON.stringify(session)) continue;
-      await updateJsonObject(threadPathFor(path, session.id), (current) => {
-        if (current && before && current.deleted !== true) {
-          const latest = normalizeAgentChatSession(decryptAgentSessionThread(current, orgId, env));
-          if (JSON.stringify(latest) !== JSON.stringify(before)) {
+      await updateJsonObject(
+        threadPathFor(path, session.id),
+        (current) => {
+          if (current && before && current.deleted !== true) {
+            const latest = normalizeAgentChatSession(
+              decryptAgentSessionThread(current, orgId, env)
+            );
+            if (JSON.stringify(latest) !== JSON.stringify(before)) {
+              throw new Error("agent-session conflict");
+            }
+          } else if (current && !before && current.deleted !== true) {
             throw new Error("agent-session conflict");
           }
-        } else if (current && !before && current.deleted !== true) {
-          throw new Error("agent-session conflict");
-        }
-        return encryptAgentSessionThread(session as unknown as Record<string, unknown>, orgId, env);
-      });
+          return encryptAgentSessionThread(
+            session as unknown as Record<string, unknown>,
+            orgId,
+            env
+          );
+        },
+        env
+      );
     }
     const nextIdSet = new Set(nextIds);
     for (const before of previous) {
       if (nextIdSet.has(before.id)) continue;
-      await updateJsonObject(threadPathFor(path, before.id), () => ({
-        version: AGENT_CHAT_JOURNAL_VERSION,
-        kind: AGENT_SESSION_THREAD_KIND,
-        id: before.id,
-        deleted: true,
-      }));
+      await updateJsonObject(
+        threadPathFor(path, before.id),
+        () => ({
+          version: AGENT_CHAT_JOURNAL_VERSION,
+          kind: AGENT_SESSION_THREAD_KIND,
+          id: before.id,
+          deleted: true,
+        }),
+        env
+      );
     }
     return;
   }
-  await updateJsonObject(path, () => ({
-    version: AGENT_CHAT_JOURNAL_VERSION,
-    sessions: normalized,
-  }));
+  await updateJsonObject(
+    path,
+    () => ({
+      version: AGENT_CHAT_JOURNAL_VERSION,
+      sessions: normalized,
+    }),
+    env
+  );
 }
 
 export function isAgentChatSessionListed(
@@ -886,7 +904,7 @@ async function listRunnerHostedQueuedDrainSessions(
   if (shouldUsePostgresJsonState(journalPath, env)) {
     const ids = await listThreadIds(journalPath, env);
     for (const id of ids) {
-      const row = await readJsonObjectFile(threadPathFor(journalPath, id));
+      const row = await readJsonObjectFile(threadPathFor(journalPath, id), env);
       if (!row || isThreadTombstone(row)) continue;
       const record = row as Record<string, unknown>;
       if (!runnerQueuedDrainRowLooksEligible(record, target)) continue;
@@ -904,7 +922,7 @@ async function listRunnerHostedQueuedDrainSessions(
     }
     return sessions;
   }
-  const parsed = await readJsonObjectFile(journalPath);
+  const parsed = await readJsonObjectFile(journalPath, env);
   if (!parsed || !Array.isArray(parsed.sessions)) return [];
   for (const raw of parsed.sessions) {
     const row = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
@@ -1006,23 +1024,27 @@ export const writeAgentChatSessionRowEffect = (input: {
     const orgId = journalOrgId(path, env);
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(threadPathFor(path, input.next.id), (current) => {
-          if (current && current.deleted !== true) {
-            const latest = normalizeAgentChatSession(
-              decryptAgentSessionThread(current, orgId, env)
-            );
-            if (!input.before || JSON.stringify(latest) !== JSON.stringify(input.before)) {
+        updateJsonObject(
+          threadPathFor(path, input.next.id),
+          (current) => {
+            if (current && current.deleted !== true) {
+              const latest = normalizeAgentChatSession(
+                decryptAgentSessionThread(current, orgId, env)
+              );
+              if (!input.before || JSON.stringify(latest) !== JSON.stringify(input.before)) {
+                throw new Error("agent-session conflict");
+              }
+            } else if (input.before) {
               throw new Error("agent-session conflict");
             }
-          } else if (input.before) {
-            throw new Error("agent-session conflict");
-          }
-          return encryptAgentSessionThread(
-            input.next as unknown as Record<string, unknown>,
-            orgId,
-            env
-          );
-        }),
+            return encryptAgentSessionThread(
+              input.next as unknown as Record<string, unknown>,
+              orgId,
+              env
+            );
+          },
+          env
+        ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });

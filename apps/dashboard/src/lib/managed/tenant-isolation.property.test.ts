@@ -759,19 +759,24 @@ describe("P10 tenant isolation (ac6ad7178 / 4ed253e7d / 50d798f0d)", () => {
   }, 120_000);
 
   it("audit runtime feed does not leak across orgs (and live MT has no fixture)", async () => {
+    const homeRoot = await mkdtemp(join(tmpdir(), "clawql-p10-audit-feed-"));
     const env: NodeJS.ProcessEnv = {
+      CLAWQL_HOME: homeRoot,
       CLAWQL_MANAGED_MULTI_TENANT: "1",
       CLAWQL_MANAGED_DATA_SOURCE: "live",
     };
     await Effect.runPromise(resetImpersonationForTestsEffect());
     await Effect.runPromise(
-      appendManagedAuditRuntimeEffect({
-        orgId: ORG_A,
-        actor: "a@example.com",
-        action: "support.impersonation.start",
-        outcome: "target=victim; reason=ticket",
-        tone: "warn",
-      })
+      appendManagedAuditRuntimeEffect(
+        {
+          orgId: ORG_A,
+          actor: "a@example.com",
+          action: "support.impersonation.start",
+          outcome: "target=victim; reason=ticket",
+          tone: "warn",
+        },
+        env
+      )
     );
     const a = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_A, env }));
     const b = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_B, env }));

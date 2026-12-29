@@ -10,11 +10,15 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  plantFile,
+  readDocumentJob,
+} from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
+import {
   enqueueDocumentConversionJobEffect,
   getDocumentJobEffect,
   processNextDocumentJobEffect,
 } from "@/lib/managed/live/document-jobs";
-import { readFile, writeFile } from "node:fs/promises";
 import type { ManagedSession } from "@/lib/managed/session";
 
 const cleanupDirs: string[] = [];
@@ -61,7 +65,6 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
     const prevMt = process.env.CLAWQL_MANAGED_MULTI_TENANT;
     const prevDs = process.env.CLAWQL_MANAGED_DATA_SOURCE;
     const prevDb = process.env.CLAWQL_MEMORY_DB;
-    const prevStateDb = process.env.CLAWQL_STATE_DATABASE_URL;
     const prevBilling = process.env.CLAWQL_HOSTED_BILLING;
 
     process.env.CLAWQL_HOME = home;
@@ -69,7 +72,6 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
     process.env.CLAWQL_MANAGED_DATA_SOURCE = "live";
     process.env.CLAWQL_MEMORY_DB = "0";
     process.env.CLAWQL_HOSTED_BILLING = "0";
-    delete process.env.CLAWQL_STATE_DATABASE_URL;
 
     try {
       await createOrg(
@@ -180,8 +182,8 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
         "document-jobs",
         `${privJob.id}.json`
       );
-      const rawPriv = JSON.parse(await readFile(privJobFile, "utf8")) as Record<string, unknown>;
-      await writeFile(
+      const rawPriv = await readDocumentJob<Record<string, unknown>>(privJobFile);
+      await plantFile(
         privJobFile,
         JSON.stringify({
           ...rawPriv,
@@ -194,8 +196,7 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
             completedPages: [{ page: 1, text: secretText, fromScan: true }],
             unreadablePages: [],
           },
-        }),
-        "utf8"
+        })
       );
 
       // T43 + T36 (F-10): Admin must NEVER list, retry, or cancel another user's private job
@@ -281,8 +282,6 @@ describe("/api/managed/documents + /jobs wire routes (T44)", () => {
       else process.env.CLAWQL_MEMORY_DB = prevDb;
       if (prevBilling === undefined) delete process.env.CLAWQL_HOSTED_BILLING;
       else process.env.CLAWQL_HOSTED_BILLING = prevBilling;
-      if (prevStateDb === undefined) delete process.env.CLAWQL_STATE_DATABASE_URL;
-      else process.env.CLAWQL_STATE_DATABASE_URL = prevStateDb;
     }
   });
 });

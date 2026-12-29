@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIssuedApiKeyStore } from "clawql-auth";
@@ -13,6 +13,8 @@ import {
 } from "clawql-payments";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { damageState } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   acceptManagedTeamInviteEffect,
@@ -514,7 +516,11 @@ describe("managed team live layer", () => {
 
     // Inject a real identity store read error (corrupt JSON at $CLAWQL_HOME/Auth/identities.json).
     await mkdir(join(home, "Auth"), { recursive: true });
-    await writeFile(join(home, "Auth", "identities.json"), "{corrupt-identities-json", "utf8");
+    await damageState(
+      join(home, "Auth", "identities.json"),
+      process.env,
+      "{corrupt-identities-json"
+    );
 
     const env = {
       ...process.env,

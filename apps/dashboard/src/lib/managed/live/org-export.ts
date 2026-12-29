@@ -1451,13 +1451,16 @@ const freshSignInOrFail = (
         ? Math.floor(Number(maxAgeRaw))
         : ORG_EXPORT_FRESH_SIGN_IN_SECONDS;
     if (!recentAuthSatisfied(authTime, maxAge)) {
-      yield* appendManagedAuditRuntimeEffect({
-        orgId: session.orgId,
-        actor: session.displayName || session.email,
-        action: "org.export",
-        outcome: auditOutcome,
-        tone: "warn",
-      });
+      yield* appendManagedAuditRuntimeEffect(
+        {
+          orgId: session.orgId,
+          actor: session.displayName || session.email,
+          action: "org.export",
+          outcome: auditOutcome,
+          tone: "warn",
+        },
+        env
+      );
       return yield* Effect.fail(
         new OrgExportError(
           "sign in again before exporting org data",
@@ -3017,13 +3020,16 @@ export const runOrgExportJobEffect = (input: {
         ),
     });
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "org.export",
-      outcome: `Exported ${input.job.scope} data zip (${readyJob.report?.includedCounts.totalEntries ?? 0} entries, ${readyJob.report?.omittedOtherMembersPrivateItems.total ?? 0} other members' private items omitted)`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "org.export",
+        outcome: `Exported ${input.job.scope} data zip (${readyJob.report?.includedCounts.totalEntries ?? 0} entries, ${readyJob.report?.omittedOtherMembersPrivateItems.total ?? 0} other members' private items omitted)`,
+        tone: "ok",
+      },
+      input.env
+    );
 
     return readyJob;
   });

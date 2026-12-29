@@ -16,6 +16,8 @@ import { ProvisionOrgService, resetOrgCreditsForTests } from "clawql-payments";
 import { runPaymentsEffect } from "clawql-payments/plugin";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { seedState } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import {
   addOrRotateConnectionAccountEffect,
   listConnectionAccountsEffect,
@@ -271,9 +273,9 @@ describe("upstream OAuth token revocation (T35 Decision 11 + Review Fix 4)", () 
       await mkdir(join(orgHome, "Connections"), { recursive: true });
       await mkdir(join(orgHome, "vault"), { recursive: true });
       const now = new Date().toISOString();
-      await writeFile(
+      await seedState(
         join(orgHome, "Connections", "accounts.json"),
-        JSON.stringify({
+        {
           version: 1,
           accounts: [
             {
@@ -290,8 +292,8 @@ describe("upstream OAuth token revocation (T35 Decision 11 + Review Fix 4)", () 
               createdByUserId: "usr_admin",
             },
           ],
-        }),
-        "utf8"
+        },
+        env
       );
       const cipher = encryptConnectionSecret(
         JSON.stringify({

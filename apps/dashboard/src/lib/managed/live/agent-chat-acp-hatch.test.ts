@@ -6,6 +6,8 @@ import { delimiter, join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { readAuditLogText } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import { loadManagedAuditChainRecordsEffect } from "./audit-chain";
 import {
   listAgentChatRegisteredAcpAgentsEffect,
@@ -118,10 +120,11 @@ describe("agent chat ACP hatch", () => {
     expect(listed).toHaveLength(1);
     expect(listed[0]?.id).toBe(created.id);
 
-    const audit = await readFile(
-      join(home, "Dashboard", "audit-chain.jsonl"),
-      "utf8"
-    );
+    const audit = await readAuditLogText({
+      path: join(home, "Dashboard", "audit-chain.jsonl"),
+      orgId: "org_live",
+      env,
+    });
     expect(audit).toMatch(/agent_chat\.acp_agent\.register/);
     expect(audit).toContain('"cryptoVersion":"v1"');
     expect(audit).not.toMatch(/Lab ACP/);

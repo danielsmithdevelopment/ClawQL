@@ -1,9 +1,16 @@
-import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import {
+  damageState,
+  isStatePrivate,
+  readState,
+  stateRevision,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import type { ManagedSession } from "@/lib/managed/session";
 
@@ -52,8 +59,8 @@ describe("managed settings-save atomic / fail-closed", () => {
     );
 
     const path = await Effect.runPromise(resolveSettingsPathEffect({ orgId: session.orgId, env }));
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    const raw = JSON.parse(readFileSync(path, "utf8")) as { name: string };
+    expect(await isStatePrivate(path, env)).toBe(true);
+    const raw = await readState<{ name: string }>(path, env);
     expect(raw.name).toBe("Atomic Org");
     const saved = await Effect.runPromise(
       saveManagedSettingsEffect({
@@ -78,7 +85,8 @@ describe("managed settings-save atomic / fail-closed", () => {
     const session = testSession("org_settings_corrupt");
     const path = await Effect.runPromise(resolveSettingsPathEffect({ orgId: session.orgId, env }));
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, "not-json", "utf8");
+    await damageState(path, env, "not-json");
+    const damaged = await stateRevision(path, env);
 
     await expect(
       Effect.runPromise(loadStoredSettingsEffect({ orgId: session.orgId, env }))
@@ -94,6 +102,6 @@ describe("managed settings-save atomic / fail-closed", () => {
       )
     ).rejects.toThrow(/corrupt JSON|Unexpected|JSON/i);
 
-    expect(readFileSync(path, "utf8")).toBe("not-json");
+    expect(await stateRevision(path, env)).toBe(damaged);
   });
 });

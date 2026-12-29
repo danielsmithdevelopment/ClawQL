@@ -6,6 +6,8 @@ import { delimiter, join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { breakStateWrites } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import { listOfficialCodingAgentsEffect, launchBlockReason } from "./agent-chat-inventory";
 import {
   reattachAgentChatSessionEffect,
@@ -467,7 +469,7 @@ describe("cloud agent chat journal", () => {
   it("records a usage-write failure on the finished local turn", async () => {
     const home = await tempHome();
     const blocked = join(home, "Dashboard", "agent-chat-usage.json");
-    await mkdir(blocked, { recursive: true });
+    await breakStateWrites(blocked, liveEnv(home, ""));
     const server = createServer((req, res) => {
       if (req.url === "/api/tags") {
         res.writeHead(200, { "content-type": "application/json" });

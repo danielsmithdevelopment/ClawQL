@@ -77,3 +77,14 @@ All multi-replica tests run against real Postgres 16 in CI (`state-postgres-json
 - `apps/dashboard/src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts` — two console processes (support impersonation, shared console & webhook rate limits in `clawql_rate_limits`, offline-runner expiry after hard crash, 200 idle runners at 0 Postgres writes/sec).
 - `apps/dashboard/src/lib/managed/live/t44-two-server.postgres.integration.test.ts` — two console processes sharing T44 document conversion job queues (`clawql_document_jobs`) with `FOR UPDATE SKIP LOCKED` leasing.
 - `src/http/two-gateway.postgres.integration.test.ts` — two live HTTP MCP gateway servers (`createMcpHttpApp`) alternating authenticated requests, immediate cross-replica API key revocation, hosted `/metrics` auth (`503`/`401`/`200`), and EVT-06 once-only webhook deduplication across separate disks.
+
+### Whole suites with state in Postgres
+
+The gateway and dashboard suites run with files by default. `.github/workflows/postgres-suites.yml` runs them a second time with state in Postgres: by hand, on pull requests that touch storage or have the `full-run` label, and once a night when `main` has changed since the suites last passed (`scripts/ci/postgres-suites-should-run.sh` decides). Locally, start Postgres 16 on `127.0.0.1:5432` with superuser, password and database from `scripts/testing/postgres-state/urls.mjs`, then:
+
+```bash
+npm run test:postgres-state
+npm run test:postgres-state --prefix apps/dashboard
+```
+
+A test file fails if it writes a state store to disk. The run fails if two test files share rows, or if a write used anything but the least-privilege logins under row-level security. Tests seed and read state with `scripts/testing/postgres-state/state-store.mjs`, so one test covers both modes.

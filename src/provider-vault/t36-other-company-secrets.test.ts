@@ -17,7 +17,8 @@ import {
   setConnectionSecretsEnvLookup,
   trimProviderCredentialEnv,
 } from "clawql-auth";
-import { runWithMcpRequestContext } from "clawql-core";
+import { runWithMcpRequestContext, stateDatabaseUrl } from "clawql-core";
+import { plantFile } from "../../scripts/testing/postgres-state/state-store.mjs";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -38,11 +39,25 @@ type SecretSpec = {
   readonly secret: string;
 };
 
-function writeOrgSecrets(root: string, orgId: string, specs: readonly SecretSpec[]): void {
+const seedFile = (root: string, path: string, content: string) =>
+  plantFile(path, content, { CLAWQL_HOME: root });
+
+/** The gateway loads a company's secrets before each request. */
+async function loadBeforeRequest(...orgIds: string[]): Promise<void> {
+  if (!stateDatabaseUrl()) return;
+  for (const orgId of orgIds) await prefetchOrgConnectionSecrets(orgId);
+}
+
+async function writeOrgSecrets(
+  root: string,
+  orgId: string,
+  specs: readonly SecretSpec[]
+): Promise<void> {
   const orgHome = join(root, "orgs", orgId);
   mkdirSync(join(orgHome, "Connections"), { recursive: true });
   mkdirSync(join(orgHome, "vault"), { recursive: true });
-  writeFileSync(
+  await seedFile(
+    root,
     join(orgHome, "Connections", "accounts.json"),
     JSON.stringify({
       version: 1,
@@ -70,7 +85,8 @@ function writeOrgSecrets(root: string, orgId: string, specs: readonly SecretSpec
     join(orgHome, "vault", "connection-secrets.json"),
     JSON.stringify({ version: 1, secrets })
   );
-  writeFileSync(
+  await seedFile(
+    root,
     join(orgHome, "Connections", "registry.json"),
     JSON.stringify({
       version: 1,
@@ -109,9 +125,9 @@ describe("T36 — stored connections on the gateway", () => {
     process.env = { ...savedEnv };
   });
 
-  function bootTwoOrgs(): void {
+  async function bootTwoOrgs(): Promise<void> {
     home = mkdtempSync(join(tmpdir(), "clawql-t36-cred-"));
-    writeOrgSecrets(home, "org_a", [
+    await writeOrgSecrets(home, "org_a", [
       {
         accountId: "acc_a_gh",
         providerId: "github",
@@ -138,7 +154,7 @@ describe("T36 — stored connections on the gateway", () => {
         secret: A_AWS_SECRET,
       },
     ]);
-    writeOrgSecrets(home, "org_b", [
+    await writeOrgSecrets(home, "org_b", [
       {
         accountId: "acc_b_gh",
         providerId: "github",
@@ -151,6 +167,7 @@ describe("T36 — stored connections on the gateway", () => {
     process.env.CLAWQL_CONNECTION_SECRETS_KEY = ENC_KEY;
     process.env.NODE_ENV = "test";
     registerOrgConnectionSecretsEnvLookup();
+    await loadBeforeRequest("org_a", "org_b");
   }
 
   const asOrg = <T>(orgId: string | undefined, fn: () => T): T =>
@@ -158,8 +175,8 @@ describe("T36 — stored connections on the gateway", () => {
       ? fn()
       : runWithMcpRequestContext({ tenantId: orgId, sessionId: `s_${orgId}` }, fn);
 
-  it("positive control: org A context yields org A Bearer tokens on every provider", () => {
-    bootTwoOrgs();
+  it("positive control: org A context yields org A Bearer tokens on every provider", async () => {
+    await bootTwoOrgs();
     asOrg("org_a", () => {
       expect(mergedAuthHeaders("github").Authorization).toBe(`Bearer ${A_GITHUB}`);
       expect(mergedAuthHeaders("slack").Authorization).toBe(`Bearer ${A_SLACK}`);
@@ -168,16 +185,16 @@ describe("T36 — stored connections on the gateway", () => {
     });
   });
 
-  it("positive control: org A context yields org A AWS SigV4 credentials", () => {
-    bootTwoOrgs();
+  it("positive control: org A context yields org A AWS SigV4 credentials", async () => {
+    await bootTwoOrgs();
     const creds = asOrg("org_a", () => resolveAwsCreds());
     expect(creds).toBeDefined();
     expect(creds?.accessKeyId).toBe(A_AWS_ID);
     expect(creds?.secretAccessKey).toBe(A_AWS_SECRET);
   });
 
-  it("org B context NEVER receives org A's Bearer tokens (gets its own / nothing)", () => {
-    bootTwoOrgs();
+  it("org B context NEVER receives org A's Bearer tokens (gets its own / nothing)", async () => {
+    await bootTwoOrgs();
     asOrg("org_b", () => {
       const gh = mergedAuthHeaders("github");
       expect(gh.Authorization).toBe(`Bearer ${B_GITHUB}`);
@@ -188,15 +205,15 @@ describe("T36 — stored connections on the gateway", () => {
     });
   });
 
-  it("org B context NEVER receives org A's AWS credentials", () => {
-    bootTwoOrgs();
+  it("org B context NEVER receives org A's AWS credentials", async () => {
+    await bootTwoOrgs();
     const creds = asOrg("org_b", () => resolveAwsCreds());
     // Org B has no AWS connection → undefined, never org A's key.
     expect(creds).toBeUndefined();
   });
 
-  it("unauthenticated caller (no request context) gets no credential in hosted mode", () => {
-    bootTwoOrgs();
+  it("unauthenticated caller (no request context) gets no credential in hosted mode", async () => {
+    await bootTwoOrgs();
     // No MCP request context => tenant unknown. Multi-tenant must refuse, never
     // fall back to any org or to process.env.
     expect(asOrg(undefined, () => mergedAuthHeaders("github")).Authorization).toBeUndefined();
@@ -204,8 +221,8 @@ describe("T36 — stored connections on the gateway", () => {
     expect(trimProviderCredentialEnv("CLAWQL_GITHUB_TOKEN", "GITHUB_TOKEN")).toBeUndefined();
   });
 
-  it("process.env gateway operator token never leaks to any org", () => {
-    bootTwoOrgs();
+  it("process.env gateway operator token never leaks to any org", async () => {
+    await bootTwoOrgs();
     process.env.GITHUB_TOKEN = "ghp_GATEWAY_OPERATOR_leak";
     process.env.CLAWQL_GITHUB_TOKEN = "ghp_GATEWAY_OPERATOR_leak";
     process.env.AWS_ACCESS_KEY_ID = "AKIAGATEWAYOPERATOR0";
@@ -220,7 +237,7 @@ describe("T36 — stored connections on the gateway", () => {
   });
 
   it("prefetching org A does not poison a later org B lookup (shared module cache)", async () => {
-    bootTwoOrgs();
+    await bootTwoOrgs();
     // Warm org A into the module-level cache.
     await prefetchOrgConnectionSecrets("org_a", process.env, { rootHome: home });
     expect(asOrg("org_a", () => mergedAuthHeaders("github")).Authorization).toBe(
@@ -233,11 +250,12 @@ describe("T36 — stored connections on the gateway", () => {
     );
   });
 
-  it("path traversal in the request tenant id cannot read a sibling org home", () => {
-    bootTwoOrgs();
+  it("path traversal in the request tenant id cannot read a sibling org home", async () => {
+    await bootTwoOrgs();
     // A forged/garbled tenant like "../org_a" must be rejected by containment and
     // never resolve org A's secret.
     for (const evil of ["../org_a", "..", ".", "org_a/../org_a", "org_a/.."]) {
+      await loadBeforeRequest(evil);
       const headers = asOrg(evil, () => mergedAuthHeaders("github"));
       expect(headers.Authorization).not.toBe(`Bearer ${A_GITHUB}`);
       expect(headers.Authorization).toBeUndefined();
@@ -247,17 +265,18 @@ describe("T36 — stored connections on the gateway", () => {
     }
   });
 
-  it("a case-variant org id does not resolve the real org's secret (AAD + path binding)", () => {
-    bootTwoOrgs();
+  it("a case-variant org id does not resolve the real org's secret (AAD + path binding)", async () => {
+    await bootTwoOrgs();
     // "ORG_A" is a distinct id; its home does not exist and its AAD differs, so
     // the lookup must not return org_a's token.
+    await loadBeforeRequest("ORG_A");
     expect(asOrg("ORG_A", () => mergedAuthHeaders("github")).Authorization).toBeUndefined();
     expect(
       resolveOrgConnectionProviderEnv("ORG_A", process.env, { rootHome: home }).CLAWQL_GITHUB_TOKEN
     ).toBeUndefined();
   });
 
-  it("OAuth connection (oauth_code) access token is org-scoped; org B never sees org A's", () => {
+  it("OAuth connection (oauth_code) access token is org-scoped; org B never sees org A's", async () => {
     home = mkdtempSync(join(tmpdir(), "clawql-t36-oauth-"));
     const orgHome = join(home, "orgs", "org_a");
     mkdirSync(join(orgHome, "Connections"), { recursive: true });
@@ -267,7 +286,8 @@ describe("T36 — stored connections on the gateway", () => {
       kind: "oauth_token",
       token: { accessToken: googleAccess, expiresAtMs: Date.now() + 3_600_000 },
     });
-    writeFileSync(
+    await seedFile(
+      home,
       join(orgHome, "Connections", "accounts.json"),
       JSON.stringify({
         version: 1,
@@ -298,13 +318,15 @@ describe("T36 — stored connections on the gateway", () => {
         },
       })
     );
-    writeFileSync(
+    await seedFile(
+      home,
       join(orgHome, "Connections", "registry.json"),
       JSON.stringify({ version: 1, providers: ["google"] })
     );
     // org_b has no connections at all.
     mkdirSync(join(home, "orgs", "org_b", "Connections"), { recursive: true });
-    writeFileSync(
+    await seedFile(
+      home,
       join(home, "orgs", "org_b", "Connections", "registry.json"),
       JSON.stringify({ version: 1, providers: [] })
     );
@@ -313,6 +335,7 @@ describe("T36 — stored connections on the gateway", () => {
     process.env.CLAWQL_CONNECTION_SECRETS_KEY = ENC_KEY;
     process.env.NODE_ENV = "test";
     registerOrgConnectionSecretsEnvLookup();
+    await loadBeforeRequest("org_a", "org_b");
 
     // Positive control: org A resolves its own Google access token for GCP slugs.
     expect(
@@ -326,10 +349,10 @@ describe("T36 — stored connections on the gateway", () => {
     ).toBeUndefined();
   });
 
-  it("ciphertext physically relocated into another org's vault fails to decrypt (AAD bound)", () => {
+  it("ciphertext physically relocated into another org's vault fails to decrypt (AAD bound)", async () => {
     home = mkdtempSync(join(tmpdir(), "clawql-t36-relocate-"));
     // org_a owns a real github secret.
-    writeOrgSecrets(home, "org_a", [
+    await writeOrgSecrets(home, "org_a", [
       {
         accountId: "acc_a_gh",
         providerId: "github",
@@ -346,7 +369,8 @@ describe("T36 — stored connections on the gateway", () => {
     const bHome = join(home, "orgs", "org_b");
     mkdirSync(join(bHome, "Connections"), { recursive: true });
     mkdirSync(join(bHome, "vault"), { recursive: true });
-    writeFileSync(
+    await seedFile(
+      home,
       join(bHome, "Connections", "accounts.json"),
       JSON.stringify({
         version: 1,
@@ -368,7 +392,8 @@ describe("T36 — stored connections on the gateway", () => {
       join(bHome, "vault", "connection-secrets.json"),
       JSON.stringify({ version: 1, secrets: { acc_b_steal: aCipher } })
     );
-    writeFileSync(
+    await seedFile(
+      home,
       join(bHome, "Connections", "registry.json"),
       JSON.stringify({ version: 1, providers: ["github"] })
     );
@@ -377,6 +402,7 @@ describe("T36 — stored connections on the gateway", () => {
     process.env.CLAWQL_CONNECTION_SECRETS_KEY = ENC_KEY;
     process.env.NODE_ENV = "test";
     registerOrgConnectionSecretsEnvLookup();
+    await loadBeforeRequest("org_a", "org_b");
 
     // Positive control: org A decrypts its own ciphertext.
     expect(

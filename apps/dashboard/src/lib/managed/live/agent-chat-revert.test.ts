@@ -7,6 +7,11 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
+  breakAuditLog,
+  readAuditLogText,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
+import {
   markAgentChatCheckpointsUnrevertibleEffect,
   persistAgentChatCheckpointEffect,
 } from "./agent-chat-checkpoints";
@@ -147,10 +152,11 @@ describe("Agent Chat turn revert (C3)", () => {
     expect(await readFile(join(workspace, "untouched.txt"), "utf8")).toBe("still here\n");
     expect(reverted.activity.some((row) => row.title === "Reverted text changes")).toBe(true);
     expect(reverted.activity.some((row) => row.wormEntryId)).toBe(true);
-    const chainRaw = await readFile(
-      join(home, "Dashboard", "audit-chain.jsonl"),
-      "utf8"
-    );
+    const chainRaw = await readAuditLogText({
+      path: join(home, "Dashboard", "audit-chain.jsonl"),
+      orgId,
+      env,
+    });
     expect(chainRaw).toContain('"cryptoVersion":"v1"');
     const decryptedChain = await Effect.runPromise(
       loadManagedAuditChainRecordsEffect({ orgId, env })
@@ -442,10 +448,8 @@ describe("Agent Chat turn revert (C3)", () => {
       })
     );
 
-    // Make the durable chain path a directory so appendFile fails — seal must refuse.
-    await mkdir(join(home, "Dashboard", "audit-chain.jsonl"), {
-      recursive: true,
-    });
+    // Every write to the durable chain fails — seal must refuse.
+    await breakAuditLog({ path: join(home, "Dashboard", "audit-chain.jsonl"), orgId, env });
 
     await expect(
       Effect.runPromise(

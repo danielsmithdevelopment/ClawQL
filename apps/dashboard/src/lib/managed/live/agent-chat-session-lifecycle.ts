@@ -132,7 +132,7 @@ export const loadPrivateAgentChatThreadIdsEffect = (input: {
     const { listPrivateAgentChatThreadIdsEffect } = yield* Effect.promise(
       () => import("clawql-memory/visibility/private-thread")
     );
-    return yield* listPrivateAgentChatThreadIdsEffect({ vault }).pipe(
+    return yield* listPrivateAgentChatThreadIdsEffect({ vault, env: input.env }).pipe(
       Effect.catch(() => Effect.succeed(null))
     );
   });
@@ -173,6 +173,7 @@ export const agentChatSessionUsesPrivateNotesEffect = (input: {
     return yield* agentChatThreadUsedPrivateNoteEffect({
       vault,
       sessionId: input.session.id,
+      env: input.env,
     }).pipe(Effect.catch(() => Effect.succeed(true)));
   });
 

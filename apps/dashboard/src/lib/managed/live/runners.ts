@@ -163,7 +163,7 @@ const readStoreEffect = (input: {
   Effect.gen(function* () {
     const path = yield* storePathEffect(input);
     const raw = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: (cause) =>
         new RunnerStoreError({
           reason: "org_invalid",
@@ -182,7 +182,11 @@ const updateStoreEffect = (input: {
     const path = yield* storePathEffect(input);
     const next = yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => toStored(input.change(asRunnersFile(current)))),
+        updateJsonObject(
+          path,
+          (current) => toStored(input.change(asRunnersFile(current))),
+          input.env
+        ),
       catch: (cause) =>
         new RunnerStoreError({
           reason: "org_invalid",
