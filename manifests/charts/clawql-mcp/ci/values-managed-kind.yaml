@@ -15,13 +15,8 @@ image:
 gatewayAuth:
   existingSecret: clawql-gateway-auth
 
-# Top-level twin of dashboard.managed.pendingDatabaseUrlExistingSecret, so the
-# gateway uses the same approvals database as the console. Managed mode does not
-# require it yet: see scripts/kubernetes/hosted-env/decisions.yaml.
-pendingDatabaseUrlExistingSecret:
-  name: clawql-hosted
-  key: pendingDatabaseUrl
-
+# Leave the top-level approvals Secret empty. Managed mode gives the gateway
+# the console's dashboard.managed.pendingDatabaseUrlExistingSecret.
 wormPostgresUrlExistingSecret:
   name: clawql-hosted
   key: wormPostgresUrl
@@ -56,6 +51,9 @@ dashboard:
       name: clawql-hosted
     connectionSecretsKeyExistingSecret:
       name: clawql-hosted
+    mcpOAuthSigningSecretExistingSecret:
+      name: clawql-hosted
+      key: mcpOAuthSigningSecret
     natsExistingSecret:
       name: clawql-hosted
     erasureTombstonesExistingClaim: clawql-tombstones

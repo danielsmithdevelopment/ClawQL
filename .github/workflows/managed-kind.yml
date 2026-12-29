@@ -2,12 +2,15 @@
 # cluster, sign in, and answer one Agent Chat turn. Uses the console and gateway
 # images built from this commit and no repository secrets. Deploys nothing.
 #
-# Pull requests are path-filtered to keep Actions minutes down. Every push to main
-# runs it, which also covers console and gateway code changes.
+# Pull requests run only the cheap guard tests. The full kind run happens by hand
+# (workflow_dispatch), on a pull request labelled "full-run", and once a night on
+# main. The nightly run is skipped when main has not changed since the last
+# successful one.
 name: Managed kind
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "manifests/charts/clawql-mcp/**"
       - "manifests/vault/policies/**"
@@ -21,13 +24,15 @@ on:
       - "apps/dashboard/e2e-cloud/journey/lib/guards.mjs"
       - "apps/dashboard/e2e-cloud/journey/lib/http.mjs"
       - ".github/workflows/managed-kind.yml"
-  push:
-    branches: [main]
   workflow_dispatch:
+  schedule:
+    # 10:47 UTC, 2:47 AM Pacific time in winter.
+    - cron: "47 10 * * *"
 
 concurrency:
-  group: managed-kind-${{ github.ref }}
-  cancel-in-progress: true
+  # A label added for another reason must not cancel a full run that is under way.
+  group: managed-kind-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || 'run' }}
+  cancel-in-progress: ${{ github.event.action != 'labeled' }}
 
 permissions:
   contents: read
@@ -36,18 +41,12 @@ env:
   CLAWQL_MANAGED_KIND_CLUSTER: clawql-managed
 
 jobs:
-  managed-kind:
-    name: Managed chart on kind (sign-in and chat)
+  guards:
+    name: Managed kind guards
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      # The console image is about 5 GB, and kind needs its own copy.
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
@@ -58,14 +57,73 @@ jobs:
         with:
           version: v3.17.0
 
+      - name: Kind overlay and chart render guards
+        run: bash scripts/kubernetes/managed-kind/guards.sh
+
+  managed-kind:
+    name: Managed chart on kind (sign-in and chat)
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-run')) ||
+      (github.event_name == 'schedule' && github.repository == 'danielsmithdevelopment/ClawQL')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: [guards]
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # The nightly comparison needs the commits between the last good run and this one.
+          fetch-depth: 0
+
+      - name: Nightly run only when main changed since the last successful one
+        if: github.event_name == 'schedule'
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          last="$(gh run list --workflow managed-kind.yml --branch main \
+            --status success --limit 20 --json headSha,databaseId \
+            --jq '[.[] | select(.databaseId != ${{ github.run_id }})][0].headSha // ""')"
+          echo "last successful nightly run: ${last:-none}; main now: ${GITHUB_SHA}"
+          if [[ -n "${last}" ]] && git merge-base --is-ancestor "${last}" "${GITHUB_SHA}" \
+            && git diff --quiet "${last}" "${GITHUB_SHA}"; then
+            echo "main has not changed; skipping tonight's run"
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+      # The console image is about 5 GB, and kind needs its own copy.
+      - name: Free disk space
+        if: steps.changed.outputs.run != 'false'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        if: steps.changed.outputs.run != 'false'
+        with:
+          node-version: "22"
+
+      # azure/setup-helm@v5.0.1
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310
+        if: steps.changed.outputs.run != 'false'
+        with:
+          version: v3.17.0
+
       - name: Install the chart, sign in, and answer a chat
+        if: steps.changed.outputs.run != 'false'
         env:
           CLAWQL_MANAGED_KIND_ARTIFACTS: ${{ runner.temp }}/managed-kind-artifacts
         run: bash scripts/kubernetes/test-managed-kind.sh
 
       # The script does this too. This step covers a cancelled or timed-out run.
       - name: Delete the cluster
-        if: always()
+        if: ${{ always() && steps.changed.outputs.run != 'false' }}
         run: |
           if command -v kind >/dev/null; then
             kind delete cluster --name "${CLAWQL_MANAGED_KIND_CLUSTER}"
@@ -74,7 +132,7 @@ jobs:
           fi
 
       - name: Upload logs and results
-        if: always()
+        if: ${{ always() && steps.changed.outputs.run != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: managed-kind-artifacts

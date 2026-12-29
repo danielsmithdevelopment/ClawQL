@@ -159,7 +159,7 @@ Start `.github/workflows/deploy-console.yml` manually with `workflow_dispatch`:
 bash scripts/kubernetes/test-managed-kind.sh
 ```
 
-It needs Docker, Helm, Node, `jq` and `openssl` on Linux (amd64). All secrets are generated for the run. The cluster is deleted at the end, also after a failure. Logs and results go to `/tmp/clawql-managed-kind-artifacts`. CI runs it on `main`, by hand, and on pull requests that change the chart, the Dockerfiles or the test (`.github/workflows/managed-kind.yml`).
+It needs Docker, Helm, Node, `jq` and `openssl` on Linux (amd64). All secrets are generated for the run. The cluster is deleted at the end, also after a failure. Logs and results go to `/tmp/clawql-managed-kind-artifacts`. Pull requests run only the cheap guard tests. The full kind run happens by hand, on a pull request labelled `full-run`, and once a night on `main` when `main` has changed (`.github/workflows/managed-kind.yml`).
 
 It does not cover document processing, image signatures, more than one replica, or a real ingress. It never touches staging or production.
 

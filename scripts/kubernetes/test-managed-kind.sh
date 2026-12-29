@@ -18,12 +18,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT}"
 
-for flag in CLAWQL_E2E_HARNESS CLAWQL_MANAGED_AUTH_MOCK CLAWQL_DESKTOP_MANAGED_FIXTURE; do
-  if [[ -n "${!flag:-}" ]]; then
-    echo "refusing to run with ${flag} set" >&2
-    exit 1
-  fi
-done
+bash "${ROOT}/scripts/kubernetes/managed-kind/guards.sh"
 
 CLUSTER="${CLAWQL_MANAGED_KIND_CLUSTER:-clawql-managed}"
 NS=clawql
@@ -172,28 +167,6 @@ for cmd in docker helm openssl jq node curl; do
 done
 
 # ---------------------------------------------------------------------------
-log "The chart refuses to render without each required hosted setting"
-render() {
-  helm template "${REL}" "${CHART}" -n "${NS}" \
-    -f "${CHART}/values-managed-production.yaml" -f "${CHART}/ci/values-managed-kind.yaml" "$@"
-}
-render >/dev/null
-while read -r value setting; do
-  if out="$(render --set "${value}=" 2>&1)"; then
-    fail "the chart rendered without ${setting}"
-  fi
-  grep -q "refuses to start.*${setting}" <<<"${out}" || fail "unexpected error without ${setting}: ${out}"
-  echo "OK: no ${setting}, no render"
-done <<'EOF'
-dashboard.managed.multiTenant CLAWQL_MANAGED_MULTI_TENANT
-dashboard.managed.consoleOrigin CLAWQL_CONSOLE_ORIGIN
-dashboard.managed.passkeyRpId CLAWQL_PASSKEY_RP_ID
-dashboard.managed.rateLimitHmacSecretExistingSecret.name CLAWQL_RATE_LIMIT_HMAC_SECRET
-dashboard.managed.connectionSecretsKeyExistingSecret.name CLAWQL_CONNECTION_SECRETS_KEY
-dashboard.managed.supabaseServiceRoleKeyExistingSecret.name CLAWQL_SUPABASE_SERVICE_ROLE_KEY
-EOF
-
-# ---------------------------------------------------------------------------
 if [[ "${CLAWQL_MANAGED_KIND_SKIP_BUILD:-}" != 1 ]]; then
   log "Build the console and gateway images"
   docker build -f apps/dashboard/Dockerfile -t "${CONSOLE_IMAGE}" .
@@ -300,6 +273,7 @@ supabaseAnonKey=${ANON_KEY}
 supabaseJwtSecret=${JWT_SECRET}
 rateLimitHmacSecret=$(secret)
 connectionSecretsKey=${CONNECTION_KEY}
+mcpOAuthSigningSecret=$(secret)
 natsUser=clawql
 natsPass=${NATS_PASS}
 EOF
