@@ -1,7 +1,12 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  readState,
+  seedState,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 const childProcessCalls = vi.hoisted(() => [] as string[]);
 
@@ -174,9 +179,9 @@ describe("T10 coding-agent turns on the customer's computer", () => {
         segments: ["Dashboard", "runner-channel", runnerId, "commands.json"],
       })
     );
-    const raw = JSON.parse(await readFile(path, "utf8")) as {
+    const raw = await readState<{
       commands: { persist?: boolean; envelope: { event: Record<string, unknown> } }[];
-    };
+    }>(path);
     return raw.commands;
   }
 
@@ -318,15 +323,15 @@ describe("T10 coding-agent turns on the customer's computer", () => {
         segments: ["Dashboard", "runners.json"],
       })
     );
-    const stored = JSON.parse(await readFile(runnersPath, "utf8")) as {
+    const stored = await readState<{
       runners: { id: string; lastSeenAt: string | null }[];
-    };
+    }>(runnersPath);
     stored.runners = stored.runners.map((row) =>
       row.id === paired.runnerId
         ? { ...row, lastSeenAt: new Date(Date.now() - 120_000).toISOString() }
         : row
     );
-    await writeFile(runnersPath, `${JSON.stringify(stored, null, 2)}\n`);
+    await seedState(runnersPath, stored);
     const blocked = await Effect.runPromiseExit(
       sendAgentChatTurnEffect({
         prompt: "edit",
@@ -1050,10 +1055,7 @@ describe("T10 coding-agent turns on the customer's computer", () => {
     const { mkdir } = await import("node:fs/promises");
     const { dirname } = await import("node:path");
     await mkdir(dirname(path), { recursive: true });
-    await writeFile(
-      path,
-      `${JSON.stringify({ nextSeq: RUNNER_COMMAND_LIMIT, commands: filler }, null, 2)}\n`
-    );
+    await seedState(path, { nextSeq: RUNNER_COMMAND_LIMIT, commands: filler });
     const blocked = await Effect.runPromiseExit(
       sendAgentChatTurnEffect({
         prompt: "edit",

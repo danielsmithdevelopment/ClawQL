@@ -89,6 +89,20 @@ export function labelForDocumentExtension(ext: string): string {
   return hit?.label ?? (clean ? clean.replace(/^\./, "").toUpperCase() : "Document");
 }
 
+/** What a person sees when an upload is refused. Unknown codes are shown as they are. */
+export function documentUploadRefusalMessage(code: string, maxBytes: number): string {
+  if (code === "file_too_large") {
+    return `This file is over the ${Math.round(maxBytes / (1024 * 1024))} MB limit. It was not saved.`;
+  }
+  if (code === "type_not_allowed") {
+    return `This file type is not supported. Use ${SUPPORTED_DOCUMENT_LABELS_TEXT}. It was not saved.`;
+  }
+  if (code === "empty_file" || code === "empty_content") {
+    return "This file is empty. It was not saved.";
+  }
+  return code;
+}
+
 /** Content types that must never be rendered inline by browsers. */
 const UNSAFE_INLINE_MIME_RE =
   /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|application\/javascript|text\/javascript|text\/xml|application\/xml)$/i;

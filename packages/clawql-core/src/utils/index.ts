@@ -54,6 +54,7 @@ export {
   hashInProcessRateLimitKey,
   hashRateLimitBucketKey,
   listPostgresDocumentJobs,
+  listPostgresDocumentJobRecords,
   listPostgresDocumentStagingPageNumbers,
   listPostgresOrgsWithExpiredFailedDocumentStaging,
   listPostgresOrgsWithPendingDocumentJobs,
@@ -112,6 +113,7 @@ export {
   resetListPostgresJsonStatePathsCallCountForTests,
   resetStatePostgresPoolForTests,
   shouldUsePostgresJsonState,
+  wasWronglyMigratedToPostgres,
   stateDatabaseUrl,
   stateSystemDatabaseUrl,
   takePostgresJsonObject,
@@ -164,6 +166,21 @@ export {
   type ErasedOrgTombstone,
   type PruneExpiredTombstonesReport,
 } from "./backup-erasure-tombstones.js";
+export {
+  VaultErasureRecordsError,
+  appendErasureDenyRecordEffect,
+  appendErasureTombstoneRecordEffect,
+  clearErasureTombstoneRecordEffect,
+  importVaultErasureRecordFile,
+  isVaultErasureRecordPath,
+  readAllOrgErasureDenyHashesEffect,
+  readErasureDenyRecordsEffect,
+  readErasureTombstoneRecordsEffect,
+  type ErasureDenyEntry,
+  type ErasureDenyFile,
+  type ErasureTombstoneEntry,
+  type ErasureTombstoneFile,
+} from "./vault-erasure-records.js";
 export {
   BackupObjectStoreError,
   BackupObjectStoreLive,
@@ -299,3 +316,4 @@ export {
   type OrgAuditKeyReadResult,
   type SealedEncryptedAuditRecord,
 } from "./audit-crypto.js";
+export { trustedClientIpFromHeaders } from "./trusted-client-ip.js";

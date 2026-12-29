@@ -10,6 +10,7 @@ import { normalizeOperationId } from "./spec-kind.js";
 import type { CustomSourceEntry } from "./custom-sources-types.js";
 import { tryLoadableSourceId } from "./custom-sources-security.js";
 import { registerMcpToolBinding } from "./mcp-source-registry.js";
+import { assertSafeSourceFetchUrl, safeSourceFetch } from "clawql-core";
 import { Effect } from "effect";
 import {
   HOSTED_GATEWAY_PROCESS_BLOCKED_MESSAGE,
@@ -20,7 +21,23 @@ async function connectMcpClient(entry: CustomSourceEntry): Promise<Client> {
   const client = new Client({ name: "clawql-mcp-source", version: "1.0.0" }, {});
 
   if (entry.mcpUrl?.trim()) {
-    const transport = new StreamableHTTPClientTransport(new URL(entry.mcpUrl.trim()));
+    const url = new URL(entry.mcpUrl.trim());
+    if (isHostedGatewayMode()) {
+      // On a hosted gateway the address comes from a customer or an agent. Self-hosted
+      // operators may point a source at a server on their own network.
+      const transport = new StreamableHTTPClientTransport(assertSafeSourceFetchUrl(url.href), {
+        fetch: (input, init) =>
+          safeSourceFetch(input, {
+            method: init?.method,
+            headers: init?.headers,
+            body: init?.body as string | undefined,
+            signal: init?.signal ?? undefined,
+          }),
+      });
+      await client.connect(transport);
+      return client;
+    }
+    const transport = new StreamableHTTPClientTransport(url);
     await client.connect(transport);
     return client;
   }

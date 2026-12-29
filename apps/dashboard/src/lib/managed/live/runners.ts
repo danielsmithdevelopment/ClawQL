@@ -163,7 +163,7 @@ const readStoreEffect = (input: {
   Effect.gen(function* () {
     const path = yield* storePathEffect(input);
     const raw = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: (cause) =>
         new RunnerStoreError({
           reason: "org_invalid",
@@ -182,7 +182,11 @@ const updateStoreEffect = (input: {
     const path = yield* storePathEffect(input);
     const next = yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => toStored(input.change(asRunnersFile(current)))),
+        updateJsonObject(
+          path,
+          (current) => toStored(input.change(asRunnersFile(current))),
+          input.env
+        ),
       catch: (cause) =>
         new RunnerStoreError({
           reason: "org_invalid",
@@ -539,15 +543,23 @@ export const authenticateRunnerTokenEffect = (input: {
     }
     const seen = nowIso(now);
     if (!input.now) {
-      const updated = yield* Effect.promise(() =>
-        coalesceRunnerTouch({
-          orgId,
-          runnerId: parsed.runnerId,
-          tokenHash: presentedHash,
-          seen,
-          env: input.env,
-        })
-      );
+      // A store that cannot be written is an outage (503), not a crash (500).
+      const updated = yield* Effect.tryPromise({
+        try: () =>
+          coalesceRunnerTouch({
+            orgId,
+            runnerId: parsed.runnerId,
+            tokenHash: presentedHash,
+            seen,
+            env: input.env,
+          }),
+        catch: (cause) => {
+          console.error(
+            `[managed-runners] runner touch failed: ${cause instanceof Error ? cause.message.slice(0, 160) : String(cause).slice(0, 160)}`
+          );
+          return storeUnavailable();
+        },
+      });
       if (!updated) return yield* Effect.fail(pairingFailed());
       return { orgId, runner: updated };
     }

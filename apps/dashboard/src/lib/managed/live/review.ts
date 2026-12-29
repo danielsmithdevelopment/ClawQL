@@ -1,17 +1,24 @@
 import {
+  classifyOperationRisk,
   decidePendingExecution,
   listPendingExecutionIdsEffect,
   loadPendingExecution,
   mandateIdempotencyKey,
+  NATIVE_TOOL_POLICY,
+  operationRiskEnforceEnabledEffect,
   OUTCOME_UNKNOWN_ATTENTION_MS,
+  pendingTtlHours,
   readOperationRiskConfigEffect,
   redriveOutcomeUnknownWithKey,
   resolvePendingOutcomeUnknown,
+  type OperationRisk,
   type OutcomeUnknownResolve,
+  type PendingExecutionRecord,
 } from "clawql-api";
 import {
   approveSourceEffect,
   getPendingSourcesDir,
+  pendingSourceTtlHoursEffect,
   readPendingSourceEffect,
 } from "clawql-api/sources";
 import { Effect } from "effect";
@@ -21,6 +28,7 @@ import {
   APPROVAL_POLICIES,
   type ApprovalPolicyRow,
   REVIEW_ITEMS,
+  type ReviewChangeDetail,
   type ReviewItem,
 } from "@/lib/managed/fixtures-ops";
 import { readManagedDataSource, resolveWithFallbackEffect } from "@/lib/managed/data-source";
@@ -70,26 +78,164 @@ const listPendingSourceIdsEffect = (home?: string): Effect.Effect<readonly strin
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
-function mapRiskOverridesToPolicies(
+const SECRET_ARGUMENT_RE =
+  /pass(word|phrase)|secret|token|api[-_]?key|private[-_]?key|credential|authorization|cookie/i;
+
+/** Arguments as an approver sees them. Secret values and the text of private notes are hidden. */
+function approverArgumentsJson(record: PendingExecutionRecord): string {
+  const privateNote = record.args.visibility === "private";
+  return JSON.stringify(
+    record.args,
+    (key, value: unknown) => {
+      if (typeof value === "string" && key !== "visibility" && privateNote) {
+        return "[hidden: private note]";
+      }
+      return SECRET_ARGUMENT_RE.test(key) && value != null ? "[hidden]" : value;
+    },
+    2
+  );
+}
+
+function changeDetail(record: PendingExecutionRecord, canApprove: boolean): ReviewChangeDetail {
+  return {
+    tool: record.operationId.replace(/^native\./, ""),
+    argumentsJson: canApprove ? approverArgumentsJson(record) : null,
+    riskLevel: record.risk.level,
+    riskReason: record.risk.reason,
+  };
+}
+
+function hoursLabel(hours: number): string {
+  return hours === 1 ? "1 hour" : `${hours} hours`;
+}
+
+function policyColumns(
+  policy: OperationRisk["policy"],
+  blockedNote?: string
+): Omit<ApprovalPolicyRow, "id" | "when" | "whenDetail"> {
+  const blocked = policy === "block";
+  const mandate = policy === "mandate";
+  return {
+    who: blocked ? "Always blocked" : mandate ? "Org approvers" : "Automatic",
+    approvals: blocked ? "—" : mandate ? "1" : "None",
+    securityKey: blocked ? "—" : mandate ? "Required" : "Not needed",
+    waits: mandate ? hoursLabel(pendingTtlHours()) : "—",
+    blocked: blocked || undefined,
+    blockedNote: blocked ? blockedNote : undefined,
+  };
+}
+
+function policyRow(input: {
+  readonly id: string;
+  readonly when: string;
+  readonly whenDetail: string;
+  readonly policy: OperationRisk["policy"];
+  readonly blockedNote: string;
+}): ApprovalPolicyRow {
+  return {
+    id: input.id,
+    when: input.when,
+    whenDetail: input.whenDetail,
+    ...policyColumns(input.policy, input.blockedNote),
+  };
+}
+
+/**
+ * The rules that apply when the org has set none. Each row asks the same classifier that decides
+ * a real call, so the list cannot drift from what the gateway does.
+ */
+function defaultApprovalPolicies(sourceTtlHours: number): ApprovalPolicyRow[] {
+  const samples = [
+    { id: "read", when: "Reading data", detail: "GET, HEAD and GraphQL queries", method: "GET" },
+    {
+      id: "write",
+      when: "Creating or changing data",
+      detail: "POST, PUT, PATCH and GraphQL mutations",
+      method: "POST",
+    },
+    { id: "delete", when: "Deleting data", detail: "DELETE", method: "DELETE" },
+    {
+      id: "mcp",
+      when: "Tools from a connected MCP server",
+      detail: "Unless an admin has marked the server as trusted",
+      method: "MCP",
+    },
+    {
+      id: "other",
+      when: "Anything else",
+      detail: "Calls with no clear sign that they only read",
+      method: "OTHER",
+    },
+  ] as const;
+  const waitingTools = Object.entries(NATIVE_TOOL_POLICY)
+    .filter(([, policy]) => policy.kind === "destructive" || policy.requireMandatePark === true)
+    .map(([name]) => name)
+    .sort();
+  const calls = samples.map((sample) => {
+    const risk = classifyOperationRisk({
+      operation: {
+        id: sample.id,
+        method: sample.method,
+        path: "/",
+        flatPath: "",
+        description: "",
+        resource: "",
+        parameters: {},
+        scopes: [],
+      },
+      trustedMcpSourceIds: new Set(),
+    });
+    return policyRow({
+      id: `pol_default_${sample.id}`,
+      when: sample.when,
+      whenDetail: sample.detail,
+      policy: risk.policy,
+      blockedNote: "Blocked unless an admin allows a single operation.",
+    });
+  });
+  return [
+    ...calls,
+    policyRow({
+      id: "pol_default_tools",
+      when: "Built-in tools that send, run or schedule something",
+      whenDetail: waitingTools.join(", "),
+      policy: "mandate",
+      blockedNote: "",
+    }),
+    {
+      ...policyRow({
+        id: "pol_default_source",
+        when: "A new source an agent proposes",
+        whenDetail: "The source is added only after approval",
+        policy: "mandate",
+        blockedNote: "",
+      }),
+      waits: hoursLabel(sourceTtlHours),
+    },
+  ];
+}
+
+function overridePolicies(
   overrides: Readonly<
-    Record<string, { readonly policy: string; readonly level?: string; readonly reason: string }>
+    Record<
+      string,
+      {
+        readonly policy: OperationRisk["policy"];
+        readonly level?: string;
+        readonly reason: string;
+      }
+    >
   >
 ): ApprovalPolicyRow[] {
-  return Object.entries(overrides).map(([id, override]) => {
-    const blocked = override.policy === "block";
-    const mandate = override.policy === "mandate";
-    return {
+  return Object.entries(overrides).map(([id, override]) =>
+    policyRow({
       id: `pol_${id}`,
       when: id,
       whenDetail: override.level ? `${override.level} risk` : override.reason,
-      who: blocked ? "Always blocked" : mandate ? "Org approvers" : "Automatic",
-      approvals: blocked ? "—" : mandate ? "1" : "None",
-      securityKey: blocked ? "—" : mandate ? "Required" : "Not needed",
-      waits: blocked ? "—" : mandate ? "30 minutes" : "—",
-      blocked: blocked || undefined,
-      blockedNote: blocked ? override.reason : undefined,
-    };
-  });
+      policy: override.policy,
+      blockedNote: override.reason,
+    })
+  );
 }
 
 export const listManagedReviewEffect = (
@@ -134,7 +280,7 @@ export const listManagedReviewEffect = (
               kind: "change",
               kindLabel: "CHANGE",
               title: record.operationId,
-              badge: `${record.risk.policy.toUpperCase()} risk`,
+              badge: `${record.risk.level} risk`,
               badgeTone:
                 record.risk.policy === "block"
                   ? "danger"
@@ -146,6 +292,7 @@ export const listManagedReviewEffect = (
               statusTone:
                 Date.parse(record.expiresAt) - Date.now() < 30 * 60_000 ? "danger" : "neutral",
               changeStatus: "pending",
+              change: changeDetail(record, input.canApprove === true),
             });
             continue;
           }
@@ -171,6 +318,7 @@ export const listManagedReviewEffect = (
               idempotencyCapable: record.idempotencyCapable,
               idempotencyKey: mandateIdempotencyKey(record.executionId),
               needsOutcomeAttention: true,
+              change: changeDetail(record, input.canApprove === true),
             });
           }
         }
@@ -238,15 +386,25 @@ export const listManagedReviewEffect = (
     if (itemsResolved.source === "fixture") {
       policies = [...APPROVAL_POLICIES];
     } else {
-      const home = yield* resolveDashboardManagedHomeEffect({
-        orgId: input.orgId,
-        env,
-      }).pipe(Effect.catch(() => Effect.succeed("")));
-      if (home) {
-        const config = yield* readOperationRiskConfigEffect(home).pipe(
-          Effect.catch(() => Effect.succeed({ overrides: {} as Record<string, never> }))
-        );
-        policies = mapRiskOverridesToPolicies(config.overrides ?? {});
+      // The gateway applies one rules file from its own home, for every org. Read that same file.
+      // An empty list means the rules could not be read. The page says so.
+      const config = yield* readOperationRiskConfigEffect(
+        env.CLAWQL_HOME?.trim() || undefined
+      ).pipe(Effect.catch(() => Effect.succeed(null)));
+      const enforced = yield* operationRiskEnforceEnabledEffect(env);
+      if (config) {
+        const sourceTtlHours = yield* pendingSourceTtlHoursEffect(env);
+        policies = [
+          ...overridePolicies(config.overrides ?? {}),
+          ...defaultApprovalPolicies(sourceTtlHours),
+        ];
+        // With enforcement off nothing waits and nothing is blocked, so no row may say it does.
+        // A proposed source has its own approval step, which this setting does not change.
+        if (!enforced) {
+          policies = policies.map((row) =>
+            row.id === "pol_default_source" ? row : { ...row, ...policyColumns("allow") }
+          );
+        }
       }
     }
 

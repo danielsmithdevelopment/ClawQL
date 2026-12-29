@@ -44,6 +44,20 @@ export const subscriptionAllowsInboundEffect = (
     return filterValueMatches(want, got);
   });
 
+/** Org of an event: set by the host, or by an older producer inside `data`. */
+export const eventTenantId = (event: {
+  readonly data: Record<string, unknown>;
+  readonly tenantId?: string;
+}): string => {
+  const { tenant_id: id, tenant } = event.data;
+  return (
+    event.tenantId ?? (typeof id === "string" ? id : typeof tenant === "string" ? tenant : "")
+  ).trim();
+};
+
+export const servesManyOrgs = (env: NodeJS.ProcessEnv): boolean =>
+  /^(1|true|yes|on)$/i.test(env.CLAWQL_MANAGED_MULTI_TENANT?.trim() ?? "");
+
 /**
  * Audit 5.04 / W3: tenant-scoped events must match the subscriber's verified
  * claims tenant (not a self-asserted filter argument).
@@ -51,17 +65,15 @@ export const subscriptionAllowsInboundEffect = (
 export const tenantFilterAllowsEffect = (
   filters: Record<string, unknown>,
   data: Record<string, unknown>,
-  claimsTenant?: string
+  claimsTenant?: string,
+  tenantId?: string,
+  env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<boolean> =>
   Effect.sync(() => {
     void filters; // tenant filters are ignored — claimsTenant is authoritative (W3).
-    const eventTenant =
-      typeof data.tenant_id === "string"
-        ? data.tenant_id.trim()
-        : typeof data.tenant === "string"
-          ? data.tenant.trim()
-          : "";
-    if (!eventTenant) return true;
+    const eventTenant = eventTenantId({ data, tenantId });
+    // With many orgs on one gateway, an event that names no org belongs to nobody we can prove.
+    if (!eventTenant) return !servesManyOrgs(env);
     const bound = typeof claimsTenant === "string" ? claimsTenant.trim() : "";
     if (!bound) return false;
     return filterValueMatches(bound, eventTenant);
@@ -70,13 +82,14 @@ export const tenantFilterAllowsEffect = (
 export const matchesEventFiltersEffect = (
   filters: Record<string, unknown>,
   data: Record<string, unknown>,
-  claimsTenant?: string
+  claimsTenant?: string,
+  tenantId?: string
 ): Effect.Effect<boolean> =>
   Effect.gen(function* () {
     const inboundOk = yield* subscriptionAllowsInboundEffect(filters, data);
     if (!inboundOk) return false;
 
-    const tenantOk = yield* tenantFilterAllowsEffect(filters, data, claimsTenant);
+    const tenantOk = yield* tenantFilterAllowsEffect(filters, data, claimsTenant, tenantId);
     if (!tenantOk) return false;
 
     const filterSource =

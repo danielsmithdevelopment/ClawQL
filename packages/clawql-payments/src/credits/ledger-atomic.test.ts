@@ -2,11 +2,18 @@
  * Credits ledger durable IO: atomic writes + fail-closed corrupt reads.
  */
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  damageState,
+  readState,
+  readStateText,
+  seedState,
+  stateRevision,
+} from "../../../../scripts/testing/postgres-state/state-store.mjs";
 import {
   appendCreditEntry,
   crashCreditsLedgerAfterWriteForTests,
@@ -51,15 +58,15 @@ describe("credits ledger atomic IO", () => {
     expect(account.balanceCents).toBe(500);
     const historyAccount = await getCreditHistory("t1", env);
     expect(historyAccount.entries).toHaveLength(1);
-    const raw = await readFile(balancePath(env, "t1"), "utf8");
+    const raw = await readStateText(balancePath(env, "t1"), env);
     expect(raw).toContain("t1");
     expect(raw).not.toContain('"entries"');
     expect(raw).not.toContain("historyIds");
     expect(raw.trimEnd().endsWith("}")).toBe(true);
     const entryId = historyAccount.entries[0]?.id ?? "";
-    const history = await readFile(
+    const history = await readStateText(
       join(resolveCreditsHistoryDir(env), "t1", `${entryId}.json`),
-      "utf8"
+      env
     );
     expect(history).toContain("test topup");
   });
@@ -75,7 +82,8 @@ describe("credits ledger atomic IO", () => {
       env
     );
     const path = balancePath(env, "t-keep");
-    await writeFile(path, '{"tenantId":', "utf8");
+    await damageState(path, env);
+    const damaged = await stateRevision(path, env);
 
     await expect(getCreditAccount("t-keep", env)).rejects.toThrow(/corrupt/i);
 
@@ -90,7 +98,7 @@ describe("credits ledger atomic IO", () => {
       )
     ).rejects.toThrow(/corrupt/i);
 
-    expect(await readFile(path, "utf8")).toBe('{"tenantId":');
+    expect(await stateRevision(path, env)).toBe(damaged);
     await appendCreditEntry(
       {
         tenantId: "t-new",
@@ -104,10 +112,9 @@ describe("credits ledger atomic IO", () => {
 
   it("reads a legacy shared ledger and then stores that tenant alone", async () => {
     const env = await tempEnv();
-    await mkdir(join(env.CLAWQL_HOME!, "Payments"), { recursive: true });
-    await writeFile(
+    await seedState(
       resolveCreditsLedgerPath(env),
-      JSON.stringify({
+      {
         accounts: {
           legacy: {
             tenantId: "legacy",
@@ -125,19 +132,22 @@ describe("credits ledger atomic IO", () => {
             entries: [],
           },
         },
-      }),
-      "utf8"
+      },
+      env
     );
     expect((await getCreditAccount("legacy", env)).balanceCents).toBe(250);
-    await expect(readFile(balancePath(env, "legacy"), "utf8")).rejects.toThrow(/ENOENT/);
+    await expect(readStateText(balancePath(env, "legacy"), env)).rejects.toThrow(
+      /ENOENT|no state row/
+    );
     await appendCreditEntry({ tenantId: "legacy", kind: "debit", deltaCents: -50 }, env);
     expect((await getCreditAccount("legacy", env)).balanceCents).toBe(200);
-    const shared = JSON.parse(await readFile(resolveCreditsLedgerPath(env), "utf8")) as {
+    const shared = await readState<{
       accounts: Record<string, unknown>;
-    };
+    }>(resolveCreditsLedgerPath(env), env);
     expect(shared.accounts.legacy).toBeUndefined();
     await deleteCreditAccount("legacy", env);
     expect((await getCreditAccount("legacy", env)).balanceCents).toBe(0);
+    expect((await getCreditHistory("legacy", env)).entries).toEqual([]);
   });
 
   it("keeps a paid top-up after a crash before history is written", async () => {
@@ -243,7 +253,6 @@ describe("credits ledger atomic IO", () => {
         const child = spawn(process.execPath, ["--import", "tsx", worker], {
           env: {
             ...env,
-            CLAWQL_STATE_DATABASE_URL: "",
             CLAWQL_LEDGER_TENANT: "proc",
             CLAWQL_LEDGER_DELTA: "-400",
           },

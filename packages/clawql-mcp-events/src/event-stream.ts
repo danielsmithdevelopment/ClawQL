@@ -57,7 +57,9 @@ export function createEventStreamBuffer(
       }),
     replayFrom: (lastSeq, name) =>
       Effect.sync(() => {
-        const from = Number.isFinite(lastSeq) ? lastSeq : 0;
+        // Sequences restart with the process. A higher one comes from before the restart, so
+        // everything held here is new to that client.
+        const from = Number.isFinite(lastSeq) && lastSeq <= seq ? lastSeq : 0;
         return records.filter((r) => r.seq > from && (!name || r.event.name === name));
       }),
     subscribe: (listener) =>

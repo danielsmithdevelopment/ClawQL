@@ -85,6 +85,16 @@
 {{- if not (trim (($managed.connectionSecretsKeyExistingSecret | default dict).name | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: CLAWQL_CONNECTION_SECRETS_KEY secretKeyRef is missing (set dashboard.managed.connectionSecretsKeyExistingSecret.name)" -}}
 {{- end -}}
+{{- /* Without this secret the console cannot mint the token a coding agent needs for Ontologiql tools. */ -}}
+{{- if trim ($managed.mcpOAuthSigningSecret | default "") -}}
+{{- fail "dashboard managed profile refuses plaintext dashboard.managed.mcpOAuthSigningSecret; use mcpOAuthSigningSecretExistingSecret (secretKeyRef)" -}}
+{{- end -}}
+{{- if not (trim (($managed.mcpOAuthSigningSecretExistingSecret | default dict).name | default "")) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_MCP_OAUTH_SIGNING_SECRET secretKeyRef is missing (set dashboard.managed.mcpOAuthSigningSecretExistingSecret.name)" -}}
+{{- end -}}
+{{- if not (trim (((($managed.mcpOAuthSigningSecretExistingSecret | default dict).key) | default "mcpOAuthSigningSecret") | toString)) -}}
+{{- fail "dashboard managed profile refuses to start: CLAWQL_MCP_OAUTH_SIGNING_SECRET secretKeyRef key is empty" -}}
+{{- end -}}
 {{- if not (trim ($managed.supabaseUrl | default "")) -}}
 {{- fail "dashboard managed profile refuses to start: Supabase address is missing (set dashboard.managed.supabaseUrl)" -}}
 {{- end -}}
@@ -147,6 +157,14 @@
 {{- end -}}
 {{- if eq .name "CLAWQL_CONNECTION_SECRETS_KEY" -}}
 {{- fail "dashboard managed profile refuses CLAWQL_CONNECTION_SECRETS_KEY in extraEnv or extraEnvAppend; set dashboard.managed.connectionSecretsKeyExistingSecret so the console and the gateway share one key" -}}
+{{- end -}}
+{{- if eq .name "CLAWQL_MCP_OAUTH_SIGNING_SECRET" -}}
+{{- fail "dashboard managed profile refuses CLAWQL_MCP_OAUTH_SIGNING_SECRET in extraEnv or extraEnvAppend; set dashboard.managed.mcpOAuthSigningSecretExistingSecret so the console and the gateway share one secret" -}}
+{{- end -}}
+{{- end -}}
+{{- range (.Values.dashboard.extraEnv | default list) -}}
+{{- if eq .name "CLAWQL_MCP_OAUTH_SIGNING_SECRET" -}}
+{{- fail "dashboard managed profile refuses CLAWQL_MCP_OAUTH_SIGNING_SECRET in dashboard.extraEnv; set dashboard.managed.mcpOAuthSigningSecretExistingSecret so the console and the gateway share one secret" -}}
 {{- end -}}
 {{- end -}}
 {{- if and (kindIs "bool" .Values.nats.allowInsecure) .Values.nats.allowInsecure -}}
@@ -412,6 +430,9 @@ spec:
                 secretKeyRef:
                   name: {{ $pendingSecret.name | quote }}
                   key: {{ $pendingSecret.key | default "pendingDatabaseUrl" | quote }}
+            {{- /* The same store the managed gateway uses, so both read one approvals table. */}}
+            - name: CLAWQL_PENDING_STORE
+              value: "postgres"
             {{- $stateSecret := $managed.stateDatabaseUrlExistingSecret | default dict }}
             {{- if trim ($stateSecret.name | default "") }}
             - name: CLAWQL_STATE_DATABASE_URL
@@ -458,6 +479,7 @@ spec:
                   name: {{ $rateLimitHmacSecret.name | quote }}
                   key: {{ $rateLimitHmacSecret.key | default "rateLimitHmacSecret" | quote }}
             {{- include "clawql-mcp.connectionSecretsKeyEnv" . | nindent 12 }}
+            {{- include "clawql-mcp.mcpOAuthSigningSecretEnv" . | nindent 12 }}
             {{- $natsUrl := trim ($managed.natsUrl | default "") }}
             - name: CLAWQL_NATS_URL
               value: {{ $natsUrl | quote }}

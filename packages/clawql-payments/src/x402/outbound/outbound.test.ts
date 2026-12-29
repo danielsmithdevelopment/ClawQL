@@ -2,6 +2,9 @@
  * Outbound x402 payer — deny-by-default, allowlist, caps, HITL, digest, freeze.
  */
 
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Effect, Layer, ManagedRuntime } from "effect";
 import { describe, expect, it } from "vitest";
 import { computeQuoteDigest } from "./quote.js";
@@ -194,6 +197,7 @@ describe("outbound-x402-pay batch", () => {
   });
 
   it("requires HITL on first enablement (no override)", async () => {
+    const home = await mkdtemp(join(tmpdir(), "clawql-x402-outbound-"));
     const runtime = makeRuntime();
     await withSeededTenant(runtime, "t-hitl");
 
@@ -203,7 +207,7 @@ describe("outbound-x402-pay batch", () => {
         agentId: "a1",
         sessionId: "s1",
         resourceUrl: "https://api.example.com/r",
-        env: { CLAWQL_PAYMENTS_OUTBOUND: "1" },
+        env: { CLAWQL_PAYMENTS_OUTBOUND: "1", CLAWQL_HOME: home },
         fetchImpl: async () => new Response(paymentRequiredBody(), { status: 402 }),
       })
     );
@@ -213,6 +217,7 @@ describe("outbound-x402-pay batch", () => {
       expect(result.batch.payment?.hookDecision).toBe("hitl");
     }
     await runtime.dispose();
+    await rm(home, { recursive: true, force: true });
   });
 
   it("rejects HITL bound to a different quote digest", async () => {

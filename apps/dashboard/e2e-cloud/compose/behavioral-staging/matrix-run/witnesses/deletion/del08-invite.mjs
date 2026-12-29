@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../../paths.mjs";
+import { activateSubscription } from "../../matrix-lib.mjs";
 import { createHmac } from "node:crypto";
 import { writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -48,6 +49,7 @@ const ts = Math.floor(Date.now() / 1000);
 const sig = createHmac("sha256", "whsec_throwaway").update(`${ts}.${payload}`).digest("hex");
 const hook = await fetch(`${CPC}/events/inbound/stripe`, { method: "POST", headers: { "content-type": "application/json", "stripe-signature": `t=${ts},v1=${sig}` }, body: payload });
 const hookJson = await hook.json();
+await activateSubscription(`cus_t08_${stamp}`, "team");
 const credits = JSON.parse(readFileSync(join(HOME, "Payments/org-credits.json"), "utf8"));
 const org = credits.orgs[hookJson.provisionedOrgId];
 await upsert(owner, { role: "Org admin", org_id: org.orgId, org_name: org.displayName, plan_label: "Team plan" });

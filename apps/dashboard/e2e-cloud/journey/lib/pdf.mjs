@@ -2,9 +2,12 @@
  * Minimal PDF builders for the launch journey. Not product fixtures.
  *
  * - `buildTwoPagePdf`: two-page text PDF with known text on each page (step 4, step 19).
- * - `buildScanPdf`: one-page image-only PDF containing a crisp monochrome raster
+ * - `buildScanPdf`: one-page image-only PDF containing a grayscale raster
  *   XObject rendering `scanWord` with zero PDF text operators (step 12 / T44).
  */
+import { inflateSync } from "node:zlib";
+
+import { GLYPH_HEIGHT, GLYPH_PIXELS, GLYPH_WIDTHS } from "./scan-glyphs.mjs";
 
 export function buildTwoPagePdf({ page1, page2 }) {
   const escape = (s) =>
@@ -40,84 +43,38 @@ export function buildTwoPagePdf({ page1, page2 }) {
   return Buffer.from(body, "utf8");
 }
 
-/** Minimal 5x7 uppercase + digit bitmap font for rasterizing scan text into a PDF image XObject. */
-const FONT_5X7 = {
-  " ": ["00000", "00000", "00000", "00000", "00000", "00000", "00000"],
-  "-": ["00000", "00000", "00000", "11111", "00000", "00000", "00000"],
-  0: ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
-  1: ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
-  2: ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
-  3: ["11110", "00001", "00001", "01110", "00001", "00001", "11110"],
-  4: ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
-  5: ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
-  6: ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
-  7: ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
-  8: ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
-  9: ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
-  A: ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
-  B: ["11110", "10001", "10001", "11110", "10001", "10001", "11110"],
-  C: ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
-  D: ["11100", "10010", "10001", "10001", "10001", "10010", "11100"],
-  E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-  F: ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
-  G: ["01110", "10001", "10000", "10111", "10001", "10001", "01110"],
-  H: ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
-  I: ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
-  J: ["00111", "00010", "00010", "00010", "10010", "10010", "01100"],
-  K: ["10001", "10010", "10100", "11000", "10100", "10010", "10001"],
-  L: ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
-  M: ["10001", "11011", "10101", "10101", "10001", "10001", "10001"],
-  N: ["10001", "11001", "11001", "10101", "10011", "10011", "10001"],
-  O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-  P: ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
-  Q: ["01110", "10001", "10001", "10001", "10101", "10010", "01101"],
-  R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
-  S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
-  T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
-  U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
-  V: ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
-  W: ["10001", "10001", "10001", "10101", "10101", "11011", "10001"],
-  X: ["10001", "10001", "01010", "00100", "01010", "10001", "10001"],
-  Y: ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
-  Z: ["11111", "00001", "00010", "00100", "01000", "10000", "11111"],
-};
-
-function renderGrayscaleTextImage(lines, scale = 6, margin = 48) {
-  const rowStrings = (Array.isArray(lines) ? lines : [String(lines || "SCAN")]).map((line) =>
-    String(line).toUpperCase()
-  );
-  const glyphW = 5;
-  const glyphH = 7;
-  const gap = 3;
-  const lineGap = 6;
-  const maxChars = Math.max(1, ...rowStrings.map((s) => s.length));
-  const contentW = (maxChars * (glyphW + gap) - gap) * scale;
-  const contentH = (rowStrings.length * (glyphH + lineGap) - lineGap) * scale;
-  const width = contentW + margin * 2;
-  const height = contentH + margin * 2;
-  const pixels = Buffer.alloc(width * height, 0xff); // white background
-
-  for (let li = 0; li < rowStrings.length; li++) {
-    const chars = rowStrings[li].split("");
-    const baseY = margin + li * (glyphH + lineGap) * scale;
-    for (let ci = 0; ci < chars.length; ci++) {
-      const glyph = FONT_5X7[chars[ci]] ?? FONT_5X7[" "];
-      const baseX = margin + ci * (glyphW + gap) * scale;
-      for (let gy = 0; gy < glyphH; gy++) {
-        const row = glyph[gy];
-        for (let gx = 0; gx < glyphW; gx++) {
-          if (row[gx] !== "1") continue;
-          for (let sy = 0; sy < scale; sy++) {
-            const py = baseY + gy * scale + sy;
-            const rowOff = py * width;
-            for (let sx = 0; sx < scale; sx++) {
-              pixels[rowOff + baseX + gx * scale + sx] = 0x00; // crisp black stroke
-            }
-          }
-        }
-      }
-    }
+/** Draw each line with the stored glyphs. Throws on a character that has none. */
+function renderGrayscaleTextImage(lines) {
+  const stored = inflateSync(Buffer.from(GLYPH_PIXELS, "base64"));
+  const glyphs = new Map();
+  let offset = 0;
+  for (const [char, width] of Object.entries(GLYPH_WIDTHS)) {
+    glyphs.set(char, { width, at: offset });
+    offset += width * GLYPH_HEIGHT;
   }
+  const margin = 60;
+  const space = 16;
+  const lineStep = 70;
+  const advance = (char) => (char === " " ? space : glyphs.get(char).width);
+  const rows = lines.map((line) => [...line]);
+  for (const char of rows.flat()) {
+    if (char !== " " && !glyphs.has(char)) throw new Error(`no scan glyph for "${char}"`);
+  }
+  const lineWidth = (row) => row.reduce((sum, char) => sum + advance(char), 0);
+  const width = Math.max(...rows.map(lineWidth)) + margin * 2;
+  const height = (rows.length - 1) * lineStep + GLYPH_HEIGHT + margin * 2;
+  const pixels = Buffer.alloc(width * height, 0xff);
+  rows.forEach((row, li) => {
+    let x = margin;
+    for (const char of row) {
+      const glyph = glyphs.get(char);
+      for (let y = 0; glyph && y < GLYPH_HEIGHT; y++) {
+        const from = glyph.at + y * glyph.width;
+        stored.copy(pixels, (margin + li * lineStep + y) * width + x, from, from + glyph.width);
+      }
+      x += advance(char);
+    }
+  });
   return { width, height, pixels };
 }
 
@@ -127,7 +84,7 @@ function renderGrayscaleTextImage(lines, scale = 6, margin = 48) {
  * multiple readable lines including `scanWord` (>32 chars so OCR exceeds
  * PDF_MIN_READABLE_CHARS while native PDF text extraction sees zero characters).
  */
-export function buildScanPdf(scanWord = "SCAN 2026") {
+export function buildScanPdf(scanWord) {
   const { width, height, pixels } = renderGrayscaleTextImage([
     "QUARTERLY AUDIT REPORT PAGE ONE",
     `SCAN REFERENCE ${scanWord}`,

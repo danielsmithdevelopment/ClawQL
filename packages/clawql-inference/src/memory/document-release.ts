@@ -8,7 +8,7 @@ import {
   decideReleaseForText,
   destinationFromAiProvider,
   DOCUMENT_AI_PROVIDER_UNSET_MESSAGE,
-  DOCUMENT_LOCAL_ONLY_MESSAGE,
+  documentWithheldMessage,
   getMcpRequestContext,
   isDocumentNote,
   labelsFromNoteText,
@@ -71,10 +71,7 @@ function withheldCopy(input: { readonly reason: string; readonly aiProviderUnset
       withheldSetting: "aiProvider",
     };
   }
-  if (input.reason === "local_only") {
-    return { withheldReason: DOCUMENT_LOCAL_ONLY_MESSAGE };
-  }
-  return { withheldReason: `Documents were withheld (${input.reason}).` };
+  return { withheldReason: documentWithheldMessage(input.reason) };
 }
 
 function hitAllowed(input: {

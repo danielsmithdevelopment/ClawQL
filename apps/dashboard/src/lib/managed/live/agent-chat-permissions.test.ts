@@ -264,6 +264,7 @@ describe("agent chat durable permissions", () => {
     const env = {
       ...liveEnv(home),
       NODE_ENV: "production",
+      CLAWQL_CONNECTION_SECRETS_KEY: "a".repeat(64),
       CLAWQL_E2E_HARNESS: "1",
       CLAWQL_AGENT_CHAT_SKIP_WEBAUTHN_VERIFY: "1",
     };

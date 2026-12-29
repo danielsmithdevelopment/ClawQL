@@ -1,8 +1,10 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import { readStateText } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   createAgentChatGuestLinkEffect,
@@ -162,7 +164,7 @@ describe("Agent Chat guest links", () => {
     expect(view).not.toHaveProperty("lastCommandResult");
 
     const storedPath = await Effect.runPromise(resolveAgentChatGuestLinkPathEffect({ orgId, env }));
-    const stored = await readFile(storedPath, "utf8");
+    const stored = await readStateText(storedPath, env);
     expect(stored).not.toContain(created.token);
     expect(stored).toContain(hashAgentChatGuestToken(created.token));
 

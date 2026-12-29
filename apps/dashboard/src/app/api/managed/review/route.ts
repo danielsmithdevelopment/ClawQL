@@ -152,11 +152,12 @@ export async function POST(req: Request) {
     );
   }
 
-  if (NEEDS_WEBAUTHN.has(body.decision)) {
-    if (!sessionCanApprove(session)) {
-      return NextResponse.json({ error: "Approver role required" }, { status: 403 });
-    }
+  // Declining, or stating what happened to a lost change, decides it just as approving does.
+  if (!sessionCanApprove(session)) {
+    return NextResponse.json({ error: "Approver role required" }, { status: 403 });
+  }
 
+  if (NEEDS_WEBAUTHN.has(body.decision)) {
     if (isE2eApprovalProof(body.approvalProof)) {
       // CLAWQL_E2E_HARNESS=1 only
     } else if (isWebAuthnApprovalProof(body.approvalProof)) {

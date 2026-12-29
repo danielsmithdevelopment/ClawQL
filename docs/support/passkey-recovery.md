@@ -40,7 +40,7 @@ Multi-admin orgs still use §1 email + role + org id; the Stripe extra check is 
 
 ## 2. Notify admins and wait (before clearing credentials)
 
-`POST /api/managed/passkey-recovery` with `action=request` records the reset, writes one notice per admin, and holds credential clearing until the cancel window ends. When `CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL` is set, each notice is also posted to that sink. Manual email from the support mailbox is still required when that sink is unset. Do **not** clear credentials during the hold.
+`POST /api/managed/passkey-recovery` with `action=request` records the reset, writes one notice per admin, and holds credential clearing until the cancel window ends. Each notice is emailed through the product's email provider, or posted to `CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL` instead when that is set. Compare `noticesSent` with `noticeCount` in the answer (the audit entry has both): when it is lower, email the remaining people from the support mailbox by hand. Do **not** clear credentials during the hold.
 
 ### 2.1 Notify
 

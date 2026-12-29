@@ -1,0 +1,67 @@
+# Tell a person when a nightly run on main fails.
+#
+# GitHub emails a scheduled run's failure only to whoever last edited its cron
+# line. For the behavioral matrix that is a bot, so 11 failures reached nobody.
+# This keeps one open issue per workflow, assigned to the repository owner. A
+# repeat failure updates that issue's text and sends nothing new.
+#
+# It is a separate workflow so the matrix workflow, which holds test secrets and
+# is also called for release candidates, needs no write permission.
+name: Nightly failure issue
+
+on:
+  workflow_run:
+    workflows: ["Behavioral staging", "Launch journey", "Postgres state suites"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-failure-issue-${{ github.event.workflow_run.workflow_id }}
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Open or update the failure issue
+    if: >-
+      github.event.workflow_run.event == 'schedule' &&
+      contains(fromJSON('["failure", "timed_out", "startup_failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          WORKFLOW: ${{ github.event.workflow_run.name }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          TITLE="[Nightly] ${WORKFLOW} failed on main"
+          JOBS="$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "- " + .name')"
+          BODY="$(printf '%s\n' \
+            "The nightly **${WORKFLOW}** run on \`main\` failed." \
+            "" \
+            "- Latest failed run: ${RUN_URL}" \
+            "- Commit: \`${HEAD_SHA}\`" \
+            "" \
+            "Failed jobs:" \
+            "${JOBS:-- See the run.}" \
+            "" \
+            "This text is replaced after each failed night. Close the issue once a night passes.")"
+          EXISTING="$(gh issue list --state open --limit 200 --json number,title |
+            jq -r --arg title "$TITLE" '[.[] | select(.title == $title)][0].number // empty')"
+          if [[ -n "${EXISTING}" ]]; then
+            gh issue edit "${EXISTING}" --body "${BODY}"
+          else
+            gh issue create --title "${TITLE}" --body "${BODY}" --assignee "${OWNER}"
+          fi

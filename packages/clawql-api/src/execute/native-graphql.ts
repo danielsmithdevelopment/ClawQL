@@ -4,6 +4,8 @@
 
 import { Effect } from "effect";
 import fetch from "node-fetch";
+import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
+import { customSourceFetch } from "./rest-operation.js";
 import { mergedAuthHeadersEffect } from "../auth/auth-headers.js";
 import { recordNativeGraphqlExecute } from "../spec/native-protocol-metrics.js";
 import { getGraphQLSource } from "../spec/native-protocol-registry.js";
@@ -59,7 +61,8 @@ async function executeNativeGraphQLImpl(
   const body: Record<string, unknown> = { query };
   if (Object.keys(variables).length > 0) body.variables = variables;
 
-  const res = await fetch(src.endpoint, {
+  const send = op.customSource && isHostedGatewayMode() ? customSourceFetch : fetch;
+  const res = await send(src.endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",

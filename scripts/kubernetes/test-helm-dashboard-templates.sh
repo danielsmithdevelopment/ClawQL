@@ -176,6 +176,42 @@ must_fail_managed "missing CLAWQL_CONNECTION_SECRETS_KEY secretKeyRef" \
 must_fail_managed "CLAWQL_CONNECTION_SECRETS_KEY set on the gateway only" \
   --set "extraEnvAppend[0].name=CLAWQL_CONNECTION_SECRETS_KEY" \
   --set "extraEnvAppend[0].value=plaintext"
+# Without the signing secret a coding agent on a paired computer gets no Ontologiql tools.
+must_refuse_managed "CLAWQL_MCP_OAUTH_SIGNING_SECRET secretKeyRef is missing" "missing CLAWQL_MCP_OAUTH_SIGNING_SECRET secretKeyRef" \
+  --set dashboard.managed.mcpOAuthSigningSecretExistingSecret.name=""
+must_refuse_managed "refuses plaintext dashboard.managed.mcpOAuthSigningSecret" "plaintext signing secret" \
+  --set-string dashboard.managed.mcpOAuthSigningSecret=plaintext-signing-secret-value
+must_refuse_managed "CLAWQL_MCP_OAUTH_SIGNING_SECRET secretKeyRef key is empty" "empty signing secret key" \
+  --set-string dashboard.managed.mcpOAuthSigningSecretExistingSecret.key=" "
+for list in dashboard.extraEnv extraEnv extraEnvAppend; do
+  must_refuse_managed "CLAWQL_MCP_OAUTH_SIGNING_SECRET in" "signing secret in ${list}" \
+    --set "${list}[0].name=CLAWQL_MCP_OAUTH_SIGNING_SECRET" \
+    --set "${list}[0].value=plaintext-signing-secret-value"
+done
+# The gateway must park approvals in the console's database, not in its own SQLite file.
+must_refuse_managed "differs from the console's" "gateway approvals Secret differs from the console's" \
+  --set pendingDatabaseUrlExistingSecret.name=some-other-pending-db
+must_refuse_managed "differs from the console's" "gateway approvals Secret key differs from the console's" \
+  --set pendingDatabaseUrlExistingSecret.name=clawql-dashboard-hosted \
+  --set pendingDatabaseUrlExistingSecret.key=otherKey
+must_refuse_managed "refuses plaintext pendingDatabaseUrl" "plaintext gateway approvals database URL" \
+  --set devAllowWeakSecrets=true \
+  --set-string pendingDatabaseUrl=postgres://lab:lab@db:5432/pending
+for list in extraEnv extraEnvAppend; do
+  must_refuse_managed "CLAWQL_PENDING_DATABASE_URL in extraEnv" "approvals database URL in ${list}" \
+    --set "${list}[0].name=CLAWQL_PENDING_DATABASE_URL" \
+    --set "${list}[0].value=postgres://lab:lab@db:5432/pending"
+done
+# The same top-level Secret is accepted when it matches the console's.
+if ! helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set pendingDatabaseUrlExistingSecret.name=clawql-dashboard-hosted \
+  --set pendingDatabaseUrlExistingSecret.key=pendingDatabaseUrl >/dev/null 2>"${TMP_ERR}"; then
+  echo "FAIL: a top-level approvals Secret that matches the console's must render" >&2
+  cat "${TMP_ERR}" >&2
+  exit 1
+fi
+echo "OK: managed render accepts a top-level approvals Secret that matches the console's"
 must_fail_managed "CLAWQL_MANAGED_MULTI_TENANT unset" \
   --set dashboard.managed.multiTenant=false
 must_fail_managed "plaintext pending database URL" \
@@ -545,6 +581,28 @@ if gw_conn_key != ("clawql-dashboard-hosted", "connectionSecretsKey") or console
     )
     sys.exit(1)
 
+gw_signing = extract_secret_ref(gateway, "CLAWQL_MCP_OAUTH_SIGNING_SECRET")
+console_signing = extract_secret_ref(console_dep, "CLAWQL_MCP_OAUTH_SIGNING_SECRET")
+if gw_signing != ("clawql-dashboard-hosted", "mcpOAuthSigningSecret") or console_signing != gw_signing:
+    print(
+        f"FAIL: CLAWQL_MCP_OAUTH_SIGNING_SECRET must render identically on gateway ({gw_signing!r}) and console ({console_signing!r})",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+gw_pending = extract_secret_ref(gateway, "CLAWQL_PENDING_DATABASE_URL")
+console_pending = extract_secret_ref(console_dep, "CLAWQL_PENDING_DATABASE_URL")
+if not console_pending or not console_pending[0] or gw_pending != console_pending:
+    print(
+        f"FAIL: the gateway must park approvals in the console's database ({console_pending!r}), got {gw_pending!r}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+for dep_name, dep in (("gateway", gateway), ("console", console_dep)):
+    if 'name: CLAWQL_PENDING_STORE\n              value: "postgres"' not in dep:
+        print(f"FAIL: the managed {dep_name} must use the Postgres approvals store", file=sys.stderr)
+        sys.exit(1)
+
 print("OK: production managed dashboard settings")
 print("OK: production managed console stays at one replica")
 print("OK: production disruption budget stays off")
@@ -718,6 +776,16 @@ if gw_worm_pg != ("clawql-staging-worm-postgres-url", "wormPostgresUrl") or cons
     )
     sys.exit(1)
 
+for env_name in ("CLAWQL_MCP_OAUTH_SIGNING_SECRET", "CLAWQL_PENDING_DATABASE_URL"):
+    staging_gw = extract_secret_ref(gateway, env_name)
+    staging_console = extract_secret_ref(console_dep, env_name)
+    if not staging_console or not staging_console[0] or staging_gw != staging_console:
+        print(
+            f"FAIL: staging {env_name} must render identically on gateway ({staging_gw!r}) and console ({staging_console!r})",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
 print("OK: staging managed dashboard and gateway settings match production architecture with isolated resources")
 print(f"OK: staging shared CLAWQL_WORM_POSTGRES_URL secretKeyRef identical on gateway and console ({gw_worm_pg})")
 PY
@@ -843,6 +911,30 @@ if grep -q "name: CLAWQL_STATE_DATABASE_URL" "${TMP_NO_STATE}"; then
 fi
 echo "OK: managed render succeeds without CLAWQL_STATE_DATABASE_URL"
 rm -f "${TMP_NO_STATE}"
+
+# The gateway's OAuth limits read the visitor's address from the same header as the console.
+render_gateway_ip_source() {
+  helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" \
+    --set kyverno.imageSignaturePolicy.enabled=false \
+    --show-only templates/deployment.yaml "$@" \
+    | { grep -A1 -E '^ +- name: CLAWQL_CLIENT_IP_SOURCE$' || true; } \
+    | sed -n 's/^ *value: "\(.*\)"$/\1/p'
+}
+expect_gateway_ip_source() {
+  local want="$1" got
+  shift
+  got="$(render_gateway_ip_source "$@")"
+  if [[ "${got}" != "${want}" ]]; then
+    echo "FAIL: gateway CLAWQL_CLIENT_IP_SOURCE expected '${want}', got '${got}' ($*)" >&2
+    exit 1
+  fi
+}
+expect_gateway_ip_source cloudflare -f "${PROD}" -f "${CI_PROD}"
+expect_gateway_ip_source cloudflare -f "${CI_PROD}" --set dashboard.managed.clientIpSource=""
+expect_gateway_ip_source xff:1 -f "${CI_PROD}" --set dashboard.managed.clientIpSource=xff:1
+expect_gateway_ip_source none -f "${CI_PROD}" --set dashboard.managed.clientIpSource=none
+expect_gateway_ip_source ""
+echo "OK: managed gateway takes CLAWQL_CLIENT_IP_SOURCE from dashboard.managed.clientIpSource"
 
 # Disruption budget stays off with a single copy.
 TMP_ONE="$(mktemp --suffix=.yaml)"

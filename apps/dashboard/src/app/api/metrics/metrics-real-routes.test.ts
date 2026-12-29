@@ -7,7 +7,7 @@
  */
 
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -22,6 +22,8 @@ import {
 } from "clawql-payments/stripe";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { plantFile } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { GET as getAudit } from "@/app/api/managed/audit/route";
 import { GET as getOriginalDocument } from "@/app/api/managed/documents/original/route";
@@ -75,8 +77,6 @@ describe("T31 real-route metrics and hosted /api/metrics auth", () => {
     process.env.CLAWQL_CREDITS_ENABLED = "1";
     process.env.CLAWQL_ENABLE_HTTP_METRICS = "1";
     process.env.CLAWQL_CONNECTION_SECRETS_KEY = "a".repeat(64);
-    delete process.env.CLAWQL_STATE_DATABASE_URL;
-    delete process.env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
     delete process.env.CLAWQL_MANAGED_MULTI_TENANT;
     delete process.env.CLAWQL_METRICS_TOKEN;
     delete process.env.CLAWQL_METRICS_SCRAPE_TOKEN;
@@ -331,9 +331,8 @@ describe("T31 real-route metrics and hosted /api/metrics auth", () => {
 
     // Plant an expired max-retries job file and run real recovery so it transitions to failed
     const jobsDir = join(homeDir, "orgs", orgA, "Auth", "document-jobs");
-    await mkdir(jobsDir, { recursive: true });
     const expiredIso = new Date(Date.now() - 120_000).toISOString();
-    await writeFile(
+    await plantFile(
       join(jobsDir, "docjob_fail_real.json"),
       JSON.stringify({
         id: "docjob_fail_real",
@@ -350,8 +349,7 @@ describe("T31 real-route metrics and hosted /api/metrics auth", () => {
         leaseExpiresAt: expiredIso,
         createdAt: expiredIso,
         updatedAt: expiredIso,
-      }),
-      "utf8"
+      })
     );
     const recovered = await Effect.runPromise(
       recoverInterruptedDocumentJobsEffect({ orgId: orgA, env: process.env })

@@ -139,16 +139,18 @@ export async function updateJsonObject(
   change: UpdateJsonObjectChange,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<Record<string, unknown>> {
-  if (shouldUsePostgresJsonState(path, env)) {
-    return updatePostgresJsonObject(path, async (current) => change(current), env);
+  // `process.env` is mutable. Decide the store from the values present now.
+  const storeEnv = { ...env };
+  if (shouldUsePostgresJsonState(path, storeEnv)) {
+    return updatePostgresJsonObject(path, async (current) => change(current), storeEnv);
   }
   return withWxFileLock(path, async () => {
-    const current = await readJsonObjectFile(path, env);
+    const current = await readJsonObjectFile(path, storeEnv);
     const next = await change(current);
     if (!next || typeof next !== "object" || Array.isArray(next)) {
       throw new Error(`updateJsonObject change must return an object: ${path}`);
     }
-    await writeJsonObjectFileAtomic(path, next, { env });
+    await writeJsonObjectFileAtomic(path, next, { env: storeEnv });
     return next;
   });
 }

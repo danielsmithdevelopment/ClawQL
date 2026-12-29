@@ -12,6 +12,7 @@ import {
   type LocalInferencePairingRecord,
   type StoredLocalInference,
 } from "@/lib/managed/live/local-inference-store";
+import { isManagedMultiTenantModeEffect } from "@/lib/managed/org-home";
 
 export const LOCAL_INFERENCE_PAIRING_TTL_MS = 120_000;
 export const LOCAL_INFERENCE_PAIRING_ROTATE_MS = 90_000;
@@ -56,10 +57,16 @@ export function resolvePairingConsoleOrigin(
 }
 
 function pairingSecret(env: NodeJS.ProcessEnv): string {
-  const secret =
-    env.CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET?.trim() ||
-    env.CLAWQL_MCP_OAUTH_SIGNING_SECRET?.trim() ||
-    "";
+  const dedicated = env.CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET?.trim() || "";
+  // Hosted mode always has CLAWQL_MCP_OAUTH_SIGNING_SECRET for Agent Chat turn
+  // tokens. Phone pairing needs its own secret there.
+  if (Effect.runSync(isManagedMultiTenantModeEffect(env))) {
+    if (dedicated.length < 16) {
+      throw new Error("Pair phone: set CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET before showing a QR.");
+    }
+    return dedicated;
+  }
+  const secret = dedicated || env.CLAWQL_MCP_OAUTH_SIGNING_SECRET?.trim() || "";
   if (secret.length < 16) {
     throw new Error(
       "Pair phone: set CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET (or CLAWQL_MCP_OAUTH_SIGNING_SECRET) before showing a QR.",

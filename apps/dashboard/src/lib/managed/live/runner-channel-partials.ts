@@ -22,7 +22,7 @@ export type AgentChatPartial = {
 const lastWriteAt = new Map<string, number>();
 const pending = new Map<string, AgentChatPartial>();
 const flushTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const flushPaths = new Map<string, string>();
+const flushTargets = new Map<string, { path: string; env: NodeJS.ProcessEnv | undefined }>();
 
 const partialPathEffect = (input: {
   readonly orgId: string;
@@ -56,23 +56,31 @@ function asPartial(raw: Record<string, unknown> | null): AgentChatPartial | null
   };
 }
 
-async function writePartialFile(path: string, partial: AgentChatPartial): Promise<void> {
-  await updateJsonObject(path, (current) => {
-    const currentSeq = rawSeqOf(current);
-    if (current && partial.seq <= currentSeq) return current;
-    return { ...partial };
-  });
+async function writePartialFile(
+  path: string,
+  partial: AgentChatPartial,
+  env: NodeJS.ProcessEnv | undefined
+): Promise<void> {
+  await updateJsonObject(
+    path,
+    (current) => {
+      const currentSeq = rawSeqOf(current);
+      if (current && partial.seq <= currentSeq) return current;
+      return { ...partial };
+    },
+    env
+  );
 }
 
-function schedulePartialFlush(key: string, path: string): void {
+function schedulePartialFlush(key: string, path: string, env: NodeJS.ProcessEnv | undefined): void {
   if (flushTimers.has(key)) return;
-  flushPaths.set(key, path);
+  flushTargets.set(key, { path, env });
   const timer = setTimeout(() => {
     flushTimers.delete(key);
     const latest = pending.get(key);
-    const target = flushPaths.get(key);
+    const target = flushTargets.get(key);
     if (!latest || !target) return;
-    void writePartialFile(target, latest)
+    void writePartialFile(target.path, latest, target.env)
       .then(() => {
         lastWriteAt.set(key, Date.now());
       })
@@ -105,7 +113,7 @@ export const readAgentChatPartialEffect = (input: {
   Effect.gen(function* () {
     const path = yield* partialPathEffect(input);
     const raw = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const key = partialKey(input.orgId, input.sessionId);
@@ -125,9 +133,9 @@ export const flushAgentChatPartialEffect = (input: {
     const timer = flushTimers.get(key);
     if (timer) clearTimeout(timer);
     flushTimers.delete(key);
-    flushPaths.delete(key);
+    flushTargets.delete(key);
     yield* Effect.tryPromise({
-      try: () => writePartialFile(path, latest),
+      try: () => writePartialFile(path, latest, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     lastWriteAt.set(key, Date.now());
@@ -146,7 +154,7 @@ export const noteAgentChatDeltaEffect = (input: {
     const key = partialKey(input.orgId, input.sessionId);
     const path = yield* partialPathEffect(input);
     const storedRaw = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }).pipe(Effect.orElseSucceed(() => null));
     const storedSeq = rawSeqOf(storedRaw);
@@ -164,11 +172,11 @@ export const noteAgentChatDeltaEffect = (input: {
     const nowMs = (input.now ?? new Date()).getTime();
     const wroteAt = lastWriteAt.get(key) ?? 0;
     if (nowMs - wroteAt < PARTIAL_WRITE_MIN_MS && wroteAt > 0) {
-      schedulePartialFlush(key, path);
+      schedulePartialFlush(key, path, input.env);
       return "applied" as const;
     }
     yield* Effect.tryPromise({
-      try: () => writePartialFile(path, next),
+      try: () => writePartialFile(path, next, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     lastWriteAt.set(key, nowMs);
@@ -189,22 +197,26 @@ export const clearAgentChatPartialEffect = (input: {
     const timer = flushTimers.get(key);
     if (timer) clearTimeout(timer);
     flushTimers.delete(key);
-    flushPaths.delete(key);
+    flushTargets.delete(key);
     const path = yield* partialPathEffect(input);
     const targetSeq = input.seq ?? 0;
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (current) => {
-          const currentSeq = rawSeqOf(current);
-          if (current && targetSeq > 0 && currentSeq > targetSeq) return current;
-          return {
-            sessionId: input.sessionId,
-            cleared: true,
-            text: "",
-            messageId: "",
-            seq: Math.max(currentSeq, targetSeq),
-          };
-        }).then(() => undefined),
+        updateJsonObject(
+          path,
+          (current) => {
+            const currentSeq = rawSeqOf(current);
+            if (current && targetSeq > 0 && currentSeq > targetSeq) return current;
+            return {
+              sessionId: input.sessionId,
+              cleared: true,
+              text: "",
+              messageId: "",
+              seq: Math.max(currentSeq, targetSeq),
+            };
+          },
+          input.env
+        ).then(() => undefined),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
   });
@@ -225,7 +237,7 @@ export const deleteAgentChatPartialEffect = (input: {
     const timer = flushTimers.get(key);
     if (timer) clearTimeout(timer);
     flushTimers.delete(key);
-    flushPaths.delete(key);
+    flushTargets.delete(key);
     const path = yield* partialPathEffect(input);
     const env = input.env ?? process.env;
     yield* Effect.tryPromise({
@@ -240,5 +252,5 @@ export const resetAgentChatPartialsForTests = (): void => {
   lastWriteAt.clear();
   pending.clear();
   flushTimers.clear();
-  flushPaths.clear();
+  flushTargets.clear();
 };

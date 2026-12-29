@@ -7,7 +7,7 @@
  * silently stripped. No new ACL in this pass.
  */
 import { Effect } from "effect";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, extname, join, resolve, sep } from "node:path";
 
 import { canReadNoteMarkdown } from "clawql-memory/visibility/can-read-note";
@@ -30,11 +30,13 @@ export type VaultMemoryNote = {
   /** Full text used for search (not always returned to clients). */
   readonly body: string;
   readonly path: string;
+  /** When the note file last changed. */
+  readonly updatedAt: string;
 };
 
 export type VaultMemoryList = {
   readonly notes: readonly VaultMemoryNote[];
-  /** True when the vault had more notes than MEMORY_VIEWER_MAX_NOTES. */
+  /** True when more than MEMORY_VIEWER_MAX_NOTES readable notes match. */
   readonly capped: boolean;
 };
 
@@ -148,10 +150,7 @@ function summaryFromBody(body: string): string {
   return `${plain.slice(0, SUMMARY_CHARS - 1).trimEnd()}…`;
 }
 
-async function listMarkdownRelPaths(rootAbs: string): Promise<{
-  paths: string[];
-  capped: boolean;
-}> {
+async function listMarkdownRelPaths(rootAbs: string): Promise<string[]> {
   const out: string[] = [];
   async function walk(rel: string): Promise<void> {
     const abs = rel ? join(rootAbs, rel) : rootAbs;
@@ -162,7 +161,6 @@ async function listMarkdownRelPaths(rootAbs: string): Promise<{
       if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return;
       throw e;
     }
-    entries.sort((a, b) => a.name.localeCompare(b.name, "en"));
     for (const e of entries) {
       if (e.name.startsWith(".")) continue;
       const nextRel = rel ? `${rel}/${e.name}` : e.name;
@@ -177,15 +175,10 @@ async function listMarkdownRelPaths(rootAbs: string): Promise<{
     }
   }
   await walk("");
-  out.sort((a, b) => a.localeCompare(b, "en"));
-  const capped = out.length > MEMORY_VIEWER_MAX_NOTES;
-  return {
-    paths: capped ? out.slice(0, MEMORY_VIEWER_MAX_NOTES) : out,
-    capped,
-  };
+  return out.sort((a, b) => a.localeCompare(b, "en"));
 }
 
-function noteFromFile(pathUnderMemory: string, raw: string): VaultMemoryNote {
+function noteFromFile(pathUnderMemory: string, raw: string, updatedAt: Date): VaultMemoryNote {
   const vaultRel = `Memory/${pathUnderMemory}`.replace(/\\/g, "/");
   const { body: stripped } = splitFrontmatter(raw);
   const body = stripped.trim();
@@ -206,44 +199,68 @@ function noteFromFile(pathUnderMemory: string, raw: string): VaultMemoryNote {
     labels,
     body,
     path: vaultRel,
+    updatedAt: updatedAt.toISOString(),
   };
 }
 
-/** List vault notes for one org home. Missing Memory/ → empty (honest empty org). */
+/** Read one note for a person. `null` when they may not read it. */
+async function readNoteForRequester(
+  rootAbs: string,
+  rel: string,
+  requesterUserId: string | null
+): Promise<VaultMemoryNote | null> {
+  const abs = join(rootAbs, rel);
+  const [raw, info] = await Promise.all([readFile(abs, "utf8"), stat(abs)]);
+  const { isSharedCatalogPath, redactCatalogMarkdownForRequester } =
+    await import("clawql-memory/visibility/catalog-redact");
+  if (isSharedCatalogPath(rel)) {
+    const redacted = await redactCatalogMarkdownForRequester({
+      vault: join(rootAbs, ".."),
+      markdown: raw,
+      requesterUserId,
+    });
+    return noteFromFile(rel, redacted, info.mtime);
+  }
+  if (!canReadNoteMarkdown(raw, requesterUserId)) return null;
+  return noteFromFile(rel, raw, info.mtime);
+}
+
+const NOTE_READ_BATCH = 64;
+
+/**
+ * List vault notes for one org home. Missing Memory/ → empty (honest empty org).
+ * The cap limits what is returned, not what is searched: a match after the first 500 is found.
+ */
 export const listOrgVaultNotesEffect = (input: {
   readonly orgId?: string | null;
   readonly env?: NodeJS.ProcessEnv;
   readonly requesterUserId?: string | null;
+  readonly query?: string;
+  readonly kind?: string;
 }): Effect.Effect<VaultMemoryList, Error> =>
   Effect.gen(function* () {
     const root = yield* resolveOrgMemoryRootEffect(input);
-    const listed = yield* Effect.tryPromise({
+    const paths = yield* Effect.tryPromise({
       try: () => listMarkdownRelPaths(root),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     const notes: VaultMemoryNote[] = [];
-    for (const rel of listed.paths) {
-      const note = yield* Effect.tryPromise({
-        try: async () => {
-          const raw = await readFile(join(root, rel), "utf8");
-          const { isSharedCatalogPath, redactCatalogMarkdownForRequester } =
-            await import("clawql-memory/visibility/catalog-redact");
-          if (isSharedCatalogPath(rel)) {
-            const redacted = await redactCatalogMarkdownForRequester({
-              vault: join(root, ".."),
-              markdown: raw,
-              requesterUserId: input.requesterUserId ?? null,
-            });
-            return noteFromFile(rel, redacted);
-          }
-          if (!canReadNoteMarkdown(raw, input.requesterUserId ?? null)) return null;
-          return noteFromFile(rel, raw);
-        },
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      }).pipe(Effect.catch(() => Effect.succeed(null as VaultMemoryNote | null)));
-      if (note) notes.push(note);
+    for (let i = 0; i < paths.length && notes.length <= MEMORY_VIEWER_MAX_NOTES; ) {
+      const batch = paths.slice(i, i + NOTE_READ_BATCH);
+      i += batch.length;
+      const read = yield* Effect.promise(() =>
+        Promise.all(
+          batch.map((rel) =>
+            readNoteForRequester(root, rel, input.requesterUserId ?? null).catch(() => null)
+          )
+        )
+      );
+      notes.push(...filterVaultNotes(read.filter((n) => n !== null), input));
     }
-    return { notes, capped: listed.capped };
+    return {
+      notes: notes.slice(0, MEMORY_VIEWER_MAX_NOTES),
+      capped: notes.length > MEMORY_VIEWER_MAX_NOTES,
+    };
   });
 
 export function filterVaultNotes(
@@ -287,21 +304,7 @@ export const getOrgVaultNoteEffect = (
     if (!noteAbs.startsWith(`${rootAbs}${sep}`)) return null;
 
     return yield* Effect.tryPromise({
-      try: async () => {
-        const raw = await readFile(noteAbs, "utf8");
-        const { isSharedCatalogPath, redactCatalogMarkdownForRequester } =
-          await import("clawql-memory/visibility/catalog-redact");
-        if (isSharedCatalogPath(relUnderMemory)) {
-          const redacted = await redactCatalogMarkdownForRequester({
-            vault: join(rootAbs, ".."),
-            markdown: raw,
-            requesterUserId: input.requesterUserId ?? null,
-          });
-          return noteFromFile(relUnderMemory, redacted);
-        }
-        if (!canReadNoteMarkdown(raw, input.requesterUserId ?? null)) return null;
-        return noteFromFile(relUnderMemory, raw);
-      },
+      try: () => readNoteForRequester(rootAbs, relUnderMemory, input.requesterUserId ?? null),
       catch: () => null,
     }).pipe(Effect.catch(() => Effect.succeed(null as VaultMemoryNote | null)));
   });

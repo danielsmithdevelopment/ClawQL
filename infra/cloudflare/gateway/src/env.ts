@@ -10,7 +10,8 @@ export type GatewayEnv = {
   STRIPE_WEBHOOK_SECRET?: string;
   /**
    * Node CPC provision URL (e.g. https://host/payments/provision-org-from-checkout).
-   * When set, checkout.session.completed forwards the session after D1 upsert.
+   * checkout.session.completed sends the session here to make the organization. A checkout
+   * that asks for one fails, and Stripe retries, until this is set and answers.
    */
   CLAWQL_CPC_PROVISION_URL?: string;
   /** Bearer token matching Node `CLAWQL_CPC_PROVISION_TOKEN`. */

@@ -76,6 +76,7 @@ describe("POST /api/managed/local-inference remove", () => {
       orgId,
       userId,
       email: "admin@example.com",
+      orgRole: input.role === "Member" ? "member" : "billing_admin",
     });
   }
 

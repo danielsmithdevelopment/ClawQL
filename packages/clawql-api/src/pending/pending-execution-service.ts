@@ -502,6 +502,38 @@ export async function tryConsumeApprovedMandate(
   );
 }
 
+/**
+ * Say why a parked call may not run, for the agent that asked. `declined` is its own status:
+ * `mandate_required` would tell the agent to ask for the same thing again.
+ */
+export async function explainUnusableMandate(input: {
+  readonly executionId: string;
+  readonly argsHash: string;
+  readonly home?: string;
+  readonly orgId?: string;
+}): Promise<{ readonly status: "declined" | "mandate_required"; readonly reason: string }> {
+  const id = input.executionId;
+  const record = await loadPendingExecution(id, input.home, input.orgId);
+  const refusal = (reason: string) => ({ status: "mandate_required" as const, reason });
+  if (!record) return refusal(`No approval request ${id} exists`);
+  if (record.status === "declined") {
+    return {
+      status: "declined",
+      reason: `A person declined ${id}. The action did not run. Do not ask for it again unless they tell you to.`,
+    };
+  }
+  if (record.status === "expired" || (record.consumedAt === null && isExpired(record))) {
+    return refusal(`The approval request ${id} expired. The action did not run.`);
+  }
+  if (record.status === "pending") {
+    return refusal(`The approval request ${id} is still waiting for a person`);
+  }
+  if (record.status === "approved" && record.argsHash !== input.argsHash) {
+    return refusal(`The arguments are not the ones approved in ${id} (digest mismatch)`);
+  }
+  return refusal(`The approval ${id} was already used`);
+}
+
 export async function markPendingCompleted(
   executionId: string,
   outcome: { readonly ok: boolean; readonly error?: string },

@@ -211,13 +211,16 @@ export const saveManagedSettingsEffect = (input: {
       },
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "settings.update",
-      outcome: "Saved organization settings",
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "settings.update",
+        outcome: "Saved organization settings",
+        tone: "ok",
+      },
+      input.env
+    );
     return {
       org: {
         name: next.name,

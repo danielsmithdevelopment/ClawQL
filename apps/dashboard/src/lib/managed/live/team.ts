@@ -451,13 +451,16 @@ export const revokeManagedTeamInviteEffect = (input: {
       },
       env
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.invite.revoke",
-      outcome: `Revoked invite ${input.inviteId} (${revoked.email})`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.invite.revoke",
+        outcome: `Revoked invite ${input.inviteId} (${revoked.email})`,
+        tone: "warn",
+      },
+      input.env
+    );
     return { inviteId: revoked.inviteId, status: revoked.status };
   });
 
@@ -492,13 +495,16 @@ export const acceptManagedTeamInviteEffect = (input: {
       env,
     }).pipe(Effect.catch(() => Effect.void));
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: accepted.invite.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.invite.accept",
-      outcome: `Accepted invite as ${accepted.invite.orgRole}`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: accepted.invite.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.invite.accept",
+        outcome: `Accepted invite as ${accepted.invite.orgRole}`,
+        tone: "ok",
+      },
+      input.env
+    );
 
     return {
       orgId: accepted.invite.orgId,
@@ -507,7 +513,13 @@ export const acceptManagedTeamInviteEffect = (input: {
     };
   });
 
-/** Best-effort Supabase app_metadata bind so the console session sees the org. */
+/** The identity service must not hold up, or appear to hold up, a change already made here. */
+const IDENTITY_SERVICE_TIMEOUT_MS = 5_000;
+
+/**
+ * Copy org and role to Supabase app_metadata. Access follows the org record; this copy is
+ * what the identity service shows. Any refusal is an error, including an unknown user id.
+ */
 const bindSupabaseOrgMembershipEffect = (input: {
   readonly userId: string;
   readonly orgId: string;
@@ -521,7 +533,8 @@ const bindSupabaseOrgMembershipEffect = (input: {
       const url =
         input.env.CLAWQL_SUPABASE_URL?.trim() || input.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
       const serviceKey = input.env.CLAWQL_SUPABASE_SERVICE_ROLE_KEY?.trim();
-      if (!url || !serviceKey) return;
+      if (!url) return;
+      if (!serviceKey) throw new Error("no service role key configured");
       const roleLabel =
         input.role === "billing_admin"
           ? "Billing admin"
@@ -537,6 +550,7 @@ const bindSupabaseOrgMembershipEffect = (input: {
             Authorization: `Bearer ${serviceKey}`,
             "content-type": "application/json",
           },
+          signal: AbortSignal.timeout(IDENTITY_SERVICE_TIMEOUT_MS),
           body: JSON.stringify({
             app_metadata: {
               org_id: input.orgId,
@@ -548,7 +562,7 @@ const bindSupabaseOrgMembershipEffect = (input: {
           }),
         }
       );
-      if (!res.ok && res.status !== 404) {
+      if (!res.ok) {
         const text = await res.text().catch(() => "");
         throw new Error(`supabase bind HTTP ${res.status}${text ? `: ${text.slice(0, 160)}` : ""}`);
       }
@@ -645,11 +659,15 @@ const clearSupabaseOrgMembershipEffect = (input: {
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
-function memberTenantIdFromPersonId(personId: string): string {
+/** Team page rows are named `member_<id>`; the API accepts either form. */
+export function memberTenantIdFromPersonId(personId: string): string {
   const raw = personId.trim();
   if (raw.startsWith("member_")) return raw.slice("member_".length);
   return raw;
 }
+
+/** Whether the identity service recorded a role change that is already in effect here. */
+export type IdentityRoleSync = "ok" | "failed";
 
 export const changeManagedTeamMemberRoleEffect = (input: {
   readonly orgId: string;
@@ -658,7 +676,12 @@ export const changeManagedTeamMemberRoleEffect = (input: {
   readonly session: ManagedSession;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<
-  { readonly memberTenantId: string; readonly role: OrgMemberRole; readonly source: "live" },
+  {
+    readonly memberTenantId: string;
+    readonly role: OrgMemberRole;
+    readonly identitySync: IdentityRoleSync;
+    readonly source: "live";
+  },
   Error
 > =>
   Effect.gen(function* () {
@@ -695,6 +718,7 @@ export const changeManagedTeamMemberRoleEffect = (input: {
     const member = org.members.find((m) => m.memberTenantId === memberTenantId);
     const role = member?.orgRole ?? parseOrgMemberRole(input.role);
 
+    let identitySync: IdentityRoleSync = "ok";
     yield* bindSupabaseOrgMembershipEffect({
       userId: supabaseUserId ?? memberTenantId,
       orgId: input.orgId,
@@ -702,17 +726,32 @@ export const changeManagedTeamMemberRoleEffect = (input: {
       role,
       planLabel: input.session.planLabel || "Team plan",
       env,
-    }).pipe(Effect.catch(() => Effect.void));
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.sync(() => {
+          identitySync = "failed";
+          console.error(
+            `[managed-team] Identity service did not record the role change for ${memberTenantId}: ${cause.message.slice(0, 160)}`
+          );
+        })
+      )
+    );
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.member.role",
-      outcome: `Changed role of ${memberTenantId} to ${role}`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.member.role",
+        outcome:
+          identitySync === "ok"
+            ? `Changed role of ${memberTenantId} to ${role}`
+            : `Changed role of ${memberTenantId} to ${role}; the identity service did not record it`,
+        tone: identitySync === "ok" ? "ok" : "warn",
+      },
+      env
+    );
 
-    return { memberTenantId, role, source: "live" as const };
+    return { memberTenantId, role, identitySync, source: "live" as const };
   });
 
 export type RunnerRevokeResult =
@@ -761,35 +800,23 @@ export const removeManagedTeamMemberEffect = (input: {
       memberTenantId,
       env
     ).pipe(Effect.mapError((err) => new Error(`identity_store_unavailable: ${err.message}`)));
-    const { listPrivateNoteMetaForAdmin } = yield* Effect.promise(
-      () => import("clawql-memory/visibility/admin-private")
-    );
-    const { resolveOrgMemoryRootEffect } = yield* Effect.promise(
-      () => import("@/lib/managed/live/memory-vault")
-    );
-    const memoryRoot = yield* resolveOrgMemoryRootEffect({ orgId: input.orgId, env });
-    const privateItemsNested = yield* Effect.tryPromise({
-      try: () =>
-        Promise.all(
-          memberAliases.map((aliasId) =>
-            listPrivateNoteMetaForAdmin({
-              memoryRoot,
-              ownerUserId: aliasId,
-            })
-          )
-        ),
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    const { applyRemovedMemberPrivateItemsEffect, countMemberPrivateItemsEffect } =
+      yield* Effect.promise(() => import("@/lib/managed/live/memory-visibility"));
+    const privateItemCount = yield* countMemberPrivateItemsEffect({
+      orgId: input.orgId,
+      memberUserId: memberTenantId,
+      env,
     });
-    const privateItems = privateItemsNested.flat();
     if (
-      privateItems.length > 0 &&
+      privateItemCount > 0 &&
       input.privateItems !== "delete" &&
       input.privateItems !== "transfer"
     ) {
       return yield* Effect.fail(new Error("private_items_choice_required"));
     }
+    // The Team page sends the row id (`member_<user id>`), as it does for the person being removed.
+    const to = memberTenantIdFromPersonId(input.transferToUserId ?? "");
     if (input.privateItems === "transfer") {
-      const to = input.transferToUserId?.trim() || "";
       if (!to) return yield* Effect.fail(new Error("transfer_target_required"));
       if (memberAliases.includes(to)) {
         return yield* Effect.fail(new Error("transfer_target_invalid"));
@@ -808,22 +835,19 @@ export const removeManagedTeamMemberEffect = (input: {
     ).pipe(Effect.mapError((e) => mapInviteError(e.message)));
 
     if (
-      privateItems.length > 0 ||
+      privateItemCount > 0 ||
       input.privateItems === "delete" ||
       input.privateItems === "transfer"
     ) {
-      const { applyRemovedMemberPrivateItemsEffect } = yield* Effect.promise(
-        () => import("@/lib/managed/live/memory-visibility")
-      );
-      for (const aliasId of memberAliases) {
-        yield* applyRemovedMemberPrivateItemsEffect({
-          orgId: input.orgId,
-          memberUserId: aliasId,
-          disposition: input.privateItems === "transfer" ? "transfer" : "delete",
-          transferToUserId: input.transferToUserId,
-          env,
-        });
-      }
+      // One pass over every id this member is stored under, including files that are not notes yet.
+      yield* applyRemovedMemberPrivateItemsEffect({
+        session: input.session,
+        orgId: input.orgId,
+        memberUserId: memberTenantId,
+        disposition: input.privateItems === "transfer" ? "transfer" : "delete",
+        transferToUserId: to,
+        env,
+      });
     }
 
     const keysPath = yield* resolveManagedStorePathEffect({
@@ -832,7 +856,7 @@ export const removeManagedTeamMemberEffect = (input: {
       overrideEnvKey: "CLAWQL_API_KEYS_PATH",
       env,
     }).pipe(Effect.mapError((e) => new Error(e.detail ?? e.reason)));
-    const store = createIssuedApiKeyStore({ path: keysPath });
+    const store = createIssuedApiKeyStore({ path: keysPath, env });
     const revokedKeyIdSet = new Set<string>();
     for (const aliasId of memberAliases) {
       const res = yield* offboardSubjectEffect(store, {
@@ -905,15 +929,18 @@ export const removeManagedTeamMemberEffect = (input: {
         ? `; runner revoke ok (${runnerRevoke.revoked})`
         : `; runner revoke failed: ${runnerRevoke.detail}`;
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "team.member.remove",
-      outcome: `Removed ${memberTenantId} (revoked ${offboard.revokedKeyIds.length} key${
-        offboard.revokedKeyIds.length === 1 ? "" : "s"
-      }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"}${idpAudit}${runnerAudit})`,
-      tone: "warn",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "team.member.remove",
+        outcome: `Removed ${memberTenantId} (revoked ${offboard.revokedKeyIds.length} key${
+          offboard.revokedKeyIds.length === 1 ? "" : "s"
+        }, ended ${sessions.ended} session${sessions.ended === 1 ? "" : "s"}${idpAudit}${runnerAudit})`,
+        tone: "warn",
+      },
+      input.env
+    );
 
     return {
       memberTenantId,

@@ -19,12 +19,16 @@ import {
   enrichBinaryUrlIngest,
   isBinaryDocumentContentType,
 } from "./url-binary-enrich.js";
+import { stampIfcLabelsOnMarkdown } from "clawql-memory/edit/ifc-note-labels";
 import { slugifyTitle } from "clawql-memory/ingest/slug";
 import {
   resolveVaultPath,
   withVaultWriteLock,
   writeVaultTextFileAtomic,
 } from "clawql-memory/vault/utils";
+
+/** Imported text came from outside, so a session that reads it needs approval to write or send. */
+const EXTERNAL_LABELS = ["source:untrusted-external"];
 
 const MAX_DOCUMENTS = 50;
 const MAX_MARKDOWN_BYTES = 2 * 1024 * 1024;
@@ -199,7 +203,8 @@ async function writePlannedMarkdownDocumentsImpl(
 ): Promise<void> {
   await withVaultWriteLock(vault, async () => {
     for (const p of planned) {
-      await writeVaultTextFileAtomic(vault, p.rel, p.markdown);
+      const labeled = await stampIfcLabelsOnMarkdown(p.markdown, EXTERNAL_LABELS);
+      await writeVaultTextFileAtomic(vault, p.rel, labeled);
     }
   });
 }
@@ -221,7 +226,8 @@ async function writeUrlIngestNoteImpl(
     note = buildUrlIngestNote(finalUrl, formatted, isoNow());
   }
   await withVaultWriteLock(vault, async () => {
-    await writeVaultTextFileAtomic(vault, targetRel, note);
+    const labeled = await stampIfcLabelsOnMarkdown(note, EXTERNAL_LABELS);
+    await writeVaultTextFileAtomic(vault, targetRel, labeled);
   });
 }
 

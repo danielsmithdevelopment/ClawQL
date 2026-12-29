@@ -6,7 +6,9 @@
  * @see https://webmachinelearning.github.io/webmcp/
  */
 
+import { assertSafeSourceFetchUrlResolvedEffect } from "clawql-core";
 import { Effect } from "effect";
+import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
 import type { Operation } from "./operation-types.js";
 import { normalizeOperationId } from "./spec-kind.js";
 import type { CustomSourceEntry } from "./custom-sources-types.js";
@@ -68,6 +70,17 @@ function loadWebmcpSourceOperationsEffect(
       if (!pageUrl) {
         console.error(`[spec-loader] WebMCP source "${entry.id}" skipped: missing page URL`);
         continue;
+      }
+
+      if (isHostedGatewayMode()) {
+        const allowed = yield* Effect.result(assertSafeSourceFetchUrlResolvedEffect(pageUrl));
+        if (allowed._tag === "Failure") {
+          console.error(
+            `[spec-loader] WebMCP source "${entry.id}" refused:`,
+            allowed.failure.message
+          );
+          continue;
+        }
       }
 
       const cdpUrl = resolveWebmcpCdpUrl(entry.webmcpCdpUrl);
