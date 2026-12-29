@@ -15,55 +15,65 @@ function jobBlock(yml, jobId) {
   return next === -1 ? yml.slice(start) : yml.slice(start, start + 1 + next);
 }
 
-describe("launch journey CI split", () => {
-  it("runs the boot check alone on draft pull requests", async () => {
+function journeyIf(yml) {
+  const block = jobBlock(yml, "journey");
+  const start = block.indexOf("    if: >-");
+  assert.notEqual(start, -1, "the full journey job has no if");
+  const end = block.indexOf("    runs-on:", start);
+  return block.slice(start, end);
+}
+
+describe("launch journey CI", () => {
+  it("runs only the guard tests on a pull request without the full-run label", async () => {
     const yml = await readFile(workflowPath, "utf8");
-    assert.match(yml, /pull_request:/);
+    assert.match(yml, /^  pull_request:$/m);
     assert.match(yml, /name: Journey guards/);
-    assert.match(yml, /name: Production image boot check/);
-    const boot = jobBlock(yml, "boot");
+    assert.doesNotMatch(yml, /^  boot:$/m);
+    const condition = journeyIf(yml);
     assert.match(
-      boot,
-      /^    if: github\.event_name == 'pull_request' && github\.event\.pull_request\.draft$/m
+      condition,
+      /github\.event_name == 'pull_request' && contains\(github\.event\.pull_request\.labels\.\*\.name, 'full-run'\)/
     );
-    assert.match(boot, /boot\.sh/);
-    assert.doesNotMatch(boot, /run\.mjs/);
+    assert.doesNotMatch(condition, /draft|ready_for_review/);
   });
 
-  it("runs all of Stage 1 on pull requests that are ready for review, and by hand", async () => {
+  it("starts the full journey by hand, by the full-run label, and once a night", async () => {
     const yml = await readFile(workflowPath, "utf8");
-    // Without this type, marking a draft ready would not start the full journey.
-    assert.match(yml, /^    types: \[opened, synchronize, reopened, ready_for_review\]$/m);
+    // Without "labeled", adding the label would not start a run.
+    assert.match(yml, /^    types: \[opened, synchronize, reopened, labeled\]$/m);
     assert.match(yml, /^  workflow_dispatch:$/m);
-    assert.match(yml, /name: Stage 1 production-image journey/);
+    assert.match(yml, /^  schedule:$/m);
+    assert.equal((yml.match(/- cron:/g) ?? []).length, 1);
+    const condition = journeyIf(yml);
+    assert.match(condition, /github\.event_name == 'workflow_dispatch'/);
+    assert.match(condition, /github\.event_name == 'schedule'/);
+  });
+
+  it("skips the nightly run when main has not changed since the last successful one", async () => {
+    const yml = await readFile(workflowPath, "utf8");
     const journey = jobBlock(yml, "journey");
-    assert.match(
-      journey,
-      /^    if: github\.event_name == 'workflow_dispatch' \|\| !github\.event\.pull_request\.draft$/m
-    );
+    assert.match(journey, /gh run list --workflow launch-journey\.yml --branch main/);
+    assert.match(journey, /--status success/);
+    assert.match(journey, /git diff --quiet "\$\{last\}" "\$\{GITHUB_SHA\}"/);
+    assert.match(journey, /echo "run=false" >> "\$\{GITHUB_OUTPUT\}"/);
+    for (const step of ["Boot production images", "Run Stage 1 journey"]) {
+      const at = journey.indexOf(`- name: ${step}`);
+      assert.notEqual(at, -1, step);
+      assert.match(journey.slice(at, at + 120), /if: steps\.changed\.outputs\.run != 'false'/);
+    }
+  });
+
+  it("keeps every journey check, and uploads this run's results even when it fails", async () => {
+    const yml = await readFile(workflowPath, "utf8");
+    const journey = jobBlock(yml, "journey");
     assert.match(journey, /CLAWQL_JOURNEY_DOCLING: "1"/);
     assert.match(journey, /run: node apps\/dashboard\/e2e-cloud\/journey\/run\.mjs$/m);
     assert.doesNotMatch(journey, /continue-on-error|BOOT_ONLY|SKIP_BUILD|\|\| true/);
-  });
-
-  it("uploads this run's results even when the journey fails, and not the committed ones", async () => {
-    const yml = await readFile(workflowPath, "utf8");
-    const upload = jobBlock(yml, "journey").split("- name: Upload journey results")[1];
-    assert.match(upload, /^        if: always\(\)$/m);
+    const upload = journey.split("- name: Upload journey results")[1];
+    assert.match(upload, /if: \$\{\{ always\(\) && steps\.changed\.outputs\.run != 'false' \}\}/);
     assert.match(upload, /journey\/results\/stage-1\.json$/m);
     assert.match(upload, /journey\/results\/fakes\/$/m);
-    assert.doesNotMatch(upload, /journey\/results\/$/m);
     assert.doesNotMatch(upload, /path:.*stage-1-run/);
-  });
-
-  it("uses local sign-in for the full journey, never the hosted project's keys", async () => {
-    const yml = await readFile(workflowPath, "utf8");
-    assert.doesNotMatch(jobBlock(yml, "journey"), /secrets\./);
-  });
-
-  it("has no schedule trigger until Stage 1 is merged", async () => {
-    const yml = await readFile(workflowPath, "utf8");
-    assert.doesNotMatch(yml, /^  schedule:/m);
-    assert.doesNotMatch(yml, /cron:/);
+    assert.doesNotMatch(journey, /secrets\./);
   });
 });
