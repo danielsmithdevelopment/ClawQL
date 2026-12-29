@@ -7,8 +7,7 @@
  * script installed as `opencode` on the computer's PATH, so the runner finds and
  * starts it the way it would start the real one.
  */
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +32,8 @@ import { resetRunnerChannelTimersForTests } from "@/lib/managed/live/runner-chan
 import { resetAgentChatPartialsForTests } from "@/lib/managed/live/runner-channel-partials";
 import { consumePairingCodeEffect, issuePairingCodeEffect } from "@/lib/managed/live/runners";
 import { resetManagedRateLimitBucketsForTests } from "@/lib/managed/rate-limit";
+// Makes audit writes fail in whichever store the suite uses: a file, or Postgres.
+import { breakAuditLog } from "../../../scripts/testing/postgres-state/state-store.mjs";
 import {
   applyManagedEnv,
   ensureInternalWireMember,
@@ -330,6 +331,7 @@ export async function startPairedConsole(input: {
     });
 
   const chainPath = join(home, "orgs", input.orgId, "Dashboard", "audit-chain.jsonl");
+  let repairAudit: (() => Promise<void>) | null = null;
 
   return {
     orgId: input.orgId,
@@ -357,13 +359,11 @@ export async function startPairedConsole(input: {
       return action ? rows.filter((row) => row.action === action) : rows;
     },
     breakAudit: async () => {
-      await mkdir(join(chainPath, ".."), { recursive: true });
-      if (existsSync(chainPath)) await rename(chainPath, `${chainPath}.kept`);
-      await mkdir(chainPath);
+      repairAudit = await breakAuditLog({ path: chainPath, orgId: input.orgId });
     },
     restoreAudit: async () => {
-      await rm(chainPath, { recursive: true, force: true });
-      if (existsSync(`${chainPath}.kept`)) await rename(`${chainPath}.kept`, chainPath);
+      await repairAudit?.();
+      repairAudit = null;
     },
     beforeDelivery: (kind, run) => {
       deliveryHooks.set(kind, run);
