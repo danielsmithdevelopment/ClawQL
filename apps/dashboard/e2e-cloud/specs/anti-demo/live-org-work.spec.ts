@@ -494,24 +494,42 @@ test("removing a member asks what happens to their private items, then hands the
 
   const { page } = await live.open(browser, ana);
   const member = (person: LivePerson) => page.getByRole("row").filter({ hasText: person.email });
-  const remove = async (person: LivePerson, answer: string) => {
+  const openRemove = async (person: LivePerson) => {
     await page.goto("/team");
     await member(person).getByRole("button", { name: "Manage" }).click();
-    const asked: string[] = [];
-    const onDialog = (dialog: import("@playwright/test").Dialog) => {
-      asked.push(dialog.message());
-      void dialog.accept(dialog.type() === "prompt" ? answer : undefined);
-    };
-    page.on("dialog", onDialog);
-    await page.getByRole("button", { name: "Remove", exact: true }).click();
-    await expect.poll(() => asked.length).toBe(2);
-    page.off("dialog", onDialog);
-    expect(asked[1]).toContain(`delete ${person.email}'s private items`);
+    await member(person).getByRole("button", { name: "Remove", exact: true }).click();
+    const choice = member(person).getByLabel("What should happen to their private items?");
+    await expect(choice).toHaveValue("");
+    await expect(
+      member(person).getByRole("button", { name: "Remove from organization" })
+    ).toBeDisabled();
+    return choice;
+  };
+  const remove = async (person: LivePerson, answer: "delete" | LivePerson) => {
+    const choice = await openRemove(person);
+    await choice.selectOption(
+      answer === "delete" ? { label: "Delete them" } : { label: `Give them to ${answer.email}` }
+    );
+    await member(person).getByRole("button", { name: "Remove from organization" }).click();
   };
 
-  await remove(max!, "nobody@live.example");
-  await expect(page.getByTestId("team-invite-error")).toContainText("Nothing was changed");
-  await remove(max!, bea!.email);
+  const badChoice = await openRemove(max!);
+  await badChoice.evaluate((element) => {
+    const select = element as HTMLSelectElement;
+    const option = document.createElement("option");
+    option.value = "user-nobody";
+    option.textContent = "Give them to nobody@live.example";
+    select.appendChild(option);
+  });
+  await badChoice.selectOption("user-nobody");
+  await member(max!).getByRole("button", { name: "Remove from organization" }).click();
+  await expect(page.getByTestId("team-invite-error")).toContainText("transfer_target_not_member");
+  await expect(member(max!)).toHaveCount(1);
+  const stillOwner = await live.open(browser, max!);
+  await stillOwner.page.goto("/memory");
+  await expect(stillOwner.page.getByText("maxprivateword").first()).toBeVisible();
+  await stillOwner.page.context().close();
+  await remove(max!, bea!);
   await expect(page.getByTestId("team-invite-notice")).toContainText(`Removed ${max!.email}`);
   await expect(member(max!)).toHaveCount(0);
   await remove(cem!, "delete");
