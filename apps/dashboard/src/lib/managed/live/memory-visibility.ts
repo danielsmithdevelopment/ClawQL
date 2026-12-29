@@ -74,7 +74,7 @@ const erasePrivateNoteEffect = (input: {
         ),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    if (!erased.ok) return yield* Effect.fail(new Error("erase_failed"));
+    if (!erased.ok) return yield* Effect.fail(new Error(erased.error ?? "erase_failed"));
     if (!upload) return;
     yield* markManagedMemoryUploadErasedEffect({ orgId, notePath: input.path, env });
     const { deleteDocumentJobRecordsEffect } = yield* Effect.promise(
