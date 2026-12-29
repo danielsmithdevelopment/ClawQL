@@ -104,6 +104,7 @@ services:
       CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_CONSOLE_ORIGIN:-http://127.0.0.1:13040}
       CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
       CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-b8e7d6c5a4f39281706e5d4c3b2a1908b8e7d6c5a4f39281706e5d4c3b2a1908}
+      CLAWQL_SUPABASE_SERVICE_ROLE_KEY: ${CLAWQL_SUPABASE_SERVICE_ROLE_KEY:-staging-service-role}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-staging-erasure-tombstones.json
       # Explicitly absent: CLAWQL_E2E_HARNESS must never be set here.
@@ -119,7 +120,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "wget -qO- http://127.0.0.1:3040/api/k8s/health >/dev/null || wget -qO- http://127.0.0.1:3040/ >/dev/null || exit 1",
+          "wget -qO- http://127.0.0.1:3040/api/healthz >/dev/null || wget -qO- http://127.0.0.1:3040/ >/dev/null || exit 1",
         ]
       interval: 10s
       timeout: 5s
@@ -144,6 +145,7 @@ services:
       MCP_PATH: /mcp
       CLAWQL_CONSOLE_SURFACE: managed
       CLAWQL_MANAGED_MULTI_TENANT: "1"
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-b8e7d6c5a4f39281706e5d4c3b2a1908b8e7d6c5a4f39281706e5d4c3b2a1908}
       CLAWQL_HOSTED_BILLING: "1"
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-staging-gateway-erasure-tombstones.json

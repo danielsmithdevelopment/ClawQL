@@ -548,7 +548,6 @@ export default function ProfileScreen() {
           pushDevices.map((device) => (
             <Column key={device.id} spacing={4} testID={`push-device-${device.id}`}>
               <Body>{device.label}</Body>
-              <Meta mono>{device.token}</Meta>
               <Meta>
                 {`${device.platform}${device.fixture ? " · fixture token" : ""} · ${new Date(
                   device.registeredAtMs

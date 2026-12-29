@@ -137,6 +137,7 @@ docker run -d --name "$NAME" -p "${HOST_PORT}:3040" \
   -e CLAWQL_ERASURE_TOMBSTONES_PATH=/tmp/clawql-t21d-erasure-tombstones.json \
   -e CLAWQL_SUPABASE_URL="http://host.docker.internal:${STUB_PORT}" \
   -e CLAWQL_SUPABASE_ANON_KEY="$ANON_KEY" \
+  -e CLAWQL_SUPABASE_SERVICE_ROLE_KEY="t21d-docker-smoke-service-role-key" \
   -e DOCLING_BASE_URL="http://host.docker.internal:${STUB_PORT}" \
   "$IMAGE"
 

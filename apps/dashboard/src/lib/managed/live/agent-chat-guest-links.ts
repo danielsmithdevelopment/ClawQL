@@ -391,7 +391,7 @@ export function toAgentChatGuestView(
     scope: "read",
     readOnly: true,
     expiresAt,
-    title: session.title,
+    title: redactAgentChatGuestText(session.title, policy, threadLocalOnly),
     status: session.status,
     providerLabel: session.providerLabel,
     modelId: session.modelId,
@@ -748,6 +748,14 @@ export const readAgentChatGuestViewEffect = (input: {
     });
     if (!session || session.deletedAt) {
       return yield* Effect.fail(new AgentChatGuestLinkError(INVALID_GUEST_LINK, 404));
+    }
+    if (session.localOnly) {
+      return yield* Effect.fail(
+        new AgentChatGuestLinkError(
+          "This thread used local-only document text and cannot be shared by guest link.",
+          403
+        )
+      );
     }
     yield* refuseGuestLinkIfPrivateNoteUsed({
       session,

@@ -13,7 +13,7 @@
 
 1. Check the independent Status Page (`/status.json`) and console health endpoints:
    ```bash
-   curl -fsS https://cloud.ontologiql.com/api/k8s/health
+   curl -fsS https://cloud.ontologiql.com/api/healthz
    curl -fsS https://cloud.ontologiql.com/api/status
    ```
 2. Check console pod health and recent auth error codes (no customer content):
