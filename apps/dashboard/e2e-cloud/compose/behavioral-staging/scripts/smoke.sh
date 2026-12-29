@@ -31,9 +31,9 @@ for _ in $(seq 1 60); do
   pg_ok=0
   nats_ok=0
   vault_ok=0
-  docker exec clawql-staging-postgres pg_isready -U clawql_owner -d clawql_staging >/dev/null 2>&1 && pg_ok=1 || true
-  curl -fsS http://127.0.0.1:18422/healthz >/dev/null 2>&1 && nats_ok=1 || true
-  curl -fsS http://127.0.0.1:18200/v1/sys/health >/dev/null 2>&1 && vault_ok=1 || true
+  if docker exec clawql-staging-postgres pg_isready -U clawql_owner -d clawql_staging >/dev/null 2>&1; then pg_ok=1; fi
+  if curl -fsS http://127.0.0.1:18422/healthz >/dev/null 2>&1; then nats_ok=1; fi
+  if curl -fsS http://127.0.0.1:18200/v1/sys/health >/dev/null 2>&1; then vault_ok=1; fi
   if [[ "$pg_ok" == 1 && "$nats_ok" == 1 && "$vault_ok" == 1 ]]; then
     echo infra-healthy
     break

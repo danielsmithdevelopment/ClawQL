@@ -33,7 +33,11 @@ export async function runStateMigrate(options: StateCliOptions): Promise<number>
           continue;
         }
         const org = store.orgId ?? "(none)";
-        console.log(`  ${store.path} org=${org} count=${store.count} hash=${store.hash}`);
+        const note = store.alreadyMigrated ? " (already in Postgres, not changed)" : "";
+        console.log(`  ${store.path} org=${org} count=${store.count} hash=${store.hash}${note}`);
+      }
+      for (const path of result.repaired) {
+        console.log(`  ${result.dryRun ? "would unlock" : "unlocked"} ${path}`);
       }
     }
     return 0;

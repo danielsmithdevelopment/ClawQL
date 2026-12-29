@@ -3,10 +3,10 @@
  * Persistence: $CLAWQL_HOME/agents/registry/orgs/<orgId>/instances.json
  */
 
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { Context, Effect, Layer } from "effect";
+import { readJsonObjectFile, shouldUsePostgresJsonState, updateJsonObject } from "clawql-core";
 import {
   AGENT_HEARTBEAT_INTERVAL_MS,
   AGENT_IDLE_AFTER_MISSED,
@@ -61,28 +61,55 @@ export const statusFromLastActive = (
 
 const emptyFile = (): AgentInstanceRegistryFile => ({ version: 1, instances: {} });
 
-const loadFile = (path: string): Effect.Effect<AgentInstanceRegistryFile> =>
-  Effect.tryPromise({
-    try: async () => {
-      const raw = await readFile(path, "utf8");
-      const parsed = JSON.parse(raw) as AgentInstanceRegistryFile;
-      if (!parsed || typeof parsed !== "object" || !parsed.instances) return emptyFile();
-      return { version: 1 as const, instances: parsed.instances };
-    },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-  }).pipe(Effect.catch(() => Effect.succeed(emptyFile())));
+/** Selects files or Postgres for the home this registry was opened with. */
+const stateEnv = (home?: string): NodeJS.ProcessEnv => ({
+  ...process.env,
+  CLAWQL_HOME: home ?? defaultHome(),
+});
 
-const saveFile = (path: string, file: AgentInstanceRegistryFile): Effect.Effect<void> =>
+const parseFile = (body: Record<string, unknown> | null): AgentInstanceRegistryFile => {
+  const instances = body?.instances;
+  return instances && typeof instances === "object" && !Array.isArray(instances)
+    ? { version: 1, instances: instances as Record<string, AgentInstanceRecord> }
+    : emptyFile();
+};
+
+/**
+ * A missing or damaged file is an empty registry. A database failure is not: it
+ * would show a company with nothing registered.
+ */
+const loadFile = (path: string, env: NodeJS.ProcessEnv): Effect.Effect<AgentInstanceRegistryFile> =>
   Effect.tryPromise({
-    try: async () => {
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, {
-        encoding: "utf8",
-        mode: 0o600,
-      });
-    },
+    try: async () => parseFile(await readJsonObjectFile(path, env)),
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-  }).pipe(Effect.catch(() => Effect.void));
+  }).pipe(
+    Effect.catch((cause) =>
+      shouldUsePostgresJsonState(path, env) ? Effect.die(cause) : Effect.succeed(emptyFile())
+    )
+  );
+
+/**
+ * One atomic change, so two servers keep each other's entries. As before, a file
+ * that cannot be written is only logged. A database failure reaches the caller.
+ */
+const changeFile = (
+  path: string,
+  env: NodeJS.ProcessEnv,
+  change: (file: AgentInstanceRegistryFile) => AgentInstanceRegistryFile
+): Effect.Effect<void> =>
+  Effect.tryPromise({
+    try: () => updateJsonObject(path, (current) => ({ ...change(parseFile(current)) }), env),
+    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+  }).pipe(
+    Effect.asVoid,
+    Effect.catch((cause) =>
+      shouldUsePostgresJsonState(path, env)
+        ? Effect.die(cause)
+        : Effect.sync(() =>
+            console.error(`[clawql-agents] could not save the agent registry: ${cause.message}`)
+          )
+    )
+  );
 
 const refreshStatuses = (
   file: AgentInstanceRegistryFile,
@@ -120,18 +147,18 @@ export const agentInstanceRegistryLiveLayer = (
           status: "active",
           ...(corr ? { lastCorrelationId: corr } : {}),
         };
-        const file = yield* loadFile(path);
-        yield* saveFile(path, {
+        yield* changeFile(path, stateEnv(home), (file) => ({
           version: 1,
           instances: { ...file.instances, [agentId]: record },
-        });
+        }));
         return record;
       }),
 
     heartbeat: (agentId, orgId, opts) =>
       Effect.gen(function* () {
         const path = agentInstanceRegistryPath(orgId.trim(), home);
-        const file = yield* loadFile(path);
+        const env = stateEnv(home);
+        const file = yield* loadFile(path, env);
         const existing = file.instances[agentId.trim()];
         if (!existing) return null;
         const corr = opts?.lastCorrelationId?.trim();
@@ -145,20 +172,21 @@ export const agentInstanceRegistryLiveLayer = (
               ? { lastCorrelationId: existing.lastCorrelationId }
               : {}),
         };
-        yield* saveFile(path, {
+        yield* changeFile(path, env, (current) => ({
           version: 1,
-          instances: { ...file.instances, [record.agentId]: record },
-        });
+          instances: { ...current.instances, [record.agentId]: record },
+        }));
         return record;
       }),
 
     listAgentInstances: (orgId) =>
       Effect.gen(function* () {
         const path = agentInstanceRegistryPath(orgId.trim(), home);
-        const file = yield* loadFile(path);
+        const env = stateEnv(home);
+        const file = yield* loadFile(path, env);
         const refreshed = refreshStatuses(file, Date.now());
         if (JSON.stringify(refreshed) !== JSON.stringify(file)) {
-          yield* saveFile(path, refreshed);
+          yield* changeFile(path, env, (current) => refreshStatuses(current, Date.now()));
         }
         return Object.values(refreshed.instances).sort((a, b) =>
           a.agentId.localeCompare(b.agentId)

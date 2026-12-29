@@ -19,4 +19,4 @@ This folder is T37’s first slice: a claims list plus unpublished drafts. Websi
 
 Legal drafts remain in [`docs/legal/`](../legal/README.md). They are **DRAFT — pending lawyer review. Not approved.**
 
-CI: `npm run check:launch-claims`.
+CI: `npm run check:launch-claims`, and `.github/workflows/public-page-checks.yml` for links, commands and unlisted claims on the built pages.

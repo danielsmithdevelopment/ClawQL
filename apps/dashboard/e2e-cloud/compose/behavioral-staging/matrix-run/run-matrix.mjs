@@ -1,15 +1,15 @@
 #!/usr/bin/env node
-import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "./paths.mjs";
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
+import { evid, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 
-const BASE = process.env.CLAWQL_STAGING_CONSOLE ?? "http://127.0.0.1:13040";
+const BASE = process.env.CLAWQL_STAGING_CONSOLE ?? "http://localhost:13040";
 const GW = process.env.CLAWQL_STAGING_GATEWAY ?? "http://127.0.0.1:18080";
 const VAULT = "http://127.0.0.1:18200";
 const ROOT = `${evidenceDir}`;
-const ORIGIN = "http://127.0.0.1:13040";
+const ORIGIN = "http://localhost:13040";
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 
 const TOK = { ana: "tok-ana", max: "tok-max", bo: "tok-bo", noorg: "tok-noorg" };
@@ -38,20 +38,8 @@ const MANAGED = [
 
 const PAGES = ["/", "/review", "/memory", "/audit", "/connections", "/team", "/usage", "/settings", "/profile"];
 
-const results = [];
 
-function evid(id, name, body) {
-  const dir = join(ROOT, id.split("-")[0], id);
-  mkdirSync(dir, { recursive: true });
-  const p = join(dir, name);
-  writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body, null, 2));
-  return p;
-}
 
-function record(id, status, notes, evidence_paths = []) {
-  results.push({ id, status, notes, evidence_paths });
-  evid(id, "result.json", { id, status, notes, evidence_paths, at: new Date().toISOString() });
-}
 
 function cookie(tok) {
   return `clawql-supabase-access-token=${tok}`;
@@ -82,9 +70,6 @@ async function req(path, opts = {}) {
   return { status: res.status, headers: Object.fromEntries(res.headers), text, json, location: res.headers.get("location") };
 }
 
-function passIf(id, cond, notes, paths) {
-  record(id, cond ? "pass" : "fail", notes, paths);
-}
 
 async function runHttp() {
   // AUTH-07 signed-out pages
@@ -379,7 +364,7 @@ async function runHttp() {
   ]);
 
   // AUD-06 UPDATE refused
-  const upd = spawnSync(
+  const upd = tool(
     "docker",
     [
       "exec",
@@ -396,7 +381,7 @@ async function runHttp() {
     ],
     { encoding: "utf8" },
   );
-  const del = spawnSync(
+  const del = tool(
     "docker",
     [
       "exec",
@@ -416,7 +401,7 @@ async function runHttp() {
   const aud06 = `${upd.stdout}\n${upd.stderr}\n${del.stdout}\n${del.stderr}`;
   // After staging GRANT UPDATE for LOCK TABLE, ACL may allow UPDATE; trigger must still refuse.
   const aud06ok = /permission denied|append-only/i.test(aud06);
-  passIf("AUD-06", aud06ok, aud06.slice(0, 800), [evid("AUD-06", "worm-mutate.txt", aud06)]);
+  passIfTools("AUD-06", [upd, del], aud06ok, aud06.slice(0, 800), [evid("AUD-06", "worm-mutate.txt", aud06)]);
 
   // AUD-08 Org B audit
   const aAudit = JSON.stringify(anaAudit.json || {});
@@ -479,7 +464,7 @@ async function runHttp() {
 
   // HOME pages signed in as Ana
   const home = await req("/", { tok: TOK.ana, redirect: "follow" });
-  const homeLeak = /acme|northwind|4242|acme\.example/i.test(home.text);
+  const homeLeak = /acme|northwind|4242|acme\.example|dana ?reyes/i.test(home.text);
   passIf("HOME-01", home.status === 200 && !homeLeak, `Home ${home.status} leak=${homeLeak} len=${home.text.length}`, [
     evid("HOME-01", "home-snippet.html", home.text.slice(0, 4000)),
   ]);
@@ -491,7 +476,7 @@ async function runHttp() {
     ux.push({
       path: p,
       status: r.status,
-      leak: /acme|northwind|4242|acme\.example/i.test(r.text),
+      leak: /acme|northwind|4242|acme\.example|dana ?reyes/i.test(r.text),
       len: r.text.length,
     });
   }
@@ -554,7 +539,7 @@ async function runUi() {
       {
         name: "clawql-supabase-access-token",
         value: tok,
-        domain: "127.0.0.1",
+        domain: "localhost",
         path: "/",
         httpOnly: true,
         secure: false,
@@ -565,7 +550,7 @@ async function runUi() {
     const resp = await page.goto(`${BASE}${path}`, { waitUntil: "networkidle", timeout: 60000 });
     const title = await page.title();
     const body = await page.locator("body").innerText().catch(() => "");
-    const leak = /acme|northwind|4242|@acme\.example/i.test(body);
+    const leak = /acme|northwind|4242|@acme\.example|dana ?reyes/i.test(body);
     const dir = join(ROOT, id.split("-")[0], id);
     mkdirSync(dir, { recursive: true });
     const shot = join(dir, `${path.replace(/\W+/g, "_") || "home"}-${viewport ? "mobile" : "desktop"}.png`);
@@ -585,7 +570,7 @@ async function runUi() {
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     await context.addCookies([
-      { name: "clawql-supabase-access-token", value: TOK.ana, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" },
+      { name: "clawql-supabase-access-token", value: TOK.ana, domain: "localhost", path: "/", httpOnly: true, sameSite: "Lax" },
     ]);
     const page = await context.newPage();
     await page.goto(`${BASE}/`, { waitUntil: "networkidle", timeout: 60000 });
@@ -606,7 +591,7 @@ async function runUi() {
   {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     await context.addCookies([
-      { name: "clawql-supabase-access-token", value: TOK.ana, domain: "127.0.0.1", path: "/", httpOnly: true, sameSite: "Lax" },
+      { name: "clawql-supabase-access-token", value: TOK.ana, domain: "localhost", path: "/", httpOnly: true, sameSite: "Lax" },
     ]);
     const page = await context.newPage();
     for (const p of PAGES) {
@@ -684,72 +669,33 @@ async function runPublicAndLocal() {
   evid("SEC-08", "public-headers.json", pub);
 
   // UX-06 source inventory
-  const grep = spawnSync(
-    "rg",
-    ["-n", "DisabledAction", `${repoRoot}/apps/dashboard/src/components/managed`, "-g", "*.tsx"],
-    { encoding: "utf8" },
-  );
-  evid("UX-06", "disabled-source.txt", grep.stdout || grep.stderr);
+  const managedDir = `${repoRoot}/apps/dashboard/src/components/managed`;
+  const disabledSource = readdirSync(managedDir, { recursive: true })
+    .filter((name) => String(name).endsWith(".tsx"))
+    .sort()
+    .flatMap((name) =>
+      readFileSync(join(managedDir, String(name)), "utf8")
+        .split("\n")
+        .flatMap((line, i) => (line.includes("DisabledAction") ? [`${name}:${i + 1}:${line.trim()}`] : [])),
+    );
+  evid("UX-06", "disabled-source.txt", disabledSource.join("\n"));
 
   // OPS-10 npm view
-  const view = spawnSync("npm", ["view", "clawql-mcp", "version"], { encoding: "utf8" });
+  const view = tool("npm", ["view", "clawql-mcp", "version"], { encoding: "utf8" });
   evid("OPS-10", "npm-view.txt", `${view.stdout}\n${view.stderr}`);
 
   // Catalog
-  const cat = spawnSync("npm", ["run", "test:e2e:cloud:catalog", "--prefix", "apps/dashboard"], {
+  const cat = tool("npm", ["run", "test:e2e:cloud:catalog", "--prefix", "apps/dashboard"], {
     cwd: `${repoRoot}`,
     encoding: "utf8",
   });
   evid("_meta", "catalog.log", `${cat.stdout}\n${cat.stderr}`);
 }
 
-function fillRemainingFromPlan() {
-  const plan = readFileSync("/tmp/behavioral-test-plan.md", "utf8");
-  const ids = [...plan.matchAll(/^\| ([A-Z]+-\d+) \|/gm)].map((m) => m[1]);
-  const have = new Set(results.map((r) => r.id));
-  const whenLater = new Set(
-    [...plan.matchAll(/^\| ([A-Z]+-\d+) \|.*\| (Later|Before announcement|Before scaling) \|$/gm)].map((m) => m[1]),
-  );
-  for (const id of ids) {
-    if (have.has(id)) continue;
-    if (whenLater.has(id)) {
-      record(id, "deferred", "When column is not Launch-blocking this pass.", []);
-      continue;
-    }
-    // Remaining Launch rows still need a witness we have not honestly produced.
-    let blocker = "not_yet_witnessed_on_throwaway_staging";
-    if (id.startsWith("AUTH-0") && ["AUTH-01", "AUTH-02", "AUTH-03", "AUTH-04", "AUTH-05", "AUTH-06", "AUTH-10", "AUTH-12", "AUTH-14", "AUTH-15", "AUTH-16"].includes(id)) {
-      blocker = "needs_real_idp_or_stripe_checkout";
-    } else if (id.startsWith("PK-") || id.startsWith("REV-0") && id !== "REV-10") {
-      blocker = "needs_webauthn_passkey";
-    } else if (id.startsWith("BILL-") && id !== "BILL-10") {
-      blocker = "needs_stripe_test_key";
-    } else if (id.startsWith("INF-")) {
-      blocker = "needs_inference_provider_credentials";
-    } else if (["GW-03", "GW-04", "GW-05", "EVT-01"].includes(id)) {
-      blocker = "needs_chatgpt_or_claude_client";
-    } else if (id.startsWith("OPS-") && id !== "OPS-10") {
-      blocker = "needs_release_image_deploy_or_human_ops";
-    } else if (id.startsWith("WEB-") && id !== "WEB-01") {
-      blocker = "public_site_or_legal_honesty";
-    }
-    record(id, "blocked", blocker, []);
-  }
-}
-
 async function main() {
-  mkdirSync(join(ROOT, "_staging"), { recursive: true });
-  await runHttp();
-  await runUi();
-  await runPublicAndLocal();
-  fillRemainingFromPlan();
-  const summary = results.reduce((acc, r) => {
-    acc[r.status] = (acc[r.status] || 0) + 1;
-    return acc;
-  }, {});
-  writeFileSync(join(ROOT, "_staging", "run-results.json"), JSON.stringify({ summary, results }, null, 2));
-  writeFileSync(join(ROOT, "results.staging.json"), JSON.stringify(results, null, 2));
-  console.log(JSON.stringify({ total: results.length, summary }, null, 2));
+  await section(runHttp);
+  await section(runUi);
+  await section(runPublicAndLocal);
 }
 
 main().catch((e) => {

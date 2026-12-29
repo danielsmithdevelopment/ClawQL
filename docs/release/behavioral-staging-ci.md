@@ -127,6 +127,20 @@ Each full-matrix job masks token-shaped values in the evidence, then writes the
 pass/fail diff against `matrix-run/baseline/run-results.json` to the Actions job
 summary and uploads the masked results.
 
+A script that stops does not stop the later ones. The job still fails when a
+script stopped, a tool was missing, or a row that passed in the baseline fails
+now. Rows the scripts cannot check are `blocked`, never `pass`.
+
+The same nightly schedule runs the console specs under
+`apps/dashboard/e2e-cloud/specs/nightly/` in the job **Nightly console specs**.
+They use the e2e harness on a dev server, need no Environment, and do not run on
+pull requests.
+
+When a nightly run on `main` fails, `.github/workflows/nightly-failure-issue.yml`
+opens one issue assigned to the repository owner. While that issue is open, later
+failures replace its text and send no new notification. Close it once a night
+passes.
+
 A deliberate local rerun uses the same scripts:
 
 Plan: [`cloud-behavioral-test-plan.md`](cloud-behavioral-test-plan.md)
@@ -167,7 +181,7 @@ CLAWQL_CONSOLE_ORIGIN=http://127.0.0.1:13040 \
 - `workflow_dispatch` (optional `build_console`, optional `run_matrix`)
 - `workflow_call` from the release-candidate matrix workflow
 - `pull_request` path filter on staging compose / workflow / this doc / the behavioral plan
-- Nightly schedule on `main`: infra smoke, then the full matrix through `behavioral-staging`
+- Nightly schedule on `main`: infra smoke, the nightly console specs, and the full matrix through `behavioral-staging`
 
 ## Related
 
