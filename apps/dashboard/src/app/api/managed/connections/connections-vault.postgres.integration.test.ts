@@ -13,7 +13,12 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { decryptWormEntryDetailsEffect, type WORMEntry } from "clawql-audit";
-import { decryptConnectionSecret, stateDatabaseUrl } from "clawql-core";
+import {
+  acquireStatePostgresTestLock,
+  decryptConnectionSecret,
+  releaseStatePostgresTestLock,
+  stateDatabaseUrl,
+} from "clawql-core";
 import { Effect } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -68,9 +73,7 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
     const secretPath = `clawql/orgs/${ORG}/connection-secrets`;
 
     async function connect(token: string, body: Record<string, unknown>) {
-      const res = await POST(
-        managedRequest(token, { method: "POST", body: JSON.stringify(body) })
-      );
+      const res = await POST(managedRequest(token, { method: "POST", body: JSON.stringify(body) }));
       const text = await res.text();
       return { status: res.status, text, json: JSON.parse(text) as Record<string, never> };
     }
@@ -91,10 +94,11 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
       return list.connections.find((c) => c.id === id);
     }
 
-    const listRepos = () => callTool({ baseUrl: gateway.baseUrl, apiKey }, "execute", {
-      operationId: LIST_REPOS,
-      args: {},
-    });
+    const listRepos = () =>
+      callTool({ baseUrl: gateway.baseUrl, apiKey }, "execute", {
+        operationId: LIST_REPOS,
+        args: {},
+      });
 
     /** `execute` attempts and results in the gateway's write-once audit file, decrypted. */
     async function gatewayToolAudit(): Promise<Record<string, unknown>[]> {
@@ -130,6 +134,8 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
     }
 
     beforeAll(async () => {
+      // This file truncates the shared tables, so the suite must run it alone.
+      await acquireStatePostgresTestLock();
       vault = await startTestVault();
       provider = await startFakeProvider();
       org = await startConsoleOrg({
@@ -171,6 +177,7 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
       await vault?.root("DELETE", `secret/metadata/clawql/orgs/${ORG}/audit-key`);
       await vault?.close();
       await org?.close();
+      await releaseStatePostgresTestLock();
     });
 
     beforeEach(() => {
@@ -430,8 +437,7 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
       let expectedChallenge = "";
       provider.intercept = (req, res) => {
         const verifier = new URLSearchParams(req.body).get("code_verifier") ?? "";
-        const ok =
-          createHash("sha256").update(verifier).digest("base64url") === expectedChallenge;
+        const ok = createHash("sha256").update(verifier).digest("base64url") === expectedChallenge;
         res.statusCode = ok ? 200 : 400;
         res.setHeader("content-type", "application/json");
         res.end(JSON.stringify(ok ? { access_token: accessToken, expires_in: 3600 } : {}));
@@ -440,8 +446,8 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
       const localSecrets = async () => {
         const res = await vault.root("GET", "secret/data/clawql/orgs/local/connection-secrets");
         if (res.status === 404) return {};
-        return (res.body as unknown as { data: { data: { secrets: Record<string, string> } } })
-          .data.data.secrets;
+        return (res.body as unknown as { data: { data: { secrets: Record<string, string> } } }).data
+          .data.secrets;
       };
       const finish = async (token: string, state: string) => {
         const url = `https://attacker.example.test/api/managed/connections/oauth/callback?code=c1&state=${state}`;
@@ -597,7 +603,9 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
           return true;
         }
         res.setHeader("content-type", "text/event-stream");
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Hello Ana" } }] })}\n\n`);
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "Hello Ana" } }] })}\n\n`
+        );
         res.end("data: [DONE]\n\n");
         return true;
       };
@@ -632,9 +640,11 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
       const accountId = (added.json as unknown as { account: { id: string } }).account.id;
       expect(await openai()).toMatchObject({ available: true, models: ["acme-model"] });
       const stored = await vault.root("GET", `secret/data/${secretPath}`);
-      const secrets = (stored.body as unknown as {
-        data: { data: { secrets: Record<string, string> } };
-      }).data.data;
+      const secrets = (
+        stored.body as unknown as {
+          data: { data: { secrets: Record<string, string> } };
+        }
+      ).data.data;
       expect(JSON.stringify(secrets)).toContain(accountId);
       for (const file of await listDiskFilesRecursive(org.consoleHome)) {
         expect(await readFile(file, "utf8").catch(() => ""), file).not.toContain(key);
@@ -678,7 +688,10 @@ describe.skipIf(!stateDatabaseUrl() || !testVaultConfigured())(
       const isSecret = (path: string) => path.startsWith("secret/");
       const made = vault.requests
         .filter((r) => isSecret(r.path) && r.status !== 503)
-        .map((r) => `${r.method === "GET" ? "read" : r.method === "DELETE" ? "delete" : "write"} ${r.path}`);
+        .map(
+          (r) =>
+            `${r.method === "GET" ? "read" : r.method === "DELETE" ? "delete" : "write"} ${r.path}`
+        );
       const logged = vault
         .audit()
         .filter(

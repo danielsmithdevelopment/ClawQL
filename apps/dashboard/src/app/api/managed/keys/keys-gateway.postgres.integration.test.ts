@@ -11,7 +11,13 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { readJsonObjectFile, resetStatePostgresPoolForTests, stateDatabaseUrl } from "clawql-core";
+import {
+  acquireStatePostgresTestLock,
+  readJsonObjectFile,
+  releaseStatePostgresTestLock,
+  resetStatePostgresPoolForTests,
+  stateDatabaseUrl,
+} from "clawql-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { managedRequest } from "@/test-utils/d6b-wire-harness";
@@ -41,6 +47,8 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
   let bo: string;
 
   beforeAll(async () => {
+    // This file truncates the shared tables, so the suite must run it alone.
+    await acquireStatePostgresTestLock();
     provider = await startFakeProvider();
     org = await startConsoleOrg({
       orgIds: [ORG_A, ORG_B],
@@ -61,6 +69,7 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
     await gateway?.close();
     await provider?.close();
     await org?.close();
+    await releaseStatePostgresTestLock();
   });
 
   beforeEach(() => {
