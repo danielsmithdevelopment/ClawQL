@@ -216,7 +216,7 @@ function noteRequiresLocalOnlyThread(note: PreparedNote, policy: DocumentDataPol
 }
 
 function containsClosingNotesMarker(text: string): boolean {
-  return /<\/notes-/i.test(text);
+  return /<\s*\/\s*notes-/i.test(text);
 }
 
 function formatTurnContextBlock(notes: readonly PreparedNote[]): string {

@@ -84,21 +84,17 @@ PY
 
 check_console_host() {
   local base="$1"
-  local health_body="${TMP_DIR}/health.json"
   local status_body="${TMP_DIR}/status.json"
   local code
 
-  code="$(curl -sS --max-time 10 -o "${health_body}" -w '%{http_code}' "${base}/api/k8s/health" || echo "000")"
-  if [[ "${code}" != "200" ]]; then
-    echo "FAIL: ${base}/api/k8s/health -> HTTP ${code}" >&2
-    return 1
-  fi
-  python3 - "${health_body}" <<'PY'
-import json, sys
-data = json.load(open(sys.argv[1], encoding="utf-8"))
-if data.get("syncAllowed") is not False:
-    raise SystemExit(f"Expected syncAllowed=false, got {data!r}")
-PY
+  local expected
+  for expected in "/api/healthz 200" "/api/k8s/health 404" "/api/runtime/dashboard 404" "/api/k8s/secret-env 403"; do
+    code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "${base}${expected% *}" || echo "000")"
+    if [[ "${code}" != "${expected#* }" ]]; then
+      echo "FAIL: ${base}${expected% *} -> HTTP ${code} (expected ${expected#* })" >&2
+      return 1
+    fi
+  done
 
   code="$(curl -sS --max-time 10 -o "${status_body}" -w '%{http_code}' "${base}/api/status" || echo "000")"
   if [[ "${code}" != "200" ]]; then
@@ -119,7 +115,7 @@ PY
       return 1
     fi
   done
-  echo "OK: console ${base} healthy (syncAllowed=false, /api/status ok, /api/e2e/* 404)"
+  echo "OK: console ${base} healthy (/api/healthz ok, diagnostics closed, /api/status ok, /api/e2e/* 404)"
 }
 
 check_redirect() {

@@ -4,6 +4,7 @@
  * plus {@link enforceMcpOAuthRateLimit} for handlers analyzed in isolation.
  */
 
+import { hashInProcessRateLimitKey } from "clawql-core";
 import type { Request, Response } from "express";
 import rateLimit from "express-rate-limit";
 import { Effect } from "effect";
@@ -23,7 +24,7 @@ export function mcpOAuthRateLimitPerMinute(
 
 function clientKey(req: Request): string {
   const forwarded = req.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || req.ip || "unknown";
+  return hashInProcessRateLimitKey(forwarded || req.ip || "unknown");
 }
 
 function oauthRateLimitExceeded(res: Response): void {
