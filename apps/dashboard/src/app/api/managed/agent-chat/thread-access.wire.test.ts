@@ -113,7 +113,7 @@ describe("Agent Chat thread access privacy wire (every route)", () => {
       orgId: ORG,
       userId: ADMIN_ID,
       email: "admin@example.test",
-      orgRole: "manager",
+      orgRole: "billing_admin",
     });
   });
 

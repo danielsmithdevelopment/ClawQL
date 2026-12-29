@@ -21,6 +21,7 @@ import { accumulateSessionLabelsSync, resolveSessionLabelKey } from "../ifc/sess
 import { operationRiskEnforceEnabledEffect } from "../risk/operation-risk-enforce.js";
 import { hashPendingArgs } from "../pending/args-hash.js";
 import {
+  explainUnusableMandate,
   markPendingCompleted,
   parkMandateExecute,
   tryConsumeApprovedMandate,
@@ -38,7 +39,7 @@ export { NATIVE_TOOL_GOVERNANCE_MODULE_ID };
 
 export type NativeToolGateBlock = {
   readonly ok: false;
-  readonly status: "blocked" | "mandate_required";
+  readonly status: "blocked" | "declined" | "mandate_required";
   readonly reason: string;
   readonly toolName: string;
   readonly mechanism:
@@ -281,8 +282,7 @@ export async function gateNativeToolBeforeInvoke(opts: {
     if (!consumed) {
       return deny({
         ok: false,
-        status: "mandate_required",
-        reason: `No consumable approved mandate for ${approvedId} (already used, digest mismatch, or expired)`,
+        ...(await explainUnusableMandate({ executionId: approvedId, argsHash })),
         toolName,
         mechanism: "resume_consume_failed",
         executionId: approvedId,

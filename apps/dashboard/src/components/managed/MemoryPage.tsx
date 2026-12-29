@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 
 import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
@@ -32,13 +32,27 @@ import {
   resolveSelectedMemoryNote,
 } from "@/lib/managed/memory-note-select";
 import { cn } from "@/lib/utils";
+import { managedFetch } from "@/lib/managed/managed-fetch";
 
 type Tab = "explorer" | "uploads";
+
+type AdminPrivateItem = {
+  id: string;
+  sizeBytes: number;
+  ownerUserId: string | null;
+  ownerEmail: string | null;
+};
 
 function isLiveMemoryUploadRecord(
   upload: ManagedMemoryUpload
 ): upload is ManagedMemoryUploadRecord {
   return "notePath" in upload && typeof upload.notePath === "string";
+}
+
+/** Also re-read after mount: a click on a link sets the address only once the page has rendered. */
+function subscribeToHash(onChange: () => void): () => void {
+  window.addEventListener("hashchange", onChange);
+  return () => window.removeEventListener("hashchange", onChange);
 }
 
 export function MemoryPage() {
@@ -51,14 +65,13 @@ export function MemoryPage() {
   const initialPageRaw = Number.parseInt(searchParams.get("page")?.trim() ?? "", 10);
   const initialPage =
     Number.isFinite(initialPageRaw) && initialPageRaw >= 1 ? initialPageRaw : null;
-  const [hashPassage, setHashPassage] = useState<string>(() =>
-    typeof window !== "undefined" ? parsePassageFromHash(window.location.hash) : ""
+  const hashPassage = parsePassageFromHash(
+    useSyncExternalStore(
+      subscribeToHash,
+      () => window.location.hash,
+      () => ""
+    )
   );
-  useEffect(() => {
-    const onHashChange = () => setHashPassage(parsePassageFromHash(window.location.hash));
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const firstUploadModalRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>("explorer");
@@ -95,7 +108,7 @@ export function MemoryPage() {
   const [uploadVisibility, setUploadVisibility] = useState<"org" | "private">("org");
   const [adminPrivate, setAdminPrivate] = useState<{
     count: number;
-    items: { id: string; sizeBytes: number; ownerUserId: string | null }[];
+    items: AdminPrivateItem[];
   } | null>(null);
 
   const loadExplorer = (q?: string, preferredId?: string | null) => {
@@ -145,7 +158,7 @@ export function MemoryPage() {
   };
 
   const loadAdminPrivate = () => {
-    void fetch("/api/managed/memory?view=admin-private")
+    void managedFetch("/api/managed/memory?view=admin-private")
       .then(async (res) => {
         if (!res.ok) {
           setAdminPrivate(null);
@@ -153,7 +166,7 @@ export function MemoryPage() {
         }
         const body = (await res.json()) as {
           count?: number;
-          items?: { id: string; sizeBytes: number; ownerUserId: string | null }[];
+          items?: AdminPrivateItem[];
         };
         setAdminPrivate({
           count: body.count ?? 0,
@@ -270,9 +283,12 @@ export function MemoryPage() {
         setTab("explorer");
         loadExplorer(query || res.upload.file.replace(/\.[^.]+$/, ""));
         loadUploads();
-        if (isAdmin && needsAdminChoice) {
-          setShowFirstUploadPolicy(true);
-        }
+        if (!isAdmin) return;
+        // Ask now, not from page state: a quick upload can finish before that has loaded.
+        return fetchManagedDocumentDataPolicy().then((bundle) => {
+          setNeedsAdminChoice(bundle.needsAdminChoice);
+          if (bundle.needsAdminChoice) setShowFirstUploadPolicy(true);
+        });
       })
       .catch((err: unknown) => {
         setActionError(err instanceof Error ? err.message : String(err));
@@ -508,6 +524,19 @@ export function MemoryPage() {
                         </ul>
                       ) : null}
                       <p className="mt-1 text-xs text-slate-500 line-clamp-2">{r.summary}</p>
+                      {r.updatedAt ? (
+                        <time
+                          dateTime={r.updatedAt}
+                          className="mt-1 block text-xs text-slate-500"
+                          data-testid={`memory-date-${r.id}`}
+                        >
+                          {new Date(r.updatedAt).toLocaleDateString(undefined, {
+                            year: "numeric",
+                            month: "short",
+                            day: "numeric",
+                          })}
+                        </time>
+                      ) : null}
                     </button>
                   </li>
                 ))}
@@ -603,7 +632,7 @@ export function MemoryPage() {
                       size="sm"
                       variant="outline"
                       onClick={() => {
-                        void fetch("/api/managed/memory", {
+                        void managedFetch("/api/managed/memory", {
                           method: "POST",
                           headers: { "Content-Type": "application/json" },
                           body: JSON.stringify({
@@ -621,7 +650,7 @@ export function MemoryPage() {
                       size="sm"
                       variant="outline"
                       onClick={() => {
-                        void fetch("/api/managed/memory", {
+                        void managedFetch("/api/managed/memory", {
                           method: "POST",
                           headers: { "Content-Type": "application/json" },
                           body: JSON.stringify({
@@ -810,14 +839,15 @@ export function MemoryPage() {
             {adminPrivate.items.map((item) => (
               <li key={item.id} className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-mono text-xs text-slate-600">
-                  {item.id} · {item.ownerUserId ?? "unknown owner"} · {item.sizeBytes} bytes
+                  {item.id} · {item.ownerEmail ?? item.ownerUserId ?? "unknown owner"} ·{" "}
+                  {item.sizeBytes} bytes
                 </span>
                 <Button
                   type="button"
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    void fetch("/api/managed/memory", {
+                    void managedFetch("/api/managed/memory", {
                       method: "POST",
                       headers: { "Content-Type": "application/json" },
                       body: JSON.stringify({ action: "erase_private", id: item.id }),

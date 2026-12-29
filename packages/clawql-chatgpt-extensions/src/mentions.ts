@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { Effect, Exit } from "effect";
 import { getMcpRequestContext, resolveContainedOrgHomeEffect } from "clawql-core";
+import { filterReleasableNotePaths } from "clawql-memory/recall/document-release";
 
 const truthy = (raw: string | undefined): boolean => {
   const v = (raw ?? "").trim().toLowerCase();
@@ -84,10 +85,10 @@ export function searchMentions(
   };
 }
 
-/** Load vault note paths under CLAWQL_OBSIDIAN_VAULT_PATH / Memory when present. */
-export function loadVaultMentionSources(
+/** Notes the requester may see and may send to their AI provider, the same rules as recall. */
+export async function loadVaultMentionSources(
   env: NodeJS.ProcessEnv = process.env
-): MentionSearchSource[] {
+): Promise<MentionSearchSource[]> {
   const hosted = hostedOrgVaultRoot(env);
   if (isHostedMultiTenant(env) && !hosted) return [];
   const root =
@@ -96,19 +97,19 @@ export function loadVaultMentionSources(
     (env.CLAWQL_HOME?.trim() ? join(env.CLAWQL_HOME.trim(), "Memory") : "");
   if (!root || !existsSync(root)) return [];
   const memoryDir = existsSync(join(root, "Memory")) ? join(root, "Memory") : root;
-  const out: MentionSearchSource[] = [];
-  walkMd(memoryDir, (abs) => {
-    const rel = relative(memoryDir, abs).replace(/\\/g, "/");
-    const title = rel.replace(/\.md$/i, "");
-    out.push({
+  const paths: string[] = [];
+  walkMd(memoryDir, (abs) => paths.push(relative(root, abs).replace(/\\/g, "/")));
+  const allowed = await filterReleasableNotePaths({ vault: root, paths });
+  return allowed.map((path) => {
+    const rel = relative(memoryDir, join(root, path)).replace(/\\/g, "/");
+    return {
       uri: `clawql://vault/${rel}`,
-      title,
+      title: rel.replace(/\.md$/i, ""),
       description: "Vault note",
-      kind: "vault",
+      kind: "vault" as const,
       readable: true,
-    });
+    };
   });
-  return out;
 }
 
 function walkMd(dir: string, onFile: (abs: string) => void, depth = 0): void {
@@ -131,33 +132,6 @@ function walkMd(dir: string, onFile: (abs: string) => void, depth = 0): void {
     if (st.isDirectory()) walkMd(abs, onFile, depth + 1);
     else if (name.endsWith(".md")) onFile(abs);
   }
-}
-
-/** Demo ontology + document sources for empty vaults / tests. */
-export function demoMentionSources(): MentionSearchSource[] {
-  return [
-    {
-      uri: "clawql://entity/Matter/demo-1",
-      title: "Demo Matter",
-      description: "Ontology entity",
-      kind: "entity",
-      readable: true,
-    },
-    {
-      uri: "clawql://entity/Contract/demo-1",
-      title: "Demo Contract",
-      description: "Ontology entity",
-      kind: "entity",
-      readable: true,
-    },
-    {
-      uri: "clawql://doc/demo-processed-1",
-      title: "Processed document (demo)",
-      description: "Processed document",
-      kind: "doc",
-      readable: true,
-    },
-  ];
 }
 
 /** Strip instruction-like payloads — mention content always arrives as data. */

@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { DocumentDataPolicySection } from "@/components/managed/DocumentDataPolicySection";
+import { useManagedSession } from "@/components/managed/ManagedSessionProvider";
 import { PageChrome } from "@/components/managed/PageChrome";
 import {
   PageErrorState,
@@ -11,6 +13,7 @@ import {
 } from "@/components/managed/PageState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { fetchManagedDocumentDataPolicy } from "@/lib/managed/client";
 import {
   DOCUMENT_UPLOAD_MAX_BYTES,
   SUPPORTED_DOCUMENT_ACCEPT_ATTR,
@@ -21,6 +24,7 @@ import type {
   ManagedDocumentsListResponse,
 } from "@/lib/managed/live/documents";
 import { cn } from "@/lib/utils";
+import { managedFetch } from "@/lib/managed/managed-fetch";
 
 const PAGE_SIZE = 50;
 const MAX_MB = Math.round(DOCUMENT_UPLOAD_MAX_BYTES / (1024 * 1024));
@@ -45,6 +49,9 @@ function toneBadgeClass(tone: ManagedDocumentListItem["tone"]): string {
 export function DocumentsPage() {
   const filesInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
+
+  const isAdmin = /admin|owner/i.test(useManagedSession().role);
+  const [needsPolicyChoice, setNeedsPolicyChoice] = useState(false);
 
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
@@ -80,7 +87,7 @@ export function DocumentsPage() {
       if (opts.status && opts.status !== "all") qs.set("status", opts.status);
       qs.set("offset", String(opts.off));
       qs.set("limit", String(PAGE_SIZE));
-      const res = await fetch(`/api/managed/documents?${qs.toString()}`, {
+      const res = await managedFetch(`/api/managed/documents?${qs.toString()}`, {
         credentials: "same-origin",
         cache: "no-store",
       }).catch(() => {
@@ -117,6 +124,22 @@ export function DocumentsPage() {
       cancelled = true;
     };
   }, [appliedQuery, statusFilter, offset, fetchDocuments]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchManagedDocumentDataPolicy()
+      .then((bundle) => {
+        if (!cancelled) setNeedsPolicyChoice(bundle.needsAdminChoice);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setErrorMessage("Could not load the document policy. Reload the page to try again.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Poll while background jobs are waiting or reading.
   useEffect(() => {
@@ -166,7 +189,7 @@ export function DocumentsPage() {
         for (const f of chunk) {
           form.append("files", f, f.name);
         }
-        const res = await fetch("/api/managed/documents", {
+        const res = await managedFetch("/api/managed/documents", {
           method: "POST",
           credentials: "same-origin",
           body: form,
@@ -197,7 +220,7 @@ export function DocumentsPage() {
   const handleJobAction = async (action: "cancel" | "retry" | "retry_all", jobId?: string) => {
     setErrorMessage(null);
     try {
-      const res = await fetch("/api/managed/documents/jobs", {
+      const res = await managedFetch("/api/managed/documents/jobs", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -217,7 +240,7 @@ export function DocumentsPage() {
     setDeletingId(doc.id);
     setErrorMessage(null);
     try {
-      const res = await fetch("/api/managed/documents", {
+      const res = await managedFetch("/api/managed/documents", {
         method: "DELETE",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
@@ -328,6 +351,25 @@ export function DocumentsPage() {
             Keep local only (never send to cloud models)
           </label>
         </div>
+
+        {needsPolicyChoice && data.total > 0 ? (
+          isAdmin ? (
+            <DocumentDataPolicySection
+              readOnly={false}
+              onSaved={() => {
+                setNeedsPolicyChoice(false);
+                void reloadNow();
+              }}
+            />
+          ) : (
+            <p
+              className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950"
+              data-testid="documents-policy-admin-needed"
+            >
+              An admin must choose before cloud AI models can read uploaded documents.
+            </p>
+          )
+        ) : null}
 
         {/* Active job progress banner */}
         {data.activeJobsCount > 0 ? (

@@ -172,6 +172,7 @@ export function ProfilePage() {
           <div>
             <p className="text-sm text-slate-600">
               {session.email}, {session.role}
+              {session.orgName ? ` in ${session.orgName}` : ""}
             </p>
             <p className="text-xs text-slate-500">
               Your name and email come from the account you sign in with.
@@ -439,7 +440,10 @@ export function ProfilePage() {
 
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">Your personal accounts</h2>
-            <p className="mt-2 text-xs text-slate-500">
+            <p className="mt-2 text-sm text-slate-700">
+              Accounts you connect for yourself are listed on the connections page.
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
               Only you see results from personal accounts. They stay out of org memory and shared
               audit content.
             </p>

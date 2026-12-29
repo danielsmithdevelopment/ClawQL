@@ -31,6 +31,15 @@ export function AuthCallbackClient() {
       const accessToken = hashParams.get("access_token") ?? params.get("access_token") ?? "";
       const refreshToken =
         hashParams.get("refresh_token") ?? params.get("refresh_token") ?? undefined;
+      // An emailed link that was already used or has expired comes back like this.
+      const linkError = hashParams.get("error_description") ?? hashParams.get("error");
+      if (!accessToken && linkError) {
+        if (!cancelled) {
+          const back = new URLSearchParams({ error: linkError, next });
+          router.replace(`/login?${back}`);
+        }
+        return;
+      }
       if (!accessToken) {
         // Server route should have handled ?code= — if we are here with no token, bounce.
         if (!cancelled)

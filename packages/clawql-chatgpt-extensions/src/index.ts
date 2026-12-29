@@ -20,7 +20,6 @@ export {
 export {
   searchMentions,
   loadVaultMentionSources,
-  demoMentionSources,
   screenMentionContentAsData,
   MENTIONS_MAX_ITEMS,
 } from "./mentions.js";

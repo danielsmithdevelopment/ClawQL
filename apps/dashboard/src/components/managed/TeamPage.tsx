@@ -90,6 +90,9 @@ export function TeamPage() {
   const [managePersonId, setManagePersonId] = useState<string | null>(null);
   const [manageRole, setManageRole] = useState("member");
   const [manageBusy, setManageBusy] = useState(false);
+  const [removingPersonId, setRemovingPersonId] = useState<string | null>(null);
+  /** What to do with the person's private items: "", "delete", or the row id of who gets them. */
+  const [privateItemsChoice, setPrivateItemsChoice] = useState("");
   const [reloadTick, setReloadTick] = useState(0);
 
   const reload = useCallback(() => {
@@ -188,6 +191,7 @@ export function TeamPage() {
 
   function openManage(person: ManagedTeamPerson) {
     setManagePersonId(person.id);
+    setRemovingPersonId(null);
     const r = person.role.trim().toLowerCase();
     if (r.includes("billing")) setManageRole("billing_admin");
     else if (r.includes("manager")) setManageRole("manager");
@@ -201,11 +205,15 @@ export function TeamPage() {
     setInviteError(null);
     setInviteNotice(null);
     try {
-      await changeManagedTeamMemberRole({
+      const changed = await changeManagedTeamMemberRole({
         memberTenantId: person.id,
         role: manageRole,
       });
-      setInviteNotice(`Updated role for ${person.email}.`);
+      setInviteNotice(
+        changed.identitySync === "failed"
+          ? `Updated role for ${person.email}. The new role applies now, but our sign-in service did not record it. Save the role again later to retry.`
+          : `Updated role for ${person.email}.`
+      );
       setManagePersonId(null);
       reload();
     } catch (err) {
@@ -216,32 +224,21 @@ export function TeamPage() {
   }
 
   async function onRemoveMember(person: ManagedTeamPerson) {
-    if (
-      !window.confirm(
-        `Remove ${person.email} from the organization? Their API keys and console sessions will stop working.`
-      )
-    ) {
-      return;
-    }
+    if (!privateItemsChoice) return;
     setManageBusy(true);
     setInviteError(null);
     setInviteNotice(null);
     try {
-      const choice = window.prompt(
-        `Private notes stay hidden from the company. Type "delete" to delete ${person.email}'s private items, or type the user id of the person who should receive them.`
-      );
-      if (choice == null) {
-        setManageBusy(false);
-        return;
-      }
-      const trimmed = choice.trim();
       await removeManagedTeamMember({
         memberTenantId: person.id,
-        privateItems: trimmed.toLowerCase() === "delete" ? "delete" : "transfer",
-        transferToUserId: trimmed.toLowerCase() === "delete" ? undefined : trimmed,
+        privateItems: privateItemsChoice === "delete" ? "delete" : "transfer",
+        transferToUserId: privateItemsChoice === "delete" ? undefined : privateItemsChoice,
       });
-      setInviteNotice(`Removed ${person.email}. Keys and sessions have been ended.`);
+      setInviteNotice(
+        `Removed ${person.email}. Their sessions, API keys and computers no longer work.`
+      );
       setManagePersonId(null);
+      setRemovingPersonId(null);
       reload();
     } catch (err) {
       setInviteError(err instanceof Error ? err.message : String(err));
@@ -541,7 +538,10 @@ export function TeamPage() {
                                 disabled={manageBusy}
                                 className="text-rose-700"
                                 data-testid={`team-manage-remove-${person.id}`}
-                                onClick={() => void onRemoveMember(person)}
+                                onClick={() => {
+                                  setPrivateItemsChoice("");
+                                  setRemovingPersonId(person.id);
+                                }}
                               >
                                 Remove
                               </Button>
@@ -555,6 +555,52 @@ export function TeamPage() {
                                 Cancel
                               </Button>
                             </div>
+                            {removingPersonId === person.id ? (
+                              <fieldset
+                                className="space-y-2 border-t border-slate-200 pt-3"
+                                data-testid={`team-remove-panel-${person.id}`}
+                              >
+                                <legend className="sr-only">Remove {person.email}</legend>
+                                <p className="text-sm text-slate-700">
+                                  Removing {person.email} ends their sessions and stops their API
+                                  keys, computers and open invites.
+                                </p>
+                                <label className="block text-sm">
+                                  <span className="text-slate-600">
+                                    What should happen to their private items?
+                                  </span>
+                                  <select
+                                    value={privateItemsChoice}
+                                    onChange={(e) => setPrivateItemsChoice(e.target.value)}
+                                    className="mt-1 w-full rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+                                    data-testid={`team-remove-private-${person.id}`}
+                                  >
+                                    <option value="" disabled>
+                                      Choose…
+                                    </option>
+                                    {people
+                                      .filter((p) => p.id !== person.id && !p.invitePending)
+                                      .map((p) => (
+                                        <option key={p.id} value={p.id}>
+                                          Give them to {p.email}
+                                        </option>
+                                      ))}
+                                    <option value="delete">Delete them</option>
+                                  </select>
+                                </label>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="text-rose-700"
+                                  disabled={manageBusy || !privateItemsChoice}
+                                  data-testid={`team-remove-confirm-${person.id}`}
+                                  onClick={() => void onRemoveMember(person)}
+                                >
+                                  {manageBusy ? "Removing…" : "Remove from organization"}
+                                </Button>
+                              </fieldset>
+                            ) : null}
                           </div>
                         ) : null}
                       </td>

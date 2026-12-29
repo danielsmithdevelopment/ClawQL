@@ -5,17 +5,23 @@ import { NextResponse } from "next/server";
 import { accessTokenLifetimeFromJwt } from "@/lib/managed/access-token-lifetime";
 import {
   applySessionCookies,
+  ACCESS_TOKEN_COOKIE,
   cookieHeaderHasAccessToken,
   DEFAULT_ACCESS_MAX_AGE_SEC,
   readCookieValue,
   REFRESH_TOKEN_COOKIE,
 } from "@/lib/managed/auth-cookies";
+import { isManagedConsole } from "@/lib/console-surface";
 import { assertManagedMutatingOrigin } from "@/lib/managed/auth-csrf";
 import { isAuthPublicPath } from "@/lib/managed/auth-paths";
 import { isHostedMultiTenant } from "@/lib/managed/hosted-mode";
 import { legacyCloudHostResponse } from "@/lib/managed/legacy-cloud-host";
 import { managedUiSessionGate } from "@/lib/managed/session-gate";
-import { refreshSessionEffect, SupabaseClientError } from "@/lib/managed/supabase-client";
+import {
+  refreshSessionEffect,
+  type SupabaseAuthTokens,
+  SupabaseClientError,
+} from "@/lib/managed/supabase-client";
 
 /**
  * `/audit` document navigations rewrite to `/console/audit`.
@@ -58,8 +64,15 @@ function hasApiCredential(request: NextRequest): boolean {
 /**
  * Strip client-forgeable auth markers, then set pathname (+ public marker only when earned).
  */
-function sanitizedRequestHeaders(request: NextRequest): Headers {
+function sanitizedRequestHeaders(
+  request: NextRequest,
+  renewed: SupabaseAuthTokens | null = null
+): Headers {
   const headers = new Headers(request.headers);
+  if (renewed) {
+    const access = `${ACCESS_TOKEN_COOKIE}=${encodeURIComponent(renewed.accessToken)}`;
+    headers.set("cookie", `${access}; ${headers.get("cookie") ?? ""}`);
+  }
   headers.delete(AUTH_PUBLIC_HEADER);
   headers.delete(PATHNAME_HEADER);
   headers.set(PATHNAME_HEADER, request.nextUrl.pathname);
@@ -91,36 +104,46 @@ function withInviteReferrerPolicy(pathname: string, response: NextResponse): Nex
   return response;
 }
 
-function nextWithAuthHeader(request: NextRequest): NextResponse {
+function nextWithAuthHeader(
+  request: NextRequest,
+  renewed: SupabaseAuthTokens | null = null
+): NextResponse {
   const res = NextResponse.next({
-    request: { headers: sanitizedRequestHeaders(request) },
+    request: { headers: sanitizedRequestHeaders(request, renewed) },
   });
-  return withInviteReferrerPolicy(request.nextUrl.pathname, withAuthPublicHeader(request, res));
+  return keepRenewedSession(
+    withInviteReferrerPolicy(request.nextUrl.pathname, withAuthPublicHeader(request, res)),
+    renewed
+  );
 }
 
-async function tryRefreshSessionCookies(
-  request: NextRequest,
-  response: NextResponse
-): Promise<boolean> {
-  const refreshToken = readCookieValue(request.headers.get("cookie"), REFRESH_TOKEN_COOKIE);
-  if (!refreshToken) return false;
-
-  const result = await Effect.runPromise(
+/**
+ * A browser drops the access cookie when the token expires and keeps the refresh cookie.
+ * Exchange it here, once, so the page or API call that noticed simply works.
+ */
+async function renewSession(request: NextRequest): Promise<SupabaseAuthTokens | null> {
+  const cookies = request.headers.get("cookie");
+  if (request.headers.get("authorization") || cookieHeaderHasAccessToken(cookies)) return null;
+  const refreshToken = readCookieValue(cookies, REFRESH_TOKEN_COOKIE);
+  if (!refreshToken) return null;
+  return Effect.runPromise(
     refreshSessionEffect({ refreshToken }).pipe(
-      Effect.map((tokens) => ({ ok: true as const, tokens })),
-      Effect.catchTag("SupabaseClientError", (_e: SupabaseClientError) =>
-        Effect.succeed({ ok: false as const })
-      )
+      Effect.catchTag("SupabaseClientError", (_e: SupabaseClientError) => Effect.succeed(null))
     )
   );
-  if (!result.ok) return false;
+}
 
-  const lifetime = accessTokenLifetimeFromJwt(result.tokens.accessToken);
+function keepRenewedSession<T extends NextResponse>(
+  response: T,
+  tokens: SupabaseAuthTokens | null
+): T {
+  if (!tokens) return response;
+  const lifetime = accessTokenLifetimeFromJwt(tokens.accessToken);
   const maxAgeSec = lifetime.ok
     ? lifetime.maxAgeSec
-    : Math.min(result.tokens.expiresIn ?? DEFAULT_ACCESS_MAX_AGE_SEC, DEFAULT_ACCESS_MAX_AGE_SEC);
-  applySessionCookies(response.cookies, result.tokens, { maxAgeSec });
-  return true;
+    : Math.min(tokens.expiresIn ?? DEFAULT_ACCESS_MAX_AGE_SEC, DEFAULT_ACCESS_MAX_AGE_SEC);
+  applySessionCookies(response.cookies, tokens, { maxAgeSec });
+  return response;
 }
 
 const HSTS_VALUE = "max-age=63072000; includeSubDomains; preload";
@@ -226,8 +249,10 @@ async function routeRequest(request: NextRequest): Promise<Response> {
       pathname.startsWith("/api/agent/") ||
       pathname.startsWith("/api/local/");
 
+    const renewed = needsCred ? await renewSession(request) : null;
+
     // k8s secret routes use CLAWQL_DASHBOARD_SYNC_TOKEN (checked in handler).
-    if (needsCred && !hasApiCredential(request)) {
+    if (needsCred && !renewed && !hasApiCredential(request)) {
       // Desktop / local: require the per-launch token. Managed: require cookie or Bearer.
       // Outside production, managed mock may still run — handlers decide.
       const isProd = process.env.NODE_ENV === "production";
@@ -239,8 +264,15 @@ async function routeRequest(request: NextRequest): Promise<Response> {
       }
     }
 
-    return NextResponse.next({ request: { headers: sanitizedRequestHeaders(request) } });
+    return keepRenewedSession(
+      NextResponse.next({ request: { headers: sanitizedRequestHeaders(request, renewed) } }),
+      renewed
+    );
   }
+
+  // Pages, and the console's own routes outside /api such as /session and /org/export.
+  const renewed =
+    isManagedConsole() && !isAuthPublicPath(pathname) ? await renewSession(request) : null;
 
   // Managed UI session gate (document navigations).
   const gate = managedUiSessionGate({
@@ -249,44 +281,35 @@ async function routeRequest(request: NextRequest): Promise<Response> {
     cookieHeader: request.headers.get("cookie"),
     search,
   });
-  if (gate.action === "redirect") {
-    // Access cookie missing/expired but refresh present → renew before bouncing to login.
-    if (
-      !cookieHeaderHasAccessToken(request.headers.get("cookie")) &&
-      readCookieValue(request.headers.get("cookie"), REFRESH_TOKEN_COOKIE)
-    ) {
-      const refreshed = nextWithAuthHeader(request);
-      const ok = await tryRefreshSessionCookies(request, refreshed);
-      if (ok) return refreshed;
-    }
+  if (gate.action === "redirect" && !renewed) {
     return NextResponse.redirect(new URL(gate.loginPath, request.nextUrl.origin));
   }
 
   if (pathname === "/audit" && request.method === "GET") {
     if (searchParams.has("format")) {
-      return nextWithAuthHeader(request);
+      return nextWithAuthHeader(request, renewed);
     }
 
     const accept = request.headers.get("accept") ?? "";
     if (accept.includes("application/json")) {
-      return nextWithAuthHeader(request);
+      return nextWithAuthHeader(request, renewed);
     }
 
     const dest = request.headers.get("sec-fetch-dest") ?? "";
     const wantsDocument = dest === "document" || accept.includes("text/html");
     if (!wantsDocument) {
-      return nextWithAuthHeader(request);
+      return nextWithAuthHeader(request, renewed);
     }
 
     const url = request.nextUrl.clone();
     url.pathname = "/console/audit";
     const rewritten = NextResponse.rewrite(url, {
-      request: { headers: sanitizedRequestHeaders(request) },
+      request: { headers: sanitizedRequestHeaders(request, renewed) },
     });
-    return withAuthPublicHeader(request, rewritten);
+    return keepRenewedSession(withAuthPublicHeader(request, rewritten), renewed);
   }
 
-  return nextWithAuthHeader(request);
+  return nextWithAuthHeader(request, renewed);
 }
 
 export const config = {

@@ -37,12 +37,7 @@ import {
   hashMandateChange,
   resolveMandateDecision,
 } from "./mandate-form.js";
-import {
-  MENTIONS_MAX_ITEMS,
-  demoMentionSources,
-  screenMentionContentAsData,
-  searchMentions,
-} from "./mentions.js";
+import { MENTIONS_MAX_ITEMS, screenMentionContentAsData, searchMentions } from "./mentions.js";
 import {
   APP_ONLY_VISIBILITY,
   consoleToolMeta,
@@ -134,7 +129,6 @@ describe("settings", () => {
 describe("mentions", () => {
   it("filters by readable and caps at 20", () => {
     const sources = [
-      ...demoMentionSources(),
       ...Array.from({ length: 30 }, (_, i) => ({
         uri: `clawql://vault/n${i}.md`,
         title: `Note ${i}`,
