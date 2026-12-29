@@ -7,7 +7,11 @@
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { IdentityStoreService, IssuedApiKeyStoreService } from "clawql-auth";
+import {
+  createIssuedApiKeyStore,
+  IdentityStoreService,
+  IssuedApiKeyStoreService,
+} from "clawql-auth";
 import {
   COMPANY_DATA_REGISTRY,
   COMPANY_DATA_REGISTRY_VERSION,
@@ -785,10 +789,11 @@ export function accountDeletionLiveLayer(): Layer.Layer<
 
       const revokeKeysForOrg = (
         orgId: string,
-        predicate: (subjectId: string) => boolean
+        predicate: (subjectId: string) => boolean,
+        store: Pick<typeof apiKeys, "listActive" | "revoke"> = apiKeys
       ): Effect.Effect<number, AccountDeletionError> =>
         Effect.gen(function* () {
-          const active = yield* apiKeys
+          const active = yield* store
             .listActive({ orgId })
             .pipe(
               Effect.mapError(
@@ -798,7 +803,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             );
           let keysRevoked = 0;
           for (const key of active.filter((k) => predicate(k.subjectId))) {
-            const revoked = yield* apiKeys.revoke(key.id).pipe(
+            const revoked = yield* store.revoke(key.id).pipe(
               Effect.mapError(
                 (cause) =>
                   new AccountDeletionError({
@@ -945,7 +950,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           );
         });
 
-      const runKeys = (job: AccountDeletionJob) =>
+      const runKeys = (job: AccountDeletionJob, env: NodeJS.ProcessEnv = process.env) =>
         Effect.gen(function* () {
           if (stepDone(job.steps.keys)) return job;
           let keysRevoked = 0;
@@ -962,12 +967,26 @@ export function accountDeletionLiveLayer(): Layer.Layer<
               )
             );
           }
-          // Left orgs (account scope): revoke only this user's keys.
+          // Left orgs (account scope): revoke only this user's keys. The console records
+          // the sign-in subject on a key, not the ClawQL user id.
+          const ownIds = tenantAliases(job.clawqlUserId, job.supabaseSubjects);
           for (const orgId of job.leaveOrgIds ?? []) {
-            keysRevoked += yield* revokeKeysForOrg(
+            const isOwn = (subjectId: string) => ownIds.includes(subjectId);
+            keysRevoked += yield* revokeKeysForOrg(orgId, isOwn);
+            // The hosted console keeps each company's keys in that company's own folder.
+            const companyHome = yield* resolveContainedOrgHomeEffect({
+              home: resolveClawqlHome(env),
               orgId,
-              (subjectId) => subjectId === job.clawqlUserId
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new AccountDeletionError({ reason: `failed to list keys for ${orgId}`, cause })
+              )
             );
+            const companyKeys = createIssuedApiKeyStore({
+              path: join(companyHome, "Auth", "api-keys.json"),
+            });
+            keysRevoked += yield* revokeKeysForOrg(orgId, isOwn, companyKeys);
           }
           const completedAt = yield* nowIsoEffect();
           return yield* persist(
@@ -1016,22 +1035,21 @@ export function accountDeletionLiveLayer(): Layer.Layer<
             );
             orgsDeleted += 1;
           }
+          const ownIds = tenantAliases(job.clawqlUserId, job.supabaseSubjects);
           for (const orgId of job.leaveOrgIds ?? []) {
-            yield* orgs
-              .removeMember({
-                orgId,
-                memberTenantId: job.clawqlUserId,
-                actorTenantId: job.clawqlUserId,
-              })
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new AccountDeletionError({
-                      reason: `failed to leave org ${orgId}`,
-                      cause,
-                    })
-                )
-              );
+            const leaveFailed = (cause: unknown) =>
+              new AccountDeletionError({ reason: `failed to leave org ${orgId}`, cause });
+            const org = yield* orgs.get(orgId).pipe(Effect.mapError(leaveFailed));
+            for (const member of org?.members ?? []) {
+              if (!ownIds.includes(member.memberTenantId) || member.status === "left") continue;
+              yield* orgs
+                .removeMember({
+                  orgId,
+                  memberTenantId: member.memberTenantId,
+                  actorTenantId: member.memberTenantId,
+                })
+                .pipe(Effect.mapError(leaveFailed));
+            }
             yield* identities.removeOrgId({ userId: job.clawqlUserId, orgId }).pipe(
               Effect.mapError(
                 (cause) =>
@@ -1424,7 +1442,7 @@ export function accountDeletionLiveLayer(): Layer.Layer<
           for (const step of ACCOUNT_DELETION_STEPS) {
             if (step === "runners") current = yield* runRunners(current, env);
             else if (step === "oauth") current = yield* runOAuth(current, env, fetchImpl);
-            else if (step === "keys") current = yield* runKeys(current);
+            else if (step === "keys") current = yield* runKeys(current, env);
             else if (step === "org") current = yield* runOrg(current);
             else if (step === "stripe") current = yield* runStripe(current);
             else if (step === "vault") current = yield* runVault(current, env);

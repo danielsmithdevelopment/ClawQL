@@ -21,6 +21,10 @@ function referenceIpv4BlockList(): BlockList {
   b.addSubnet("172.16.0.0", 12, "ipv4");
   b.addSubnet("192.168.0.0", 16, "ipv4");
   b.addSubnet("100.64.0.0", 10, "ipv4");
+  b.addSubnet("192.0.0.0", 24, "ipv4");
+  b.addSubnet("224.0.0.0", 4, "ipv4");
+  b.addSubnet("240.0.0.0", 4, "ipv4");
+  b.addAddress("168.63.129.16", "ipv4");
   return b;
 }
 
@@ -30,6 +34,9 @@ function referenceIpv6NativeBlockList(): BlockList {
   b.addSubnet("::", 128, "ipv6");
   b.addSubnet("fc00::", 7, "ipv6");
   b.addSubnet("fe80::", 10, "ipv6");
+  b.addSubnet("fec0::", 10, "ipv6");
+  b.addSubnet("ff00::", 8, "ipv6");
+  b.addSubnet("2001::", 32, "ipv6");
   return b;
 }
 

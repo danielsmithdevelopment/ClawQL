@@ -14,8 +14,13 @@ export type SpendCounterKey = {
   readonly dayKey: string;
 };
 
-function counterMapKey(k: SpendCounterKey): string {
-  return `${k.tenantId}|${k.agentId}|${k.sessionId}|${k.dayKey}`;
+function sessionMapKey(k: SpendCounterKey): string {
+  return JSON.stringify([k.tenantId, k.agentId, k.sessionId]);
+}
+
+/** The day cap belongs to the tenant's policy, so a new session does not start a new day. */
+function dayMapKey(k: SpendCounterKey): string {
+  return JSON.stringify([k.tenantId, k.dayKey]);
 }
 
 export function utcDayKey(now: Date = new Date()): string {
@@ -81,13 +86,20 @@ export function createMemoryOutboundSpendCounterLayer(): Layer.Layer<OutboundSpe
       const read = (key: SpendCounterKey) =>
         Effect.gen(function* () {
           const map = yield* Ref.get(store);
-          return map.get(counterMapKey(key)) ?? zeroCounters();
+          const session = map.get(sessionMapKey(key)) ?? zeroCounters();
+          const day = map.get(dayMapKey(key)) ?? zeroCounters();
+          return {
+            ...session,
+            dayReservedUsdc: day.dayReservedUsdc,
+            daySettledUsdc: day.daySettledUsdc,
+          };
         });
 
       const write = (key: SpendCounterKey, next: OutboundSpendCounters) =>
         Ref.update(store, (map) => {
           const copy = new Map(map);
-          copy.set(counterMapKey(key), next);
+          copy.set(sessionMapKey(key), next);
+          copy.set(dayMapKey(key), next);
           return copy;
         });
 

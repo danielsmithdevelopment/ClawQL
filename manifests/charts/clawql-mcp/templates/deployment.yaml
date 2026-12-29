@@ -608,6 +608,9 @@ spec:
                   key: {{ $gwNatsSecret.tokenKey | quote }}
             {{- end }}
             {{- end }}
+            {{- /* Without this, every visitor behind the proxy shares one OAuth rate limit. */}}
+            - name: CLAWQL_CLIENT_IP_SOURCE
+              value: {{ ($dashManaged.clientIpSource | default "cloudflare") | quote }}
             {{- /* The webhook limiter hashes client IPs before storing them; hosted startup refuses without this. */}}
             {{- $gwRateLimitHmacSecret := $dashManaged.rateLimitHmacSecretExistingSecret | default dict }}
             - name: CLAWQL_RATE_LIMIT_HMAC_SECRET

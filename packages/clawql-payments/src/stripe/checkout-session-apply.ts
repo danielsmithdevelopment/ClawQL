@@ -21,8 +21,11 @@ export async function retrieveStripeSubscription(
   if (!client) return null;
   try {
     return await client.subscriptions.retrieve(id);
-  } catch {
-    return null;
+  } catch (cause) {
+    if ((cause as { code?: unknown } | null)?.code === "resource_missing") return null;
+    // Answering "done" here would leave a paying company read-only, because Stripe would not
+    // send the event again.
+    throw cause;
   }
 }
 

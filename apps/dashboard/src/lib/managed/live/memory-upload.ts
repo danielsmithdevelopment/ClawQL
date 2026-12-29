@@ -43,7 +43,7 @@ import {
 import { Effect } from "effect";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 
-import { enforceOrgPlanResource, recordOrgPlanUsage, releaseOrgMemory } from "clawql-payments";
+import { enforceOrgPlanResource, releaseOrgMemory, reserveOrgDocument } from "clawql-payments";
 import {
   CONVERTER_CONTAINER_EXTENSIONS,
   DOCUMENT_UPLOAD_MAX_BYTES,
@@ -1662,6 +1662,14 @@ export const uploadManagedMemoryFileEffect = (
     });
 
     const ingestFn = input.ingestImpl ?? executeMemoryIngestCore;
+    // The check above only turns people away early. This one counts, because uploads that run
+    // together all pass a check that is not also a claim.
+    const releasePlanUse = yield* Effect.tryPromise({
+      try: () => reserveOrgDocument({ orgId, memoryMb: uploadMb, env }),
+      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    }).pipe(
+      Effect.catch((err) => cleanupOrphanedOriginalEffect.pipe(Effect.andThen(Effect.fail(err))))
+    );
     const saved = yield* Effect.gen(function* () {
       // Ensure org vault root exists before clawql-memory takes the write lock
       // (open(lock, "wx") fails with ENOENT and would otherwise look like lock contention).
@@ -1781,18 +1789,16 @@ export const uploadManagedMemoryFileEffect = (
 
       return { actor, notePath, upload };
     }).pipe(
-      Effect.catch((err) => cleanupOrphanedOriginalEffect.pipe(Effect.andThen(Effect.fail(err))))
+      Effect.catch((err) =>
+        Effect.promise(() =>
+          releasePlanUse().catch((cause: unknown) =>
+            console.warn("[memory-upload] could not give back plan use", cause)
+          )
+        ).pipe(Effect.andThen(cleanupOrphanedOriginalEffect), Effect.andThen(Effect.fail(err)))
+      )
     );
 
     const { actor, notePath, upload } = saved;
-
-    yield* Effect.tryPromise({
-      try: async () => {
-        await recordOrgPlanUsage({ orgId, resource: "documents", amount: 1, env });
-        await recordOrgPlanUsage({ orgId, resource: "memory_mb", amount: uploadMb, env });
-      },
-      catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-    });
 
     const noteId = yield* Effect.tryPromise({
       try: () => opaqueNoteIdForVaultPath({ vault, path: notePath }),
