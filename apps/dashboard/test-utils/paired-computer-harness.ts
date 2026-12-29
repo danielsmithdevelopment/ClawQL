@@ -177,7 +177,7 @@ export async function startPairedConsole(input: {
     orgId: input.orgId,
     userId: "user-owner",
     email: "owner@example.test",
-    orgRole: input.ownerRole === "Admin" ? "manager" : "member",
+    orgRole: input.ownerRole === "Admin" ? "billing_admin" : "member",
   });
   stub.users.set(ownerToken, {
     id: "user-owner",
