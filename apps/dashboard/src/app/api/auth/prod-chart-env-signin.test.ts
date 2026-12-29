@@ -167,6 +167,8 @@ describe("production Helm chart rendered env -> startup + sign-in", () => {
         "--set",
         "dashboard.managed.connectionSecretsKeyExistingSecret.name=prod-console-secrets",
         "--set",
+        "dashboard.managed.mcpOAuthSigningSecretExistingSecret.name=prod-console-secrets",
+        "--set",
         "dashboard.managed.natsExistingSecret.name=prod-console-secrets",
         "--set",
         "wormPostgresUrlExistingSecret.name=prod-console-secrets",
@@ -183,6 +185,7 @@ describe("production Helm chart rendered env -> startup + sign-in", () => {
       supabaseServiceRoleKey: "prod-stub-service-role-key",
       rateLimitHmacSecret: "prod-rendered-hmac-secret-9f8e7d6c5b4a39281706f5e4d3c2b1a0",
       connectionSecretsKey: "c".repeat(64),
+      mcpOAuthSigningSecret: "prod-rendered-signing-secret-1a2b3c4d5e6f708192a3b4c5d6e7f809",
       natsUser: "clawql-console",
       natsPass: "nats-prod-pass",
       wormPostgresUrl: "postgresql://worm:pw@pg.internal:5432/clawql",
@@ -206,6 +209,7 @@ describe("production Helm chart rendered env -> startup + sign-in", () => {
       secretRefs.some((r) => r.envName === "CLAWQL_RATE_LIMIT_HMAC_SECRET")
     ).toBe(true);
     expect(renderedEnv.CLAWQL_CONNECTION_SECRETS_KEY).toBe(secretFixtureByKey.connectionSecretsKey);
+    expect(renderedEnv.CLAWQL_MCP_OAUTH_SIGNING_SECRET).toBe(secretFixtureByKey.mcpOAuthSigningSecret);
     expect(renderedEnv.CLAWQL_RATE_LIMIT_HMAC_SECRET).not.toBe(
       renderedEnv.CLAWQL_CONNECTION_SECRETS_KEY
     );

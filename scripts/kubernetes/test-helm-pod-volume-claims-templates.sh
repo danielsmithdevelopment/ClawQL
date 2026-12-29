@@ -27,7 +27,7 @@ FILLED=(
   --set wormPostgresUrlExistingSecret.name=hosted
 )
 for secret in pendingDatabaseUrl stateDatabaseUrl stateSystemDatabaseUrl supabaseAnonKey \
-  supabaseServiceRoleKey rateLimitHmacSecret connectionSecretsKey nats; do
+  supabaseServiceRoleKey rateLimitHmacSecret connectionSecretsKey mcpOAuthSigningSecret nats; do
   FILLED+=(--set "dashboard.managed.${secret}ExistingSecret.name=hosted")
 done
 
