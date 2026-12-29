@@ -14,6 +14,7 @@ import {
   setManagedMemoryUploadLocalOnlyEffect,
   uploadManagedMemoryFileEffect,
 } from "@/lib/managed/live/memory-upload";
+import { documentUploadRefusalMessage } from "@/lib/managed/document-upload-types";
 import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
 import { requireManagedOrgSession } from "@/lib/api-auth";
@@ -110,7 +111,12 @@ export async function POST(req: Request) {
     // Prefer early 413 from Content-Length before buffering the full body.
     if (isContentLengthOverUploadCap(req.headers.get("content-length"), maxBytes)) {
       return NextResponse.json(
-        { error: "file_too_large", maxBytes, code: "content_length_exceeded" },
+        {
+          error: "file_too_large",
+          message: documentUploadRefusalMessage("file_too_large", maxBytes),
+          maxBytes,
+          code: "content_length_exceeded",
+        },
         { status: 413 }
       );
     }
@@ -123,7 +129,14 @@ export async function POST(req: Request) {
       const visibilityRaw = String(form.get("visibility") ?? "org").trim();
       const visibility = visibilityRaw === "private" ? "private" : "org";
       if (file.size > maxBytes) {
-        return NextResponse.json({ error: "file_too_large", maxBytes }, { status: 413 });
+        return NextResponse.json(
+          {
+            error: "file_too_large",
+            message: documentUploadRefusalMessage("file_too_large", maxBytes),
+            maxBytes,
+          },
+          { status: 413 }
+        );
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
       const result = await Effect.runPromise(
@@ -144,7 +157,10 @@ export async function POST(req: Request) {
           : msg === "type_not_allowed" || msg === "empty_file" || msg === "empty_content"
             ? 400
             : 400;
-      return NextResponse.json({ error: msg }, { status });
+      return NextResponse.json(
+        { error: msg, message: documentUploadRefusalMessage(msg, maxBytes) },
+        { status }
+      );
     }
   }
 

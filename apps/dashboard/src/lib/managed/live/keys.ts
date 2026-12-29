@@ -3,6 +3,10 @@ import { createIssuedApiKeyStore } from "clawql-auth";
 import { Effect } from "effect";
 
 import type { ApiKeyItem } from "@/lib/managed/fixtures";
+import {
+  appendManagedAuditRuntimeEffect,
+  appendManagedAuditRuntimeStrictEffect,
+} from "@/lib/managed/live/impersonation";
 import { API_KEYS } from "@/lib/managed/fixtures";
 import {
   managedOrgId,
@@ -101,6 +105,8 @@ export const issueManagedKeyEffect = (input: {
   readonly scope?: string[];
   readonly expiresAt?: string;
   readonly aiProvider?: string;
+  /** Who made the key, for the audit log. */
+  readonly actor?: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<
   { readonly key: ApiKeyItem; readonly secret: string; readonly source: "live" },
@@ -128,6 +134,19 @@ export const issueManagedKeyEffect = (input: {
       }))
     );
     const store = createIssuedApiKeyStore({ path, env });
+    if (orgId) {
+      // No key without a record of who made it.
+      yield* appendManagedAuditRuntimeStrictEffect(
+        {
+          orgId,
+          actor: input.actor?.trim() || input.subjectId,
+          action: "key.issue",
+          outcome: `Created key ${input.name}`,
+          tone: "ok",
+        },
+        env
+      ).pipe(Effect.mapError((e) => ({ _tag: "ManagedKeysError" as const, reason: e.message })));
+    }
     const result = yield* store
       .issue({
         subjectId: input.subjectId,
@@ -157,6 +176,8 @@ export const revokeManagedKeyEffect = (input: {
   readonly keyId: string;
   /** Trusted org from session/env — required so revoke cannot cross tenants (IDOR). */
   readonly orgId: string;
+  /** Who revoked the key, for the audit log. */
+  readonly actor?: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<
   { readonly ok: true; readonly keyId: string },
@@ -213,6 +234,17 @@ export const revokeManagedKeyEffect = (input: {
         reason: `Unknown key: ${input.keyId}`,
       });
     }
+    // After the fact, and never a reason to keep a key alive: revoking must work with the log down.
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: trusted,
+        actor: input.actor?.trim() || "Console",
+        action: "key.revoke",
+        outcome: `Revoked key ${existing.label || existing.id}`,
+        tone: "warn",
+      },
+      env
+    );
     return { ok: true as const, keyId: input.keyId };
   });
 
@@ -270,9 +302,6 @@ export const setManagedKeyAiProviderEffect = (input: {
         });
       }
     }
-    const { appendManagedAuditRuntimeStrictEffect } = yield* Effect.promise(
-      () => import("@/lib/managed/live/impersonation")
-    );
     yield* appendManagedAuditRuntimeStrictEffect(
       {
         orgId: trusted,

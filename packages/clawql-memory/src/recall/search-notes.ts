@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import {
   DOCUMENT_AI_PROVIDER_UNSET_MESSAGE,
-  DOCUMENT_LOCAL_ONLY_MESSAGE,
+  documentWithheldMessage,
   decideDocumentRelease,
   destinationFromAiProvider,
   getMcpRequestContext,
@@ -109,9 +109,7 @@ export async function searchVaultNotesForMcp(input: {
     withheld,
     withheldReason: aiProviderUnset
       ? DOCUMENT_AI_PROVIDER_UNSET_MESSAGE
-      : lastReason === "local_only"
-        ? DOCUMENT_LOCAL_ONLY_MESSAGE
-        : `Documents were withheld (${lastReason}).`,
+      : documentWithheldMessage(lastReason),
     ...(aiProviderUnset ? { withheldSetting: "aiProvider" } : {}),
   };
 }

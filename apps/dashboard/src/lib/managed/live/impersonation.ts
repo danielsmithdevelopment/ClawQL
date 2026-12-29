@@ -274,15 +274,18 @@ const pushAuditEffect = (
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
+    // Copy now. `process.env` can change while the audit key is read, and a path
+    // resolved under one home must not be written after the home has moved.
+    const storeEnv = { ...env };
     const orgKey = entry.orgId.trim();
     if (!orgKey) return;
     const storePath = yield* resolveImpersonationStorePathOrNullEffect({
       orgId: orgKey,
       segments: MANAGED_AUDIT_RUNTIME_SEGMENTS,
-      env,
+      env: storeEnv,
     });
-    if (storePath && canUsePostgresStore(storePath, env)) {
-      const auditKey = yield* getOrCreateOrgAuditKeyEffect(orgKey, env).pipe(
+    if (storePath && canUsePostgresStore(storePath, storeEnv)) {
+      const auditKey = yield* getOrCreateOrgAuditKeyEffect(orgKey, storeEnv).pipe(
         Effect.catch(() => Effect.succeed(null as Buffer | null))
       );
       if (!auditKey) return;
@@ -316,7 +319,7 @@ const pushAuditEffect = (
               const cur = Array.isArray(current?.entries) ? current.entries : [];
               return { entries: [encryptedRecord, ...cur].slice(0, 200) };
             },
-            env
+            storeEnv
           ).then(() => undefined),
         catch: (err) => (err instanceof Error ? err : new Error(String(err))),
       }).pipe(
@@ -535,7 +538,9 @@ export const listDurableImpersonationAuditEffect = (input: {
     }).pipe(Effect.orElseSucceed(() => [] as DurableImpersonationAuditRecord[]));
 
     const hasEncrypted = rawRows.some(
-      (r) => r.cryptoVersion === AUDIT_CRYPTO_VERSION && isEncryptedAuditDetailsEnvelope(r.encryptedDetails)
+      (r) =>
+        r.cryptoVersion === AUDIT_CRYPTO_VERSION &&
+        isEncryptedAuditDetailsEnvelope(r.encryptedDetails)
     );
     const key = hasEncrypted
       ? yield* readOrgAuditKeyEffect(orgId, env).pipe(

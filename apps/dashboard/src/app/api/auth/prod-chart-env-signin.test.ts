@@ -264,10 +264,10 @@ describe("production Helm chart rendered env -> startup + sign-in", () => {
           { status: 400, headers: { "content-type": "application/json" } }
         );
       }
-      if (u === "https://prod-stub.supabase.test/auth/v1/otp") {
+      if (u.startsWith("https://prod-stub.supabase.test/auth/v1/otp?redirect_to=")) {
         return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
       }
-      if (u === "https://prod-stub.supabase.test/auth/v1/recover") {
+      if (u.startsWith("https://prod-stub.supabase.test/auth/v1/recover?redirect_to=")) {
         return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
       }
       if (u === "https://prod-stub.supabase.test/auth/v1/user") {

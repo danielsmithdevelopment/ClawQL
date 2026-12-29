@@ -1,3 +1,4 @@
+import { getOrg, resolveOrgSeatLimit } from "clawql-payments";
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
 
@@ -37,7 +38,17 @@ function mapTeamMutationError(msg: string): { error: string; status: number } {
   if (msg.includes("Unknown member") || msg.includes("member_required")) {
     return { error: "member_not_found", status: 400 };
   }
+  if (msg.includes("private_items_choice_required")) {
+    return { error: "private_items_choice_required", status: 409 };
+  }
+  if (msg.includes("transfer_target")) return { error: "transfer_target_invalid", status: 400 };
   return { error: "team_mutation_failed", status: 400 };
+}
+
+async function seatLimitMessage(orgId: string): Promise<string> {
+  const org = await getOrg(orgId).catch(() => undefined);
+  const seats = org ? `All ${resolveOrgSeatLimit(org)} seats` : "All seats";
+  return `${seats} on your plan are taken, counting invites that are still open. Upgrade your plan to invite more people.`;
 }
 
 export async function GET(req: Request) {
@@ -238,6 +249,7 @@ export async function POST(req: Request) {
           : reason === "email_send_failed"
             ? 502
             : 400;
-    return NextResponse.json({ error: reason, detail: msg }, { status });
+    const detail = reason === "seat_limit" ? await seatLimitMessage(auth.session.orgId) : msg;
+    return NextResponse.json({ error: reason, detail }, { status });
   }
 }

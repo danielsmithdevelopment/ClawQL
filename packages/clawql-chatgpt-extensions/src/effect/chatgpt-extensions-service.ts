@@ -31,12 +31,7 @@ import {
   resolveMandateDecision,
   type MandateChange,
 } from "../mandate-form.js";
-import {
-  demoMentionSources,
-  loadVaultMentionSources,
-  searchMentions,
-  type MentionItem,
-} from "../mentions.js";
+import { loadVaultMentionSources, searchMentions, type MentionItem } from "../mentions.js";
 import {
   defaultUserSettings,
   settingsReadPayload,
@@ -101,10 +96,9 @@ export const ChatgptExtensionsServiceLive = Layer.succeed(
     detectSupport: (caps) => Effect.sync(() => detectChatgptFeatureSupport(caps)),
     shouldExposeUi: (support) => Effect.sync(() => shouldExposeUiTools(support)),
     searchMentions: (query, env) =>
-      Effect.sync(() => {
-        const sources = [...loadVaultMentionSources(env), ...demoMentionSources()];
-        return searchMentions(query, sources);
-      }),
+      Effect.promise(() => loadVaultMentionSources(env)).pipe(
+        Effect.map((sources) => searchMentions(query, sources))
+      ),
     readSettings: (userId) => Effect.sync(() => settingsReadPayload(userId)),
     updateSettings: (userId, set) => Effect.sync(() => updateUserSettings(userId, set)),
     buildMandateForm: (change) =>

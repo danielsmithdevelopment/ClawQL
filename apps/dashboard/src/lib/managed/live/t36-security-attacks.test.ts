@@ -281,19 +281,19 @@ describe("T36 — Security Attack Review (all 6 surfaces)", () => {
       orgId: ORG_A,
       userId: "user-a-admin",
       email: "admin-a@alpha.example",
-      role: "billing_admin",
+      orgRole: "billing_admin",
     });
     await ensureInternalWireMember({
       orgId: ORG_A,
       userId: "user-a-member",
       email: "member-a@alpha.example",
-      role: "member",
+      orgRole: "member",
     });
     await ensureInternalWireMember({
       orgId: ORG_B,
       userId: "user-b-admin",
       email: "admin-b@beta.example",
-      role: "billing_admin",
+      orgRole: "billing_admin",
     });
   });
 

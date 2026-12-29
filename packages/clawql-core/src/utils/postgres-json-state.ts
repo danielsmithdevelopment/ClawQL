@@ -3568,6 +3568,27 @@ export async function listPostgresDocumentJobs(input: {
   );
 }
 
+/** Every document job row, including a payload that is no longer a usable job. */
+export async function listPostgresDocumentJobRecords(input: {
+  readonly orgId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Promise<{ readonly jobId: string; readonly payload: unknown }[]> {
+  const env = input.env ?? process.env;
+  const home = resolveStateNamespace(env);
+  return runStatePromise(() =>
+    withRoleTransaction(env, input.orgId, async (client) => {
+      const res = await client.query<{ job_id: string; payload: unknown }>(
+        `SELECT job_id, payload
+         FROM ${CLAWQL_DOCUMENT_JOBS_TABLE}
+         WHERE home = $1 AND org_id = $2
+         ORDER BY created_at DESC, job_id DESC`,
+        [home, input.orgId]
+      );
+      return res.rows.map((row) => ({ jobId: row.job_id, payload: row.payload }));
+    })
+  );
+}
+
 export async function getPostgresDocumentJob(input: {
   readonly orgId: string;
   readonly jobId: string;

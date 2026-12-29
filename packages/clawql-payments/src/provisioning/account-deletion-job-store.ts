@@ -258,6 +258,8 @@ export class AccountDeletionJobStoreService extends Context.Service<
         readonly orgId?: string;
       }
     ) => Effect.Effect<AccountDeletionJob | undefined, AccountDeletionJobStoreError>;
+    /** True once a job that deleted this org has finished. An unfinished job can still resume. */
+    readonly wasOrgDeleted: (orgId: string) => Effect.Effect<boolean, AccountDeletionJobStoreError>;
     readonly create: (
       job: AccountDeletionJob
     ) => Effect.Effect<AccountDeletionJob, AccountDeletionJobStoreError>;
@@ -331,6 +333,16 @@ export function createAccountDeletionJobStoreLayer(
               }
               return true;
             })
+          )
+        ),
+      wasOrgDeleted: (orgId) =>
+        load().pipe(
+          Effect.map((file) =>
+            file.jobs.some(
+              (j) =>
+                j.status === "completed" &&
+                j.orgIds.some((id) => id.toLowerCase() === orgId.trim().toLowerCase())
+            )
           )
         ),
       create: (job) => {

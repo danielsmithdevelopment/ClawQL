@@ -17,6 +17,16 @@ export type CheckoutSessionIdentity = {
   readonly user: ClawqlUserRecord;
 };
 
+/** Tagged errors keep their text in `reason` and have an empty `message`. Callers read `message`. */
+const identityError = (cause: unknown): Error => {
+  const reason =
+    cause && typeof cause === "object" && "reason" in cause ? String(cause.reason).trim() : "";
+  if (reason) return new Error(reason, { cause });
+  return cause instanceof Error && cause.message
+    ? cause
+    : new Error("session verification failed", { cause });
+};
+
 export const supabaseSelfServeCheckoutEnabledEffect = (
   env: NodeJS.ProcessEnv
 ): Effect.Effect<boolean> => Effect.sync(() => supabasePluginEnabled(env));
@@ -36,17 +46,7 @@ export const resolveCheckoutSessionIdentityEffect = (
       email: claims.email ?? ownerEmail,
     });
     return { claims, user };
-  }).pipe(
-    Effect.mapError((cause) =>
-      cause instanceof Error
-        ? cause
-        : new Error(
-            cause && typeof cause === "object" && "reason" in cause
-              ? String((cause as { reason: string }).reason)
-              : "session verification failed"
-          )
-    )
-  );
+  }).pipe(Effect.mapError(identityError));
 
 export const resolveExistingSessionIdentityEffect = (
   accessToken: string,
@@ -66,17 +66,7 @@ export const resolveExistingSessionIdentityEffect = (
       }));
     yield* auth.assertRecentAuthentication(claims, { env });
     return { claims, user };
-  }).pipe(
-    Effect.mapError((cause) =>
-      cause instanceof Error
-        ? cause
-        : new Error(
-            cause && typeof cause === "object" && "reason" in cause
-              ? String((cause as { reason: string }).reason)
-              : "session verification failed"
-          )
-    )
-  );
+  }).pipe(Effect.mapError(identityError));
 
 export const checkoutIdentityLayer = (
   env: NodeJS.ProcessEnv

@@ -99,7 +99,7 @@ describe("supabase-client", () => {
       })
     );
     expect(globalThis.fetch).toHaveBeenCalledWith(
-      "https://proj.supabase.co/auth/v1/otp",
+      "https://proj.supabase.co/auth/v1/otp?redirect_to=https%3A%2F%2Fcloud.example%2Fauth%2Fcallback",
       expect.objectContaining({ method: "POST" })
     );
   });

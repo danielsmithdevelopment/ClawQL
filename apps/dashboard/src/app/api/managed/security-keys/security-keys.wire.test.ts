@@ -66,7 +66,7 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
 
   async function seedApproverKeys(
     count: number,
-    opts?: { orgId?: string; userId?: string },
+    opts?: { orgId?: string; userId?: string }
   ): Promise<string[]> {
     const userId = opts?.userId ?? "user-enroll";
     const orgId = opts?.orgId ?? "org_wire_a";
@@ -85,8 +85,8 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
             canApprove: true,
             orgId,
           },
-          process.env,
-        ),
+          process.env
+        )
       );
     }
     return ids;
@@ -155,7 +155,7 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
         method: "POST",
         body: JSON.stringify({ action: "revoke_challenge", credentialId: ids[0] }),
         host: "127.0.0.1:3040",
-      }),
+      })
     );
     expect(res.status).toBe(403);
     const body = (await res.json()) as { error?: string; explanation?: string };
@@ -180,7 +180,7 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
         method: "POST",
         body: JSON.stringify({ action: "revoke_challenge", credentialId: ids[0] }),
         host: "127.0.0.1:3040",
-      }),
+      })
     );
     expect(challengeRes.status).toBe(200);
     const challengeBody = (await challengeRes.json()) as {
@@ -195,7 +195,7 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
         method: "POST",
         body: JSON.stringify({ action: "revoke_verify", credentialId: ids[0] }),
         host: "127.0.0.1:3040",
-      }),
+      })
     );
     expect(verifyRes.status).toBe(200);
     const verifyBody = (await verifyRes.json()) as {
@@ -218,8 +218,8 @@ describe("D6b security-keys wire (DB6–DB7)", () => {
         (e) =>
           e.action === "passkey.revoke" &&
           /Revoked passkey/i.test(e.outcome) &&
-          e.actor === "approver@example.com",
-      ),
+          e.actor === "approver@example.com"
+      )
     ).toBe(true);
   });
 });

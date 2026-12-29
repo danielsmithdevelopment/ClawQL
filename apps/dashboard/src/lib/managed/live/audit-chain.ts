@@ -122,9 +122,7 @@ export type ManagedAuditChainLegacyRecord = {
   readonly hash: string;
 };
 
-export type ManagedAuditChainRawRecord =
-  | SealedEncryptedAuditRecord
-  | ManagedAuditChainLegacyRecord;
+export type ManagedAuditChainRawRecord = SealedEncryptedAuditRecord | ManagedAuditChainLegacyRecord;
 
 export type ManagedAuditChainRecord = {
   readonly id: string;
@@ -166,6 +164,8 @@ export type ManagedAuditChainStatus = {
   readonly latestRoot: string | null;
   readonly detail?: string;
   readonly failedAtSeq?: number;
+  /** The first entry that no longer matches the chain. */
+  readonly failedEntryId?: string;
 };
 
 export const CRYPTO_SHREDDED_ACTOR_PLACEHOLDER = "[Unavailable — key destroyed]";
@@ -502,6 +502,14 @@ export const readManagedAuditChainTipEffect = (input: {
     catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
   });
 
+/** A stored entry that is no longer a sealed record. Someone or something changed it. */
+class DamagedAuditEntryError extends Error {
+  constructor(readonly position: number) {
+    super(`Entry number ${position} is damaged and cannot be read`);
+    this.name = "DamagedAuditEntryError";
+  }
+}
+
 /**
  * Load raw durable audit chain records (encrypted `v1` records stay encrypted;
  * legacy plain records stay plain). Used by hash-chain verification and export.
@@ -521,9 +529,7 @@ export const loadRawManagedAuditChainRecordsEffect = (input: {
       const out: ManagedAuditChainRawRecord[] = [];
       for (const parsed of rows) {
         if (!isSealedRecord(parsed)) {
-          return yield* Effect.fail(
-            new Error(`corrupt audit-chain record (missing seal fields): ${orgId}`)
-          );
+          return yield* Effect.fail(new DamagedAuditEntryError(out.length + 1));
         }
         out.push(parsed);
       }
@@ -548,11 +554,12 @@ export const loadRawManagedAuditChainRecordsEffect = (input: {
     for (const line of raw.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      const parsed = JSON.parse(trimmed) as ManagedAuditChainRawRecord;
+      const parsed = yield* Effect.try({
+        try: () => JSON.parse(trimmed) as unknown,
+        catch: () => new DamagedAuditEntryError(out.length + 1),
+      });
       if (!isSealedRecord(parsed)) {
-        return yield* Effect.fail(
-          new Error(`corrupt audit-chain line (missing seal fields): ${path}`)
-        );
+        return yield* Effect.fail(new DamagedAuditEntryError(out.length + 1));
       }
       out.push(parsed);
     }
@@ -852,9 +859,21 @@ export const verifyManagedAuditChainEffect = (input: {
         Effect.succeed({
           ok: false as const,
           detail: readableErrorText(err, "Could not read audit chain"),
+          damagedAt: err instanceof DamagedAuditEntryError ? err.position : undefined,
         })
       )
     );
+    if (!loaded.ok && loaded.damagedAt !== undefined) {
+      recordAuditChainCheckMetric({ ok: false, entries: loaded.damagedAt });
+      return {
+        status: "failed" as const,
+        verifiedAt,
+        entries: loaded.damagedAt,
+        latestRoot: null,
+        detail: loaded.detail,
+        failedAtSeq: loaded.damagedAt,
+      };
+    }
     if (!loaded.ok) {
       return {
         status: "unverified" as const,
@@ -879,13 +898,16 @@ export const verifyManagedAuditChainEffect = (input: {
     }
     recordAuditChainCheckMetric({ ok: false, entries: result.records });
     const issue = result.issues[0];
+    const entryId = loaded.records.find((record) => record.seq === issue?.seq)?.id;
+    const reason = issue?.reason ?? "Hash chain verification failed";
     return {
       status: "failed" as const,
       verifiedAt,
       entries: result.records,
       latestRoot: shortRoot(result.head_hash),
-      detail: issue?.reason ?? "Hash chain verification failed",
+      detail: entryId ? `entry ${entryId}: ${reason}` : reason,
       failedAtSeq: issue?.seq,
+      failedEntryId: entryId,
     };
   });
 
