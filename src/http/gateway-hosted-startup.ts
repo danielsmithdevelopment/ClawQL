@@ -4,6 +4,8 @@
  * Fail closed before accepting traffic when:
  *   - `CLAWQL_MANAGED_MULTI_TENANT=1` and `CLAWQL_ERASURE_TOMBSTONES_PATH` is
  *     missing or resolves inside `CLAWQL_HOME`.
+ *   - `CLAWQL_MANAGED_MULTI_TENANT=1` and `CLAWQL_RATE_LIMIT_HMAC_SECRET` is
+ *     missing, too short, or a placeholder (webhook limiter keys hash client IPs).
  *   - `CLAWQL_MANAGED_MULTI_TENANT=1` and non-tenant-isolated Postgres tables
  *     (`CLAWQL_VECTOR_BACKEND=postgres`, `CLAWQL_MEMORY_PG_URL`,
  *     `CLAWQL_VECTOR_DATABASE_URL`, Ouroboros, Postgres inference store, or
@@ -20,6 +22,7 @@
 
 import {
   assertOutOfBandErasureTombstonesPathEffect,
+  resolveRateLimitHmacSecret,
   verifyBackupBucketLockEffect,
 } from "clawql-core";
 import { Data, Effect } from "effect";
@@ -83,6 +86,16 @@ export function assertGatewayHostedStartupEffect(
             })
         )
       );
+
+      yield* Effect.try({
+        try: () => resolveRateLimitHmacSecret(env),
+        catch: (cause) =>
+          new GatewayHostedStartupError({
+            setting: "CLAWQL_RATE_LIMIT_HMAC_SECRET",
+            reason: `${cause instanceof Error ? cause.message : String(cause)}. Refusing to start.`,
+            cause,
+          }),
+      });
 
       if (isPostgresBackend(env.CLAWQL_VECTOR_BACKEND)) {
         return yield* Effect.fail(

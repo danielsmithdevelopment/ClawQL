@@ -14,6 +14,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // Hosted mode refuses to rate limit without this secret. Tests for the missing case unset it.
+    env: { CLAWQL_RATE_LIMIT_HMAC_SECRET: "vitest-rate-limit-hmac-secret-0123456789abcdef" },
     include: ["src/**/*.wire.test.ts"],
     pool: "forks",
   },

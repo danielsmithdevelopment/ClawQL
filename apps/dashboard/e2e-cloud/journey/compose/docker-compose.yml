@@ -51,6 +51,50 @@ services:
       timeout: 3s
       retries: 12
 
+  # Real local Supabase Auth (GoTrue) backed by the journey Postgres `auth` schema.
+  # Zero auth mocks; issues real HS256 JWTs and serves real /auth/v1/* endpoints.
+  gotrue:
+    image: supabase/gotrue:v2.164.0
+    container_name: clawql-journey-gotrue
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GOTRUE_API_HOST: "0.0.0.0"
+      GOTRUE_API_PORT: "9999"
+      API_EXTERNAL_URL: "http://supabase-auth:9999"
+      GOTRUE_DB_DRIVER: "postgres"
+      GOTRUE_DB_DATABASE_URL: "postgres://supabase_auth_admin:supabase_auth_admin_pw@postgres:5432/clawql_journey?search_path=auth"
+      GOTRUE_SITE_URL: "${CLAWQL_JOURNEY_CONSOLE_URL:-http://127.0.0.1:23040}"
+      GOTRUE_URI_ALLOW_LIST: "http://127.0.0.1:23040/*,http://127.0.0.1:23042/*"
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_JWT_ADMIN_ROLES: "service_role"
+      GOTRUE_JWT_AUD: "authenticated"
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: "authenticated"
+      GOTRUE_JWT_ISSUER: "http://supabase-auth:9999/auth/v1"
+      GOTRUE_JWT_EXP: "3600"
+      GOTRUE_JWT_SECRET: "${GOTRUE_JWT_SECRET:-}"
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_MAILER_AUTOCONFIRM: "true"
+      GOTRUE_LOG_LEVEL: "warn"
+
+  # Path-prefix reverse proxy exposing GoTrue at /auth/v1/* (matching hosted Supabase Kong).
+  supabase-auth:
+    image: caddy:2.10-alpine
+    container_name: clawql-journey-supabase-auth
+    depends_on:
+      gotrue:
+        condition: service_started
+    ports:
+      - "29999:9999"
+    volumes:
+      - ./Caddyfile.supabase-auth:/etc/caddy/Caddyfile:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9999/auth/v1/health >/dev/null || exit 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   model:
     image: node:22-alpine
     container_name: clawql-journey-model
@@ -136,15 +180,18 @@ services:
     environment:
       DOCLING_SERVE_MAX_FILE_SIZE: "52428800"
       DOCLING_SERVE_MAX_NUM_PAGES: "500"
-      DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "120"
+      DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "180"
       DOCLING_SERVE_ENABLE_REMOTE_SERVICES: "false"
       DOCLING_SERVE_OPTIONS_CACHE_SIZE: "1"
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
     networks:
       - docling_isolated
 
   gateway:
     image: ${CLAWQL_JOURNEY_GATEWAY_IMAGE:-clawql-mcp:journey}
     container_name: clawql-journey-gateway
+    user: "1000:1000"
     depends_on:
       postgres:
         condition: service_healthy
@@ -165,9 +212,10 @@ services:
       CLAWQL_API_KEY: journey-gateway-root-key
       CLAWQL_CONSOLE_SURFACE: managed
       CLAWQL_MANAGED_MULTI_TENANT: "1"
+      CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
-      CLAWQL_STATE_HOME: journey-shared-home
+      CLAWQL_STATE_HOME: /data/clawql
       CLAWQL_CONNECTION_SECRETS_KEY: ${CLAWQL_CONNECTION_SECRETS_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
       CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
       CLAWQL_STATE_DATABASE_URL: postgresql://clawql_state_app:clawql_state_app_pw@postgres:5432/clawql_journey
@@ -181,16 +229,20 @@ services:
       CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
       CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
       CLAWQL_GITHUB_API_URL: http://github:8083
+      CLAWQL_GITHUB_HOST: github.journey.local
 
   console:
     image: ${CLAWQL_JOURNEY_CONSOLE_IMAGE:-clawql-dashboard:journey}
     container_name: clawql-journey-console
+    user: "1000:1000"
     depends_on:
       postgres:
         condition: service_healthy
       nats:
         condition: service_healthy
       vault:
+        condition: service_healthy
+      supabase-auth:
         condition: service_healthy
       gateway:
         condition: service_started
@@ -208,11 +260,12 @@ services:
       CLAWQL_CONSOLE_SURFACE: managed
       CLAWQL_MANAGED_MULTI_TENANT: "1"
       CLAWQL_CONSOLE_ORIGIN: ${CLAWQL_JOURNEY_CONSOLE_URL:-http://127.0.0.1:23040}
+      CLAWQL_DASHBOARD_ALLOWED_HOSTS: "127.0.0.1,localhost,console-tls,console-tls-ha,console,console-2,console-v2,caddy-lb"
       CLAWQL_PASSKEY_RP_ID: ${CLAWQL_PASSKEY_RP_ID:-localhost}
       CLAWQL_RATE_LIMIT_HMAC_SECRET: ${CLAWQL_RATE_LIMIT_HMAC_SECRET:-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a39281706f5e4d3c2b1a0}
       CLAWQL_CLIENT_IP_SOURCE: none
       CLAWQL_HOME: /data/clawql
-      CLAWQL_STATE_HOME: journey-shared-home
+      CLAWQL_STATE_HOME: /data/clawql
       CLAWQL_CONNECTION_SECRETS_KEY: ${CLAWQL_CONNECTION_SECRETS_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
       CLAWQL_ERASURE_TOMBSTONES_PATH: /tmp/clawql-journey-erasure-tombstones.json
       CLAWQL_MANAGED_GATEWAY_URL: http://gateway:8080
@@ -228,9 +281,15 @@ services:
       CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
       CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
       CLAWQL_GITHUB_API_URL: http://github:8083
+      CLAWQL_GITHUB_HOST: github.journey.local
       DOCLING_BASE_URL: ${DOCLING_BASE_URL:-}
-      NEXT_PUBLIC_SUPABASE_URL: ${NEXT_PUBLIC_SUPABASE_URL:-}
+      NEXT_PUBLIC_SUPABASE_URL: ${CLAWQL_JOURNEY_CONTAINER_SUPABASE_URL:-http://supabase-auth:9999}
+      CLAWQL_SUPABASE_URL: ${CLAWQL_JOURNEY_CONTAINER_SUPABASE_URL:-http://supabase-auth:9999}
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+      CLAWQL_SUPABASE_ANON_KEY: ${NEXT_PUBLIC_SUPABASE_ANON_KEY:-}
+      CLAWQL_SUPABASE_SERVICE_ROLE_KEY: ${CLAWQL_SUPABASE_SERVICE_ROLE_KEY:-}
+      CLAWQL_SUPABASE_JWT_SECRET: ${GOTRUE_JWT_SECRET:-}
+      CLAWQL_SUPABASE_JWKS_URL: ""
 
   console-tls:
     image: caddy:2.10-alpine
@@ -241,6 +300,10 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./tls:/certs:ro
+    networks:
+      default:
+        aliases:
+          - github.journey.local
     # No published ports. The runner pairs over https://console-tls on the compose network.
 
   runner:
@@ -248,25 +311,53 @@ services:
     container_name: clawql-journey-runner
     profiles: ["runner"]
     # No ports: published or exposed. The runner connects out to the console.
+    # Allow Chromium's built-in user-namespace sandbox (T42d never uses --no-sandbox).
+    security_opt:
+      - seccomp=unconfined
     volumes:
       - ./tls/cert.pem:/etc/ssl/journey-ca.pem:ro
     environment:
       HOME: /home/runner
       NODE_EXTRA_CA_CERTS: /etc/ssl/journey-ca.pem
       SSL_CERT_FILE: /etc/ssl/journey-ca.pem
+      GIT_SSL_CAINFO: /etc/ssl/journey-ca.pem
+      CLAWQL_GITHUB_HOST: github.journey.local
+      CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
+      CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
     command: ["sleep", "infinity"]
 
   runner-member-b:
     image: ${CLAWQL_JOURNEY_RUNNER_IMAGE:-clawql-runner:journey}
     container_name: clawql-journey-runner-member-b
     profiles: ["runner-member-b"]
-    # No ports: published or exposed. Used by step 16 to prove removed member's runner locks out.
+    # No ports: published or exposed. Used by step 16 to prove removed admin member's runner locks out.
     volumes:
       - ./tls/cert.pem:/etc/ssl/journey-ca.pem:ro
     environment:
       HOME: /home/runner
       NODE_EXTRA_CA_CERTS: /etc/ssl/journey-ca.pem
       SSL_CERT_FILE: /etc/ssl/journey-ca.pem
+      GIT_SSL_CAINFO: /etc/ssl/journey-ca.pem
+      CLAWQL_GITHUB_HOST: github.journey.local
+      CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
+      CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
+    command: ["sleep", "infinity"]
+
+  runner-member-c:
+    image: ${CLAWQL_JOURNEY_RUNNER_IMAGE:-clawql-runner:journey}
+    container_name: clawql-journey-runner-member-c
+    profiles: ["runner-member-c"]
+    # No ports: published or exposed. Used by step 16 to prove removed ordinary employee's runner locks out.
+    volumes:
+      - ./tls/cert.pem:/etc/ssl/journey-ca.pem:ro
+    environment:
+      HOME: /home/runner
+      NODE_EXTRA_CA_CERTS: /etc/ssl/journey-ca.pem
+      SSL_CERT_FILE: /etc/ssl/journey-ca.pem
+      GIT_SSL_CAINFO: /etc/ssl/journey-ca.pem
+      CLAWQL_GITHUB_HOST: github.journey.local
+      CLAWQL_ANTHROPIC_BASE_URL: http://model:8081/v1
+      CLAWQL_OPENAI_BASE_URL: http://model:8081/v1
     command: ["sleep", "infinity"]
 
 networks:

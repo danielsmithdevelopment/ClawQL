@@ -1,30 +1,15 @@
 #!/usr/bin/env node
-import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "./paths.mjs";
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
+import { evid, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const GW = "http://127.0.0.1:18080";
 const ORIGIN = BASE;
 const ROOT = `${evidenceDir}`;
 const JWTS = JSON.parse(readFileSync(`${runtimeDir}/jwts.json`, "utf8"));
-const prev = JSON.parse(readFileSync(join(ROOT, "_staging", "run-results.json"), "utf8"));
-const byId = new Map(prev.results.map((r) => [r.id, r]));
 
-function evid(id, name, body) {
-  const dir = join(ROOT, id.split("-")[0], id);
-  mkdirSync(dir, { recursive: true });
-  const p = join(dir, name);
-  writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body, null, 2));
-  return p;
-}
-function record(id, status, notes, evidence_paths = []) {
-  byId.set(id, { id, status, notes, evidence_paths });
-  evid(id, "result.json", { id, status, notes, evidence_paths, at: new Date().toISOString() });
-}
-function passIf(id, cond, notes, paths) {
-  record(id, cond ? "pass" : "fail", notes, paths);
-}
 function cookie(tok) {
   return `clawql-supabase-access-token=${tok}`;
 }
@@ -210,15 +195,29 @@ async function main() {
   const usage = await req("/usage", { tok: ana });
   passIf("UX-07", usage.status === 200, `usage page reload ${usage.status}`, [evid("UX-07", "usage-page.txt", String(usage.status))]);
 
-  const exportAna = await fetch(`${BASE}/org/export`, {
-    method: "POST",
-    headers: { cookie: cookie(ana), origin: ORIGIN, "content-type": "application/json" },
-    body: "{}",
-  });
-  const exportText = await exportAna.text();
-  passIf("DEL-01", exportAna.status === 200 || exportAna.status === 403 || exportAna.status === 401, `ana export ${exportAna.status} ${exportText.slice(0, 180)}`, [
-    evid("DEL-01", "export.json", { status: exportAna.status, body: exportText.slice(0, 500) }),
-  ]);
+  // DEL-01 / VLT-15: the export has the org's data and connection names, and
+  // no key, hash, salt, or connection secret.
+  const exportAna = await fetch(`${BASE}/org/export`, { headers: { cookie: cookie(ana) } });
+  const zipPath = join(runtimeDir, "org-export.zip");
+  writeFileSync(zipPath, Buffer.from(await exportAna.arrayBuffer()));
+  const listing = tool("python3", ["-c", `
+import json, re, sys, zipfile
+z = zipfile.ZipFile(sys.argv[1])
+names = z.namelist()
+text = {n: z.read(n).decode("utf-8", "replace") for n in names}
+bad = re.compile(r"throwaway-github-token|clawql-conn-v1:|cqk_[0-9a-f]{16}_[A-Za-z0-9_-]{8,}|eyJ[A-Za-z0-9_-]{10,}\\.")
+field = re.compile(r'"(?:secret|hash|salt|secretHash|accessToken|refreshToken)"\\s*:\\s*"(?!\\[?redacted)[^"]+"', re.I)
+print(json.dumps({"names": names, "leaks": [n for n in names if bad.search(text[n])], "secretFields": [[n, m.group(0)[:24]] for n in names for m in [field.search(text[n])] if m], "namesConnection": "ana-github" in text.get("connections/accounts.json", "")}))
+`, zipPath]);
+  rmSync(zipPath, { force: true });
+  const zip = listing.ok ? JSON.parse(listing.stdout) : { names: [], error: listing.error || listing.stderr.slice(-200) };
+  const parts = ["notes/", "settings/settings.json", "metadata/audit-view.json", "metadata/api-keys.json"];
+  const missing = parts.filter((p) => !zip.names.some((n) => n.startsWith(p)));
+  const clean = zip.leaks?.length === 0 && zip.secretFields?.length === 0;
+  const zipNote = `export ${exportAna.status} files=${zip.names.length} missing=${JSON.stringify(missing)} leaks=${JSON.stringify(zip.leaks)} secretFields=${JSON.stringify(zip.secretFields)} ${zip.error || ""}`;
+  const zipEvidence = evid("DEL-01", "export.json", { status: exportAna.status, missing, ...zip });
+  passIfTools("DEL-01", [listing], exportAna.status === 200 && missing.length === 0 && clean, zipNote, [zipEvidence]);
+  passIfTools("VLT-15", [listing], exportAna.status === 200 && zip.namesConnection && clean, `connection name present=${zip.namesConnection}; ${zipNote}`, [zipEvidence]);
 
   const xssName = await req("/api/managed/keys", {
     method: "POST",
@@ -231,13 +230,6 @@ async function main() {
     evid("SEC-04", "xss.json", { issue: xssName.status, list: keys2.json, pageHasRaw: page.text.includes("<script>alert(1)</script>") }),
   ]);
 
-  const results = [...byId.values()];
-  const summary = results.reduce((acc, r) => {
-    acc[r.status] = (acc[r.status] || 0) + 1;
-    return acc;
-  }, {});
-  writeFileSync(join(ROOT, "_staging", "run-results.json"), JSON.stringify({ summary, total: results.length, results }, null, 2));
-  console.log(JSON.stringify({ total: results.length, summary }, null, 2));
 }
 
 main().catch((e) => {

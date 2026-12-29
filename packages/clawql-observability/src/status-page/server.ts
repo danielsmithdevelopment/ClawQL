@@ -64,7 +64,7 @@ export function buildDefaultStatusProbes(config: StatusPageConfig): readonly Sta
     {
       id: "console",
       name: "Console",
-      url: `${consoleBase}/api/k8s/health`,
+      url: `${consoleBase}/api/healthz`,
       timeoutMs,
     },
     {

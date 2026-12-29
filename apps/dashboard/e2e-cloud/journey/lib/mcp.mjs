@@ -22,56 +22,53 @@ async function parsePossiblySse(res) {
 }
 
 export async function mcpInitialize(base, token) {
-  const initRes = await fetch(`${base.replace(/\/$/, "")}/mcp`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2024-11-05",
-        capabilities: {},
-        clientInfo: { name: "launch-journey", version: "1.0.0" },
-      },
-    }),
-  });
-  const sessionId = initRes.headers.get("mcp-session-id") || "";
-  const initBody = await parsePossiblySse(initRes);
-  if (!initRes.ok) {
-    throw new Error(`MCP initialize failed ${initRes.status}: ${JSON.stringify(initBody)}`);
-  }
+  const url = `${base.replace(/\/$/, "")}/mcp`;
+  let sessionId = "";
 
-  await fetch(`${base.replace(/\/$/, "")}/mcp`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      authorization: `Bearer ${token}`,
-      ...(sessionId ? { "mcp-session-id": sessionId } : {}),
-    },
-    body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-  });
-
-  async function rpc(body) {
-    const res = await fetch(`${base.replace(/\/$/, "")}/mcp`, {
-      method: "POST",
+  /** One HTTP request in this session, or in another caller's name with `as`. */
+  async function send(method, body, as = token) {
+    const res = await fetch(url, {
+      method,
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
-        authorization: `Bearer ${token}`,
+        authorization: `Bearer ${as}`,
         ...(sessionId ? { "mcp-session-id": sessionId } : {}),
       },
-      body: JSON.stringify(body),
+      ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    return { status: res.status, body: await parsePossiblySse(res) };
+    return {
+      status: res.status,
+      headers: res.headers,
+      upstream: res.headers.get("x-journey-upstream"),
+      body: await parsePossiblySse(res),
+    };
   }
 
-  return { sessionId, rpc };
+  const opened = await send("POST", {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2024-11-05",
+      capabilities: {},
+      clientInfo: { name: "launch-journey", version: "1.0.0" },
+    },
+  });
+  if (opened.status !== 200) {
+    throw new Error(`MCP initialize failed ${opened.status}: ${JSON.stringify(opened.body)}`);
+  }
+  sessionId = opened.headers.get("mcp-session-id") || "";
+  if (!sessionId) throw new Error("MCP initialize returned no session id");
+
+  // Real clients stop here when this is refused, so it must not be ignored.
+  const ready = await send("POST", { jsonrpc: "2.0", method: "notifications/initialized" });
+  if (ready.status !== 202) {
+    throw new Error(
+      `MCP initialized notification failed ${ready.status}: ${JSON.stringify(ready.body)}`
+    );
+  }
+  return { sessionId, send, rpc: (body) => send("POST", body) };
 }
 
 export function toolResultText(body) {

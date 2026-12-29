@@ -152,11 +152,14 @@ async function routeRequest(request: NextRequest): Promise<Response> {
 
   // Cookie CSRF: SameSite=Lax does not stop sibling subdomains (e.g. docs). Every
   // request that changes something and carries our session cookie needs an allowlisted
-  // Origin, on pages such as /account/delete as well as under /api. Auth routes run a
-  // stricter check of their own.
+  // Origin, on pages such as /account/delete as well as under /api. The refresh cookie
+  // counts too: a later step can exchange it for a session, and that exchange must not
+  // run for a foreign Origin. Auth routes run a stricter check of their own.
+  const cookieHeader = request.headers.get("cookie");
   if (
     !pathname.startsWith("/api/auth/") &&
-    cookieHeaderHasAccessToken(request.headers.get("cookie"))
+    (cookieHeaderHasAccessToken(cookieHeader) ||
+      Boolean(readCookieValue(cookieHeader, REFRESH_TOKEN_COOKIE)))
   ) {
     const csrf = assertManagedMutatingOrigin(request);
     if (csrf) return csrf;
@@ -183,6 +186,7 @@ async function routeRequest(request: NextRequest): Promise<Response> {
     }
     // Liveness & Prometheus scrape for probes / desktop waitForHttp — no secrets.
     if (
+      pathname === "/api/healthz" ||
       pathname === "/api/k8s/health" ||
       pathname === "/api/runtime/dashboard" ||
       pathname === "/api/metrics" ||

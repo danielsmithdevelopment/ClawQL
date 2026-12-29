@@ -24,6 +24,9 @@ function guard() {
 }
 
 function mapTeamMutationError(msg: string): { error: string; status: number } {
+  if (msg.includes("identity_store_unavailable")) {
+    return { error: "identity_store_unavailable", status: 503 };
+  }
   if (msg.includes("not_billing_admin")) return { error: "not_billing_admin", status: 403 };
   if (msg.includes("last billing admin") || msg.includes("Cannot demote the last")) {
     return { error: "last_billing_admin", status: 400 };
@@ -168,6 +171,12 @@ export async function POST(req: Request) {
     );
   } catch (cause: unknown) {
     const msg = cause instanceof Error ? cause.message : String(cause);
+    if (msg.includes("identity_store_unavailable")) {
+      return NextResponse.json(
+        { error: "identity_store_unavailable", detail: msg },
+        { status: 503 }
+      );
+    }
     return NextResponse.json({ error: "not_billing_admin", detail: msg }, { status: 403 });
   }
 

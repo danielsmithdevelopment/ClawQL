@@ -1,0 +1,126 @@
+# The whole gateway and dashboard test suites with state in Postgres.
+# They run by hand (workflow_dispatch), on a pull request labelled "full-run" or
+# touching storage, and once a night on main. The nightly run is skipped when main
+# has not changed since the suites last passed.
+# This is separate from ci.yml so that a label or a manual start runs only these
+# suites. A failed night opens an issue through nightly-failure-issue.yml.
+name: Postgres state suites
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  workflow_dispatch:
+  schedule:
+    # 05:47 UTC, 9:47 PM Pacific time in winter.
+    - cron: "47 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  # A label added for another reason must not cancel a full run that is under way.
+  group: postgres-suites-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || 'run' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' }}
+
+jobs:
+  decide:
+    name: Decide whether the Postgres suites run
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'full-run')) ||
+      (github.event_name == 'schedule' && github.repository == 'danielsmithdevelopment/ClawQL')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Check the decision itself
+        run: node --test scripts/ci/touches-state-storage.test.mjs scripts/ci/postgres-suites-should-run.test.mjs
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_ACTION: ${{ github.event.action }}
+          PR_ADDED_LABEL: ${{ github.event.label.name }}
+          PR_LABELLED: ${{ contains(github.event.pull_request.labels.*.name, 'full-run') }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci/postgres-suites-should-run.sh >> "${GITHUB_OUTPUT}"
+
+  suites:
+    # scripts/ci/postgres-suites-should-run.sh looks for this exact name.
+    name: Full suites with state in Postgres
+    needs: [decide]
+    if: needs.decide.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: clawql
+          POSTGRES_PASSWORD: clawql
+          POSTGRES_DB: clawql_state
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U clawql -d clawql_state"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+
+      - name: Restore node_modules cache
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.nm-cache.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Restore dashboard node_modules cache
+        id: dash-nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: apps/dashboard/node_modules
+          key: dashboard-node-modules-${{ runner.os }}-node-25-${{ hashFiles('apps/dashboard/package-lock.json') }}
+
+      - name: Install dashboard dependencies
+        if: steps.dash-nm-cache.outputs.cache-hit != 'true'
+        run: npm ci --prefix apps/dashboard
+
+      - name: Build all workspace packages and root dist
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: npm run build
+
+      # Each suite creates the database roles and schema itself.
+      - name: Gateway and package suite with state in Postgres
+        env:
+          CLAWQL_EMBEDDING_LOAD_TIMEOUT_MS: "30000"
+          TRANSFORMERS_OFFLINE: "1"
+          CLAWQL_BUNDLED_OFFLINE: "1"
+        run: npm run test:postgres-state
+
+      - name: Dashboard suite with state in Postgres
+        run: npm run test:postgres-state --prefix apps/dashboard

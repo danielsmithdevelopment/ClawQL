@@ -10,6 +10,8 @@ import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
+  deleteJsonObjectFile,
+  deletePostgresJsonObjectsByPrefix,
   listPostgresJsonStatePaths,
   readJsonObjectFile,
   shouldUsePostgresJsonState,
@@ -357,7 +359,7 @@ async function readLegacyAccount(
   tenantId: string
 ): Promise<CreditAccount | undefined> {
   const path = resolveCreditsLedgerPath(env);
-  const file = parseLedger(await readJsonObjectFile(path), path);
+  const file = parseLedger(await readJsonObjectFile(path, env), path);
   return file.accounts[tenantId];
 }
 
@@ -367,7 +369,7 @@ async function readHistoryRow(
   entryId: string
 ): Promise<CreditLedgerEntry | null> {
   creditsHistoryRowReadsForTests += 1;
-  const row = await readJsonObjectFile(tenantHistoryPath(env, tenantId, entryId));
+  const row = await readJsonObjectFile(tenantHistoryPath(env, tenantId, entryId), env);
   if (row && typeof row.id === "string") return row as unknown as CreditLedgerEntry;
   return null;
 }
@@ -384,9 +386,9 @@ function historyEntryIdFromName(name: string): string | null {
 async function listHistoryEntryIds(
   env: NodeJS.ProcessEnv,
   tenantId: string,
-  stored: StoredBalance
+  stored: StoredBalance | null
 ): Promise<string[]> {
-  const ids = new Set<string>(stored.historyIds ?? []);
+  const ids = new Set<string>(stored?.historyIds ?? []);
   const dir = join(resolveCreditsHistoryDir(env), tenantLedgerKey(tenantId));
   const sample = join(dir, "probe.json");
   if (shouldUsePostgresJsonState(sample, env)) {
@@ -452,7 +454,7 @@ function accountFromStored(
 
 async function loadTenantBalance(env: NodeJS.ProcessEnv, tenantId: string): Promise<CreditAccount> {
   const stored = asStoredBalance(
-    await readJsonObjectFile(tenantBalancePath(env, tenantId)),
+    await readJsonObjectFile(tenantBalancePath(env, tenantId), env),
     tenantId
   );
   if (!stored) {
@@ -464,7 +466,7 @@ async function loadTenantBalance(env: NodeJS.ProcessEnv, tenantId: string): Prom
 
 async function loadTenantAccount(env: NodeJS.ProcessEnv, tenantId: string): Promise<CreditAccount> {
   const stored = asStoredBalance(
-    await readJsonObjectFile(tenantBalancePath(env, tenantId)),
+    await readJsonObjectFile(tenantBalancePath(env, tenantId), env),
     tenantId
   );
   if (!stored) {
@@ -564,40 +566,52 @@ async function writeHistoryRows(
 
 async function dropLegacyTenant(env: NodeJS.ProcessEnv, tenantId: string): Promise<void> {
   const path = resolveCreditsLedgerPath(env);
-  const current = await readJsonObjectFile(path);
+  const current = await readJsonObjectFile(path, env);
   if (!current) return;
-  await updateJsonObject(path, (raw) => {
-    const file = parseLedger(raw, path);
-    if (!(tenantId in file.accounts)) return file;
-    const accounts = { ...file.accounts };
-    delete accounts[tenantId];
-    return { accounts };
-  });
+  await updateJsonObject(
+    path,
+    (raw) => {
+      const file = parseLedger(raw, path);
+      if (!(tenantId in file.accounts)) return file;
+      const accounts = { ...file.accounts };
+      delete accounts[tenantId];
+      return { accounts };
+    },
+    env
+  );
 }
 
 /** Copy a legacy shared account inside the first locked balance update. */
 async function ensureBalanceRecord(env: NodeJS.ProcessEnv, tenantId: string): Promise<void> {
   const path = tenantBalancePath(env, tenantId);
-  if (await readJsonObjectFile(path)) return;
+  if (await readJsonObjectFile(path, env)) return;
   const legacy = await readLegacyAccount(env, tenantId);
   if (!legacy) return;
   const migrated = normalizeAccount(tenantId, legacy);
-  await updateJsonObject(path, (current) => {
-    if (current) return current;
-    return persistBalance(balanceRecord(migrated, null));
-  });
+  await updateJsonObject(
+    path,
+    (current) => {
+      if (current) return current;
+      return persistBalance(balanceRecord(migrated, null));
+    },
+    env
+  );
   crashAfterWrite("balance");
   await writeHistoryRows(env, tenantId, migrated.entries);
-  await updateJsonObject(path, (current) => {
-    const stored = asStoredBalance(current, tenantId);
-    if (!stored) return persistBalance(balanceRecord(migrated, null));
-    const written = new Set(migrated.entries.map((entry) => entry.id));
-    return persistBalance({
-      ...stored,
-      pendingHistory: stored.pendingHistory.filter((entry) => !written.has(entry.id)),
-      repeatMarks: mergeRepeatMarks(stored.repeatMarks ?? [], migrated.entries),
-    });
-  });
+  await updateJsonObject(
+    path,
+    (current) => {
+      const stored = asStoredBalance(current, tenantId);
+      if (!stored) return persistBalance(balanceRecord(migrated, null));
+      const written = new Set(migrated.entries.map((entry) => entry.id));
+      return persistBalance({
+        ...stored,
+        pendingHistory: stored.pendingHistory.filter((entry) => !written.has(entry.id)),
+        repeatMarks: mergeRepeatMarks(stored.repeatMarks ?? [], migrated.entries),
+      });
+    },
+    env
+  );
   await dropLegacyTenant(env, tenantId);
 }
 
@@ -611,33 +625,41 @@ async function mutateTenantLedger<T>(
   const path = tenantBalancePath(env, tenantId);
   let result!: T;
   let pending: CreditLedgerEntry[] = [];
-  await updateJsonObject(path, async (current) => {
-    let stored = asStoredBalance(current, tenantId);
-    if (stored && !stored.repeatMarks) {
-      stored = await rebuildRepeatMarks(env, tenantId, stored);
-    }
-    const base = stored
-      ? accountFromStored(tenantId, stored, stored.pendingHistory)
-      : normalizeAccount(tenantId, undefined);
-    const file: LedgerFile = { accounts: { [tenantId]: base } };
-    result = await change(file, stored);
-    const next = normalizeAccount(tenantId, file.accounts[tenantId]);
-    const record = balanceRecord(next, stored);
-    pending = record.pendingHistory;
-    return persistBalance(record);
-  });
+  await updateJsonObject(
+    path,
+    async (current) => {
+      let stored = asStoredBalance(current, tenantId);
+      if (stored && !stored.repeatMarks) {
+        stored = await rebuildRepeatMarks(env, tenantId, stored);
+      }
+      const base = stored
+        ? accountFromStored(tenantId, stored, stored.pendingHistory)
+        : normalizeAccount(tenantId, undefined);
+      const file: LedgerFile = { accounts: { [tenantId]: base } };
+      result = await change(file, stored);
+      const next = normalizeAccount(tenantId, file.accounts[tenantId]);
+      const record = balanceRecord(next, stored);
+      pending = record.pendingHistory;
+      return persistBalance(record);
+    },
+    env
+  );
   crashAfterWrite("balance");
   if (pending.length > 0) {
     const written = await writeHistoryRows(env, tenantId, pending);
     const writtenIds = new Set(written);
-    await updateJsonObject(path, (current) => {
-      const stored = asStoredBalance(current, tenantId);
-      if (!stored) return current ?? {};
-      return persistBalance({
-        ...stored,
-        pendingHistory: stored.pendingHistory.filter((entry) => !writtenIds.has(entry.id)),
-      });
-    });
+    await updateJsonObject(
+      path,
+      (current) => {
+        const stored = asStoredBalance(current, tenantId);
+        if (!stored) return current ?? {};
+        return persistBalance({
+          ...stored,
+          pendingHistory: stored.pendingHistory.filter((entry) => !writtenIds.has(entry.id)),
+        });
+      },
+      env
+    );
   }
   return result;
 }
@@ -1401,10 +1423,18 @@ export async function settleTopupByPaymentIntent(
 }
 
 async function resetCreditsLedgerForTestsImpl(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  if (shouldUsePostgresJsonState(resolveCreditsLedgerPath(env), env)) {
+    await deletePostgresJsonObjectsByPrefix({
+      orgId: null,
+      pathPrefix: "Payments/credits-",
+      env,
+    });
+    return;
+  }
   await rm(resolveCreditsBalancesDir(env), { recursive: true, force: true });
   await rm(resolveCreditsHistoryDir(env), { recursive: true, force: true });
   await rm(resolveCreditsTransfersDir(env), { recursive: true, force: true });
-  await writeJsonObjectFileAtomic(resolveCreditsLedgerPath(env), { accounts: {} });
+  await writeJsonObjectFileAtomic(resolveCreditsLedgerPath(env), { accounts: {} }, { env });
 }
 
 /** Remove one tenant so a later read cannot restore it from the shared file. */
@@ -1413,22 +1443,21 @@ export async function deleteCreditAccount(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
   const stored = asStoredBalance(
-    await readJsonObjectFile(tenantBalancePath(env, tenantId)),
+    await readJsonObjectFile(tenantBalancePath(env, tenantId), env),
     tenantId
   );
-  if (stored) {
-    for (const entryId of [
-      ...(await listHistoryEntryIds(env, tenantId, stored)),
-      ...stored.pendingHistory.map((entry) => entry.id),
-    ]) {
-      await rm(tenantHistoryPath(env, tenantId, entryId), { force: true });
-    }
+  const entryIds = [
+    ...(await listHistoryEntryIds(env, tenantId, stored)),
+    ...(stored?.pendingHistory ?? []).map((entry) => entry.id),
+  ];
+  for (const entryId of entryIds) {
+    await deleteJsonObjectFile(tenantHistoryPath(env, tenantId, entryId), env);
   }
   await rm(join(resolveCreditsHistoryDir(env), tenantLedgerKey(tenantId)), {
     recursive: true,
     force: true,
   });
-  await rm(tenantBalancePath(env, tenantId), { force: true });
+  await deleteJsonObjectFile(tenantBalancePath(env, tenantId), env);
   await dropLegacyTenant(env, tenantId);
 }
 
@@ -1520,7 +1549,7 @@ async function readSavedTransfer(
   transferId: string
 ): Promise<SavedTransferRecord | null> {
   creditsTransferRecordReadsForTests += 1;
-  return asSavedTransfer(await readJsonObjectFile(transferPath(env, transferId)));
+  return asSavedTransfer(await readJsonObjectFile(transferPath(env, transferId), env));
 }
 
 async function readSavedTransferAtPath(
@@ -1528,7 +1557,7 @@ async function readSavedTransferAtPath(
   path: string
 ): Promise<SavedTransferRecord | null> {
   creditsTransferRecordReadsForTests += 1;
-  return asSavedTransfer(await readJsonObjectFile(path));
+  return asSavedTransfer(await readJsonObjectFile(path, env));
 }
 
 function asStartedTransferIds(raw: Record<string, unknown> | null): string[] {
@@ -1537,24 +1566,32 @@ function asStartedTransferIds(raw: Record<string, unknown> | null): string[] {
 }
 
 async function addStartedTransfer(env: NodeJS.ProcessEnv, transferId: string): Promise<void> {
-  await updateJsonObject(startedTransfersPath(env), (current) => {
-    const transferIds = asStartedTransferIds(current);
-    if (!transferIds.includes(transferId)) transferIds.push(transferId);
-    return { transferIds };
-  });
+  await updateJsonObject(
+    startedTransfersPath(env),
+    (current) => {
+      const transferIds = asStartedTransferIds(current);
+      if (!transferIds.includes(transferId)) transferIds.push(transferId);
+      return { transferIds };
+    },
+    env
+  );
 }
 
 async function removeStartedTransfer(env: NodeJS.ProcessEnv, transferId: string): Promise<void> {
   const path = startedTransfersPath(env);
-  if (!(await readJsonObjectFile(path))) return;
-  await updateJsonObject(path, (current) => ({
-    transferIds: asStartedTransferIds(current).filter((id) => id !== transferId),
-  }));
+  if (!(await readJsonObjectFile(path, env))) return;
+  await updateJsonObject(
+    path,
+    (current) => ({
+      transferIds: asStartedTransferIds(current).filter((id) => id !== transferId),
+    }),
+    env
+  );
 }
 
 async function loadStartedTransferIds(env: NodeJS.ProcessEnv): Promise<string[]> {
   const path = startedTransfersPath(env);
-  const current = await readJsonObjectFile(path);
+  const current = await readJsonObjectFile(path, env);
   if (current) return asStartedTransferIds(current);
   const started: string[] = [];
   for (const transferFile of await listTransferRecordPaths(env)) {
@@ -1630,10 +1667,14 @@ async function applySavedTransfer(
     };
   });
   crashAfterWrite("receiver");
-  await updateJsonObject(transferPath(env, transferId), (current) => ({
-    ...(current ?? {}),
-    state: "done",
-  }));
+  await updateJsonObject(
+    transferPath(env, transferId),
+    (current) => ({
+      ...(current ?? {}),
+      state: "done",
+    }),
+    env
+  );
   await removeStartedTransfer(env, transferId);
 }
 
@@ -1723,68 +1764,72 @@ async function transferCreditsImpl(
         if (!existingBeforeWrite || existingBeforeWrite.state !== "done") {
           await addStartedTransfer(env, transferId);
         }
-        await updateJsonObject(path, async (current) => {
-          const saved = asSavedTransfer(current);
-          if (saved) {
-            if (key && !transferMatchesRequest(saved, request)) {
-              refuseMismatchedTransfer(saved);
+        await updateJsonObject(
+          path,
+          async (current) => {
+            const saved = asSavedTransfer(current);
+            if (saved) {
+              if (key && !transferMatchesRequest(saved, request)) {
+                refuseMismatchedTransfer(saved);
+              }
+              alreadyExisted = saved.state === "done";
+              return current ?? {};
             }
-            alreadyExisted = saved.state === "done";
-            return current ?? {};
-          }
-          const from = await loadTenantBalance(env, fromTenantId);
-          const to = await loadTenantBalance(env, toTenantId);
-          const now = new Date();
-          const { grants: fromGrants } = applyWaterfallDeduct(from.grants, amountCents, now);
-          const toGrants: CreditGrant[] = [
-            ...to.grants,
-            {
-              id: `grant_${transferId}`,
-              source: "transfer",
-              balanceCents: amountCents,
-              createdAt: now.toISOString(),
+            const from = await loadTenantBalance(env, fromTenantId);
+            const to = await loadTenantBalance(env, toTenantId);
+            const now = new Date();
+            const { grants: fromGrants } = applyWaterfallDeduct(from.grants, amountCents, now);
+            const toGrants: CreditGrant[] = [
+              ...to.grants,
+              {
+                id: `grant_${transferId}`,
+                source: "transfer",
+                balanceCents: amountCents,
+                createdAt: now.toISOString(),
+                note: input.note ?? `transfer from ${fromTenantId}`,
+              },
+            ];
+            const fromEntry: CreditLedgerEntry = {
+              id: `cred_${transferId}_out`,
+              ts: now.toISOString(),
+              tenantId: fromTenantId,
+              kind: "transfer_out",
+              deltaCents: -amountCents,
+              balanceAfterCents: sumGrants(fromGrants, now),
+              correlationId: input.correlationId,
+              note: input.note ?? `transfer to ${toTenantId}`,
+              idempotencyKey: key,
+              counterpartyTenantId: toTenantId,
+              transferId,
+            };
+            const toEntry: CreditLedgerEntry = {
+              id: `cred_${transferId}_in`,
+              ts: now.toISOString(),
+              tenantId: toTenantId,
+              kind: "transfer_in",
+              deltaCents: amountCents,
+              balanceAfterCents: sumGrants(toGrants, now),
+              correlationId: input.correlationId,
               note: input.note ?? `transfer from ${fromTenantId}`,
-            },
-          ];
-          const fromEntry: CreditLedgerEntry = {
-            id: `cred_${transferId}_out`,
-            ts: now.toISOString(),
-            tenantId: fromTenantId,
-            kind: "transfer_out",
-            deltaCents: -amountCents,
-            balanceAfterCents: sumGrants(fromGrants, now),
-            correlationId: input.correlationId,
-            note: input.note ?? `transfer to ${toTenantId}`,
-            idempotencyKey: key,
-            counterpartyTenantId: toTenantId,
-            transferId,
-          };
-          const toEntry: CreditLedgerEntry = {
-            id: `cred_${transferId}_in`,
-            ts: now.toISOString(),
-            tenantId: toTenantId,
-            kind: "transfer_in",
-            deltaCents: amountCents,
-            balanceAfterCents: sumGrants(toGrants, now),
-            correlationId: input.correlationId,
-            note: input.note ?? `transfer from ${fromTenantId}`,
-            idempotencyKey: key,
-            counterpartyTenantId: fromTenantId,
-            transferId,
-          };
-          return {
-            transferId,
-            fromTenantId,
-            toTenantId,
-            amountCents,
-            ...(key ? { idempotencyKey: key } : {}),
-            state: "started",
-            fromEntry,
-            toEntry,
-            fromGrants,
-            toGrants,
-          };
-        });
+              idempotencyKey: key,
+              counterpartyTenantId: fromTenantId,
+              transferId,
+            };
+            return {
+              transferId,
+              fromTenantId,
+              toTenantId,
+              amountCents,
+              ...(key ? { idempotencyKey: key } : {}),
+              state: "started",
+              fromEntry,
+              toEntry,
+              fromGrants,
+              toGrants,
+            };
+          },
+          env
+        );
         crashAfterWrite("transfer");
         const record = await readSavedTransfer(env, transferId);
         if (!record) {

@@ -1,5 +1,5 @@
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { Effect } from "effect";
 import { absPathForRel, collectLocalSyncFilesEffect, isExcludedRel } from "./collect.js";
 import {
@@ -38,12 +38,42 @@ export function mergeErasureTombstones(
   return out;
 }
 
-async function loadLocalErasureTombstones(home: string): Promise<Set<string>> {
-  try {
-    const { loadErasureTombstonePaths } = await import("clawql-memory");
-    return new Set(await loadErasureTombstonePaths(home));
-  } catch {
-    return new Set();
+/**
+ * Folders under home that may be a vault with its own deletion records: home, its
+ * `Memory/`, and the same two for each company whose files are being synced.
+ */
+function vaultPrefixes(paths: Iterable<string>): Set<string> {
+  const prefixes = new Set(["", "Memory/"]);
+  for (const path of paths) {
+    const org = normalizeSyncPath(path).match(/^orgs\/[^/]+\//)?.[0];
+    if (org) prefixes.add(org).add(`${org}Memory/`);
+  }
+  return prefixes;
+}
+
+/** Deleted paths, relative to home. Throws when a list cannot be read: sync must not guess. */
+async function loadLocalErasureTombstones(
+  home: string,
+  paths: Iterable<string>
+): Promise<Set<string>> {
+  const { loadErasureTombstonePaths } = await import("clawql-memory");
+  const erased = new Set<string>();
+  for (const prefix of vaultPrefixes(paths)) {
+    for (const path of await loadErasureTombstonePaths(join(home, prefix))) {
+      erased.add(`${prefix}${path}`);
+    }
+  }
+  return erased;
+}
+
+/** Someone wrote a new note at a deleted path: let it sync again. */
+async function clearLocalErasureTombstone(home: string, path: string): Promise<void> {
+  const { clearErasureTombstonePath } = await import("clawql-memory");
+  const reused = normalizeSyncPath(path);
+  for (const prefix of vaultPrefixes([reused])) {
+    if (reused.startsWith(prefix)) {
+      await clearErasureTombstonePath(join(home, prefix), reused.slice(prefix.length));
+    }
   }
 }
 
@@ -576,9 +606,13 @@ export function runSyncPushEffect(opts: SyncRunOptions = {}): Effect.Effect<Sync
     const remote = yield* fetchRemoteManifestEffect(client, config);
     const localHashes = new Map([...local.entries()].map(([k, v]) => [k, { sha256: v.sha256 }]));
     const localTombs = yield* Effect.tryPromise({
-      try: () => loadLocalErasureTombstones(config.home),
+      try: () =>
+        loadLocalErasureTombstones(config.home, [
+          ...local.keys(),
+          ...Object.keys(remote?.files ?? {}),
+        ]),
       catch: asError,
-    }).pipe(Effect.orElseSucceed(() => new Set<string>()));
+    });
     const tombstones = mergeErasureTombstones(localTombs, remote);
     // Audit V2: a local file at a tombstoned path is intentional reuse — clear tombstone.
     const reused: string[] = [];
@@ -590,13 +624,10 @@ export function runSyncPushEffect(opts: SyncRunOptions = {}): Effect.Effect<Sync
     if (!opts.dryRun && reused.length) {
       yield* Effect.tryPromise({
         try: async () => {
-          const { clearErasureTombstonePath } = await import("clawql-memory");
-          for (const p of reused) {
-            await clearErasureTombstonePath(config.home, p).catch(() => undefined);
-          }
+          for (const p of reused) await clearLocalErasureTombstone(config.home, p);
         },
         catch: asError,
-      }).pipe(Effect.ignore);
+      });
     }
     const actions = planPush(localHashes, remote, Boolean(opts.force)).filter(
       (a) => !tombstones.has(normalizeSyncPath(a.path))
@@ -677,9 +708,13 @@ export function runSyncPullEffect(opts: SyncRunOptions = {}): Effect.Effect<Sync
     const remote = yield* fetchRemoteManifestEffect(client, config);
     const localHashes = new Map([...local.entries()].map(([k, v]) => [k, { sha256: v.sha256 }]));
     const localTombs = yield* Effect.tryPromise({
-      try: () => loadLocalErasureTombstones(config.home),
+      try: () =>
+        loadLocalErasureTombstones(config.home, [
+          ...local.keys(),
+          ...Object.keys(remote?.files ?? {}),
+        ]),
       catch: asError,
-    }).pipe(Effect.orElseSucceed(() => new Set<string>()));
+    });
     // U1: teammates honor shared manifest tombstones even without a local erase file.
     const tombstones = mergeErasureTombstones(localTombs, remote);
     const actions = planPull(localHashes, remote, Boolean(opts.force), tombstones);

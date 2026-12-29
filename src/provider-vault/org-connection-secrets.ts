@@ -233,14 +233,24 @@ function buildFingerprint(
   ].join("|");
 }
 
+/**
+ * Accounts from disk, for callers that cannot wait for a query. With Postgres
+ * state the file is an old copy, so this answers "none loaded" and the caller
+ * relies on `prefetchOrgConnectionSecrets`.
+ */
+function readAccountsFileSync(orgHome: string, stateEnv: NodeJS.ProcessEnv): AccountsFile | null {
+  const accountsPath = join(orgHome, "Connections", "accounts.json");
+  if (shouldUsePostgresJsonState(accountsPath, stateEnv)) return null;
+  return readJsonSilent<AccountsFile>(accountsPath);
+}
+
 async function readAccountsFileAsync(
   orgHome: string,
   stateEnv: NodeJS.ProcessEnv
 ): Promise<AccountsFile | null> {
   const accountsPath = join(orgHome, "Connections", "accounts.json");
   if (shouldUsePostgresJsonState(accountsPath, stateEnv)) {
-    const row = await readJsonObjectFile(accountsPath, stateEnv);
-    if (row) return row as AccountsFile;
+    return (await readJsonObjectFile(accountsPath, stateEnv)) as AccountsFile | null;
   }
   return readJsonSilent<AccountsFile>(accountsPath);
 }
@@ -376,8 +386,7 @@ export function materializeOrgConnectionSecrets(
   const accountsFile =
     accountsOverride !== undefined
       ? accountsOverride
-      : (vaultSecrets.get(orgId)?.accounts ??
-        readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json")));
+      : (vaultSecrets.get(orgId)?.accounts ?? readAccountsFileSync(orgHome, env));
   let secretsFile: SecretsFile | null;
   if (hashicorpVaultConfigured(env)) {
     secretsFile = vaultSecrets.get(orgId)?.secrets ?? null;
@@ -493,9 +502,7 @@ async function refreshVaultOAuthSecrets(
   accountsOverride?: AccountsFile | null
 ): Promise<{ readonly secrets: SecretsFile; readonly bumpedGeneration?: string }> {
   const accountsFile =
-    accountsOverride !== undefined
-      ? accountsOverride
-      : readJsonSilent<AccountsFile>(join(orgHome, "Connections", "accounts.json"));
+    accountsOverride !== undefined ? accountsOverride : readAccountsFileSync(orgHome, env);
   if (!accountsFile?.accounts?.length || !secretsFile.secrets) return { secrets: secretsFile };
   const secretMap = { ...secretsFile.secrets };
   const refreshedEntries: Record<string, string> = {};

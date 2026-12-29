@@ -228,7 +228,7 @@ describe("approve-webauthn store", () => {
     expect(remaining.map((c) => c.credentialId).sort()).toEqual(["cred_b", "cred_c"]);
 
     const { listSupportAuditRuntimeEffect } = await import("./live/impersonation");
-    const audit = await Effect.runPromise(listSupportAuditRuntimeEffect("org_test"));
+    const audit = await Effect.runPromise(listSupportAuditRuntimeEffect("org_test", env));
     expect(
       audit.some(
         (e) =>

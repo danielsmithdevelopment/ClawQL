@@ -28,13 +28,10 @@ import {
   writeSse,
 } from "./stream.js";
 import {
-  assertInferenceEntitlement,
+  claimInferenceCall,
   EntitlementLimitError,
-  isInferenceEntitlementEnforcementActive,
-  recordInferenceBilling,
   resolveInferenceTenantId,
 } from "../entitlements/enforced-gateway.js";
-import { isStripeMeterReportingActive } from "clawql-payments";
 import { buildInferenceRecord, type InferenceStore } from "../store/types.js";
 import { maybeEnrichMessages } from "../memory/enrichment.js";
 import { messagesContainPrivateOrLocalOnlyContent } from "../cache/signature.js";
@@ -174,30 +171,36 @@ export function requestUsesToolCalling(body: OpenAiChatCompletionRequest): boole
   return false;
 }
 
-async function enforceAndBill(opts: {
-  env: NodeJS.ProcessEnv;
-  team?: string;
-  correlationId?: string;
-}): Promise<() => Promise<void>> {
+/**
+ * Runs a model call that does not go through the gateway's own `complete`, and charges for it.
+ * A stream that fails after it started has still used the model, so `run` says when it did.
+ */
+async function runChargedCall(
+  opts: { env: NodeJS.ProcessEnv; team?: string; model?: string; correlationId?: string },
+  run: (modelAnswered: () => void) => Promise<void>
+): Promise<void> {
   const tenantId = await resolveInferenceTenantId({ team: opts.team }, opts.env);
-  const enforcementActive = isInferenceEntitlementEnforcementActive(opts.env);
-  const billingActive = enforcementActive || isStripeMeterReportingActive(opts.env);
-  if (enforcementActive) {
-    await assertInferenceEntitlement({
-      tenantId,
-      correlationId: opts.correlationId,
-      env: opts.env,
+  const claim = await claimInferenceCall({ ...opts, tenantId });
+  let answered = false;
+  try {
+    await run(() => {
+      answered = true;
     });
+  } catch (cause) {
+    await (answered ? claim.settle() : claim.giveBack());
+    throw cause;
   }
-  return async () => {
-    if (billingActive) {
-      await recordInferenceBilling({
-        tenantId,
-        correlationId: opts.correlationId,
-        env: opts.env,
-      });
-    }
-  };
+  await claim.settle();
+}
+
+async function* onFirstChunk(
+  chunks: AsyncIterable<string>,
+  first: () => void
+): AsyncIterable<string> {
+  for await (const chunk of chunks) {
+    first();
+    yield chunk;
+  }
 }
 
 function rewritePublicModel(
@@ -295,17 +298,15 @@ async function tryToolCallingPassthrough(opts: {
       );
       return true;
     }
-    const bill = await enforceAndBill({
-      env: opts.env,
-      team: opts.team,
-      correlationId: opts.correlationId,
+    const proxyStream = opts.adapter.proxyChatCompletionStream.bind(opts.adapter);
+    await runChargedCall({ ...opts, model: opts.publicModelId }, async (modelAnswered) => {
+      const upstream = await proxyStream(opts.resolvedModel, opts.reqBody);
+      modelAnswered();
+      await pipeUpstreamSse(opts.res, upstream, {
+        correlationId: opts.correlationId,
+        publicModelId: opts.publicModelId,
+      });
     });
-    const upstream = await opts.adapter.proxyChatCompletionStream(opts.resolvedModel, opts.reqBody);
-    await pipeUpstreamSse(opts.res, upstream, {
-      correlationId: opts.correlationId,
-      publicModelId: opts.publicModelId,
-    });
-    await bill();
     // Streaming bodies are not buffered here; record a slim companion line for correlation.
     await recordPassthroughCall({
       store: opts.store,
@@ -332,16 +333,15 @@ async function tryToolCallingPassthrough(opts: {
     );
     return true;
   }
-  const bill = await enforceAndBill({
-    env: opts.env,
-    team: opts.team,
-    correlationId: opts.correlationId,
+  const proxy = opts.adapter.proxyChatCompletion.bind(opts.adapter);
+  let rewritten: Record<string, unknown> = {};
+  await runChargedCall({ ...opts, model: opts.publicModelId }, async (modelAnswered) => {
+    const upstream = await proxy(opts.resolvedModel, opts.reqBody);
+    modelAnswered();
+    rewritten = rewritePublicModel(upstream, opts.publicModelId);
+    if (opts.correlationId) opts.res.setHeader("X-Correlation-Id", opts.correlationId);
+    opts.res.json(rewritten);
   });
-  const upstream = await opts.adapter.proxyChatCompletion(opts.resolvedModel, opts.reqBody);
-  const rewritten = rewritePublicModel(upstream, opts.publicModelId);
-  if (opts.correlationId) opts.res.setHeader("X-Correlation-Id", opts.correlationId);
-  opts.res.json(rewritten);
-  await bill();
   await recordPassthroughCall({
     store: opts.store,
     messages: opts.messages,
@@ -455,7 +455,9 @@ async function streamAdapterCompletion(input: {
         model: input.publicModelId,
         created: input.created,
         correlationId: caller.correlationId,
-        chunks: chunks(),
+        chunks: onFirstChunk(chunks(), () => {
+          void input.onAnswered();
+        }),
       });
     });
   } catch (error) {
@@ -472,7 +474,6 @@ async function streamAdapterCompletion(input: {
     res.end();
     return;
   }
-  await input.onAnswered();
   await recordPassthroughCall({
     store: input.store,
     messages: input.messages,
@@ -718,26 +719,27 @@ export function createOpenAiCompatRouter(options: CreateOpenAiCompatRouterOption
         if (resolved && registry) {
           const adapter = getProviderAdapter(registry, resolved.provider);
           if (adapter?.streamComplete) {
-            const bill = await enforceAndBill({
-              env,
-              team: keyContext?.team,
-              correlationId,
-            });
-            await streamAdapterCompletion({
-              res,
-              env,
-              adapter,
-              resolved,
-              publicModelId,
-              messages: effectiveMessages,
-              options: completeOptions,
-              completionId,
-              created,
-              caller,
-              team: keyContext?.team,
-              store,
-              onAnswered: bill,
-            });
+            await runChargedCall(
+              { env, team: keyContext?.team, model: publicModelId, correlationId },
+              (modelAnswered) =>
+                streamAdapterCompletion({
+                  res,
+                  env,
+                  adapter,
+                  resolved,
+                  publicModelId,
+                  messages: effectiveMessages,
+                  options: completeOptions,
+                  completionId,
+                  created,
+                  caller,
+                  team: keyContext?.team,
+                  store,
+                  onAnswered: async () => {
+                    modelAnswered();
+                  },
+                })
+            );
             return;
           }
         }

@@ -7,6 +7,7 @@ const VALID_HOSTED_ENV = {
   CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
   CLAWQL_PASSKEY_RP_ID: "cloud.ontologiql.com",
   CLAWQL_RATE_LIMIT_HMAC_SECRET: "a9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a392",
+  CLAWQL_SUPABASE_SERVICE_ROLE_KEY: "test-service-role-key",
   CLAWQL_HOME: "/app/.clawql",
   CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json",
 };
@@ -76,6 +77,29 @@ describe("hosted console startup", () => {
     ).toThrow(/placeholder/i);
   });
 
+  it.each([undefined, "", "   "])(
+    "refuses to start hosted mode when CLAWQL_SUPABASE_SERVICE_ROLE_KEY is %j",
+    (value) => {
+      expect(() =>
+        assertHostedConsoleStartup({ ...VALID_HOSTED_ENV, CLAWQL_SUPABASE_SERVICE_ROLE_KEY: value })
+      ).toThrow(/CLAWQL_SUPABASE_SERVICE_ROLE_KEY is required/);
+    }
+  );
+
+  it.each([
+    "CLAWQL_SUPABASE_ANON_KEY",
+    "NEXT_PUBLIC_SUPABASE_ANON_KEY",
+    "NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY",
+  ])("refuses to start hosted mode when %s exposes the service role key", (name) => {
+    const start = () =>
+      assertHostedConsoleStartup({
+        ...VALID_HOSTED_ENV,
+        [name]: VALID_HOSTED_ENV.CLAWQL_SUPABASE_SERVICE_ROLE_KEY,
+      });
+    expect(start).toThrow(new RegExp(`same value as ${name}, which is public`));
+    expect(start).not.toThrow(new RegExp(VALID_HOSTED_ENV.CLAWQL_SUPABASE_SERVICE_ROLE_KEY));
+  });
+
   it("refuses to start hosted mode when CLAWQL_ERASURE_TOMBSTONES_PATH is missing", () => {
     expect(() =>
       assertHostedConsoleStartup({
@@ -83,6 +107,7 @@ describe("hosted console startup", () => {
         CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
         CLAWQL_PASSKEY_RP_ID: "cloud.ontologiql.com",
         CLAWQL_RATE_LIMIT_HMAC_SECRET: VALID_HOSTED_ENV.CLAWQL_RATE_LIMIT_HMAC_SECRET,
+        CLAWQL_SUPABASE_SERVICE_ROLE_KEY: VALID_HOSTED_ENV.CLAWQL_SUPABASE_SERVICE_ROLE_KEY,
         CLAWQL_HOME: "/app/.clawql",
       })
     ).toThrow(/CLAWQL_ERASURE_TOMBSTONES_PATH/);
@@ -95,6 +120,7 @@ describe("hosted console startup", () => {
         CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
         CLAWQL_PASSKEY_RP_ID: "cloud.ontologiql.com",
         CLAWQL_RATE_LIMIT_HMAC_SECRET: VALID_HOSTED_ENV.CLAWQL_RATE_LIMIT_HMAC_SECRET,
+        CLAWQL_SUPABASE_SERVICE_ROLE_KEY: VALID_HOSTED_ENV.CLAWQL_SUPABASE_SERVICE_ROLE_KEY,
         CLAWQL_HOME: "/app/.clawql",
         CLAWQL_ERASURE_TOMBSTONES_PATH: "/app/.clawql/.clawql/erasure-tombstones.json",
       })
@@ -106,6 +132,7 @@ describe("hosted console startup", () => {
         CLAWQL_CONSOLE_ORIGIN: "https://cloud.ontologiql.com",
         CLAWQL_PASSKEY_RP_ID: "cloud.ontologiql.com",
         CLAWQL_RATE_LIMIT_HMAC_SECRET: VALID_HOSTED_ENV.CLAWQL_RATE_LIMIT_HMAC_SECRET,
+        CLAWQL_SUPABASE_SERVICE_ROLE_KEY: VALID_HOSTED_ENV.CLAWQL_SUPABASE_SERVICE_ROLE_KEY,
         CLAWQL_HOME: "/app/.clawql",
         CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/other/../../../app/.clawql/tombstones.json",
       })

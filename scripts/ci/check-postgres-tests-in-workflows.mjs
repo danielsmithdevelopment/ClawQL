@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 /**
- * Fail closed if any `*postgres*.integration.test.ts` file in the repository
- * is not explicitly referenced by at least one `.github/workflows/*.yml` file.
+ * Fail closed if any `*postgres*.integration.test.ts` file in the repository, or
+ * any test that takes the shared state database lock, is not explicitly
+ * referenced by at least one `.github/workflows/*.yml` file. Tests with the lock
+ * are left out of the whole-suite Postgres run, so nothing else would run them.
  *
  * Prevents silent CI coverage gaps where a new Postgres integration test is
  * committed but never wired into a workflow job with a live Postgres service.
@@ -21,9 +23,15 @@ const SKIP_DIRS = new Set([
 ]);
 
 const POSTGRES_IT_RE = /postgres.*\.integration\.test\.ts$/;
+const TAKES_STATE_LOCK_RE = /\bacquireStatePostgresTestLock\b/;
+
+function needsWorkflowReference(name, full) {
+  if (!name.endsWith(".test.ts")) return false;
+  return POSTGRES_IT_RE.test(name) || TAKES_STATE_LOCK_RE.test(readFileSync(full, "utf8"));
+}
 
 /**
- * Recursively find all `*postgres*.integration.test.ts` files under `rootDir`.
+ * Recursively find the test files under `rootDir` that a workflow must name.
  * @param {string} rootDir
  * @returns {string[]} sorted POSIX-normalized repo-relative paths
  */
@@ -38,7 +46,7 @@ export function findPostgresIntegrationTests(rootDir) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(full);
-      } else if (entry.isFile() && POSTGRES_IT_RE.test(entry.name)) {
+      } else if (entry.isFile() && needsWorkflowReference(entry.name, full)) {
         found.push(relative(rootDir, full).split("\\").join("/"));
       }
     }

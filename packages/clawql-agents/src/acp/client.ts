@@ -124,6 +124,24 @@ const handleIncoming = (
   }
 };
 
+/** Refuse new requests and end the ones still waiting for an answer. */
+const failPendingRequests = (
+  stateRef: Ref.Ref<import("./transport.js").AcpRpcState>,
+  reason: string
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const pending = yield* Ref.modify(stateRef, (s) => {
+      const waiters = [...s.pending.values()];
+      return [waiters, { ...s, closed: true, pending: new Map() }] as const;
+    });
+    for (const waiter of pending) {
+      yield* Deferred.fail(waiter, new AcpError({ reason }));
+    }
+  });
+
+/** Time for an answer that is already in the pipe to be read after the agent exits. */
+const AGENT_EXIT_DRAIN_MS = 250;
+
 const makeApi = (
   transport: AcpTransport,
   stateRef: Ref.Ref<import("./transport.js").AcpRpcState>,
@@ -194,13 +212,7 @@ const makeApi = (
 
   close: () =>
     Effect.gen(function* () {
-      const pending = yield* Ref.modify(stateRef, (s) => {
-        const waiters = [...s.pending.values()];
-        return [waiters, { ...s, closed: true, pending: new Map() }] as const;
-      });
-      for (const waiter of pending) {
-        yield* Deferred.fail(waiter, new AcpError({ reason: "ACP client closed" }));
-      }
+      yield* failPendingRequests(stateRef, "ACP client closed");
       yield* onClose();
       yield* transport.close();
     }),
@@ -337,8 +349,19 @@ export const makeAgentClientProtocolLayer = (
         stdout.destroy();
       });
 
+      // Writing to an agent that just died is reported by its exit below.
+      stdin.on("error", () => undefined);
+
       // Sync Ref + reader bootstrap (forced host spawn boundary).
       const stateRef = Effect.runSync(makeAcpRpcState());
+      child.once("exit", (code, signal) => {
+        const how = signal ? `signal ${signal}` : `exit code ${code ?? "unknown"}`;
+        setTimeout(() => {
+          Effect.runSync(
+            failPendingRequests(stateRef, `The coding agent stopped before it answered (${how}).`)
+          );
+        }, AGENT_EXIT_DRAIN_MS).unref();
+      });
       const transport: AcpTransport = {
         write: (message) => writeNdjsonLine(stdin, message),
         close: () =>

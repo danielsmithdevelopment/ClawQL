@@ -25,6 +25,8 @@ export class IdentityStoreError extends Data.TaggedError("IdentityStoreError")<{
 
 export type IdentityStoreOptions = {
   readonly path: string;
+  /** Environment that selects file or Postgres state. Defaults to `process.env`. */
+  readonly env?: NodeJS.ProcessEnv;
 };
 
 function emptyStore(): IdentityStoreFile {
@@ -67,8 +69,11 @@ function parseIdentityStore(
   return { version: 1, users: file.users };
 }
 
-async function loadIdentityStore(path: string): Promise<IdentityStoreFile> {
-  return parseIdentityStore(await readJsonObjectFile(path), path);
+async function loadIdentityStore(
+  path: string,
+  env?: NodeJS.ProcessEnv
+): Promise<IdentityStoreFile> {
+  return parseIdentityStore(await readJsonObjectFile(path, env), path);
 }
 
 function findByLinked(
@@ -135,7 +140,7 @@ export function createIdentityStoreLayer(
 
   const load = (): Effect.Effect<IdentityStoreFile, IdentityStoreError> =>
     Effect.tryPromise({
-      try: () => loadIdentityStore(options.path),
+      try: () => loadIdentityStore(options.path, options.env),
       catch: (cause) =>
         new IdentityStoreError({ reason: `Failed to load identities: ${errMsg(cause)}`, cause }),
     });
@@ -151,13 +156,17 @@ export function createIdentityStoreLayer(
         let captured = false;
         yield* Effect.tryPromise({
           try: async () => {
-            await updateJsonObject(options.path, async (current) => {
-              const parsed = parseIdentityStore(current, options.path);
-              const result = await Effect.runPromise(fn(parsed));
-              value = result.value;
-              captured = true;
-              return result.store as unknown as Record<string, unknown>;
-            });
+            await updateJsonObject(
+              options.path,
+              async (current) => {
+                const parsed = parseIdentityStore(current, options.path);
+                const result = await Effect.runPromise(fn(parsed));
+                value = result.value;
+                captured = true;
+                return result.store as unknown as Record<string, unknown>;
+              },
+              options.env
+            );
           },
           catch: (cause) =>
             cause instanceof IdentityStoreError
@@ -394,5 +403,5 @@ export function identityStoreLiveLayer(
   env: NodeJS.ProcessEnv = process.env
 ): Layer.Layer<IdentityStoreService> {
   const path = Effect.runSync(defaultIdentitiesPathEffect(env));
-  return createIdentityStoreLayer({ path });
+  return createIdentityStoreLayer({ path, env });
 }

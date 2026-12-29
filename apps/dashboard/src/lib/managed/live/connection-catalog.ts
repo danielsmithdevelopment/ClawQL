@@ -25,6 +25,21 @@ export type ConnectionCatalogEntry = {
 const PROVIDER_VAULT_MAP: Readonly<
   Record<string, { vaultProperty: string; envKey: string; label: string }>
 > = {
+  openai: {
+    vaultProperty: "openaiApiKey",
+    envKey: "OPENAI_API_KEY",
+    label: "OpenAI",
+  },
+  anthropic: {
+    vaultProperty: "anthropicApiKey",
+    envKey: "ANTHROPIC_API_KEY",
+    label: "Anthropic",
+  },
+  xai: {
+    vaultProperty: "xaiApiKey",
+    envKey: "XAI_API_KEY",
+    label: "xAI",
+  },
   github: {
     vaultProperty: "githubToken",
     envKey: "CLAWQL_GITHUB_TOKEN",
@@ -100,25 +115,10 @@ const PROVIDER_VAULT_MAP: Readonly<
     envKey: "NEXTCLOUD_APP_PASSWORD",
     label: "Nextcloud",
   },
-  openai: {
-    vaultProperty: "openaiApiKey",
-    envKey: "OPENAI_API_KEY",
-    label: "OpenAI",
-  },
-  anthropic: {
-    vaultProperty: "anthropicApiKey",
-    envKey: "ANTHROPIC_API_KEY",
-    label: "Anthropic",
-  },
   gemini: {
     vaultProperty: "geminiApiKey",
     envKey: "GEMINI_API_KEY",
     label: "Google Gemini",
-  },
-  xai: {
-    vaultProperty: "xaiApiKey",
-    envKey: "XAI_API_KEY",
-    label: "xAI",
   },
   coneshare: {
     vaultProperty: "coneshareApiToken",
@@ -165,6 +165,10 @@ export function listConnectionCatalog(): readonly ConnectionCatalogEntry[] {
   ]);
   // Prefer curated default pack first, then the rest alphabetically.
   const preferred = [
+    "openai",
+    "anthropic",
+    "gemini",
+    "xai",
     "github",
     "slack",
     "linear",
@@ -211,7 +215,7 @@ export function findConnectionCatalogEntry(providerId: string): ConnectionCatalo
 
 /** Catalog shown to customers. Hosted mode hides Google until T20. */
 export function listConnectionCatalogForConsole(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = process.env
 ): readonly ConnectionCatalogEntry[] {
   const catalog = listConnectionCatalog();
   if (!hostedGoogleConnectHidden(env)) return catalog;

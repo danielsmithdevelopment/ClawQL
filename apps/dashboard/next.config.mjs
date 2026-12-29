@@ -55,6 +55,11 @@ const nextConfig = {
     "clawql-payments",
     "pdfjs-dist",
   ],
+  experimental: {
+    // The e2e harness keeps its world in the dev server's memory. The restart Next
+    // does near its heap limit would drop that world in the middle of a spec.
+    devMemoryThresholdRestart: process.env.CLAWQL_E2E_HARNESS !== "1",
+  },
   async headers() {
     if (!securityHeadersEnabled()) return [];
     /** @type {{ key: string, value: string }[]} */

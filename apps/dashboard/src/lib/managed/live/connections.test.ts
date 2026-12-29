@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { seedState } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import { listManagedConnectionsEffect, mapCustomSourceToConnection } from "./connections";
 
 describe("managed connections live layer", () => {
@@ -89,9 +91,10 @@ describe("managed connections live layer", () => {
       })}\n`,
     );
     mkdirSync(join(dir, "Connections"), { recursive: true });
-    writeFileSync(
+    await seedState(
       join(dir, "Connections", "registry.json"),
-      `${JSON.stringify({ version: 1, providers: ["github"] })}\n`,
+      { version: 1, providers: ["github"] },
+      { CLAWQL_HOME: dir }
     );
 
     const listed = await Effect.runPromise(

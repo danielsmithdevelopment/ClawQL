@@ -395,4 +395,25 @@ describe("model calls and the usage an org sees", () => {
     // One call minutes into a month is not multiplied by the whole month.
     expect(forecastMonthUsd(1, new Date("2026-12-01T00:05:00.000Z"))).toBe(31);
   });
+
+  it("counts a call whose org id differs only by case or surrounding space", async () => {
+    const now = new Date("2026-12-16T00:00:00.000Z");
+    await mkdir(join(home, "Inference"), { recursive: true });
+    await writeFile(
+      join(home, "Inference", "calls.jsonl"),
+      `${JSON.stringify({
+        orgId: `  ${ORG_A.toUpperCase()}  `,
+        timestamp: "2026-12-10T12:00:00.000Z",
+        modelId: MODEL,
+        usage: { inputTokens: 400_000, outputTokens: 0 },
+      })}\n${JSON.stringify({
+        orgId: ORG_B,
+        timestamp: "2026-12-10T12:00:00.000Z",
+        modelId: MODEL,
+        usage: { inputTokens: 400_000, outputTokens: 0 },
+      })}\n`
+    );
+    const rollup = await inferenceUsageForOrg({ orgId: ` ${ORG_A} `, env: process.env, now });
+    expect(rollup.month.calls).toBe(1);
+  });
 });

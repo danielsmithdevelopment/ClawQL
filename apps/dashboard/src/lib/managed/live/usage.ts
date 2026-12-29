@@ -496,7 +496,9 @@ export async function inferenceUsageForOrg(input: {
       continue; // A line cut short by a crash is not a call we can count.
     }
     // The file is shared by every org on this deployment.
-    if (row.orgId ? row.orgId !== input.orgId : sharedHome) continue;
+    const rowOrg = row.orgId?.trim().toLowerCase() ?? "";
+    const wantedOrg = input.orgId.trim().toLowerCase();
+    if (rowOrg ? rowOrg !== wantedOrg : sharedHome) continue;
     const day = String(row.timestamp ?? "").slice(0, 10);
     const inputTokens = row.usage?.inputTokens ?? 0;
     const outputTokens = row.usage?.outputTokens ?? 0;

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { resetDefaultAuditRingBufferForTests } from "clawql-core";
 import { resetPaymentAuditStoreForTests } from "../audit/worm.js";
-import { getOrg, resetOrgCreditsForTests } from "../credits/org.js";
+import { findOrgsForTenant, getOrg, resetOrgCreditsForTests } from "../credits/org.js";
 import { CreditsLedgerService } from "../credits/ledger.js";
 import {
   resetPaymentsEffectRuntimeForTests,
@@ -205,6 +205,41 @@ describe("attachProvisioningRoutes", () => {
       expect(res.status).toBe(201);
       const body = (await res.json()) as { orgId: string };
       expect(body.orgId).toBe("checkoutco");
+    });
+  });
+
+  it("makes one organization when the edge Worker's calls for one checkout overlap", async () => {
+    await withApp(env, async (base) => {
+      const orgId = `org_${"ab".repeat(16)}`;
+      const send = () =>
+        fetch(`${base}/payments/provision-org-from-checkout`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer test-cpc-token",
+          },
+          body: JSON.stringify({
+            session: {
+              id: "cs_test_overlap",
+              mode: "subscription",
+              metadata: {
+                clawql_provision_org: "1",
+                clawql_org_name: "Overlap Co",
+                clawql_org_id: orgId,
+                clawql_plan: "internal",
+                clawql_user_id: "usr_overlap",
+              },
+              customer_email: "o@overlap.co",
+            },
+          }),
+        });
+      await Promise.all([send(), send()]);
+      const retry = await send();
+      expect(retry.status).toBe(201);
+      expect(await retry.json()).toMatchObject({ orgId, idempotentReplay: true });
+
+      const owned = await findOrgsForTenant("usr_overlap", process.env);
+      expect(owned.map((org) => org.orgId)).toEqual([orgId]);
     });
   });
 

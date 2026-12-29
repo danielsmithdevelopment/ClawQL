@@ -121,13 +121,16 @@ export const saveManagedUsageLimitsEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.session.orgId,
-      actor: input.session.displayName || input.session.email,
-      action: "billing.limits",
-      outcome: `Saved monthly budget ($${payload.monthBudget ?? "—"})`,
-      tone: "ok",
-    });
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.session.orgId,
+        actor: input.session.displayName || input.session.email,
+        action: "billing.limits",
+        outcome: `Saved monthly budget ($${payload.monthBudget ?? "—"})`,
+        tone: "ok",
+      },
+      input.env
+    );
 
     return {
       ok: true as const,

@@ -10,6 +10,8 @@
  * - Returns `{ ok: true, watcherActive }` so the runner pauses screenshot capture after
  *   10 seconds with no console viewer polling.
  */
+import { createHash } from "node:crypto";
+
 import { RUNNER_PREVIEW_FRAME_MAX_BYTES, RUNNER_PREVIEW_WATCHER_PAUSE_MS } from "clawql-agents";
 import { Effect } from "effect";
 import { NextResponse } from "next/server";
@@ -141,6 +143,7 @@ export async function POST(req: Request) {
     );
   }
 
+  const computedSha256 = createHash("sha256").update(rawBytes).digest("hex");
   const stored = await Effect.runPromiseExit(
     rememberPreviewFrameEffect({
       orgId,
@@ -151,7 +154,7 @@ export async function POST(req: Request) {
       frameSeq: Math.floor(body.frameSeq),
       mimeType: "image/jpeg",
       dataBase64: body.dataBase64,
-      sha256: body.sha256.toLowerCase(),
+      sha256: computedSha256,
       width: Math.floor(body.width),
       height: Math.floor(body.height),
       url: typeof body.url === "string" ? body.url : null,

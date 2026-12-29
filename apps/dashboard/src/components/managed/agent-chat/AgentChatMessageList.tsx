@@ -46,6 +46,7 @@ import { useAgentChatPageModel } from "./model";
 import {
   ChangeTree,
   GovernanceSummary,
+  PullRequestApprovalDetails,
   QueueTrace,
   ThreadMessage,
   WorkLog,
@@ -629,6 +630,11 @@ export function AgentChatMessageList() {
                 ? "The decision was sent to your computer."
                 : selected.pendingPermission.prompt}
             </ItemDescription>
+            {selected.pendingPermission.delivery === "sent" ? null : (
+              <PullRequestApprovalDetails
+                argumentsJson={selected.pendingPermission.argumentsJson}
+              />
+            )}
           </ItemContent>
           <ItemActions>
             <Button

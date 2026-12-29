@@ -439,8 +439,9 @@ export function ProfilePage() {
 
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">Your personal accounts</h2>
-            <p className="mt-2 text-sm text-slate-700">
-              Accounts you add as Personal are listed in Connections & keys, marked as yours.
+            <p className="mt-2 text-xs text-slate-500">
+              Only you see results from personal accounts. They stay out of org memory and shared
+              audit content.
             </p>
             <Link
               href="/connections"

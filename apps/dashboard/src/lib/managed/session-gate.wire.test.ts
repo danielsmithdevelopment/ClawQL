@@ -145,7 +145,9 @@ describe("managed UI session gate wire", () => {
         const source = readFileSync(join(appRoot, file), "utf8");
         const path = `/${file.replace(/\/?route\.ts$/, "").replace(/\[[^\]]+\]/g, "some-id")}`;
         return ["POST", "PUT", "PATCH", "DELETE"]
-          .filter((method) => new RegExp(`export (?:async function|const) ${method}\\b`).test(source))
+          .filter((method) =>
+            new RegExp(`export (?:async function|const) ${method}\\b`).test(source)
+          )
           .map((method) => ({ file, path, method }));
       });
 
@@ -190,6 +192,53 @@ describe("managed UI session gate wire", () => {
       if (!route.path.startsWith("/api/auth/")) {
         const own = await send(route, "https://cloud.ontologiql.com");
         expect(own.headers.get("x-middleware-next")).toBe("1");
+      }
+    });
+  });
+
+  describe("refresh cookie and a foreign Origin", () => {
+    const refreshOnly = [
+      { path: "/org/delete", method: "POST" },
+      { path: "/account/delete", method: "POST" },
+      { path: "/org/export", method: "POST" },
+      { path: "/session/end", method: "POST" },
+      { path: "/session/end-others", method: "POST" },
+      { path: "/session/enforce", method: "POST" },
+      { path: "/api/agent/chat", method: "POST" },
+      { path: "/api/agent/chat/stream", method: "POST" },
+      { path: "/api/agent/chats", method: "POST" },
+      { path: "/api/agent/chats", method: "PUT" },
+      { path: "/api/agent/chats/some-id", method: "PUT" },
+      { path: "/api/agent/chats/some-id", method: "PATCH" },
+    ] as const;
+
+    it("refuses the listed routes and does not renew the session", async () => {
+      const renewals: string[] = [];
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes("grant_type=refresh_token")) renewals.push(url);
+        return originalFetch(input, init);
+      }) as typeof fetch;
+      try {
+        const { middleware } = await import("@/middleware");
+        for (const route of refreshOnly) {
+          const req = new NextRequest(`https://cloud.ontologiql.com${route.path}`, {
+            method: route.method,
+            headers: {
+              host: "cloud.ontologiql.com",
+              "content-type": "application/json",
+              cookie: "clawql-supabase-refresh-token=refresh-only",
+              origin: "https://evil.example",
+            },
+            body: "{}",
+          });
+          const res = await middleware(req);
+          expect(res.status, `${route.method} ${route.path}`).toBe(403);
+        }
+        expect(renewals).toEqual([]);
+      } finally {
+        globalThis.fetch = originalFetch;
       }
     });
   });

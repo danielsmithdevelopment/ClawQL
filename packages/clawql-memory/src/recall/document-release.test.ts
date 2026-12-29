@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { seedState } from "../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import { runWithMcpRequestContext } from "clawql-core";
 import { handleMemoryRecallToolInput, handleReadAroundToolInput } from "../plugin/memory-plugin.js";
 import { filterMemoryRecallResult, filterReadAroundResult } from "./document-release.js";
@@ -73,17 +75,13 @@ describe("document release on recall and search", () => {
 
   it("releases the document when the key records an allowed provider", async () => {
     const { home } = await setupVault();
-    await writeFile(
-      join(home, "orgs", "org-a", "Dashboard", "data-policy.json"),
-      JSON.stringify({
-        version: 1,
-        documents: "cloud_allowed",
-        allowedProviders: ["openai"],
-        changedBy: "admin",
-        changedAt: "2026-12-24T00:00:00.000Z",
-      }),
-      "utf8"
-    );
+    await seedState(join(home, "orgs", "org-a", "Dashboard", "data-policy.json"), {
+      version: 1,
+      documents: "cloud_allowed",
+      allowedProviders: ["openai"],
+      changedBy: "admin",
+      changedAt: "2026-12-24T00:00:00.000Z",
+    });
     const filtered = await runWithMcpRequestContext({ orgId: "org-a", aiProvider: "openai" }, () =>
       filterMemoryRecallResult({
         ok: true,

@@ -18,8 +18,9 @@ git grep -n -E "^(const|let) [a-zA-Z]+ = new (Map|Set)" -- apps/dashboard/src/li
 6. **Shared runner watch deadlines (`runner-channel.ts`) & coalesced heartbeat touches (`runners.ts`):** Hosted replicas persist expirable runner command deadlines in Postgres (`Dashboard/runner-channel-watch/<runnerId>.json`) and run periodic sweeps across replicas so commands expire even if the enqueueing replica crashes; `lastSyncedWatchDeadline` deduplicates redundant writes so 200 idle runners produce 0 Postgres writes/sec, and `pendingRunnerTouchBatches` coalesces concurrent `lastSeenAt` touches per replica into one atomic CAS write to Postgres `runners.json`.
 7. **Shared console & webhook rate limits (`clawql_rate_limits`):** `enforceManagedRateLimitAsync` (`apps/dashboard/src/lib/managed/rate-limit.ts`) and `enforceWebhookRateLimitAsync` / `createWebhookRateLimiter` (`src/http/webhooks/webhook-rate-limit.ts`) use atomic per-key Postgres rows in `clawql_rate_limits` across replicas.
 8. **Shared support impersonation & runtime audit (`impersonation.ts`):** Active impersonation sessions and runtime audit feeds persist in Postgres `clawql_state` and `clawql_audit_chain` across replicas.
-9. **Ephemeral live preview frames (`agent-chat-preview-ephemeral.ts`):** Multi-server Postgres mode persists encrypted short-TTL (30s) frames in `UNLOGGED` RLS table `public.clawql_preview_frames`.
-10. **Document conversion jobs (`document-jobs.ts`):** Authoritative job state and worker leases live in Postgres `clawql_document_jobs` with `FOR UPDATE SKIP LOCKED` leasing across replicas (verified by `t44-two-server.postgres.integration.test.ts`).
+9. **MCP sessions shared by the gateways (`src/http/mcp-shared-sessions.ts`):** A session's transport and data labels live in one gateway's memory (`transports` in `mcp-http-server.ts`, `globalSessionLabels` in `clawql-api`), which this audit's command does not list. Hosted gateways also keep hashes of the session id and its owner, plus the labels, in Postgres (`Dashboard/mcp-sessions.json`). Any gateway can then answer the session's own user, refuse everyone else, and apply the same labels. New labels are saved before a result is sent, and the result is withheld if they cannot be saved. The optional `GET` stream exists only on the gateway that opened the session; the others answer 405.
+10. **Ephemeral live preview frames (`agent-chat-preview-ephemeral.ts`):** Multi-server Postgres mode persists encrypted short-TTL (30s) frames in `UNLOGGED` RLS table `public.clawql_preview_frames`.
+11. **Document conversion jobs (`document-jobs.ts`):** Authoritative job state and worker leases live in Postgres `clawql_document_jobs` with `FOR UPDATE SKIP LOCKED` leasing across replicas (verified by `t44-two-server.postgres.integration.test.ts`).
 
 ## Complete Audit Table (All 34 Exact Matches)
 
@@ -76,3 +77,14 @@ All multi-replica tests run against real Postgres 16 in CI (`state-postgres-json
 - `apps/dashboard/src/lib/managed/live/two-server-ops-state.postgres.integration.test.ts` — two console processes (support impersonation, shared console & webhook rate limits in `clawql_rate_limits`, offline-runner expiry after hard crash, 200 idle runners at 0 Postgres writes/sec).
 - `apps/dashboard/src/lib/managed/live/t44-two-server.postgres.integration.test.ts` — two console processes sharing T44 document conversion job queues (`clawql_document_jobs`) with `FOR UPDATE SKIP LOCKED` leasing.
 - `src/http/two-gateway.postgres.integration.test.ts` — two live HTTP MCP gateway servers (`createMcpHttpApp`) alternating authenticated requests, immediate cross-replica API key revocation, hosted `/metrics` auth (`503`/`401`/`200`), and EVT-06 once-only webhook deduplication across separate disks.
+
+### Whole suites with state in Postgres
+
+The gateway and dashboard suites run with files by default. `.github/workflows/postgres-suites.yml` runs them a second time with state in Postgres: by hand, on pull requests that touch storage or have the `full-run` label, and once a night when `main` has changed since the suites last passed (`scripts/ci/postgres-suites-should-run.sh` decides). Locally, start Postgres 16 on `127.0.0.1:5432` with superuser, password and database from `scripts/testing/postgres-state/urls.mjs`, then:
+
+```bash
+npm run test:postgres-state
+npm run test:postgres-state --prefix apps/dashboard
+```
+
+A test file fails if it writes a state store to disk. The run fails if two test files share rows, or if a write used anything but the least-privilege logins under row-level security. Tests seed and read state with `scripts/testing/postgres-state/state-store.mjs`, so one test covers both modes.

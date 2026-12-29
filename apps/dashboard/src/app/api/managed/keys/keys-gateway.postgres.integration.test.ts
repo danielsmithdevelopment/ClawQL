@@ -11,11 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {
-  readJsonObjectFile,
-  resetStatePostgresPoolForTests,
-  stateDatabaseUrl,
-} from "clawql-core";
+import { readJsonObjectFile, resetStatePostgresPoolForTests, stateDatabaseUrl } from "clawql-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { managedRequest } from "@/test-utils/d6b-wire-harness";
@@ -95,8 +91,9 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
     );
     const created = (await res.json()) as { secret: string; key: { id: string } };
     const listText = await (await GET(managedRequest(ana, { method: "GET" }))).text();
-    const listed = (JSON.parse(listText) as { keys: { id: string; name: string; canUse: string }[] })
-      .keys;
+    const listed = (
+      JSON.parse(listText) as { keys: { id: string; name: string; canUse: string }[] }
+    ).keys;
     const row = listed.find((key) => key.name === "ci-bot")!;
     expect(row.canUse).toBe("Tools, Memory");
     expect(created.secret.startsWith(`${row.id}_`)).toBe(true);
@@ -168,7 +165,8 @@ describe.skipIf(!stateDatabaseUrl())("console API keys on a running gateway", ()
   });
 
   it("SEC-02: Org A's key sees none of Org B's tools, notes or audit entries", async () => {
-    const scope = ["search", "memory", "audit"];
+    // `audit` is a core tool: any non-empty scope can call it. The console does not offer it.
+    const scope = ["search", "memory"];
     const orgB = { baseUrl: gateway.baseUrl, apiKey: (await org.issueKey(bo, scope)).secret };
     const orgA = { baseUrl: gateway.baseUrl, apiKey: (await org.issueKey(ana, scope)).secret };
     const word = "zephyrquartz";

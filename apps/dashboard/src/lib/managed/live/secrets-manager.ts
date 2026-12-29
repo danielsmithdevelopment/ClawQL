@@ -8,7 +8,13 @@
  * Does not read 1Password app data, keychains, or host credential files.
  * Does not fall back to host env when the manager is unreachable.
  */
-import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
+import {
+  extractEmbeddedIpv4,
+  isPrivateOrLoopbackIp,
+  readJsonObjectFile,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { Effect } from "effect";
 import { randomBytes } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
@@ -23,6 +29,7 @@ import {
   appendManagedAuditChainEntryEffect,
   type AuditActionName,
 } from "@/lib/managed/live/audit-chain";
+import { isSharedMultiTenantWithoutDeployOrg } from "@/lib/managed/deploy-scoped";
 import { clockTime } from "@/lib/managed/live/impersonation";
 import { resolveDashboardManagedHomeEffect } from "@/lib/managed/org-home";
 import type { ManagedSession } from "@/lib/managed/session";
@@ -156,7 +163,8 @@ export function isBlockedSecretsManagerAddress(raw: string): boolean {
       .split("%")[0]
       ?.toLowerCase() ?? "";
   if (!address) return true;
-  const mapped = ipv4FromMapped(address);
+  const embedded = extractEmbeddedIpv4(address);
+  const mapped = embedded === "malformed" ? null : (embedded ?? ipv4FromMapped(address));
   const candidate = mapped ?? address;
   const family = isIP(candidate);
   if (family === 4) {
@@ -230,6 +238,15 @@ export async function resolveSecretsManagerTarget(
   const addresses: { address: string; family: 4 | 6 }[] = [];
   for (const row of rows) {
     if (isBlockedSecretsManagerAddress(row.address)) throw blockedEndpointError();
+    // A company's own deployment often has its Connect server on the same network. On a
+    // console shared by many companies, that network is ours and not the customer's.
+    if (isSharedMultiTenantWithoutDeployOrg(process.env) && isPrivateOrLoopbackIp(row.address)) {
+      throw new SecretsManagerError(
+        "Secrets manager endpoint must be a public address",
+        400,
+        "invalid_endpoint"
+      );
+    }
     const family = isIP(row.address.replace(/^\[|\]$/g, ""));
     if (family !== 4 && family !== 6) throw blockedEndpointError();
     addresses.push({ address: row.address, family });

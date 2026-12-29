@@ -5,7 +5,9 @@
 
 import { Buffer } from "node:buffer";
 import { Effect } from "effect";
+import { safeSourceFetch, type SafeSourceFetchInit } from "clawql-core";
 import baseFetch from "node-fetch";
+import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
 import type { RequestInit as FetchRequestInit, Response } from "node-fetch";
 import {
   connectionCredentialRefusal,
@@ -65,6 +67,16 @@ function createTestOnyxFetch(): typeof baseFetch {
  * When **both** Slack and Onyx stubs are enabled (OpenBench `idp-safe-pipeline-lite`),
  * dispatch by hostname so neither stub shadows the other.
  */
+/**
+ * For sources that a customer or an agent added to a hosted gateway: the address is inside
+ * their document, so it is checked when used and not only when the source was approved.
+ */
+export const customSourceFetch = ((url: string | URL, init?: FetchRequestInit) =>
+  safeSourceFetch(url, {
+    ...init,
+    redirect: "manual",
+  } as SafeSourceFetchInit)) as unknown as typeof baseFetch;
+
 function getFetchImplForRest(): typeof baseFetch {
   const slack = process.env.CLAWQL_TEST_SLACK_FETCH_STUB === "1";
   const onyx = process.env.CLAWQL_TEST_ONYX_FETCH_STUB === "1";
@@ -352,7 +364,8 @@ async function executeRestOperationImpl(
 
     // Audit 2.10 / R4: manual redirects — never replay a write cross-origin;
     // 303 and POST→301/302 become GET; only 307/308 keep method+body.
-    const fetchImpl = getFetchImplForRest();
+    const fetchImpl =
+      op.customSource && isHostedGatewayMode() ? customSourceFetch : getFetchImplForRest();
     const credentialHeaderNames = new Set([
       "authorization",
       "cookie",

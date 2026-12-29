@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../../paths.mjs";
+import { activateSubscription, evid, record, section } from "../../matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac, randomBytes } from "node:crypto";
 import {
@@ -12,7 +13,6 @@ import {
   statSync,
 } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 const { chromium } = require("playwright");
@@ -35,27 +35,12 @@ const AUTH_OPTS = {
   automaticPresenceSimulation: true,
 };
 
-function vaultToken() {
-  const pidLine = spawnSync("bash", ["-lc", "ss -ltnp | awk '/13040/ {print}'"], { encoding: "utf8" }).stdout;
-  const pid = /pid=(\d+)/.exec(pidLine)?.[1];
-  if (!pid) throw new Error("console pid missing");
-  const env = readFileSync(`/proc/${pid}/environ`).toString("utf8");
-  for (const part of env.split("\0")) {
-    if (part.startsWith("VAULT_TOKEN=")) return part.slice("VAULT_TOKEN=".length);
-  }
-  throw new Error("VAULT_TOKEN missing");
-}
-const VAULT_TOKEN = vaultToken();
+const VAULT_TOKEN = process.env.VAULT_TOKEN?.trim() || "behavioral-staging-root";
 
 function evidDir(id) {
   const dir = join(ROOT, id.split("-")[0], id);
   mkdirSync(dir, { recursive: true });
   return dir;
-}
-function evid(id, name, body) {
-  const p = join(evidDir(id), name);
-  writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body, null, 2));
-  return p;
 }
 function redact(value) {
   const text = typeof value === "string" ? value : JSON.stringify(value);
@@ -103,15 +88,27 @@ async function api(path, login, opts = {}) {
   return { status: res.status, text, json };
 }
 
-function vaultGet(orgId) {
-  const out = `${evidenceDir}/witness-reports/deletion/vault-${orgId}.json`;
-  const res = spawnSync(
-    "curl",
-    ["-sS", "-o", out, "-w", "%{http_code}", "-H", `X-Vault-Token: ${VAULT_TOKEN}`, `${VAULT}/v1/secret/data/clawql/orgs/${encodeURIComponent(orgId)}/connection-secrets`],
-    { encoding: "utf8" },
-  );
-  const body = existsSync(out) ? readFileSync(out, "utf8") : "";
-  return { status: Number(res.stdout), body: redact(body).slice(0, 500) };
+async function vaultGet(orgId) {
+  const res = await fetch(`${VAULT}/v1/secret/data/clawql/orgs/${encodeURIComponent(orgId)}/connection-secrets`, {
+    headers: { "x-vault-token": VAULT_TOKEN },
+  });
+  return { status: res.status, body: redact(await res.text()).slice(0, 500) };
+}
+
+/**
+ * An erased org keeps one file: its audit chain, with every detail encrypted by
+ * a key that the deletion destroys in Vault. Anything else left is a failure.
+ */
+async function orgHomeErased(orgId) {
+  const left = walkFiles(join(HOME, "orgs", orgId)).map((f) => f.replace(`${HOME}/orgs/${orgId}/`, ""));
+  const chainPath = join(HOME, "orgs", orgId, "Dashboard/audit-chain.jsonl");
+  const rows = existsSync(chainPath) ? readFileSync(chainPath, "utf8").split("\n").filter(Boolean) : [];
+  const readable = rows.filter((row) => !JSON.parse(row).encryptedDetails || /@/.test(row)).length;
+  const key = await fetch(`${VAULT}/v1/secret/data/clawql/orgs/${encodeURIComponent(orgId)}/audit-key`, {
+    headers: { "x-vault-token": VAULT_TOKEN },
+  });
+  const onlyChain = left.every((f) => f === "Dashboard/audit-chain.jsonl");
+  return { left, auditRows: rows.length, readable, auditKey: key.status, ok: onlyChain && readable === 0 && key.status === 404 };
 }
 
 function walkFiles(root, acc = []) {
@@ -188,6 +185,7 @@ async function provisionOrg(email, orgName, customer, plan = "pro") {
     body: payload,
   });
   const hookJson = await hook.json();
+  await activateSubscription(customer, plan);
   const org = Object.values(credits().orgs || {}).find((o) => (o.members || []).some((m) => String(m.email || "").toLowerCase() === email.toLowerCase() && o.displayName === orgName))
     || Object.values(credits().orgs || {}).find((o) => o.orgId === hookJson.provisionedOrgId);
   if (org) {
@@ -218,6 +216,7 @@ async function provisionSecondOrg(email, orgName, customer) {
     body: payload,
   });
   const hookJson = await hook.json();
+  await activateSubscription(customer, "pro");
   return { checkoutStatus: checkout.status, hookStatus: hook.status, hook: hookJson, org: credits().orgs[hookJson.provisionedOrgId] };
 }
 
@@ -323,9 +322,8 @@ function setRow(id, status, notes, evidence_paths) {
   const row = { id, status, notes, evidence_paths };
   const idx = report.findIndex((r) => r.id === id);
   if (idx >= 0) report[idx] = row; else report.push(row);
-  evid(id, "result.json", { ...row, at: new Date().toISOString() });
   saveReport();
-  console.log(`${status.toUpperCase()} ${id} ${notes}`);
+  record(id, status, notes, evidence_paths);
 }
 
 const stamp = Date.now();
@@ -337,7 +335,7 @@ const orgAB = {
 };
 
 // Probe leftover signup owner login + invite 401 cause.
-const signupOwner = credits().orgs["signup-org-four"]?.members?.[0]?.email;
+const signupOwner = Object.values(credits().orgs || {}).find((o) => o.displayName === "Signup Org Four")?.members?.[0]?.email;
 const signupLogin = signupOwner ? await loginCookies(signupOwner, "throwaway-signup") : { status: 0, cookieCount: 0 };
 const teamProbe = signupLogin.status === 200 ? await api("/api/managed/team", signupLogin) : { status: 0 };
 writeFileSync(join(REPORT_DIR, "login-probe.json"), JSON.stringify({
@@ -369,7 +367,7 @@ if (del07Org) {
     const enroll = await enrollTwo(page, context);
     const login = await loginCookies(del07Email, PASSWORD);
     const seed = await api("/api/managed/connections", login, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "throwaway-github-del-1111", handle: "wit07-github" }) });
-    const vaultBefore = vaultGet(del07Org);
+    const vaultBefore = await vaultGet(del07Org);
     const memDir = join(HOME, "orgs", del07Org, "Memory");
     mkdirSync(memDir, { recursive: true });
     writeFileSync(join(memDir, "witness-note.md"), "# witness\nkeep until wipe\n");
@@ -383,7 +381,7 @@ if (del07Org) {
     const resume = job?.jobId
       ? await fetch(`${CPC}/payments/account/delete/resume`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jobId: job.jobId }) }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => null) }))
       : { status: 0, json: { error: "no job id" } };
-    const vaultAfter = vaultGet(del07Org);
+    const vaultAfter = await vaultGet(del07Org);
     return { enroll: { ok: enroll.ok, keys: enroll.keys }, seed: { status: seed.status, body: seed.json }, vaultBefore, blocked, del, job, resume, vaultAfter, scan: storeScan(del07Org), identities: identities() };
   });
 }
@@ -415,7 +413,7 @@ if (del06Org) {
     const enroll = await enrollTwo(page, context);
     const login = await loginCookies(del06Email, PASSWORD);
     const seed = await api("/api/managed/connections", login, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "throwaway-github-del-1111", handle: "wit06-github" }) });
-    const vaultBefore = vaultGet(del06Org);
+    const vaultBefore = await vaultGet(del06Org);
     const beforeScan = storeScan(del06Org);
     // invite member before delete
     const memberEmail = `wit08-${stamp}@neworg.example`;
@@ -429,9 +427,10 @@ if (del06Org) {
     }
     const membersBefore = credits().orgs[del06Org]?.members || [];
     const del = await deleteWithPasskey(page, enroll.client, enroll.firstAuth);
-    const vaultAfter = vaultGet(del06Org);
+    const vaultAfter = await vaultGet(del06Org);
     const afterScan = storeScan(del06Org);
-    const stripe = spawnSync("curl", ["-sS", "-o", `${evidenceDir + '/witness-reports'}/deletion/stripe-after.json`, "-w", "%{http_code}", "-X", "GET", `http://127.0.0.1:12111/v1/customers/cus_wit06_${stamp}`], { encoding: "utf8" });
+    const stripeRes = await fetch(`http://127.0.0.1:12111/v1/customers/cus_wit06_${stamp}`);
+    const stripeBody = await stripeRes.text();
     return {
       enroll: { ok: enroll.ok, keys: enroll.keys },
       seed: { status: seed.status },
@@ -446,8 +445,9 @@ if (del06Org) {
       afterScan,
       jobs: jobsFile(),
       identities: identities(),
-      stripeGet: { status: Number(stripe.stdout), body: readFileSync(`${evidenceDir + '/witness-reports'}/deletion/stripe-after.json`, "utf8").slice(0, 200) },
+      stripeGet: { status: stripeRes.status, body: stripeBody.slice(0, 200) },
       creditsGone: !credits().orgs[del06Org],
+      erased: await orgHomeErased(del06Org),
     };
   });
 
@@ -492,14 +492,14 @@ const completeJson = del06.del?.complete?.json || {};
 const del06Pass = Boolean(
   completeJson.deletionCertificate &&
   del06.creditsGone &&
-  del06.afterScan && !del06.afterScan.orgHomeExists &&
+  del06.erased?.ok &&
   del06.vaultAfter?.status === 404 &&
   (completeJson.steps?.stripe?.status === "completed" || completeJson.steps?.stripe?.status === "skipped"),
 );
 setRow(
   "DEL-06",
   del06Pass ? "pass" : (del06.del?.complete ? "fail" : "blocked"),
-  `org ${del06Org} complete ${del06.del?.complete?.status} cert=${completeJson.deletionCertificate || "none"} creditsGone=${del06.creditsGone} homeGone=${del06.afterScan ? !del06.afterScan.orgHomeExists : "n/a"} vaultAfter=${del06.vaultAfter?.status} stripeStep=${completeJson.steps?.stripe?.status} msg=${completeJson.error || completeJson.message || ""}`,
+  `org ${del06Org} complete ${del06.del?.complete?.status} cert=${completeJson.deletionCertificate || "none"} creditsGone=${del06.creditsGone} homeErased=${JSON.stringify(del06.erased)} vaultAfter=${del06.vaultAfter?.status} stripeStep=${completeJson.steps?.stripe?.status} msg=${completeJson.error || completeJson.message || ""}`,
   [join(evidDir("DEL-06"), "witness.json")],
 );
 const vlt16Pass = Boolean(del06.vaultBefore?.status === 200 && del06.vaultAfter?.status === 404 && completeJson.deletionCertificate);
@@ -547,7 +547,7 @@ const dropId = dropProv.org?.orgId || dropProv.hook?.provisionedOrgId;
 await upsertUser(del09Email, { role: "Org admin", org_id: keepId, org_name: "Witness Nine Keep", plan_label: "Pro plan" }, "Witness Nine");
 const keepLogin = await loginCookies(del09Email, PASSWORD);
 const keepSeed = keepLogin.status === 200 ? await api("/api/managed/connections", keepLogin, { method: "POST", body: JSON.stringify({ action: "add_account", providerId: "github", secret: "throwaway-github-del-1111", handle: "wit09-keep" }) }) : { status: 0 };
-const keepVaultBefore = keepId ? vaultGet(keepId) : { status: 0 };
+const keepVaultBefore = keepId ? await vaultGet(keepId) : { status: 0 };
 const keepScanBefore = keepId ? storeScan(keepId) : {};
 await upsertUser(del09Email, { role: "Org admin", org_id: dropId, org_name: "Witness Nine Drop", plan_label: "Pro plan" }, "Witness Nine");
 let del09 = {};
@@ -564,13 +564,13 @@ if (dropId) {
 const keepAfter = {
   credits: credits().orgs[keepId] || null,
   home: keepId ? existsSync(join(HOME, "orgs", keepId)) : false,
-  vault: keepId ? vaultGet(keepId) : { status: 0 },
+  vault: keepId ? await vaultGet(keepId) : { status: 0 },
   scan: keepId ? storeScan(keepId) : {},
 };
 const dropAfter = {
   credits: dropId ? credits().orgs[dropId] || null : null,
   home: dropId ? existsSync(join(HOME, "orgs", dropId)) : false,
-  vault: dropId ? vaultGet(dropId) : { status: 0 },
+  vault: dropId ? await vaultGet(dropId) : { status: 0 },
 };
 evid("DEL-09", "witness.json", JSON.parse(redact({ keepId, dropId, keepSeed: keepSeed.status, keepVaultBefore, keepScanBefore, del09, keepAfter, dropAfter, orgAB })));
 const del09Pass = Boolean(
@@ -593,8 +593,13 @@ const del11prov = await provisionOrg(del11Email, `Witness Eleven Sole ${stamp}`,
 const del11Org = del11prov.org?.orgId;
 const del11Login = await loginCookies(del11Email, PASSWORD);
 const del11HomeBefore = del11Login.status === 200 ? await api("/", del11Login) : { status: 0 };
-const del11Delete = del11Login.status === 200
+// The company goes with the account only after the owner confirms that.
+const del11Unconfirmed = del11Login.status === 200
   ? await api("/account/delete", del11Login, { method: "POST", body: "{}" })
+  : { status: 0 };
+const del11KeptUntilConfirmed = Boolean(credits().orgs[del11Org]);
+const del11Delete = del11Login.status === 200
+  ? await api("/account/delete", del11Login, { method: "POST", body: JSON.stringify({ confirmSoleOrgDeletion: true }) })
   : { status: 0, json: { error: "login failed" } };
 const del11LoginAfter = await loginCookies(del11Email, PASSWORD);
 const del11 = {
@@ -605,16 +610,18 @@ const del11 = {
   loginAfter: del11LoginAfter.status,
   loginAfterBody: del11LoginAfter.json,
   creditsGone: del11Org ? !credits().orgs[del11Org] : false,
-  homeGone: del11Org ? !existsSync(join(HOME, "orgs", del11Org)) : false,
+  erased: del11Org ? await orgHomeErased(del11Org) : null,
+  unconfirmed: del11Unconfirmed.status,
+  keptUntilConfirmed: del11KeptUntilConfirmed,
   identities: identities(),
   jobs: jobsFile(),
 };
 evid("DEL-11", "witness.json", JSON.parse(redact(del11)));
-const del11Pass = Boolean(del11Delete.status === 200 && del11.creditsGone && del11.homeGone);
+const del11Pass = Boolean(del11Unconfirmed.status === 409 && del11KeptUntilConfirmed && del11Delete.status === 200 && del11.creditsGone && del11.erased?.ok && del11LoginAfter.status !== 200);
 setRow(
   "DEL-11",
   del11Pass ? "pass" : (del11Delete.status ? "fail" : "blocked"),
-  `account delete ${del11Delete.status} ${JSON.stringify(del11Delete.json ?? del11Delete.text).slice(0, 240)} creditsGone=${del11.creditsGone} homeGone=${del11.homeGone} loginAfter=${del11LoginAfter.status}`,
+  `account delete ${del11Delete.status} ${JSON.stringify(del11Delete.json ?? del11Delete.text).slice(0, 240)} creditsGone=${del11.creditsGone} erased=${JSON.stringify(del11.erased)} unconfirmed=${del11Unconfirmed.status} loginAfter=${del11LoginAfter.status}`,
   [join(evidDir("DEL-11"), "witness.json")],
 );
 
