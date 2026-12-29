@@ -392,6 +392,22 @@ export function buildGatewayAuthConfig(
   return { ...config, mcpOAuthValidator: composed };
 }
 
+/**
+ * Auth for gateway routes other than Streamable HTTP MCP. In hosted multi-tenant
+ * mode an Agent Chat turn token is refused here: the console hands it only to the
+ * MCP endpoint, and these routes do not apply its per-chat session or taint labels.
+ */
+export function buildNonMcpGatewayAuthConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  mcpOAuthValidator?: (bearer: string) => Effect.Effect<AtrClaims, unknown>
+): GatewayAuthConfig {
+  if (!truthyEnv(env.CLAWQL_MANAGED_MULTI_TENANT)) {
+    return buildGatewayAuthConfig(env, mcpOAuthValidator);
+  }
+  const config = getClawqlGatewayAuth(env).config;
+  return mcpOAuthValidator ? { ...config, mcpOAuthValidator } : config;
+}
+
 /** Test helper — rebuild auth on next get. */
 export function resetClawqlGatewayAuthForTests(): void {
   gatewayAuth = undefined;

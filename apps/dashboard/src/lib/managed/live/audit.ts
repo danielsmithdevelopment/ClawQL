@@ -27,6 +27,8 @@ export type ManagedAuditIncident = {
 export type ManagedAuditEntry = {
   readonly id: string;
   readonly time: string;
+  /** Full date and time. Absent only for a row that has not reached the durable log yet. */
+  readonly writtenAt?: string;
   readonly actor: string;
   readonly action: string;
   readonly outcome: string;
@@ -95,9 +97,10 @@ export const listManagedAuditEffect = (input: {
 
     const durable = yield* loadManagedAuditChainRecordsEffect({ orgId, env }).pipe(
       Effect.map((records) =>
-        [...records]
-          .reverse()
-          .map((e) => resolveAuditEntryForDisplay(e, resolutionCtx, input.requesterUserId))
+        [...records].reverse().map((e) => ({
+          ...resolveAuditEntryForDisplay(e, resolutionCtx, input.requesterUserId),
+          writtenAt: e.writtenAt,
+        }))
       ),
       Effect.catch(() => Effect.succeed([] as ManagedAuditEntry[]))
     );

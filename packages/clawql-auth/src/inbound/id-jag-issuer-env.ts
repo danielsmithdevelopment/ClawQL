@@ -26,6 +26,7 @@ import {
   type IdJagAssertionSigner,
   type IdJagSignRequest,
 } from "./id-jag-tee-signer.js";
+import { isMcpOAuthEnabledFromEnv } from "./mcp-oauth-enabled.js";
 import {
   loadMcpOAuthSigningMaterialEffect,
   type McpOAuthSigningError,
@@ -139,7 +140,9 @@ export function isIdJagIssuerEnabled(env: NodeJS.ProcessEnv = process.env): Effe
 
 /**
  * Build a single-org ID-JAG issuer from env when enabled.
- * Prefers dedicated issuer key material; falls back to MCP OAuth RS256/HS256 keys.
+ * Prefers dedicated issuer key material; falls back to MCP OAuth RS256/HS256 keys
+ * when the MCP OAuth server is on. In hosted multi-tenant mode that needs an explicit
+ * OAuth flag, so the turn-token secret alone never signs ID-JAG assertions.
  *
  * Layer C:
  * - `CLAWQL_ID_JAG_TEE_SIGN_CMD` — external attested signer (stdin JSON → stdout JWS)
@@ -176,7 +179,7 @@ export function createIdJagIssuerFromEnv(options: {
     const signing: McpOAuthSigningMaterial = yield* loadMcpOAuthSigningMaterialEffect({
       signingSecret:
         env.CLAWQL_ID_JAG_ISSUER_SIGNING_SECRET?.trim() ||
-        env.CLAWQL_MCP_OAUTH_SIGNING_SECRET?.trim(),
+        (isMcpOAuthEnabledFromEnv(env) ? env.CLAWQL_MCP_OAUTH_SIGNING_SECRET?.trim() : undefined),
       privateKeyPem:
         env.CLAWQL_ID_JAG_ISSUER_PRIVATE_KEY_PEM?.trim() ||
         env.CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM?.trim(),

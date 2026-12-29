@@ -6,9 +6,10 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
 
 import { readJsonObjectFile, updateJsonObject } from "clawql-core";
-import { getOrg } from "clawql-payments";
+import { getOrg, sendTransactionalEmail } from "clawql-payments";
 import { Effect } from "effect";
 
+import { resolveConsoleOrigin } from "@/lib/managed/console-origin";
 import { orgScopedHomeEffect } from "@/lib/managed/org-home";
 import { appendManagedAuditRuntimeEffect } from "@/lib/managed/live/impersonation";
 
@@ -119,16 +120,50 @@ function supportTokenMatches(provided: string, env: NodeJS.ProcessEnv): boolean 
   return timingSafeEqual(a, b);
 }
 
-async function notify(notices: PasskeyRecoveryNotice[], env: NodeJS.ProcessEnv): Promise<void> {
-  const url = env.CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL?.trim();
-  if (!url) return;
-  for (const notice of notices) {
-    await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(notice),
-    }).catch(() => undefined);
+function profileUrl(env: NodeJS.ProcessEnv): string | null {
+  try {
+    return `${resolveConsoleOrigin(env)}/profile`;
+  } catch {
+    return null;
   }
+}
+
+/** Deliver each notice and return how many were accepted. Never throws. */
+async function notify(
+  notices: readonly PasskeyRecoveryNotice[],
+  request: { readonly orgId: string; readonly orgName?: string; readonly requestedBy: string },
+  env: NodeJS.ProcessEnv
+): Promise<number> {
+  const url = env.CLAWQL_PASSKEY_RECOVERY_NOTIFY_URL?.trim();
+  const sent = await Promise.all(
+    notices.map(async (notice) => {
+      if (url) {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(notice),
+        }).catch(() => undefined);
+        return res?.ok === true;
+      }
+      const settingsUrl = profileUrl(env);
+      if (!settingsUrl) return false;
+      const result = await sendTransactionalEmail(
+        {
+          kind: "security_change",
+          toEmail: notice.to,
+          orgId: request.orgId,
+          orgName: request.orgName,
+          changeSummary: notice.body.replace(/\.$/, ""),
+          actorLabel: request.requestedBy,
+          occurredAt: notice.sentAt,
+          settingsUrl,
+        },
+        env
+      ).catch(() => undefined);
+      return result?.ok === true && !result.dryRun;
+    })
+  );
+  return sent.filter(Boolean).length;
 }
 
 export const listPasskeyRecoveryEffect = (input: {
@@ -153,7 +188,10 @@ export const requestPasskeyRecoveryEffect = (input: {
   readonly reason: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly nowMs?: number;
-}): Effect.Effect<PasskeyRecoveryRequest, PasskeyRecoveryError> =>
+}): Effect.Effect<
+  PasskeyRecoveryRequest & { readonly noticesSent: number },
+  PasskeyRecoveryError
+> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
     const reason = input.reason.trim();
@@ -207,21 +245,24 @@ export const requestPasskeyRecoveryEffect = (input: {
           "recovery_write_failed"
         ),
     });
-    yield* Effect.tryPromise({
-      try: () => notify(notices, env),
-      catch: () => undefined,
-    }).pipe(Effect.catch(() => Effect.void));
+    const delivered = yield* Effect.promise(() =>
+      notify(
+        notices,
+        { orgId: input.orgId, orgName: org?.displayName, requestedBy: input.requestedBy },
+        env
+      )
+    );
     yield* appendManagedAuditRuntimeEffect(
       {
         orgId: input.orgId,
         actor: input.requestedBy,
         action: "passkey.recovery.request",
-        outcome: `Recovery ${id} pending until ${holdUntil}; ${notices.length} admin notices recorded`,
+        outcome: `Recovery ${id} pending until ${holdUntil}; ${notices.length} notices recorded, ${delivered} sent`,
         tone: "warn",
       },
-      input.env
+      env
     );
-    return record;
+    return { ...record, noticesSent: delivered };
   });
 
 export const cancelPasskeyRecoveryEffect = (input: {

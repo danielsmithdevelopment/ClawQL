@@ -22,6 +22,17 @@ export type ReviewItem = {
   readonly needsOutcomeAttention?: boolean;
   /** Agent Chat parked permission argument digest (Track B2 / B3). */
   readonly argumentDigest?: string | null;
+  /** What a live change would do. Absent for sample data. */
+  readonly change?: ReviewChangeDetail;
+};
+
+export type ReviewChangeDetail = {
+  readonly tool: string;
+  /** Pretty JSON, with secret values hidden. `null` when this person cannot approve. */
+  readonly argumentsJson: string | null;
+  readonly riskLevel: "LOW" | "MEDIUM" | "HIGH";
+  /** The rule that made it wait, as recorded when it was parked. */
+  readonly riskReason: string;
 };
 
 export const REVIEW_ITEMS: readonly ReviewItem[] = [

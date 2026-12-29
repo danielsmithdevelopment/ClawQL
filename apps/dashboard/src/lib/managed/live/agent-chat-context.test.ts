@@ -1343,6 +1343,17 @@ describe("T15 turn memory context integration matrix", () => {
         "---\ntitle: Org Pegasus\n---\nPegasus release shared detail: QUEUE_ORG_SHARED_9402.\n"
       );
       const env = buildEnv(home, server);
+      // The queued message keeps its admin access only while the org record says so.
+      const { createOrg } = await import("clawql-payments");
+      await createOrg(
+        {
+          orgId: ORG_A,
+          billingAdminTenantId: "user_admin",
+          billingAdminEmail: "admin@org-a.test",
+          planId: "internal",
+        },
+        { ...env, CLAWQL_CREDITS_ENABLED: "1" }
+      );
 
       // Seed an active working thread owned by Alice.
       const working = await Effect.runPromise(

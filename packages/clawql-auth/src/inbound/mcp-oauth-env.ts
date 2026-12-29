@@ -49,9 +49,9 @@ import {
   createSecretStoreDeviceCodeStore,
 } from "./mcp-device-flow.js";
 import { createSecretStoreMcpGrantKeyStore, grantAsKeyEnabled } from "./mcp-grant-key-store.js";
+import { isMcpOAuthEnabledFromEnv } from "./mcp-oauth-enabled.js";
 import {
   loadMcpOAuthSigningFromEnvEffect,
-  mcpOAuthSigningConfigured,
   type McpOAuthSigningError,
   type McpOAuthSigningMaterial,
 } from "./mcp-oauth-signing.js";
@@ -91,10 +91,7 @@ export function loadMcpOAuthEnvConfig(
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<McpOAuthEnvConfig> {
   return Effect.sync(() => {
-    const enabled =
-      envFlag("CLAWQL_MCP_OAUTH_ENABLED", env) ||
-      envFlag("CLAWQL_MCP_OAUTH", env) ||
-      mcpOAuthSigningConfigured(env);
+    const enabled = isMcpOAuthEnabledFromEnv(env);
 
     const tokenTtlRaw = env.CLAWQL_MCP_OAUTH_TOKEN_TTL_SECONDS?.trim();
     const refreshTtlRaw = env.CLAWQL_MCP_OAUTH_REFRESH_TTL_SECONDS?.trim();

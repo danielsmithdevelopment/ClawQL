@@ -71,6 +71,32 @@ function documentJobKey(path) {
   return match ? { orgId: match[1], jobId: match[2] } : null;
 }
 
+/** Leave a document job that export and readers cannot accept. */
+export async function damageDocumentJob(path, env = process.env, fileText = "{") {
+  const key = documentJobKey(path);
+  if (!key || !stateDatabaseUrl(env)) {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, fileText, "utf8");
+    return;
+  }
+  const now = new Date().toISOString();
+  await upsertPostgresDocumentJob({
+    orgId: key.orgId,
+    row: {
+      jobId: key.jobId,
+      uploaderUserId: "damaged",
+      status: "damaged",
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      startedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      payload: { torn: fileText },
+    },
+    env,
+  });
+}
+
 /** One saved document job, by its file path. */
 export async function readDocumentJob(path, env = process.env) {
   const key = documentJobKey(path);
@@ -265,6 +291,33 @@ export async function stateRowsContaining(needle, env = process.env) {
   });
 }
 
+/**
+ * Document jobs and staged bytes that mention `needle`. Empty in file mode:
+ * search the disk there.
+ */
+export async function documentStoresContaining(needle, env = process.env) {
+  if (!stateDatabaseUrl(env)) return [];
+  return withClient(stateTestUrls().bootstrap, async (client) => {
+    const home = resolveStateNamespace(env);
+    const jobs = await client.query(
+      `SELECT org_id, job_id FROM clawql_document_jobs
+       WHERE home = $1 AND strpos(concat_ws(' ', org_id, job_id, payload::text), $2) > 0
+       ORDER BY org_id, job_id`,
+      [home, needle]
+    );
+    const staging = await client.query(
+      `SELECT org_id, job_id FROM clawql_document_staging
+       WHERE home = $1 AND position(convert_to($2, 'UTF8') in bytes) > 0
+       ORDER BY org_id, job_id`,
+      [home, needle]
+    );
+    return [
+      ...jobs.rows.map((row) => `orgs/${row.org_id}/Auth/document-jobs/${row.job_id}.json`),
+      ...staging.rows.map((row) => `orgs/${row.org_id}/Documents/.staging/${row.job_id}`),
+    ];
+  });
+}
+
 /** Make Postgres refuse writes to one row or one audit log. The trigger is in `global-setup.mjs`. */
 async function refuseWrites(store, key, env) {
   const fault = [store, resolveStateNamespace(env), key];
@@ -315,8 +368,33 @@ export async function rewriteAuditLog(log, text) {
     // Skips the append-only triggers for this transaction only.
     await client.query("SET LOCAL session_replication_role = replica");
     await client.query("DELETE FROM clawql_audit_chain WHERE home = $1 AND org_id = $2", scope);
+    let damagedSeq = 0;
     for (const line of text.split("\n").filter(Boolean)) {
-      const record = JSON.parse(line);
+      let record;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        record = null;
+      }
+      // A torn line cannot be a sealed record. Store it as text so verification
+      // still names that entry as damaged.
+      if (!record || typeof record !== "object" || Array.isArray(record)) {
+        damagedSeq += 1;
+        await client.query(
+          `INSERT INTO clawql_audit_chain (home, org_id, seq, record_id, prev_hash, hash, record)
+           VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,
+          [
+            ...scope,
+            damagedSeq,
+            `damaged-${damagedSeq}`,
+            "damaged",
+            "damaged",
+            JSON.stringify({ torn: line }),
+          ]
+        );
+        continue;
+      }
+      damagedSeq = Number(record.seq) || damagedSeq + 1;
       await client.query(
         `INSERT INTO clawql_audit_chain (home, org_id, seq, record_id, prev_hash, hash, record)
          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)`,

@@ -167,10 +167,7 @@ export function applyManagedEnv(input: {
   }
 }
 
-export function managedRequest(
-  token: string,
-  init: RequestInit & { host?: string } = {}
-): Request {
+export function managedRequest(token: string, init: RequestInit & { host?: string } = {}): Request {
   const headers = new Headers(init.headers);
   headers.set("authorization", `Bearer ${token}`);
   headers.set("content-type", "application/json");

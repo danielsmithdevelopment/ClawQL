@@ -107,11 +107,28 @@ export function verifyCallbackChallenge(
   });
 }
 
+/** Wait without keeping a finished process, such as a CLI command, alive. */
+const pause = (ms: number): Effect.Effect<void> =>
+  Effect.callback<void>((resume) => {
+    const timer = setTimeout(() => resume(Effect.void), ms);
+    timer.unref();
+    return Effect.sync(() => clearTimeout(timer));
+  });
+
 export function sendSignedEvent(
   subscription: StoredSubscription,
   event: DeliverableEvent,
   webhookFetch: WebhookFetch,
-  opts?: { maxAttempts?: number; baseDelayMs?: number }
+  opts?: {
+    maxAttempts?: number;
+    baseDelayMs?: number;
+    maxDelayMs?: number;
+    /** Asked before every retry. A reason stops the delivery, for example after an unsubscribe. */
+    stopRetrying?: (failed: {
+      attempts: number;
+      status: number;
+    }) => Effect.Effect<string | undefined>;
+  }
 ): Effect.Effect<DeliveryOutcome, never> {
   return Effect.gen(function* () {
     const body = JSON.stringify({
@@ -179,7 +196,13 @@ export function sendSignedEvent(
         };
       }
       if (attempt < maxAttempts) {
-        yield* Effect.sleep(`${baseDelayMs * 2 ** (attempt - 1)} millis` as `${number} millis`);
+        const reason = opts?.stopRetrying
+          ? yield* opts.stopRetrying({ attempts: attempt, status: lastStatus })
+          : undefined;
+        if (reason) {
+          return { accepted: false, status: lastStatus, attempts: attempt, stopped: true, reason };
+        }
+        yield* pause(Math.min(baseDelayMs * 2 ** (attempt - 1), opts?.maxDelayMs ?? Infinity));
       }
     }
 

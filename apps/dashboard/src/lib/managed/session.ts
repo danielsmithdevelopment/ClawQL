@@ -33,6 +33,8 @@ export type ManagedSession = {
 
 export class ManagedSessionError extends Data.TaggedError("ManagedSessionError")<{
   readonly reason: string;
+  /** The identity service answered and refused this token. Unset when it could not answer. */
+  readonly tokenRefused?: boolean;
 }> {}
 
 export const MOCK_MANAGED_SESSION: ManagedSession = {
@@ -182,21 +184,25 @@ const fetchSupabaseUserEffect = (input: {
         error_description?: string;
       };
       if (!res.ok) {
-        throw new Error(
-          body.error_description ||
+        throw new ManagedSessionError({
+          reason:
+            body.error_description ||
             body.msg ||
             body.message ||
-            `Supabase user lookup failed (${res.status})`
-        );
+            `Supabase user lookup failed (${res.status})`,
+          tokenRefused: res.status === 401 || res.status === 403,
+        });
       }
       const claims = claimsFromSupabaseUserBody(body);
       if (!claims) throw new Error("Supabase user response missing id");
       return claims;
     },
     catch: (cause) =>
-      new ManagedSessionError({
-        reason: cause instanceof Error ? cause.message : "Supabase session verification failed",
-      }),
+      cause instanceof ManagedSessionError
+        ? cause
+        : new ManagedSessionError({
+            reason: cause instanceof Error ? cause.message : "Supabase session verification failed",
+          }),
   });
 
 export function initialsFromName(name: string): string {
@@ -267,7 +273,9 @@ export function resolveManagedSessionSync(input: {
  */
 export type ManagedLayoutSessionResult =
   | { readonly kind: "session"; readonly session: ManagedSession }
-  | { readonly kind: "unauthenticated" };
+  | { readonly kind: "unauthenticated" }
+  /** The browser still has a token, but the session was ended or the token expired. */
+  | { readonly kind: "signed-out" };
 
 export async function resolveManagedLayoutSession(input: {
   readonly accessToken?: string | null;
@@ -279,8 +287,14 @@ export async function resolveManagedLayoutSession(input: {
   if (!token && !cfg.allowMock) {
     return { kind: "unauthenticated" };
   }
-  return {
-    kind: "session",
-    session: await resolveManagedSession({ accessToken: token ?? null, env }),
-  };
+  return Effect.runPromise(
+    resolveManagedSessionEffect({ accessToken: token ?? null, env }).pipe(
+      Effect.catchTag("ManagedSessionError", (e): Effect.Effect<ManagedSession | null> =>
+        e.tokenRefused && !cfg.allowMock ? Effect.succeed(null) : recoverManagedSessionError(env, e)
+      ),
+      Effect.map((session): ManagedLayoutSessionResult =>
+        session ? { kind: "session", session } : { kind: "signed-out" }
+      )
+    )
+  );
 }

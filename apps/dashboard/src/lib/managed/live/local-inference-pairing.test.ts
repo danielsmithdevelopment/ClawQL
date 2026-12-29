@@ -52,6 +52,59 @@ async function seedVerified(home: string, env: NodeJS.ProcessEnv) {
 }
 
 describe("local inference pairing", () => {
+  const turnSecret = "shared-turn-token-signing-secret-32-bytes";
+
+  it("needs its own secret in hosted mode even when the turn-token secret is set", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-pair-hosted-"));
+    const dedicated = { ...envFor(home), CLAWQL_MCP_OAUTH_SIGNING_SECRET: turnSecret };
+    await seedVerified(home, dedicated);
+    const input = { orgId: "org_local", consoleOrigin: "https://cloud.ontologiql.com" };
+    const issued = await Effect.runPromise(
+      issueLocalInferencePairingEffect({ ...input, env: dedicated }),
+    );
+    const token = new URL(issued.url).searchParams.get("t")!;
+    const onlyTurnSecret = { ...dedicated, CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET: "" };
+    const refusal = /set CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET before showing a QR/;
+    await expect(
+      Effect.runPromise(issueLocalInferencePairingEffect({ ...input, env: onlyTurnSecret })),
+    ).rejects.toThrow(refusal);
+    await expect(
+      Effect.runPromise(
+        consumeLocalInferencePairingEffect({ orgId: "org_local", token, env: onlyTurnSecret }),
+      ),
+    ).rejects.toThrow(refusal);
+    const consumed = await Effect.runPromise(
+      consumeLocalInferencePairingEffect({ orgId: "org_local", token, env: dedicated }),
+    );
+    expect(consumed.httpsUrl).toBe("https://gpu-box.tailnet.ts.net");
+  });
+
+  it("keeps the fallback to the MCP OAuth secret when self-hosted", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-pair-self-"));
+    const env: NodeJS.ProcessEnv = {
+      ...envFor(home),
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+      CLAWQL_MANAGED_ORG_ID: "",
+      NEXT_PUBLIC_CLAWQL_MANAGED_ORG_ID: "",
+      CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET: "",
+      CLAWQL_MCP_OAUTH_SIGNING_SECRET: turnSecret,
+    };
+    await seedVerified(home, env);
+    const issued = await Effect.runPromise(
+      issueLocalInferencePairingEffect({
+        orgId: "org_local",
+        consoleOrigin: "http://127.0.0.1:3040",
+        env,
+      }),
+    );
+    const token = new URL(issued.url).searchParams.get("t")!;
+    const consumed = await Effect.runPromise(
+      consumeLocalInferencePairingEffect({ orgId: "org_local", token, env }),
+    );
+    expect(consumed.httpsUrl).toBe("https://gpu-box.tailnet.ts.net");
+  });
+
+
   it("refuses to mint a QR before the desktop endpoint check passes", async () => {
     const home = mkdtempSync(join(tmpdir(), "clawql-pair-early-"));
     const env = envFor(home);

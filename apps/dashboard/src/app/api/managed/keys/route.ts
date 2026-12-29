@@ -76,7 +76,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "keyId required" }, { status: 400 });
     }
     const revokeResult = await Effect.runPromise(
-      revokeManagedKeyEffect({ keyId: body.keyId.trim(), orgId }).pipe(
+      revokeManagedKeyEffect({
+        keyId: body.keyId.trim(),
+        orgId,
+        actor: session.displayName || session.email,
+      }).pipe(
         Effect.map((value) => ({ ok: true as const, value })),
         Effect.catch((e) =>
           Effect.succeed({
@@ -154,6 +158,7 @@ export async function POST(req: Request) {
       scope: body.scope,
       expiresAt: body.expiresAt,
       aiProvider: typeof body.aiProvider === "string" ? body.aiProvider : undefined,
+      actor: session.displayName || session.email,
     })
   );
   if (exit._tag === "Failure") {

@@ -636,6 +636,20 @@ both Deployments render this one fragment.
       key: {{ $connSecret.key | default "connectionSecretsKey" | quote }}
 {{- end }}
 
+{{/*
+CLAWQL_MCP_OAUTH_SIGNING_SECRET for the managed profile. The console signs the per-turn
+token it hands a coding agent, and the gateway checks that token, so both Deployments
+render this one fragment and read the same Secret key.
+*/}}
+{{- define "clawql-mcp.mcpOAuthSigningSecretEnv" -}}
+{{- $signSecret := (.Values.dashboard.managed | default dict).mcpOAuthSigningSecretExistingSecret | default dict -}}
+- name: CLAWQL_MCP_OAUTH_SIGNING_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ $signSecret.name | quote }}
+      key: {{ trim (($signSecret.key | default "mcpOAuthSigningSecret") | toString) | quote }}
+{{- end }}
+
 {{/* Hosted console Vault address. Empty managed.vaultAddr uses the in-cluster Vault service. */}}
 {{- define "clawql-mcp.dashboardManagedVaultAddr" -}}
 {{- $managed := .Values.dashboard.managed | default dict -}}

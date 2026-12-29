@@ -157,6 +157,10 @@ export function handleMemorySyncToolInputEffect(
   params: unknown
 ): Effect.Effect<{ content: { type: "text"; text: string }[] }, Error> {
   return Effect.gen(function* () {
+    // Sync covers the whole gateway home: every org's files, and their paths in the result.
+    if (/^(1|true|yes|on)$/i.test(process.env.CLAWQL_MANAGED_MULTI_TENANT?.trim() ?? "")) {
+      return yield* Effect.fail(new Error("memory_sync is not available on the hosted service."));
+    }
     const parsed = yield* decodeMemorySyncInput(params);
     const result = yield* runMemorySyncEffect(parsed);
     logMcpToolShape("memory_sync", {
