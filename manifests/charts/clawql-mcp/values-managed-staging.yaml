@@ -137,7 +137,11 @@ dashboard:
     wormRemote: ""
     wormS3Bucket: ""
     wormS3Endpoint: ""
+    wormS3Region: ""
     wormS3ObjectLock: "compliance"
+    wormS3ObjectLockDays: 365
+    wormS3ForcePathStyle: false
+    wormS3VerifyObjectLock: true
     wormS3AccessKeyIdExistingSecret:
       name: ""
       key: wormS3AccessKeyId

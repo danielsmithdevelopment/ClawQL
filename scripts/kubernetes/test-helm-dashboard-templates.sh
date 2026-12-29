@@ -222,6 +222,45 @@ must_refuse_managed "CLAWQL_WORM_S3_ACCESS_KEY_ID secretKeyRef is missing" "s3 w
   --set dashboard.managed.wormS3AccessKeyIdExistingSecret.name=""
 must_refuse_managed "CLAWQL_WORM_S3_SECRET_ACCESS_KEY secretKeyRef is missing" "s3 worm remote without secret key" \
   --set dashboard.managed.wormS3SecretAccessKeyExistingSecret.name=""
+must_refuse_managed "CLAWQL_WORM_S3_REGION and CLAWQL_WORM_S3_ENDPOINT are both empty" "s3 worm remote without region or endpoint" \
+  --set dashboard.managed.wormRemote=s3 \
+  --set dashboard.managed.wormS3Region="" \
+  --set dashboard.managed.wormS3Endpoint=""
+# Amazon S3 can use a region and no custom endpoint.
+if ! helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set dashboard.managed.wormS3Endpoint="" \
+  --set dashboard.managed.wormS3Region=us-west-2 >/dev/null 2>"${TMP_ERR}"; then
+  echo "FAIL: s3 worm remote with a region and no endpoint must render" >&2
+  cat "${TMP_ERR}" >&2
+  exit 1
+fi
+echo "OK: s3 worm remote renders with a region and no endpoint"
+# MinIO can use an endpoint and path-style addresses, with no Amazon region.
+if ! helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "${CI_PROD}" \
+  --set kyverno.imageSignaturePolicy.enabled=false \
+  --set dashboard.managed.wormS3Region="" \
+  --set dashboard.managed.wormS3ForcePathStyle=true \
+  --set dashboard.managed.wormS3ObjectLockDays=30 \
+  --set dashboard.managed.wormS3VerifyObjectLock=false >/tmp/worm-minio.yaml 2>"${TMP_ERR}"; then
+  echo "FAIL: s3 worm remote with an endpoint and no region must render" >&2
+  cat "${TMP_ERR}" >&2
+  exit 1
+fi
+if ! grep -q 'name: CLAWQL_WORM_S3_FORCE_PATH_STYLE' /tmp/worm-minio.yaml; then
+  echo "FAIL: wormS3ForcePathStyle=true must set CLAWQL_WORM_S3_FORCE_PATH_STYLE" >&2
+  exit 1
+fi
+if ! grep -q 'name: CLAWQL_WORM_S3_OBJECT_LOCK_DAYS' /tmp/worm-minio.yaml || ! grep -q 'value: "30"' /tmp/worm-minio.yaml; then
+  echo "FAIL: wormS3ObjectLockDays must set CLAWQL_WORM_S3_OBJECT_LOCK_DAYS" >&2
+  exit 1
+fi
+if grep -q 'name: CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK' /tmp/worm-minio.yaml; then
+  echo "FAIL: wormS3VerifyObjectLock=false must not set CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK" >&2
+  exit 1
+fi
+rm -f /tmp/worm-minio.yaml
+echo "OK: s3 worm remote renders MinIO path style, lock days, and verification off"
 for list in dashboard.extraEnv extraEnv extraEnvAppend; do
   must_refuse_managed "CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET" "phone pairing secret in ${list}" \
     --set "${list}[0].name=CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET" \
@@ -241,6 +280,18 @@ for list in dashboard.extraEnv extraEnv extraEnvAppend; do
   must_refuse_managed "CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" "Google client secret in ${list}" \
     --set "${list}[0].name=CLAWQL_OAUTH_GOOGLE_CLIENT_SECRET" \
     --set "${list}[0].value=plaintext-google"
+  must_refuse_managed "CLAWQL_WORM_S3_REGION" "worm region in ${list}" \
+    --set "${list}[0].name=CLAWQL_WORM_S3_REGION" \
+    --set "${list}[0].value=us-east-1"
+  must_refuse_managed "CLAWQL_WORM_S3_OBJECT_LOCK_DAYS" "worm lock days in ${list}" \
+    --set "${list}[0].name=CLAWQL_WORM_S3_OBJECT_LOCK_DAYS" \
+    --set "${list}[0].value=30"
+  must_refuse_managed "CLAWQL_WORM_S3_FORCE_PATH_STYLE" "worm path style in ${list}" \
+    --set "${list}[0].name=CLAWQL_WORM_S3_FORCE_PATH_STYLE" \
+    --set "${list}[0].value=1"
+  must_refuse_managed "CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK" "worm lock verification in ${list}" \
+    --set "${list}[0].name=CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK" \
+    --set "${list}[0].value=1"
 done
 # Optional features may be left unset. The render must still succeed.
 if ! helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "${CI_PROD}" \
@@ -472,6 +523,9 @@ required_plain = [
     'name: CLAWQL_EMAIL_DRY_RUN\n              value: "0"',
     'name: CLAWQL_WORM_REMOTE\n              value: "s3"',
     'name: CLAWQL_WORM_S3_BUCKET\n              value: "clawql-worm-ci"',
+    'name: CLAWQL_WORM_S3_REGION\n              value: "us-east-1"',
+    'name: CLAWQL_WORM_S3_OBJECT_LOCK_DAYS\n              value: "365"',
+    'name: CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK\n              value: "1"',
     "cloud.ontologiql.com",
     'name: CLAWQL_DASHBOARD_VAULT_ADDR\n              value: "http://vault.managed.test:8200"',
     'value: "tls://nats.example.test:4222"',

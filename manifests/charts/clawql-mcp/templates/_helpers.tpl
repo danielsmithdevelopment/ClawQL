@@ -701,8 +701,31 @@ dashboard.managed.wormRemote is set.
 - name: CLAWQL_WORM_S3_ENDPOINT
   value: {{ $endpoint | quote }}
 {{- end }}
+{{- $region := trim ($managed.wormS3Region | default "") }}
+{{- if $region }}
+- name: CLAWQL_WORM_S3_REGION
+  value: {{ $region | quote }}
+{{- end }}
+{{- $lock := trim ($managed.wormS3ObjectLock | default "compliance") }}
 - name: CLAWQL_WORM_S3_OBJECT_LOCK
-  value: {{ (trim ($managed.wormS3ObjectLock | default "compliance")) | quote }}
+  value: {{ $lock | quote }}
+- name: CLAWQL_WORM_S3_OBJECT_LOCK_DAYS
+  value: {{ (trim (($managed.wormS3ObjectLockDays | default 365) | toString)) | quote }}
+{{- $forcePath := $managed.wormS3ForcePathStyle | default false }}
+{{- if or (eq ($forcePath | toString) "true") (eq ($forcePath | toString) "1") }}
+- name: CLAWQL_WORM_S3_FORCE_PATH_STYLE
+  value: "1"
+{{- end }}
+{{- $lockOn := not (has (lower $lock) (list "0" "off" "false" "none" "")) }}
+{{- $verifyRaw := $managed.wormS3VerifyObjectLock }}
+{{- $verifyOff := or (eq ($verifyRaw | toString) "false") (eq ($verifyRaw | toString) "0") }}
+{{- if and $lockOn (not $verifyOff) }}
+- name: CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK
+  value: "1"
+{{- else if and (not $lockOn) (or (eq ($verifyRaw | toString) "true") (eq ($verifyRaw | toString) "1")) }}
+- name: CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK
+  value: "1"
+{{- end }}
 {{ include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.wormS3AccessKeyIdExistingSecret | default dict) "envName" "CLAWQL_WORM_S3_ACCESS_KEY_ID" "defaultKey" "wormS3AccessKeyId") }}
 {{ include "clawql-mcp.managedOptionalSecretEnv" (dict "secret" ($managed.wormS3SecretAccessKeyExistingSecret | default dict) "envName" "CLAWQL_WORM_S3_SECRET_ACCESS_KEY" "defaultKey" "wormS3SecretAccessKey") }}
 {{- end }}

@@ -103,7 +103,11 @@ dashboard:
     wormRemote: "s3"
     wormS3Bucket: "clawql-worm-ci"
     wormS3Endpoint: "https://s3.example.test"
+    wormS3Region: "us-east-1"
     wormS3ObjectLock: "compliance"
+    wormS3ObjectLockDays: 365
+    wormS3ForcePathStyle: false
+    wormS3VerifyObjectLock: true
     wormS3AccessKeyIdExistingSecret:
       name: clawql-dashboard-hosted
       key: wormS3AccessKeyId

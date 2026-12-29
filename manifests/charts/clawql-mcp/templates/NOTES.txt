@@ -106,6 +106,8 @@ Hosted console:
 {{- end }}
 {{- if ne (trim ($managedNotes.wormRemote | default "") | lower) "s3" }}
   The locked audit copy is not set to s3. The second copy of the audit log stays in memory and is lost when the pod restarts.
+{{- else }}
+  The locked audit copy uses Object Lock. In compliance mode nobody can delete entries early, not even the account owner.
 {{- end }}
   The gateway gets CLAWQL_CONSOLE_SURFACE=managed, so it refuses to start when NATS is down instead of dropping events.
   The gateway gets CLAWQL_AGENT_CHAT_CONSOLE_URL from dashboard.managed.consoleOrigin, so Agent Chat child-thread tools can reach the console.

@@ -1633,7 +1633,15 @@ dashboard:
     wormRemote: ""
     wormS3Bucket: ""
     wormS3Endpoint: ""
+    # Amazon S3 needs this region. Leave empty only when wormS3Endpoint is set.
+    wormS3Region: ""
     wormS3ObjectLock: "compliance"
+    # Retention days for the locked copy. The audit package uses 365 when unset.
+    wormS3ObjectLockDays: 365
+    # MinIO and some S3-compatible stores need path-style addresses.
+    wormS3ForcePathStyle: false
+    # When the lock is on, startup checks that the bucket has Object Lock.
+    wormS3VerifyObjectLock: true
     wormS3AccessKeyIdExistingSecret:
       name: ""
       key: wormS3AccessKeyId
