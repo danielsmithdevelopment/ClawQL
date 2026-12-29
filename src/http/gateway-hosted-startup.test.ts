@@ -10,6 +10,7 @@ const VALID_HOSTED_ENV = {
   CLAWQL_MANAGED_MULTI_TENANT: "1",
   CLAWQL_HOME: "/app/.clawql",
   CLAWQL_ERASURE_TOMBSTONES_PATH: "/var/lib/clawql-tombstones/erasure-tombstones.enc.json",
+  CLAWQL_RATE_LIMIT_HMAC_SECRET: "a9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c5b4a392",
 };
 
 describe("gateway hosted startup guards", () => {
@@ -34,6 +35,18 @@ describe("gateway hosted startup guards", () => {
 
   it("allows hosted gateway startup when CLAWQL_ERASURE_TOMBSTONES_PATH is outside CLAWQL_HOME", async () => {
     await expect(assertGatewayHostedStartup(VALID_HOSTED_ENV)).resolves.toBeUndefined();
+  });
+
+  it("refuses hosted startup when CLAWQL_RATE_LIMIT_HMAC_SECRET is missing, short, or a placeholder", async () => {
+    for (const secret of [undefined, "too-short", "changeme-0123456789abcdef0123456789abcdef"]) {
+      await expect(
+        assertGatewayHostedStartup({
+          ...VALID_HOSTED_ENV,
+          CLAWQL_RATE_LIMIT_HMAC_SECRET: secret,
+          CLAWQL_CONNECTION_SECRETS_KEY: "0".repeat(64),
+        })
+      ).rejects.toThrow(/CLAWQL_RATE_LIMIT_HMAC_SECRET/);
+    }
   });
 
   it("allows single-tenant gateway startup with any backend settings", async () => {

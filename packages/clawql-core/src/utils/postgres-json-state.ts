@@ -9,7 +9,7 @@
  * system role. A query made for an org never returns those rows.
  */
 
-import { createHmac } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { access } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -172,22 +172,14 @@ const POSTGRES_STATE_FILES = new Set([
   "Auth/memory-uploads.json",
   "Auth/memory-erasure.json",
   "Auth/review-evidence.json",
-  "operation-risk.json",
-  "sync.json",
-  "network/network.json",
-  "stripe-prices.clock.json",
-  "ManagedGateway/gateway.json",
-  "Web/audit.meta.json",
   "Payments/x402-gates.json",
   "Payments/usage.json",
-  "Payments/audit.meta.json",
   "Payments/payout-preferences.json",
   "Payments/credits-ledger.json",
   "Payments/agent-accounts.json",
   "Payments/org-team-invites.json",
   "Payments/contacts.json",
   "Payments/directory.json",
-  "Payments/accounting-map.json",
   "Payments/tax-profiles.json",
   "Payments/acp-checkout-sessions.json",
   "Payments/stripe-webhook-events.json",
@@ -206,11 +198,8 @@ const POSTGRES_STATE_FILES = new Set([
   "Inference/virtual-keys.json",
   ".clawql/erasure-deny.json",
   ".clawql/erasure-tombstones.json",
-  ".clawql/sync-local-hash-cache.v1.json",
   "Memory/.clawql/erasure-deny.json",
   "Memory/.clawql/erasure-tombstones.json",
-  "sandbox/config.json",
-  "sandbox/verify-last.json",
   "Dashboard/settings.json",
   "Dashboard/data-policy.json",
   "Dashboard/agent-chat-private-threads.json",
@@ -223,13 +212,13 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/agent-chat-browser-local-handoffs.json",
   "Dashboard/agent-chat-runners.json",
   "Dashboard/runners.json",
+  "Dashboard/mcp-sessions.json",
   "Dashboard/support-impersonation.json",
   "Dashboard/managed-audit-runtime.json",
   "Dashboard/local-inference.json",
   "Dashboard/onboarding-dismissed.json",
   "Dashboard/passkey-recovery.json",
   "Dashboard/webauthn-credentials.json",
-  "Dashboard/chats/index.json",
   "Connections/accounts.json",
   "Connections/registry.json",
   "Connections/secrets-generation.json",
@@ -252,9 +241,7 @@ function stripOrgHomePrefix(rel: string): string {
 
 function matchesAllowlistedPattern(rel: string): boolean {
   if (POSTGRES_STATE_FILES.has(rel)) return true;
-  if (/^sources\/[^/]+\/(spec|introspection|openapi)\.json$/.test(rel)) return true;
   if (/^Payments\/tax-evidence\/[^/]+\/evidence\.json$/.test(rel)) return true;
-  if (/^Dashboard\/chats\/threads\/[^/]+\/meta\.json$/.test(rel)) return true;
   if (/^idp-archive\/[^/]+\/objects\/[^/]+\/meta\.json$/.test(rel)) return true;
   if (/^idp-archive\/[^/]+\/idempotency\/[^/]+\.json$/.test(rel)) return true;
   if (/^agents\/registry\/orgs\/[^/]+\/instances\.json$/.test(rel)) return true;
@@ -278,6 +265,30 @@ function matchesAllowlistedPattern(rel: string): boolean {
   if (/^Payments\/credits-history\/[^/]+\/[^/]+\.json$/.test(rel)) return true;
   if (/^Payments\/credits-transfers\/[^/]+\.json$/.test(rel)) return true;
   return false;
+}
+
+/**
+ * Files that belong to one machine or to its operator, or that sit beside data
+ * that is itself on disk. An earlier `state migrate` copied them to Postgres and
+ * left them read-only although their code only uses the file. The reasons are in
+ * `docs/ops/state-stores-still-on-disk.md`.
+ */
+const FORMERLY_MIGRATED_FILES: readonly RegExp[] = [
+  /^(ManagedGateway\/gateway|network\/network|operation-risk|stripe-prices\.clock|sync)\.json$/,
+  /^sandbox\/(config|verify-last)\.json$/,
+  /^\.clawql\/sync-local-hash-cache\.v1\.json$/,
+  /^(Payments|Web)\/audit\.meta\.json$/,
+  /^Payments\/accounting-map\.json$/,
+  /^sources\/[^/]+\/(spec|introspection|openapi)\.json$/,
+  /^Dashboard\/chats\/(index|threads\/[^/]+\/meta)\.json$/,
+];
+
+/** True when an earlier migration may have left this file read-only by mistake. */
+export function wasWronglyMigratedToPostgres(path: string, home: string): boolean {
+  const rel = relativeStatePathOrNull(path, home);
+  if (!rel) return false;
+  const inOrg = stripOrgHomePrefix(rel);
+  return FORMERLY_MIGRATED_FILES.some((pattern) => pattern.test(rel) || pattern.test(inOrg));
 }
 
 /** Stores that may be copied into `clawql_state`. Everything else stays on disk. */
@@ -2861,7 +2872,7 @@ function isHostedRateLimitEnv(env: NodeJS.ProcessEnv): boolean {
 
 /**
  * Resolve the dedicated server HMAC secret (`CLAWQL_RATE_LIMIT_HMAC_SECRET`) used
- * to hash sensitive rate-limit bucket keys (emails, IPs, and `(email, IP)` pairs)
+ * to hash rate-limit bucket keys (emails, IPs, user ids, runner tokens, and pairs)
  * before storage in `clawql_rate_limits`.
  *
  * In hosted mode (`CLAWQL_MANAGED_MULTI_TENANT=1` or hosted production), ONLY
@@ -2906,6 +2917,18 @@ export function hashRateLimitBucketKey(
   const secret = resolveRateLimitHmacSecret(env);
   const digest = createHmac("sha256", secret).update(normalized, "utf8").digest("hex");
   return `hmac_v1:${digest}`;
+}
+
+let inProcessRateLimitKeySecret: Buffer | undefined;
+
+/**
+ * Hash a limiter key that only ever lives in this process's memory. The key is
+ * random per process, so the digest cannot be recomputed anywhere else. Use
+ * {@link hashRateLimitBucketKey} for anything shared between replicas or stored.
+ */
+export function hashInProcessRateLimitKey(rawKey: string): string {
+  inProcessRateLimitKeySecret ??= randomBytes(32);
+  return createHmac("sha256", inProcessRateLimitKeySecret).update(rawKey, "utf8").digest("hex");
 }
 
 /**

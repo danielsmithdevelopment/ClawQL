@@ -6,6 +6,8 @@ import { accessTokenLifetimeFromJwt } from "@/lib/managed/access-token-lifetime"
 import { assertAuthPostCsrf } from "@/lib/managed/auth-csrf";
 import { applySessionCookies } from "@/lib/managed/auth-cookies";
 import { safeNextPath } from "@/lib/managed/auth-paths";
+import { wouldReplaceAnotherPersonEffect } from "@/lib/managed/sign-in-as-someone-else";
+import { ALREADY_SIGNED_IN_AS_SOMEONE_ELSE } from "@/lib/managed/sign-in-link-error";
 import { SupabaseClientError, verifyAccessTokenEffect } from "@/lib/managed/supabase-client";
 
 export const runtime = "nodejs";
@@ -42,6 +44,10 @@ export async function POST(req: Request) {
   );
   if (!verified.ok) {
     return NextResponse.json({ error: verified.error }, { status: 401 });
+  }
+
+  if (await Effect.runPromise(wouldReplaceAnotherPersonEffect(req, verified.user.userId))) {
+    return NextResponse.json({ error: ALREADY_SIGNED_IN_AS_SOMEONE_ELSE }, { status: 409 });
   }
 
   const lifetime = accessTokenLifetimeFromJwt(accessToken);

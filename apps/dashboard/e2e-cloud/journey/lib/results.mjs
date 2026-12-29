@@ -3,9 +3,10 @@ import { dirname, join } from "node:path";
 
 /** @typedef {"pass" | "fail" | "not_run"} StepStatus */
 
-export function createResults(stage) {
+export function createResults(stage, meta = {}) {
   return {
     stage,
+    ...meta,
     startedAt: new Date().toISOString(),
     finishedAt: null,
     steps: [],
@@ -17,6 +18,7 @@ export function recordStep(results, step) {
     id: step.id,
     title: step.title,
     status: step.status,
+    durationMs: typeof step.durationMs === "number" ? step.durationMs : null,
     detail: step.detail ?? "",
     evidence: step.evidence ?? null,
   });

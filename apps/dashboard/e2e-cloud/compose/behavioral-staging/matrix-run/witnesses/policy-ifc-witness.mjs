@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../paths.mjs";
+import { listenerPid } from "../matrix-lib.mjs";
 /**
  * Live witness for GW-10 / INF-12 / SEC-11. Does not print API keys.
  */
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const GW = "http://127.0.0.1:18080";
 const INF = "http://127.0.0.1:18085";
 const FRONT = "http://127.0.0.1:18082";
@@ -150,7 +151,7 @@ async function main() {
 
   const gwEnv = {
     CLAWQL_ENABLE_SESSION_IFC: process.env.CLAWQL_ENABLE_SESSION_IFC ?? "(unset; product default on)",
-    gatewayPid: 310462,
+    gatewayPid: listenerPid(18080),
   };
 
   const ana = await login();

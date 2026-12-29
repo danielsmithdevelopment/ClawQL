@@ -20,7 +20,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import {
   managedDevServerRegistry,
@@ -256,7 +256,7 @@ function sanitizePorts(ports: readonly DiscoveredListenPort[]): PreviewDiscovere
     port: row.port,
     address: row.address,
     pid: row.pid,
-    cwd: row.cwd ? redactRunnerControlSecrets(row.cwd).slice(0, 500) : null,
+    cwd: row.cwd ? redactRunnerControlSecrets(basename(row.cwd)).slice(0, 500) : null,
     url: `http://127.0.0.1:${row.port}/`,
   }));
 }

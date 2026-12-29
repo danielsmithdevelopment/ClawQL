@@ -5,6 +5,7 @@
  * @see docs/specs/billing/mobile-store-iap-v0.1.md
  */
 
+import { billingRulesEnabled } from "../credits/config.js";
 import { Context, Data, Effect, Layer } from "effect";
 import {
   OrgCreditsError,
@@ -124,7 +125,9 @@ export function verifyStorePurchaseEffect(
 
     const fixtureToken = yield* catalog.fixtureToken(purchaseToken);
     const fixtureEnv = yield* catalog.fixtureEnabled(env);
-    const fixture = input.store === "fixture" || fixtureToken || fixtureEnv;
+    // A made-up receipt must not open a plan on a hosted gateway. The switch is for sandboxes.
+    const hosted = yield* billingRulesEnabled(env);
+    const fixture = fixtureEnv || (!hosted && (input.store === "fixture" || fixtureToken));
 
     if (!fixture) {
       return yield* Effect.fail(

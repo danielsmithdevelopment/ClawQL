@@ -4,8 +4,9 @@
  * plus {@link enforceMcpOAuthRateLimit} for handlers analyzed in isolation.
  */
 
+import { hashInProcessRateLimitKey, trustedClientIpFromHeaders } from "clawql-core";
 import type { Request, Response } from "express";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { Effect } from "effect";
 
 type Bucket = { count: number; resetAt: number };
@@ -21,9 +22,12 @@ export function mcpOAuthRateLimitPerMinute(
   });
 }
 
-function clientKey(req: Request): string {
-  const forwarded = req.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || req.ip || "unknown";
+const MAX_BUCKETS_BEFORE_SWEEP = 10_000;
+
+/** The connecting address, unless the operator names a trusted proxy header. */
+function clientKey(req: Request, env: NodeJS.ProcessEnv): string {
+  const ip = trustedClientIpFromHeaders((name) => req.get(name), env) ?? req.ip;
+  return hashInProcessRateLimitKey(ip ? ipKeyGenerator(ip) : "unknown");
 }
 
 function oauthRateLimitExceeded(res: Response): void {
@@ -41,7 +45,7 @@ export function createMcpOAuthRateLimiter(env: NodeJS.ProcessEnv = process.env) 
     max,
     standardHeaders: true,
     legacyHeaders: false,
-    keyGenerator: (req) => clientKey(req as Request),
+    keyGenerator: (req) => clientKey(req as Request, env),
     handler: (_req, res) => {
       oauthRateLimitExceeded(res as Response);
     },
@@ -59,10 +63,13 @@ export function enforceMcpOAuthRateLimit(
 ): boolean {
   const max = Effect.runSync(mcpOAuthRateLimitPerMinute(env));
   const windowMs = 60_000;
-  const key = `mcp-oauth:${clientKey(req)}`;
+  const key = `mcp-oauth:${clientKey(req, env)}`;
   const now = Date.now();
   let bucket = buckets.get(key);
   if (!bucket || now >= bucket.resetAt) {
+    if (buckets.size >= MAX_BUCKETS_BEFORE_SWEEP) {
+      for (const [k, b] of buckets) if (now >= b.resetAt) buckets.delete(k);
+    }
     bucket = { count: 0, resetAt: now + windowMs };
     buckets.set(key, bucket);
   }

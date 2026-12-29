@@ -21,6 +21,10 @@ import { Data, Effect } from "effect";
 
 import { resolveConsoleOrigin } from "@/lib/managed/console-origin";
 import { resolveManagedStorePathEffect, sanitizeManagedOrgIdEffect } from "@/lib/managed/org-home";
+import {
+  type IdentityAliasLookupError,
+  resolveOrgMemberAliasesEffect,
+} from "@/lib/managed/org-actor";
 import type { PairingCode, RunnerRecord } from "@/lib/managed/live/runner-types";
 
 export type { PairingCode, RunnerRecord };
@@ -33,6 +37,7 @@ export const PAIRING_FAILED_BODY = { error: "Pairing failed" } as const;
 export class RunnerStoreError extends Data.TaggedError("RunnerStoreError")<{
   readonly reason:
     | "pairing_failed"
+    | "unavailable"
     | "not_found"
     | "forbidden"
     | "invalid_label"
@@ -221,23 +226,38 @@ function findRunnerByToken(
   return match;
 }
 
+function storeUnavailable(): RunnerStoreError {
+  return new RunnerStoreError({
+    reason: "unavailable",
+    message: "Authentication is temporarily unavailable",
+  });
+}
+
+function identityUnavailable(err: IdentityAliasLookupError): RunnerStoreError {
+  console.error(`[managed-runners] Identity store lookup failed: ${err.message.slice(0, 160)}`);
+  return storeUnavailable();
+}
+
 const ownerIsActiveMemberEffect = (input: {
   readonly orgId: string;
   readonly ownerUserId: string;
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<boolean, RunnerStoreError> =>
-  Effect.tryPromise({
-    try: () => getOrg(input.orgId, input.env ?? process.env),
-    catch: () => pairingFailed(),
-  }).pipe(
-    Effect.map((org) =>
-      Boolean(
-        org?.members.some(
-          (member) => member.memberTenantId === input.ownerUserId && member.status === "active"
-        )
+  Effect.gen(function* () {
+    const env = input.env ?? process.env;
+    const org = yield* Effect.tryPromise({
+      try: () => getOrg(input.orgId, env),
+      catch: () => storeUnavailable(),
+    });
+    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.ownerUserId, env).pipe(
+      Effect.mapError(identityUnavailable)
+    );
+    return Boolean(
+      org?.members.some(
+        (member) => aliases.includes(member.memberTenantId) && member.status === "active"
       )
-    )
-  );
+    );
+  });
 
 export function pairingCommand(input: {
   readonly code: string;
@@ -420,7 +440,22 @@ export const consumePairingCodeEffect = (input: {
       orgId,
       ownerUserId: saved.ownerUserId,
       env: input.env,
-    });
+    }).pipe(
+      // The caller never receives this token, so undo the pairing. Otherwise the
+      // 503 asks for a retry that the already used code would always refuse.
+      Effect.tapError(() =>
+        updateStoreEffect({
+          orgId,
+          env: input.env,
+          change: (current) => ({
+            runners: current.runners.filter((row) => row.id !== runnerId),
+            pairingCodes: current.pairingCodes.map((row) =>
+              hashesEqual(row.codeHash, presentedHash) ? { ...row, usedAt: null } : row
+            ),
+          }),
+        }).pipe(Effect.ignore)
+      )
+    );
     if (!stillMember) return yield* Effect.fail(pairingFailed());
     return { runnerId, token, orgId };
   });
@@ -508,15 +543,23 @@ export const authenticateRunnerTokenEffect = (input: {
     }
     const seen = nowIso(now);
     if (!input.now) {
-      const updated = yield* Effect.promise(() =>
-        coalesceRunnerTouch({
-          orgId,
-          runnerId: parsed.runnerId,
-          tokenHash: presentedHash,
-          seen,
-          env: input.env,
-        })
-      );
+      // A store that cannot be written is an outage (503), not a crash (500).
+      const updated = yield* Effect.tryPromise({
+        try: () =>
+          coalesceRunnerTouch({
+            orgId,
+            runnerId: parsed.runnerId,
+            tokenHash: presentedHash,
+            seen,
+            env: input.env,
+          }),
+        catch: (cause) => {
+          console.error(
+            `[managed-runners] runner touch failed: ${cause instanceof Error ? cause.message.slice(0, 160) : String(cause).slice(0, 160)}`
+          );
+          return storeUnavailable();
+        },
+      });
       if (!updated) return yield* Effect.fail(pairingFailed());
       return { orgId, runner: updated };
     }
@@ -736,7 +779,8 @@ export const updateRunnerCapabilitiesEffect = (input: {
 
 export const revokeRunnersForUserEffect = (input: {
   readonly orgId: string;
-  readonly ownerUserId: string;
+  /** Every id the member is stored under, from `resolveOrgMemberAliasesEffect`. */
+  readonly ownerUserIds: readonly string[];
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: Date;
 }): Effect.Effect<number, RunnerStoreError> =>
@@ -744,7 +788,7 @@ export const revokeRunnersForUserEffect = (input: {
     const orgId = yield* sanitizeManagedOrgIdEffect(input.orgId).pipe(
       Effect.mapError(() => new RunnerStoreError({ reason: "org_invalid", message: "org invalid" }))
     );
-    const ownerUserId = input.ownerUserId.trim();
+    const aliasSet = new Set(input.ownerUserIds);
     let count = 0;
     yield* updateStoreEffect({
       orgId,
@@ -753,13 +797,13 @@ export const revokeRunnersForUserEffect = (input: {
         count = 0;
         const revokedAt = nowIso(input.now);
         const runners = current.runners.map((row) => {
-          if (row.ownerUserId !== ownerUserId || row.revokedAt) return row;
+          if (!aliasSet.has(row.ownerUserId) || row.revokedAt) return row;
           count += 1;
           return { ...row, revokedAt };
         });
         return {
           runners,
-          pairingCodes: current.pairingCodes.filter((row) => row.ownerUserId !== ownerUserId),
+          pairingCodes: current.pairingCodes.filter((row) => !aliasSet.has(row.ownerUserId)),
         };
       },
     });
@@ -807,7 +851,10 @@ export const assertActorMayRunCodingAgentOnRunnerEffect = (input: {
         new RunnerStoreError({ reason: "not_found", message: "Computer not found" })
       );
     }
-    if (runner.ownerUserId !== input.actorUserId.trim()) {
+    const { aliases } = yield* resolveOrgMemberAliasesEffect(input.actorUserId, input.env).pipe(
+      Effect.mapError(identityUnavailable)
+    );
+    if (!aliases.includes(runner.ownerUserId)) {
       return yield* Effect.fail(
         new RunnerStoreError({
           reason: "forbidden",

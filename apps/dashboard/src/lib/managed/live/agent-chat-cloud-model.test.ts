@@ -28,6 +28,8 @@ import {
   providerContextTokensFromModelRow,
 } from "@/lib/managed/live/agent-chat-cloud-model";
 import {
+  cloudTurnHeartbeatFresh,
+  readCloudTurnSignalEffect,
   setCloudTurnStopRequestedEffect,
   touchCloudTurnHeartbeatEffect,
 } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
@@ -915,6 +917,45 @@ describe("cloud-model turns", () => {
     }
   });
 
+  it("has a heartbeat as soon as the thread says working, so another server does not block it", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const fake = await startFakeProvider({ seen: [] });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      const started = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Hello cloud",
+          providerId: "openai",
+          modelId: "cloud-test-model",
+          orgId: ORG_A,
+          actor: "dana@example.test",
+          env,
+          detach: true,
+        })
+      );
+      expect(started.status).toBe("working");
+      // The turn is still looking up notes here. It has not called the provider yet.
+      const signal = await Effect.runPromise(
+        readCloudTurnSignalEffect({ orgId: ORG_A, sessionId: started.id, env })
+      );
+      expect(cloudTurnHeartbeatFresh(signal)).toBe(true);
+      await expect
+        .poll(
+          async () =>
+            (
+              await Effect.runPromise(
+                getAgentChatSessionEffect({ id: started.id, orgId: ORG_A, env })
+              )
+            )?.status,
+          { timeout: 10_000 }
+        )
+        .toBe("idle");
+    } finally {
+      await fake.close();
+    }
+  });
+
   it("treats a fresh shared heartbeat as a live cloud turn on another server", async () => {
     const home = await tempHome();
     const env = liveEnv(home, "http://127.0.0.1:9");
@@ -1011,9 +1052,9 @@ describe("cloud-model turns", () => {
         error: new Error("max_tokens is not supported for this model"),
       })
     ).not.toMatch(/too long/i);
-    expect(conversationTooLongFromError(new Error("max_tokens is not supported for this model"))).toBe(
-      false
-    );
+    expect(
+      conversationTooLongFromError(new Error("max_tokens is not supported for this model"))
+    ).toBe(false);
     expect(conversationTooLongFromError(new Error("request exceed context limit"))).toBe(true);
     expect(
       cloudModelErrorMessage({
@@ -1070,7 +1111,9 @@ describe("cloud-model turns", () => {
       completionAttempts = 0;
       session = await sendCloud({ env, orgId: ORG_A, prompt: "four", sessionId: session.id });
       expect(completionAttempts).toBe(2);
-      expect(session.messages.some((message) => message.text === OLDER_MESSAGES_LEFT_OUT)).toBe(true);
+      expect(session.messages.some((message) => message.text === OLDER_MESSAGES_LEFT_OUT)).toBe(
+        true
+      );
     } finally {
       await fake.close();
     }

@@ -29,6 +29,17 @@ function formatExpiry(expiresAt: string | undefined): string {
   return `Expires ${d.toLocaleString("en-US", { month: "short", day: "numeric" })}`;
 }
 
+/** What the console offers. `*` would open every tool, so it is not on the list. */
+const CONSOLE_KEY_SCOPES: ReadonlySet<string> = new Set([
+  "execute",
+  "search",
+  "memory",
+  "inference",
+  "models",
+  "decision",
+  "events",
+]);
+
 function scopeLabel(scope: readonly string[]): string {
   if (scope.length === 0) return "Nothing selected";
   const labels = scope.map((s) => {
@@ -101,6 +112,12 @@ export const issueManagedKeyEffect = (input: {
       return yield* Effect.fail({
         _tag: "ManagedKeysError" as const,
         reason: "Key issue disabled while CLAWQL_MANAGED_DATA_SOURCE=fixture",
+      });
+    }
+    if (input.scope?.some((scope) => !CONSOLE_KEY_SCOPES.has(scope))) {
+      return yield* Effect.fail({
+        _tag: "ManagedKeysError" as const,
+        reason: "Unknown key permission",
       });
     }
     const orgId = (input.orgId ?? managedOrgId(env) ?? "").trim();

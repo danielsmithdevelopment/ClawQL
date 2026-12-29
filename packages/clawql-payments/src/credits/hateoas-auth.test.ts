@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { attachCreditsHateoasRoutes } from "./hateoas-http.js";
 import {
   creditsHateoasHighImpactTool,
+  creditsRequestActsForAnother,
   isCreditsHateoasAuthRequired,
   isCreditsHateoasPublicPath,
 } from "./hateoas-auth.js";
@@ -33,6 +34,28 @@ async function withApp(run: (base: string) => Promise<void>): Promise<void> {
     );
   }
 }
+
+describe("creditsRequestActsForAnother", () => {
+  const claims = { sub: "usr_b", role: "operator", scope: [], orgId: "org-b" };
+  const ask = (query: Record<string, unknown>, body?: Record<string, unknown>, who = claims) =>
+    creditsRequestActsForAnother(who, { query, body } as never);
+
+  it("lets a company's key name only its own company and holder", () => {
+    expect(ask({ orgId: "org-b", tenant: "usr_b" }, { from: "org-b" })).toBeNull();
+    expect(ask({ orgId: "org-a" })).toBe("orgId");
+    expect(ask({}, { orgId: "org-a" })).toBe("orgId");
+    expect(ask({ orgId: ["org-b", "org-a"] })).toBe("orgId");
+    for (const key of ["tenant", "tenantId", "actorTenantId", "from", "payerTenantId"]) {
+      expect(ask({ [key]: "usr_a" })).toBe(key);
+      expect(ask({ [key]: "usr_b" }, { [key]: "usr_a" })).toBe(key);
+    }
+  });
+
+  it("leaves the self-hosted operator's key, which has no company, alone", () => {
+    const operator = { sub: "operator", role: "operator", scope: [] } as never;
+    expect(ask({ orgId: "org-a", tenant: "usr_a" }, undefined, operator)).toBeNull();
+  });
+});
 
 describe("credits hateoas auth helpers", () => {
   it("classifies public vs gated paths", () => {

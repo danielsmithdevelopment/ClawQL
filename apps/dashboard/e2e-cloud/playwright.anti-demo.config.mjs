@@ -46,7 +46,7 @@ export default defineConfig({
           command: 'node e2e-cloud/helpers/anti-demo-webserver.mjs',
           cwd: path.join(__dirname, '..'),
           // `/` dies without a session cookie under production managed — probe health instead.
-          url: `${baseURL}/api/k8s/health`,
+          url: `${baseURL}/api/healthz`,
           reuseExistingServer: process.env.CLAWQL_ANTI_DEMO_REUSE === '1',
           timeout: 600_000,
         },

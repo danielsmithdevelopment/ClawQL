@@ -12,6 +12,7 @@ import {
   prefetchManagedHome,
   waitForManagedHomePrefetch,
 } from "@/lib/managed/home-prefetch";
+import { signInLinkErrorMessage } from "@/lib/managed/sign-in-link-error";
 import { managedFetch } from "@/lib/managed/managed-fetch";
 
 export function LoginForm({
@@ -24,7 +25,7 @@ export function LoginForm({
   const router = useRouter();
   const params = useSearchParams();
   const next = params.get("next") || "/";
-  const urlError = params.get("error");
+  const urlError = signInLinkErrorMessage(params.get("error"));
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");

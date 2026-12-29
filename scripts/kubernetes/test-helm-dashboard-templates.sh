@@ -126,6 +126,19 @@ must_fail_managed() {
   echo "OK: managed render refused (${desc})"
 }
 
+# Like must_fail_managed, but the error must also contain the expected text.
+must_refuse_managed() {
+  local expected="$1" desc="$2" out
+  shift 2
+  if out="$(helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" -f "${CI_PROD}" \
+    --set kyverno.imageSignaturePolicy.enabled=false "$@" 2>&1)" || ! grep -qF "${expected}" <<<"${out}"; then
+    echo "FAIL: expected a render error with \"${expected}\" (${desc}); got:" >&2
+    tail -20 <<<"${out}" >&2
+    exit 1
+  fi
+  echo "OK: managed render refused (${desc})"
+}
+
 must_fail_managed "missing CLAWQL_CONSOLE_ORIGIN" \
   --set dashboard.managed.consoleOrigin=""
 must_fail_managed "missing CLAWQL_PASSKEY_RP_ID" \
@@ -135,6 +148,34 @@ must_fail_managed "missing CLAWQL_RATE_LIMIT_HMAC_SECRET secretKeyRef" \
 must_fail_managed "plaintext CLAWQL_RATE_LIMIT_HMAC_SECRET via extraEnv" \
   --set "dashboard.extraEnv[0].name=CLAWQL_RATE_LIMIT_HMAC_SECRET" \
   --set "dashboard.extraEnv[0].value=plaintext-secret-value-0123456789abcdef"
+must_refuse_managed "CLAWQL_SUPABASE_SERVICE_ROLE_KEY secretKeyRef is missing" "missing CLAWQL_SUPABASE_SERVICE_ROLE_KEY secretKeyRef" \
+  --set dashboard.managed.supabaseServiceRoleKeyExistingSecret.name=""
+must_refuse_managed "refuses plaintext dashboard.managed.supabaseServiceRoleKey" "plaintext Supabase service role key" \
+  --set-string dashboard.managed.supabaseServiceRoleKey=plaintext
+must_refuse_managed "one Secret key as both" "one Secret key for both the public anon key and the service role key" \
+  --set dashboard.managed.supabaseServiceRoleKeyExistingSecret.key=supabaseAnonKey
+# Only the console may have the service role key, and only through its own setting.
+for list in dashboard.extraEnv extraEnv extraEnvAppend inference.extraEnv mcpProxy.custom.extraEnv \
+  goose.extraEnv openclaw.extraEnv onyx.api.extraEnv flink.extraEnv; do
+  must_refuse_managed "in any extraEnv" "service role key in ${list}" \
+    --set "${list}[0].name=CLAWQL_SUPABASE_SERVICE_ROLE_KEY" \
+    --set "${list}[0].valueFrom.secretKeyRef.name=other" \
+    --set "${list}[0].valueFrom.secretKeyRef.key=key"
+done
+must_refuse_managed "in any extraEnv" "service role key under a browser-visible name" \
+  --set "dashboard.extraEnv[0].name=NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY" \
+  --set "dashboard.extraEnv[0].value=plaintext"
+must_refuse_managed "other pods load every key" "service role key in the Secret that the gateway loads" \
+  --set envFromSecret=clawql-dashboard-hosted
+must_refuse_managed "other pods load every key" "service role key in a Secret from envFromSecrets" \
+  --set "envFromSecrets[0]=clawql-dashboard-hosted"
+must_refuse_managed "other pods load every key" "service role key in the backup credentials Secret" \
+  --set backups.destinationCredentialsExistingSecret=clawql-dashboard-hosted
+must_fail_managed "missing CLAWQL_CONNECTION_SECRETS_KEY secretKeyRef" \
+  --set dashboard.managed.connectionSecretsKeyExistingSecret.name=""
+must_fail_managed "CLAWQL_CONNECTION_SECRETS_KEY set on the gateway only" \
+  --set "extraEnvAppend[0].name=CLAWQL_CONNECTION_SECRETS_KEY" \
+  --set "extraEnvAppend[0].value=plaintext"
 must_fail_managed "CLAWQL_MANAGED_MULTI_TENANT unset" \
   --set dashboard.managed.multiTenant=false
 must_fail_managed "plaintext pending database URL" \
@@ -289,6 +330,7 @@ if grep -q '0 resource found' <<<"${KUBE_PROD}"; then
 fi
 
 python3 - "${TMP_PROD}" <<'PY'
+import re
 import sys
 
 text = open(sys.argv[1], encoding="utf-8").read()
@@ -469,11 +511,36 @@ def extract_secret_ref(dep_yaml, env_name):
             return (secret_name, secret_key)
     return None
 
+gw_hmac = extract_secret_ref(gateway, "CLAWQL_RATE_LIMIT_HMAC_SECRET")
+if not gw_hmac or not gw_hmac[0] or gw_hmac != extract_secret_ref(console_dep, "CLAWQL_RATE_LIMIT_HMAC_SECRET"):
+    print(f"FAIL: gateway CLAWQL_RATE_LIMIT_HMAC_SECRET must use the console's secretKeyRef, got {gw_hmac!r}", file=sys.stderr)
+    sys.exit(1)
+if console_dep.count("path: /api/healthz") != 3 or "/api/k8s/health" in console_dep:
+    print("FAIL: console startup, readiness, and liveness probes must use /api/healthz (/api/k8s/health is 404 when hosted)", file=sys.stderr)
+    sys.exit(1)
+
 gw_worm_pg = extract_secret_ref(gateway, "CLAWQL_WORM_POSTGRES_URL")
 console_worm_pg = extract_secret_ref(console_dep, "CLAWQL_WORM_POSTGRES_URL")
 if gw_worm_pg != ("clawql-dashboard-hosted", "wormPostgresUrl") or console_worm_pg != gw_worm_pg:
     print(
         f"FAIL: CLAWQL_WORM_POSTGRES_URL must render identically on gateway ({gw_worm_pg!r}) and console ({console_worm_pg!r})",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+if extract_secret_ref(console_dep, "CLAWQL_SUPABASE_SERVICE_ROLE_KEY") != ("clawql-dashboard-hosted", "supabaseServiceRoleKey"):
+    print("FAIL: the console must get CLAWQL_SUPABASE_SERVICE_ROLE_KEY from its Secret", file=sys.stderr)
+    sys.exit(1)
+others = [d for d in text.split("---") if d != console_dep and re.search("service_?role_?key", d, re.I)]
+if others:
+    print("FAIL: only the console may refer to the Supabase service role key, found:\n" + others[0], file=sys.stderr)
+    sys.exit(1)
+
+gw_conn_key = extract_secret_ref(gateway, "CLAWQL_CONNECTION_SECRETS_KEY")
+console_conn_key = extract_secret_ref(console_dep, "CLAWQL_CONNECTION_SECRETS_KEY")
+if gw_conn_key != ("clawql-dashboard-hosted", "connectionSecretsKey") or console_conn_key != gw_conn_key:
+    print(
+        f"FAIL: CLAWQL_CONNECTION_SECRETS_KEY must render identically on gateway ({gw_conn_key!r}) and console ({console_conn_key!r})",
         file=sys.stderr,
     )
     sys.exit(1)
@@ -634,6 +701,14 @@ def extract_secret_ref(doc, env_name):
             return (secret_name, secret_key)
     return None
 
+gw_hmac = extract_secret_ref(gateway, "CLAWQL_RATE_LIMIT_HMAC_SECRET")
+if not gw_hmac or not gw_hmac[0] or gw_hmac != extract_secret_ref(console_dep, "CLAWQL_RATE_LIMIT_HMAC_SECRET"):
+    print(f"FAIL: gateway CLAWQL_RATE_LIMIT_HMAC_SECRET must use the console's secretKeyRef, got {gw_hmac!r}", file=sys.stderr)
+    sys.exit(1)
+if console_dep.count("path: /api/healthz") != 3 or "/api/k8s/health" in console_dep:
+    print("FAIL: console startup, readiness, and liveness probes must use /api/healthz (/api/k8s/health is 404 when hosted)", file=sys.stderr)
+    sys.exit(1)
+
 gw_worm_pg = extract_secret_ref(gateway, "CLAWQL_WORM_POSTGRES_URL")
 console_worm_pg = extract_secret_ref(console_dep, "CLAWQL_WORM_POSTGRES_URL")
 if gw_worm_pg != ("clawql-staging-worm-postgres-url", "wormPostgresUrl") or console_worm_pg != gw_worm_pg:
@@ -768,6 +843,30 @@ if grep -q "name: CLAWQL_STATE_DATABASE_URL" "${TMP_NO_STATE}"; then
 fi
 echo "OK: managed render succeeds without CLAWQL_STATE_DATABASE_URL"
 rm -f "${TMP_NO_STATE}"
+
+# The gateway's OAuth limits read the visitor's address from the same header as the console.
+render_gateway_ip_source() {
+  helm template test "${CHART}" --namespace clawql "${_LINT_SECRET[@]}" \
+    --set kyverno.imageSignaturePolicy.enabled=false \
+    --show-only templates/deployment.yaml "$@" \
+    | { grep -A1 -E '^ +- name: CLAWQL_CLIENT_IP_SOURCE$' || true; } \
+    | sed -n 's/^ *value: "\(.*\)"$/\1/p'
+}
+expect_gateway_ip_source() {
+  local want="$1" got
+  shift
+  got="$(render_gateway_ip_source "$@")"
+  if [[ "${got}" != "${want}" ]]; then
+    echo "FAIL: gateway CLAWQL_CLIENT_IP_SOURCE expected '${want}', got '${got}' ($*)" >&2
+    exit 1
+  fi
+}
+expect_gateway_ip_source cloudflare -f "${PROD}" -f "${CI_PROD}"
+expect_gateway_ip_source cloudflare -f "${CI_PROD}" --set dashboard.managed.clientIpSource=""
+expect_gateway_ip_source xff:1 -f "${CI_PROD}" --set dashboard.managed.clientIpSource=xff:1
+expect_gateway_ip_source none -f "${CI_PROD}" --set dashboard.managed.clientIpSource=none
+expect_gateway_ip_source ""
+echo "OK: managed gateway takes CLAWQL_CLIENT_IP_SOURCE from dashboard.managed.clientIpSource"
 
 # Disruption budget stays off with a single copy.
 TMP_ONE="$(mktemp --suffix=.yaml)"

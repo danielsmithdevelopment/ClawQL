@@ -37,12 +37,21 @@ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'clawql_state_system_login') THEN
     CREATE ROLE clawql_state_system_login LOGIN PASSWORD 'clawql_state_system_pw' NOSUPERUSER NOBYPASSRLS;
   END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'supabase_auth_admin') THEN
+    CREATE ROLE supabase_auth_admin NOINHERIT CREATEROLE LOGIN PASSWORD 'supabase_auth_admin_pw';
+  END IF;
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'postgres') THEN
+    CREATE ROLE postgres NOLOGIN;
+  END IF;
 END
 $$;
-GRANT CONNECT ON DATABASE clawql_journey TO clawql_state_admin, clawql_state_app, clawql_state_system_login;
+CREATE SCHEMA IF NOT EXISTS auth AUTHORIZATION supabase_auth_admin;
+ALTER ROLE supabase_auth_admin SET search_path = auth, public;
+GRANT CONNECT ON DATABASE clawql_journey TO clawql_state_admin, clawql_state_app, clawql_state_system_login, supabase_auth_admin;
+GRANT USAGE, CREATE ON SCHEMA auth TO supabase_auth_admin;
 GRANT USAGE, CREATE ON SCHEMA public TO clawql_state_admin WITH GRANT OPTION;
-GRANT USAGE ON SCHEMA public TO clawql_state_app, clawql_state_system_login;
-REVOKE CREATE ON SCHEMA public FROM clawql_state_app, clawql_state_system_login;
+GRANT USAGE ON SCHEMA public TO clawql_state_app, clawql_state_system_login, supabase_auth_admin;
+REVOKE CREATE ON SCHEMA public FROM clawql_state_app, clawql_state_system_login, supabase_auth_admin;
 
 CREATE TABLE IF NOT EXISTS worm_entries (
   id text PRIMARY KEY,

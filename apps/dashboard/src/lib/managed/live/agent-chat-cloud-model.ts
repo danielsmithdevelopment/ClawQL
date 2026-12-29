@@ -25,6 +25,7 @@ import {
   clearCloudTurnSignalEffect,
   CLOUD_TURN_HEARTBEAT_WRITE_MS,
   readCloudTurnSignalEffect,
+  startCloudTurnSignalEffect,
   touchCloudTurnHeartbeatEffect,
 } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import {
@@ -816,12 +817,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       modelId: input.modelId,
       cacheEntry: modelCache.providers[spec.id],
     });
-    yield* clearCloudTurnSignalEffect({
-      orgId: input.orgId,
-      sessionId: session.id,
-      env: input.env,
-    });
-    yield* touchCloudTurnHeartbeatEffect({
+    yield* startCloudTurnSignalEffect({
       orgId: input.orgId,
       sessionId: session.id,
       env: input.env,

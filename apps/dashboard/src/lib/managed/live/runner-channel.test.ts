@@ -1,5 +1,6 @@
 import { writeFile } from "node:fs/promises";
 
+import { updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -42,9 +43,11 @@ import {
 } from "@/lib/managed/live/agent-session-journal";
 import {
   consumePairingCodeEffect,
+  getRunnerRecordEffect,
   issuePairingCodeEffect,
   revokeRunnerEffect,
 } from "@/lib/managed/live/runners";
+import type { RunnerRecord } from "@/lib/managed/live/runner-types";
 import { removeManagedTeamMemberEffect } from "@/lib/managed/live/team";
 import type { ManagedSession } from "@/lib/managed/session";
 import {
@@ -626,6 +629,34 @@ describe("T08 runner channel", () => {
     expect(idle).toEqual([]);
     expect(await stateRevision(commandsPath)).toBe(before);
   }, 40_000);
+
+  it("does not mark a computer as seen when it stopped during the poll", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    await queueStart(ORG_A, paired.runnerId, session.id);
+    const runnersPath = await Effect.runPromise(
+      resolveManagedStorePathEffect({ orgId: ORG_A, segments: ["Dashboard", "runners.json"] })
+    );
+    const oldSeen = new Date(Date.now() - 40_000).toISOString();
+    await updateJsonObject(runnersPath, (current) => ({
+      ...current,
+      runners: (current?.runners as RunnerRecord[]).map((row) => ({ ...row, lastSeenAt: oldSeen })),
+    }));
+    const lastSeen = async () =>
+      (await Effect.runPromise(getRunnerRecordEffect({ orgId: ORG_A, runnerId: paired.runnerId })))
+        ?.lastSeenAt;
+
+    const stopped = new AbortController();
+    setTimeout(() => stopped.abort(), 50);
+    const poll = { token: paired.token, ack: 2, waitMs: 400 };
+    await Effect.runPromise(waitForRunnerCommandsEffect({ ...poll, signal: stopped.signal }));
+    expect(await lastSeen()).toBe(oldSeen);
+
+    await Effect.runPromise(
+      waitForRunnerCommandsEffect({ ...poll, signal: new AbortController().signal })
+    );
+    expect(await lastSeen()).not.toBe(oldSeen);
+  });
 
   it("does not repeat an event after a crash before the cursor is saved", async () => {
     const paired = await pair(ORG_A, "user-a");

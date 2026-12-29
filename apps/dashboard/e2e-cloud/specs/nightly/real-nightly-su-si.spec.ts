@@ -5,7 +5,7 @@
 import { test, expect } from '@playwright/test'
 
 import { KEYS, mcpCallTool, mcpListTools, openaiChat } from '../../harness/agent-driver.mjs'
-import { openManagedConsole } from '../../helpers/console'
+import { expectNotListedAsApprover, openManagedConsole } from '../../helpers/console'
 import {
   approveReview,
   control,
@@ -154,9 +154,10 @@ test('SU-05 Register two security keys unlocks step 3 and shows recovery codes o
   expect(org.body.firstRun?.step3Unlocked).toBe(true)
   expect(Number(org.body.firstRun?.step)).toBeGreaterThanOrEqual(3)
   await openManagedConsole(page)
-  await page.goto('/settings')
-  await page.getByTestId('settings-nav-signin').click()
-  await expect(page.getByText(/Keys each person must register|security keys/i).first()).toBeVisible()
+  // The two-key rule is stated on Profile, next to where a person adds a key.
+  await page.goto('/profile')
+  await expect(page.getByTestId('profile-add-key')).toBeVisible()
+  await expect(page.getByText(/two (?:pass)?keys that can approve/i)).toBeVisible()
 })
 
 test('SU-06 Agent first-run steps: key issue waits for person; write waits for mandate', async () => {
@@ -219,9 +220,7 @@ test('SI-02 Synced passkey register shows Sign-in only', async ({ page }) => {
   ).toBe(true)
 
   await page.reload()
-  await expect(
-    page.locator('[data-testid="profile-security-key"][data-key-label="Dana passkey"]'),
-  ).toHaveAttribute('data-key-badge', 'Sign-in only')
+  await expectNotListedAsApprover(page, 'Dana passkey')
 })
 
 test('SI-03 TOTP register is never offered for approvals', async ({ page }) => {
@@ -258,9 +257,7 @@ test('SI-03 TOTP register is never offered for approvals', async ({ page }) => {
   expect(audit.entries.some((e) => /Mandate issued/i.test(e.outcome))).toBe(false)
 
   await page.goto('/profile')
-  await expect(
-    page.locator('[data-testid="profile-security-key"][data-key-label="Authenticator app"]'),
-  ).toHaveAttribute('data-key-badge', 'Sign-in only')
+  await expectNotListedAsApprover(page, 'Authenticator app')
 })
 
 test('SI-04 Idle timeout signs out; return path preserved', async ({ page }) => {

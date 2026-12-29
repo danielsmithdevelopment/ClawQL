@@ -364,6 +364,7 @@ export { RUNNER_DISCONNECTED, RunnerDisconnectedError, runCloudClient } from "./
 export {
   acceptSessionWorktreeGitConfig,
   assertProjectFolderAllowed,
+  assertProjectIsGitRepository,
   assertWorktreeMatchesStoredRecord,
   ensureProjectWorktree,
   ensureStandaloneSessionRepo,

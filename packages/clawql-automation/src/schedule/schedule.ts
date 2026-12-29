@@ -12,6 +12,8 @@ import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import {
   getMcpRequestContext,
   isPrivateOrLoopbackIp,
+  readBodyUpTo,
+  safeSourceFetch,
   resolveContainedOrgHomeEffect,
   runWithMcpRequestContext,
 } from "clawql-core";
@@ -545,6 +547,22 @@ function clamp(val: number, min: number, max: number): number {
   return Math.min(Math.max(val, min), max);
 }
 
+/** Same server, and under the same path. Text alone would let `ok.test` admit `ok.test.evil`. */
+function urlHasAllowedPrefix(url: URL, prefix: string): boolean {
+  let allowed: URL;
+  try {
+    allowed = new URL(prefix);
+  } catch {
+    return false;
+  }
+  return (
+    !url.username &&
+    !url.password &&
+    url.origin === allowed.origin &&
+    `${url.pathname}${url.search}`.startsWith(`${allowed.pathname}${allowed.search}`)
+  );
+}
+
 /**
  * SSRF gate for synthetic HTTP targets (audit 5.07).
  * Domain policy: http+https allowed; optional CLAWQL_SCHEDULE_URL_ALLOWLIST_PREFIXES
@@ -564,7 +582,7 @@ export function validateSyntheticTarget(
   }
   const allowlist = getUrlAllowlistPrefixes();
   if (allowlist.length > 0) {
-    if (!allowlist.some((prefix) => urlRaw.startsWith(prefix))) {
+    if (!allowlist.some((prefix) => urlHasAllowedPrefix(u, prefix))) {
       return { ok: false, error: "synthetic URL is not in CLAWQL_SCHEDULE_URL_ALLOWLIST_PREFIXES" };
     }
     return { ok: true };
@@ -869,7 +887,7 @@ async function runSyntheticCheck(
     synthetic.change_detection?.conditional_requests !== false &&
     Boolean(validators?.etag || validators?.last_modified);
 
-  const headers: Record<string, string> = {
+  let headers: Record<string, string> = {
     ...(synthetic.request.headers ?? {}),
   };
   if (useConditional) {
@@ -884,8 +902,12 @@ async function runSyntheticCheck(
     let currentUrl = synthetic.request.url;
     let redirects = 0;
     let response: Response | null = null;
+    // An allowlisted target may be private, because the operator named it. Anything else is
+    // also checked when connecting, since a public name can point at a private address.
+    const send =
+      getUrlAllowlistPrefixes().length > 0 ? fetch : (safeSourceFetch as unknown as typeof fetch);
     while (true) {
-      response = await fetch(currentUrl, {
+      response = await send(currentUrl, {
         method,
         headers,
         body:
@@ -900,7 +922,12 @@ async function runSyntheticCheck(
         response.headers.get("location") &&
         redirects < maxRedirects
       ) {
-        currentUrl = new URL(response.headers.get("location")!, currentUrl).toString();
+        const next = new URL(response.headers.get("location")!, currentUrl);
+        const allowed = validateSyntheticTarget(next.href);
+        if (!allowed.ok) throw new Error(`redirect refused: ${allowed.error}`);
+        // Custom headers may be credentials, and they were meant for the first server.
+        if (next.origin !== new URL(currentUrl).origin) headers = {};
+        currentUrl = next.href;
         redirects++;
         continue;
       }
@@ -943,8 +970,8 @@ async function runSyntheticCheck(
       };
     }
 
-    const raw = await response!.text();
-    const excerpt = raw.slice(0, maxResponseBytes);
+    const { bytes } = await readBodyUpTo(response!, maxResponseBytes);
+    const excerpt = new TextDecoder().decode(bytes);
 
     let pass = true;
     const statusIn = synthetic.assert?.status_in;

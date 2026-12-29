@@ -14,7 +14,7 @@
     "test:e2e": "playwright test",
     "test:e2e:k8s": "CLAWQL_DASHBOARD_E2E=1 playwright test",
     "test:e2e:cloud": "CLAWQL_E2E_HARNESS=1 playwright test -c e2e-cloud/playwright.config.mjs --project=smoke",
-    "test:e2e:cloud:nightly": "CLAWQL_E2E_HARNESS=1 playwright test -c e2e-cloud/playwright.config.mjs --project=nightly",
+    "test:e2e:cloud:nightly": "node e2e-cloud/run-nightly.mjs",
     "test:e2e:cloud:once": "CLAWQL_E2E_HARNESS=1 CLAWQL_CLOUD_E2E_REPEAT=1 playwright test -c e2e-cloud/playwright.config.mjs --project=smoke",
     "test:a11y": "playwright test -c e2e-cloud/playwright.a11y.config.mjs",
     "test:e2e:cloud:anti-demo": "playwright test -c e2e-cloud/playwright.anti-demo.config.mjs --reporter=list",

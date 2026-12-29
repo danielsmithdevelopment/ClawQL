@@ -12,7 +12,7 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { access, cp, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Effect } from "effect";
 
 import { resolveAgentChatGithubTokenEffect } from "@/lib/managed/live/agent-chat-github-token";
@@ -22,6 +22,7 @@ import {
   deriveHttpsCloneUrl,
   isAllowedHttpsCloneUrl,
   isE2eFileCloneAllowed,
+  normalizeCloneUrlForCompare,
   refreshExistingCheckout,
   type AgentChatMaterializationStrategy,
   type AgentChatRepositoryBinding,
@@ -197,6 +198,48 @@ async function workspaceHasGit(workspace: string): Promise<boolean> {
   return pathExists(join(workspace, ".git"));
 }
 
+/** Local git settings that can send a fetch, or the login it carries, somewhere else. */
+const REDIRECTING_GIT_SETTING =
+  /^(url\.|http\.|credential\.|include\.|includeif\.|remote\..*\.(proxy|vcs|uploadpack|pushurl)$|core\.(gitproxy|sshcommand|askpass|alternaterefscommand|worktree)$)/i;
+
+/**
+ * A session leaf is a linked worktree, so an agent's `git remote set-url` or
+ * `git config` in its own folder also changes this shared base. Fetching the
+ * base attaches the org's token. Refuse before git contacts any host.
+ */
+async function assertBaseStillPointsAt(
+  baseDir: string,
+  cloneUrl: string,
+  fullName: string,
+  env: NodeJS.ProcessEnv
+): Promise<void> {
+  if (!/^https:\/\//i.test(cloneUrl)) return;
+  for (const target of ["origin", cloneUrl]) {
+    const effective = (
+      await runGit(["ls-remote", "--get-url", target], baseDir, env)
+    ).stdout.trim();
+    if (normalizeCloneUrlForCompare(effective) !== normalizeCloneUrlForCompare(cloneUrl)) {
+      throw new Error(
+        `Workspace origin ${effective} does not match derived ${cloneUrl} (${fullName}).`
+      );
+    }
+  }
+  const listed = await runGit(
+    ["config", "--list", "--show-scope", "--name-only", "-z"],
+    baseDir,
+    env
+  );
+  const cells = listed.stdout.split("\0");
+  for (let at = 0; at + 1 < cells.length; at += 2) {
+    const [scope, name = ""] = [cells[at], cells[at + 1]];
+    if (scope !== "command" && REDIRECTING_GIT_SETTING.test(name)) {
+      throw new Error(
+        `The shared copy of ${fullName} has a git setting that can redirect a fetch (${name}). Remove it before the next turn.`
+      );
+    }
+  }
+}
+
 async function ensureBaseCheckout(input: {
   readonly baseDir: string;
   readonly registered: AgentChatRegisteredRepository;
@@ -217,13 +260,29 @@ async function ensureBaseCheckout(input: {
     }
     const askEnv = askPass ? { GIT_ASKPASS: askPass } : {};
     if (await workspaceHasGit(baseDir)) {
+      await assertBaseStillPointsAt(baseDir, cloneUrl, registered.fullName, env);
+      // An agent can also write hooks into the shared copy. They must not see the token.
+      const withoutHooks = ["-c", "core.hooksPath=/dev/null"];
       try {
-        await runGit(["fetch", "origin", registered.defaultRef], baseDir, env, askEnv, token);
         await runGit(
-          ["checkout", "-B", registered.defaultRef, `origin/${registered.defaultRef}`],
+          [...withoutHooks, "fetch", "origin", registered.defaultRef],
           baseDir,
           env,
-          {},
+          askEnv,
+          token
+        );
+        // The base has no blobs until a checkout asks for them, so this fetches too.
+        await runGit(
+          [
+            ...withoutHooks,
+            "checkout",
+            "-B",
+            registered.defaultRef,
+            `origin/${registered.defaultRef}`,
+          ],
+          baseDir,
+          env,
+          askEnv,
           token
         ).catch(async () => {
           await runGit(["checkout", registered.defaultRef], baseDir, env, {}, token);
@@ -593,6 +652,12 @@ export const teardownSessionWorktreeEffect = (input: {
     };
   });
 
+/** Thread ids only. A title could show an admin text from someone's private thread. */
+function namesOf(ids: readonly string[]): string {
+  const shown = ids.slice(0, 5).join(", ");
+  return ids.length > 5 ? `${shown}, and ${ids.length - 5} more` : shown;
+}
+
 export type EvictAgentChatRepositoryBaseResult = {
   readonly repositoryId: string;
   readonly baseDir: string;
@@ -623,7 +688,7 @@ export const evictAgentChatRepositoryBaseEffect = (input: {
     if (worktrees.length > 0) {
       return yield* Effect.fail(
         new Error(
-          `Refuse to evict base while ${worktrees.length} worktree(s) still point at it. Tear down session leaves first.`
+          `Refuse to evict base while ${worktrees.length} worktree(s) still point at it: ${namesOf(worktrees.map((path) => basename(path)))}. Tear down session leaves first.`
         )
       );
     }
@@ -638,7 +703,7 @@ export const evictAgentChatRepositoryBaseEffect = (input: {
     if (liveBound.length > 0) {
       return yield* Effect.fail(
         new Error(
-          `Refuse to evict base while ${liveBound.length} session(s) still bind this repository. Remove or rebind those threads first.`
+          `Refuse to evict base while ${liveBound.length} session(s) still bind this repository: ${namesOf(liveBound.map((session) => session.id))}. Remove or rebind those threads first.`
         )
       );
     }
