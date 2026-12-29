@@ -40,7 +40,7 @@ export const issuedKeyOrgFromHeadersEffect = (
       ? explicit
       : ((yield* lookupIssuedApiKeyStorePathEffect(secret.id, env)) ?? "");
     if (!indexed) return null;
-    const store = createIssuedApiKeyStore({ path: indexed });
+    const store = createIssuedApiKeyStore({ path: indexed, env });
     const result = yield* store.validate(presented);
     if (!result.ok) return null;
     const orgId = result.record.orgId?.trim() || undefined;

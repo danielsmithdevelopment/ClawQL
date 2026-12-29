@@ -63,6 +63,8 @@ export type CreateClawQLAuthOptions = {
    * primary path for enterprise org/team key management.
    */
   apiKeyStorePath?: string;
+  /** Environment that selects file or Postgres state for `apiKeyStorePath`. Defaults to `process.env`. */
+  apiKeyStoreEnv?: NodeJS.ProcessEnv;
   /**
    * Swappable secret backend (SQLite default via {@link resolveSecretStore}).
    * Pass an explicit `SecretStore` or `{ kind: "openbao" | "hashicorp-vault" | … }`.
@@ -136,6 +138,7 @@ export function createClawQLAuth(options: CreateClawQLAuthOptions = {}): ClawQLA
     ? loadApiKeys().createIssuedApiKeyStore({
         path: options.apiKeyStorePath,
         eventSink: options.authEventSink,
+        env: options.apiKeyStoreEnv,
       })
     : undefined;
 

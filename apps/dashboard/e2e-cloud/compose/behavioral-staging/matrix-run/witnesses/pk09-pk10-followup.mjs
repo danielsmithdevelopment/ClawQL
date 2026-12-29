@@ -1,4 +1,5 @@
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../paths.mjs";
+import { activateSubscription } from "../matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
@@ -92,6 +93,8 @@ const authOpts = {
   isUserVerified: true,
   automaticPresenceSimulation: true,
 };
+// The probe before this one enrolled keys for the same owner. Start from none.
+writeFileSync(join(HOME, "orgs", orgId, "Dashboard/webauthn-credentials.json"), '{"version":1,"credentials":[]}\n');
 const firstAuth = await client.send("WebAuthn.addVirtualAuthenticator", { options: authOpts });
 await page.goto(`${BASE}/profile`, { waitUntil: "domcontentloaded" });
 await page.waitForSelector('[data-testid="profile-add-key"]');
@@ -289,6 +292,7 @@ const hook = await fetch("http://127.0.0.1:18086/events/inbound/stripe", {
   body: payload,
 });
 const hookJson = await hook.json();
+await activateSubscription(`cus_pk09_team_${stamp}`, "team");
 const credits = JSON.parse(readFileSync(join(HOME, "Payments/org-credits.json"), "utf8"));
 const teamOrg = Object.values(credits.orgs || {}).find((o) => (o.members || []).some((m) => m.email === teamOwner));
 const teamOrgId = teamOrg?.orgId || hookJson.provisionedOrgId;

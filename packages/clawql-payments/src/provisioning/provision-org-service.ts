@@ -3,6 +3,7 @@
  * @see docs/specs/billing/customer-provisioning-core-v0.1.md
  */
 
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
   createIssuedApiKeyStoreLayer,
@@ -83,6 +84,10 @@ function parseProvisionInput(input: ProvisionOrgInput): Effect.Effect<
   });
 }
 
+function orgIdForCheckout(checkoutSessionId: string): string {
+  return `org_${createHash("sha256").update(checkoutSessionId).digest("hex").slice(0, 32)}`;
+}
+
 function resolveProvisionOrgId(
   parsed: {
     explicitOrgId?: string;
@@ -110,7 +115,10 @@ function resolveProvisionOrgId(
     if (hinted) {
       return hinted;
     }
-    return generateRandomOrgId();
+    const checkoutSessionId = input.stripeCheckoutSessionId?.trim();
+    // Copies of one Stripe event that arrive together must not each make a company, so the
+    // id comes from the checkout and only one of them can create it.
+    return checkoutSessionId ? orgIdForCheckout(checkoutSessionId) : generateRandomOrgId();
   });
 }
 
@@ -259,6 +267,9 @@ export function provisionOrgLiveLayer(
             hintedExisting && orgId === parsed.explicitOrgId ? hintedExisting : undefined;
 
           let org: OrgRecord;
+          const replayOfCheckout = input.stripeCheckoutSessionId?.trim()
+            ? orgs.findByCheckoutSessionId(input.stripeCheckoutSessionId.trim())
+            : Effect.succeed(undefined);
           if (existing) {
             org = yield* orgs
               .patchBilling({
@@ -279,7 +290,7 @@ export function provisionOrgLiveLayer(
               parsed.ownerEmail,
               input.allowedEmailDomains
             );
-            org = yield* orgs
+            const created = yield* orgs
               .create({
                 orgId,
                 displayName: parsed.displayName,
@@ -294,7 +305,30 @@ export function provisionOrgLiveLayer(
                 stripeSubscriptionId: input.stripeSubscriptionId,
                 stripeCheckoutSessionId: input.stripeCheckoutSessionId,
               })
-              .pipe(Effect.mapError((cause) => mapOrgCreditsError(cause, "createOrg failed")));
+              .pipe(
+                Effect.catch((cause) =>
+                  // Another copy of the same event may have created it a moment ago.
+                  replayOfCheckout.pipe(
+                    Effect.flatMap((winner) =>
+                      winner ? Effect.succeed({ replayOf: winner }) : Effect.fail(cause)
+                    )
+                  )
+                ),
+                Effect.mapError((cause) => mapOrgCreditsError(cause, "createOrg failed"))
+              );
+            if ("replayOf" in created) {
+              return {
+                orgId: created.replayOf.orgId,
+                poolTenantId:
+                  created.replayOf.poolTenantId || poolTenantIdForOrg(created.replayOf.orgId),
+                ownerMemberTenantId: parsed.ownerMemberTenantId,
+                planId: input.planId,
+                billingMode: input.billingMode,
+                createdVia: input.createdVia,
+                idempotentReplay: true,
+              } satisfies ProvisionOrgResult;
+            }
+            org = created;
           }
 
           yield* ledger.getAccount(org.poolTenantId);
@@ -416,6 +450,7 @@ export function issuedApiKeyStoreLiveLayer(
 ): Layer.Layer<IssuedApiKeyStoreService> {
   return createIssuedApiKeyStoreLayer({
     path: resolveIssuedApiKeysPath(env),
+    env,
   });
 }
 
@@ -423,5 +458,6 @@ export function issuedApiKeyStoreLiveLayer(
 export function issuedApiKeyStoreForHomeLayer(home: string): Layer.Layer<IssuedApiKeyStoreService> {
   return createIssuedApiKeyStoreLayer({
     path: join(home, "Auth", "api-keys.json"),
+    env: { ...process.env, CLAWQL_HOME: home },
   });
 }

@@ -1,5 +1,8 @@
 import { Context, Effect, Layer } from "effect";
+import { safeSourceFetch, type SafeSourceFetchInit } from "../../../egress/index.js";
 import type { BoundOperation } from "../types.js";
+
+const BOUND_EXECUTE_TIMEOUT_MS = 30_000;
 
 export type BoundExecuteResult = {
   readonly ok: boolean;
@@ -71,9 +74,6 @@ const submitForm = (
   const method = (binding.formMethod ?? "POST").toUpperCase();
   return Effect.tryPromise({
     try: async () => {
-      // Defense in depth: refuse obvious private/loopback targets. Full egress
-      // validation (DNS resolve, redirects) lives in clawql-core egress assertSafeSourceFetchUrl
-      // and is applied by the HTTP bound-execute route before invoke (audit 2.03).
       let parsed: URL;
       try {
         parsed = new URL(action);
@@ -83,39 +83,29 @@ const submitForm = (
       if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
         throw new Error("bound execute target is not allowed");
       }
-      const host = parsed.hostname.toLowerCase();
-      if (
-        !host ||
-        host === "localhost" ||
-        host.endsWith(".localhost") ||
-        host === "metadata.google.internal" ||
-        host === "127.0.0.1" ||
-        host === "::1" ||
-        host.startsWith("10.") ||
-        host.startsWith("192.168.") ||
-        host.startsWith("169.254.")
-      ) {
-        throw new Error("bound execute target is not allowed");
-      }
       const body = new URLSearchParams();
       for (const [k, v] of Object.entries(args)) {
         if (v === undefined || v === null) continue;
         body.set(k, typeof v === "string" ? v : JSON.stringify(v));
       }
-      const init: RequestInit =
+      const init: SafeSourceFetchInit =
         method === "GET"
           ? { method: "GET", redirect: "manual" }
           : {
               method,
               headers: { "content-type": "application/x-www-form-urlencoded" },
-              body,
+              body: body.toString(),
               redirect: "manual",
             };
       const url =
         method === "GET"
           ? `${parsed.href}${parsed.href.includes("?") ? "&" : "?"}${body.toString()}`
           : parsed.href;
-      const res = await fetch(url, init);
+      // The draft's page chose this address, so private ones are refused when connecting.
+      const res = await safeSourceFetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(BOUND_EXECUTE_TIMEOUT_MS),
+      });
       const text = await res.text();
       return {
         status: res.status,

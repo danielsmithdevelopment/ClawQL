@@ -82,9 +82,10 @@ function requireCapability(
 
 export function createWebService(
   env: NodeJS.ProcessEnv = process.env,
-  fetchImpl: typeof fetch = fetch
+  fetchOverride?: typeof fetch
 ): WebService {
   const config = loadWebConfig(env);
+  const fetchImpl = fetchOverride ?? fetch;
   const searchProvider = resolveSearchProvider(config, fetchImpl);
   const browserProvider = resolveBrowserProvider(config, fetchImpl);
 
@@ -166,7 +167,8 @@ export function createWebService(
           const raw = await fetchRawUrl(url, {
             timeoutMs: options.timeoutMs,
             dryRun: config.dryRun,
-            fetchImpl,
+            // Only a test passes one. Without it, addresses are checked when connecting.
+            fetchImpl: fetchOverride,
           });
           await appendWebAudit({
             type: "WEB_FETCH",

@@ -1,10 +1,12 @@
 # T22 launch journey against production images. Never sets CLAWQL_E2E_HARNESS.
-# Pull requests run guards and the boot check only. The full journey is a
-# hand run. Do not add a schedule trigger until Stage 1 is merged.
+# Pull requests run only the quick guard tests. All of Stage 1 runs by hand
+# (workflow_dispatch), on a pull request labelled "full-run", and once a night on main.
+# The nightly run is skipped when main has not changed since the last successful one.
 name: Launch journey
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "apps/dashboard/e2e-cloud/journey/**"
       - "scripts/ops/create-test-internal-org.*"
@@ -15,13 +17,17 @@ on:
       - "src/mcp/mcp-events-jetstream.ts"
       - "src/mcp/mcp-events-host.ts"
   workflow_dispatch:
+  schedule:
+    # 09:17 UTC, 1:17 AM Pacific time in winter.
+    - cron: "17 9 * * *"
 
 permissions:
   contents: read
 
 concurrency:
-  group: launch-journey-${{ github.ref }}
-  cancel-in-progress: true
+  # A label added for another reason must not cancel a full run that is under way.
+  group: launch-journey-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name || 'run' }}
+  cancel-in-progress: ${{ github.event.action != 'labeled' }}
 
 jobs:
   guards:
@@ -44,51 +50,70 @@ jobs:
           fi
           grep -q '| Result | |' docs/release/launch-journey-manual.md
 
-  boot:
-    name: Production image boot check
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    needs: [guards]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Boot production images
-        env:
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
-        run: bash apps/dashboard/e2e-cloud/journey/boot.sh
-
   journey:
     name: Stage 1 production-image journey
-    if: github.event_name == 'workflow_dispatch'
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-run')) ||
+      (github.event_name == 'schedule' && github.repository == 'danielsmithdevelopment/ClawQL')
     runs-on: ubuntu-latest
     timeout-minutes: 90
     needs: [guards]
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # The nightly comparison needs the commits between the last good run and this one.
+          fetch-depth: 0
+      - name: Nightly run only when main changed since the last successful one
+        if: github.event_name == 'schedule'
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          last="$(gh run list --workflow launch-journey.yml --branch main \
+            --status success --limit 20 --json headSha,databaseId \
+            --jq '[.[] | select(.databaseId != ${{ github.run_id }})][0].headSha // ""')"
+          echo "last successful nightly run: ${last:-none}; main now: ${GITHUB_SHA}"
+          if [[ -n "${last}" ]] && git merge-base --is-ancestor "${last}" "${GITHUB_SHA}" \
+            && git diff --quiet "${last}" "${GITHUB_SHA}"; then
+            echo "main has not changed; skipping tonight's run"
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          fi
       - uses: actions/setup-node@v4
+        if: steps.changed.outputs.run != 'false'
         with:
           node-version: "22"
+      - name: Free disk space for the product images and Docling
+        if: steps.changed.outputs.run != 'false'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          df -h /
+      # Sign-in uses the local Supabase Auth container and keys that boot.sh creates.
       - name: Boot production images
+        if: steps.changed.outputs.run != 'false'
         env:
           CLAWQL_JOURNEY_DOCLING: "1"
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
         run: bash apps/dashboard/e2e-cloud/journey/boot.sh
       - name: Run Stage 1 journey
+        if: steps.changed.outputs.run != 'false'
         env:
-          NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL }}
-          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
           CLAWQL_JOURNEY_CONSOLE_URL: http://127.0.0.1:23040
           CLAWQL_JOURNEY_GATEWAY_URL: http://127.0.0.1:28080
           CLAWQL_JOURNEY_FAKE_LOG_DIR: ${{ github.workspace }}/apps/dashboard/e2e-cloud/journey/results/fakes
         run: node apps/dashboard/e2e-cloud/journey/run.mjs
       - name: Upload journey results
-        if: always()
+        if: ${{ always() && steps.changed.outputs.run != 'false' }}
         uses: actions/upload-artifact@v4
         with:
-          name: launch-journey-results
-          path: apps/dashboard/e2e-cloud/journey/results/
+          name: launch-journey-results-attempt-${{ github.run_attempt }}
+          # Only what this run wrote. The committed stage-1-run-*.json files are older runs.
+          path: |
+            apps/dashboard/e2e-cloud/journey/results/stage-1.json
+            apps/dashboard/e2e-cloud/journey/results/fakes/

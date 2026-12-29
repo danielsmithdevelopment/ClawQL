@@ -20,7 +20,11 @@ import { readVaultTextFile } from "clawql-memory/vault/utils";
 import { Effect } from "effect";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { afterEach, describe, expect, it } from "vitest";
-import { readFile, writeFile } from "node:fs/promises";
+
+import {
+  plantFile,
+  readDocumentJob,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { memorySourceHref } from "@/lib/managed/agent-chat-sources-view";
 import {
@@ -222,7 +226,6 @@ async function setupOrg(orgId = "org_t44"): Promise<{
     CLAWQL_MEMORY_DB: "0",
     CLAWQL_HOSTED_BILLING: "0",
   };
-  delete env.CLAWQL_STATE_DATABASE_URL;
   delete env.DOCLING_BASE_URL;
 
   const alice: ManagedSession = {
@@ -653,8 +656,8 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
 
     // Simulate process holding an ACTIVE lease (must NOT be recovered) vs EXPIRED lease (MUST be recovered).
     const jobFilePath = join(home, "orgs", alice.orgId, "Auth", "document-jobs", `${job.id}.json`);
-    const currentJob = JSON.parse(await readFile(jobFilePath, "utf8")) as DocumentConversionJob;
-    await writeFile(
+    const currentJob = await readDocumentJob<DocumentConversionJob>(jobFilePath, env);
+    await plantFile(
       jobFilePath,
       JSON.stringify({
         ...currentJob,
@@ -663,7 +666,7 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
         leaseOwner: "server-other",
         leaseExpiresAt: new Date(Date.now() + 60_000).toISOString(),
       }),
-      "utf8"
+      env
     );
 
     const activeCheck = await Effect.runPromise(
@@ -672,7 +675,7 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
     expect(activeCheck.requeued).toBe(0);
 
     // Now expire the lease (simulating server death past TTL).
-    await writeFile(
+    await plantFile(
       jobFilePath,
       JSON.stringify({
         ...currentJob,
@@ -681,7 +684,7 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
         leaseOwner: "server-dead",
         leaseExpiresAt: new Date(Date.now() - 5_000).toISOString(),
       }),
-      "utf8"
+      env
     );
 
     const recovered = await Effect.runPromise(
@@ -1246,8 +1249,8 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
       "document-jobs",
       `${stuckJob.id}.json`
     );
-    const stuckRaw = JSON.parse(await readFile(stuckPath, "utf8")) as DocumentConversionJob;
-    await writeFile(
+    const stuckRaw = await readDocumentJob<DocumentConversionJob>(stuckPath, env);
+    await plantFile(
       stuckPath,
       JSON.stringify({
         ...stuckRaw,
@@ -1256,7 +1259,7 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
         leaseOwner: "dead-replica",
         leaseExpiresAt: new Date(Date.now() - 10_000).toISOString(),
       }),
-      "utf8"
+      env
     );
 
     const stopSweeper = ensureDocumentJobLeaseSweeperStarted(env, 60);
@@ -1294,9 +1297,9 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
       "document-jobs",
       `${oldFailed.id}.json`
     );
-    const oldFailedRaw = JSON.parse(await readFile(oldFailedPath, "utf8")) as DocumentConversionJob;
+    const oldFailedRaw = await readDocumentJob<DocumentConversionJob>(oldFailedPath, pruneEnv);
     const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
-    await writeFile(
+    await plantFile(
       oldFailedPath,
       JSON.stringify({
         ...oldFailedRaw,
@@ -1311,7 +1314,7 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
           unreadablePages: [],
         },
       }),
-      "utf8"
+      pruneEnv
     );
 
     const prunedCount = await Effect.runPromise(
@@ -1445,8 +1448,8 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
       })
     );
     const casPath = join(home, "orgs", alice.orgId, "Auth", "document-jobs", `${casJob.id}.json`);
-    const casRaw = JSON.parse(await readFile(casPath, "utf8")) as DocumentConversionJob;
-    await writeFile(
+    const casRaw = await readDocumentJob<DocumentConversionJob>(casPath, env);
+    await plantFile(
       casPath,
       JSON.stringify({
         ...casRaw,
@@ -1456,7 +1459,7 @@ describe("T44 — Scans, Office files, background jobs, and Documents page", () 
         pagesProcessed: 20,
         totalPages: 50,
       }),
-      "utf8"
+      env
     );
 
     const staleWriteOk = await Effect.runPromise(

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { getMcpRequestContext } from "clawql-core";
 import type { DeliverableEvent, DeliveryOutcome } from "./types.js";
 import { Effect } from "effect";
 
@@ -21,12 +22,17 @@ function stamp(
   partial: Omit<DeliverableEvent, "eventId" | "timestamp"> &
     Partial<Pick<DeliverableEvent, "eventId" | "timestamp">>
 ): DeliverableEvent {
+  // Every producer runs inside the request or schedule context of the org that caused the event.
+  const context = getMcpRequestContext();
+  const tenantId =
+    partial.tenantId?.trim() || context?.tenantId?.trim() || context?.orgId?.trim() || undefined;
   return {
     eventId: partial.eventId ?? `evt_${randomUUID().replace(/-/g, "").slice(0, 24)}`,
     name: partial.name,
     timestamp: partial.timestamp ?? new Date().toISOString(),
     data: partial.data,
     cursor: partial.cursor ?? null,
+    ...(tenantId ? { tenantId } : {}),
   };
 }
 
@@ -50,7 +56,7 @@ export function emitMcpEventBestEffort(
 async function emitMcpEventImpl(
   partial: Omit<DeliverableEvent, "eventId" | "timestamp"> &
     Partial<Pick<DeliverableEvent, "eventId" | "timestamp">>
-): Promise<readonly DeliveryOutcome[]>  {
+): Promise<readonly DeliveryOutcome[]> {
   const emitter = processEmitter;
   if (!emitter) return [];
   return emitter(stamp(partial));
@@ -70,6 +76,6 @@ export function emitMcpEventEffect(
 export async function emitMcpEvent(
   partial: Omit<DeliverableEvent, "eventId" | "timestamp"> &
     Partial<Pick<DeliverableEvent, "eventId" | "timestamp">>
-): Promise<readonly DeliveryOutcome[]>  {
+): Promise<readonly DeliveryOutcome[]> {
   return Effect.runPromise(emitMcpEventEffect(partial));
 }

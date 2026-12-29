@@ -3,7 +3,7 @@
  * Uses live file registry when orgId + parentGatewayId are configured.
  */
 
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import type { AgentName, ClawQLAgentConfig } from "../shared/types.js";
 import {
   AgentInstanceRegistryService,
@@ -25,6 +25,16 @@ const resolveParentGatewayId = (config: ClawQLAgentConfig): string =>
 
 const resolveHome = (config: ClawQLAgentConfig): string | undefined =>
   config.registryHome?.trim() || undefined;
+
+/** The registry only feeds the topology view, so an agent runs without it. Say so. */
+const logRegistryFailure = <A, E, R>(
+  self: Effect.Effect<A, E, R>
+): Effect.Effect<A | void, never, R> =>
+  Effect.catchCause(self, (cause) =>
+    Effect.sync(() =>
+      console.error(`[clawql-agents] agent registry not updated: ${Cause.pretty(cause)}`)
+    )
+  );
 
 /**
  * After start(): register persistent agent instance when org + gateway configured.
@@ -61,7 +71,7 @@ export const registerAgentInstanceOnStart = (
     });
   }).pipe(
     Effect.provide(agentInstanceRegistryLiveLayer(resolveHome(config))),
-    Effect.catch(() => Effect.void),
+    logRegistryFailure,
     Effect.asVoid
   );
 };
@@ -118,7 +128,7 @@ export const heartbeatAgentInstanceOnHealth = (
     });
   }).pipe(
     Effect.provide(agentInstanceRegistryLiveLayer(resolveHome(config))),
-    Effect.catch(() => Effect.void),
+    logRegistryFailure,
     Effect.asVoid
   );
 };

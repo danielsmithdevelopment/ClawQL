@@ -1,0 +1,473 @@
+{
+  "stage": 1,
+  "gitCommit": "f027576b4883b8bd0a23e3f9f74a6b6247c0f47a",
+  "startedAt": "2026-12-28T18:25:19.761Z",
+  "finishedAt": "2026-12-28T18:34:40.727Z",
+  "steps": [
+    {
+      "id": "boot",
+      "title": "Production images are up with the harness off",
+      "status": "pass",
+      "durationMs": null,
+      "detail": "",
+      "evidence": "/api/e2e/control → 404; /api/e2e/reset → 404; /api/e2e/scenario → 404; /api/e2e/audit → 404; gateway /mcp → 401"
+    },
+    {
+      "id": "1",
+      "title": "Two new orgs sign up while everything is running. Nothing is restarted.",
+      "status": "pass",
+      "durationMs": 3358,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "orgA": "journey-a-214e3d7c@journey.local",
+        "orgB": "journey-b-8846ecb0@journey.local",
+        "plan": "internal",
+        "restarted": false
+      }
+    },
+    {
+      "id": "2",
+      "title": "Org A creates an API key and uses it at once.",
+      "status": "pass",
+      "durationMs": 247,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "status": 200
+      }
+    },
+    {
+      "id": "3",
+      "title": "Org A adds a model key and gets a streamed answer.",
+      "status": "pass",
+      "durationMs": 752,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "sessionId": "acs_ad1291444b6e",
+        "reply": "Journey fake model answer. ref917c393f3e2d"
+      }
+    },
+    {
+      "id": "4",
+      "title": "Org A allows one cloud provider to read documents, uploads a PDF, asks about page 2, and the source opens page 2.",
+      "status": "pass",
+      "durationMs": 8925,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "upload": 200,
+        "reply": "Page 2 states: journey5a61aa3f598a16ec (source: page 2). ref0d15291229ff",
+        "source": {
+          "notePath": "Memory/uploads/journey-00a0efce.md",
+          "page": 2,
+          "opens": 200
+        }
+      }
+    },
+    {
+      "id": "5",
+      "title": "Org A creates an API key marked with that provider. MCP memory_recall finds the PDF. A key with no provider gets withheld: 1 and no text.",
+      "status": "pass",
+      "durationMs": 244,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "found": true
+      }
+    },
+    {
+      "id": "6",
+      "title": "Org A pairs a computer, starts a coding agent, approves one action, rejects another, and sees the changes.",
+      "status": "pass",
+      "durationMs": 6856,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "paired": true,
+        "approved": "perm_acs_2e6e322df20b_4",
+        "rejected": "perm_acs_2e6e322df20b_7",
+        "pairUrl": "https://console-tls"
+      }
+    },
+    {
+      "id": "7",
+      "title": "Org A rewinds a turn, edits a file, uses the terminal, opens the preview, and opens a pull request.",
+      "status": "pass",
+      "durationMs": 6752,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "checkpointRef": "ckpt_4b6ab78b8076",
+        "pullRequestUrl": "https://github.example/journey-org/journey-repo/pull/1",
+        "guestLinkId": "agl_d3f22d1eef78f48c",
+        "terminalOutputMatches": true,
+        "fileReadMatches": true
+      }
+    },
+    {
+      "id": "8",
+      "title": "The network is cut for 60 seconds mid-turn. The turn finishes with nothing lost or repeated.",
+      "status": "pass",
+      "durationMs": 77831,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "status": 200,
+        "statusWhenCut": "working",
+        "newReplies": 1
+      }
+    },
+    {
+      "id": "9",
+      "title": "The runner is stopped. The screen says offline. It starts again and works.",
+      "status": "pass",
+      "durationMs": 47813,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "sawOffline": true,
+        "backOnline": true
+      }
+    },
+    {
+      "id": "10",
+      "title": "Org A disconnects the computer. It is locked out within 30 seconds.",
+      "status": "pass",
+      "durationMs": 1353,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "runnerId": "rnr_53c42b2900afa2ec"
+      }
+    },
+    {
+      "id": "11",
+      "title": "Org B repeats steps 2 to 7. Org B then tries every id from org A: thread, runner, file, connection, note, guest link. All refused.",
+      "status": "pass",
+      "durationMs": 21483,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "orgBRepeated": [
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7"
+        ],
+        "refused": {
+          "thread": 404,
+          "runner": 404,
+          "file": 404,
+          "note": 400,
+          "connection": 400,
+          "guestLink": 404
+        },
+        "orgAKeptEverything": true
+      }
+    },
+    {
+      "id": "12",
+      "title": "Org A uploads a scan and a Word file and gets a correct answer from each, with a source that opens the right place.",
+      "status": "pass",
+      "durationMs": 9349,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "scanJobId": "docjob_my7m1iy8_e8fb2f14",
+        "wordJobId": "docjob_my7m1mxr_cdde2ec9",
+        "scanNotePath": "Memory/uploads/journey-scan.md",
+        "wordNotePath": "Memory/uploads/journey.md"
+      }
+    },
+    {
+      "id": "13",
+      "title": "Member A keeps a document private. Member B cannot find it in chat, search, the Documents page, or through MCP.",
+      "status": "pass",
+      "durationMs": 10824,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "privateNotePath": "Memory/uploads/member-a-private.md",
+        "surfacesChecked": [
+          "chat",
+          "search",
+          "documents_page",
+          "documents_original",
+          "mcp_memory_recall"
+        ],
+        "billingAdmin": {
+          "chatReply": "Page 2 states: journey5a61aa3f598a16ec (source: page 2). Under Journey Findings the Word file says: docxa39c23ff89b6 (source: Journey Findings). Scanned page 1 reads: QREF7EETF2 (source: page 1). refa444b0c00121",
+          "original": 404,
+          "mcp": 200,
+          "sharedPdfFound": true
+        },
+        "employee": {
+          "chatReply": "Page 2 states: journey5a61aa3f598a16ec (source: page 2). Under Journey Findings the Word file says: docxa39c23ff89b6 (source: Journey Findings). Scanned page 1 reads: QREF7EETF2 (source: page 1). ref48618e59d7fb",
+          "original": 404,
+          "mcp": 200,
+          "sharedPdfFound": true,
+          "refused": {
+            "billing": 403,
+            "settings": 403,
+            "removeMember": 403,
+            "issueKey": 403
+          },
+          "apiKey": "issued while briefly billing admin, before being made an ordinary member again"
+        }
+      }
+    },
+    {
+      "id": "14",
+      "title": "The audit log is made to fail. An approval is refused and nothing runs. Rejecting still works.",
+      "status": "pass",
+      "durationMs": 4854,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "faultMode": "postgres",
+        "allowStatus": 400,
+        "rejectStatus": 200,
+        "stillPendingAfterAllow": true,
+        "verifyStatus": 200
+      }
+    },
+    {
+      "id": "15",
+      "title": "In hosted mode, every blocked action from T01 on a thread with no computer is refused, and no unexpected process ran in the console container.",
+      "status": "pass",
+      "durationMs": 349,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "refused": 16,
+        "threadId": "acs_ad1291444b6e"
+      }
+    },
+    {
+      "id": "16",
+      "title": "A member is removed. Their sessions, runner and API keys stop working.",
+      "status": "pass",
+      "durationMs": 16232,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "employee": {
+          "removedUserId": "member_usr_fad0fe7b543efd5c",
+          "sessionStatus": 403,
+          "freshSignInStatus": 403,
+          "keyStatus": 401,
+          "runnerLocked": true
+        },
+        "billingAdmin": {
+          "removedUserId": "member_usr_9abe76a322222add",
+          "sessionStatus": 403,
+          "freshSignInStatus": 403,
+          "keyStatus": 401,
+          "runnerLocked": true
+        }
+      }
+    },
+    {
+      "id": "17",
+      "title": "Org A is deleted. A search of the whole disk and database for a unique word from its PDF finds nothing, apart from audit records that are kept on purpose.",
+      "status": "pass",
+      "durationMs": 4655,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "deletionRef": "3d29896b7cb1e3e9231e533a82fa32b2d24ad5c1e84c349f2425ecb3e5b17f30",
+        "scannedDiskRoots": 4,
+        "scannedDbTables": 27,
+        "approvedAuditHits": {
+          "disk": [],
+          "db": []
+        }
+      }
+    },
+    {
+      "id": "18",
+      "title": "All logs are searched for every token, key and code used in the run. None found.",
+      "status": "pass",
+      "durationMs": 30,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "secretsChecked": 30,
+        "containersChecked": [
+          "clawql-journey-console",
+          "clawql-journey-gateway"
+        ],
+        "sample": "▲ Next.js 16.4.5\n- Local:         http://localhost:3040\n- Network:       http://"
+      }
+    },
+    {
+      "id": "19",
+      "title": "An org that has not allowed cloud use of documents uploads a PDF with a unique word. After a cloud chat, a coding agent turn and MCP memory_recall, fake outside services never received that word.",
+      "status": "pass",
+      "durationMs": 9267,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "modelKeyAdded": 200,
+        "cloudChat": "finished without the document",
+        "codingAgentTurn": "finished",
+        "memoryRecall": "withheld",
+        "wordReachedOutsideServices": false
+      }
+    },
+    {
+      "id": "20",
+      "title": "Steps 1 to 18 pass again with two consoles and two gateways running.",
+      "status": "pass",
+      "durationMs": 229437,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "mcpSessions": {
+          "ownUser": {
+            "requests": 10,
+            "statuses": [
+              200
+            ],
+            "gateways": [
+              "gateway:8080",
+              "gateway-2:8080"
+            ]
+          },
+          "otherPeople": {
+            "requests": 24,
+            "statuses": [
+              403,
+              400
+            ]
+          },
+          "afterClose": [
+            400
+          ]
+        },
+        "gatewayNeedsRateLimitSecret": true,
+        "consoleUpstreams": [
+          "console:3040",
+          "console-2:3040"
+        ],
+        "gatewayUpstreams": [
+          "gateway:8080",
+          "gateway-2:8080"
+        ],
+        "replayedSteps": 18
+      }
+    },
+    {
+      "id": "21",
+      "title": "A deploy of a new version happens during steps 3 to 8. Nothing is lost.",
+      "status": "pass",
+      "durationMs": 99407,
+      "detail": "assertions succeeded",
+      "evidence": {
+        "preUpstreams": [
+          "console:3040"
+        ],
+        "postUpstreams": [
+          "console-v2:3040"
+        ],
+        "historyPreserved": true
+      }
+    }
+  ],
+  "images": [
+    {
+      "ref": "caddy:2.10-alpine",
+      "imageId": "sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d",
+      "repoDigests": [
+        "caddy@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d"
+      ],
+      "containers": [
+        "clawql-journey-console-tls",
+        "clawql-journey-lb",
+        "clawql-journey-supabase-auth"
+      ]
+    },
+    {
+      "ref": "clawql-dashboard:journey",
+      "imageId": "sha256:de230b6614e1c6a51e9a9bb63ca165c07cdc0de682afc78f08ea39a62e7d11f6",
+      "repoDigests": [
+        "clawql-dashboard@sha256:de230b6614e1c6a51e9a9bb63ca165c07cdc0de682afc78f08ea39a62e7d11f6"
+      ],
+      "containers": [
+        "clawql-journey-console",
+        "clawql-journey-console-2",
+        "clawql-journey-console-v2"
+      ]
+    },
+    {
+      "ref": "clawql-mcp:journey",
+      "imageId": "sha256:30613fcfbddf07ab4642da5243434305bb765002bb84dc0cdda12b7c1c7224e3",
+      "repoDigests": [
+        "clawql-mcp@sha256:30613fcfbddf07ab4642da5243434305bb765002bb84dc0cdda12b7c1c7224e3"
+      ],
+      "containers": [
+        "clawql-journey-gateway",
+        "clawql-journey-gateway-2"
+      ]
+    },
+    {
+      "ref": "clawql-runner:journey",
+      "imageId": "sha256:e6948de93f9d277cb90ba1720af67efbd3ca7d4d7182e5a0731568181a051ca3",
+      "repoDigests": [
+        "clawql-runner@sha256:e6948de93f9d277cb90ba1720af67efbd3ca7d4d7182e5a0731568181a051ca3"
+      ],
+      "containers": [
+        "clawql-journey-runner",
+        "clawql-journey-runner-member-b",
+        "clawql-journey-runner-member-c"
+      ]
+    },
+    {
+      "ref": "hashicorp/vault:1.17",
+      "imageId": "sha256:74a4ab138ab5d64725e89cd9a9c73f7040c7fe49e98b71697b275ca9a69919df",
+      "repoDigests": [
+        "hashicorp/vault@sha256:74a4ab138ab5d64725e89cd9a9c73f7040c7fe49e98b71697b275ca9a69919df"
+      ],
+      "containers": [
+        "clawql-journey-vault"
+      ]
+    },
+    {
+      "ref": "nats:2.10-alpine",
+      "imageId": "sha256:b83efabe3e7def1e0a4a31ec6e078999bb17c80363f881df35edc70fcb6bb927",
+      "repoDigests": [
+        "nats@sha256:b83efabe3e7def1e0a4a31ec6e078999bb17c80363f881df35edc70fcb6bb927"
+      ],
+      "containers": [
+        "clawql-journey-nats"
+      ]
+    },
+    {
+      "ref": "node:22-alpine",
+      "imageId": "sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400",
+      "repoDigests": [
+        "node@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400"
+      ],
+      "containers": [
+        "clawql-journey-github",
+        "clawql-journey-google",
+        "clawql-journey-model",
+        "clawql-journey-push"
+      ]
+    },
+    {
+      "ref": "postgres:16-alpine",
+      "imageId": "sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93",
+      "repoDigests": [
+        "postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
+      ],
+      "containers": [
+        "clawql-journey-postgres"
+      ]
+    },
+    {
+      "ref": "quay.io/docling-project/docling-serve-cpu:v1.14.3",
+      "imageId": "sha256:7e7e055da517cdb892fe994942bb0e06b3e5f104ac630ab94344c1b0ae287d6d",
+      "repoDigests": [
+        "quay.io/docling-project/docling-serve-cpu@sha256:7e7e055da517cdb892fe994942bb0e06b3e5f104ac630ab94344c1b0ae287d6d"
+      ],
+      "containers": [
+        "clawql-journey-docling"
+      ]
+    },
+    {
+      "ref": "supabase/gotrue:v2.164.0",
+      "imageId": "sha256:f8b871f46f3f9c5306af00d2fb856fb5479db730bb6d4fd2757b2da8abe953f9",
+      "repoDigests": [
+        "supabase/gotrue@sha256:f8b871f46f3f9c5306af00d2fb856fb5479db730bb6d4fd2757b2da8abe953f9"
+      ],
+      "containers": [
+        "clawql-journey-gotrue"
+      ]
+    }
+  ]
+}

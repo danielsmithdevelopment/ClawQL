@@ -507,6 +507,35 @@ export function bothReplicasServed(observedUpstreams, expectedPair) {
   return { ok: missing.length === 0 && expectedPair.length >= 2, missing, seen: [...seen] };
 }
 
+/**
+ * Step 20: every request from the session's own user works and both gateways answered
+ * some of them. Nobody else gets anything from either gateway.
+ */
+export function mcpSessionsShared({ ownerCalls, strangerCalls, gateways, afterClose }) {
+  const failures = [];
+  const reached = (calls) => gateways.every((name) => calls.some((c) => c.upstream === name));
+  for (const call of ownerCalls) {
+    if (call.status !== 200) failures.push(`own user got ${call.status} from ${call.upstream}`);
+  }
+  if (!reached(ownerCalls)) failures.push("own user's requests did not reach both gateways");
+  for (const call of strangerCalls) {
+    if (![400, 403].includes(call.status)) {
+      failures.push(`${call.who} got ${call.status} from ${call.upstream}`);
+    }
+  }
+  for (const who of new Set(strangerCalls.map((call) => call.who))) {
+    if (!reached(strangerCalls.filter((call) => call.who === who))) {
+      failures.push(`${who} was not tried on both gateways`);
+    }
+  }
+  if (strangerCalls.length === 0) failures.push("no other caller was tried");
+  for (const call of afterClose) {
+    if (call.status !== 400) failures.push(`closed session answered ${call.status}`);
+  }
+  if (!reached(afterClose)) failures.push("closed session was not tried on both gateways");
+  return { ok: failures.length === 0, failures };
+}
+
 export function haReplayPassed({ consoleCheck, gatewayCheck, replaySteps }) {
   const failures = [];
   if (!consoleCheck?.ok) {

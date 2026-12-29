@@ -34,7 +34,7 @@ export const loadManagedDocumentDataPolicyEffect = (input: {
     );
     if (!path) return LOCAL_ONLY_DOCUMENT_POLICY;
     const parsed = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }).pipe(Effect.catch(() => Effect.succeed(null)));
     if (!parsed) return LOCAL_ONLY_DOCUMENT_POLICY;
@@ -67,7 +67,7 @@ export const loadManagedDocumentDataPolicyBundleEffect = (input: {
       return { policy: NOT_CHOSEN_PRESENTATION_POLICY, needsAdminChoice: true };
     }
     const loadResult = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     }).pipe(
       Effect.match({

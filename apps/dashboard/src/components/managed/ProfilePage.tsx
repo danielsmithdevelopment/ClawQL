@@ -171,10 +171,11 @@ export function ProfilePage() {
           </span>
           <div>
             <p className="text-sm text-slate-600">
-              {session.email}, {session.role} in Engineering and Legal
+              {session.email}, {session.role}
+              {session.orgName ? ` in ${session.orgName}` : ""}
             </p>
             <p className="text-xs text-slate-500">
-              Name and email come from Okta and update there.
+              Your name and email come from the account you sign in with.
             </p>
           </div>
         </div>
@@ -440,10 +441,7 @@ export function ProfilePage() {
           <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
             <h2 className="text-sm font-semibold text-slate-900">Your personal accounts</h2>
             <p className="mt-2 text-sm text-slate-700">
-              GitHub, danareyes{" "}
-              <span className="rounded-md bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800">
-                Private to you
-              </span>
+              Accounts you connect for yourself are listed on the connections page.
             </p>
             <p className="mt-1 text-xs text-slate-500">
               Only you see results from personal accounts. They stay out of org memory and shared

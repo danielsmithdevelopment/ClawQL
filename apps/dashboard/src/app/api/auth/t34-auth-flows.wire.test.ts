@@ -438,7 +438,7 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
 
     globalThis.fetch = vi.fn(async (url, init) => {
       const u = String(url);
-      if (u.endsWith("/auth/v1/otp")) {
+      if (new URL(u).pathname === "/auth/v1/otp") {
         if (failEmailSend) {
           return new Response(JSON.stringify({ msg: "SMTP delivery failed" }), { status: 500 });
         }
@@ -446,7 +446,7 @@ describe("T34 auth, invitation, and abuse wire flows", () => {
         seenOtp.push(body.email ?? "");
         return new Response("{}", { status: 200 });
       }
-      if (u.endsWith("/auth/v1/recover")) {
+      if (new URL(u).pathname === "/auth/v1/recover") {
         if (failEmailSend) {
           return new Response(JSON.stringify({ msg: "Resend API rejected sender" }), {
             status: 500,

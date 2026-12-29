@@ -25,6 +25,7 @@ import {
   isRealDocx,
   localOnlyChatAccepted,
   localOnlyPrompt,
+  mcpSessionsShared,
   memberRemovalVerified,
   networkCutTurnVerified,
   ordinaryMemberRestrictionsVerified,
@@ -188,7 +189,9 @@ describe("T22 review assertions", () => {
     assert.equal(isRealDocx(bytes), true);
     assert.equal(bytes.includes(Buffer.from("journey-docx-word")), true);
     assert.equal(bytes.includes(Buffer.from("Heading2")), true);
-    const scanBytes = buildScanPdf("SCAN9942");
+    const scanBytes = buildScanPdf("QREFRRF9ZE");
+    assert.equal(scanBytes.equals(buildScanPdf("QREFRTX3T7")), false);
+    assert.throws(() => buildScanPdf("QREF?"), /no scan glyph/);
     const textPdfBytes = buildTwoPagePdf({ page1: "plain text", page2: "page two" });
     assert.equal(isImageOnlyScanPdf(scanBytes), true);
     assert.equal(isImageOnlyScanPdf(textPdfBytes), false);
@@ -501,6 +504,29 @@ describe("T22 review assertions", () => {
       check([...before, asked, { role: "agent", text: "Starting. Starting. Finished." }]),
       false
     );
+  });
+
+  it("step 20 needs a working session on both gateways and refusals for everyone else", () => {
+    const gateways = ["gateway:8080", "gateway-2:8080"];
+    const calls = (status, extra = {}) =>
+      gateways.map((upstream) => ({ upstream, status, ...extra }));
+    const good = {
+      gateways,
+      ownerCalls: calls(200),
+      strangerCalls: [...calls(403, { who: "colleague" }), ...calls(400, { who: "org C" })],
+      afterClose: calls(400),
+    };
+    assert.equal(mcpSessionsShared(good).ok, true);
+    for (const bad of [
+      { ownerCalls: [calls(200)[0], calls(400)[1]] },
+      { ownerCalls: [calls(200)[0], calls(200)[0]] },
+      { strangerCalls: calls(200, { who: "colleague" }) },
+      { strangerCalls: [calls(403, { who: "colleague" })[0]] },
+      { strangerCalls: [] },
+      { afterClose: calls(200) },
+    ]) {
+      assert.equal(mcpSessionsShared({ ...good, ...bad }).ok, false, JSON.stringify(bad));
+    }
   });
 
   it("step 20 verifies both console + gateway replicas served traffic and steps 1-18 passed", () => {

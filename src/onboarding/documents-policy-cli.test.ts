@@ -1,7 +1,9 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+
+import { readState, stateUrls } from "../../scripts/testing/postgres-state/state-store.mjs";
 import { runDocumentsPolicyCli } from "./documents-policy-cli.js";
 
 describe("self-hosted document policy command", () => {
@@ -15,12 +17,10 @@ describe("self-hosted document policy command", () => {
         env,
       })
     ).toBe(0);
-    const saved = JSON.parse(
-      await readFile(join(home, "Dashboard", "data-policy.json"), "utf8")
-    ) as {
+    const saved = await readState<{
       documents: string;
       allowedProviders: string[];
-    };
+    }>(join(home, "Dashboard", "data-policy.json"), env);
     expect(saved.documents).toBe("cloud_allowed");
     expect(saved.allowedProviders).toEqual(["anthropic"]);
   });
@@ -31,20 +31,19 @@ describe("self-hosted document policy command", () => {
     const prevClawqlHome = process.env.CLAWQL_HOME;
     process.env.HOME = userHome;
     delete process.env.CLAWQL_HOME;
+    const env = { HOME: userHome, ...stateUrls() };
     try {
       expect(
         await runDocumentsPolicyCli({
           action: "allow-cloud",
           providers: "anthropic",
-          env: { HOME: userHome },
+          env,
         })
       ).toBe(0);
-      const saved = JSON.parse(
-        await readFile(join(userHome, ".ClawQL", "Dashboard", "data-policy.json"), "utf8")
-      ) as {
+      const saved = await readState<{
         documents: string;
         allowedProviders: string[];
-      };
+      }>(join(userHome, ".ClawQL", "Dashboard", "data-policy.json"), env);
       expect(saved.documents).toBe("cloud_allowed");
       expect(saved.allowedProviders).toEqual(["anthropic"]);
     } finally {

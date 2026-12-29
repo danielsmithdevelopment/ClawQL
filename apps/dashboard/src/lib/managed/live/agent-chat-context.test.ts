@@ -13,6 +13,12 @@ import { tenantScopedSessionId } from "clawql-core";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  breakStateWrites,
+  readState,
+  seedState,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 const recallHook = vi.hoisted(() => ({
   calls: 0,
   delayMs: 0,
@@ -228,16 +234,16 @@ async function writeDataPolicy(
 ): Promise<void> {
   const dir = join(orgVaultRoot(home, orgId), "Dashboard");
   await mkdir(dir, { recursive: true });
-  await writeFile(
+  await seedState(
     join(dir, "data-policy.json"),
-    JSON.stringify({
+    {
       version: 1,
       documents: policy.documents,
       allowedProviders: policy.allowedProviders,
       changedBy: "admin",
       changedAt: "2026-12-25T00:00:00.000Z",
-    }),
-    "utf8"
+    },
+    { CLAWQL_HOME: home }
   );
 }
 
@@ -261,9 +267,9 @@ async function writeOnlineRunner(
   const dir = join(orgVaultRoot(home, orgId), "Dashboard");
   await mkdir(dir, { recursive: true });
   const now = new Date().toISOString();
-  await writeFile(
+  await seedState(
     join(dir, "runners.json"),
-    JSON.stringify({
+    {
       runners: [
         {
           id: runnerId,
@@ -286,8 +292,8 @@ async function writeOnlineRunner(
         },
       ],
       pairingCodes: [],
-    }),
-    "utf8"
+    },
+    { CLAWQL_HOME: home }
   );
   return runnerId;
 }
@@ -551,13 +557,9 @@ describe("T15 turn memory context integration matrix", () => {
       expect(sent).toContain("PRIVATE_ALICE_5519");
       expect(session.usedPrivateNote).toBe(true);
 
-      const privateStoreRaw = await readFile(
-        join(orgVaultRoot(home, ORG_A), "Dashboard", "agent-chat-private-threads.json"),
-        "utf8"
-      );
-      const privateStore = JSON.parse(privateStoreRaw) as {
+      const privateStore = await readState<{
         sessions?: Record<string, { usedPrivateNote?: boolean }>;
-      };
+      }>(join(orgVaultRoot(home, ORG_A), "Dashboard", "agent-chat-private-threads.json"), env);
       expect(privateStore.sessions?.[session.id]?.usedPrivateNote).toBe(true);
 
       await expect(
@@ -594,11 +596,12 @@ describe("T15 turn memory context integration matrix", () => {
         "Memory/org-aurora.md",
         "---\ntitle: Org Aurora\n---\nAurora milestone shared note: ORG_AURORA_KEEP_8813.\n"
       );
-      // Force marking failure by placing a directory at the private-thread JSON path.
-      await mkdir(join(orgVaultRoot(home, ORG_A), "Dashboard", "agent-chat-private-threads.json"), {
-        recursive: true,
-      });
       const env = buildEnv(home, server);
+      // Force marking failure: nothing can be saved to the private-thread store.
+      await breakStateWrites(
+        join(orgVaultRoot(home, ORG_A), "Dashboard", "agent-chat-private-threads.json"),
+        env
+      );
 
       const session = await Effect.runPromise(
         sendAgentChatTurnEffect({
@@ -1326,6 +1329,17 @@ describe("T15 turn memory context integration matrix", () => {
         "---\ntitle: Org Pegasus\n---\nPegasus release shared detail: QUEUE_ORG_SHARED_9402.\n"
       );
       const env = buildEnv(home, server);
+      // The queued message keeps its admin access only while the org record says so.
+      const { createOrg } = await import("clawql-payments");
+      await createOrg(
+        {
+          orgId: ORG_A,
+          billingAdminTenantId: "user_admin",
+          billingAdminEmail: "admin@org-a.test",
+          planId: "internal",
+        },
+        { ...env, CLAWQL_CREDITS_ENABLED: "1" }
+      );
 
       // Seed an active working thread owned by Alice.
       const working = await Effect.runPromise(

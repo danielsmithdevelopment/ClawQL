@@ -33,7 +33,6 @@ import {
 } from "@/lib/managed/live/memory-upload";
 import type { ManagedSession } from "@/lib/managed/session";
 import {
-  filterVaultNotes,
   getOrgVaultNoteEffect,
   listOrgVaultNotesEffect,
   MEMORY_VIEWER_CAP_MESSAGE,
@@ -54,6 +53,8 @@ export type ManagedMemoryResult = {
   readonly badgeTone: "neutral" | "ok" | "warn";
   /** Visible IFC / taint labels (org members keep read access; labels must not be stripped). */
   readonly labels: readonly string[];
+  /** When the note last changed. Absent for sample data. */
+  readonly updatedAt?: string;
   /** T16 / T44: present when the note has a stored original document under Documents/. */
   readonly originalAvailable?: boolean;
   readonly originalExt?: string | null;
@@ -83,6 +84,7 @@ function vaultToResult(note: VaultMemoryNote): ManagedMemoryResult {
     badge: note.badge,
     badgeTone: note.badgeTone,
     labels: note.labels,
+    updatedAt: note.updatedAt,
   };
 }
 
@@ -229,6 +231,8 @@ const listLiveVaultResultsEffect = (input: {
       orgId: input.orgId,
       env: input.env,
       requesterUserId: input.requesterUserId,
+      query: input.query,
+      kind: input.kind,
     });
     const uploadsByNotePath = new Map<
       string,
@@ -257,7 +261,7 @@ const listLiveVaultResultsEffect = (input: {
       }
     }
     return {
-      results: filterVaultNotes(listed.notes, input).map((note) => {
+      results: listed.notes.map((note) => {
         const base = vaultToResult(note);
         const orig = uploadsByNotePath.get(base.id);
         return orig
@@ -498,6 +502,8 @@ export const eraseManagedMemorySubjectEffect = (input: {
   readonly actor?: string | null;
   /** Required for vault-note erase ACL (billing admin OR uploader). */
   readonly session?: ManagedSession | null;
+  /** Audit name for this erase. An admin removing another person's private item uses its own. */
+  readonly auditAction?: "memory.erase" | "memory.private.delete";
   readonly env?: NodeJS.ProcessEnv;
 }): Effect.Effect<
   {
@@ -604,6 +610,11 @@ export const eraseManagedMemorySubjectEffect = (input: {
       env,
     }).pipe(Effect.mapError((cause) => new Error(cause.reason)));
 
+    const wasPrivate = yield* Effect.tryPromise(() => readVaultTextFile(vault, notePath)).pipe(
+      Effect.map((raw) => !canReadNoteMarkdown(raw, null)),
+      Effect.catch(() => Effect.succeed(true))
+    );
+
     const eraseResult = yield* Effect.tryPromise({
       try: async () => {
         return await runWithVaultRoot(vault, () =>
@@ -623,6 +634,7 @@ export const eraseManagedMemorySubjectEffect = (input: {
                   path: notePath,
                   originalRelPath,
                   correlationId: jobId,
+                  env,
                   isDocumentOriginalStillInUse: async (originalRel, sha256) => {
                     if (sha256) {
                       const activeJob = await Effect.runPromise(
@@ -660,7 +672,8 @@ export const eraseManagedMemorySubjectEffect = (input: {
     }
 
     const scope = { orgId, env };
-    yield* appendErasedSubjectEffect(notePath, scope);
+    // This list goes to every member, and a file name can say what a private item was about.
+    yield* appendErasedSubjectEffect(wasPrivate ? eraseResult.pathId : notePath, scope);
     yield* markManagedMemoryUploadErasedEffect({
       orgId,
       notePath,
@@ -696,10 +709,11 @@ export const eraseManagedMemorySubjectEffect = (input: {
       {
         orgId,
         actor: input.actor?.trim() || orgId,
-        action: "memory.erase",
+        action: input.auditAction ?? "memory.erase",
         outcome: `Erased document (noteId=${noteId}; pathId=${certificate.pathId})`,
-        tone: "ok",
+        tone: input.auditAction === "memory.private.delete" ? "warn" : "ok",
         noteId,
+        privateItem: input.auditAction === "memory.private.delete" ? true : undefined,
         details: { noteId, pathId: certificate.pathId },
       },
       env

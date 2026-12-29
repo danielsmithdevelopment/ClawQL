@@ -1,4 +1,5 @@
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../paths.mjs";
+import { activateSubscription } from "../matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
@@ -7,7 +8,7 @@ import { join } from "node:path";
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 const { chromium } = require("playwright");
 
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const HOME = `${runtimeDir}/clawql-home`;
 const PK09 = `${evidenceDir}/PK/PK-09`;
 const PK10 = `${evidenceDir}/PK/PK-10`;
@@ -171,6 +172,7 @@ const hook = await fetch("http://127.0.0.1:18086/events/inbound/stripe", {
   body: payload,
 });
 const hookJson = await hook.json().catch(() => ({}));
+await activateSubscription(`cus_pk09_${stamp}`, "pro");
 const credits = JSON.parse(readFileSync(join(HOME, "Payments/org-credits.json"), "utf8"));
 const provisioned = Object.values(credits.orgs || {}).find((o) =>
   (o.members || []).some((m) => m.email === ownerEmail),

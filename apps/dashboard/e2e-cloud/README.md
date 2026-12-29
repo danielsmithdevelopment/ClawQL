@@ -82,7 +82,14 @@ Pass criteria: each path returns **404** (route compiled out, or harness disable
 ```bash
 # Console with CLAWQL_E2E_HARNESS=1 + webhook :4091
 CLAWQL_CLOUD_E2E_REPEAT=3 npm run test:e2e:cloud
-CLAWQL_CLOUD_E2E_REPEAT=3 npm run test:e2e:cloud:nightly
+```
+
+The nightly specs start their own server and webhook receiver, one spec file at a
+time. They run every night on `main` in the job **Nightly console specs**
+(`.github/workflows/behavioral-staging.yml`) and never on pull requests.
+
+```bash
+CLAWQL_CLOUD_E2E_REPEAT=1 npm run test:e2e:cloud:nightly
 ```
 
 ## Anti-demo gate (production empty org)
@@ -117,6 +124,11 @@ npm run test:e2e:cloud:anti-demo --prefix apps/dashboard
 CLAWQL_ANTI_DEMO_START=0 CLAWQL_CLOUD_E2E_BASE_URL=http://127.0.0.1:3042 \
   npm run test:e2e:cloud:anti-demo --prefix apps/dashboard
 ```
+
+The same run includes `specs/anti-demo/hosted-console.spec.ts`: launch rows that describe
+a screen, on the same build in hosted mode. `helpers/hosted-console.ts` starts that
+console on port 3062 with a sign-in service that keeps real sessions
+(`src/test-utils/supabase-auth-fake.ts`).
 
 Unit matcher + production empty live-payload checks:
 

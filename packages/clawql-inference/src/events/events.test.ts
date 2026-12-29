@@ -7,7 +7,7 @@ import { createServer, request, type Server } from "node:http";
 import { once } from "node:events";
 import { Effect } from "effect";
 import express from "express";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   CallbackEndpointError,
   InvalidEventError,
@@ -409,6 +409,155 @@ describe("createEventsRouter", () => {
     } finally {
       await closeHttpServer(server);
     }
+  });
+
+  describe("GET /events/stream", () => {
+    type Frame = { readonly id: number; readonly text: string };
+
+    /** The real event service behind the router. `x-test-org` stands in for the key's org. */
+    async function startStream(env: Record<string, string> = {}) {
+      const service = makeMcpEventsService({ store: createMemorySubscriptionStore() });
+      const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+      let duringReplay: (() => Promise<unknown>) | undefined;
+      const app = express();
+      app.use((req, _res, next) => {
+        const team = req.header("x-test-org");
+        if (team) Object.assign(req, { virtualKey: { id: `key-${team}`, team } });
+        next();
+      });
+      app.use(
+        createEventsRouter({
+          env: { CLAWQL_ENABLE_MCP_EVENTS: "1", ...env },
+          replayStream: async (lastSeq, name) => {
+            const records = await run(service.replayStream(lastSeq, name));
+            await duringReplay?.();
+            duringReplay = undefined;
+            return records;
+          },
+          subscribeStream: (listener) => run(service.subscribeStream(listener)),
+        })
+      );
+      const server = createServer(app);
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const { port } = server.address() as { port: number };
+      return {
+        server,
+        publish: (text: string, tenantId?: string) =>
+          run(
+            service.emit({
+              eventId: `evt_${text}`,
+              name: "notification.sent",
+              timestamp: new Date().toISOString(),
+              data: { text },
+              tenantId,
+            })
+          ),
+        /** Runs once, after the next client has been replayed and before it gets the frames. */
+        publishDuringNextReplay: (publish: () => Promise<unknown>) => (duringReplay = publish),
+        connect: async (options: { readonly lastEventId?: number; readonly org?: string } = {}) => {
+          const frames: Frame[] = [];
+          const req = request({
+            port,
+            host: "127.0.0.1",
+            path: "/events/stream",
+            headers: {
+              ...(options.lastEventId === undefined
+                ? {}
+                : { "Last-Event-ID": String(options.lastEventId) }),
+              ...(options.org ? { "x-test-org": options.org } : {}),
+            },
+          });
+          req.on("error", () => undefined);
+          req.end();
+          const [res] = (await once(req, "response")) as [import("node:http").IncomingMessage];
+          expect(res.statusCode).toBe(200);
+          let text = "";
+          res.on("error", () => undefined);
+          res.on("data", (chunk) => {
+            text += String(chunk);
+            const complete = text.split("\n\n");
+            text = complete.pop() ?? "";
+            for (const frame of complete) {
+              const id = /^id: (\d+)$/m.exec(frame)?.[1];
+              const data = /^data: (.+)$/m.exec(frame)?.[1];
+              if (id && data) {
+                frames.push({
+                  id: Number(id),
+                  text: (JSON.parse(data) as { data: { text: string } }).data.text,
+                });
+              }
+            }
+          });
+          return { frames, drop: () => req.destroy() };
+        },
+      };
+    }
+
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+    it("EVT-04: a client that drops and resumes gets every event once, in order", async () => {
+      const stream = await startStream();
+      try {
+        const first = await stream.connect();
+        for (const text of ["e1", "e2", "e3"]) await stream.publish(text);
+        await vi.waitFor(() => expect(first.frames).toHaveLength(3));
+        first.drop();
+        await settle();
+        for (const text of ["e4", "e5"]) await stream.publish(text);
+
+        // One more arrives after the replay was read and before the client is live.
+        stream.publishDuringNextReplay(() => stream.publish("e6"));
+        const second = await stream.connect({ lastEventId: first.frames.at(-1)!.id });
+        await vi.waitFor(() => expect(second.frames).toHaveLength(3));
+        await stream.publish("e7");
+        await vi.waitFor(() => expect(second.frames).toHaveLength(4));
+        await settle();
+
+        const all = [...first.frames, ...second.frames];
+        expect(all.map((frame) => frame.text)).toEqual(["e1", "e2", "e3", "e4", "e5", "e6", "e7"]);
+        expect(all.map((frame) => frame.id)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+        second.drop();
+      } finally {
+        stream.server.closeAllConnections();
+        await closeHttpServer(stream.server);
+      }
+    });
+
+    it("sends what it holds to a client whose last id is from before a restart", async () => {
+      const stream = await startStream();
+      try {
+        await stream.publish("after-restart");
+        const client = await stream.connect({ lastEventId: 500 });
+        await vi.waitFor(() => expect(client.frames.map((f) => f.text)).toEqual(["after-restart"]));
+        client.drop();
+      } finally {
+        stream.server.closeAllConnections();
+        await closeHttpServer(stream.server);
+      }
+    });
+
+    it("EVT-05: an org's key streams and replays only that org's events", async () => {
+      const stream = await startStream({ CLAWQL_MANAGED_MULTI_TENANT: "1" });
+      try {
+        await stream.publish("a-old", "org-a");
+        await stream.publish("b-old", "org-b");
+        await stream.publish("nobody-old");
+        const orgB = await stream.connect({ org: "org-b", lastEventId: 0 });
+        const noKey = await stream.connect({ lastEventId: 0 });
+        await stream.publish("a-new", "org-a");
+        await stream.publish("b-new", "org-b");
+        await vi.waitFor(() => expect(orgB.frames).toHaveLength(2));
+        await settle();
+        expect(orgB.frames.map((frame) => frame.text)).toEqual(["b-old", "b-new"]);
+        expect(noKey.frames).toEqual([]);
+        orgB.drop();
+        noKey.drop();
+      } finally {
+        stream.server.closeAllConnections();
+        await closeHttpServer(stream.server);
+      }
+    });
   });
 
   it("accepts signed inbound GitHub webhooks as untrusted stream.changed", async () => {

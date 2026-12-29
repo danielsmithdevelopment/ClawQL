@@ -1,3 +1,5 @@
+import { getMcpRequestContext } from "clawql-core";
+
 import { APPROVAL_TIMEOUT } from "./config.js";
 
 export type UserSettings = {
@@ -14,6 +16,15 @@ const DEFAULT_SETTINGS: UserSettings = {
 
 /** In-process per-user settings (session-scoped until durable store lands). */
 const byUser = new Map<string, UserSettings>();
+
+/** One settings record per person in an org. A gateway serves many orgs from one process. */
+export function settingsUserId(): string {
+  const ctx = getMcpRequestContext();
+  return JSON.stringify([
+    ctx?.orgId?.trim() || ctx?.tenantId?.trim() || "",
+    ctx?.ownerUserId?.trim() || ctx?.sub?.trim() || "",
+  ]);
+}
 
 export function defaultUserSettings(): UserSettings {
   return { ...DEFAULT_SETTINGS };

@@ -19,15 +19,26 @@ export const startGatewayHeartbeatLoop = (
   options: { readonly intervalMs?: number; readonly home?: string } = {}
 ): GatewayHeartbeatHandle => {
   const intervalMs = options.intervalMs ?? GATEWAY_HEARTBEAT_INTERVAL_MS;
+  const stopping = new AbortController();
   const tick = () => {
-    void Effect.runPromise(
+    Effect.runPromise(
       Effect.gen(function* () {
         const reg = yield* GatewayRegistryService;
         return yield* reg.heartbeat(gatewayId, orgId);
-      }).pipe(Effect.provide(gatewayRegistryLiveLayer(options.home)))
-    );
+      }).pipe(Effect.provide(gatewayRegistryLiveLayer(options.home))),
+      { signal: stopping.signal }
+    ).catch((cause: unknown) => {
+      if (stopping.signal.aborted) return;
+      const message = cause instanceof Error ? cause.message : String(cause);
+      console.error(`[clawql-network] heartbeat for ${gatewayId} failed: ${message}`);
+    });
   };
   tick();
   const id = setInterval(tick, intervalMs);
-  return { stop: () => clearInterval(id) };
+  return {
+    stop: () => {
+      clearInterval(id);
+      stopping.abort();
+    },
+  };
 };

@@ -1,9 +1,14 @@
-import { mkdtemp, readFile, writeFile, mkdir } from "node:fs/promises";
+import { mkdtemp, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import {
+  readState,
+  seedState,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   cancelPasskeyRecoveryEffect,
@@ -16,14 +21,15 @@ async function seedHome(): Promise<{ home: string; env: NodeJS.ProcessEnv }> {
   const home = await mkdtemp(join(tmpdir(), "pkr-"));
   const dash = join(home, "orgs", "org-recover", "Dashboard");
   await mkdir(dash, { recursive: true });
-  await writeFile(
+  await seedState(
     join(dash, "webauthn-credentials.json"),
-    JSON.stringify({
+    {
       credentials: [
         { subjectId: "user_recover", credentialId: "dead", canApprove: true },
         { subjectId: "user_other", credentialId: "keep", canApprove: true },
       ],
-    })
+    },
+    { CLAWQL_HOME: home }
   );
   return {
     home,
@@ -63,12 +69,10 @@ describe("passkey recovery hold", () => {
       })
     );
     expect(cancelled.status).toBe("cancelled");
-    const store = JSON.parse(
-      await readFile(
-        join(env.CLAWQL_HOME!, "orgs", "org-recover", "Dashboard", "webauthn-credentials.json"),
-        "utf8"
-      )
-    ) as { credentials: Array<{ subjectId: string }> };
+    const store = await readState<{ credentials: Array<{ subjectId: string }> }>(
+      join(env.CLAWQL_HOME!, "orgs", "org-recover", "Dashboard", "webauthn-credentials.json"),
+      env
+    );
     expect(store.credentials.some((row) => row.subjectId === "user_recover")).toBe(true);
   });
 
@@ -106,12 +110,10 @@ describe("passkey recovery hold", () => {
     );
     expect(done.removed).toBe(1);
     expect(done.request.status).toBe("completed");
-    const store = JSON.parse(
-      await readFile(
-        join(env.CLAWQL_HOME!, "orgs", "org-recover", "Dashboard", "webauthn-credentials.json"),
-        "utf8"
-      )
-    ) as { credentials: Array<{ subjectId: string }> };
+    const store = await readState<{ credentials: Array<{ subjectId: string }> }>(
+      join(env.CLAWQL_HOME!, "orgs", "org-recover", "Dashboard", "webauthn-credentials.json"),
+      env
+    );
     expect(store.credentials.map((row) => row.subjectId)).toEqual(["user_other"]);
   });
 
@@ -157,9 +159,9 @@ describe("passkey recovery hold", () => {
     );
     expect(midFlight.find((r) => r.id === requested.id)?.status).toBe("completing");
     expect(midFlight.find((r) => r.id === requested.id)?.completedAt).toBeUndefined();
-    const beforeRetry = JSON.parse(await readFile(credsPath, "utf8")) as {
+    const beforeRetry = await readState<{
       credentials: Array<{ subjectId: string }>;
-    };
+    }>(credsPath, env);
     expect(beforeRetry.credentials.some((row) => row.subjectId === "user_recover")).toBe(true);
 
     // Cannot cancel once completion has entered "completing".
@@ -188,9 +190,9 @@ describe("passkey recovery hold", () => {
     expect(resumed.request.status).toBe("completed");
     expect(resumed.request.completedAt).toBeTruthy();
 
-    const afterRetry = JSON.parse(await readFile(credsPath, "utf8")) as {
+    const afterRetry = await readState<{
       credentials: Array<{ subjectId: string }>;
-    };
+    }>(credsPath, env);
     expect(afterRetry.credentials.map((row) => row.subjectId)).toEqual(["user_other"]);
 
     // Subsequent completion attempt after "completed" is refused.

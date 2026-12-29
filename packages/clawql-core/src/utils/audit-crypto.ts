@@ -96,6 +96,7 @@ export const AUDIT_ACTION_NAMES = [
   "secrets_manager.import",
   "api_key.ai_provider",
   "key.issue",
+  "key.revoke",
   "local_inference.remove",
   "local_inference.step",
   "runner.issue",

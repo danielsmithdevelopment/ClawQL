@@ -175,6 +175,22 @@ export function sanitizeDocumentJobForApi(job: DocumentConversionJob): PublicDoc
 
 const activeControllers = new Map<string, AbortController>();
 const activeDrains = new Map<string, Promise<void>>();
+const drainAgain = new Set<string>();
+
+function activeControllerKey(orgId: string, jobId: string): string {
+  return `${orgId.trim()}:${jobId.trim()}`;
+}
+
+function canMutateDocumentJob(
+  job: Pick<DocumentConversionJob, "visibility" | "uploaderUserId">,
+  requesterUserId: string,
+  isAdmin: boolean
+): boolean {
+  if (job.visibility === "private") {
+    return job.uploaderUserId === requesterUserId;
+  }
+  return isAdmin || job.uploaderUserId === requesterUserId;
+}
 
 function isPostgresJobsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(stateDatabaseUrl(env));
@@ -194,7 +210,7 @@ function toPostgresRow(job: DocumentConversionJob): PostgresDocumentJobRow {
   };
 }
 
-function isValidJob(raw: unknown): raw is DocumentConversionJob {
+export function isValidJob(raw: unknown): raw is DocumentConversionJob {
   if (!raw || typeof raw !== "object") return false;
   const obj = raw as Record<string, unknown>;
   return (
@@ -757,6 +773,7 @@ export const recoverInterruptedDocumentJobsEffect = (input: {
           }),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
       });
+      for (let i = 0; i < result.failed; i += 1) recordDocumentJobFailureMetric("extract");
       if (result.failed > 0) {
         const jobs = yield* readDocumentJobsEffect({ orgId: input.orgId, env }).pipe(
           Effect.catch(() => Effect.succeed([] as DocumentConversionJob[]))
@@ -943,7 +960,8 @@ export const processNextDocumentJobEffect = (
     if (!claimed) return null;
 
     const controller = new AbortController();
-    activeControllers.set(claimed.id, controller);
+    const ctrlKey = activeControllerKey(input.orgId, claimed.id);
+    activeControllers.set(ctrlKey, controller);
 
     // Renew lease periodically while reading so long OCR/Office jobs never get stolen mid-flight.
     const renewTimer = setInterval(
@@ -1233,9 +1251,7 @@ export const processNextDocumentJobEffect = (
               updatedAt: now,
             };
           }
-          recordDocumentJobFailureMetric(
-            cur.ext === ".pdf" ? "ocr" : "office"
-          );
+          recordDocumentJobFailureMetric(cur.ext === ".pdf" ? "ocr" : "office");
           return {
             ...cur,
             status: "failed",
@@ -1307,7 +1323,7 @@ export const processNextDocumentJobEffect = (
       return finalJob ?? claimed;
     } finally {
       clearInterval(renewTimer);
-      activeControllers.delete(claimed.id);
+      activeControllers.delete(ctrlKey);
     }
   });
 
@@ -1320,8 +1336,6 @@ export const cancelDocumentJobEffect = (input: {
 }): Effect.Effect<DocumentConversionJob | null, Error> =>
   Effect.gen(function* () {
     const env = input.env ?? process.env;
-    const controller = activeControllers.get(input.jobId);
-    if (controller) controller.abort();
 
     let allowed = false;
     let existingNotePath: string | null = null;
@@ -1334,7 +1348,7 @@ export const cancelDocumentJobEffect = (input: {
       env,
       change: (target) => {
         if (!target) return null;
-        if (!input.isAdmin && target.uploaderUserId !== input.requesterUserId) {
+        if (!canMutateDocumentJob(target, input.requesterUserId, Boolean(input.isAdmin))) {
           return null;
         }
         allowed = true;
@@ -1359,6 +1373,10 @@ export const cancelDocumentJobEffect = (input: {
     });
 
     if (!allowed || !updated) return null;
+
+    // Abort in-flight worker ONLY after org + ownership/T43 authorization succeeded.
+    const controller = activeControllers.get(activeControllerKey(input.orgId, updated.id));
+    if (controller) controller.abort();
 
     yield* Effect.tryPromise({
       try: () =>
@@ -1424,7 +1442,9 @@ export const retryDocumentJobEffect = (input: {
       env,
       change: (target) => {
         if (!target) return null;
-        if (!input.isAdmin && target.uploaderUserId !== input.requesterUserId) return null;
+        if (!canMutateDocumentJob(target, input.requesterUserId, Boolean(input.isAdmin))) {
+          return null;
+        }
         if (target.status !== "failed" || !target.stagingRelPath) return null;
         ok = true;
         const now = new Date().toISOString();
@@ -1441,6 +1461,79 @@ export const retryDocumentJobEffect = (input: {
       },
     });
     return ok ? updated : null;
+  });
+
+/** Private jobs of one person, including files that have not become a note yet. */
+export const listPrivateDocumentJobsForOwnerEffect = (input: {
+  readonly orgId: string;
+  readonly ownerUserId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<readonly DocumentConversionJob[], Error> =>
+  readDocumentJobsEffect(input).pipe(
+    Effect.map((jobs) =>
+      jobs.filter((j) => j.visibility === "private" && j.uploaderUserId === input.ownerUserId)
+    )
+  );
+
+/** Change who may see the job behind a note. The jobs list carries the file name. */
+export const setDocumentJobVisibilityEffect = (input: {
+  readonly orgId: string;
+  readonly notePath: string;
+  readonly visibility: "org" | "private";
+  readonly ownerUserId?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<void, Error> =>
+  Effect.gen(function* () {
+    const jobs = yield* readDocumentJobsEffect(input);
+    for (const job of jobs.filter((j) => j.notePath === input.notePath)) {
+      yield* mutateOneJobEffect({
+        orgId: input.orgId,
+        jobId: job.id,
+        env: input.env,
+        change: (cur) =>
+          cur
+            ? {
+                ...cur,
+                visibility: input.visibility,
+                uploaderUserId: input.ownerUserId ?? cur.uploaderUserId,
+              }
+            : null,
+      });
+    }
+  });
+
+/**
+ * Give one person's private jobs to another person.
+ * A job being read goes back to waiting without its lease. The reader then drops what it made
+ * for the old owner, and the next read creates the note for the new owner.
+ */
+export const reassignPrivateDocumentJobsEffect = (input: {
+  readonly orgId: string;
+  readonly fromUserId: string;
+  readonly toUserId: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): Effect.Effect<number, Error> =>
+  Effect.gen(function* () {
+    const jobs = yield* listPrivateDocumentJobsForOwnerEffect({
+      orgId: input.orgId,
+      ownerUserId: input.fromUserId,
+      env: input.env,
+    });
+    for (const job of jobs) {
+      yield* mutateOneJobEffect({
+        orgId: input.orgId,
+        jobId: job.id,
+        env: input.env,
+        change: (cur) => {
+          if (!cur) return null;
+          const next = { ...cur, uploaderUserId: input.toUserId };
+          return cur.status === "reading"
+            ? { ...next, status: "waiting", leaseOwner: undefined, leaseExpiresAt: undefined }
+            : next;
+        },
+      });
+    }
+    return jobs.length;
   });
 
 export const deleteDocumentJobRecordsEffect = (input: {
@@ -1463,7 +1556,7 @@ export const deleteDocumentJobRecordsEffect = (input: {
 
     if (isPostgresJobsEnabled(env)) {
       for (const job of matched) {
-        const ctrl = activeControllers.get(job.id);
+        const ctrl = activeControllers.get(activeControllerKey(input.orgId, job.id));
         if (ctrl) ctrl.abort();
         yield* Effect.tryPromise({
           try: () => deletePostgresDocumentJob({ orgId: input.orgId, jobId: job.id, env }),
@@ -1494,7 +1587,7 @@ export const deleteDocumentJobRecordsEffect = (input: {
 
     const dir = yield* resolveJobsDirEffect({ orgId: input.orgId, env });
     for (const job of matched) {
-      const ctrl = activeControllers.get(job.id);
+      const ctrl = activeControllers.get(activeControllerKey(input.orgId, job.id));
       if (ctrl) ctrl.abort();
       yield* Effect.tryPromise({
         try: () => rm(join(dir, `${safeJobId(job.id)}.json`), { force: true }),
@@ -1533,7 +1626,12 @@ export function scheduleDocumentJobDrain(input: {
   readonly leaseOwner?: string;
 }): void {
   const key = input.orgId.trim();
-  if (!key || activeDrains.has(key)) return;
+  if (!key) return;
+  if (activeDrains.has(key)) {
+    // The running drain may have just seen an empty queue, so it looks once more when it ends.
+    drainAgain.add(key);
+    return;
+  }
 
   const task = (async () => {
     try {
@@ -1559,6 +1657,7 @@ export function scheduleDocumentJobDrain(input: {
       await Promise.all(workers);
     } finally {
       activeDrains.delete(key);
+      if (drainAgain.delete(key)) scheduleDocumentJobDrain(input);
     }
   })();
 

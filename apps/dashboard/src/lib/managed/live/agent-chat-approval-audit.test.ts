@@ -1,14 +1,23 @@
 import { execFile, execFileSync } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { loadPendingExecution, parkMandateExecute } from "clawql-api";
+import { stateDatabaseUrl } from "clawql-core";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  breakAuditLog,
+  holdAuditAppendLock,
+  readState,
+  readStateText,
+  type AuditLogTarget,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { effectExitFailureMessage } from "@/lib/effect-exit-message";
 
@@ -66,26 +75,45 @@ function auditChainPath(home: string, orgId: string): string {
   return join(home, "orgs", orgId, "Dashboard", "audit-chain.jsonl");
 }
 
+function auditLog(home: string, orgId: string): AuditLogTarget {
+  return { path: auditChainPath(home, orgId), orgId, env: liveEnv(home) };
+}
+
+/** What undoes the current break or hang, by audit log path. */
+const repairs = new Map<string, () => Promise<void>>();
+
 async function breakAuditStore(home: string, orgId: string): Promise<void> {
   await mkdir(join(home, "orgs", orgId, "Dashboard"), { recursive: true });
-  await mkdir(auditChainPath(home, orgId), { recursive: true });
+  repairs.set(auditChainPath(home, orgId), await breakAuditLog(auditLog(home, orgId)));
 }
 
 async function restoreAuditStore(home: string, orgId: string): Promise<void> {
+  await repairs.get(auditChainPath(home, orgId))?.();
+  repairs.delete(auditChainPath(home, orgId));
   await rm(auditChainPath(home, orgId), { recursive: true, force: true });
 }
 
 async function hangAuditStore(home: string, orgId: string): Promise<void> {
+  if (stateDatabaseUrl(liveEnv(home))) {
+    const release = await holdAuditAppendLock(auditLog(home, orgId));
+    repairs.set(auditChainPath(home, orgId), release);
+    return;
+  }
   await mkdir(join(home, "orgs", orgId, "Dashboard"), { recursive: true });
   execFileSync("mkfifo", [auditChainPath(home, orgId)]);
 }
 
 /**
- * Unblock a FIFO audit store. Opening for read in the append path waits for a
+ * Let a hung audit store answer again. For a FIFO, opening for read in the append path waits for a
  * writer; the later appendFile waits for a reader that actually consumes.
  */
 async function unblockHungAuditStore(home: string, orgId: string): Promise<() => Promise<void>> {
   const path = auditChainPath(home, orgId);
+  if (stateDatabaseUrl(liveEnv(home))) {
+    await repairs.get(path)?.();
+    repairs.delete(path);
+    return async () => undefined;
+  }
   const reader = createReadStream(path);
   reader.resume();
   const writer = await open(path, "w");
@@ -117,7 +145,7 @@ async function waitForMissedOutcome(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      const raw = await readFile(missedAuditPath(home, orgId), "utf8");
+      const raw = await readStateText(missedAuditPath(home, orgId), liveEnv(home));
       if (raw.includes(needle)) return;
     } catch {
       // Queue file is not written yet.
@@ -181,9 +209,9 @@ async function runTwoProcessFlush(
 
 async function readMissedIds(home: string, orgId: string): Promise<string[]> {
   try {
-    const parsed = JSON.parse(await readFile(missedAuditPath(home, orgId), "utf8")) as {
+    const parsed = await readState<{
       records?: Array<{ id?: string; outcome?: string }>;
-    };
+    }>(missedAuditPath(home, orgId), liveEnv(home));
     return (parsed.records ?? []).map((row) => row.id ?? "").filter(Boolean);
   } catch {
     return [];
@@ -245,7 +273,9 @@ function auditPermissionId(outcome: string): string {
 }
 
 describe("T45 no approval without an audit record", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    for (const repair of repairs.values()) await repair();
+    repairs.clear();
     resetManagedAuditChainAppendGatesForTests();
     resetMissedAgentChatAuditFlushForTests();
   });
@@ -675,7 +705,7 @@ describe("T45 no approval without an audit record", () => {
     await hangAuditStore(home, "org_live");
     const flushing = flushMissedAgentChatAudit({ orgId: "org_live", env });
     await waitUntil(async () => {
-      const remaining = await readFile(missedAuditPath(home, "org_live"), "utf8");
+      const remaining = await readStateText(missedAuditPath(home, "org_live"), liveEnv(home));
       return remaining.includes("perm_flush_first");
     });
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -691,7 +721,7 @@ describe("T45 no approval without an audit record", () => {
     await flushing;
     await closeHung();
 
-    const remaining = await readFile(missedAuditPath(home, "org_live"), "utf8");
+    const remaining = await readStateText(missedAuditPath(home, "org_live"), liveEnv(home));
     expect(remaining).toContain("perm_added_during_flush");
     expect(remaining).not.toContain("perm_flush_first");
   });

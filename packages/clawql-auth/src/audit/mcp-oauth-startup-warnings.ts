@@ -5,6 +5,7 @@
 
 import { Effect } from "effect";
 
+import { isMcpOAuthEnabledFromEnv } from "../inbound/mcp-oauth-enabled.js";
 import { resolveAuthAuditStoreMode } from "./auth-worm.js";
 
 export const MCP_OAUTH_AUDIT_DISABLED_WARNING =
@@ -18,18 +19,6 @@ export const MCP_OAUTH_HS256_ONLY_WARNING =
   "(CLAWQL_MCP_OAUTH_SIGNING_SECRET) and no RS256 private key is configured. " +
   "Resource servers and mcp-api-adapter cannot verify via JWKS; every verifier must hold the shared secret. " +
   "Production deployments should set CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM(_PATH) and publish /.well-known/jwks.json.";
-
-function isMcpOAuthEnabledEnv(env: NodeJS.ProcessEnv): boolean {
-  const enabledFlag = env.CLAWQL_MCP_OAUTH_ENABLED?.trim().toLowerCase();
-  if (enabledFlag === "1" || enabledFlag === "true" || enabledFlag === "yes") return true;
-  const legacyFlag = env.CLAWQL_MCP_OAUTH?.trim().toLowerCase();
-  if (legacyFlag === "1" || legacyFlag === "true" || legacyFlag === "yes") return true;
-  return Boolean(
-    env.CLAWQL_MCP_OAUTH_SIGNING_SECRET?.trim() ||
-    env.CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM?.trim() ||
-    env.CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM_PATH?.trim()
-  );
-}
 
 function hasRs256SigningMaterial(env: NodeJS.ProcessEnv): boolean {
   return Boolean(
@@ -50,7 +39,7 @@ export function warnIfMcpOAuthAuditDisabled(
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void> {
   return Effect.sync(() => {
-    if (!isMcpOAuthEnabledEnv(env)) return;
+    if (!isMcpOAuthEnabledFromEnv(env)) return;
     if (resolveAuthAuditStoreMode(env) !== "off") return;
     console.warn(MCP_OAUTH_AUDIT_DISABLED_WARNING);
   });
@@ -62,7 +51,7 @@ export function warnIfMcpOAuthAuditDisabled(
  */
 export function warnIfMcpOAuthHs256Only(env: NodeJS.ProcessEnv = process.env): Effect.Effect<void> {
   return Effect.sync(() => {
-    if (!isMcpOAuthEnabledEnv(env)) return;
+    if (!isMcpOAuthEnabledFromEnv(env)) return;
     if (hasRs256SigningMaterial(env)) return;
     if (!hasHs256SigningSecret(env)) return;
     console.warn(MCP_OAUTH_HS256_ONLY_WARNING);
@@ -100,12 +89,9 @@ export function warnIfIdJagIssuerSharesMcpOAuthKey(
       env.CLAWQL_ID_JAG_ISSUER_SIGNING_SECRET?.trim()
     );
     if (hasDedicated) return;
-    const hasMcpFallback = Boolean(
-      env.CLAWQL_MCP_OAUTH_SIGNING_SECRET?.trim() ||
-      env.CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM?.trim() ||
-      env.CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM_PATH?.trim()
-    );
-    if (!hasMcpFallback) return;
+    // The issuer borrows this material only when the OAuth server is on.
+    const hasMcpFallback = hasHs256SigningSecret(env) || hasRs256SigningMaterial(env);
+    if (!hasMcpFallback || !isMcpOAuthEnabledFromEnv(env)) return;
     console.warn(ID_JAG_ISSUER_SHARED_KEY_WARNING);
   });
 }

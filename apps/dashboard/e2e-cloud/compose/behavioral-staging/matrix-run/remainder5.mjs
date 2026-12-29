@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "./paths.mjs";
+import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
+import { evid, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
@@ -12,28 +13,12 @@ const axeSource = readFileSync(`${repoRoot}/apps/dashboard/node_modules/axe-core
 const BASE = "http://localhost:13040";
 const ROOT = `${evidenceDir}`;
 const HOME = `${runtimeDir}/clawql-home`;
-const resultsPath = join(ROOT, "_staging/run-results.json");
-const prior = JSON.parse(readFileSync(resultsPath, "utf8"));
-const byId = new Map((prior.results || []).map((r) => [r.id, r]));
 const CHROME = chromeExecutable();
 
-function evid(id, name, body) {
-  const dir = join(ROOT, id.split("-")[0], id);
-  mkdirSync(dir, { recursive: true });
-  const p = join(dir, name);
-  writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body, null, 2));
-  return p;
-}
-function record(id, status, notes, evidence_paths = []) {
-  if (status === true) status = "pass";
-  if (status === false) status = "fail";
-  byId.set(id, { id, status, notes, evidence_paths, at: new Date().toISOString() });
-  evid(id, "result.json", { id, status, notes, evidence_paths, at: new Date().toISOString() });
-  console.log(`${status.toUpperCase()} ${id} ${notes}`);
-}
 
+await section(async () => {
 const credits = JSON.parse(readFileSync(join(HOME, "Payments/org-credits.json"), "utf8"));
-const org = credits.orgs["signup-org-four"];
+const org = Object.values(credits.orgs || {}).find((o) => o.displayName === "Signup Org Four");
 const owner = org?.members?.[0]?.email;
 const login = await fetch(`${BASE}/api/auth/login`, {
   method: "POST",
@@ -50,7 +35,9 @@ record(
   `org ${org?.orgId} owner ${owner} login ${login.status} home ${home.status} named=${/Signup Org Four/.test(homeHtml)}`,
   [evid("AUTH-02", "home.json", { org, login: login.status, home: home.status, named: /Signup Org Four/.test(homeHtml) })],
 );
+});
 
+await section(async () => {
 const deliveries = [];
 const receiver = createServer((req, res) => {
   const chunks = [];
@@ -60,14 +47,14 @@ const receiver = createServer((req, res) => {
     res.writeHead(200); res.end("ok");
   });
 });
-await new Promise((r) => receiver.listen(18087, "127.0.0.1", r));
+await new Promise((r) => receiver.listen(18187, "127.0.0.1", r));
 const sub = await fetch("http://127.0.0.1:18085/events/subscriptions", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({
     name: "stream.changed",
     arguments: { topic: "inbound:github", source: "inbound:github" },
-    delivery: { mode: "webhook", url: "http://127.0.0.1:18087/hook", secret: "whsec_events_throwaway_secret" },
+    delivery: { mode: "webhook", url: "http://127.0.0.1:18187/hook", secret: "whsec_events_throwaway_secret" },
   }),
 });
 const subText = await sub.text();
@@ -86,7 +73,8 @@ await new Promise((r) => setTimeout(r, 2000));
 record("EVT-02", sub.status < 300 && deliveries.some((d) => d.headers["webhook-signature"]), `subscribe ${sub.status} ${subText.slice(0, 120)}; inbound ${inbound.status} ${inbound.text.slice(0, 120)}; deliveries ${deliveries.length}`, [evid("EVT-02", "deliveries.json", { sub: subText, inbound, deliveries })]);
 
 receiver.close();
-const down = await inboundGithub({ action: "opened", n: 2 });
+// The inbound call returns only after its deliveries finish retrying.
+const whileDown = inboundGithub({ action: "opened", n: 2 });
 await new Promise((r) => setTimeout(r, 400));
 const receiver2 = createServer((req, res) => {
   const chunks = [];
@@ -96,8 +84,9 @@ const receiver2 = createServer((req, res) => {
     res.writeHead(200); res.end("ok");
   });
 });
-await new Promise((r) => receiver2.listen(18087, "127.0.0.1", r));
-await new Promise((r) => setTimeout(r, 8000));
+await new Promise((r) => receiver2.listen(18187, "127.0.0.1", r));
+const down = await whileDown;
+await new Promise((r) => setTimeout(r, 2000));
 record("EVT-03", deliveries.some((d) => d.recovered), `down inbound ${down.status}; recovered ${deliveries.filter((d) => d.recovered).length}`, [evid("EVT-03", "retry.json", { down, recovered: deliveries.filter((d) => d.recovered) })]);
 
 const stream = await fetch("http://127.0.0.1:18085/events/stream");
@@ -116,14 +105,14 @@ record("EVT-04", /data:/.test(sse) && resume.status === 200, `sse ${sse.slice(0,
 
 const bHits = [];
 const receiverB = createServer((req, res) => { bHits.push(req.url); res.writeHead(200); res.end("ok"); });
-await new Promise((r) => receiverB.listen(18088, "127.0.0.1", r));
+await new Promise((r) => receiverB.listen(18188, "127.0.0.1", r));
 const subB = await fetch("http://127.0.0.1:18085/events/subscriptions", {
   method: "POST",
   headers: { "content-type": "application/json", "x-clawql-principal": "org-b-events" },
   body: JSON.stringify({
     name: "stream.changed",
     arguments: { topic: "inbound:slack", source: "inbound:slack" },
-    delivery: { mode: "webhook", url: "http://127.0.0.1:18088/hook", secret: "whsec_events_org_b_secretxx" },
+    delivery: { mode: "webhook", url: "http://127.0.0.1:18188/hook", secret: "whsec_events_org_b_secretxx" },
   }),
 });
 await inboundGithub({ action: "opened", org: "a-only" });
@@ -131,7 +120,9 @@ await new Promise((r) => setTimeout(r, 1500));
 record("EVT-05", subB.status < 300 && bHits.length === 0, `org B subscribe ${subB.status}; hits ${bHits.length}`, [evid("EVT-05", "isolation.json", { subB: subB.status, bHits })]);
 receiver2.close();
 receiverB.close();
+});
 
+await section(async () => {
 const browser = await chromium.launch({ headless: true, executablePath: CHROME });
 const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 const page = await context.newPage();
@@ -211,13 +202,5 @@ const serious = axeReport.flatMap((p) => p.violations.map((v) => `${p.path}:${v.
 record("UX-05", serious.length === 0, `serious/critical=${serious.length} ${serious.join(", ")}`, [evid("UX-05", "axe.json", axeReport)]);
 await context.close();
 await browser.close();
+});
 
-const results = [...byId.values()];
-const summary = {
-  pass: results.filter((r) => r.status === "pass").length,
-  fail: results.filter((r) => r.status === "fail").length,
-  blocked: results.filter((r) => r.status === "blocked").length,
-  deferred: results.filter((r) => r.status === "deferred").length,
-};
-writeFileSync(resultsPath, JSON.stringify({ ...prior, results, summary, updatedAt: new Date().toISOString() }, null, 2));
-console.log("SUMMARY", summary);

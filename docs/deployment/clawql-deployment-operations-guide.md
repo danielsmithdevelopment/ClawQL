@@ -63,7 +63,7 @@ See [helm.md](https://docs.clawql.com/helm) for values, secrets (External Secret
 
 ```bash
 curl -s http://clawql-mcp.localhost/healthz    # or your Ingress / port-forward URL
-curl -s http://clawql.localhost/api/k8s/health # dashboard pod
+curl -s http://clawql.localhost/api/healthz # dashboard pod
 ```
 
 MCP smoke (Streamable HTTP):

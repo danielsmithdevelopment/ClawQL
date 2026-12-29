@@ -27,6 +27,7 @@ import {
   isRealDocx,
   localOnlyChatAccepted,
   localOnlyPrompt,
+  mcpSessionsShared,
   memberRemovalVerified,
   networkCutTurnVerified,
   ordinaryMemberRestrictionsVerified,
@@ -2432,6 +2433,87 @@ async function bootChecks(consoleUrl, gatewayUrl) {
   return bootEvidence;
 }
 
+/** A hosted gateway must refuse to start without the secret that hashes rate-limit keys. */
+async function requireRateLimitSecretAtStart(container) {
+  const { stdout } = await docker(["inspect", "--format", "{{json .Config.Env}}", container]);
+  const env = JSON.parse(stdout).filter(
+    (entry) => !entry.startsWith("CLAWQL_RATE_LIMIT_HMAC_SECRET=")
+  );
+  const name = "clawql-journey-gateway-no-secret";
+  await dockerCapture(["rm", "-f", name]);
+  try {
+    await docker([
+      "run",
+      "-d",
+      "--name",
+      name,
+      "--user",
+      "1000:1000",
+      "--network",
+      "clawql-launch-journey_default",
+      ...env.flatMap((entry) => ["-e", entry]),
+      productImages[1],
+    ]);
+    const deadline = Date.now() + 60_000;
+    let running = true;
+    while (running && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 1000));
+      const state = await docker(["inspect", "--format", "{{.State.Running}}", name]);
+      running = state.stdout.trim() === "true";
+    }
+    const logs = await containerLogs(name);
+    if (running || !logs.includes("CLAWQL_RATE_LIMIT_HMAC_SECRET")) {
+      throw new Error(`gateway started without CLAWQL_RATE_LIMIT_HMAC_SECRET (running=${running})`);
+    }
+  } finally {
+    await dockerCapture(["rm", "-f", name]);
+  }
+}
+
+/** One MCP session through the load balancer, used by its owner and by other people. */
+async function checkMcpSessionsOnBothGateways({ state, rememberSecret }) {
+  const gateways = ["gateway:8080", "gateway-2:8080"];
+  const key = async (jar, name) => (await issueKey(haConsoleUrl, jar, name, rememberSecret)).token;
+  const owner = await key(state.orgB.jar, "session-owner");
+  const sameCompany = await key(state.orgB.jar, "session-other-key");
+  const orgC = await signupOrg(haConsoleUrl, "c", rememberSecret);
+  const otherCompany = await key(orgC.jar, "session-org-c");
+
+  const session = await mcpInitialize(haGatewayUrl, owner);
+  const list = { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} };
+  const repeat = async (times, fn) => {
+    const calls = [];
+    for (let i = 0; i < times; i++) calls.push(await fn());
+    return calls.map(({ status, upstream }) => ({ status, upstream }));
+  };
+  const strangerCalls = [];
+  for (const [who, token] of [
+    ["another key in the same company", sameCompany],
+    ["another company", otherCompany],
+  ]) {
+    for (const method of ["POST", "GET", "DELETE"]) {
+      const body = method === "POST" ? list : undefined;
+      const calls = await repeat(4, () => session.send(method, body, token));
+      strangerCalls.push(...calls.map((call) => ({ who, method, ...call })));
+    }
+  }
+  const ownerCalls = await repeat(10, () => session.send("POST", list));
+  const closed = await session.send("DELETE");
+  if (closed.status !== 200) throw new Error(`closing the MCP session failed (${closed.status})`);
+  const afterClose = await repeat(4, () => session.send("POST", list));
+
+  const verdict = mcpSessionsShared({ ownerCalls, strangerCalls, gateways, afterClose });
+  if (!verdict.ok) {
+    throw new Error(`MCP sessions on two gateways: ${verdict.failures.join(" | ")}`);
+  }
+  const statuses = (calls) => [...new Set(calls.map((call) => call.status))];
+  return {
+    ownUser: { requests: ownerCalls.length, statuses: statuses(ownerCalls), gateways },
+    otherPeople: { requests: strangerCalls.length, statuses: statuses(strangerCalls) },
+    afterClose: statuses(afterClose),
+  };
+}
+
 /**
  * Step 20 (T31): Boot two consoles + two gateways behind Caddy, verify both
  * replicas serve traffic, and replay steps 1-18 cleanly.
@@ -2500,7 +2582,14 @@ async function runStep20HaReplay({ byId, catalog }) {
   if (!verdict.ok) {
     throw new Error(`HA replay failed: ${verdict.failures.join(" | ")}`);
   }
+  const mcpSessions = await checkMcpSessionsOnBothGateways({
+    state: replayState,
+    rememberSecret: makeSecretTracker(replaySecrets),
+  });
+  await requireRateLimitSecretAtStart("clawql-journey-gateway-2");
   return {
+    mcpSessions,
+    gatewayNeedsRateLimitSecret: true,
     consoleUpstreams: consoleCheck.seen,
     gatewayUpstreams: gatewayCheck.seen,
     replayedSteps: replayResults.steps.length,
