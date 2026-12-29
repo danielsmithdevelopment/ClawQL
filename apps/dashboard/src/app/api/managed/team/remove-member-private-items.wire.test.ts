@@ -5,7 +5,15 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
+import {
+  readDocumentJob,
+  readState,
+  readStateText,
+  seedState,
+} from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import { IdentityStoreService, identityStoreLiveLayer } from "clawql-auth";
+import { listPostgresDocumentJobs } from "clawql-core";
 import { getOrg } from "clawql-payments";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -313,7 +321,7 @@ describe("removing a member who has private notes and documents (DEL-16)", () =>
       uploads: [],
     };
     try {
-      store = JSON.parse(await readFile(uploadsPath, "utf8")) as typeof store;
+      store = JSON.parse(await readStateText(uploadsPath)) as typeof store;
     } catch {
       // The org may not have an uploads file until the first finished note.
     }
@@ -334,7 +342,7 @@ describe("removing a member who has private notes and documents (DEL-16)", () =>
       contentType: "text/plain",
       visibility: "private",
     });
-    await writeFile(uploadsPath, `${JSON.stringify({ ...store, version: 1 }, null, 2)}\n`, "utf8");
+    await seedState(uploadsPath, { ...store, version: 1 });
   }
 
   async function privateStoresHolding(text: string): Promise<string[]> {
@@ -344,7 +352,7 @@ describe("removing a member who has private notes and documents (DEL-16)", () =>
       hits.push(...(await filesHolding(join(orgHome, rel), text)));
     }
     const uploadsPath = join(orgHome, "Auth", "memory-uploads.json");
-    const uploads = await readFile(uploadsPath, "utf8").catch(() => "");
+    const uploads = await readStateText(uploadsPath).catch(() => "");
     if (uploads.includes(text)) hits.push(uploadsPath);
     return hits;
   }
@@ -393,15 +401,24 @@ describe("removing a member who has private notes and documents (DEL-16)", () =>
     expect(note).not.toContain(ids.secondId);
 
     const jobsDir = join(orgHome, "Auth", "document-jobs");
-    const jobFiles = (await readdir(jobsDir).catch(() => [])).filter((name) =>
-      name.endsWith(".json")
-    );
-    expect(jobFiles.length).toBeGreaterThan(0);
-    for (const name of jobFiles) {
-      const job = JSON.parse(await readFile(join(jobsDir, name), "utf8")) as {
-        uploaderUserId?: string;
-        filename?: string;
-      };
+    const jobs = process.env.CLAWQL_STATE_DATABASE_URL
+      ? ((await listPostgresDocumentJobs({ orgId: ORG, env: process.env })) as {
+          uploaderUserId?: string;
+          filename?: string;
+        }[])
+      : await Promise.all(
+          (await readdir(jobsDir))
+            .filter((name) => name.endsWith(".json"))
+            .map(
+              async (name) =>
+                (await readDocumentJob(join(jobsDir, name))) as {
+                  uploaderUserId?: string;
+                  filename?: string;
+                }
+            )
+        );
+    expect(jobs.length).toBeGreaterThan(0);
+    for (const job of jobs) {
       if (job.filename === UPLOAD_ALIAS_NAME) {
         expect(job.uploaderUserId).toBe(bea.userId);
       }
@@ -409,9 +426,7 @@ describe("removing a member who has private notes and documents (DEL-16)", () =>
       expect(job.uploaderUserId).not.toBe(ids.secondId);
     }
 
-    const uploads = JSON.parse(
-      await readFile(join(orgHome, "Auth", "memory-uploads.json"), "utf8")
-    ) as {
+    const uploads = (await readState(join(orgHome, "Auth", "memory-uploads.json"))) as {
       uploads: { file: string; uploaderUserId: string; visibility?: string }[];
     };
     const waiting = uploads.uploads.find((row) => row.file === UPLOAD_ALIAS_NAME);

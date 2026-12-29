@@ -33,6 +33,7 @@ import {
   findCompanyDataStoreForStatePath,
   isCompanyDataExportablePolicy,
   isSafeAgentSessionId,
+  listPostgresDocumentJobRecords,
   listPostgresJsonObjectsByPrefix,
   listPostgresJsonStatePaths,
   listPostgresJsonStatePathsForOrg,
@@ -62,6 +63,7 @@ import { sessionIsAdmin } from "@/lib/api-auth";
 import { accessTokenAuthTimeSec, recentAuthSatisfied } from "@/lib/managed/approve-webauthn";
 import { listManagedAuditEffect } from "@/lib/managed/live/audit";
 import {
+  isValidJob,
   readDocumentJobsEffect,
   sanitizeDocumentJobForApi,
   type DocumentConversionJob,
@@ -1155,9 +1157,7 @@ const ZIP_SIZES_FOLLOW_DATA_FLAG = 4;
  * reports "Headers Error" for every file when the two differ. Setting it here covers both.
  */
 function createZipEntry(entryName: string, compress: boolean): ZipDeflate | ZipPassThrough {
-  const entry = compress
-    ? new ZipDeflate(entryName, { level: 6 })
-    : new ZipPassThrough(entryName);
+  const entry = compress ? new ZipDeflate(entryName, { level: 6 }) : new ZipPassThrough(entryName);
   (entry as ZipInputFile).flag = ZIP_SIZES_FOLLOW_DATA_FLAG;
   return entry;
 }
@@ -2258,6 +2258,14 @@ async function streamOrgExportToEncryptedDisk(input: {
     if (isPostgres) {
       try {
         jobsFromStore = await Effect.runPromise(readDocJobs({ orgId, env }));
+        const rows = await listPostgresDocumentJobRecords({ orgId, env });
+        for (const row of rows) {
+          if (isValidJob(row.payload)) continue;
+          skippedUnreadable.push({
+            path: `Auth/document-jobs/${row.jobId}.json`,
+            reason: "damaged_json",
+          });
+        }
       } catch (cause) {
         throw new OrgExportError(
           `Failed to read document conversion jobs: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -2454,6 +2462,9 @@ async function streamOrgExportToEncryptedDisk(input: {
     const usePgJournal = shouldUsePostgresJsonState(journalPath, env);
 
     if (usePgJournal) {
+      // The journal row is separate from the per-thread rows. A damaged journal
+      // must still be listed, the same way a damaged journal file is on disk.
+      await readJsonOrSkip("Dashboard/agent-sessions.json");
       for (const rel of pgOrgRelPaths) {
         const m = AGENT_SESSION_THREAD_REL_RE.exec(rel);
         if (!m?.[1] || !isSafeAgentSessionId(m[1])) continue;

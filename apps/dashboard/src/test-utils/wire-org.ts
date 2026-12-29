@@ -19,6 +19,10 @@ import {
   type SupabaseStub,
 } from "@/test-utils/d6b-wire-harness";
 import { createSoftAuthenticator } from "@/test-utils/soft-webauthn";
+import {
+  allStateRows,
+  documentStoresContaining,
+} from "../../../../scripts/testing/postgres-state/state-store.mjs";
 
 export const WIRE_ORIGIN = "http://127.0.0.1:3040";
 
@@ -77,7 +81,6 @@ export async function startWireWorld(input: {
       CLAWQL_MANAGED_MULTI_TENANT: "1",
       CLAWQL_CONSOLE_ORIGIN: WIRE_ORIGIN,
       CLAWQL_PASSKEY_RP_ID: "localhost",
-      CLAWQL_STATE_DATABASE_URL: undefined,
       CLAWQL_SUPABASE_URL: stub.baseUrl,
       CLAWQL_SUPABASE_ANON_KEY: stub.anonKey,
       CLAWQL_ENABLE_SUPABASE: "1",
@@ -199,10 +202,21 @@ export async function readTree(
   return files.filter((file) => file !== null);
 }
 
-/** Paths under `dir` whose name or bytes hold the text. */
+/** Paths under `dir` whose name or bytes hold the text, including Postgres rows. */
 export async function filesHolding(dir: string, text: string): Promise<string[]> {
   const files = await readTree(dir);
-  return files
+  const hits = files
     .filter((file) => file.path.includes(text) || file.bytes.includes(text))
     .map((file) => file.path);
+  for (const row of await allStateRows()) {
+    if (row.path.startsWith(dir) && (row.path.includes(text) || row.text.includes(text))) {
+      hits.push(row.path);
+    }
+  }
+  const home = process.env.CLAWQL_HOME ?? "";
+  for (const rel of await documentStoresContaining(text)) {
+    const path = join(home, rel);
+    if (path.startsWith(dir)) hits.push(path);
+  }
+  return hits;
 }

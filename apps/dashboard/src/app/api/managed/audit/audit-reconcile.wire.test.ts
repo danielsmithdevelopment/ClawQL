@@ -4,8 +4,12 @@
  * right org, with the right person, action and outcome.
  * Also AUD-02 to AUD-04 and AUD-07 at the route.
  */
-import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+
+import {
+  readAuditLogText,
+  rewriteAuditLog,
+} from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { parkMandateExecute, resetPendingSqliteCacheForTests } from "clawql-api";
 import { Effect } from "effect";
@@ -186,7 +190,9 @@ describe("console audit log", () => {
         by: ana,
         outcome: /Erased document/,
         run: () =>
-          ok(documents.DELETE(wireJson(ana, "/api/managed/documents", { notePath: note }, "DELETE"))),
+          ok(
+            documents.DELETE(wireJson(ana, "/api/managed/documents", { notePath: note }, "DELETE"))
+          ),
       },
       {
         action: "key.issue",
@@ -228,13 +234,15 @@ describe("console audit log", () => {
         action: "settings.update",
         by: ana,
         outcome: /./,
-        run: () => post(settings, ana, "/api/managed/settings", { securityContact: "sec@wire.example" }),
+        run: () =>
+          post(settings, ana, "/api/managed/settings", { securityContact: "sec@wire.example" }),
       },
       {
         action: "billing.limits",
         by: ana,
         outcome: /./,
-        run: () => post(usage, ana, "/api/managed/usage", { action: "save_limits", monthBudget: 250 }),
+        run: () =>
+          post(usage, ana, "/api/managed/usage", { action: "save_limits", monthBudget: 250 }),
       },
       {
         action: "connection.add",
@@ -265,9 +273,7 @@ describe("console audit log", () => {
         outcome: /./,
         run: () =>
           ok(
-            connections.DELETE(
-              wireJson(ana, "/api/managed/connections", { accountId }, "DELETE")
-            )
+            connections.DELETE(wireJson(ana, "/api/managed/connections", { accountId }, "DELETE"))
           ),
       },
       {
@@ -346,7 +352,8 @@ describe("console audit log", () => {
       ],
       [
         "a member changing the data policy",
-        () => policy.POST(wireJson(max, "/api/managed/data-policy", { documents: "cloud_allowed" })),
+        () =>
+          policy.POST(wireJson(max, "/api/managed/data-policy", { documents: "cloud_allowed" })),
       ],
       [
         "a member erasing someone else's note",
@@ -400,25 +407,26 @@ describe("console audit log", () => {
 
   it("AUD-04: after one entry is edited, the check fails and names that entry", async () => {
     for (const name of ["a.txt", "b.txt", "c.txt"]) await upload(ana, name);
-    const clean = await readFile(chainFile(), "utf8");
+    const chain = { path: chainFile(), orgId: ORG, env: process.env };
+    const clean = await readAuditLogText(chain);
     const lines = clean.trim().split("\n");
     const edited = JSON.parse(lines[1]!) as { id: string; action: string };
     const others = lines.filter((_, i) => i !== 1).map((l) => (JSON.parse(l) as Entry).id);
 
     lines[1] = JSON.stringify({ ...edited, action: "memory.erase" });
-    await writeFile(chainFile(), `${lines.join("\n")}\n`, "utf8");
+    await rewriteAuditLog(chain, `${lines.join("\n")}\n`);
     const failed = await verifyNow(ana);
     expect(failed).toMatchObject({ status: "failed", failedEntryId: edited.id });
     expect(failed.detail).toContain(edited.id);
     for (const id of others) expect(failed.detail).not.toContain(id);
 
     lines[1] = lines[1]!.slice(0, 20);
-    await writeFile(chainFile(), `${lines.join("\n")}\n`, "utf8");
+    await rewriteAuditLog(chain, `${lines.join("\n")}\n`);
     const damaged = await verifyNow(ana);
     expect(damaged).toMatchObject({ status: "failed" });
     expect(damaged.detail).toContain("Entry number 2");
 
-    await writeFile(chainFile(), clean, "utf8");
+    await rewriteAuditLog(chain, clean);
     expect((await verifyNow(ana)).status).toBe("verified");
   }, 40_000);
 

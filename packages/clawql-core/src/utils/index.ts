@@ -54,6 +54,7 @@ export {
   hashInProcessRateLimitKey,
   hashRateLimitBucketKey,
   listPostgresDocumentJobs,
+  listPostgresDocumentJobRecords,
   listPostgresDocumentStagingPageNumbers,
   listPostgresOrgsWithExpiredFailedDocumentStaging,
   listPostgresOrgsWithPendingDocumentJobs,

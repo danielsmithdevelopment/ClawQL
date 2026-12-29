@@ -10,7 +10,12 @@ import { join } from "node:path";
 import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { plantFile } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+import {
+  damageDocumentJob,
+  damageState,
+  plantFile,
+  readState,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   exportArtifactPath,
@@ -310,28 +315,43 @@ describe("Org & member export HTTP wire", () => {
       "Payments/org-credits.json",
       "sources/petstore/spec.json",
     ];
-    for (const rel of damaged) {
-      await mkdir(join(orgRoot, rel, ".."), { recursive: true });
-      await writeFile(join(orgRoot, rel), '{"token":"damagedfiletext', "utf8");
-    }
-    await writeFile(
-      join(orgRoot, "Dashboard", "usage-limits.json"),
-      JSON.stringify({ note: "readablefiletext" }),
-      "utf8"
-    );
-    const rootRoute = await import("./route");
-    const idRoute = await import("./[exportId]/route");
-    // A new admin each time: exports are rate limited per person.
-    const runExport = async (userId: string) => {
-      const admin = mintAccessTokenJwt({ sub: userId, auth_time: Math.floor(Date.now() / 1000) });
+    for (const userId of ["user-damaged-1", "user-damaged-2", "user-damaged-3"]) {
       await registerUser({
-        token: admin,
+        token: mintAccessTokenJwt({ sub: userId, auth_time: Math.floor(Date.now() / 1000) }),
         userId,
         email: `${userId}@example.com`,
         role: "Org admin",
         orgId: ORG,
         orgRole: "billing_admin",
       });
+    }
+    const creditsPath = join(orgRoot, "Payments", "org-credits.json");
+    const savedCredits = process.env.CLAWQL_STATE_DATABASE_URL
+      ? await readState<Record<string, unknown>>(creditsPath)
+      : null;
+    // In Postgres the credits row is also the membership record. Damaging it
+    // makes the membership check unavailable, so that file is checked after the
+    // other damaged files have been exported and listed.
+    const damagedNow = process.env.CLAWQL_STATE_DATABASE_URL
+      ? damaged.filter((rel) => rel !== "Payments/org-credits.json")
+      : damaged;
+    for (const rel of damagedNow) {
+      await mkdir(join(orgRoot, rel, ".."), { recursive: true });
+      if (rel.startsWith("Auth/document-jobs/")) {
+        await damageDocumentJob(join(orgRoot, rel), process.env, '{"token":"damagedfiletext');
+      } else {
+        await damageState(join(orgRoot, rel), process.env, '{"token":"damagedfiletext');
+      }
+    }
+    await plantFile(
+      join(orgRoot, "Dashboard", "usage-limits.json"),
+      JSON.stringify({ note: "readablefiletext" })
+    );
+    const rootRoute = await import("./route");
+    const idRoute = await import("./[exportId]/route");
+    // A new admin each time: exports are rate limited per person.
+    const runExport = async (userId: string) => {
+      const admin = mintAccessTokenJwt({ sub: userId, auth_time: Math.floor(Date.now() / 1000) });
       const started = (await (
         await rootRoute.POST(
           exportRequest(admin, "/org/export", {
@@ -358,20 +378,36 @@ describe("Org & member export HTTP wire", () => {
         .filter((file) => file.reason === "damaged_json")
         .map((file) => file.path)
         .sort()
-    ).toEqual([...damaged].sort());
+    ).toEqual([...damagedNow].sort());
     const everything = Object.values(files)
       .map((bytes) => strFromU8(bytes, true))
       .join("\n");
     expect(everything).not.toContain("damagedfiletext");
     expect(everything).toContain("readablefiletext");
 
+    if (savedCredits) {
+      await damageState(creditsPath, process.env, '{"token":"damagedfiletext');
+      const blocked = await rootRoute.POST(
+        exportRequest(admin, "/org/export", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ scope: "org" }),
+        })
+      );
+      const blockedText = await blocked.text();
+      expect(blocked.status).toBe(503);
+      expect(blockedText).toContain("Organization membership check unavailable");
+      expect(blockedText).not.toContain("damagedfiletext");
+      await plantFile(creditsPath, JSON.stringify(savedCredits));
+    }
+
     // These two files say what is private, so the export must stop instead of guessing.
     const privacyFiles = ["Auth/memory-uploads.json", "Dashboard/agent-chat-private-threads.json"];
     for (const [i, rel] of privacyFiles.entries()) {
-      await writeFile(join(orgRoot, rel), '{"damaged', "utf8");
+      await damageState(join(orgRoot, rel), process.env, '{"damaged');
       const refused = await runExport(`user-damaged-${i + 2}`);
       expect(refused.job?.status, rel).toBe("failed");
-      await writeFile(join(orgRoot, rel), "{}", "utf8");
+      await plantFile(join(orgRoot, rel), "{}");
     }
   });
 

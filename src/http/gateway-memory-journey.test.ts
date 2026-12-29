@@ -19,6 +19,13 @@ import { createOrg } from "clawql-payments";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import {
+  damageState,
+  removeState,
+  seedState,
+  stateUrls,
+} from "../../scripts/testing/postgres-state/state-store.mjs";
+
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const ORG_A = "org-a";
 const ORG_B = "org-b";
@@ -60,12 +67,21 @@ async function startGateway(home: string, extraEnv: Record<string, string> = {})
         CLAWQL_AUTH_MODE: "apiKey",
         CLAWQL_API_KEY: "static-operator-key",
         CLAWQL_MANAGED_MULTI_TENANT: "1",
+        // Hosted startup refuses to run without a dedicated rate-limit secret.
+        CLAWQL_RATE_LIMIT_HMAC_SECRET: "gateway-memory-hmac-secret-0123456789abcdef",
         CLAWQL_SPEC_PATH: join(repoRoot, "src/test-utils/fixtures/minimal-petstore.json"),
         CLAWQL_CATALOG_SQLITE: "0",
         CLAWQL_HTTP_SKIP_GRAPHQL: "1",
         // No model download in CI. Recall uses the keyword path.
         CLAWQL_ALLOW_KEYWORD_ONLY_MEMORY: "1",
         CLAWQL_VECTOR_BACKEND: "off",
+        ...Object.fromEntries(
+          Object.entries({
+            ...stateUrls(),
+            // Child writes must name this test file, or Postgres mode treats the home as shared.
+            PGAPPNAME: process.env.PGAPPNAME,
+          }).filter((entry): entry is [string, string] => Boolean(entry[1]))
+        ),
         ...extraEnv,
       },
       stdio: ["ignore", "pipe", "pipe"],
@@ -246,14 +262,14 @@ describe("memory through a real gateway", { timeout: 60_000 }, () => {
       `---\ntitle: Contract\nifc_labels: ["source:untrusted-upload"]\n---\nThe contract penalty is pennybridgeword.\n`
     );
     const policyFile = join(orgHome, "Dashboard", "data-policy.json");
-    const saved = JSON.stringify({
+    const saved = {
       version: 1,
       documents: "cloud_allowed",
       allowedProviders: ["openai"],
       changedBy: "user-ana",
       changedAt: "2026-12-24T00:00:00.000Z",
-    });
-    await writeFile(policyFile, saved);
+    };
+    await seedState(policyFile, saved);
     const allowedKey = await issueKey(ORG_A, "openai");
     const otherKey = await issueKey(ORG_A, "anthropic");
 
@@ -274,12 +290,12 @@ describe("memory through a real gateway", { timeout: 60_000 }, () => {
     expectWithheld(await recall(keyA, "contract penalty"), /no aiProvider/);
 
     for (const damage of ["{ not json", '{"documents":"everything"}']) {
-      await writeFile(policyFile, damage);
+      await damageState(policyFile, process.env, damage);
       expectWithheld(await recall(allowedKey, "contract penalty"), /has not allowed cloud AI/);
     }
-    await rm(policyFile);
+    await removeState(policyFile);
     expectWithheld(await recall(allowedKey, "contract penalty"), /has not allowed cloud AI/);
-    await writeFile(policyFile, saved);
+    await seedState(policyFile, saved);
     expect((await recall(allowedKey, "contract penalty")).withheld).toBe(0);
   });
 

@@ -2,8 +2,14 @@
  * Where documents may go, through the routes: POL-01, POL-08, POL-09 and POL-10 in
  * docs/release/cloud-behavioral-test-plan.md. The fake cloud model keeps every request it gets.
  */
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+
+import {
+  damageState,
+  plantFile,
+  readStateText,
+  removeState,
+} from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -113,7 +119,7 @@ describe("/api/managed/data-policy wire", () => {
     expect((await choose(max, "cloud_allowed", ["openai"])).status).toBe(403);
     expect((await setProvider(max)).status).toBe(403);
     expect((await readPolicy(max)).policy.documents).toBe("not_chosen");
-    const stored = await readFile(join(world.home, "orgs", ORG, "Auth", "api-keys.json"), "utf8");
+    const stored = await readStateText(join(world.home, "orgs", ORG, "Auth", "api-keys.json"));
     expect(stored).not.toContain('"aiProvider"');
     const before = await auditActions();
     expect(before).not.toContain("data_policy.update");
@@ -159,13 +165,13 @@ describe("/api/managed/data-policy wire", () => {
     await upload("contract.txt", "The contract penalty is damagedpolicyword.");
     await askCloudModel(ana, "What is the contract penalty?");
     expect(sent()).toContain("damagedpolicyword");
-    const saved = await readFile(policyFile(), "utf8");
+    const saved = await readStateText(policyFile());
 
     const breakIt = [
-      () => writeFile(policyFile(), "{ not json"),
-      () => writeFile(policyFile(), '{"version":1,"documents":"everywhere"}'),
-      () => writeFile(policyFile(), ""),
-      () => rm(policyFile()),
+      () => damageState(policyFile(), process.env, "{ not json"),
+      () => plantFile(policyFile(), '{"version":1,"documents":"everywhere"}'),
+      () => damageState(policyFile(), process.env, ""),
+      () => removeState(policyFile()),
     ];
     for (const damage of breakIt) {
       await damage();
@@ -174,8 +180,7 @@ describe("/api/managed/data-policy wire", () => {
       expect(sent()).not.toContain("damagedpolicyword");
       expect(model.requests, sent()).toHaveLength(1);
     }
-    await mkdir(join(policyFile(), ".."), { recursive: true });
-    await writeFile(policyFile(), saved);
+    await plantFile(policyFile(), saved);
     await askCloudModel(ana, "What is the contract penalty?");
     expect(sent()).toContain("damagedpolicyword");
   }, 60_000);

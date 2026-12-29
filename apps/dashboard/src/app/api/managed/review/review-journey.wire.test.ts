@@ -3,8 +3,10 @@
  * MEM-09 and MEM-10. The agent side is the governed `memory_ingest` handler the gateway
  * registers. The person's side is the console routes with a software passkey.
  */
-import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
+
+import { breakAuditLog } from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { bootProcessWormFromEnvEffect, resetProcessWormForTests } from "clawql-audit";
 import {
@@ -360,8 +362,7 @@ describe("Review journey", () => {
     const first = (await agentSaves(NOTE)).executionId!;
     const second = (await agentSaves({ ...NOTE, title: "Second" })).executionId!;
     const chain = join(world.home, "Dashboard", "audit-chain.jsonl");
-    await rm(chain, { force: true });
-    await mkdir(chain, { recursive: true });
+    const repairAudit = await breakAuditLog({ path: chain, orgId: ORG, env: process.env });
 
     const approve = await decide(first, "approve");
     expect(approve.status).toBe(400);
@@ -374,8 +375,7 @@ describe("Review journey", () => {
     expect(decline.status, await decline.clone().text()).toBe(200);
     expect((await loadPendingExecution(second, world.home))?.status).toBe("declined");
 
-    await chmod(chain, 0o700);
-    await rm(chain, { recursive: true });
+    await repairAudit();
     const later = await decide(first, "decline");
     expect(later.status).toBe(200);
     const declines = await consoleAudit("review.change_decline");

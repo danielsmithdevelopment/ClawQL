@@ -210,7 +210,7 @@ function toPostgresRow(job: DocumentConversionJob): PostgresDocumentJobRow {
   };
 }
 
-function isValidJob(raw: unknown): raw is DocumentConversionJob {
+export function isValidJob(raw: unknown): raw is DocumentConversionJob {
   if (!raw || typeof raw !== "object") return false;
   const obj = raw as Record<string, unknown>;
   return (
