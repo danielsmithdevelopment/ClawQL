@@ -442,6 +442,12 @@ jobs:
       - name: Helm chart + Kustomize local overlay lint
         run: make lint-k8s-manifests
 
+      # Here as well as in helm-templates.yml, because app code changes can break it.
+      - name: Hosted settings that the code reads and the chart does not set
+        run: |
+          pip install --user pyyaml
+          bash scripts/kubernetes/test-helm-hosted-env-templates.sh
+
   # Build ONCE and share dist artifact with all downstream jobs (test, ontology, audit, Postgres).
   build:
     name: Build workspace & root dist

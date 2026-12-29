@@ -175,7 +175,9 @@ spec:
                 - name: erasure-tombstones
                   mountPath: {{ $tombMount | quote }}
                   readOnly: true
-                - name: backup-status
+                # The same volume again: a pod that references one claim through two
+                # volumes never starts (the kubelet waits for the second mount).
+                - name: erasure-tombstones
                   mountPath: "/var/lib/clawql-backup-status"
                   subPath: backup-status
                   readOnly: false
@@ -190,9 +192,6 @@ spec:
               emptyDir: {}
               {{- end }}
             - name: erasure-tombstones
-              persistentVolumeClaim:
-                claimName: {{ $tombClaim | quote }}
-            - name: backup-status
               persistentVolumeClaim:
                 claimName: {{ $tombClaim | quote }}
             - name: backup-tmp
