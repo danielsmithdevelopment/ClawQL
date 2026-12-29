@@ -64,6 +64,8 @@ export type MemoryEraseInput = {
     originalRel: string,
     sha256: string
   ) => Promise<boolean> | boolean;
+  /** Where the deletion records live (files or Postgres). Defaults to `process.env`. */
+  env?: NodeJS.ProcessEnv;
 };
 
 export type MemoryEraseStores = {
@@ -237,7 +239,7 @@ async function eraseUnderVaultLock(
   vault: string,
   rel: string,
   state: EraseLockState,
-  isDocumentOriginalStillInUse?: MemoryEraseInput["isDocumentOriginalStillInUse"]
+  { isDocumentOriginalStillInUse, env = process.env }: MemoryEraseInput
 ): Promise<void> {
   let referencedOriginals: string[] = [];
   try {
@@ -281,6 +283,27 @@ async function eraseUnderVaultLock(
       contentHash: state.contentHash,
     });
     state.pathId = created.pathId;
+  }
+
+  // Record the deletion before removing anything. If a record cannot be saved the
+  // note stays, so the delete can be retried and the content is never left
+  // unrecorded: sync would restore it and an export could include it.
+  // Audit 4.07: the tombstone makes home-sync pull delete the note, not restore it.
+  await Effect.runPromise(
+    appendErasureTombstoneEffect(
+      vault,
+      { path: rel, pathId: state.pathId, contentHash: state.contentHash },
+      env
+    )
+  );
+  if (state.contentHash) {
+    await Effect.runPromise(
+      appendErasureDenyEffect(
+        vault,
+        { contentHash: state.contentHash, pathId: state.pathId, noteId: state.noteId },
+        env
+      )
+    );
   }
 
   const abs = resolveVaultPath(vault, rel);
@@ -417,7 +440,9 @@ export function executeMemoryEraseCoreEffect(
 
     // T32 step 4: record the durable backup erasure tombstone BEFORE deleting the
     // note or any derived store. Fail closed if recording fails so the note stays intact.
-    const configuredTombstonesPath = process.env.CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
+    const configuredTombstonesPath = (
+      input.env ?? process.env
+    ).CLAWQL_ERASURE_TOMBSTONES_PATH?.trim();
     const resolvedTombstonesPath = configuredTombstonesPath
       ? undefined
       : join(vault, ".clawql", "backup-erasure-tombstones.json");
@@ -428,6 +453,7 @@ export function executeMemoryEraseCoreEffect(
         originalRelPath: input.originalRelPath,
         reason: "memory_erase",
         tombstonesPath: resolvedTombstonesPath,
+        env: input.env,
       })
     );
     if (Exit.isFailure(preTombstoneExit)) {
@@ -452,10 +478,7 @@ export function executeMemoryEraseCoreEffect(
 
     const lockExit = yield* Effect.exit(
       Effect.tryPromise({
-        try: () =>
-          withVaultWriteLock(vault, () =>
-            eraseUnderVaultLock(vault, rel, state, input.isDocumentOriginalStillInUse)
-          ),
+        try: () => withVaultWriteLock(vault, () => eraseUnderVaultLock(vault, rel, state, input)),
         catch: (e) => (e instanceof Error ? e : new Error(String(e))),
       })
     );
@@ -469,43 +492,6 @@ export function executeMemoryEraseCoreEffect(
       };
     }
 
-    if (state.contentHash && state.pathId) {
-      const denyExit = yield* Effect.exit(
-        appendErasureDenyEffect(vault, {
-          contentHash: state.contentHash!,
-          pathId: state.pathId!,
-          noteId: state.noteId,
-        })
-      );
-      if (Exit.isFailure(denyExit)) {
-        return {
-          ok: false,
-          pathId: state.pathId,
-          contentHash: state.contentHash,
-          noteId: state.noteId,
-          error: causeMessage(denyExit.cause),
-        };
-      }
-    }
-
-    // Audit 4.07: tombstone so home-sync pull deletes the note instead of restoring it.
-    const syncTombstoneExit = yield* Effect.exit(
-      appendErasureTombstoneEffect(vault, {
-        path: rel,
-        pathId: state.pathId,
-        contentHash: state.contentHash,
-      })
-    );
-    if (Exit.isFailure(syncTombstoneExit)) {
-      return {
-        ok: false,
-        pathId: state.pathId,
-        contentHash: state.contentHash,
-        noteId: state.noteId,
-        error: causeMessage(syncTombstoneExit.cause),
-      };
-    }
-
     // Enrich the pre-recorded backup erasure tombstone with pathId & contentHash (fail closed).
     const postTombstoneExit = yield* Effect.exit(
       recordErasedNoteTombstoneEffect({
@@ -516,6 +502,7 @@ export function executeMemoryEraseCoreEffect(
         contentHash: state.contentHash,
         reason: "memory_erase",
         tombstonesPath: resolvedTombstonesPath,
+        env: input.env,
       })
     );
     if (Exit.isFailure(postTombstoneExit)) {
