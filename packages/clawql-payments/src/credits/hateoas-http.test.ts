@@ -146,6 +146,26 @@ describe("credits hateoas http", () => {
     });
   });
 
+  it("no page contacts Google", async () => {
+    await withApp(async (base) => {
+      for (const path of [
+        "",
+        "/pay",
+        "/pay?to=%40bob&amount=10",
+        "/topup",
+        "/activity",
+        "/request/new",
+        "/request/invite",
+        "/org",
+      ]) {
+        const page = await fetch(`${base}/credits${path}`, { headers: { Accept: "text/html" } });
+        const html = await page.text();
+        expect(html, path).toMatch(/<html/i);
+        expect(html, path).not.toMatch(/googleapis|gstatic/);
+      }
+    });
+  });
+
   it("GET /credits/qr.svg returns SVG", async () => {
     await withApp(async (base) => {
       const res = await fetch(`${base}/credits/qr.svg?to=bob%40acme.com&amount=5`);
