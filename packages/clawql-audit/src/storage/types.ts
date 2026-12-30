@@ -8,6 +8,7 @@ export type StorageBackend = {
   /**
    * True for a store reached over the network. Appends then return once the entry is saved
    * locally, and the outbox delivers it, so a slow or unreachable store does not hold them up.
+   * `waitForRemote` on the trail keeps appends waiting.
    */
   readonly deliverInBackground?: boolean;
   readonly write: (entry: WORMEntry) => Effect.Effect<void, AuditError>;
@@ -34,6 +35,8 @@ export type AppendSealedFromTipResult = {
   readonly inserted: boolean;
 };
 
+export type OutboxStats = { readonly waiting: number; readonly oldestAt: string | null };
+
 /**
  * Local backend: authoritative reads + outbox for dual-ack replication.
  * `writeWithOutbox` must be atomic (same SQLite/Postgres transaction when applicable).
@@ -54,6 +57,8 @@ export type LocalStorageBackend = StorageBackend & {
   ) => Effect.Effect<AppendSealedFromTipResult, AuditError>;
   /** Oldest first. With `limit`, at most that many, so a long backlog is not loaded at once. */
   readonly outboxList: (limit?: number) => Effect.Effect<WORMEntry[], AuditError>;
+  /** How many entries still wait for the remote copy, and since when the oldest one does. */
+  readonly outboxStats: () => Effect.Effect<OutboxStats, AuditError>;
   readonly outboxDelete: (id: string) => Effect.Effect<void, AuditError>;
   readonly storeMerkleRoot: (root: MerkleRoot) => Effect.Effect<void, AuditError>;
   readonly listMerkleRoots: () => Effect.Effect<MerkleRoot[], AuditError>;

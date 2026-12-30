@@ -6,7 +6,7 @@
 import { Effect, Result } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
-import type { LocalStorageBackend, StorageBackend } from "../storage/types.js";
+import type { LocalStorageBackend, OutboxStats, StorageBackend } from "../storage/types.js";
 import { defaultRetryConfig, withRetry, type RetryConfig } from "./retry.js";
 
 /** Object keys carry the chain index, so entries may arrive in any order. */
@@ -14,21 +14,39 @@ const DELIVERY_CONCURRENCY = 8;
 const DELIVERY_BATCH = 200;
 /** Fewer tries than an append that waits: the reconciler comes back every few seconds. */
 const DELIVERY_MAX_ATTEMPTS = 3;
+/** While the remote store is down, say so this often and not for every entry. */
+const FAILURE_MESSAGE_EVERY_MS = 60_000;
+
+/** What an operator needs to see whether the remote copy keeps up. */
+export type WormUploadStatus = OutboxStats & {
+  /** The newest failed upload. Null once an upload has worked again. */
+  readonly lastFailure: { readonly at: string; readonly reason: string } | null;
+};
+
+export type DualAckOptions = {
+  /** Appends wait for the remote copy, with all its tries, before they return. */
+  readonly waitForRemote?: boolean;
+};
 
 export class DualAckReplicator {
   private readonly local: LocalStorageBackend;
   private readonly remote: StorageBackend;
   private readonly retry: RetryConfig;
   private readonly deliveryRetry: RetryConfig;
+  private readonly appendsWait: boolean;
+  private lastFailure: WormUploadStatus["lastFailure"] = null;
+  private failurePrintedAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     local: LocalStorageBackend,
     remote: StorageBackend,
-    retry: RetryConfig = defaultRetryConfig
+    retry: RetryConfig = defaultRetryConfig,
+    options: DualAckOptions = {}
   ) {
     this.local = local;
     this.remote = remote;
     this.retry = retry;
+    this.appendsWait = options.waitForRemote === true || !remote.deliverInBackground;
     this.deliveryRetry = {
       ...retry,
       maxAttempts: Math.min(retry.maxAttempts, DELIVERY_MAX_ATTEMPTS),
@@ -80,24 +98,60 @@ export class DualAckReplicator {
   }
 
   private finishRemote(sealed: WORMEntry): Effect.Effect<string[], AuditError> {
-    if (this.remote.deliverInBackground) {
+    if (!this.appendsWait) {
       return Effect.sync(() => {
         this.deliverSoon();
         return ["local"];
       });
     }
     return Effect.gen({ self: this }, function* () {
-      const remoteOk = yield* withRetry(() => this.remote.write(sealed), this.retry).pipe(
-        Effect.map(() => true as const),
-        Effect.catch(() => Effect.succeed(false as const))
-      );
-
-      if (remoteOk) {
-        // Outbox clear is best-effort — local durability already held.
-        yield* this.local.outboxDelete(sealed.id).pipe(Effect.catch(() => Effect.void));
-      }
+      const uploaded = yield* this.upload(sealed, this.retry).pipe(Effect.result);
+      if (Result.isFailure(uploaded)) return ["local"];
+      // Outbox clear is best-effort — local durability already held.
+      yield* this.local.outboxDelete(sealed.id).pipe(Effect.catch(() => Effect.void));
       return ["local", "remote"];
     });
+  }
+
+  private upload(entry: WORMEntry, retry: RetryConfig): Effect.Effect<void, AuditError> {
+    return withRetry(() => this.remote.write(entry), retry).pipe(
+      Effect.tap(() => Effect.sync(() => this.uploadWorked())),
+      Effect.tapError((error) => Effect.sync(() => this.uploadFailed(error)))
+    );
+  }
+
+  private uploadWorked(): void {
+    if (!this.lastFailure) return;
+    this.lastFailure = null;
+    this.failurePrintedAt = Number.NEGATIVE_INFINITY;
+    process.stderr.write("[clawql-audit] uploads to the remote store work again\n");
+  }
+
+  private uploadFailed(error: AuditError): void {
+    const cause = error.cause instanceof Error ? `: ${error.cause.message}` : "";
+    const reason = `${error.reason}${cause}`.slice(0, 300);
+    this.lastFailure = { at: new Date().toISOString(), reason };
+    if (Date.now() - this.failurePrintedAt < FAILURE_MESSAGE_EVERY_MS) return;
+    this.failurePrintedAt = Date.now();
+    process.stderr.write(
+      `[clawql-audit] upload to the remote store failed, entries wait in the outbox: ${reason}\n`
+    );
+  }
+
+  /** Null for the in-memory remote, which has nothing to wait for. */
+  uploadStatus(): Effect.Effect<WormUploadStatus | null, AuditError> {
+    if (!this.remote.deliverInBackground) return Effect.succeed(null);
+    return this.local
+      .outboxStats()
+      .pipe(Effect.map((stats) => ({ ...stats, lastFailure: this.lastFailure })));
+  }
+
+  /**
+   * Deliver what an earlier run left in the outbox. New entries do not wait for a long
+   * backlog, unless every entry has to.
+   */
+  catchUp(): Effect.Effect<void, AuditError> {
+    return this.appendsWait ? this.drainOutbox() : Effect.sync(() => this.deliverSoon());
   }
 
   private delivering: Promise<void> | null = null;
@@ -147,7 +201,7 @@ export class DualAckReplicator {
         const results = yield* Effect.forEach(
           pending,
           (entry) =>
-            withRetry(() => this.remote.write(entry), this.deliveryRetry).pipe(
+            this.upload(entry, this.deliveryRetry).pipe(
               Effect.andThen(this.local.outboxDelete(entry.id)),
               Effect.result
             ),

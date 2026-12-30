@@ -18,7 +18,7 @@ import {
   type ExportOptions,
   type ExportResult,
 } from "./query/export.js";
-import { DualAckReplicator } from "./replication/dual-ack.js";
+import { DualAckReplicator, type WormUploadStatus } from "./replication/dual-ack.js";
 import {
   encryptWormMetadataForOrgEffect,
   hasSensitiveWormMetadata,
@@ -53,6 +53,11 @@ export type WORMAuditTrailConfig = {
   apiKey?: string;
   /** Background outbox drain interval (ms). Default 2000; 0 disables. */
   reconcileIntervalMs?: number;
+  /**
+   * Appends return only after the remote copy, or after its last failed try. Default false
+   * for a remote reached over the network. An entry is never refused because of the remote.
+   */
+  waitForRemote?: boolean;
   /** Seal + store a Merkle root every N appends (default 100). 0 disables. */
   merkleBatchSize?: number;
   /**
@@ -125,6 +130,8 @@ export class WORMAuditTrailService extends Context.Service<
     ) => Effect.Effect<MerkleRoot, AuditError>;
     readonly listMerkleRoots: () => Effect.Effect<MerkleRoot[], AuditError>;
     readonly drainOutbox: () => Effect.Effect<void, AuditError>;
+    /** Entries that still wait for the remote copy. Null without a network remote. */
+    readonly uploadStatus: () => Effect.Effect<WormUploadStatus | null, AuditError>;
     readonly stop: () => Effect.Effect<void, AuditError>;
   }
 >()("clawql-audit/WORMAuditTrail") {}
@@ -139,7 +146,7 @@ function retryFromConfig(config: WORMAuditTrailConfig): RetryConfig {
 
 /**
  * Live Layer for {@link WORMAuditTrailService}.
- * Loads chain tip and drains outbox before serving appends.
+ * Loads the chain tip before serving appends, and starts to drain the outbox.
  * Call `stop` to tear down HTTP / reconciler (Layer is not scoped — host owns lifetime).
  */
 export const makeWORMAuditTrailLayer = (
@@ -180,9 +187,10 @@ const makeWORMAuditTrailLayerWithMeta = (
       const replicator = new DualAckReplicator(
         config.local,
         config.remote,
-        retryFromConfig(config)
+        retryFromConfig(config),
+        { waitForRemote: config.waitForRemote }
       );
-      yield* replicator.drainOutbox().pipe(Effect.catch(() => Effect.void));
+      yield* replicator.catchUp().pipe(Effect.catch(() => Effect.void));
       const merkle = new MerkleBatchLayer();
       const tee = config.tee;
       const batchSize = config.merkleBatchSize ?? 100;
@@ -228,6 +236,7 @@ const makeWORMAuditTrailLayerWithMeta = (
       const service = WORMAuditTrailService.of({
         merkle,
         drainOutbox: () => replicator.drainOutbox(),
+        uploadStatus: () => replicator.uploadStatus(),
         listMerkleRoots: () => config.local.listMerkleRoots(),
         sealMerkleBatch,
         stop: () =>

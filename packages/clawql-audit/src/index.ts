@@ -143,6 +143,7 @@ export {
   processWormBackendStatus,
   processWormBootState,
   processWormReady,
+  processWormUploadStatusEffect,
   processWormRequiredFromEnv,
   recordProcessWormDisabledEffect,
   resetProcessWormForTests,
@@ -201,3 +202,5 @@ export {
   type WormEncryptedDetailsEnvelope,
   type WormOrgCryptoConfig,
 } from "./org-crypto.js";
+
+export type { WormUploadStatus } from "./replication/dual-ack.js";

@@ -17,6 +17,7 @@ import type {
   AppendSealedFromTipOptions,
   AppendSealedFromTipResult,
   LocalStorageBackend,
+  OutboxStats,
 } from "./types.js";
 
 type DatabaseSyncInstance = {
@@ -359,6 +360,14 @@ export class SQLiteBackend implements LocalStorageBackend {
         .prepare(`SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC LIMIT ?`)
         .all(limit ?? -1) as { entry_json: string }[];
       return rows.map((r) => JSON.parse(r.entry_json) as WORMEntry);
+    });
+
+  outboxStats = (): Effect.Effect<OutboxStats, AuditError> =>
+    this.withGate("outboxStats", () => {
+      const row = this.db
+        .prepare(`SELECT count(*) AS waiting, min(enqueued_at) AS oldest FROM worm_outbox`)
+        .get() as { waiting: number; oldest: string | null };
+      return { waiting: row.waiting, oldestAt: row.oldest };
     });
 
   entriesFrom = (chainIndex: number): Effect.Effect<WORMEntry[], AuditError> =>

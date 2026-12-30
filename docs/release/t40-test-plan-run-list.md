@@ -1681,7 +1681,7 @@ The saved run in `apps/dashboard/e2e-cloud/compose/behavioral-staging/matrix-run
 - **OPS-06** · Launch · **Manual**. Expected: Restarts; in-flight calls fail cleanly; nothing runs twice.
   - Nothing asserted. Searched for `gateway.*SIGKILL`, `kill.*gateway`: 2 tests match and none asserts it. Kill tests cover saving a note and queued computer commands, not a gateway with calls in progress.
 - **OPS-07** · Launch · **Partial**. Expected: Each reaches Daniel's phone with a link to a runbook.
-  - Asserted: each of the 15 alerts fires when its problem is simulated. `packages/clawql-observability/src/alerting/launch-alerts.test.ts`, line with `fires ${scenario.expectedAlert} when triggered`. Job: CI / Test (Node 25).
+  - Asserted: each of the 16 alerts fires when its problem is simulated. `packages/clawql-observability/src/alerting/launch-alerts.test.ts`, line with `fires ${scenario.expectedAlert} when triggered`. Job: CI / Test (Node 25).
   - Asserted: each has a runbook that exists. `packages/clawql-observability/src/alerting/launch-alerts.test.ts`, test `loads every launch alert rule, validates all runbooks exist on disk, and matches Helm template parity`. Job: CI / Test (Node 25).
   - Missing: each alert reaching Daniel's phone.
 - **OPS-08** · Launch · **Manual**. Expected: Email or form reaches a person; answered within the stated time.

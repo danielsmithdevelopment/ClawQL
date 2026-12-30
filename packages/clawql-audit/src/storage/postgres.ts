@@ -11,7 +11,7 @@ import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
 import { WORM_CRYPTO_VERSION } from "../org-crypto.js";
 import type { MerkleRoot } from "../merkle.js";
-import type { LocalStorageBackend } from "./types.js";
+import type { LocalStorageBackend, OutboxStats } from "./types.js";
 
 type PgPoolClient = {
   query: (text: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
@@ -437,6 +437,25 @@ export class PostgresBackend implements LocalStorageBackend {
       `SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC LIMIT $1`,
       [limit ?? null]
     );
+  }
+
+  outboxStats(): Effect.Effect<OutboxStats, AuditError> {
+    return Effect.gen({ self: this }, function* () {
+      yield* this.ensureSchemaReady();
+      return yield* Effect.tryPromise({
+        try: async () => {
+          const res = await this.pool.query(
+            `SELECT count(*)::int AS waiting, min(enqueued_at) AS oldest FROM worm_outbox`
+          );
+          const row = res.rows[0] as { waiting: number; oldest: string | Date | null };
+          return {
+            waiting: row.waiting,
+            oldestAt: row.oldest ? new Date(row.oldest).toISOString() : null,
+          };
+        },
+        catch: (cause) => new AuditError({ reason: "Postgres outboxStats failed", cause }),
+      });
+    });
   }
 
   entriesFrom(chainIndex: number): Effect.Effect<WORMEntry[], AuditError> {

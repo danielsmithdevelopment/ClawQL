@@ -76,7 +76,7 @@ import {
   type AtrClaims,
   type GatewayAuthError,
 } from "clawql-auth/gateway";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import {
   buildGatewayAuthConfig,
   buildNonMcpGatewayAuthConfig,
@@ -727,6 +727,14 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         (base.worm as Record<string, unknown>).appendFailures =
           audit.getProcessWormAppendFailureCount();
       }
+      const uploads = await Effect.runPromise(
+        audit.processWormUploadStatusEffect().pipe(
+          Effect.timeoutOption("2 seconds"),
+          Effect.map(Option.getOrNull),
+          Effect.catch(() => Effect.succeed({ error: "could not read the outbox" }))
+        )
+      );
+      if (uploads) (base.worm as Record<string, unknown>).uploads = uploads;
       if (typeof audit.processWormRequiredFromEnv === "function") {
         (base.worm as Record<string, unknown>).required = audit.processWormRequiredFromEnv();
       }

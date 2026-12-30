@@ -4,7 +4,7 @@ import { AuditError } from "../errors.js";
 import { WORM_CRYPTO_VERSION } from "../org-crypto.js";
 import type { MerkleRoot } from "../merkle.js";
 import { applyWORMFilter } from "../query/filter.js";
-import type { AppendSealedFromTipOptions, LocalStorageBackend } from "./types.js";
+import type { AppendSealedFromTipOptions, LocalStorageBackend, OutboxStats } from "./types.js";
 
 export type MemoryBackendOptions = {
   /**
@@ -105,6 +105,12 @@ export class MemoryBackend implements LocalStorageBackend {
 
   outboxList = (limit?: number): Effect.Effect<WORMEntry[], never> =>
     Effect.sync(() => this.outbox.slice(0, limit));
+
+  outboxStats = (): Effect.Effect<OutboxStats, never> =>
+    Effect.sync(() => ({
+      waiting: this.outbox.length,
+      oldestAt: this.outbox[0]?.writtenAt ?? null,
+    }));
 
   entriesFrom = (chainIndex: number): Effect.Effect<WORMEntry[], never> =>
     Effect.sync(() => this.entries.filter((entry) => entry.chainIndex >= chainIndex));

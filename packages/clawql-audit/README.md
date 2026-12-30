@@ -82,11 +82,24 @@ Set `CLAWQL_WORM_ENABLED=1` to boot a process-scoped trail. Callers dual-write v
 | `CLAWQL_WORM_S3_OBJECT_LOCK_DAYS`            | Retention days (default `365`; S3 minimum `1`)                          |
 | `CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK`          | `1` = fail boot unless bucket Object Lock is Enabled                    |
 | `CLAWQL_WORM_SESSION_ID`                     | Default `sessionId` on append                                           |
+| `CLAWQL_WORM_REMOTE_WAIT`                    | `1` = an append waits for the S3 copy. Always on in the regulated tier  |
 | `CLAWQL_WORM_RECONCILE_MS`                   | Outbox drain interval (`0` disables)                                    |
 | `CLAWQL_WORM_TEE`                            | `1` = ECDSA P-256 `teeSignature` on append                              |
 | `CLAWQL_WORM_TEE_PLATFORM`                   | `simulated` (default); `sev-snp`/`tdx` need clawql-tee hardware adapter |
 | `CLAWQL_WORM_TEE_PRIVATE_KEY_PEM` / `_PATH`  | Optional PEM pair; ephemeral if omitted (simulated only)                |
 | `CLAWQL_WORM_TEE_PUBLIC_KEY_PEM` / `_PATH`   | Public half of TEE signing key                                          |
+
+### When an entry has its remote copy
+
+With `CLAWQL_WORM_REMOTE=s3`, an append returns once the entry and its place in the outbox are saved locally. The outbox uploads it in the background, usually right away.
+
+- **The process or server stops before the upload.** The entry is in the local store. The next start uploads it.
+- **The local store itself is lost before the upload.** The entries that were still waiting are gone. `waiting` in the upload status is that number.
+- **The bucket is down.** Entries wait in the outbox and are tried again every `CLAWQL_WORM_RECONCILE_MS`.
+
+With `CLAWQL_WORM_REMOTE_WAIT=1`, and always with `CLAWQL_TIER=regulated`, an append returns only after the upload, or after the last of its tries failed. The action then still goes on: the entry is saved locally and `backendAcks` contains only `local`.
+
+An operator sees the state in `worm.uploads` of the detailed health answer, in the metrics `clawql_audit_upload_waiting` and `clawql_audit_upload_oldest_seconds`, in the alert `ClawQLAuditUploadBehind`, and in the server log. See [the runbook](../../docs/runbooks/audit-upload-behind.md).
 
 Host boots via `bootProcessWormFromEnv` / `ensureProcessWormHostBooted` (MCP). Auth injects `createAuthEventWormSink()`; memory uses `createMemoryWormSink()` + `registerMemoryWormSink`.
 
