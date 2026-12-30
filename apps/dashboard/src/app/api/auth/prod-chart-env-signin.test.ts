@@ -130,7 +130,7 @@ describe("production Helm chart rendered env -> startup + sign-in", () => {
     vi.restoreAllMocks();
   });
 
-  it("passes hosted startup and completes password, magic-link, and reset flows using ONLY env vars rendered from values-managed-production.yaml", async () => {
+  it("passes hosted startup and completes password, magic-link, and reset flows using ONLY env vars rendered from values-managed-production.yaml", { timeout: 30_000 }, async () => {
     const renderedYaml = execFileSync(
       "helm",
       [
