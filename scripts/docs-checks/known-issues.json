@@ -1223,20 +1223,6 @@
   "launchPages": [
     {
       "row": "WEB-05",
-      "pages": ["website:/privacy-policy/"],
-      "items": ["capped at 5,000 files / 100 MiB uncompressed"],
-      "problem": "The product no longer has this limit. A test in apps/dashboard/src/lib/managed/live/org-export.test.ts exports more than 5,000 files.",
-      "fix": "Remove the limit from apps/www/src/app/privacy-policy/page.tsx. Daniel decides the new wording."
-    },
-    {
-      "row": "WEB-05",
-      "pages": ["website:/data-handling/"],
-      "items": ["capped at 5,000 files and 100 MiB uncompressed"],
-      "problem": "The product no longer has this limit. A test in apps/dashboard/src/lib/managed/live/org-export.test.ts exports more than 5,000 files. The page also says that larger companies need a support-assisted export.",
-      "fix": "Remove that sentence from apps/www/src/app/data-handling/page.tsx. Daniel decides the new wording."
-    },
-    {
-      "row": "WEB-05",
       "pages": ["website:/data-handling/", "website:/privacy-policy/"],
       "items": ["pending Human confirmation"],
       "problem": "The page shows an unfinished internal note about the 5 business day reply time.",
