@@ -125,7 +125,8 @@ describe("memory through a real gateway", { timeout: 60_000 }, () => {
   async function issueKey(
     orgId: string,
     aiProvider?: string,
-    userId = "user-ana"
+    userId = "user-ana",
+    scope: string[] = ["*"]
   ): Promise<string> {
     const path = join(home, "orgs", orgId, "Auth", "api-keys.json");
     await mkdir(join(path, ".."), { recursive: true });
@@ -135,7 +136,7 @@ describe("memory through a real gateway", { timeout: 60_000 }, () => {
         ownerUserId: userId,
         orgId,
         role: "operator",
-        scope: ["*"],
+        scope,
         ...(aiProvider ? { aiProvider } : {}),
       })
     );
@@ -506,5 +507,54 @@ describe("memory through a real gateway", { timeout: 60_000 }, () => {
       }
     );
     expect(JSON.parse(theirs)).toEqual({ items: [] });
+  });
+
+  it("a key without the memory permission cannot list note titles through @-mentions", async () => {
+    await saveNote(keyA, "Kestrel merger", "The kestrel merger closes in June.");
+    const searchOnly = await issueKey(ORG_A, undefined, "user-ana", ["search"]);
+    expect(await call(searchOnly, "memory_recall", { query: "kestrel" })).toMatch(
+      /outside session ATR scope/
+    );
+    const answer = await call(searchOnly, "clawql_mentions_search", { query: "kestrel" });
+    expect.soft(answer).not.toMatch(/kestrel-merger/i);
+    expect(answer).toMatch(/outside session ATR scope/);
+  });
+
+  it("a default console key can use every ChatGPT tool", async () => {
+    await saveNote(keyA, "Merlin audit", "The merlin audit starts in May.");
+    const key = await issueKey(ORG_A, undefined, "user-ana", ["execute", "search", "memory"]);
+    const file = { name: "note.cqk", resourceUri: "file://note.cqk" };
+    const calls: readonly [string, Record<string, unknown>, RegExp][] = [
+      ["clawql_settings_read", {}, /approvalTimeoutMinutes/],
+      ["clawql_settings_update", { set: { evidenceDetail: "full" } }, /"mandate_required"/],
+      ["clawql_mentions_search", { query: "merlin" }, /merlin-audit/i],
+      ["clawql_evidence", { action: "list" }, /"entries"/],
+      ["clawql_open_file", { file, content: "# note" }, /memory-note/],
+      ["clawql_console", {}, /fullscreen/],
+    ];
+    for (const [name, args, expected] of calls) {
+      expect(await call(key, name, args), name).toMatch(expected);
+    }
+  });
+
+  it("a key without the execute permission cannot change settings, with approvals on or off", async () => {
+    const searchOnly = await issueKey(ORG_A, undefined, "user-search-only", ["search"]);
+    const settings = async () =>
+      (
+        JSON.parse(await call(searchOnly, "clawql_settings_read", {})) as {
+          values: { approvalTimeoutMinutes: number };
+        }
+      ).values.approvalTimeoutMinutes;
+    for (const enforce of ["1", "0"]) {
+      await gateway.stop();
+      gateway = await startGateway(home, { CLAWQL_OPERATION_RISK_ENFORCE: enforce });
+      const before = await settings();
+      const answer = await call(searchOnly, "clawql_settings_update", {
+        set: { approvalTimeoutMinutes: 59 },
+      });
+      const seen = { enforce, before, answer, after: await settings() };
+      expect.soft(seen.answer, JSON.stringify(seen)).toMatch(/outside session ATR scope/);
+      expect.soft(seen.after, JSON.stringify(seen)).toBe(before);
+    }
   });
 });
