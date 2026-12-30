@@ -1,8 +1,15 @@
+/**
+ * The version behind npm's `latest` tag for clawql-mcp. Change it here only: the pages, the
+ * structured data and the files made by scripts/generate-agent-assets.mjs all read it.
+ * The 8.0.0 in package.json is not released.
+ */
+export const publishedVersion = '7.2.0'
+
 export const site = {
   name: 'ClawQL',
   tagline: 'Agentic Infrastructure for Regulated Industries',
   description:
-    'ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven agents, structured institutional knowledge recall, optional hardware attestation (clawql-tee; software-simulated today, hardware adapters planned), and a hash-chained WORM audit trail on every action (local trail on by default; remote durable copies default on Cloud paid tiers and the regulated profile). Apache 2.0.',
+    'ClawQL is agentic infrastructure for production work in regulated industries. Autonomous event-driven agents, structured institutional knowledge recall, optional hardware attestation (clawql-tee; software-simulated today, hardware adapters planned), and a hash-chained audit trail for actions that go through the gateway. Apache 2.0.',
   earlyAccess: {
     badge: 'Early access waitlist — self-host free today',
     summary:
@@ -63,10 +70,12 @@ export const site = {
     costPlusDrugsDemo: '/demo/cost-plus-drugs',
   },
   installCommand: 'npx clawql-mcp',
+  /** Shown wherever visitors could take 8.0 behaviour for what npm installs today. */
+  releaseNote: `The latest clawql-mcp release on npm is ${publishedVersion}. ClawQL 8.0 is not released yet. The default-on audit trail, the skills tools and the empty-by-default provider catalog described on this site need 8.0.`,
   /** Example providers — catalog is empty by default; opt in via CLAWQL_PROVIDER / providers.pack / CLAWQL_TIER. */
   providers: ['Cloudflare', 'GitHub', 'Slack', 'Linear', 'Notion', 'Onyx'],
   providersNote:
-    'Provider catalog is empty by default in 8.0 — opt in with CLAWQL_PROVIDER=default, Helm providers.pack, or CLAWQL_TIER.',
+    'Provider catalog is empty by default in the upcoming 8.0 release — opt in with CLAWQL_PROVIDER=default, Helm providers.pack, or CLAWQL_TIER.',
 } as const
 
 /** Edge gateway origin — override with NEXT_PUBLIC_CLAWQL_GATEWAY_URL at build time. */
