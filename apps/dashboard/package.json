@@ -91,7 +91,7 @@
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@hono/node-server": "2.1.6",
-    "brace-expansion": "5.0.12",
+    "brace-expansion": "5.1.6",
     "browserslist": "4.28.7",
     "fast-uri": "3.1.9",
     "qs": "6.17.1",
@@ -115,12 +115,12 @@
     "zod": "4.6.7",
     "systeminformation": "5.33.18",
     "graphql-scalars": "2.0.1",
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.25",
     "glob": "14.0.6",
     "cross-spawn": "7.1.2",
     "ws": "8.23.1",
     "ws@7": "7.5.14",
-    "tar": "8.0.5",
+    "tar": "8.2.2",
     "terser": "5.51.4",
     "node-forge": "1.4.4"
   }
