@@ -354,11 +354,13 @@ export class SQLiteBackend implements LocalStorageBackend {
       }
     });
 
-  outboxList = (limit?: number): Effect.Effect<WORMEntry[], AuditError> =>
+  outboxList = (limit?: number, skip = 0): Effect.Effect<WORMEntry[], AuditError> =>
     this.withGate("outboxList", () => {
       const rows = this.db
-        .prepare(`SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC LIMIT ?`)
-        .all(limit ?? -1) as { entry_json: string }[];
+        .prepare(
+          `SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC, id ASC LIMIT ? OFFSET ?`
+        )
+        .all(limit ?? -1, skip) as { entry_json: string }[];
       return rows.map((r) => JSON.parse(r.entry_json) as WORMEntry);
     });
 

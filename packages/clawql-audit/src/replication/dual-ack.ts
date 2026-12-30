@@ -19,7 +19,7 @@ const FAILURE_MESSAGE_EVERY_MS = 60_000;
 
 /** What an operator needs to see whether the remote copy keeps up. */
 export type WormUploadStatus = OutboxStats & {
-  /** The newest failed upload. Null once an upload has worked again. */
+  /** The newest failed upload. Null once no entry fails any more. */
   readonly lastFailure: { readonly at: string; readonly reason: string } | null;
 };
 
@@ -36,6 +36,9 @@ export class DualAckReplicator {
   private readonly appendsWait: boolean;
   private lastFailure: WormUploadStatus["lastFailure"] = null;
   private failurePrintedAt = Number.NEGATIVE_INFINITY;
+  /** How many of the oldest entries the current pass over the outbox leaves out. */
+  private leftOut = 0;
+  private passFailure: AuditError | null = null;
 
   constructor(
     local: LocalStorageBackend,
@@ -115,12 +118,12 @@ export class DualAckReplicator {
 
   private upload(entry: WORMEntry, retry: RetryConfig): Effect.Effect<void, AuditError> {
     return withRetry(() => this.remote.write(entry), retry).pipe(
-      Effect.tap(() => Effect.sync(() => this.uploadWorked())),
       Effect.tapError((error) => Effect.sync(() => this.uploadFailed(error)))
     );
   }
 
-  private uploadWorked(): void {
+  /** A pass over the whole outbox had no failure. */
+  private nothingFails(): void {
     if (!this.lastFailure) return;
     this.lastFailure = null;
     this.failurePrintedAt = Number.NEGATIVE_INFINITY;
@@ -193,11 +196,20 @@ export class DualAckReplicator {
     });
   }
 
+  /**
+   * One pass over the outbox, oldest first. Entries that fail are left out until the pass ends.
+   *
+   * When a whole batch fails, the store may be down, so this run stops there. The next one goes
+   * on behind that batch: if the store only refuses those entries, newer ones still get through.
+   */
   private deliverAll(): Effect.Effect<void, AuditError> {
     return Effect.gen({ self: this }, function* () {
-      for (;;) {
-        const pending = yield* this.local.outboxList(DELIVERY_BATCH);
-        if (pending.length === 0) return;
+      let pending = yield* this.local.outboxList(DELIVERY_BATCH, this.leftOut);
+      if (pending.length === 0 && this.leftOut > 0) {
+        this.startNewPass();
+        pending = yield* this.local.outboxList(DELIVERY_BATCH);
+      }
+      while (pending.length > 0) {
         const results = yield* Effect.forEach(
           pending,
           (entry) =>
@@ -207,11 +219,22 @@ export class DualAckReplicator {
             ),
           { concurrency: this.remote.deliverInBackground ? DELIVERY_CONCURRENCY : 1 }
         );
-        // One entry that cannot be delivered must not hold up the rest of its batch.
-        const failed = results.find(Result.isFailure);
-        if (failed) return yield* Effect.fail(failed.failure);
+        const failed = results.filter(Result.isFailure);
+        this.leftOut += failed.length;
+        this.passFailure = failed[0]?.failure ?? this.passFailure;
+        if (failed.length === pending.length) return yield* Effect.fail(failed[0]!.failure);
+        pending = yield* this.local.outboxList(DELIVERY_BATCH, this.leftOut);
       }
+      const failure = this.passFailure;
+      this.startNewPass();
+      if (failure) return yield* Effect.fail(failure);
+      this.nothingFails();
     });
+  }
+
+  private startNewPass(): void {
+    this.leftOut = 0;
+    this.passFailure = null;
   }
 
   entriesFrom(chainIndex: number): Effect.Effect<WORMEntry[], AuditError> {
