@@ -311,6 +311,7 @@ describe("other hosts contacted by the website", () => {
     "a font stylesheet": '<link rel="stylesheet" href="https://fonts.example.com/css">',
     "a font named in a style": `<style>@font-face{font-family:F;src:url(https://fonts.example.com/f.woff2)}
       p{font-family:F}</style><p>Text</p>`,
+    "an early connection": '<link rel="preconnect" href="https://fonts.example.com">',
     "a script": '<script src="https://fonts.example.com/a.js"></script>',
     "a picture that loads on scroll":
       '<p style="height:9000px">Tall</p><img loading="lazy" src="https://fonts.example.com/a.png">',

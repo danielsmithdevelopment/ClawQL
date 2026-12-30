@@ -126,9 +126,13 @@ async function openChrome({ online }) {
     });
   const close = async () => {
     const ended = new Promise((resolve) => chrome.once("exit", resolve));
-    chrome.kill();
+    await send("Browser.close").catch(() => {});
     await ended;
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch {
+      // A helper process of Chrome can still be writing here. A leftover folder is no reason to fail.
+    }
   };
   return { send, listeners, close };
 }
@@ -167,6 +171,13 @@ async function requestsOf(browser, url) {
     })()`,
     awaitPromise: true,
   });
+  // Chrome connects to these hosts early, but does not report it as a request.
+  const early = await call("Runtime.evaluate", {
+    expression: `[...document.querySelectorAll("link[rel~=preconnect], link[rel~=dns-prefetch]")]
+      .map((link) => link.href)`,
+    returnByValue: true,
+  });
+  requests.push(...early.result.value.filter(Boolean));
   while (Date.now() - lastRequest < 400) await pause(50);
   browser.listeners.delete(listener);
   await browser.send("Target.closeTarget", { targetId });
