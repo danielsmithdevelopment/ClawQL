@@ -111,7 +111,7 @@ groups:
           category: audit
         annotations:
           summary: Audit record could not be saved durably (T45)
-          description: One or more audit records failed durable sealing into clawql_audit_chain. Fail-closed approvals are blocking execution until resolved.
+          description: One or more audit records (console, approval or agent tool call) could not be saved in clawql_audit_chain or WORM. Approvals are refused until this is resolved. Agent tool calls are refused only in the regulated profile.
           runbook_path: docs/runbooks/database-down.md
           runbook_url: https://github.com/danielsmithdevelopment/ClawQL/blob/main/docs/runbooks/database-down.md
 
