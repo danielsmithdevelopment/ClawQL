@@ -151,7 +151,7 @@ All local state lives under `$CLAWQL_HOME/Payments/` (default `~/.clawql/Payment
 | `x402-gates.json`      | Payment-gated HTTP paths and MCP tool names                               |
 | `usage.json`           | Monthly counters per tenant (`inference_calls`, `documents`, `memory_mb`) |
 | `audit.jsonl`          | Append-only hash-chained payment audit log                                |
-| `audit.meta.json`      | Chain head (`seq`, `last_hash`) for fast append                           |
+| `audit.meta.json`      | Last saved entry. `audit verify` checks that the log still has it         |
 | `accounting-map.json`  | Optional customer chart-of-accounts overrides (GL codes)                  |
 | `tax-profiles.json`    | Opaque tax readiness tags (`1099nec` / collected) — never SSNs            |
 | `tax-evidence/<year>/` | Year-end evidence packs (`evidence.json` + `evidence.md`)                 |
@@ -548,6 +548,10 @@ Middleware mounts **before** auth in [`packages/clawql-inference/src/api/server.
 Payment events append to an **append-only, hash-chained audit log** at `$CLAWQL_HOME/Payments/audit.jsonl`. Each record includes `seq`, `prev_hash`, and `hash` (SHA-256 over canonical JSON) so tampering breaks the chain. By default each append **fsyncs** to disk (`CLAWQL_PAYMENTS_AUDIT_FSYNC=1`).
 
 A hot in-process mirror still feeds the MCP `audit` ring buffer (summary fields only). **Authoritative** payment history — including full structured `payload` — lives in `audit.jsonl`.
+
+Several processes can write to this file at once. Each append takes a lock on `audit.jsonl.lock` and continues from the last readable line in the log. The lock file stays empty; do not delete it while ClawQL is running. An append that cannot get the lock within 10 seconds fails, and its caller gets the error.
+
+If a write is cut off part way, for example by a full disk, the unfinished line stays in the log and new entries continue after it. `clawql payments audit verify` then fails and gives the position of that line.
 
 | Event                                                                      | Trigger                                                                       |
 | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
