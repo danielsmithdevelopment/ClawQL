@@ -99,6 +99,59 @@ export const withProcessWormDefaults = (input: WORMAppendInput): Effect.Effect<W
     agentName: input.agentName ?? defaultAgent,
   }));
 
+let retrying = false;
+
+const startTrail = (
+  env: NodeJS.ProcessEnv,
+  config: WORMAuditTrailConfig,
+  stillWanted: () => boolean = () => true
+): Effect.Effect<TrailSvc, AuditError> =>
+  Effect.gen(function* () {
+    const sem = yield* Semaphore.make(1);
+    const svc = yield* createWORMAuditTrailEffect(config);
+    // Fail-closed regulated: touch Postgres schema + append-only guards before ready
+    // so missing triggers never leave a "healthy" pod that only dies on first write.
+    if (
+      env.CLAWQL_TIER?.trim().toLowerCase() === "regulated" &&
+      config.local instanceof PostgresBackend
+    ) {
+      yield* config.local.ensureSchemaReady();
+    }
+    if (!stillWanted()) {
+      yield* Effect.ignore(svc.stop());
+      return yield* Effect.fail(new AuditError({ reason: "process WORM was stopped" }));
+    }
+    appendSem = sem;
+    trailSvc = svc;
+    trailConfig = config;
+    backendStatus = wormBackendStatusFromConfig(config);
+    bootState = "ready";
+    return svc;
+  }).pipe(
+    Effect.tapError(() =>
+      config.local instanceof PostgresBackend ? Effect.ignore(config.local.close()) : Effect.void
+    )
+  );
+
+/**
+ * Try again after a start that failed, for example because the database was down. Until it works
+ * the state stays "failed", so appends do not wait for the new try.
+ */
+export const retryProcessWormBootEffect = (
+  env: NodeJS.ProcessEnv = process.env,
+  options?: CreateWormTrailConfigOptions
+): Effect.Effect<TrailSvc | null, AuditError> =>
+  Effect.gen(function* () {
+    if (bootState !== "failed" || retrying) return trailSvc;
+    retrying = true;
+    return yield* createWormTrailConfigFromEnvEffect(env, options).pipe(
+      Effect.flatMap((config) =>
+        config ? startTrail(env, config, () => bootState === "failed") : Effect.succeed(null)
+      ),
+      Effect.ensuring(Effect.sync(() => (retrying = false)))
+    );
+  });
+
 /**
  * Boot the process trail from env (idempotent). Returns null when disabled / failed.
  */
@@ -140,22 +193,7 @@ export const bootProcessWormFromEnvEffect = (
     );
 
     bootFiber = Effect.runPromise(
-      Effect.gen(function* () {
-        const sem = yield* Semaphore.make(1);
-        const svc = yield* createWORMAuditTrailEffect(config);
-        // Fail-closed regulated: touch Postgres schema + append-only guards before ready
-        // so missing triggers never leave a "healthy" pod that only dies on first write.
-        if (
-          env.CLAWQL_TIER?.trim().toLowerCase() === "regulated" &&
-          config.local instanceof PostgresBackend
-        ) {
-          yield* config.local.ensureSchemaReady();
-        }
-        appendSem = sem;
-        trailSvc = svc;
-        bootState = "ready";
-        return svc;
-      }).pipe(
+      startTrail(env, config).pipe(
         Effect.tapError(() =>
           Effect.sync(() => {
             bootState = "failed";
