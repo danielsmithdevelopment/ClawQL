@@ -186,12 +186,20 @@ const AUTH_WORM_BUSY_TIMEOUT_MS = 20;
 const AUTH_WORM_BUSY_PAUSE = "25 millis";
 /** How long an entry waits for its turn and for other processes before its failure is reported. */
 const AUTH_WORM_WAIT_LIMIT_MS = 30_000;
-/**
- * Requests with a bad token add entries too, so what may wait is limited. Above this an
- * entry is refused at once and counted.
- */
+/** How long entries are saved in one go before other requests get a turn. */
+const AUTH_WORM_TURN_MS = 10;
+/** What may wait is limited. Above this an entry is refused at once and counted. */
 const AUTH_WORM_QUEUE_MAX_ENTRIES = 5_000;
 const AUTH_WORM_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
+/**
+ * Anyone can cause these entries, without a valid token. They may fill only part of the queue,
+ * and they wait behind sign-ins and account changes, so a flood cannot push those out.
+ */
+const ENTRIES_WITHOUT_VALID_TOKEN: ReadonlySet<AuthEvent["type"]> = new Set([
+  "API_KEY_INVALID",
+  "MCP_TOKEN_VALIDATION_FAILED",
+]);
+const SHARE_WITHOUT_VALID_TOKEN = 0.8;
 /** Under constant load the queue never empties, so lost entries are written down at least this often. */
 const AUTH_WORM_LOST_REPORT_MS = 60_000;
 
@@ -203,6 +211,7 @@ type AuthWormLimits = {
 
 type AuthWormJob = {
   readonly deadline: number;
+  readonly withoutValidToken: boolean;
   readonly bytes: number;
   /** Runs the work and hands over its result. Throws when the database refuses. */
   readonly run: () => void;
@@ -210,7 +219,7 @@ type AuthWormJob = {
   cancelled: boolean;
 };
 
-/** Lets the server handle other requests before the next entry. */
+/** Lets the server handle other requests. */
 const giveOthersATurn: Effect.Effect<void> = Effect.callback((resume) => {
   setImmediate(() => resume(Effect.void));
 });
@@ -287,20 +296,36 @@ function sqliteAuthWormBackend(
     if (!isSqliteBusy(cause)) throw cause;
   }
 
-  /** One use at a time, in the order they were asked for, so this process never competes with itself. */
+  /** One use at a time, so this process never competes with itself. Each list keeps its order. */
   const jobs: AuthWormJob[] = [];
+  const jobsWithoutValidToken: AuthWormJob[] = [];
   let queuedBytes = 0;
+  let queuedBytesWithoutValidToken = 0;
+  const queued = (): number => jobs.length + jobsWithoutValidToken.length;
+  const enqueue = (job: AuthWormJob): void => {
+    (job.withoutValidToken ? jobsWithoutValidToken : jobs).push(job);
+    queuedBytes += job.bytes;
+    if (job.withoutValidToken) queuedBytesWithoutValidToken += job.bytes;
+  };
+  const isFull = (bytes: number, withoutValidToken: boolean): boolean =>
+    queued() >= maxQueuedEntries ||
+    queuedBytes + bytes > maxQueuedBytes ||
+    (withoutValidToken &&
+      (jobsWithoutValidToken.length >= maxQueuedEntries * SHARE_WITHOUT_VALID_TOKEN ||
+        queuedBytesWithoutValidToken + bytes > maxQueuedBytes * SHARE_WITHOUT_VALID_TOKEN));
   let draining = false;
   /** Entries that were not saved since the last summary entry. */
   let lost: { count: number; queueFull: number; since: string; reportAt: number } | null = null;
 
-  const countLost = (queueFull: boolean): void => {
+  const countLost = (queueFull: boolean, askedAt: number): void => {
+    const since = new Date(askedAt).toISOString();
     lost ??= {
       count: 0,
       queueFull: 0,
-      since: new Date().toISOString(),
+      since,
       reportAt: Date.now() + AUTH_WORM_LOST_REPORT_MS,
     };
+    if (since < lost.since) lost.since = since;
     lost.count += 1;
     if (queueFull) lost.queueFull += 1;
   };
@@ -313,6 +338,7 @@ function sqliteAuthWormBackend(
     lost = null;
     return {
       deadline,
+      withoutValidToken: false,
       bytes: 0,
       cancelled: false,
       run: () => {
@@ -342,11 +368,13 @@ function sqliteAuthWormBackend(
 
   const drain = Effect.gen(function* () {
     summaryFailed = false;
+    let turnStartedAt = performance.now();
     while (true) {
-      if (jobs.length === 0 && lost && !summaryFailed) {
-        jobs.push(lostSummaryJob(Date.now() + waitLimitMs));
+      if (queued() === 0 && lost && !summaryFailed) {
+        enqueue(lostSummaryJob(Date.now() + waitLimitMs));
       }
-      const job = jobs[0];
+      const list = jobs.length > 0 ? jobs : jobsWithoutValidToken;
+      const job = list[0];
       if (!job) {
         draining = false;
         return;
@@ -363,32 +391,38 @@ function sqliteAuthWormBackend(
           } catch (cause) {
             if (isSqliteBusy(cause)) {
               yield* Effect.sleep(AUTH_WORM_BUSY_PAUSE);
+              turnStartedAt = performance.now();
               continue;
             }
             job.fail(cause);
           }
         }
       }
-      jobs.shift();
+      list.shift();
       queuedBytes -= job.bytes;
-      if (saved && lost && jobs[0] && Date.now() >= lost.reportAt) {
-        jobs.unshift(lostSummaryJob(jobs[0].deadline));
+      if (job.withoutValidToken) queuedBytesWithoutValidToken -= job.bytes;
+      if (saved && lost && queued() > 0 && Date.now() >= lost.reportAt) {
+        enqueue(lostSummaryJob(Date.now() + waitLimitMs));
       }
-      yield* giveOthersATurn;
+      if (performance.now() - turnStartedAt >= AUTH_WORM_TURN_MS) {
+        yield* giveOthersATurn;
+        turnStartedAt = performance.now();
+      }
     }
   });
 
   const use = <A>(
     reason: string,
     body: () => A,
-    options: { readonly entryBytes?: number } = {}
+    entry?: AuthEvent
   ): Effect.Effect<A, AuthWormError> =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        const isEntry = options.entryBytes !== undefined;
-        const bytes = options.entryBytes ?? 0;
-        if (isEntry && (jobs.length >= maxQueuedEntries || queuedBytes + bytes > maxQueuedBytes)) {
-          countLost(true);
+        const askedAt = Date.now();
+        const bytes = entry ? JSON.stringify(entry).length : 0;
+        const withoutValidToken = entry ? ENTRIES_WITHOUT_VALID_TOKEN.has(entry.type) : false;
+        if (entry && isFull(bytes, withoutValidToken)) {
+          countLost(true, askedAt);
           return yield* Effect.fail(
             new AuthWormError({ reason, cause: new Error("too many entries are waiting") })
           );
@@ -396,7 +430,8 @@ function sqliteAuthWormBackend(
         const done = yield* Deferred.make<A, AuthWormError>();
         const job: AuthWormJob = {
           // Counted from the request, so a long queue behind one lock fails together, not one by one.
-          deadline: Date.now() + waitLimitMs,
+          deadline: askedAt + waitLimitMs,
+          withoutValidToken,
           bytes,
           cancelled: false,
           run: () => {
@@ -404,12 +439,11 @@ function sqliteAuthWormBackend(
             Deferred.doneUnsafe(done, Effect.succeed(result));
           },
           fail: (cause) => {
-            if (isEntry) countLost(false);
+            if (entry) countLost(false, askedAt);
             Deferred.doneUnsafe(done, Effect.fail(new AuthWormError({ reason, cause })));
           },
         };
-        jobs.push(job);
-        queuedBytes += bytes;
+        enqueue(job);
         if (!draining) {
           draining = true;
           yield* Effect.forkDetach(drain);
@@ -490,8 +524,7 @@ function sqliteAuthWormBackend(
     });
 
   return AuthWormService.of({
-    append: (event) =>
-      use("append_failed", () => appendNow(event), { entryBytes: JSON.stringify(event).length }),
+    append: (event) => use("append_failed", () => appendNow(event), event),
     list: (limit = 100) => use("list_failed", () => (limit <= 0 ? [] : loadAll().slice(-limit))),
     verify: () => use("verify_failed", () => verifyAuthWormChain(loadAll())),
     reset: () =>

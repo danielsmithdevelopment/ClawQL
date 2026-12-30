@@ -23,7 +23,7 @@ function createMockPool(): pg.Pool {
     async query(sql: string, params: unknown[] = []) {
       const normalized = sql.replace(/\s+/g, " ").trim();
 
-      if (/^(BEGIN\b|COMMIT$|ROLLBACK$)/.test(normalized)) {
+      if (/^(BEGIN\b|COMMIT$|ROLLBACK$|SAVEPOINT )/.test(normalized)) {
         return { rows: [] };
       }
 

@@ -73,6 +73,25 @@ async function writeChainHead(
   );
 }
 
+/** With the table lock the second try succeeds. More are only needed for a user who may not take it. */
+const MAX_APPEND_ATTEMPTS = 20;
+
+/**
+ * Waits for inserts that are not committed yet and holds back new ones, also from writers that
+ * do not know the advisory lock. They hold no lock while they wait. This needs more than INSERT
+ * on the table. A user who may only read and add entries goes on without it.
+ */
+async function holdBackOtherInserts(client: pg.PoolClient): Promise<boolean> {
+  try {
+    await client.query("LOCK TABLE clawql_payments_audit IN SHARE ROW EXCLUSIVE MODE");
+    return true;
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== "42501") throw error;
+    await client.query("ROLLBACK TO SAVEPOINT before_entry");
+    return false;
+  }
+}
+
 function isTakenSequence(error: unknown): boolean {
   const { code, table } = (error ?? {}) as { code?: unknown; table?: unknown };
   return code === "23505" && table === "clawql_payments_audit";
@@ -105,24 +124,12 @@ export class PostgresPaymentAuditStore implements PaymentAuditStore {
     client.on("error", ignoreClosed);
     let failure: Error | undefined;
     try {
-      const rollback = () =>
-        client.query("ROLLBACK").catch((cause: Error) => {
-          failure = cause;
-        });
-      try {
-        return await this.appendInTransaction(client, entry);
-      } catch (error) {
-        await rollback();
-        // A server on an earlier version does not take the lock, so during an upgrade it can
-        // save the same number first. Nothing of ours was saved then.
-        if (failure || !isTakenSequence(error)) throw error;
-      }
-      try {
-        return await this.appendInTransaction(client, entry, { stopOtherInserts: true });
-      } catch (error) {
-        await rollback();
-        throw error;
-      }
+      return await this.appendInTransaction(client, entry);
+    } catch (error) {
+      await client.query("ROLLBACK").catch((cause: Error) => {
+        failure = cause;
+      });
+      throw error;
     } finally {
       client.off("error", ignoreClosed);
       // A connection that could not roll back is broken: close it, do not reuse it.
@@ -132,17 +139,41 @@ export class PostgresPaymentAuditStore implements PaymentAuditStore {
 
   private async appendInTransaction(
     client: pg.PoolClient,
-    entry: PaymentWormEntry,
-    options: { readonly stopOtherInserts?: boolean } = {}
+    entry: PaymentWormEntry
   ): Promise<PaymentWormRecord> {
     // READ COMMITTED so the head is read after the lock is held, not before.
     await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
     await lockPaymentsAuditTables(client);
-    if (options.stopOtherInserts) {
-      // Waits for inserts that are not committed yet and holds back new ones, also from
-      // writers that do not know the advisory lock. They hold no lock while they wait.
-      await client.query("LOCK TABLE clawql_payments_audit IN SHARE ROW EXCLUSIVE MODE");
+    await client.query("SAVEPOINT before_entry");
+    let othersHeldBack = false;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const record = await this.insertNext(client, entry);
+        await client.query("COMMIT");
+        return record;
+      } catch (error) {
+        // A server on an earlier version does not take the lock, so during an upgrade it can
+        // save the same number first. Nothing of ours was saved then.
+        if (!isTakenSequence(error) || othersHeldBack) throw error;
+        if (attempt >= MAX_APPEND_ATTEMPTS) {
+          throw new Error(
+            "Payments audit entry not saved: another server took the next number first, " +
+              `${attempt} times in a row. It probably runs an earlier version, which does not ` +
+              "take the lock. Stop that server. It cannot be held back from here, because this " +
+              "database user may not lock the table clawql_payments_audit.",
+            { cause: error }
+          );
+        }
+        await client.query("ROLLBACK TO SAVEPOINT before_entry");
+        if (attempt === 1) othersHeldBack = await holdBackOtherInserts(client);
+      }
     }
+  }
+
+  private async insertNext(
+    client: pg.PoolClient,
+    entry: PaymentWormEntry
+  ): Promise<PaymentWormRecord> {
     const head = await readChainHead(client);
     const record = sealPaymentWormRecord({
       entry: { ...entry, payload: inJsonbKeyOrder(entry.payload) },
@@ -158,7 +189,6 @@ export class PostgresPaymentAuditStore implements PaymentAuditStore {
       last_hash: record.hash,
       updated_at: new Date().toISOString(),
     });
-    await client.query("COMMIT");
     return record;
   }
 

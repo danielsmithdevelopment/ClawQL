@@ -272,12 +272,12 @@ describe("sign-in audit log while another process holds it", () => {
 
   it("refuses entries above the limit and says in the log how many are missing", async () => {
     const { env, saved, slowest } = await flood({ entries: 20_000, lockMs: 1_000 });
-    expect(saved).toBe(5_000);
+    expect(saved).toBe(4_000);
     expect(slowest).toBeLessThan(500);
     await vi.waitFor(async () =>
-      expect(await lostEntries(env)).toMatchObject([{ count: 15_000, queueFull: 15_000 }])
+      expect(await lostEntries(env)).toMatchObject([{ count: 16_000, queueFull: 16_000 }])
     );
-    expect(await withLog(env, (log) => log.verify())).toMatchObject({ ok: true, records: 5_002 });
+    expect(await withLog(env, (log) => log.verify())).toMatchObject({ ok: true, records: 4_002 });
   }, 90_000);
 
   it("does not try late entries again once the limit has passed", async () => {
@@ -296,16 +296,93 @@ describe("sign-in audit log while another process holds it", () => {
             yield* (yield* AuthWormService).append(event("after"));
           }).pipe(Effect.provide(layer))
         );
-        expect(await lostEntries(env)).toMatchObject([{ count: 20_000, queueFull: 15_000 }]);
+        expect(await lostEntries(env)).toMatchObject([{ count: 20_000, queueFull: 16_000 }]);
       },
       { timeout: 10_000, interval: 200 }
     );
   }, 60_000);
 
+  it("saves a sign-in during a flood, before the entries of the flood", async () => {
+    const { env, dbPath } = newHome();
+    await withLog(env, (log) => log.append(event("first")));
+    const layer = authWormLayerForPath(dbPath);
+    const append = (entry: AuthEvent) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          return yield* (yield* AuthWormService).append(entry);
+        }).pipe(Effect.provide(layer), Effect.result)
+      );
+    const { released } = await lockFromAnotherProcess(dbPath, 1_000);
+    const flood = Array.from({ length: 8_000 }, (_, i) => append(event(`bad-${i}`)));
+    const signIn = append({
+      type: "MCP_TOKEN_ISSUED",
+      clientId: "real",
+      grantType: "authorization_code",
+      scope: [],
+      expiresAt: "2026-12-30T01:00:00.000Z",
+      timestamp: "2026-12-30T00:00:00.000Z",
+    });
+    const saved = await signIn;
+    expect(Result.isSuccess(saved) && saved.success.seq).toBe(2);
+    expect((await Promise.all(flood)).filter(Result.isSuccess)).toHaveLength(4_000);
+    await released;
+  }, 60_000);
+
+  it("saves many entries in each turn, so that a flood without a lock loses none", async () => {
+    const { env, dbPath } = newHome();
+    await withLog(env, (log) => log.append(event("first")));
+    const layer = authWormLayerForPath(dbPath);
+    const working = { now: true };
+    // A server under load: every turn of the event loop has other work to do.
+    const otherWork = (async () => {
+      while (working.now) {
+        const until = performance.now() + 2;
+        while (performance.now() < until);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    })();
+    const results: Promise<Result.Result<unknown, unknown>>[] = [];
+    for (let second = 0; second < 30; second += 1) {
+      for (let i = 0; i < 200; i += 1) {
+        results.push(
+          Effect.runPromise(
+            Effect.gen(function* () {
+              return yield* (yield* AuthWormService).append(event(`bad-${second}-${i}`));
+            }).pipe(Effect.provide(layer), Effect.result)
+          )
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    const saved = (await Promise.all(results)).filter(Result.isSuccess);
+    working.now = false;
+    await otherWork;
+    expect(saved).toHaveLength(6_000);
+  }, 60_000);
+
+  it("dates the summary from the first lost request, not from when it was given up", async () => {
+    const { env, dbPath } = newHome();
+    await withLog(env, (log) => log.append(event("first")));
+    const layer = authWormLayerForPath(dbPath, { waitLimitMs: 1_000 });
+    const { released } = await lockFromAnotherProcess(dbPath, 1_500);
+    const askedAt = Date.now();
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        return yield* (yield* AuthWormService).append(event("late"));
+      }).pipe(Effect.provide(layer), Effect.result)
+    );
+    await released;
+    await vi.waitFor(async () => {
+      const [summary] = await lostEntries(env);
+      expect(summary).toBeDefined();
+      expect(Date.parse((summary as { since: string }).since) - askedAt).toBeLessThan(200);
+    });
+  }, 20_000);
+
   it("limits the waiting entries by size too", async () => {
     const { env, dbPath } = newHome();
     await withLog(env, (log) => log.append(event("first")));
-    const layer = authWormLayerForPath(dbPath, { maxQueuedBytes: 5_000 });
+    const layer = authWormLayerForPath(dbPath, { maxQueuedBytes: 6_000 });
     const { released } = await lockFromAnotherProcess(dbPath, 500);
     const results = await Promise.all(
       Array.from({ length: 10 }, () =>
