@@ -10,6 +10,7 @@ import {
   PageLoadingState,
 } from "@/components/managed/PageState";
 import { MarkdownMessage } from "@/components/managed/agent-chat/MarkdownMessage";
+import { BrandWordmark } from "@/components/BrandWordmark";
 
 type GuestMessage = {
   readonly id: string;
@@ -101,22 +102,8 @@ export function AgentChatGuestPage() {
         className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 px-4 py-10"
       >
         <div>
-          <img
-            src="/brand/clawql-wordmark-light.png"
-            srcSet="/brand/clawql-wordmark-light.png 1x, /brand/clawql-wordmark-light@2x.png 2x"
-            alt="Ontologiql"
-            width={426}
-            height={105}
-            className="managed-wordmark-light h-7 w-auto"
-          />
-          <img
-            src="/brand/clawql-wordmark-dark.png"
-            srcSet="/brand/clawql-wordmark-dark.png 1x, /brand/clawql-wordmark-dark@2x.png 2x"
-            alt="Ontologiql"
-            width={426}
-            height={105}
-            className="managed-wordmark-dark h-7 w-auto"
-          />
+          <BrandWordmark tone="light" alt="Ontologiql" className="managed-wordmark-light h-7 w-auto" />
+          <BrandWordmark tone="dark" alt="Ontologiql" className="managed-wordmark-dark h-7 w-auto" />
           <h1 className="mt-3 text-2xl font-semibold text-slate-900">Guest thread view</h1>
           <p className="mt-2 text-sm text-slate-600">
             Read-only governance view of a thread and its recorded decisions. This link cannot send,
