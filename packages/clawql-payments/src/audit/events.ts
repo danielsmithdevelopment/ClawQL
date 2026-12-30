@@ -1242,7 +1242,9 @@ export function buildCompensationCashoutSettledEntry(input: {
   operator: string;
   reason: string;
 }): PaymentWormEntry {
-  const details = [input.outcome === "paid" && input.payoutId, input.remark].filter(Boolean).join(", ");
+  const details = [input.outcome === "paid" && input.payoutId, input.remark]
+    .filter(Boolean)
+    .join(", ");
   return buildPaymentWormEntry({
     eventKind: "COMPENSATION_CASHOUT_SETTLED",
     summary: `Compensation cash-out ${input.actionId} settled as ${
