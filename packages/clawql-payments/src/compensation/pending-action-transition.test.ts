@@ -21,6 +21,23 @@ describe("transitionPendingAction", () => {
     });
   });
 
+  it("a started action can only finish or be given back", () => {
+    const next = (event: "Begin" | "Confirm" | "GiveBack" | "Expire") =>
+      transitionPendingActionSync("executing", { _tag: event });
+    expect(transitionPendingActionSync("pending", { _tag: "Begin" }).status).toBe("executing");
+    expect(next("Begin")).toEqual({ status: "executing", alreadyDone: true });
+    expect(next("Confirm")).toEqual({ status: "executed", alreadyDone: false });
+    expect(next("GiveBack")).toEqual({ status: "pending", alreadyDone: false });
+    expect(next("Expire")).toEqual({ status: "executing", alreadyDone: true });
+    expect(() => transitionPendingActionSync("executing", { _tag: "Cancel" })).toThrow();
+    for (const done of ["cancelled", "expired"] as const) {
+      expect(() => transitionPendingActionSync(done, { _tag: "Begin" })).toThrow();
+    }
+    for (const other of ["pending", "executed", "cancelled", "expired"] as const) {
+      expect(() => transitionPendingActionSync(other, { _tag: "GiveBack" })).toThrow();
+    }
+  });
+
   it("pending + Cancel → cancelled", () => {
     expect(transitionPendingActionSync("pending", { _tag: "Cancel" })).toEqual({
       status: "cancelled",

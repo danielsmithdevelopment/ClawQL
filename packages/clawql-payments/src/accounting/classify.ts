@@ -179,6 +179,12 @@ const KIND_MAP: Record<PaymentEventKind, Classified> = {
     taxTreatment: "non_taxable",
     counterpartyKind: "creator",
   },
+  PAYOUT_UNCONFIRMED: {
+    direction: "internal",
+    category: "other",
+    taxTreatment: "non_taxable",
+    counterpartyKind: "creator",
+  },
   RAMP_FUND_CREATED: {
     direction: "internal",
     category: "agent_spend",

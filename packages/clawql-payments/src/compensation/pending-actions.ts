@@ -27,6 +27,34 @@ export type CompensationPendingKind =
   /** Prepaid credit P2P transfer (CreditsService). */
   | "credits_transfer";
 
+/** What was sent to Stripe or to the chain. Saved before sending, so that a retry can look it up. */
+export type SentPayout = {
+  /** Stripe idempotency key and transfer group. */
+  readonly key: string;
+  readonly destination: "bank" | "usdc";
+  readonly account: string;
+  readonly amountCents: number;
+  readonly sentAt: string;
+  /** Tells two Stripe keys apart without storing them. "Not found" means nothing with another key. */
+  readonly stripeKeyId?: string;
+  readonly usdc?: {
+    readonly txHash: string;
+    readonly from: string;
+    readonly nonce: number;
+    readonly chainId: number;
+  };
+};
+
+export type PendingActionExecution = {
+  /** Grows only after an attempt that certainly moved no money. */
+  readonly attempt: number;
+  /** The process that is working on it. Another one may take over after `until`. */
+  readonly lease?: { readonly owner: string; readonly until: string };
+  readonly sent?: SentPayout;
+  /** The payout was refused and the agent's money is on its way back. It must not be sent again. */
+  readonly givingBack?: boolean;
+};
+
 export type PendingActionRecord = {
   readonly actionId: string;
   readonly confirmationCode: string;
@@ -44,6 +72,7 @@ export type PendingActionRecord = {
   readonly executedAt?: string;
   readonly cancelledAt?: string;
   readonly result?: Record<string, unknown>;
+  readonly execution?: PendingActionExecution;
 };
 
 function actionPath(actionId: string, env: NodeJS.ProcessEnv): string {
@@ -214,6 +243,25 @@ export async function savePendingAction(
   return Effect.runPromise(savePendingActionEffect(record, env));
 }
 
+/** Re-read, change and save one action under its lock. */
+export async function updatePendingAction(
+  actionId: string,
+  change: (record: PendingActionRecord) => PendingActionRecord,
+  env: NodeJS.ProcessEnv = process.env
+): Promise<PendingActionRecord> {
+  const updated = await updateJsonObject(
+    actionPath(actionId.trim(), env),
+    (current) => {
+      if (!current) throw new Error(`Unknown pending action: ${actionId}`);
+      return change(
+        materializeExpiry(current as unknown as PendingActionRecord)
+      ) as unknown as Record<string, unknown>;
+    },
+    env
+  );
+  return updated as unknown as PendingActionRecord;
+}
+
 /** Mark expired in-place when past TTL and still pending. */
 export function materializeExpiry(
   record: PendingActionRecord,
@@ -234,9 +282,10 @@ async function assertPendingCodeImpl(
 ): Promise<PendingActionRecord> {
   const loaded = await loadPendingAction(actionId, env);
   if (!loaded) throw new Error(`Unknown pending action: ${actionId}`);
-  const record = materializeExpiry(loaded);
+  let record = materializeExpiry(loaded);
   if (record.status === "expired" && loaded.status === "pending") {
-    await savePendingAction(record, env);
+    // Under the lock, because another process can have started it since it was read.
+    record = await updatePendingAction(actionId, (latest) => latest, env);
   }
   if (record.confirmationCode !== code.trim()) {
     throw new Error("Invalid confirmation code");
@@ -289,9 +338,9 @@ async function listPendingActionsImpl(
     const id = name.slice(0, -".json".length);
     const loaded = await loadPendingAction(id, env);
     if (!loaded) continue;
-    const record = materializeExpiry(loaded);
+    let record = materializeExpiry(loaded);
     if (record.status === "expired" && loaded.status === "pending") {
-      await savePendingAction(record, env);
+      record = await updatePendingAction(id, (latest) => latest, env);
     }
     if (filter?.agentId && record.agentId !== filter.agentId) continue;
     if (filter?.status && record.status !== filter.status) continue;
@@ -366,7 +415,9 @@ async function findRecruitDepositByKeyImpl(
     kindPrefix: "deposit",
   });
   // Prefer live pending; else most recent executed (blocks double-bounty).
-  const pending = [...matches].reverse().find((r) => r.status === "pending");
+  const pending = [...matches]
+    .reverse()
+    .find((r) => r.status === "pending" || r.status === "executing");
   if (pending) return pending;
   return [...matches].reverse().find((r) => r.status === "executed");
 }
@@ -447,6 +498,11 @@ export class PendingActionsService extends Context.Service<
       actionId: string
     ) => Effect.Effect<PendingActionRecord | undefined, PendingActionsError>;
     readonly save: (record: PendingActionRecord) => Effect.Effect<void, PendingActionsError>;
+    /** Changes the latest saved action under its lock. An error in `change` saves nothing. */
+    readonly update: (
+      actionId: string,
+      change: (record: PendingActionRecord) => PendingActionRecord
+    ) => Effect.Effect<PendingActionRecord, PendingActionsError>;
     readonly assertCode: (
       actionId: string,
       code: string
@@ -483,6 +539,8 @@ export function pendingActionsLiveLayer(
       load: (actionId) =>
         run("Failed to load pending action", () => loadPendingAction(actionId, env)),
       save: (record) => run("Failed to save pending action", () => savePendingAction(record, env)),
+      update: (actionId, change) =>
+        run("Failed to update pending action", () => updatePendingAction(actionId, change, env)),
       assertCode: (actionId, code) =>
         run("Failed to verify pending action code", () => assertPendingCode(actionId, code, env)),
       list: (filter) =>

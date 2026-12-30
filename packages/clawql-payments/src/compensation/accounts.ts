@@ -27,14 +27,19 @@ export type AgentAccount = {
 
 type AccountsFile = {
   agents: Record<string, AgentAccount>;
+  /** Changes that were already made: key → the action that made it. */
+  applied: Record<string, string>;
 };
 
 function parseAccountsFile(parsed: Record<string, unknown> | null, path: string): AccountsFile {
-  if (!parsed) return { agents: {} };
+  if (!parsed) return { agents: {}, applied: {} };
   if (!parsed.agents || typeof parsed.agents !== "object" || Array.isArray(parsed.agents)) {
     throw new Error(`corrupt agent accounts store (expected agents object): ${path}`);
   }
-  return { agents: { ...(parsed.agents as AccountsFile["agents"]) } };
+  return {
+    agents: { ...(parsed.agents as AccountsFile["agents"]) },
+    applied: { ...(parsed.applied as AccountsFile["applied"] | undefined) },
+  };
 }
 
 async function loadFile(env: NodeJS.ProcessEnv): Promise<AccountsFile> {
@@ -342,6 +347,54 @@ export async function debitAgentAccount(
   return Effect.runPromise(debitAgentAccountEffect(input, env));
 }
 
+/** The change was refused, so it is certain that nothing was changed. */
+export class AgentAccountRefusal extends Error {}
+
+/**
+ * Add to (or, with negative amounts, take from) an agent account once per key.
+ * The mark is saved together with the balance, so a crash cannot separate them.
+ */
+export async function changeAgentAccountOnce(
+  input: {
+    agentId: string;
+    /** In US dollars. Negative to take money out. */
+    creditsUsd?: number;
+    fundsUsd?: number;
+    tenantId?: string;
+    key: string;
+    actionId: string;
+  },
+  env: NodeJS.ProcessEnv = process.env
+): Promise<{ account: AgentAccount; alreadyApplied: boolean }> {
+  const id = input.agentId.trim();
+  const credits = input.creditsUsd ?? 0;
+  const funds = input.fundsUsd ?? 0;
+  return mutateAccountsFile(env, (file) => {
+    const prev = file.agents[id] ?? emptyAccount(id, input.tenantId);
+    const appliedBy = file.applied[input.key];
+    if (appliedBy === input.actionId) return { account: prev, alreadyApplied: true };
+    if (appliedBy) throw new AgentAccountRefusal(`Already done by action ${appliedBy}`);
+    if (prev.creditsUsd + credits < -1e-9) {
+      throw new AgentAccountRefusal(
+        `Insufficient credits: have ${prev.creditsUsd}, need ${-credits}`
+      );
+    }
+    if (prev.fundsUsd + funds < -1e-9) {
+      throw new AgentAccountRefusal(`Insufficient funds: have ${prev.fundsUsd}, need ${-funds}`);
+    }
+    const account: AgentAccount = {
+      ...prev,
+      creditsUsd: roundMoney(prev.creditsUsd + credits),
+      fundsUsd: roundMoney(prev.fundsUsd + funds),
+      tenantId: input.tenantId?.trim() || prev.tenantId,
+      updatedAt: new Date().toISOString(),
+    };
+    file.agents[id] = account;
+    file.applied[input.key] = input.actionId;
+    return { account, alreadyApplied: false };
+  });
+}
+
 function roundMoney(n: number): number {
   return Math.round(n * 100) / 100;
 }
@@ -378,6 +431,13 @@ export class CompensationAccountsService extends Context.Service<
     readonly debit: (
       input: DebitAgentAccountInput
     ) => Effect.Effect<AgentAccount, CompensationAccountsError>;
+    /** Changes the balance at most once per key. */
+    readonly changeOnce: (
+      input: Parameters<typeof changeAgentAccountOnce>[0]
+    ) => Effect.Effect<
+      { account: AgentAccount; alreadyApplied: boolean },
+      CompensationAccountsError
+    >;
   }
 >()("clawql/CompensationAccountsService") {}
 
@@ -408,6 +468,8 @@ export function compensationAccountsLiveLayer(
       credit: (input) =>
         run("Failed to credit agent account", () => creditAgentAccount(input, env)),
       debit: (input) => run("Failed to debit agent account", () => debitAgentAccount(input, env)),
+      changeOnce: (input) =>
+        run("Failed to change agent account", () => changeAgentAccountOnce(input, env)),
     })
   );
 }

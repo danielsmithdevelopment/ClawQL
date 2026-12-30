@@ -6,7 +6,10 @@
 
 import { Context, Effect, Layer } from "effect";
 import { Data } from "effect";
+import { createHash, randomUUID } from "node:crypto";
+import StripeSdk from "stripe";
 import type Stripe from "stripe";
+import type { SentPayout } from "../compensation/pending-actions.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
 import { TaxProfileError, TaxProfileService } from "../accounting/tax-profile.js";
 import {
@@ -14,9 +17,11 @@ import {
   buildPayoutFailedEntry,
   buildPayoutInitiatedEntry,
   buildPayoutPaidEntry,
+  buildPayoutUnconfirmedEntry,
 } from "../audit/events.js";
 import { StripeClientService, stripeTryPromise } from "../stripe/stripe-client-service.js";
 import { StripeApiError, StripeNotConfigured } from "../stripe/stripe-errors.js";
+import { STRIPE_IDEMPOTENCY_TTL_MS } from "../stripe/stripe-idempotency.js";
 import {
   isPayoutsDryRun,
   isPayoutsEnabled,
@@ -28,12 +33,61 @@ import {
   type CreatorPayoutPreference,
   type PayoutMethod,
 } from "./preferences.js";
-import { sendUsdcPayoutEffect } from "./usdc-send.js";
+import { findUsdcTransferEffect, sendUsdcPayoutEffect, usdcReceiptTimeoutMs } from "./usdc-send.js";
 
 export class PayoutError extends Data.TaggedError("PayoutError")<{
   readonly reason: string;
   readonly cause?: unknown;
+  /** Set when the payout was sent and may have gone through: what to look up. */
+  readonly unconfirmed?: string;
 }> {}
+
+type CreatePayoutInput = {
+  amountUsd: number;
+  destination?: PayoutMethod;
+  connectAccountId?: string;
+  usdcWallet?: string;
+  creatorId?: string;
+  tenantId?: string;
+  description?: string;
+  correlationId?: string;
+};
+
+export type FoundPayout =
+  | { readonly status: "paid"; readonly payout: PayoutResult }
+  | { readonly status: "not_paid" }
+  /** Stripe has no trace of it and still knows its key, so sending it again cannot pay twice. */
+  | { readonly status: "send_again" }
+  | { readonly status: "unknown"; readonly reason: string };
+
+const STRIPE_CALL = { timeout: 20_000, maxNetworkRetries: 2 } as const;
+/** One hour less than Stripe promises, because the clocks can differ. */
+const STRIPE_KEY_IS_SAFE_MS = STRIPE_IDEMPOTENCY_TTL_MS - 60 * 60 * 1000;
+
+/**
+ * Longest time that sending one payout can take. For Stripe: three requests of 20 seconds, and
+ * two pauses of up to a minute that Stripe can ask for.
+ */
+export function payoutMaxDurationMs(env: NodeJS.ProcessEnv = process.env): number {
+  return Math.max(3 * 60_000, usdcReceiptTimeoutMs(env) + 60_000);
+}
+
+/** Stripe answered and refused. After every other error the transfer may exist. */
+function stripeRefused(cause: unknown): boolean {
+  return (
+    cause instanceof StripeSdk.errors.StripeInvalidRequestError ||
+    cause instanceof StripeSdk.errors.StripeCardError ||
+    cause instanceof StripeSdk.errors.StripePermissionError ||
+    cause instanceof StripeSdk.errors.StripeAuthenticationError
+  );
+}
+
+function stripeKeyId(env: NodeJS.ProcessEnv): string {
+  return createHash("sha256")
+    .update(env.STRIPE_SECRET_KEY?.trim() ?? "")
+    .digest("hex")
+    .slice(0, 12);
+}
 
 export type ConnectAccountResult = {
   id: string;
@@ -81,16 +135,24 @@ export class PayoutService extends Context.Service<
       ConnectOnboardingLinkResult,
       PayoutError | StripeNotConfigured | StripeApiError
     >;
-    readonly createPayout: (input: {
-      amountUsd: number;
-      destination?: PayoutMethod;
-      connectAccountId?: string;
-      usdcWallet?: string;
-      creatorId?: string;
-      tenantId?: string;
-      description?: string;
-      correlationId?: string;
-    }) => Effect.Effect<PayoutResult, PayoutError | StripeNotConfigured | StripeApiError>;
+    readonly createPayout: (
+      input: CreatePayoutInput & {
+        /** Repeat a bank payout with the same value to be sure that it is paid once. */
+        idempotencyKey?: string;
+      }
+    ) => Effect.Effect<PayoutResult, PayoutError | StripeNotConfigured | StripeApiError>;
+    /**
+     * For callers with their own record. `beforeSend` must save the payout: it runs right before
+     * the money can move. An error without `unconfirmed` means that nothing was paid.
+     */
+    readonly sendRecordedPayout: (
+      input: CreatePayoutInput & {
+        key: string;
+        beforeSend: (sent: SentPayout) => Promise<void>;
+      }
+    ) => Effect.Effect<PayoutResult, PayoutError | StripeNotConfigured | StripeApiError>;
+    /** Finds out what happened to a payout that was sent. Never sends anything. */
+    readonly findPayout: (sent: SentPayout) => Effect.Effect<FoundPayout>;
     readonly setPreference: (input: {
       creatorId: string;
       method: PayoutMethod;
@@ -255,16 +317,13 @@ export function payoutLiveLayer(
           } satisfies ConnectOnboardingLinkResult;
         });
 
-      const createPayout = (input: {
-        amountUsd: number;
-        destination?: PayoutMethod;
-        connectAccountId?: string;
-        usdcWallet?: string;
-        creatorId?: string;
-        tenantId?: string;
-        description?: string;
-        correlationId?: string;
-      }) =>
+      const sendPayout = (
+        input: CreatePayoutInput & {
+          key: string;
+          beforeSend?: (sent: SentPayout) => Promise<void>;
+          bankOnly?: boolean;
+        }
+      ) =>
         Effect.gen(function* () {
           if (!isPayoutsEnabled(env)) {
             return yield* Effect.fail(
@@ -302,6 +361,11 @@ export function payoutLiveLayer(
           }
           destination = destination ?? "bank";
 
+          if (destination === "usdc" && input.bankOnly) {
+            return yield* Effect.fail(
+              new PayoutError({ reason: "An idempotency key only works for bank payouts" })
+            );
+          }
           if (destination === "bank" && !connectAccountId) {
             return yield* Effect.fail(
               new PayoutError({
@@ -363,14 +427,37 @@ export function payoutLiveLayer(
             const usdcEnv = isPayoutsDryRun(env)
               ? ({ ...env, CLAWQL_PAYOUTS_USDC_DRY_RUN: "1" } as NodeJS.ProcessEnv)
               : env;
+            let txHash = "";
             const sent = yield* sendUsdcPayoutEffect(
               {
                 to: usdcWallet!,
                 amountUsd: amountCents / 100,
                 correlationId: input.correlationId,
+                beforeSend: async (usdc) => {
+                  txHash = usdc.txHash;
+                  await input.beforeSend?.({
+                    key: input.key,
+                    destination: "usdc",
+                    account: usdcWallet!,
+                    amountCents,
+                    sentAt: new Date().toISOString(),
+                    usdc,
+                  });
+                },
               },
               usdcEnv
-            ).pipe(Effect.mapError((cause) => new PayoutError({ reason: cause.reason, cause })));
+            ).pipe(
+              Effect.catch((cause) =>
+                failPayout(
+                  { tenantId, correlationId: input.correlationId },
+                  new PayoutError({
+                    reason: cause.reason,
+                    cause,
+                    ...(cause.maybeSent ? { unconfirmed: `transaction ${txHash}` } : {}),
+                  })
+                )
+              )
+            );
             const id = sent.txHash;
             yield* audit
               .appendEntry(
@@ -412,66 +499,203 @@ export function payoutLiveLayer(
           }
 
           const stripe = yield* stripeClient.getClient();
-          try {
-            const transfer = yield* stripeTryPromise(
-              "transfers.create",
-              (): Promise<Stripe.Transfer> =>
-                stripe.transfers.create({
+          if (input.beforeSend) {
+            yield* Effect.tryPromise({
+              try: () =>
+                input.beforeSend!({
+                  key: input.key,
+                  destination: "bank",
+                  account: connectAccountId!,
+                  amountCents,
+                  sentAt: new Date().toISOString(),
+                  stripeKeyId: stripeKeyId(env),
+                }),
+              catch: (cause) =>
+                new PayoutError({ reason: "The payout could not be recorded", cause }),
+            });
+          }
+          const transfer = yield* Effect.tryPromise({
+            try: () =>
+              stripe.transfers.create(
+                {
                   amount: amountCents,
                   currency: "usd",
                   destination: connectAccountId!,
                   description: input.description?.trim() || "Ontologiql creator payout",
+                  // To find the transfer after Stripe has forgotten the idempotency key.
+                  transfer_group: input.key,
                   metadata: {
                     clawql_tenant: tenantId,
                     clawql_payout: "1",
                     ...(creatorId ? { clawql_creator: creatorId } : {}),
                   },
+                },
+                { ...STRIPE_CALL, idempotencyKey: input.key }
+              ),
+            catch: (cause) =>
+              new PayoutError({
+                reason: cause instanceof Error ? cause.message : "payout failed",
+                cause,
+                ...(stripeRefused(cause)
+                  ? {}
+                  : { unconfirmed: `transfer group ${input.key} in Stripe` }),
+              }),
+          }).pipe(
+            Effect.catch((error) =>
+              failPayout({ tenantId, correlationId: input.correlationId }, error)
+            )
+          );
+          // Live bank: INITIATED here; PAYOUT_PAID settles via Connect webhooks.
+          yield* audit
+            .appendEntry(
+              buildPayoutInitiatedEntry({
+                tenantId,
+                payoutId: transfer.id,
+                amountUsd: amountCents / 100,
+                destination: "bank",
+                dryRun: false,
+                correlationId: input.correlationId ?? transfer.id,
+                creatorId,
+              })
+            )
+            .pipe(Effect.catch(() => Effect.void));
+          return bankPayout(transfer);
+        });
+
+      const failPayout = (
+        about: { tenantId: string; correlationId?: string },
+        error: PayoutError
+      ) =>
+        audit
+          .appendEntry(
+            error.unconfirmed
+              ? buildPayoutUnconfirmedEntry({
+                  tenantId: about.tenantId,
+                  reference: error.unconfirmed,
+                  reason: error.reason,
+                  correlationId: about.correlationId,
                 })
-            );
-            // Live bank: INITIATED here; PAYOUT_PAID settles via Connect webhooks.
-            yield* audit
-              .appendEntry(
-                buildPayoutInitiatedEntry({
-                  tenantId,
-                  payoutId: transfer.id,
-                  amountUsd: amountCents / 100,
-                  destination: "bank",
-                  dryRun: false,
-                  correlationId: input.correlationId ?? transfer.id,
-                  creatorId,
+              : buildPayoutFailedEntry({
+                  tenantId: about.tenantId,
+                  reason: error.reason,
+                  correlationId: about.correlationId,
                 })
-              )
-              .pipe(Effect.catch(() => Effect.void));
+          )
+          .pipe(
+            Effect.catch(() => Effect.void),
+            Effect.andThen(Effect.fail(error))
+          );
+
+      const bankPayout = (transfer: Stripe.Transfer): PayoutResult => ({
+        id: transfer.id,
+        status: transfer.reversed ? "reversed" : "pending",
+        amountCents: transfer.amount,
+        destination: "bank",
+        connectAccountId:
+          typeof transfer.destination === "string"
+            ? transfer.destination
+            : transfer.destination?.id,
+        dryRun: false,
+        transferId: transfer.id,
+      });
+
+      const findBankPayout = (sent: SentPayout) =>
+        Effect.gen(function* () {
+          const stripe = yield* stripeClient.getClient();
+          // A list, not Stripe's search: search can be minutes behind.
+          const found = yield* stripeTryPromise("Stripe could not be asked", () =>
+            stripe.transfers.list({ transfer_group: sent.key, limit: 1 }, STRIPE_CALL)
+          );
+          const transfer = found.data[0];
+          if (transfer) return { status: "paid" as const, payout: bankPayout(transfer) };
+          if (sent.stripeKeyId !== stripeKeyId(env)) {
             return {
-              id: transfer.id,
-              status: transfer.reversed ? "reversed" : "pending",
-              amountCents,
-              destination: "bank",
-              connectAccountId,
-              dryRun: false,
-              transferId: transfer.id,
-            } satisfies PayoutResult;
-          } catch (cause) {
-            yield* audit
-              .appendEntry(
-                buildPayoutFailedEntry({
-                  tenantId,
-                  reason: cause instanceof Error ? cause.message : String(cause),
-                  correlationId: input.correlationId,
-                })
-              )
-              .pipe(Effect.catch(() => Effect.void));
-            return yield* Effect.fail(
-              cause instanceof PayoutError ||
-                cause instanceof StripeApiError ||
-                cause instanceof StripeNotConfigured
-                ? cause
-                : new PayoutError({
-                    reason: cause instanceof Error ? cause.message : "payout failed",
-                    cause,
-                  })
-            );
+              status: "unknown" as const,
+              reason: "Stripe has no trace of it, but it was sent with another Stripe key",
+            };
           }
+          const age = Date.now() - Date.parse(sent.sentAt);
+          return age < STRIPE_KEY_IS_SAFE_MS
+            ? { status: "send_again" as const }
+            : { status: "not_paid" as const };
+        });
+
+      const findUsdcPayout = (sent: SentPayout) =>
+        Effect.gen(function* () {
+          const usdc = sent.usdc!;
+          const status = yield* findUsdcTransferEffect(usdc, env);
+          if (status === "not_paid") return { status };
+          if (status === "unknown") {
+            return { status, reason: `transaction ${usdc.txHash} is not on the chain yet` };
+          }
+          return {
+            status,
+            payout: {
+              id: usdc.txHash,
+              status: "paid",
+              amountCents: sent.amountCents,
+              destination: "usdc" as const,
+              usdcWallet: sent.account,
+              dryRun: false,
+              txHash: usdc.txHash,
+            } satisfies PayoutResult,
+          };
+        });
+
+      const findPayout = (sent: SentPayout): Effect.Effect<FoundPayout> =>
+        Effect.suspend((): Effect.Effect<FoundPayout, { readonly reason?: string }> =>
+          sent.destination === "bank" ? findBankPayout(sent) : findUsdcPayout(sent)
+        ).pipe(
+          Effect.catch((cause) =>
+            Effect.succeed({ status: "unknown" as const, reason: cause.reason ?? "lookup failed" })
+          )
+        );
+
+      const createPayout = (input: CreatePayoutInput & { idempotencyKey?: string }) =>
+        Effect.gen(function* () {
+          const repeatKey = input.idempotencyKey?.trim();
+          const id = repeatKey || randomUUID();
+          const key = `clawql-payout:${id}`;
+          if (repeatKey && isPayoutsEnabled(env) && !isPayoutsDryRun(env)) {
+            // There is no record of an earlier try here, so ask Stripe first.
+            const found = yield* findPayout({
+              key,
+              destination: "bank",
+              account: "",
+              amountCents: 0,
+              sentAt: new Date().toISOString(),
+              stripeKeyId: stripeKeyId(env),
+            });
+            if (found.status === "unknown") {
+              return yield* Effect.fail(
+                new PayoutError({ reason: `Nothing was sent: ${found.reason}` })
+              );
+            }
+            if (found.status === "paid") {
+              if (found.payout.amountCents === Math.round(input.amountUsd * 100)) {
+                return found.payout;
+              }
+              return yield* Effect.fail(
+                new PayoutError({
+                  reason: `Nothing was sent: this idempotency key already paid $${(found.payout.amountCents / 100).toFixed(2)}`,
+                })
+              );
+            }
+          }
+          return yield* sendPayout({ ...input, key, bankOnly: Boolean(repeatKey) }).pipe(
+            Effect.mapError((error) =>
+              error instanceof PayoutError && error.unconfirmed
+                ? new PayoutError({
+                    ...error,
+                    reason:
+                      `${error.reason}. This payout may have gone through. Before you try again, look for ${error.unconfirmed}` +
+                      (error.unconfirmed.startsWith("transfer group")
+                        ? `, or repeat it with idempotency key ${id}, which cannot pay twice.`
+                        : "."),
+                  })
+                : error
+            )
+          );
         });
 
       const setPreference = (input: {
@@ -489,6 +713,8 @@ export function payoutLiveLayer(
         createConnectAccount,
         createOnboardingLink,
         createPayout,
+        sendRecordedPayout: sendPayout,
+        findPayout,
         setPreference,
         getPreference,
       });

@@ -84,6 +84,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 
 ### Fixed
 
+- **Agent compensation: a deposit or cash-out that was confirmed more than once could be paid more than once.** Each action now happens at most once, also after a crash or a lost answer from Stripe. When the outcome is unknown, the confirm stops and says what to look up. Bank payouts send a Stripe idempotency key, and `payout create` accepts `--idempotency-key`.
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).
 
 ### Added

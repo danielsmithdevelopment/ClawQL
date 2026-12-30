@@ -505,6 +505,7 @@ export async function runPaymentsPayoutCreateCmd(
   options: PaymentsCliOptions = {}
 ): Promise<number> {
   return runPaymentsPayoutCreate({
+    idempotencyKey: options.idempotencyKey,
     amountUsd: options.amount,
     destination: options.destination,
     accountId: options.accountId,

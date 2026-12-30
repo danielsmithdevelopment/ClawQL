@@ -58,6 +58,34 @@ describe("AdyenCheckoutService", () => {
     expect(session.amount.value).toBe(2900);
   });
 
+  it("sends the same idempotency key for the same payment reference", async () => {
+    process.env.CLAWQL_HOME = "/tmp/clawql-adyen-test";
+    process.env.CLAWQL_PAYMENTS_AUDIT_STORE = "memory";
+    process.env.CLAWQL_ADYEN_ENABLED = "1";
+    process.env.ADYEN_API_KEY = "AQEyhmfx...";
+    process.env.ADYEN_MERCHANT_ACCOUNT = "ClawQLCOM";
+    resetPaymentsEffectRuntimeForTests();
+    const keys: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      keys.push(new Headers(init.headers).get("idempotency-key"));
+      return new Response(JSON.stringify({ resultCode: "Authorised", pspReference: "PSP1" }));
+    });
+    const pay = (reference?: string) =>
+      runPaymentsEffect(
+        Effect.gen(function* () {
+          const adyen = yield* AdyenCheckoutService;
+          return yield* adyen.createPayment({ amountUsd: 29, reference, paymentMethod: {} });
+        })
+      );
+    await pay("ord_1");
+    await pay("ord_1");
+    await pay("ord_2");
+    await pay();
+    expect(keys.every((key) => /^[0-9a-f]{64}$/.test(key ?? ""))).toBe(true);
+    expect(keys[1]).toBe(keys[0]);
+    expect(new Set(keys).size).toBe(3);
+  });
+
   it("processes AUTHORISATION webhook with valid HMAC", async () => {
     const keyHex = "44782DEF547AAA06C910C43932B1EB0C71FC68D9D0C057550C48EC2ACF6BA056";
     process.env.CLAWQL_HOME = "/tmp/clawql-adyen-webhook";

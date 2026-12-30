@@ -6,10 +6,16 @@
  * agent later cash-outs via PayoutService (bank / USDC).
  */
 
-import { Context, Effect, Layer } from "effect";
+import { randomUUID } from "node:crypto";
+import { Context, Effect, Layer, Result } from "effect";
 import { Data } from "effect";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
-import { PayoutService, type PayoutResult } from "../payouts/payout-service.js";
+import {
+  PayoutError,
+  payoutMaxDurationMs,
+  PayoutService,
+  type PayoutResult,
+} from "../payouts/payout-service.js";
 import type { PayoutMethod } from "../payouts/preferences.js";
 import {
   buildCompensationCancelledEntry,
@@ -25,25 +31,32 @@ import {
   isCompensationDirectAllowed,
   isCompensationEnabled,
 } from "./config.js";
-import { CompensationAccountsService, type AgentAccount } from "./accounts.js";
+import { AgentAccountRefusal, CompensationAccountsService, type AgentAccount } from "./accounts.js";
 import { COMPENSATION_CASHOUT_STAGE_TOOL, COMPENSATION_DEPOSIT_STAGE_TOOL } from "./high-impact.js";
 import {
   PendingActionsService,
   buildApprovalUrl,
   buildCancelUrl,
   buildConfirmUrl,
+  type PendingActionExecution,
   type PendingActionRecord,
+  type SentPayout,
 } from "./pending-actions.js";
 import {
-  PendingActionIllegalTransition,
   transitionPendingAction,
+  transitionPendingActionSync,
 } from "./pending-action-transition.js";
 import type { StageRecruitCompensationMeta } from "./staging-types.js";
 
 export class CompensationError extends Data.TaggedError("CompensationError")<{
   readonly reason: string;
   readonly cause?: unknown;
+  /** The payout may have been made. Nothing was given back and nothing was sent again. */
+  readonly outcomeUnknown?: boolean;
 }> {}
+
+/** A second confirm waits this long for the first one, so that both get the same answer. */
+const WAIT_FOR_OTHER_CONFIRM_MS = 30_000;
 
 export type CompensationReason = "sgdop_recruit" | "diversity_dividend" | "task_bounty" | "manual";
 
@@ -267,7 +280,7 @@ export function agentCompensationLiveLayer(
                 reason,
               })
               .pipe(Effect.mapError(toCompensationError));
-            if (existing?.status === "pending") {
+            if (existing?.status === "pending" || existing?.status === "executing") {
               const prevAmount = Number(existing.args.amountUsd);
               const prevAsset = String(existing.args.asset ?? "credits");
               if (Math.abs(prevAmount - input.amountUsd) > 1e-9 || prevAsset !== input.asset) {
@@ -415,7 +428,7 @@ export function agentCompensationLiveLayer(
           if (record.status === "expired") {
             return yield* Effect.fail(new CompensationError({ reason: "Action expired" }));
           }
-          if (record.status === "pending") {
+          if (record.status === "pending" || record.status === "executing") {
             return {
               actionId: record.actionId,
               status: record.status,
@@ -453,35 +466,53 @@ export function agentCompensationLiveLayer(
           } satisfies ApproveView;
         });
 
+      /** One bounty per recruitment, whichever action or direct deposit pays it. */
+      const depositKey = (actionId: string, args: Record<string, unknown>, agentId: string) =>
+        typeof args.recruitmentId === "string" && args.recruitmentId
+          ? `recruit:${args.recruitmentId}:${agentId.trim()}:${String(args.reason ?? "manual")}`
+          : `deposit:${actionId}`;
+
+      const update = (
+        actionId: string,
+        change: (record: PendingActionRecord) => PendingActionRecord
+      ) => pending.update(actionId, change).pipe(Effect.mapError(toCompensationError));
+
       const executeDeposit = (record: PendingActionRecord) =>
         Effect.gen(function* () {
           const amountUsd = Number(record.args.amountUsd);
           const asset = record.args.asset === "funds" ? "funds" : "credits";
-          const balance = yield* accounts
-            .credit({
+          const { account: balance, alreadyApplied } = yield* accounts
+            .changeOnce({
               agentId: record.agentId,
               creditsUsd: asset === "credits" ? amountUsd : 0,
               fundsUsd: asset === "funds" ? amountUsd : 0,
               tenantId: record.tenantId,
+              key: depositKey(record.actionId, record.args, record.agentId),
+              actionId: record.actionId,
             })
-            .pipe(Effect.mapError(toCompensationError));
-          const reason = String(record.args.reason ?? "manual");
-          const recruitmentId =
-            typeof record.args.recruitmentId === "string" ? record.args.recruitmentId : undefined;
-          yield* audit
-            .appendEntry(
-              buildCompensationDepositConfirmedEntry({
-                tenantId: record.tenantId,
-                actionId: record.actionId,
-                agentId: record.agentId,
-                amountUsd,
-                asset,
-                reason,
-                recruitmentId,
-                correlationId: record.correlationId,
-              })
-            )
-            .pipe(Effect.catch(() => Effect.void));
+            .pipe(
+              Effect.mapError(toCompensationError),
+              Effect.tapError((error) => giveBackIfRefused(record.actionId, error))
+            );
+          if (!alreadyApplied) {
+            yield* audit
+              .appendEntry(
+                buildCompensationDepositConfirmedEntry({
+                  tenantId: record.tenantId,
+                  actionId: record.actionId,
+                  agentId: record.agentId,
+                  amountUsd,
+                  asset,
+                  reason: String(record.args.reason ?? "manual"),
+                  recruitmentId:
+                    typeof record.args.recruitmentId === "string"
+                      ? record.args.recruitmentId
+                      : undefined,
+                  correlationId: record.correlationId,
+                })
+              )
+              .pipe(Effect.catch(() => Effect.void));
+          }
           return {
             agentId: record.agentId,
             kind: asset === "funds" ? ("deposit_funds" as const) : ("deposit_credits" as const),
@@ -491,187 +522,270 @@ export function agentCompensationLiveLayer(
           } satisfies DepositResult;
         });
 
-      const executeCashout = (record: PendingActionRecord) =>
+      const giveBack = (record: PendingActionRecord): PendingActionRecord =>
+        record.status === "executing"
+          ? {
+              ...record,
+              status: transitionPendingActionSync(record.status, { _tag: "GiveBack" }).status,
+              execution: { attempt: record.execution?.attempt ?? 1 },
+            }
+          : record;
+
+      /** After any other error the balance may have changed. The key makes a second try safe. */
+      const giveBackIfRefused = (actionId: string, error: CompensationError) =>
+        error.cause instanceof AgentAccountRefusal
+          ? Effect.asVoid(update(actionId, giveBack))
+          : Effect.void;
+
+      /**
+       * Pays one cash-out. The caller holds the lease, so no other process does this now.
+       * Every step is saved before the next one, so it can stop anywhere and go on later.
+       */
+      const executeCashout = (record: PendingActionRecord, owner: string) =>
         Effect.gen(function* () {
+          const actionId = record.actionId;
+          const execution = record.execution!;
           const amountUsd = Number(record.args.amountUsd);
           const source = record.args.source === "funds" ? "funds" : "credits";
           const destination = (
             record.args.destination === "usdc" ? "usdc" : "bank"
           ) as PayoutMethod;
           const rate = compensationCreditUsdRate(env);
-          const payoutAmount =
-            source === "credits" ? Math.round(amountUsd * rate * 100) / 100 : amountUsd;
-
-          yield* accounts
-            .debit({
-              agentId: record.agentId,
-              creditsUsd: source === "credits" ? amountUsd : 0,
-              fundsUsd: source === "funds" ? amountUsd : 0,
-            })
-            .pipe(Effect.mapError(toCompensationError));
-
-          const payout = yield* payouts
-            .createPayout({
-              amountUsd: payoutAmount,
-              destination,
-              connectAccountId:
-                typeof record.args.connectAccountId === "string"
-                  ? record.args.connectAccountId
-                  : undefined,
-              usdcWallet:
-                typeof record.args.usdcWallet === "string" ? record.args.usdcWallet : undefined,
-              creatorId: record.agentId,
-              tenantId: record.tenantId,
-              description: `Ontologiql agent compensation cash-out (${source})`,
-              correlationId: record.correlationId ?? record.actionId,
-            })
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new CompensationError({
-                    reason:
-                      cause && typeof cause === "object" && "reason" in cause
-                        ? String((cause as { reason: unknown }).reason)
-                        : "payout failed",
-                    cause,
-                  })
-              ),
-              Effect.catch((err) =>
-                Effect.gen(function* () {
-                  // Debit already applied — restore ledger so failed cash-out is not a silent loss.
-                  yield* accounts
-                    .credit({
-                      agentId: record.agentId,
-                      creditsUsd: source === "credits" ? amountUsd : 0,
-                      fundsUsd: source === "funds" ? amountUsd : 0,
-                      tenantId: record.tenantId,
-                    })
-                    .pipe(Effect.catch(() => Effect.void));
-                  return yield* Effect.fail(err);
-                })
-              )
+          // The rate can have changed since it was sent. The amount of one payout must not.
+          const payoutAmount = execution.sent
+            ? execution.sent.amountCents / 100
+            : source === "credits"
+              ? Math.round(amountUsd * rate * 100) / 100
+              : amountUsd;
+          const key = `clawql-agent-cashout:${actionId}:${execution.attempt}`;
+          const change = (step: "take" | "return") =>
+            accounts
+              .changeOnce({
+                agentId: record.agentId,
+                [source === "credits" ? "creditsUsd" : "fundsUsd"]:
+                  step === "take" ? -amountUsd : amountUsd,
+                tenantId: record.tenantId,
+                key: `${key}:${step}`,
+                actionId,
+              })
+              .pipe(Effect.mapError(toCompensationError));
+          const save = (next: Partial<PendingActionExecution>) =>
+            update(actionId, (latest) => {
+              if (latest.execution?.lease?.owner !== owner) {
+                throw new Error("Another process has taken over this cash-out");
+              }
+              return { ...latest, execution: { ...latest.execution, ...next } };
+            });
+          /** Only after it is certain that nothing was paid. */
+          const returnMoney = (reason: string) =>
+            Effect.gen(function* () {
+              yield* save({ givingBack: true });
+              yield* change("return");
+              yield* update(actionId, giveBack);
+              return yield* Effect.fail(new CompensationError({ reason }));
+            });
+          const stop = (reason: string, sent: SentPayout) =>
+            Effect.fail(
+              new CompensationError({
+                reason:
+                  `The outcome of this cash-out is unknown: ${reason}. It was not sent again. ` +
+                  `Confirm it again later to check, or look for ${
+                    sent.usdc
+                      ? `transaction ${sent.usdc.txHash}`
+                      : `transfer group ${sent.key} in Stripe`
+                  }.`,
+                outcomeUnknown: true,
+              })
             );
 
-          const balance = yield* accounts.get(record.agentId).pipe(
-            Effect.mapError(toCompensationError),
-            Effect.map((a) => a!)
-          );
+          if (execution.givingBack) return yield* returnMoney("The payout was refused");
 
-          yield* audit
-            .appendEntry(
-              buildCompensationCashoutCompletedEntry({
-                tenantId: record.tenantId,
-                actionId: record.actionId,
-                agentId: record.agentId,
+          let payout: PayoutResult | undefined;
+          if (execution.sent) {
+            const found = yield* payouts.findPayout(execution.sent);
+            if (found.status === "unknown") return yield* stop(found.reason, execution.sent);
+            if (found.status === "not_paid") {
+              return yield* returnMoney(
+                "This cash-out was never paid. The money is back in the agent's account"
+              );
+            }
+            if (found.status === "paid") payout = found.payout;
+          }
+          if (!payout) {
+            let sent = execution.sent;
+            yield* change("take").pipe(
+              Effect.tapError((error) => giveBackIfRefused(actionId, error))
+            );
+            payout = yield* payouts
+              .sendRecordedPayout({
                 amountUsd: payoutAmount,
-                payoutId: payout.id,
-                destination,
-                source,
-                correlationId: record.correlationId ?? record.actionId,
+                destination: sent?.destination ?? destination,
+                connectAccountId:
+                  sent?.account ??
+                  (typeof record.args.connectAccountId === "string"
+                    ? record.args.connectAccountId
+                    : undefined),
+                usdcWallet:
+                  typeof record.args.usdcWallet === "string" ? record.args.usdcWallet : undefined,
+                creatorId: record.agentId,
+                tenantId: record.tenantId,
+                description: `Ontologiql agent compensation cash-out (${source})`,
+                correlationId: record.correlationId ?? actionId,
+                key,
+                beforeSend: async (next) => {
+                  // Keep the first time: Stripe counts its key from then.
+                  sent = { ...next, sentAt: sent?.sentAt ?? next.sentAt };
+                  await Effect.runPromise(save({ sent }));
+                },
               })
-            )
-            .pipe(Effect.catch(() => Effect.void));
+              .pipe(
+                Effect.catch((cause) => {
+                  const reason = cause.reason ?? "payout failed";
+                  return cause instanceof PayoutError && cause.unconfirmed && sent
+                    ? stop(reason, sent)
+                    : returnMoney(reason);
+                })
+              );
+          }
 
+          const account = yield* accounts
+            .get(record.agentId)
+            .pipe(Effect.mapError(toCompensationError));
           return {
             agentId: record.agentId,
             amountUsd: payoutAmount,
             source,
             payout,
-            balance,
-            actionId: record.actionId,
+            balance: account!,
+            actionId,
           } satisfies CashoutResult;
+        });
+
+      const auditFailure = (record: PendingActionRecord, error: CompensationError) => {
+        const amountUsd = Number(record.args.amountUsd);
+        const about = {
+          tenantId: record.tenantId,
+          actionId: record.actionId,
+          agentId: record.agentId,
+          amountUsd: Number.isFinite(amountUsd) ? amountUsd : undefined,
+          failureReason: error.reason,
+          recruitmentId:
+            typeof record.args.recruitmentId === "string" ? record.args.recruitmentId : undefined,
+          correlationId: record.correlationId,
+        };
+        return audit
+          .appendEntry(
+            record.kind === "cashout"
+              ? buildCompensationCashoutFailedEntry({
+                  ...about,
+                  destination:
+                    typeof record.args.destination === "string"
+                      ? record.args.destination
+                      : undefined,
+                })
+              : buildCompensationDepositFailedEntry({
+                  ...about,
+                  reason: typeof record.args.reason === "string" ? record.args.reason : undefined,
+                })
+          )
+          .pipe(Effect.catch(() => Effect.void));
+      };
+
+      const leaseMs = (record: PendingActionRecord) =>
+        record.kind === "cashout" ? payoutMaxDurationMs(env) + 60_000 : 15_000;
+      const leaseIsLive = (record: PendingActionRecord) =>
+        Date.parse(record.execution?.lease?.until ?? "") > Date.now();
+
+      /** Saves that this process starts the action. The saved record is what stops a second one. */
+      const begin = (actionId: string, owner: string) =>
+        update(actionId, (latest) => {
+          const next = Effect.runSync(
+            Effect.result(transitionPendingAction(latest.status, { _tag: "Begin" }))
+          );
+          if (Result.isFailure(next)) {
+            throw new Error(
+              latest.status === "cancelled" ? "Action already cancelled" : "Action expired"
+            );
+          }
+          if (latest.status === "executed" || leaseIsLive(latest)) return latest;
+          const fresh = latest.status === "pending";
+          const execution = fresh
+            ? { attempt: (latest.execution?.attempt ?? 0) + 1 }
+            : latest.execution!;
+          const lease = { owner, until: new Date(Date.now() + leaseMs(latest)).toISOString() };
+          return { ...latest, status: next.success.status, execution: { ...execution, lease } };
         });
 
       const confirm = (input: { actionId: string; code: string }) =>
         Effect.gen(function* () {
-          ensureEnabled();
-          const record = yield* pending
+          yield* ensureEnabledEff;
+          yield* pending
             .assertCode(input.actionId, input.code)
             .pipe(Effect.mapError(toCompensationError));
-          const confirmTransition = yield* transitionPendingAction(record.status, {
-            _tag: "Confirm",
-          }).pipe(
-            Effect.mapError((err) => {
-              if (err instanceof PendingActionIllegalTransition) {
-                if (err.from === "cancelled") {
-                  return new CompensationError({ reason: "Action already cancelled" });
-                }
-                if (err.from === "expired") {
-                  return new CompensationError({ reason: "Action expired" });
-                }
-                return new CompensationError({
-                  reason: `Action not pending (${err.from})`,
-                });
-              }
-              return new CompensationError({ reason: String(err) });
-            })
-          );
-          if (confirmTransition.alreadyDone && record.result) {
-            return record.result as unknown as DepositResult | CashoutResult;
+          const owner = randomUUID();
+          let record = yield* begin(input.actionId, owner);
+          for (
+            const end = Date.now() + WAIT_FOR_OTHER_CONFIRM_MS;
+            record.status === "executing" && record.execution?.lease?.owner !== owner;
+            record = yield* begin(input.actionId, owner)
+          ) {
+            if (Date.now() > end) {
+              return yield* Effect.fail(
+                new CompensationError({
+                  reason: "This action is being confirmed right now. Try again in a few minutes.",
+                })
+              );
+            }
+            yield* Effect.sleep(300);
           }
-          if (confirmTransition.alreadyDone) {
+          if (record.status === "executed") {
+            if (record.result) return record.result as unknown as DepositResult | CashoutResult;
             return yield* Effect.fail(new CompensationError({ reason: "Action already executed" }));
           }
 
-          const runExecute =
-            record.kind === "cashout" ? executeCashout(record) : executeDeposit(record);
-          const emitFailure = (err: CompensationError) =>
-            Effect.gen(function* () {
-              const amountUsd = Number(record.args.amountUsd);
-              const recruitmentId =
-                typeof record.args.recruitmentId === "string"
-                  ? record.args.recruitmentId
-                  : undefined;
-              if (record.kind === "cashout") {
-                yield* audit
-                  .appendEntry(
-                    buildCompensationCashoutFailedEntry({
-                      tenantId: record.tenantId,
-                      actionId: record.actionId,
-                      agentId: record.agentId,
-                      amountUsd: Number.isFinite(amountUsd) ? amountUsd : undefined,
-                      failureReason: err.reason,
-                      destination:
-                        typeof record.args.destination === "string"
-                          ? record.args.destination
-                          : undefined,
-                      recruitmentId,
-                      correlationId: record.correlationId,
-                    })
-                  )
-                  .pipe(Effect.catch(() => Effect.void));
-              } else {
-                yield* audit
-                  .appendEntry(
-                    buildCompensationDepositFailedEntry({
-                      tenantId: record.tenantId,
-                      actionId: record.actionId,
-                      agentId: record.agentId,
-                      amountUsd: Number.isFinite(amountUsd) ? amountUsd : undefined,
-                      failureReason: err.reason,
-                      reason:
-                        typeof record.args.reason === "string" ? record.args.reason : undefined,
-                      recruitmentId,
-                      correlationId: record.correlationId,
-                    })
-                  )
-                  .pipe(Effect.catch(() => Effect.void));
-              }
-              return yield* Effect.fail(err);
-            });
-
-          const executed: DepositResult | CashoutResult = yield* (
-            runExecute as Effect.Effect<DepositResult | CashoutResult, CompensationError>
-          ).pipe(Effect.catch((err) => emitFailure(err)));
-
-          const updated: PendingActionRecord = {
-            ...record,
-            status: confirmTransition.status,
-            executedAt: new Date().toISOString(),
-            result: executed as unknown as Record<string, unknown>,
-          };
-          yield* pending.save(updated).pipe(Effect.mapError(toCompensationError));
-          return executed;
+          const run: Effect.Effect<DepositResult | CashoutResult, CompensationError> =
+            record.kind === "cashout" ? executeCashout(record, owner) : executeDeposit(record);
+          const executed = yield* run.pipe(
+            Effect.tapError((error) =>
+              Effect.gen(function* () {
+                if (!error.outcomeUnknown) yield* auditFailure(record, error);
+                // Free it, so that the next confirm can go on at once.
+                yield* update(record.actionId, (latest) =>
+                  latest.execution?.lease?.owner === owner
+                    ? { ...latest, execution: { ...latest.execution, lease: undefined } }
+                    : latest
+                );
+              })
+            )
+          );
+          const saved = yield* update(record.actionId, (latest) =>
+            latest.status === "executed"
+              ? latest
+              : {
+                  ...latest,
+                  status: transitionPendingActionSync(latest.status, { _tag: "Confirm" }).status,
+                  executedAt: new Date().toISOString(),
+                  result: executed as unknown as Record<string, unknown>,
+                  execution: { ...latest.execution!, lease: undefined },
+                }
+          );
+          if ("payout" in executed) {
+            yield* audit
+              .appendEntry(
+                buildCompensationCashoutCompletedEntry({
+                  tenantId: record.tenantId,
+                  actionId: record.actionId,
+                  agentId: record.agentId,
+                  amountUsd: executed.amountUsd,
+                  payoutId: executed.payout.id,
+                  destination: executed.payout.destination,
+                  source: executed.source,
+                  correlationId: record.correlationId ?? record.actionId,
+                })
+              )
+              .pipe(Effect.catch(() => Effect.void));
+          }
+          return saved.result as unknown as DepositResult | CashoutResult;
         });
 
       const cancel = (input: { actionId: string; code: string }) =>
@@ -680,33 +794,26 @@ export function agentCompensationLiveLayer(
           const record = yield* pending
             .assertCode(input.actionId, input.code)
             .pipe(Effect.mapError(toCompensationError));
-          const cancelTransition = yield* transitionPendingAction(record.status, {
-            _tag: "Cancel",
-          }).pipe(
-            Effect.mapError((err) => {
-              if (err instanceof PendingActionIllegalTransition) {
-                if (err.from === "executed") {
-                  return new CompensationError({ reason: "Action already executed" });
-                }
-                if (err.from === "expired") {
-                  return new CompensationError({ reason: "Action expired" });
-                }
-                return new CompensationError({
-                  reason: `Action cannot be cancelled (${err.from})`,
-                });
-              }
-              return new CompensationError({ reason: String(err) });
-            })
-          );
-          if (cancelTransition.alreadyDone) {
+          if (record.status === "cancelled") {
             return { actionId: record.actionId, status: "cancelled" as const };
           }
-          const updated: PendingActionRecord = {
-            ...record,
-            status: cancelTransition.status,
-            cancelledAt: new Date().toISOString(),
-          };
-          yield* pending.save(updated).pipe(Effect.mapError(toCompensationError));
+          yield* update(record.actionId, (latest) => {
+            const next = Effect.runSync(
+              Effect.result(transitionPendingAction(latest.status, { _tag: "Cancel" }))
+            );
+            if (Result.isFailure(next)) {
+              throw new Error(
+                latest.status === "executing"
+                  ? "Action cannot be cancelled: it has been started"
+                  : `Action ${latest.status === "executed" ? "already executed" : "expired"}`
+              );
+            }
+            return {
+              ...latest,
+              status: next.success.status,
+              cancelledAt: latest.cancelledAt ?? new Date().toISOString(),
+            };
+          });
           yield* audit
             .appendEntry(
               buildCompensationCancelledEntry({
@@ -729,12 +836,14 @@ export function agentCompensationLiveLayer(
         Effect.gen(function* () {
           yield* ensureEnabledEff;
           return yield* pending
-            .list({
-              agentId: input?.agentId,
-              recruitmentId: input?.recruitmentId,
-              status: "pending",
-            })
-            .pipe(Effect.mapError(toCompensationError));
+            .list({ agentId: input?.agentId, recruitmentId: input?.recruitmentId })
+            .pipe(
+              Effect.mapError(toCompensationError),
+              // A started action can still need a second confirm to find out what happened.
+              Effect.map((all) =>
+                all.filter((one) => one.status === "pending" || one.status === "executing")
+              )
+            );
         });
 
       const depositDirect = (input: {
@@ -759,23 +868,28 @@ export function agentCompensationLiveLayer(
           if (!Number.isFinite(input.amountUsd) || input.amountUsd <= 0) {
             return yield* Effect.fail(new CompensationError({ reason: "amountUsd must be > 0" }));
           }
-          const balance = yield* accounts
-            .credit({
+          const actionId = `direct_${randomUUID()}`;
+          const reason = input.reason ?? "manual";
+          const recruitmentId = input.recruitmentId?.trim();
+          const { account: balance } = yield* accounts
+            .changeOnce({
               agentId: input.agentId,
               creditsUsd: input.asset === "credits" ? input.amountUsd : 0,
               fundsUsd: input.asset === "funds" ? input.amountUsd : 0,
               tenantId: input.tenantId,
+              key: depositKey(actionId, { recruitmentId, reason }, input.agentId),
+              actionId,
             })
             .pipe(Effect.mapError(toCompensationError));
           yield* audit
             .appendEntry(
               buildCompensationDepositConfirmedEntry({
                 tenantId: input.tenantId?.trim() || "default",
-                actionId: `direct_${Date.now().toString(36)}`,
+                actionId,
                 agentId: input.agentId.trim(),
                 amountUsd: input.amountUsd,
                 asset: input.asset,
-                reason: input.reason ?? "manual",
+                reason,
                 recruitmentId: input.recruitmentId,
                 correlationId: input.correlationId ?? input.recruitmentId,
               })

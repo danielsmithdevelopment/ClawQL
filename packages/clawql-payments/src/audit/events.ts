@@ -33,6 +33,7 @@ export type PaymentEventKind =
   | "PAYOUT_INITIATED"
   | "PAYOUT_PAID"
   | "PAYOUT_FAILED"
+  | "PAYOUT_UNCONFIRMED"
   | "RAMP_FUND_CREATED"
   | "RAMP_VIRTUAL_CARD_ISSUED"
   | "RAMP_AGENT_CARD_ISSUED"
@@ -676,6 +677,26 @@ export function buildPayoutFailedEntry(input: {
       provider: "payouts",
       tenant_id: input.tenantId,
       resource: input.payoutId,
+    },
+  });
+}
+
+/** The payout was sent, but nobody could tell whether it went through. */
+export function buildPayoutUnconfirmedEntry(input: {
+  tenantId: string;
+  /** Stripe transfer group or transaction hash to look up. */
+  reference: string;
+  reason: string;
+  correlationId?: string;
+}): PaymentWormEntry {
+  return buildPaymentWormEntry({
+    eventKind: "PAYOUT_UNCONFIRMED",
+    summary: `Payout ${input.reference} has an unknown outcome: ${input.reason}`,
+    correlationId: input.correlationId,
+    payload: {
+      provider: "payouts",
+      tenant_id: input.tenantId,
+      resource: input.reference,
     },
   });
 }

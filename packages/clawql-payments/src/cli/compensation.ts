@@ -157,6 +157,8 @@ export async function runPaymentsCompensationCashout(
     })
   );
   if (options.confirm) {
+    // Needed to confirm again when the outcome is unknown.
+    console.error(`action_id: ${staged.actionId}\ncode:      ${staged.confirmationCode}`);
     const result = await runPaymentsEffect(
       Effect.gen(function* () {
         const comp = yield* AgentCompensationService;

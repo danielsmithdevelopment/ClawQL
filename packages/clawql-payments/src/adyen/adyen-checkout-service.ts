@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Context, Effect, Layer } from "effect";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
 import {
@@ -121,7 +122,8 @@ export function adyenCheckoutLiveLayer(
 
       const adyenFetch = async (
         path: string,
-        body: Record<string, unknown>
+        body: Record<string, unknown>,
+        idempotencyKey?: string
       ): Promise<Record<string, unknown>> => {
         const { apiKey } = ensureConfigured();
         const url = `${adyenCheckoutApiBase(env)}/${adyenApiVersion(env)}${path}`;
@@ -130,6 +132,7 @@ export function adyenCheckoutLiveLayer(
           headers: {
             "Content-Type": "application/json",
             "X-API-Key": apiKey,
+            ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
           },
           body: JSON.stringify(body),
         });
@@ -213,16 +216,21 @@ export function adyenCheckoutLiveLayer(
 
           const raw = yield* Effect.tryPromise({
             try: () =>
-              adyenFetch("/payments", {
-                merchantAccount: merchant,
-                amount: { currency, value },
-                reference,
-                returnUrl: input.returnUrl ?? "https://example.com/adyen/return",
-                paymentMethod: input.paymentMethod,
-                shopperReference: input.shopperReference,
-                shopperEmail: input.shopperEmail,
-                channel: "Web",
-              }),
+              adyenFetch(
+                "/payments",
+                {
+                  merchantAccount: merchant,
+                  amount: { currency, value },
+                  reference,
+                  returnUrl: input.returnUrl ?? "https://example.com/adyen/return",
+                  paymentMethod: input.paymentMethod,
+                  shopperReference: input.shopperReference,
+                  shopperEmail: input.shopperEmail,
+                  channel: "Web",
+                },
+                // Adyen charges again for the same reference, but not for the same key.
+                createHash("sha256").update(reference).digest("hex")
+              ),
             catch: (cause) =>
               cause instanceof AdyenError
                 ? cause
