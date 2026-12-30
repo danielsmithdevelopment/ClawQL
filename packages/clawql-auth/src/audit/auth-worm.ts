@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { createRequire } from "node:module";
-import { Context, Data, Effect, Layer } from "effect";
+import { Context, Data, Effect, Layer, Schedule } from "effect";
 
 import type { AuthEvent } from "./auth-events.js";
 
@@ -178,8 +178,19 @@ function memoryAuthWormBackend(): Context.Service.Shape<typeof AuthWormService> 
   });
 }
 
-/** How long one process waits for another to finish writing before it reports a failure. */
+/**
+ * One wait for another process to finish writing. SQLite waits without yielding, so a
+ * writer waits several times and lets this process work in between. On a slow disk one
+ * wait is not enough: waiting writers get no fixed order. After the last one the failure
+ * is reported.
+ */
 const AUTH_WORM_BUSY_TIMEOUT_MS = 5_000;
+const AUTH_WORM_BUSY_ATTEMPTS = 6;
+
+function isSqliteBusy(cause: unknown): boolean {
+  const code = (cause as { errcode?: unknown } | null)?.errcode;
+  return typeof code === "number" && (code & 0xff) === 5;
+}
 
 type AuthWormHead = { seq: number; last_hash: string };
 
@@ -211,8 +222,9 @@ function sqliteAuthWormBackend(path: string): Context.Service.Shape<typeof AuthW
   };
 
   // In one transaction, so two processes starting on an empty database take turns.
-  inWriteTransaction(() =>
-    db.exec(`
+  const createTables = () =>
+    inWriteTransaction(() =>
+      db.exec(`
     CREATE TABLE IF NOT EXISTS auth_worm_meta (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       seq INTEGER NOT NULL DEFAULT 0,
@@ -227,7 +239,15 @@ function sqliteAuthWormBackend(path: string): Context.Service.Shape<typeof AuthW
     );
     INSERT OR IGNORE INTO auth_worm_meta (id, seq, last_hash) VALUES (1, 0, '${AUTH_WORM_GENESIS_HASH}');
   `)
-  );
+    );
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      createTables();
+      break;
+    } catch (cause) {
+      if (!isSqliteBusy(cause) || attempt === AUTH_WORM_BUSY_ATTEMPTS) throw cause;
+    }
+  }
 
   /**
    * Earlier versions saved the entry and the head separately. A kill between the
@@ -297,7 +317,13 @@ function sqliteAuthWormBackend(path: string): Context.Service.Shape<typeof AuthW
             return record;
           }),
         catch: (cause) => new AuthWormError({ reason: "append_failed", cause }),
-      }),
+      }).pipe(
+        Effect.retry({
+          while: (error) => isSqliteBusy(error.cause),
+          times: AUTH_WORM_BUSY_ATTEMPTS - 1,
+          schedule: Schedule.spaced("20 millis"),
+        })
+      ),
     list: (limit = 100) =>
       Effect.try({
         try: () => {

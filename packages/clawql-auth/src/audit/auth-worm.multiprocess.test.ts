@@ -2,6 +2,8 @@
  * The sign-in audit log with several real processes writing to one database,
  * and with processes killed at random moments.
  */
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -120,6 +122,21 @@ describe("sign-in audit log with several processes", () => {
       records: stored.length + 1,
     });
   }, 180_000);
+});
+
+describe("sign-in audit log behind a slow writer", () => {
+  it("saves the entry when another process writes for longer than one wait", async () => {
+    const { env, dbPath } = newHome();
+    await withLog(env, (log) => log.append(event("one")));
+    const holder = spawn(process.execPath, [
+      "-e",
+      `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(dbPath)});
+       db.exec("BEGIN IMMEDIATE"); console.log("held"); setTimeout(() => db.exec("COMMIT"), 6000);`,
+    ]);
+    await once(holder.stdout, "data");
+    await withLog(env, (log) => log.append(event("two")));
+    expect(await savedReasons(env)).toEqual(["one", "two"]);
+  }, 40_000);
 });
 
 describe("sign-in audit log left behind by an earlier version", () => {
