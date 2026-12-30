@@ -72,7 +72,11 @@ WHERE execution_id = $4
 RETURNING payload_json
 `.trim();
 
+/** Two processes that start on an empty database would otherwise both create the table. */
+const SCHEMA_LOCK_SQL = `SELECT pg_advisory_xact_lock(hashtextextended('pending_executions', 0));`;
+
 const DDL = `
+${SCHEMA_LOCK_SQL}
 CREATE TABLE IF NOT EXISTS pending_executions (
   execution_id TEXT PRIMARY KEY,
   org_id TEXT NOT NULL DEFAULT '',
@@ -90,6 +94,7 @@ CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org
 `;
 
 const MIGRATE_ORG_ID_DDL = `
+${SCHEMA_LOCK_SQL}
 ALTER TABLE pending_executions ADD COLUMN IF NOT EXISTS org_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_pending_exec_org_status ON pending_executions(org_id, status);
 `;
