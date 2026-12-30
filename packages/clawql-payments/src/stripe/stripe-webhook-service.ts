@@ -66,10 +66,6 @@ function tenantFromEvent(event: Stripe.Event, fallbackTenantId: string): string 
   return object.metadata?.tenant_id?.trim() || fallbackTenantId;
 }
 
-function reversedUsd(transfer: Stripe.Transfer): number | undefined {
-  return transfer.amount_reversed ? transfer.amount_reversed / 100 : undefined;
-}
-
 export function verifyStripeWebhookSignature(
   payload: string | Buffer,
   signature: string,
@@ -89,6 +85,10 @@ export function verifyStripeWebhookSignature(
     const message = err instanceof Error ? err.message : String(err);
     return { ok: false, reason: message };
   }
+}
+
+function reversedUsd(transfer: Stripe.Transfer): number | undefined {
+  return transfer.amount_reversed ? transfer.amount_reversed / 100 : undefined;
 }
 
 /** Effect service for Stripe webhook verification and WORM-audited event handling. */
