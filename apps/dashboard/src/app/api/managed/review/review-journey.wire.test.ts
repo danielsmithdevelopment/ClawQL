@@ -147,6 +147,12 @@ describe("Review journey", () => {
     return rows.filter((row) => row.metadata?.executionId === executionId);
   }
 
+  /** What happened to one held call, in order. Tool call records also say what was decided. */
+  const story = (rows: Awaited<ReturnType<typeof gatewayAudit>>) =>
+    rows.map((row) =>
+      row.type === "TOOL_CALL_ATTEMPT" ? `call ${String(row.metadata?.decision)}` : row.type
+    );
+
   it("REV-01: a waiting call shows its tool, arguments and risk, with secrets and private text hidden", async () => {
     const parked = await agentSaves(NOTE);
     expect(parked).toMatchObject({ ok: false, status: "mandate_required" });
@@ -215,14 +221,21 @@ describe("Review journey", () => {
     expect(consoleRows[0]).toMatchObject({ actor: ana.userId });
     expect(consoleRows[0]!.outcome).toContain(executionId);
     const rows = await gatewayAudit(executionId!);
-    expect(rows.map((row) => row.type)).toEqual([
+    expect(story(rows)).toEqual([
       "HUMAN_DECISION_REQUESTED",
+      "call held",
+      "call refused",
       "HUMAN_APPROVAL",
       "MANDATE_CONSUMED",
+      "call allowed",
       "MANDATE_FINALIZED",
+      "TOOL_CALL_RESULT",
+      "call refused",
     ]);
-    expect(rows[1]!.metadata?.approvedBy).toContain(ana.userId);
-    expect(rows[3]!.metadata).toMatchObject({ ok: true });
+    const only = (type: string) => rows.find((row) => row.type === type)!.metadata;
+    expect(only("HUMAN_APPROVAL")?.approvedBy).toContain(ana.userId);
+    expect(only("MANDATE_FINALIZED")).toMatchObject({ ok: true });
+    expect(only("TOOL_CALL_RESULT")).toMatchObject({ ok: true, toolName: "memory_ingest" });
   }, 40_000);
 
   it("REV-03 and MEM-10: a declined write never lands and the agent is told a person declined it", async () => {
@@ -237,9 +250,11 @@ describe("Review journey", () => {
     expect(reply.reason).toContain("did not run");
 
     expect(await notesHolding("supplierapprovalword")).toEqual([]);
-    expect((await gatewayAudit(executionId!)).map((row) => row.type)).toEqual([
+    expect(story(await gatewayAudit(executionId!))).toEqual([
       "HUMAN_DECISION_REQUESTED",
+      "call held",
       "HUMAN_REJECTION",
+      "call refused",
     ]);
     expect(await consoleAudit("review.change_decline")).toHaveLength(1);
   }, 40_000);
