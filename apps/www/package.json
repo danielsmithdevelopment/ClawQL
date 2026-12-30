@@ -44,7 +44,7 @@
   },
   "overrides": {
     "@hono/node-server": "2.1.6",
-    "brace-expansion": "5.0.12",
+    "brace-expansion": "5.1.6",
     "browserslist": "4.28.7",
     "fast-uri": "3.1.8",
     "hono": "4.13.28",
