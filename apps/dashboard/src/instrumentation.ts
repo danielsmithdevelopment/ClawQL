@@ -17,6 +17,11 @@ export async function register(): Promise<void> {
   } catch {
     // fail-open — tracing must never block boot
   }
+  if (process.env.NEXT_RUNTIME === "nodejs") {
+    // Before the jobs below, which write payment audit entries.
+    const { startConsoleWorm } = await import("@/lib/managed/console-worm");
+    await startConsoleWorm();
+  }
   try {
     const { startCancelledOrgRetentionDailyJob, startCreditsTransferRecoveryJob } = await import(
       /* webpackIgnore: true */ "clawql-payments/retention"

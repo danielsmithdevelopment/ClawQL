@@ -144,6 +144,7 @@ export {
   processWormBootState,
   processWormReady,
   processWormUploadStatusEffect,
+  setProcessWormCompany,
   processWormRequiredFromEnv,
   recordProcessWormDisabledEffect,
   resetProcessWormForTests,

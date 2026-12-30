@@ -36,6 +36,7 @@ export {
   toolCallAuditHealth,
   type ToolCallAuditHealth,
 } from "./audit/tool-call-audit-health.js";
+export { bootHostWormEffect } from "./audit/boot-host-worm.js";
 export { isWormEnabled, isWormRequired } from "clawql-audit/enabled";
 // console_link is tiny (env flag + URL builder); keep on Ready.
 export * from "./console/index.js";

@@ -5,7 +5,7 @@
 
 import { Context, Effect, Semaphore } from "effect";
 import type { WORMAppendInput, WORMEntry } from "./entry.js";
-import { isWormRequired } from "./enabled.js";
+import { isWormEnabled, isWormRequired } from "./enabled.js";
 import { AuditError } from "./errors.js";
 import {
   createWormTrailConfigFromEnvEffect,
@@ -16,6 +16,11 @@ import {
   type WormBackendStatus,
 } from "./env-config.js";
 import type { WormUploadStatus } from "./replication/dual-ack.js";
+import {
+  hasSensitiveWormMetadata,
+  isHostedMultiTenantWormMode,
+  WORM_SAFE_METADATA_KEYS,
+} from "./org-crypto.js";
 import { PostgresBackend } from "./storage/postgres.js";
 import {
   createWORMAuditTrailEffect,
@@ -50,30 +55,72 @@ export function auditFailureText(cause: unknown): string {
   return String(cause);
 }
 
-let trailSvc: TrailSvc | null = null;
-let appendSem: Semaphore.Semaphore | null = null;
-let bootState: "idle" | "booting" | "ready" | "disabled" | "failed" = "idle";
-let bootFiber: Promise<TrailSvc | null> | null = null;
-let defaultSession = "clawql-host";
-let defaultAgent: string | undefined;
-let trailConfig: WORMAuditTrailConfig | null = null;
-let backendStatus: WormBackendStatus | null = null;
-/** Count of swallowed or required-failed appends (exposed on health). */
-let appendFailureCount = 0;
+type ProcessWormState = {
+  trailSvc: TrailSvc | null;
+  appendSem: Semaphore.Semaphore | null;
+  bootState: "idle" | "booting" | "ready" | "disabled" | "failed";
+  bootFiber: Promise<TrailSvc | null> | null;
+  defaultSession: string;
+  defaultAgent: string | undefined;
+  trailConfig: WORMAuditTrailConfig | null;
+  backendStatus: WormBackendStatus | null;
+  /** Count of swallowed or required-failed appends (exposed on health). */
+  appendFailureCount: number;
+  notRunningPrintedAt: number;
+  /** The company of the current request, when the entry does not name one. */
+  companyOfRequest: (() => string | undefined) | null;
+};
+
+/**
+ * Shared by every copy of this module in the process. The console loads the ESM build, and a
+ * package it uses could load the CommonJS build: both must write to the trail that was started.
+ */
+const state: ProcessWormState = ((
+  globalThis as unknown as Record<symbol, ProcessWormState | undefined>
+)[Symbol.for("clawql-audit.process-worm")] ??= {
+  trailSvc: null,
+  appendSem: null,
+  bootState: "idle",
+  bootFiber: null,
+  defaultSession: "clawql-host",
+  defaultAgent: undefined,
+  trailConfig: null,
+  backendStatus: null,
+  appendFailureCount: 0,
+  notRunningPrintedAt: Number.NEGATIVE_INFINITY,
+  companyOfRequest: null,
+});
+
+const NOT_RUNNING_MESSAGE_EVERY_MS = 60_000;
+
+/** An entry that nothing will save, although WORM is on. */
+function countNotRunning(type: string): void {
+  state.appendFailureCount += 1;
+  if (Date.now() - state.notRunningPrintedAt < NOT_RUNNING_MESSAGE_EVERY_MS) return;
+  state.notRunningPrintedAt = Date.now();
+  process.stderr.write(
+    `[clawql-audit] ${type} was not saved: WORM is on, but its trail is not running in this process (${state.bootState})\n`
+  );
+}
+
+/** Hosts tell the trail how to find the company of the current request. */
+export function setProcessWormCompany(find: (() => string | undefined) | null): void {
+  state.companyOfRequest = find;
+}
 
 export function getProcessWormAppendFailureCount(): number {
-  return appendFailureCount;
+  return state.appendFailureCount;
 }
 
 export function processWormRequiredFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   return isWormRequired(env);
 }
 
-export const processWormBootState = (): Effect.Effect<typeof bootState> =>
-  Effect.sync(() => bootState);
+export const processWormBootState = (): Effect.Effect<ProcessWormState["bootState"]> =>
+  Effect.sync(() => state.bootState);
 
 export const processWormReady = (): Effect.Effect<boolean> =>
-  Effect.sync(() => bootState === "ready" && trailSvc !== null);
+  Effect.sync(() => state.bootState === "ready" && state.trailSvc !== null);
 
 /** Local/remote backend kinds after a successful boot (null when disabled / not booted). */
 export const processWormBackendStatus = (): Effect.Effect<WormBackendStatus | null> =>
@@ -81,22 +128,38 @@ export const processWormBackendStatus = (): Effect.Effect<WormBackendStatus | nu
 
 export function getProcessWormBackendStatus(): WormBackendStatus | null {
   // Recompute so Postgres append-only trigger status refreshes after schema init.
-  if (trailConfig) return wormBackendStatusFromConfig(trailConfig);
-  return backendStatus;
+  if (state.trailConfig) return wormBackendStatusFromConfig(state.trailConfig);
+  return state.backendStatus;
 }
 
 /** How far the remote copy is behind. Null when there is none, or the trail is not running. */
 export const processWormUploadStatusEffect = (): Effect.Effect<
   WormUploadStatus | null,
   AuditError
-> => Effect.suspend(() => trailSvc?.uploadStatus() ?? Effect.succeed(null));
+> => Effect.suspend(() => state.trailSvc?.uploadStatus() ?? Effect.succeed(null));
 
-/** Fill sessionId / agentName when callers omit them. */
+/**
+ * Hosted WORM refuses fields that can be personal when there is no company, because there is no
+ * key to encrypt them. Such an entry is saved without those fields, and marked.
+ */
+function withCompany(metadata: WORMAppendInput["metadata"]): WORMAppendInput["metadata"] {
+  if (typeof metadata?.orgId === "string" && metadata.orgId) return metadata;
+  const orgId = state.companyOfRequest?.()?.trim();
+  if (orgId) return { ...metadata, orgId };
+  if (!isHostedMultiTenantWormMode(process.env) || !hasSensitiveWormMetadata(metadata)) {
+    return metadata;
+  }
+  const open = Object.entries(metadata ?? {}).filter(([key]) => WORM_SAFE_METADATA_KEYS.has(key));
+  return { ...Object.fromEntries(open), category: "no_company" };
+}
+
+/** Fill sessionId / agentName and the company when callers omit them. */
 export const withProcessWormDefaults = (input: WORMAppendInput): Effect.Effect<WORMAppendInput> =>
   Effect.sync(() => ({
     ...input,
-    sessionId: input.sessionId || defaultSession,
-    agentName: input.agentName ?? defaultAgent,
+    metadata: withCompany(input.metadata),
+    sessionId: input.sessionId || state.defaultSession,
+    agentName: input.agentName ?? state.defaultAgent,
   }));
 
 /**
@@ -107,39 +170,39 @@ export const bootProcessWormFromEnvEffect = (
   options?: CreateWormTrailConfigOptions
 ): Effect.Effect<TrailSvc | null, AuditError> =>
   Effect.gen(function* () {
-    if (bootState === "ready") return trailSvc;
-    if (bootState === "disabled") return null;
-    if (bootState === "failed") return null;
+    if (state.bootState === "ready") return state.trailSvc;
+    if (state.bootState === "disabled") return null;
+    if (state.bootState === "failed") return null;
 
-    if (bootFiber) {
+    if (state.bootFiber) {
       return yield* Effect.tryPromise({
-        try: () => bootFiber!,
+        try: () => state.bootFiber!,
         catch: (cause) => new AuditError({ reason: "WORM boot wait failed", cause }),
       });
     }
 
-    bootState = "booting";
-    defaultSession = yield* defaultWormSessionId(env);
-    defaultAgent = yield* defaultWormAgentName(env);
+    state.bootState = "booting";
+    state.defaultSession = yield* defaultWormSessionId(env);
+    state.defaultAgent = yield* defaultWormAgentName(env);
 
     const config = yield* createWormTrailConfigFromEnvEffect(env, options);
     if (!config) {
-      bootState = "disabled";
-      trailConfig = null;
-      backendStatus = null;
+      state.bootState = "disabled";
+      state.trailConfig = null;
+      state.backendStatus = null;
       return null;
     }
 
-    trailConfig = config;
+    state.trailConfig = config;
     const status = wormBackendStatusFromConfig(config);
-    backendStatus = status;
+    state.backendStatus = status;
     process.stderr.write(
       `[clawql-audit] process WORM backends: local=${status.local}` +
         `${status.localDurable ? " (durable)" : " (not durable)"}` +
         ` remote=${status.remote}\n`
     );
 
-    bootFiber = Effect.runPromise(
+    state.bootFiber = Effect.runPromise(
       Effect.gen(function* () {
         const sem = yield* Semaphore.make(1);
         const svc = yield* createWORMAuditTrailEffect(config);
@@ -151,25 +214,25 @@ export const bootProcessWormFromEnvEffect = (
         ) {
           yield* config.local.ensureSchemaReady();
         }
-        appendSem = sem;
-        trailSvc = svc;
-        bootState = "ready";
+        state.appendSem = sem;
+        state.trailSvc = svc;
+        state.bootState = "ready";
         return svc;
       }).pipe(
         Effect.tapError(() =>
           Effect.sync(() => {
-            bootState = "failed";
-            trailSvc = null;
-            appendSem = null;
-            trailConfig = null;
-            backendStatus = null;
+            state.bootState = "failed";
+            state.trailSvc = null;
+            state.appendSem = null;
+            state.trailConfig = null;
+            state.backendStatus = null;
           })
         )
       )
     );
 
     return yield* Effect.tryPromise({
-      try: () => bootFiber!,
+      try: () => state.bootFiber!,
       catch: (cause) =>
         new AuditError({
           reason: `WORM boot failed: ${auditFailureText(cause)}`,
@@ -189,9 +252,9 @@ export const appendProcessWormEffect = (
   Effect.gen(function* () {
     const required = isWormRequired();
 
-    if (bootState === "booting" && bootFiber) {
+    if (state.bootState === "booting" && state.bootFiber) {
       yield* Effect.tryPromise({
-        try: () => bootFiber!,
+        try: () => state.bootFiber!,
         catch: (cause) =>
           new AuditError({
             reason: `WORM boot wait failed: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -200,17 +263,17 @@ export const appendProcessWormEffect = (
       }).pipe(
         Effect.catch((err: AuditError) => {
           if (required) return Effect.fail(err);
-          appendFailureCount += 1;
+          state.appendFailureCount += 1;
           return Effect.succeed(null);
         })
       );
     }
 
-    const svc = trailSvc;
-    const sem = appendSem;
-    if (!svc || !sem || bootState !== "ready") {
+    const svc = state.trailSvc;
+    const sem = state.appendSem;
+    if (!svc || !sem || state.bootState !== "ready") {
       if (required) {
-        appendFailureCount += 1;
+        state.appendFailureCount += 1;
         return yield* Effect.fail(
           new AuditError({
             reason:
@@ -218,6 +281,7 @@ export const appendProcessWormEffect = (
           })
         );
       }
+      if (isWormEnabled()) countNotRunning(input.type);
       return null;
     }
     const body = yield* withProcessWormDefaults(input);
@@ -226,7 +290,7 @@ export const appendProcessWormEffect = (
       .pipe(
         Effect.map((e) => e as WORMEntry | null),
         Effect.catch((err: AuditError) => {
-          appendFailureCount += 1;
+          state.appendFailureCount += 1;
           process.stderr.write(`[clawql-audit] process WORM append failed: ${err.reason}\n`);
           if (required) return Effect.fail(err);
           return Effect.succeed(null);
@@ -236,26 +300,27 @@ export const appendProcessWormEffect = (
 
 export const stopProcessWormEffect = (): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const svc = trailSvc;
-    const sem = appendSem;
-    if (svc && sem && bootState === "ready") {
+    const svc = state.trailSvc;
+    const sem = state.appendSem;
+    if (svc && sem && state.bootState === "ready") {
       // Normal shutdown marker (audit 3.03) — distinct from config WORM_DISABLED.
       const body = yield* withProcessWormDefaults({
         type: "WORM_STOPPED",
         timestamp: new Date().toISOString(),
-        sessionId: defaultSession,
+        sessionId: state.defaultSession,
         metadata: { reason: "process_worm_stop" },
       });
       yield* sem
         .withPermits(1)(svc.append(body))
         .pipe(Effect.catch(() => Effect.void));
     }
-    trailSvc = null;
-    appendSem = null;
-    bootFiber = null;
-    trailConfig = null;
-    backendStatus = null;
-    bootState = "idle";
+    state.trailSvc = null;
+    state.appendSem = null;
+    state.bootFiber = null;
+    state.trailConfig = null;
+    state.backendStatus = null;
+    state.bootState = "idle";
+    state.companyOfRequest = null;
     if (svc) {
       yield* svc.stop().pipe(Effect.catch(() => Effect.void));
     }
@@ -298,11 +363,11 @@ export const recordProcessWormDisabledEffect = (
       const body = yield* withProcessWormDefaults({
         type: "WORM_DISABLED",
         timestamp: new Date().toISOString(),
-        sessionId: defaultSession,
+        sessionId: state.defaultSession,
         metadata: { reason },
       });
-      if (appendSem) {
-        yield* appendSem
+      if (state.appendSem) {
+        yield* state.appendSem
           .withPermits(1)(svc.append(body))
           .pipe(Effect.catch(() => Effect.void));
       }
@@ -339,5 +404,5 @@ export async function stopProcessWorm(): Promise<void> {
 }
 
 export function getProcessWormService(): TrailSvc | null {
-  return trailSvc;
+  return state.trailSvc;
 }

@@ -13,6 +13,7 @@ import {
   renderLaunchPrometheusMetrics,
   resetLaunchPrometheusMetricsForTests,
   setAuditUploadMetrics,
+  setWormAppendFailuresMetric,
   setBackupAgeMetric,
   setBillingWebhookBacklogMetric,
   setDependencyHealthMetric,
@@ -44,6 +45,7 @@ const REQUIRED_LAUNCH_ALERTS = [
   "ClawQLRunnerEventFailuresHigh",
   "ClawQLAuditChainCheckFailed",
   "ClawQLAuditRecordUnsaved",
+  "ClawQLWormAppendFailing",
   "ClawQLAuditUploadBehind",
   "ClawQLCrossOrgRefusalDetected",
   "ClawQLBackupTooOld",
@@ -226,6 +228,12 @@ describe("T31 Step 2 — Launch alert rules, runbook links, and live firing veri
       expectedAlert: "ClawQLAuditRecordUnsaved",
       trigger: () => {
         recordAuditRecordUnsavedMetric("approval");
+      },
+    },
+    {
+      expectedAlert: "ClawQLWormAppendFailing",
+      trigger: () => {
+        setWormAppendFailuresMetric(Number.MAX_SAFE_INTEGER);
       },
     },
     {
