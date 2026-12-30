@@ -35,12 +35,6 @@ export type RepeatAction = {
   readonly run: (env: Env) => Promise<unknown>;
   /** What one run changes, in cents. The pool, Ann and Ben start with 10,000 each. */
   readonly changes: Partial<Record<"pool" | "ann" | "ben" | "admin", number>>;
-  /** Why it counts twice today. A test of a known problem passes only while the problem exists. */
-  readonly knownProblem?: string;
-  /** The ways in which the known problem always shows. Default: all. */
-  readonly problemWays?: readonly RepeatWay[];
-  /** Ways whose result depends on timing, so they prove nothing. */
-  readonly skipWays?: readonly RepeatWay[];
 };
 
 const START = 10_000;
@@ -101,17 +95,16 @@ export const REPEAT_ACTIONS: Record<string, RepeatAction> = {
       ),
     changes: { ann: -500 },
   },
-  "usage debit without a key": {
+  "usage debit through the credits service": {
     run: (env) =>
       runPaymentsEffect(
         Effect.gen(function* () {
           const credits = yield* CreditsService;
-          return yield* credits.debit({ tenantId: "ann", amountCents: 500 });
+          return yield* credits.debit({ tenantId: "ann", amountCents: 500, idempotencyKey });
         }),
         env
       ),
     changes: { ann: -500 },
-    knownProblem: "CreditsService.debit takes no key. Nothing calls it.",
   },
   "org allocation with a key": {
     run: (env) =>
@@ -127,15 +120,6 @@ export const REPEAT_ACTIONS: Record<string, RepeatAction> = {
       ),
     changes: { pool: -500, ann: 500 },
   },
-  "org allocation without a key": {
-    run: (env) =>
-      allocateFromPoolToMember(
-        { orgId: "acme", toMemberTenantId: "ann", amountCents: 500, actorTenantId: "admin" },
-        env
-      ),
-    changes: { pool: -500, ann: 500 },
-    knownProblem: "The key is optional, and the CLI sends none.",
-  },
   "org transfer with a key": {
     run: (env) =>
       transferWithinOrg(
@@ -150,20 +134,6 @@ export const REPEAT_ACTIONS: Record<string, RepeatAction> = {
       ),
     changes: { ann: -500, ben: 500 },
   },
-  "org transfer without a key": {
-    run: (env) =>
-      transferWithinOrg(
-        {
-          orgId: "acme",
-          fromMemberTenantId: "ann",
-          toMemberTenantId: "ben",
-          amountCents: 500,
-        },
-        env
-      ),
-    changes: { ann: -500, ben: 500 },
-    knownProblem: "The key is optional. Nothing calls this.",
-  },
   "org monthly distribution": {
     run: (env) =>
       distributeOrgPeriod(
@@ -172,9 +142,6 @@ export const REPEAT_ACTIONS: Record<string, RepeatAction> = {
       ),
     // Ann and Ben give back 10,000 each. Then they get 2,000 and the admin gets 5,000.
     changes: { pool: 11_000, ann: -8_000, ben: -8_000, admin: 5_000 },
-    knownProblem: "A second run takes back what the first run gave to a member who had nothing.",
-    problemWays: ["one after the other"],
-    skipWays: ["8 times at once in one process", "at once from two processes"],
   },
   "org spend from the member, then the pool": {
     run: (env) =>
@@ -183,10 +150,14 @@ export const REPEAT_ACTIONS: Record<string, RepeatAction> = {
         env
       ),
     changes: { ann: -8_000 },
-    knownProblem:
-      "The second run works out the split again from the lower balance, so the pool pays as well. Nothing calls it.",
-    problemWays: ["one after the other"],
-    skipWays: ["8 times at once in one process", "at once from two processes"],
+  },
+  "org spend that takes the rest from the pool": {
+    run: (env) =>
+      holdOrgWaterfall(
+        { orgId: "acme", memberTenantId: "ann", amountCents: 12_000, idempotencyKey },
+        env
+      ),
+    changes: { ann: -10_000, pool: -2_000 },
   },
   "promo grant with a key": {
     run: (env) =>
@@ -196,6 +167,42 @@ export const REPEAT_ACTIONS: Record<string, RepeatAction> = {
       ),
     changes: { ann: 500 },
   },
+};
+
+/** Without a key a repeat looks like a second request, so these must refuse. */
+export const WITHOUT_KEY: Record<string, (env: Env) => Promise<unknown>> = {
+  "org allocation": (env) =>
+    allocateFromPoolToMember(
+      {
+        orgId: "acme",
+        toMemberTenantId: "ann",
+        amountCents: 500,
+        actorTenantId: "admin",
+      } as never,
+      env
+    ),
+  "org transfer": (env) =>
+    transferWithinOrg(
+      {
+        orgId: "acme",
+        fromMemberTenantId: "ann",
+        toMemberTenantId: "ben",
+        amountCents: 500,
+      } as never,
+      env
+    ),
+  "usage debit": (env) =>
+    runPaymentsEffect(
+      Effect.gen(function* () {
+        const credits = yield* CreditsService;
+        return yield* credits.debit({
+          tenantId: "ann",
+          amountCents: 500,
+          idempotencyKey: " ",
+        });
+      }),
+      env
+    ),
 };
 
 export async function prepareRepeat(env: Env, action?: RepeatAction): Promise<void> {
@@ -225,7 +232,9 @@ export async function balancesAfterRepeat(env: Env): Promise<Record<string, numb
   };
 }
 
-export function expectedBalances({ changes }: RepeatAction): Record<string, number> {
+export function expectedBalances({
+  changes,
+}: Pick<RepeatAction, "changes">): Record<string, number> {
   return {
     pool: START + (changes.pool ?? 0),
     ann: START + (changes.ann ?? 0),

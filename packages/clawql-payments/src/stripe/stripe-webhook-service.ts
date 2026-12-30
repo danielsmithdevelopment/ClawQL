@@ -66,6 +66,13 @@ function tenantFromEvent(event: Stripe.Event, fallbackTenantId: string): string 
   return object.metadata?.tenant_id?.trim() || fallbackTenantId;
 }
 
+function isCreditTopup(event: Stripe.Event): boolean {
+  return (
+    event.type === "payment_intent.succeeded" &&
+    event.data.object.metadata?.[TOPUP_META_KEY] === "1"
+  );
+}
+
 export function verifyStripeWebhookSignature(
   payload: string | Buffer,
   signature: string,
@@ -145,7 +152,9 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
             return { handled: false, eventType: event.type, eventId: event.id };
           }
           const already = yield* Effect.promise(() => hasProcessedStripeEvent(event.id, runEnv));
-          if (already) {
+          // The ledger credits a payment once, so a top-up always asks the ledger. Sending the
+          // event again then repairs a top-up that was marked as done without a credit.
+          if (already && !isCreditTopup(event)) {
             return { handled: true, eventType: event.type, eventId: event.id };
           }
 
@@ -450,16 +459,18 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
               const amountCents = pi.amount_received || pi.amount || 0;
               const currency = (pi.currency ?? "usd").toLowerCase();
               if (currency !== "usd" || !Number.isInteger(amountCents) || amountCents <= 0) {
-                // Credits are dollars. 500 yen is not five of them.
-                yield* audit.appendEntry(
-                  buildCreditTopupFailedEntry({
-                    tenantId: topupTenant,
-                    amountUsd: 0,
-                    paymentIntentId: pi.id,
-                    reason: `not a whole number of US cents (${currency})`,
-                    correlationId: options.correlationId ?? event.id,
-                  })
-                );
+                // Credits are dollars. 500 yen is not five of them. Trying again cannot help.
+                if (!already) {
+                  yield* audit.appendEntry(
+                    buildCreditTopupFailedEntry({
+                      tenantId: topupTenant,
+                      amountUsd: 0,
+                      paymentIntentId: pi.id,
+                      reason: `not a whole number of US cents (${currency})`,
+                      correlationId: options.correlationId ?? event.id,
+                    })
+                  );
+                }
                 break;
               }
               const settled = yield* ledger
@@ -485,7 +496,10 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                     correlationId: options.correlationId ?? event.id,
                   })
                 );
-                break;
+                // Not marked as done, so that Stripe sends the event again.
+                return yield* Effect.fail(
+                  new PaymentError({ reason: `top-up ${pi.id} is not saved: ${settled.reason}` })
+                );
               }
               if (!settled.alreadySettled) {
                 yield* audit.appendEntry(
