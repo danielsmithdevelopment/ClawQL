@@ -1,4 +1,5 @@
 import { configureVaultSyncHooks } from "clawql-memory/sync/vault-sync-hooks";
+import { onProcessStopOrSignal } from "clawql-core";
 import {
   flushPendingAutoPush,
   maybeAutoPullBeforeRecall,
@@ -24,12 +25,10 @@ export function configureHomeSyncHooks(): void {
 function registerHomeSyncShutdownHooks(): void {
   if (shutdownHooksRegistered) return;
   shutdownHooksRegistered = true;
-  const flush = (): void => {
+  onProcessStopOrSignal("flush", "team vault sync", flushPendingAutoPush);
+  process.once("beforeExit", () => {
     void flushPendingAutoPush().catch(() => undefined);
-  };
-  process.once("SIGINT", flush);
-  process.once("SIGTERM", flush);
-  process.once("beforeExit", flush);
+  });
 }
 
 export function resetHomeSyncHooksForTests(): void {
