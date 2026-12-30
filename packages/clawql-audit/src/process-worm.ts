@@ -67,6 +67,8 @@ type ProcessWormState = {
   /** Count of swallowed or required-failed appends (exposed on health). */
   appendFailureCount: number;
   notRunningPrintedAt: number;
+  /** A failed start is being tried again. */
+  retrying: boolean;
   /** The company of the current request, when the entry does not name one. */
   companyOfRequest: (() => string | undefined) | null;
 };
@@ -88,6 +90,7 @@ const state: ProcessWormState = ((
   backendStatus: null,
   appendFailureCount: 0,
   notRunningPrintedAt: Number.NEGATIVE_INFINITY,
+  retrying: false,
   companyOfRequest: null,
 });
 
@@ -162,6 +165,57 @@ export const withProcessWormDefaults = (input: WORMAppendInput): Effect.Effect<W
     agentName: input.agentName ?? state.defaultAgent,
   }));
 
+const startTrail = (
+  env: NodeJS.ProcessEnv,
+  config: WORMAuditTrailConfig,
+  stillWanted: () => boolean = () => true
+): Effect.Effect<TrailSvc, AuditError> =>
+  Effect.gen(function* () {
+    const sem = yield* Semaphore.make(1);
+    const svc = yield* createWORMAuditTrailEffect(config);
+    // Fail-closed regulated: touch Postgres schema + append-only guards before ready
+    // so missing triggers never leave a "healthy" pod that only dies on first write.
+    if (
+      env.CLAWQL_TIER?.trim().toLowerCase() === "regulated" &&
+      config.local instanceof PostgresBackend
+    ) {
+      yield* config.local.ensureSchemaReady();
+    }
+    if (!stillWanted()) {
+      yield* Effect.ignore(svc.stop());
+      return yield* Effect.fail(new AuditError({ reason: "process WORM was stopped" }));
+    }
+    state.appendSem = sem;
+    state.trailSvc = svc;
+    state.trailConfig = config;
+    state.backendStatus = wormBackendStatusFromConfig(config);
+    state.bootState = "ready";
+    return svc;
+  }).pipe(
+    Effect.tapError(() =>
+      config.local instanceof PostgresBackend ? Effect.ignore(config.local.close()) : Effect.void
+    )
+  );
+
+/**
+ * Try again after a start that failed, for example because the database was down. Until it works
+ * the state stays "failed", so appends do not wait for the new try.
+ */
+export const retryProcessWormBootEffect = (
+  env: NodeJS.ProcessEnv = process.env,
+  options?: CreateWormTrailConfigOptions
+): Effect.Effect<TrailSvc | null, AuditError> =>
+  Effect.gen(function* () {
+    if (state.bootState !== "failed" || state.retrying) return state.trailSvc;
+    state.retrying = true;
+    return yield* createWormTrailConfigFromEnvEffect(env, options).pipe(
+      Effect.flatMap((config) =>
+        config ? startTrail(env, config, () => state.bootState === "failed") : Effect.succeed(null)
+      ),
+      Effect.ensuring(Effect.sync(() => (state.retrying = false)))
+    );
+  });
+
 /**
  * Boot the process trail from env (idempotent). Returns null when disabled / failed.
  */
@@ -203,22 +257,7 @@ export const bootProcessWormFromEnvEffect = (
     );
 
     state.bootFiber = Effect.runPromise(
-      Effect.gen(function* () {
-        const sem = yield* Semaphore.make(1);
-        const svc = yield* createWORMAuditTrailEffect(config);
-        // Fail-closed regulated: touch Postgres schema + append-only guards before ready
-        // so missing triggers never leave a "healthy" pod that only dies on first write.
-        if (
-          env.CLAWQL_TIER?.trim().toLowerCase() === "regulated" &&
-          config.local instanceof PostgresBackend
-        ) {
-          yield* config.local.ensureSchemaReady();
-        }
-        state.appendSem = sem;
-        state.trailSvc = svc;
-        state.bootState = "ready";
-        return svc;
-      }).pipe(
+      startTrail(env, config).pipe(
         Effect.tapError(() =>
           Effect.sync(() => {
             state.bootState = "failed";
@@ -312,7 +351,8 @@ export const stopProcessWormEffect = (): Effect.Effect<void> =>
       });
       yield* sem
         .withPermits(1)(svc.append(body))
-        .pipe(Effect.catch(() => Effect.void));
+        // A store that does not answer must not keep the process from stopping.
+        .pipe(Effect.timeoutOption("5 seconds"), Effect.ignore);
     }
     state.trailSvc = null;
     state.appendSem = null;

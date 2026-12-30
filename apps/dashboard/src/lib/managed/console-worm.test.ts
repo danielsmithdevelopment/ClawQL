@@ -52,6 +52,22 @@ describe("startConsoleWorm", () => {
     }
   );
 
+  it.each([
+    ["starts", { CLAWQL_MANAGED_MULTI_TENANT: "1" }, 0],
+    ["stops", { CLAWQL_MANAGED_MULTI_TENANT: "1", CLAWQL_WORM_REQUIRED: "1" }, 1],
+  ])("%s while the WORM database is down, with %o", async (_, env, stops) => {
+    Object.assign(process.env, env, {
+      CLAWQL_WORM_POSTGRES_URL: "postgres://nobody@127.0.0.1:1/none",
+    });
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const lines = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const stop = vi.fn();
+    await startConsoleWorm(process.env, stop);
+    expect(stop).toHaveBeenCalledTimes(stops);
+    const output = lines.mock.calls.flat().join("");
+    expect(output.includes("not reachable (ECONNREFUSED), trying again")).toBe(stops === 0);
+  });
+
   it("only reports it on a single-company install", async () => {
     process.env.CLAWQL_WORM_REMOTE = "s3";
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);

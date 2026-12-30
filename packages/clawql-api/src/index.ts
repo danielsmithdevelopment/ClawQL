@@ -27,6 +27,7 @@ export {
   recordBeforeHandler,
   recordRefusedToolCalls,
   recordToolCallAllowed,
+  rememberToolNames,
   setToolCallRefusalReason,
   ToolCallAuditError,
   type ToolCallIdentity,

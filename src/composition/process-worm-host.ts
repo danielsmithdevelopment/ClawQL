@@ -19,6 +19,17 @@ let memoryUnsub: (() => void) | undefined;
 let booted = false;
 let auditMod: ClawqlAudit | null = null;
 
+function copyMemoryEvents(audit: ClawqlAudit): void {
+  try {
+    const { registerMemoryWormSink } = requireFromHere(
+      "clawql-memory/okf"
+    ) as typeof import("clawql-memory/okf");
+    memoryUnsub = registerMemoryWormSink(audit.createMemoryWormSink());
+  } catch {
+    /* memory package optional */
+  }
+}
+
 async function loadAudit(): Promise<ClawqlAudit> {
   if (auditMod) return auditMod;
   auditMod = await import("clawql-audit");
@@ -52,14 +63,7 @@ export function ensureProcessWormHostBootedEffect(
       return;
     }
     const audit = yield* Effect.promise(() => loadAudit());
-    try {
-      const { registerMemoryWormSink } = requireFromHere(
-        "clawql-memory/okf"
-      ) as typeof import("clawql-memory/okf");
-      memoryUnsub = registerMemoryWormSink(audit.createMemoryWormSink());
-    } catch {
-      /* memory package optional */
-    }
+    copyMemoryEvents(audit);
     booted = true;
   });
 }

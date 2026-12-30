@@ -103,8 +103,8 @@ export class MemoryBackend implements LocalStorageBackend {
           : new AuditError({ reason: "MemoryBackend appendSealedFromTip failed", cause }),
     });
 
-  outboxList = (limit?: number): Effect.Effect<WORMEntry[], never> =>
-    Effect.sync(() => this.outbox.slice(0, limit));
+  outboxList = (limit?: number, skip = 0): Effect.Effect<WORMEntry[], never> =>
+    Effect.sync(() => this.outbox.slice(skip, limit === undefined ? undefined : skip + limit));
 
   outboxStats = (): Effect.Effect<OutboxStats, never> =>
     Effect.sync(() => ({

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -442,6 +443,62 @@ describe("clawql-audit per-org crypto-shredding (T35-5)", () => {
       );
     } finally {
       await Effect.runPromise(resetProcessWormForTests());
+    }
+  });
+
+  it("replaces a session id that names a person with one only the company's key can link", async () => {
+    const vault = await startVaultStub();
+    const env = {
+      NODE_ENV: "production",
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      VAULT_ADDR: vault.addr,
+      VAULT_TOKEN: vault.token,
+    };
+    try {
+      const trail = await Effect.runPromise(
+        createWORMAuditTrailEffect({
+          local: new MemoryBackend(),
+          remote: new MemoryBackend(),
+          reconcileIntervalMs: 0,
+          writeDialectFixedOnBoot: false,
+          orgCrypto: { enabled: true, env, hasExistingEncryptedEntries: async () => false },
+        })
+      );
+      const append = (sessionId: string, metadata: Record<string, unknown>) =>
+        Effect.runPromise(
+          trail.append({
+            type: "TOOL_CALL_ATTEMPT",
+            timestamp: "2026-12-30T00:00:00.000Z",
+            sessionId,
+            metadata,
+          })
+        );
+      const personal = "org-a::grpc:dana";
+      const first = await append(personal, { orgId: "org-a", sub: "dana", toolName: "cache" });
+      const again = await append(personal, { orgId: "org-a", toolName: "cache" });
+      const other = await append(personal, { orgId: "org-b", toolName: "cache" });
+
+      expect(first.sessionId).toMatch(/^session-hmac:[0-9a-f]{32}$/);
+      expect(again.sessionId).toBe(first.sessionId);
+      expect(other.sessionId).not.toBe(first.sessionId);
+      for (const text of [personal, "grpc:dana", "dana", `worm-session-id:v1:${personal}`]) {
+        const plain = createHash("sha256").update(text).digest("hex");
+        expect(first.sessionId).not.toContain(plain.slice(0, 32));
+      }
+      expect(JSON.stringify([first, again, other])).not.toContain("dana");
+      for (const entry of [first, again, other]) {
+        const details = await Effect.runPromise(decryptWormEntryDetailsEffect(entry, env));
+        expect(details).toMatchObject({ sessionId: personal });
+      }
+
+      const random = "org-a::0b0e6c0e-7c1f-4a55-9a43-0f4c6f1c1c11";
+      expect((await append(random, { orgId: "org-a", sub: "dana" })).sessionId).toBe(random);
+      // Without a company there is no key.
+      const noCompany = await append("grpc:dana", { toolName: "cache" });
+      expect(JSON.stringify(noCompany)).not.toContain("dana");
+      expect((await Effect.runPromise(trail.verify())).valid).toBe(true);
+    } finally {
+      await vault.close();
     }
   });
 

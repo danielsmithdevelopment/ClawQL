@@ -56,7 +56,8 @@ export type LocalStorageBackend = StorageBackend & {
     options?: AppendSealedFromTipOptions
   ) => Effect.Effect<AppendSealedFromTipResult, AuditError>;
   /** Oldest first. With `limit`, at most that many, so a long backlog is not loaded at once. */
-  readonly outboxList: (limit?: number) => Effect.Effect<WORMEntry[], AuditError>;
+  /** Oldest first. `skip` leaves out that many of the oldest. */
+  readonly outboxList: (limit?: number, skip?: number) => Effect.Effect<WORMEntry[], AuditError>;
   /** How many entries still wait for the remote copy, and since when the oldest one does. */
   readonly outboxStats: () => Effect.Effect<OutboxStats, AuditError>;
   readonly outboxDelete: (id: string) => Effect.Effect<void, AuditError>;
