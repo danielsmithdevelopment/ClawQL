@@ -1,11 +1,12 @@
 /**
- * Hosted mini UI + HTMX shell for credits HATEOAS views.
+ * Mini UI for the credits pages. The forms are plain HTML and load nothing from another host.
  * X Money–inspired grammar (balance + verbs + recent), ClawQL brand-first — not a bank dashboard.
  */
 
+import { createHash } from "node:crypto";
 import QRCode from "qrcode";
 import { Data, Effect } from "effect";
-import type { HateoasEnvelope } from "./deeplinks.js";
+import { shellQuote, type HateoasEnvelope } from "./deeplinks.js";
 
 function esc(s: string): string {
   return s
@@ -297,6 +298,49 @@ const MINI_UI_STYLES = `
   }
 `;
 
+const TOGGLE_BALANCE_SCRIPT = `
+      (function () {
+        var btn = document.getElementById("toggle-bal");
+        var amt = document.getElementById("bal-amount");
+        if (!btn || !amt) return;
+        var hidden = false;
+        btn.addEventListener("click", function () {
+          hidden = !hidden;
+          amt.classList.toggle("is-hidden", hidden);
+          btn.setAttribute("aria-label", hidden ? "Show balance" : "Hide balance");
+        });
+      })();
+    `;
+
+const COPY_REQUEST_SCRIPT = `
+      document.getElementById("req-form").addEventListener("submit", function (e) {
+        e.preventDefault();
+        var fd = new FormData(e.target);
+        var to = String(fd.get("to") || "").trim();
+        var amount = String(fd.get("amount") || "").trim();
+        var note = String(fd.get("note") || "").trim();
+        var from = String(fd.get("from") || "").trim();
+        var quote = function (s) { return "'" + s.replace(/'/g, "'\\\\''") + "'"; };
+        var cmd = "ontologiql payments credits request --from-tenant " + quote(from) +
+          " --to " + quote(to) + " --amount " + quote(amount) +
+          (note ? " --note " + quote(note) : "");
+        var out = document.getElementById("req-out");
+        out.style.display = "block";
+        out.textContent = cmd;
+        if (navigator.clipboard) navigator.clipboard.writeText(cmd);
+      });
+    `;
+
+const scriptHash = (body: string) =>
+  `'sha256-${createHash("sha256").update(body).digest("base64")}'`;
+
+/** What the /credits pages need on top of the gateway default policy. */
+export const CREDITS_PAGE_CSP = {
+  "style-src": "'unsafe-inline'",
+  "script-src": [TOGGLE_BALANCE_SCRIPT, COPY_REQUEST_SCRIPT].map(scriptHash).join(" "),
+  "form-action": "'self'",
+} as const;
+
 const ICON_DEPOSIT = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 19h14"/></svg>`;
 const ICON_SEND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12 20 4l-6 16-2-7-8-1z"/></svg>`;
 const ICON_REQUEST = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8v4H8zM4 10h6v6H4zM14 10h6v6h-6zM9 17h6v3H9z"/></svg>`;
@@ -331,7 +375,6 @@ function renderHateoasHtmlDoc(input: {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${esc(input.title)} · Ontologiql</title>
-  <script src="https://unpkg.com/htmx.org@2.0.4" integrity="sha384-HGfztofotfshcF7+8n44JQL2oJmowVChPTg48S+jvZoztPfvwD79OC/LPqG9RFHx" crossorigin="anonymous"></script>
   <style>${MINI_UI_STYLES}</style>
 </head>
 <body>
@@ -454,19 +497,7 @@ function renderCreditsMiniHomeDoc(input: MiniHomeInput): string {
       </div>
       ${recent}
     </section>
-    <script>
-      (function () {
-        var btn = document.getElementById("toggle-bal");
-        var amt = document.getElementById("bal-amount");
-        if (!btn || !amt) return;
-        var hidden = false;
-        btn.addEventListener("click", function () {
-          hidden = !hidden;
-          amt.classList.toggle("is-hidden", hidden);
-          btn.setAttribute("aria-label", hidden ? "Show balance" : "Hide balance");
-        });
-      })();
-    </script>
+    <script>${TOGGLE_BALANCE_SCRIPT}</script>
   `;
   return renderCreditsHateoasPageDoc({
     title: "Ontologiql Payments",
@@ -540,23 +571,7 @@ function renderCreditsRequestComposeDoc(tenantId: string): string {
       </div>
     </form>
     <pre id="req-out" class="meta-block" style="display:none;margin-top:1rem"></pre>
-    <script>
-      document.getElementById("req-form").addEventListener("submit", function (e) {
-        e.preventDefault();
-        var fd = new FormData(e.target);
-        var to = String(fd.get("to") || "").trim();
-        var amount = String(fd.get("amount") || "").trim();
-        var note = String(fd.get("note") || "").trim();
-        var from = String(fd.get("from") || "").trim();
-        var cmd = "ontologiql payments credits request --from-tenant " + from +
-          " --to " + JSON.stringify(to) + " --amount " + amount +
-          (note ? " --note " + JSON.stringify(note) : "");
-        var out = document.getElementById("req-out");
-        out.style.display = "block";
-        out.textContent = cmd;
-        if (navigator.clipboard) navigator.clipboard.writeText(cmd);
-      });
-    </script>
+    <script>${COPY_REQUEST_SCRIPT}</script>
   `;
   return renderCreditsHateoasPageDoc({
     title: "Request",
@@ -576,8 +591,8 @@ function renderCreditsTopupDoc(tenantId: string): string {
     <a class="back" href="/credits?${esc(q)}">← Home</a>
     <h1 class="page-title">Top up</h1>
     <p class="lede">Fund prepaid credits via bank link + ACH (CLI).</p>
-    <pre>ontologiql payments credits bank-link --tenant-id ${esc(tenantId)}
-ontologiql payments credits topup --tenant-id ${esc(tenantId)} --amount 50</pre>
+    <pre>ontologiql payments credits bank-link --tenant-id ${esc(shellQuote(tenantId))}
+ontologiql payments credits topup --tenant-id ${esc(shellQuote(tenantId))} --amount 50</pre>
     <p class="note" style="margin-top:1rem">No debit card or cash deposit in this surface — bank ACH only.</p>
   `;
   return renderCreditsHateoasPageDoc({
@@ -680,7 +695,11 @@ function renderCreditsTransferApproveDoc(input: TransferApproveInput): string {
           <button class="primary" type="submit">Authorize transfer</button>
           <a class="btn ghost" href="/credits/transfer/cancel?action_id=${esc(input.actionId)}&amp;code=${esc(input.code)}">Cancel</a>
         </div>
-      </form>`
+      </form>
+      <details class="meta-block">
+        <summary>Use the CLI instead</summary>
+        <pre>ontologiql payments credits transfer --confirm --action-id ${esc(input.actionId)} --code ${esc(input.code)}${input.totpRequired ? " --totp NNNNNN" : ""}</pre>
+      </details>`
           : `<p class="note">This magic link is no longer pending — nothing else to authorize.</p>
              <div class="cta-row"><a class="btn" href="/credits">Back home</a></div>`
       }
@@ -719,7 +738,7 @@ function renderCreditsTransferConfirmedDoc(input: {
       <p class="payee"><strong>${esc(input.fromTenantId)}</strong> → <strong>${esc(input.toTenantId)}</strong></p>
       <p class="note">Ledger id <code>${esc(input.transferId)}</code></p>
       <div class="cta-row">
-        <a class="btn" href="/credits/activity?tenant=${esc(input.fromTenantId)}">View activity</a>
+        <a class="btn" href="/credits/activity?tenant=${encodeURIComponent(input.fromTenantId)}">View activity</a>
       </div>
     </section>
   `;
@@ -751,41 +770,6 @@ function renderCreditsTransferCancelledDoc(actionId: string): string {
     bodyHtml: body,
     hideLinksPanel: true,
   });
-}
-
-/** HTMX fragment after accept/stage — points at magic-link authorize. */
-export const renderCreditsStagedTransferHtml = (input: {
-  actionId: string;
-  confirmationCode: string;
-  approvalUrl: string;
-  totpRequired: boolean;
-  requestStatus?: string;
-}): Effect.Effect<string> => Effect.sync(() => renderCreditsStagedTransferDoc(input));
-
-function renderCreditsStagedTransferDoc(input: {
-  actionId: string;
-  confirmationCode: string;
-  approvalUrl: string;
-  totpRequired: boolean;
-  requestStatus?: string;
-}): string {
-  const path = `/credits/transfer/approve?action_id=${encodeURIComponent(input.actionId)}&code=${encodeURIComponent(input.confirmationCode)}`;
-  return `
-    <div class="hero" style="padding-top:0.5rem">
-      <p><strong>Staged</strong> — money not moved yet.</p>
-      <p class="lede">Open the magic link to authorize (or cancel).</p>
-      <div class="cta-row">
-        <a class="btn" href="${esc(path)}">Authorize with magic link</a>
-      </div>
-      <p class="note" style="margin-top:0.85rem">Also: <a href="${esc(input.approvalUrl)}">${esc(input.approvalUrl)}</a></p>
-      ${input.totpRequired ? `<p class="note">TOTP required on authorize.</p>` : ""}
-      ${input.requestStatus ? `<p class="muted">Request status: ${esc(input.requestStatus)}</p>` : ""}
-      <details class="meta-block">
-        <summary>CLI fallback</summary>
-        <pre>ontologiql payments credits transfer --confirm --action-id ${esc(input.actionId)} --code ${esc(input.confirmationCode)}${input.totpRequired ? " --totp NNNNNN" : ""}</pre>
-      </details>
-    </div>
-  `;
 }
 
 export const wantsHtml = (acceptHeader: string | undefined): Effect.Effect<boolean> =>

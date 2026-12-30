@@ -84,6 +84,8 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 
 ### Fixed
 
+- **Credits: confirming a transfer twice at the same moment paid twice.** Each staged transfer, and each money request, is now paid at most once. This also covers the CLI and the MCP confirm tool.
+- **Credits pages now work in a browser.** The default security headers blocked the `/credits` forms. They are now plain HTML forms, load nothing from another host, and refuse posts sent by another website. `/credits/org` keeps the strict policy.
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).
 
 ### Added
