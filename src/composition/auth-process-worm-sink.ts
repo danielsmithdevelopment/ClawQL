@@ -13,6 +13,17 @@ import {
   type AuthEventSink,
 } from "clawql-auth/gateway";
 
+/**
+ * One entry per request, or caused by anyone without a valid token. They stay in the sign-in log
+ * only: every tool call waits for the WORM trail, so a flood of them would hold up all calls.
+ * The record of a tool call names the key that was used.
+ */
+const ONLY_IN_SIGN_IN_LOG: ReadonlySet<AuthEvent["type"]> = new Set([
+  "API_KEY_USED",
+  "API_KEY_INVALID",
+  "MCP_TOKEN_VALIDATION_FAILED",
+]);
+
 /** Auth audit sink for MCP OAuth / ID-JAG — composes process WORM when enabled. */
 export function resolveHostAuthEventSink(env: NodeJS.ProcessEnv = process.env): AuthEventSink {
   const primary = createAuthEventSinkFromEnv(env);
@@ -21,6 +32,7 @@ export function resolveHostAuthEventSink(env: NodeJS.ProcessEnv = process.env): 
   return composeAuthEventSinks(
     primary,
     authEventSinkFromPromise(async (event) => {
+      if (ONLY_IN_SIGN_IN_LOG.has(event.type)) return;
       sinkPromise ??= import("clawql-audit").then((m) => m.createAuthEventWormSink());
       const sink = await sinkPromise;
       await sink(event);
