@@ -39,7 +39,7 @@ describe('internal playbooks stay off the website', () => {
     ['a link on a page', { 'index.html': '<a href="/idp/gtm/">Playbook</a>' }],
     ['a link in llms.txt', { 'llms.txt': '- https://clawql.com/enterprise/gtm/' }],
     ['the old text', { 'idp/gtm/index.html': `${STUB}<p>Do not distribute externally</p>` }],
-    ['a price', { 'inference/gtm/index.html': `${STUB}<p>Teams $99/mo</p>` }],
+    ['a price', { 'inference/gtm/index.html': `${STUB}<p>Costs $5 per page</p>` }],
     ['a missing page', { 'enterprise/gtm/index.html': null }],
   ])('fails on %s', (_name, changes) => {
     expect(findProblems(site(changes))).toHaveLength(1)
