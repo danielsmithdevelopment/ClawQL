@@ -123,7 +123,7 @@ describe("credits P2P transfer", () => {
 
   for (const [when, run] of Object.entries(CONFIRM_ONCE_CASES)) {
     it(`pays once when it is confirmed ${when}`, async () => {
-      await run({ ...process.env, CLAWQL_STATE_DATABASE_URL: undefined });
+      await run(process.env);
     }, 60_000);
   }
 

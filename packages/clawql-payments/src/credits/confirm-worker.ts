@@ -15,6 +15,7 @@ import { creditsRequestsLiveLayer } from "./requests.js";
 import { creditsStepUpLiveLayer } from "./step-up.js";
 
 const env = process.env;
+const [actionId = "", code = "", die] = process.argv.slice(2);
 
 /** The money has moved and the action still says "pending" when this process dies. */
 const dieInsteadOfSaving = Layer.effect(
@@ -36,7 +37,7 @@ const credits = creditsLiveLayer(env).pipe(
       creditsLedgerLiveLayer(env),
       creditsStepUpLiveLayer(env),
       creditsRequestsLiveLayer(env).pipe(Layer.provide(creditsDirectoryLiveLayer(env))),
-      env.CLAWQL_CONFIRM_DIE === "1" ? dieInsteadOfSaving : pendingActionsLiveLayer(env)
+      die === "die" ? dieInsteadOfSaving : pendingActionsLiveLayer(env)
     )
   )
 );
@@ -48,8 +49,8 @@ const { transferId } = await Effect.runPromise(
   Effect.gen(function* () {
     const service = yield* CreditsService;
     return yield* service.confirmTransfer({
-      actionId: env.CLAWQL_CONFIRM_ACTION ?? "",
-      code: env.CLAWQL_CONFIRM_CODE ?? "",
+      actionId,
+      code,
     });
   }).pipe(Effect.provide(credits))
 );
