@@ -204,7 +204,11 @@ export type StartedGrpcServer = {
   /** `mcp-grpc-transport` package version (for logs). */
   version: string;
   reflectionEnabled: boolean;
-  shutdown: () => Promise<void>;
+  /**
+   * Refuse new calls, let running ones finish for up to `limitMs` (default 5 seconds),
+   * then cut off the rest. Session streams are closed as soon as nothing runs in them.
+   */
+  shutdown: (options?: { readonly limitMs?: number }) => Promise<void>;
 };
 
 type JsonRpcLineMsg = {
@@ -322,16 +326,19 @@ function jsonRpcIdFromLineBody(item: unknown): unknown | undefined {
   return id === undefined ? undefined : id;
 }
 
-function writeSessionBillingRefusal(
+const SESSION_STOPPING_ERROR = { code: -32000, message: "Server is stopping. Try again." };
+
+function writeSessionRefusal(
   call: grpc.ServerDuplexStream<JsonRpcLineMsg, JsonRpcLineMsg>,
-  parsed: unknown
+  parsed: unknown,
+  error: { readonly code: number; readonly message: string }
 ): void {
   const emit = (id: unknown) => {
     call.write({
       line: JSON.stringify({
         jsonrpc: "2.0",
         id,
-        error: SESSION_BILLING_REFUSAL_ERROR,
+        error,
       }),
     });
   };
@@ -362,6 +369,26 @@ function deliverParsedSessionLine(
   onmessage?.(message, extra);
 }
 
+function jsonRpcRequestIds(message: unknown): (string | number)[] {
+  return (Array.isArray(message) ? message : [message]).flatMap((each) => {
+    const { id, method } = (each ?? {}) as { id?: unknown; method?: unknown };
+    const isRequest =
+      typeof method === "string" && (typeof id === "string" || typeof id === "number");
+    return isRequest ? [id] : [];
+  });
+}
+
+function cancelledRequestIds(message: unknown): (string | number)[] {
+  return (Array.isArray(message) ? message : [message]).flatMap((each) => {
+    const { method, params } = (each ?? {}) as {
+      method?: unknown;
+      params?: { requestId?: string | number };
+    };
+    const id = method === "notifications/cancelled" ? params?.requestId : undefined;
+    return id === undefined ? [] : [id];
+  });
+}
+
 export class GrpcMcpSessionTransport implements Transport {
   sessionId?: string;
   onclose?: () => void;
@@ -375,6 +402,9 @@ export class GrpcMcpSessionTransport implements Transport {
   private readonly authorizeInboundJsonRpc?: (body: unknown) => Promise<boolean> | boolean;
   private started = false;
   private closed = false;
+  private stopping = false;
+  /** Requests of the client that have no answer yet. */
+  private readonly unanswered = new Set<string | number>();
 
   constructor(
     call: grpc.ServerDuplexStream<JsonRpcLineMsg, JsonRpcLineMsg>,
@@ -406,6 +436,14 @@ export class GrpcMcpSessionTransport implements Transport {
           return;
         }
         const parsed: unknown = JSON.parse(line);
+        const requestIds = jsonRpcRequestIds(parsed);
+        if (this.stopping && requestIds.length > 0) {
+          writeSessionRefusal(this.call, parsed, SESSION_STOPPING_ERROR);
+          return;
+        }
+        for (const id of requestIds) this.unanswered.add(id);
+        // A cancelled request gets no answer.
+        this.answered(cancelledRequestIds(parsed));
         const extra = buildGrpcSessionMessageExtra(this.call, {
           related_request_id: msg.related_request_id ?? undefined,
           resumption_token: msg.resumption_token ?? undefined,
@@ -415,7 +453,8 @@ export class GrpcMcpSessionTransport implements Transport {
             if (this.authorizeInboundJsonRpc) {
               const allowed = await this.authorizeInboundJsonRpc(parsed);
               if (!allowed) {
-                writeSessionBillingRefusal(this.call, parsed);
+                writeSessionRefusal(this.call, parsed, SESSION_BILLING_REFUSAL_ERROR);
+                this.answered(requestIds);
                 return;
               }
             }
@@ -464,6 +503,9 @@ export class GrpcMcpSessionTransport implements Transport {
         else resolve();
       });
     });
+    if ("id" in message && message.id != null && !("method" in message)) {
+      this.answered([message.id]);
+    }
     if (options?.onresumptiontoken && options.resumptionToken) {
       try {
         options.onresumptiontoken(String(options.resumptionToken));
@@ -471,6 +513,21 @@ export class GrpcMcpSessionTransport implements Transport {
         /* user callback */
       }
     }
+  }
+
+  /** Take no more requests, and close as soon as the running ones are answered. */
+  stop(): void {
+    this.stopping = true;
+    this.closeWhenAnswered();
+  }
+
+  private answered(ids: readonly (string | number)[]): void {
+    for (const id of ids) this.unanswered.delete(id);
+    this.closeWhenAnswered();
+  }
+
+  private closeWhenAnswered(): void {
+    if (this.stopping && this.unanswered.size === 0) void this.close();
   }
 
   async close(): Promise<void> {
@@ -488,35 +545,46 @@ export class GrpcMcpSessionTransport implements Transport {
 }
 
 const SERVING = 1;
+const NOT_SERVING = 2;
 const SERVICE_UNKNOWN = 3;
 
-function createHealthImplementation(): grpc.UntypedServiceImplementation {
+function createHealthImplementation(): {
+  readonly implementation: grpc.UntypedServiceImplementation;
+  /** Report NOT_SERVING and end the watch streams. */
+  readonly stop: () => void;
+} {
+  let serving = SERVING;
+  const watching = new Set<grpc.ServerWritableStream<{ service?: string }, { status?: number }>>();
+  const statusOf = (service = "") =>
+    service === "" ||
+    service === MCP_TRANSPORT_SESSION_SERVICE_FQN ||
+    service === PROTOBUF_MCP_SERVICE_FQN
+      ? serving
+      : SERVICE_UNKNOWN;
   return {
-    check: (
-      call: grpc.ServerUnaryCall<{ service?: string }, { status?: number }>,
-      callback: grpc.sendUnaryData<{ status?: number }>
-    ) => {
-      const svc = call.request?.service ?? "";
-      if (
-        svc === "" ||
-        svc === MCP_TRANSPORT_SESSION_SERVICE_FQN ||
-        svc === PROTOBUF_MCP_SERVICE_FQN
-      ) {
-        callback(null, { status: SERVING });
-      } else {
-        callback(null, { status: SERVICE_UNKNOWN });
-      }
+    implementation: {
+      check: (
+        call: grpc.ServerUnaryCall<{ service?: string }, { status?: number }>,
+        callback: grpc.sendUnaryData<{ status?: number }>
+      ) => {
+        callback(null, { status: statusOf(call.request?.service) });
+      },
+      watch: (call: grpc.ServerWritableStream<{ service?: string }, { status?: number }>) => {
+        watching.add(call);
+        call.write({ status: statusOf(call.request?.service) });
+        call.on("cancelled", () => {
+          watching.delete(call);
+          call.end();
+        });
+      },
     },
-    watch: (call: grpc.ServerWritableStream<{ service?: string }, { status?: number }>) => {
-      const svc = call.request?.service ?? "";
-      const st =
-        svc === "" || svc === MCP_TRANSPORT_SESSION_SERVICE_FQN || svc === PROTOBUF_MCP_SERVICE_FQN
-          ? SERVING
-          : SERVICE_UNKNOWN;
-      call.write({ status: st });
-      call.on("cancelled", () => {
+    stop: () => {
+      serving = NOT_SERVING;
+      for (const call of watching) {
+        call.write({ status: statusOf(call.request?.service) });
         call.end();
-      });
+      }
+      watching.clear();
     },
   };
 }
@@ -774,6 +842,8 @@ async function maybeStartGrpcMcpServerImpl(
     return wrapped;
   }
 
+  const sessions = new Set<GrpcMcpSessionTransport>();
+  let stopping = false;
   const sessionImpl: grpc.UntypedServiceImplementation = {
     session: (call: grpc.ServerDuplexStream<JsonRpcLineMsg, JsonRpcLineMsg>) => {
       let mcpServer: McpServer | undefined;
@@ -803,6 +873,9 @@ async function maybeStartGrpcMcpServerImpl(
               ? (body) => authorizeSessionJsonRpc(authCtx, body)
               : undefined,
         });
+        sessions.add(transport);
+        call.once("close", () => sessions.delete(transport));
+        if (stopping) transport.stop();
         const started: Promise<McpServer> = createSessionMcp
           ? createSessionMcp()
           : Promise.resolve(createMcp());
@@ -821,7 +894,8 @@ async function maybeStartGrpcMcpServerImpl(
   };
 
   const server = new grpc.Server(mergeGrpcServerOptions(options.grpcServerOptions));
-  server.addService(healthDef, createHealthImplementation());
+  const health = createHealthImplementation();
+  server.addService(healthDef, health.implementation);
   server.addService(
     protobufMcpServiceDef,
     wrapServiceWithAuth(
@@ -865,11 +939,16 @@ async function maybeStartGrpcMcpServerImpl(
     address: resolvedAddress,
     version,
     reflectionEnabled,
-    shutdown: async () => {
+    shutdown: async ({ limitMs = 5_000 } = {}) => {
+      stopping = true;
+      const finished = new Promise<void>((resolve) => server.tryShutdown(() => resolve()));
+      health.stop();
+      for (const session of sessions) session.stop();
+      const limit = setTimeout(() => server.forceShutdown(), limitMs);
+      await finished;
+      clearTimeout(limit);
+      // Running calls go through the bridge, so it closes last.
       await protobufBridge.close().catch(() => {});
-      await new Promise<void>((resolve) => {
-        server.tryShutdown(() => resolve());
-      });
     },
   };
 }
