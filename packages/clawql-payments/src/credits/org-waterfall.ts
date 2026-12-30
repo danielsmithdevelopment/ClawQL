@@ -137,7 +137,13 @@ export function holdOrgWaterfallEffect(
             note: input.note ?? note,
           },
           env
-        )
+        ).then((result) => {
+          // The credits are back, so this key does not pay for anything any more.
+          if (result.hold.status === "released") {
+            throw new Error("This spend was given back. Use a new idempotencyKey");
+          }
+          return result;
+        })
       );
     const fromMember = yield* hold(
       member.memberTenantId,

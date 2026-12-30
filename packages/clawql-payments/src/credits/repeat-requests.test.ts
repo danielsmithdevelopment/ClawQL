@@ -23,6 +23,7 @@ import {
   CreditsLedgerService,
   getCreditAccount,
   LedgerError,
+  releaseHold,
 } from "./ledger.js";
 import { addOrgMember, allocateFromPoolToMember, createOrg, distributeOrgPeriod } from "./org.js";
 import { holdOrgWaterfall } from "./org-waterfall.js";
@@ -152,6 +153,19 @@ describe("an org action that is repeated after the balances changed", () => {
     await give("org:acme:pool", 5_000);
     expect((await spend()).slices).toEqual(first.slices);
     expect(await balancesAfterRepeat(env())).toMatchObject({ admin: 5_000, pool: 5_000 });
+  });
+
+  it("does not count a spend that was given back as paid", async () => {
+    await prepareRepeat(env());
+    const spend = () =>
+      holdOrgWaterfall(
+        { orgId: "acme", memberTenantId: "ann", amountCents: 500, idempotencyKey: "spend-1" },
+        env()
+      );
+    await spend();
+    await releaseHold({ tenantId: "ann", idempotencyKey: "spend-1:member" }, env());
+    await expect(spend()).rejects.toMatchObject({ reason: expect.stringContaining("given back") });
+    expect(await balancesAfterRepeat(env())).toMatchObject({ ann: 10_000, pool: 10_000 });
   });
 
   it("refuses a spend key that comes back with another amount", async () => {
