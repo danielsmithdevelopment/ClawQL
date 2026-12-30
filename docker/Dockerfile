@@ -114,7 +114,8 @@ RUN set -eux; \
 # Default host MCP runtime: Bun --smol on Distroless cc (CA + glibc + libstdc++, no shell).
 # Digest bump: debian 13 cc (2026-10-21 pull).
 # Pin refreshed 2026-11-27: zlib1g / libzstd1 +deb13u1 (CVE-2026-85091 / CVE-2026-124851).
-FROM gcr.io/distroless/cc-debian13@sha256:e8343d4a7da8bb210df0c3ea29de38bbadbba6c773bed0cd8bde506fca3a5c44 AS runtime
+# Pin refreshed 2026-12-30: libc6 2.41-12+deb13u6 (CVE-2026-136270).
+FROM gcr.io/distroless/cc-debian13@sha256:d3060f1f46d2e4b2e11b5dfc1244df4402ec9f3e3cc2ecca5eae6bd1ee76890a AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production
