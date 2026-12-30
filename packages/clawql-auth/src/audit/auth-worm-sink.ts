@@ -14,6 +14,8 @@ import { AuthWormService, authWormLayerFromEnv, resolveAuthAuditStoreMode } from
  * place in the queue. If it still cannot be saved, the error is printed.
  */
 const SIGN_IN_AUDIT_WAIT = "2 seconds";
+/** Requests with a bad token can lose many entries at once, so not every one gets its own line. */
+const LOST_ENTRY_MESSAGE_EVERY_MS = 1_000;
 
 let cachedSink: AuthEventSink | null = null;
 let cachedSinkKey: string | null = null;
@@ -39,6 +41,8 @@ export function createAuthEventSinkFromEnv(env: NodeJS.ProcessEnv = process.env)
   }
 
   const layer = authWormLayerFromEnv(env);
+  let printedAt = Number.NEGATIVE_INFINITY;
+  let notPrinted = 0;
   const save = (event: AuthEvent) =>
     Effect.gen(function* () {
       const worm = yield* AuthWormService;
@@ -48,8 +52,15 @@ export function createAuthEventSinkFromEnv(env: NodeJS.ProcessEnv = process.env)
       // Hosts let sign-in continue when this fails, so the lost entry must be visible here.
       Effect.tapError((error) =>
         Effect.sync(() => {
+          if (Date.now() - printedAt < LOST_ENTRY_MESSAGE_EVERY_MS) {
+            notPrinted += 1;
+            return;
+          }
           const cause = error.cause instanceof Error ? error.cause.message : error.reason;
-          console.error(`[clawql-auth-audit] ${event.type} entry was not saved: ${cause}`);
+          const others = notPrinted > 0 ? ` (and ${notPrinted} before it)` : "";
+          console.error(`[clawql-auth-audit] ${event.type} entry was not saved: ${cause}${others}`);
+          printedAt = Date.now();
+          notPrinted = 0;
         })
       )
     );

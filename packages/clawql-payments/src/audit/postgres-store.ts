@@ -73,6 +73,17 @@ async function writeChainHead(
   );
 }
 
+/**
+ * Servers on an earlier version do not take the lock, so during an upgrade one of them can
+ * save the next number first. Nothing of ours was saved then, and the head has moved on.
+ */
+const MAX_APPEND_ATTEMPTS = 20;
+
+function isTakenSequence(error: unknown): boolean {
+  const { code, table } = (error ?? {}) as { code?: unknown; table?: unknown };
+  return code === "23505" && table === "clawql_payments_audit";
+}
+
 export class PostgresPaymentAuditStore implements PaymentAuditStore {
   private migrationsDone = false;
 
@@ -100,36 +111,47 @@ export class PostgresPaymentAuditStore implements PaymentAuditStore {
     client.on("error", ignoreClosed);
     let failure: Error | undefined;
     try {
-      // READ COMMITTED so the head is read after the lock is held, not before.
-      await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
-      await lockPaymentsAuditTables(client);
-      const head = await readChainHead(client);
-      const record = sealPaymentWormRecord({
-        entry: { ...entry, payload: inJsonbKeyOrder(entry.payload) },
-        seq: head.seq + 1,
-        prev_hash: head.last_hash,
-      });
-      await client.query(`INSERT INTO clawql_payments_audit (seq, record) VALUES ($1, $2::jsonb)`, [
-        record.seq,
-        JSON.stringify(record),
-      ]);
-      await writeChainHead(client, {
-        seq: record.seq,
-        last_hash: record.hash,
-        updated_at: new Date().toISOString(),
-      });
-      await client.query("COMMIT");
-      return record;
-    } catch (error) {
-      await client.query("ROLLBACK").catch((cause: Error) => {
-        failure = cause;
-      });
-      throw error;
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          return await this.appendInTransaction(client, entry);
+        } catch (error) {
+          await client.query("ROLLBACK").catch((cause: Error) => {
+            failure = cause;
+          });
+          if (failure || !isTakenSequence(error) || attempt >= MAX_APPEND_ATTEMPTS) throw error;
+        }
+      }
     } finally {
       client.off("error", ignoreClosed);
       // A connection that could not roll back is broken: close it, do not reuse it.
       client.release(failure);
     }
+  }
+
+  private async appendInTransaction(
+    client: pg.PoolClient,
+    entry: PaymentWormEntry
+  ): Promise<PaymentWormRecord> {
+    // READ COMMITTED so the head is read after the lock is held, not before.
+    await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+    await lockPaymentsAuditTables(client);
+    const head = await readChainHead(client);
+    const record = sealPaymentWormRecord({
+      entry: { ...entry, payload: inJsonbKeyOrder(entry.payload) },
+      seq: head.seq + 1,
+      prev_hash: head.last_hash,
+    });
+    await client.query(`INSERT INTO clawql_payments_audit (seq, record) VALUES ($1, $2::jsonb)`, [
+      record.seq,
+      JSON.stringify(record),
+    ]);
+    await writeChainHead(client, {
+      seq: record.seq,
+      last_hash: record.hash,
+      updated_at: new Date().toISOString(),
+    });
+    await client.query("COMMIT");
+    return record;
   }
 
   async list(limit = 100): Promise<PaymentWormEntry[]> {

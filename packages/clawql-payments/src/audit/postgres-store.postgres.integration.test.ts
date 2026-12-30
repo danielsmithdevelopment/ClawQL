@@ -11,6 +11,7 @@ import {
   appendFromManyProcesses,
   appendWithRandomKills,
 } from "../../../../scripts/testing/audit-append/run.mjs";
+import { sealPaymentWormRecord } from "./chain.js";
 import { buildStripeInvoicePaidEntry } from "./events.js";
 import { lockPaymentsAuditTables } from "./postgres-migrations.js";
 import { PostgresPaymentAuditStore } from "./postgres-store.js";
@@ -102,6 +103,58 @@ describe.skipIf(!databaseUrl)("Postgres payments audit log with several processe
     expect(await savedIds(store)).toEqual(["before", "after"]);
     expect(await store.verify()).toMatchObject({ ok: true, records: 2 });
   }, 40_000);
+
+  it("loses none of its entries to a server on the earlier version, which takes no lock", async () => {
+    const { store, pool } = await newLog();
+    await store.append(paid("first"));
+    /** Reads the head and saves without the lock, as versions before this one do. */
+    const appendWithoutLock = async (id: string) => {
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const head = await client.query(
+          "SELECT seq, last_hash FROM clawql_payments_audit_meta WHERE id = 1"
+        );
+        const record = sealPaymentWormRecord({
+          entry: paid(id),
+          seq: Number(head.rows[0].seq) + 1,
+          prev_hash: head.rows[0].last_hash,
+        });
+        await client.query("INSERT INTO clawql_payments_audit (seq, record) VALUES ($1, $2)", [
+          record.seq,
+          JSON.stringify(record),
+        ]);
+        await client.query("UPDATE clawql_payments_audit_meta SET seq = $1, last_hash = $2", [
+          record.seq,
+          record.hash,
+        ]);
+        await client.query("COMMIT");
+        return id;
+      } catch {
+        await client.query("ROLLBACK");
+        return null;
+      } finally {
+        client.release();
+      }
+    };
+    const working = { now: true };
+    const earlier = (async () => {
+      const saved: string[] = [];
+      for (let i = 0; working.now; i += 1) {
+        const id = await appendWithoutLock(`earlier-${i}`);
+        if (id) saved.push(id);
+      }
+      return saved;
+    })();
+    const ours = Array.from({ length: 300 }, (_, i) => `ours-${i}`);
+    for (const id of ours) await store.append(paid(id));
+    working.now = false;
+    const theirs = await earlier;
+    expect(theirs.length).toBeGreaterThan(0);
+    expect((await savedIds(store)).sort()).toEqual(["first", ...ours, ...theirs].sort());
+    const check = await store.verify();
+    expect(check.issues.filter((issue) => !issue.reason.startsWith("hash mismatch"))).toEqual([]);
+  }, 60_000);
 
   it("reports a write that the database refuses, and saves the next one", async () => {
     const { store, pool } = await newLog();

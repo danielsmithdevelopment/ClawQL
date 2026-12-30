@@ -589,6 +589,8 @@ Records remain **hash-chained** (`seq`, `prev_hash`, `hash`) in table `clawql_pa
 
 Several servers can write to these tables at once. Each append takes a database lock before it reads the chain head, so entries are saved one after another. An append that cannot get the lock within 20 seconds, or that the database refuses, fails and its caller gets the error.
 
+During an upgrade, servers on an earlier version do not take this lock. If one of them saves the next entry first, the new version reads the chain head again and saves its entry after it. The earlier version does not try again, so its own entries can still be lost until it is stopped.
+
 Entries written to Postgres by versions before this change can show `hash mismatch` even when nobody changed them. Postgres returned the payload fields in a different order from the one that was hashed. New entries are hashed in the stored order. Old entries are left as they are, so a log that contains them still fails verification.
 
 ### Loki / SIEM export

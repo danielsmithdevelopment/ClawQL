@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { createRequire } from "node:module";
-import { Context, Data, Effect, Layer, Schedule, Semaphore } from "effect";
+import { Context, Data, Deferred, Effect, Layer } from "effect";
 
 import type { AuthEvent } from "./auth-events.js";
 
@@ -183,8 +183,37 @@ function memoryAuthWormBackend(): Context.Service.Shape<typeof AuthWormService> 
  * So one try waits only briefly, and the tries are spread out with real pauses.
  */
 const AUTH_WORM_BUSY_TIMEOUT_MS = 20;
-/** How long an entry waits for other processes before its failure is reported. */
+const AUTH_WORM_BUSY_PAUSE = "25 millis";
+/** How long an entry waits for its turn and for other processes before its failure is reported. */
 const AUTH_WORM_WAIT_LIMIT_MS = 30_000;
+/**
+ * Requests with a bad token add entries too, so what may wait is limited. Above this an
+ * entry is refused at once and counted.
+ */
+const AUTH_WORM_QUEUE_MAX_ENTRIES = 5_000;
+const AUTH_WORM_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
+/** Under constant load the queue never empties, so lost entries are written down at least this often. */
+const AUTH_WORM_LOST_REPORT_MS = 60_000;
+
+type AuthWormLimits = {
+  readonly waitLimitMs?: number;
+  readonly maxQueuedEntries?: number;
+  readonly maxQueuedBytes?: number;
+};
+
+type AuthWormJob = {
+  readonly deadline: number;
+  readonly bytes: number;
+  /** Runs the work and hands over its result. Throws when the database refuses. */
+  readonly run: () => void;
+  readonly fail: (cause: unknown) => void;
+  cancelled: boolean;
+};
+
+/** Lets the server handle other requests before the next entry. */
+const giveOthersATurn: Effect.Effect<void> = Effect.callback((resume) => {
+  setImmediate(() => resume(Effect.void));
+});
 
 function isSqliteBusy(cause: unknown): boolean {
   const code = (cause as { errcode?: unknown } | null)?.errcode;
@@ -195,8 +224,11 @@ type AuthWormHead = { seq: number; last_hash: string };
 
 function sqliteAuthWormBackend(
   path: string,
-  waitLimitMs = AUTH_WORM_WAIT_LIMIT_MS
+  limits: AuthWormLimits = {}
 ): Context.Service.Shape<typeof AuthWormService> {
+  const waitLimitMs = limits.waitLimitMs ?? AUTH_WORM_WAIT_LIMIT_MS;
+  const maxQueuedEntries = limits.maxQueuedEntries ?? AUTH_WORM_QUEUE_MAX_ENTRIES;
+  const maxQueuedBytes = limits.maxQueuedBytes ?? AUTH_WORM_QUEUE_MAX_BYTES;
   mkdirSync(dirname(path), { recursive: true });
   const DatabaseSync = loadDatabaseSync();
   const db = new DatabaseSync(path);
@@ -256,28 +288,141 @@ function sqliteAuthWormBackend(
   }
 
   /** One use at a time, in the order they were asked for, so this process never competes with itself. */
-  const queue = Semaphore.makeUnsafe(1);
+  const jobs: AuthWormJob[] = [];
+  let queuedBytes = 0;
+  let draining = false;
+  /** Entries that were not saved since the last summary entry. */
+  let lost: { count: number; queueFull: number; since: string; reportAt: number } | null = null;
 
-  const use = <A>(reason: string, body: () => A): Effect.Effect<A, AuthWormError> =>
-    Effect.suspend(() => {
-      // Counted from the request, so a long queue behind one lock fails together, not one by one.
-      const deadline = Date.now() + waitLimitMs;
-      const attempt = Effect.try({
-        try: () => {
-          ensureTables();
-          return body();
-        },
-        catch: (cause) => new AuthWormError({ reason, cause }),
-      });
-      return queue.withPermits(1)(
-        attempt.pipe(
-          Effect.retry({
-            while: (error) => isSqliteBusy(error.cause) && Date.now() < deadline,
-            schedule: Schedule.spaced("25 millis").pipe(Schedule.jittered),
-          })
-        )
-      );
-    });
+  const countLost = (queueFull: boolean): void => {
+    lost ??= {
+      count: 0,
+      queueFull: 0,
+      since: new Date().toISOString(),
+      reportAt: Date.now() + AUTH_WORM_LOST_REPORT_MS,
+    };
+    lost.count += 1;
+    if (queueFull) lost.queueFull += 1;
+  };
+
+  /** Set when the summary entry could not be saved either. The next entry brings it back. */
+  let summaryFailed = false;
+  /** One entry that says how many are missing, so a flood or a long lock stays visible in the log. */
+  const lostSummaryJob = (deadline: number): AuthWormJob => {
+    const summary = lost!;
+    lost = null;
+    return {
+      deadline,
+      bytes: 0,
+      cancelled: false,
+      run: () => {
+        appendNow({
+          type: "AUTH_AUDIT_ENTRIES_LOST",
+          count: summary.count,
+          queueFull: summary.queueFull,
+          since: summary.since,
+          timestamp: new Date().toISOString(),
+        });
+        console.error(
+          `[clawql-auth-audit] ${summary.count} entries were not saved since ${summary.since}`
+        );
+      },
+      // Counted again, and written after a later entry.
+      fail: () => {
+        summaryFailed = true;
+        lost = {
+          count: summary.count + (lost?.count ?? 0),
+          queueFull: summary.queueFull + (lost?.queueFull ?? 0),
+          since: summary.since,
+          reportAt: Date.now() + AUTH_WORM_LOST_REPORT_MS,
+        };
+      },
+    };
+  };
+
+  const drain = Effect.gen(function* () {
+    summaryFailed = false;
+    while (true) {
+      if (jobs.length === 0 && lost && !summaryFailed) {
+        jobs.push(lostSummaryJob(Date.now() + waitLimitMs));
+      }
+      const job = jobs[0];
+      if (!job) {
+        draining = false;
+        return;
+      }
+      let saved = false;
+      if (!job.cancelled) {
+        if (Date.now() >= job.deadline) {
+          job.fail(new Error(`its turn did not come within ${waitLimitMs / 1000} seconds`));
+        } else {
+          try {
+            ensureTables();
+            job.run();
+            saved = true;
+          } catch (cause) {
+            if (isSqliteBusy(cause)) {
+              yield* Effect.sleep(AUTH_WORM_BUSY_PAUSE);
+              continue;
+            }
+            job.fail(cause);
+          }
+        }
+      }
+      jobs.shift();
+      queuedBytes -= job.bytes;
+      if (saved && lost && jobs[0] && Date.now() >= lost.reportAt) {
+        jobs.unshift(lostSummaryJob(jobs[0].deadline));
+      }
+      yield* giveOthersATurn;
+    }
+  });
+
+  const use = <A>(
+    reason: string,
+    body: () => A,
+    options: { readonly entryBytes?: number } = {}
+  ): Effect.Effect<A, AuthWormError> =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const isEntry = options.entryBytes !== undefined;
+        const bytes = options.entryBytes ?? 0;
+        if (isEntry && (jobs.length >= maxQueuedEntries || queuedBytes + bytes > maxQueuedBytes)) {
+          countLost(true);
+          return yield* Effect.fail(
+            new AuthWormError({ reason, cause: new Error("too many entries are waiting") })
+          );
+        }
+        const done = yield* Deferred.make<A, AuthWormError>();
+        const job: AuthWormJob = {
+          // Counted from the request, so a long queue behind one lock fails together, not one by one.
+          deadline: Date.now() + waitLimitMs,
+          bytes,
+          cancelled: false,
+          run: () => {
+            const result = body();
+            Deferred.doneUnsafe(done, Effect.succeed(result));
+          },
+          fail: (cause) => {
+            if (isEntry) countLost(false);
+            Deferred.doneUnsafe(done, Effect.fail(new AuthWormError({ reason, cause })));
+          },
+        };
+        jobs.push(job);
+        queuedBytes += bytes;
+        if (!draining) {
+          draining = true;
+          yield* Effect.forkDetach(drain);
+        }
+        return yield* restore(Deferred.await(done)).pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              job.cancelled = true;
+            })
+          )
+        );
+      })
+    );
 
   /**
    * Earlier versions saved the entry and the head separately. A kill between the
@@ -319,33 +464,34 @@ function sqliteAuthWormBackend(
     }));
   };
 
+  const appendNow = (event: AuthEvent): AuthWormRecord =>
+    inWriteTransaction(() => {
+      const head = readHead();
+      const record = sealAuthWormRecord({
+        event,
+        seq: head.seq + 1,
+        prev_hash: head.last_hash,
+      });
+      db.prepare(
+        `INSERT INTO auth_worm_entries (seq, prev_hash, hash, event_json, created_at)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(
+        record.seq,
+        record.prev_hash,
+        record.hash,
+        JSON.stringify(record.event),
+        record.created_at
+      );
+      db.prepare("UPDATE auth_worm_meta SET seq = ?, last_hash = ? WHERE id = 1").run(
+        record.seq,
+        record.hash
+      );
+      return record;
+    });
+
   return AuthWormService.of({
     append: (event) =>
-      use("append_failed", () =>
-        inWriteTransaction(() => {
-          const head = readHead();
-          const record = sealAuthWormRecord({
-            event,
-            seq: head.seq + 1,
-            prev_hash: head.last_hash,
-          });
-          db.prepare(
-            `INSERT INTO auth_worm_entries (seq, prev_hash, hash, event_json, created_at)
-             VALUES (?, ?, ?, ?, ?)`
-          ).run(
-            record.seq,
-            record.prev_hash,
-            record.hash,
-            JSON.stringify(record.event),
-            record.created_at
-          );
-          db.prepare("UPDATE auth_worm_meta SET seq = ?, last_hash = ? WHERE id = 1").run(
-            record.seq,
-            record.hash
-          );
-          return record;
-        })
-      ),
+      use("append_failed", () => appendNow(event), { entryBytes: JSON.stringify(event).length }),
     list: (limit = 100) => use("list_failed", () => (limit <= 0 ? [] : loadAll().slice(-limit))),
     verify: () => use("verify_failed", () => verifyAuthWormChain(loadAll())),
     reset: () =>
@@ -360,12 +506,12 @@ function sqliteAuthWormBackend(
   });
 }
 
-/** A log at a given path, with its own limit for waiting on other processes. */
+/** A log at a given path, with its own limits. */
 export function authWormLayerForPath(
   path: string,
-  options: { readonly waitLimitMs?: number } = {}
+  limits: AuthWormLimits = {}
 ): Layer.Layer<AuthWormService> {
-  return Layer.succeed(AuthWormService, sqliteAuthWormBackend(path, options.waitLimitMs));
+  return Layer.succeed(AuthWormService, sqliteAuthWormBackend(path, limits));
 }
 
 let defaultLayer: Layer.Layer<AuthWormService> | null = null;
