@@ -259,11 +259,8 @@ function call(ws, id, tool, args) {
   });
 }
 
+// Listen before the socket opens: "ready" can arrive together with the handshake.
 const ws = new WebSocket(wsUrl);
-await new Promise((res, rej) => {
-  ws.once("open", res);
-  ws.once("error", rej);
-});
 await onceReady(ws);
 
 for (const n of [1, 2]) {
