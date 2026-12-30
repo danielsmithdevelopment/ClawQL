@@ -170,7 +170,9 @@ describe("native tool gate", () => {
     "governNativeHandler refuses a key without the permission before parking or running (enforce=%s)",
     async (enforce) => {
       process.env.CLAWQL_OPERATION_RISK_ENFORCE = enforce;
-      const run = vi.fn(async () => ({ content: [{ type: "text", text: "changed" }] }));
+      const run = vi.fn(async (_args: unknown) => ({
+        content: [{ type: "text", text: "changed" }],
+      }));
       const update = governNativeHandler("clawql_settings_update", run);
       const answer = await runWithMcpRequestContext({ atrScopeTokens: ["search"] }, () =>
         update({ set: { evidenceDetail: "full" } })
