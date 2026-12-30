@@ -1753,6 +1753,8 @@ async function main(): Promise<void> {
         process.exitCode = await runPaymentsStripeWebhookDismissCmd({
           ...paymentsOpts,
           eventId: rest[2],
+          // paymentsOpts.reason only has the fixed reasons of a deposit.
+          reasonText: typeof flags.reason === "string" ? flags.reason : undefined,
         });
         return;
       }

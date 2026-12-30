@@ -349,11 +349,11 @@ export async function runPaymentsStripeWebhookRetryCmd(
 }
 
 export async function runPaymentsStripeWebhookDismissCmd(
-  options: PaymentsCliOptions & { eventId?: string } = {}
+  options: PaymentsCliOptions & { eventId?: string; reasonText?: string } = {}
 ): Promise<number> {
   return runPaymentsStripeWebhookDismiss({
     eventId: options.eventId,
-    reason: options.reason,
+    reason: options.reasonText,
     operator: options.principal,
     tenantId: options.tenantId,
     json: options.json,
