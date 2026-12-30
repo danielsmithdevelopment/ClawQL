@@ -12,6 +12,9 @@ export type FakeTransfer = {
   readonly destination: string;
   readonly transfer_group: string | undefined;
   readonly idempotencyKey: string | undefined;
+  /** Stripe account that it was made in. */
+  readonly account: string;
+  reversed: boolean;
 };
 
 /** What happens to the next requests that create a transfer. */
@@ -21,7 +24,10 @@ export type FakeStripeMode =
   | "lose_answer"
   /** The request is lost on the way, so there is no transfer. */
   | "lose_request"
-  | "refuse";
+  | "refuse"
+  /** The transfer is made and the answer is lost. The next requests get 401 or 403. */
+  | "lose_answer_then_401"
+  | "lose_answer_then_403";
 
 export async function startFakeStripe() {
   const transfers: FakeTransfer[] = [];
@@ -29,6 +35,8 @@ export async function startFakeStripe() {
   const state = {
     mode: "ok" as FakeStripeMode,
     listWorks: true,
+    /** The account of the secret key. */
+    account: "acct_platform",
     /** Requests to create a transfer, also the lost ones. */
     creates: 0,
     onCreate: undefined as (() => void) | undefined,
@@ -41,13 +49,18 @@ export async function startFakeStripe() {
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(value));
     };
+    if (url.pathname === "/v1/account") {
+      return reply(200, { id: state.account, object: "account" });
+    }
     if (url.pathname !== "/v1/transfers") {
       return reply(404, { error: { type: "invalid_request_error", message: url.pathname } });
     }
     if (req.method === "GET") {
       if (!state.listWorks) return reply(500, { error: { type: "api_error", message: "down" } });
       const group = url.searchParams.get("transfer_group");
-      const data = transfers.filter((transfer) => transfer.transfer_group === group);
+      const data = transfers.filter(
+        (transfer) => transfer.transfer_group === group && transfer.account === state.account
+      );
       return reply(200, { object: "list", has_more: false, data });
     }
 
@@ -58,6 +71,11 @@ export async function startFakeStripe() {
       const message = "Insufficient funds in your Stripe balance";
       return reply(400, { error: { type: "invalid_request_error", message } });
     }
+    const status = Number(/_then_(\d+)$/.exec(state.mode)?.[1]);
+    if (status && transfers.length > 0) {
+      const message = "This key does not work any more";
+      return reply(status, { error: { type: "invalid_request_error", message } });
+    }
     let transfer = key ? keys.get(key) : undefined;
     if (!transfer && state.mode !== "lose_request") {
       transfer = {
@@ -66,6 +84,8 @@ export async function startFakeStripe() {
         destination: form.get("destination") ?? "",
         transfer_group: form.get("transfer_group") ?? undefined,
         idempotencyKey: key,
+        account: state.account,
+        reversed: false,
       };
       transfers.push(transfer);
       if (key) keys.set(key, transfer);
@@ -74,7 +94,7 @@ export async function startFakeStripe() {
     if (state.mode !== "ok") return req.socket.destroy();
     // Long enough for a second confirm to arrive while this one is under way.
     await new Promise((resolve) => setTimeout(resolve, 100));
-    reply(200, { object: "transfer", reversed: false, ...transfer });
+    reply(200, { object: "transfer", ...transfer });
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

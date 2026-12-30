@@ -3,19 +3,36 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { Effect } from "effect";
+import { join } from "node:path";
+import { readJsonObjectFile } from "clawql-core";
+import { Effect, Layer } from "effect";
 import { expect } from "vitest";
-import { getAgentAccount } from "../compensation/accounts.js";
+import { buildTaxEvidencePack } from "../accounting/tax-evidence.js";
+import { listPaymentAuditEntries, resetPaymentAuditStoreForTests } from "../audit/worm.js";
+import { CompensationAccountsService, getAgentAccount } from "../compensation/accounts.js";
 import {
+  agentCompensationLiveLayer,
   AgentCompensationService,
+  type SettleCashoutInput,
   type StagedCompensation,
 } from "../compensation/agent-compensation-service.js";
 import {
   loadPendingAction,
   savePendingAction,
+  stagePendingAction,
   type PendingActionRecord,
+  type PendingActionStatus,
 } from "../compensation/pending-actions.js";
-import { runPaymentsEffect } from "../runtime/payments-effect-runtime.js";
+import { transitionPendingActionSync } from "../compensation/pending-action-transition.js";
+import { resolvePendingActionsDir } from "../config/paths.js";
+import { PaymentError } from "../errors/payment-errors.js";
+import { PaymentAuditService } from "../plugin/payment-audit-service.js";
+import {
+  paymentsServicesLiveLayer,
+  resetPaymentsEffectRuntimeForTests,
+  runPaymentsEffect,
+} from "../runtime/payments-effect-runtime.js";
+import * as earlier from "./agent-accounts-before-marks.js";
 import { startFakeStripe, type FakeStripe } from "./fake-stripe-server.js";
 
 type Env = NodeJS.ProcessEnv;
@@ -59,6 +76,21 @@ async function setUp(env: Env, stripe: FakeStripe) {
     cashout,
     load,
     confirm: () => confirm(cashout),
+    /** As a process with other settings. */
+    confirmWith: async (more: Env) => {
+      resetPaymentsEffectRuntimeForTests();
+      try {
+        return await compensation({ ...all, ...more }, (service) =>
+          service.confirm({ actionId: cashout.actionId, code: cashout.confirmationCode })
+        );
+      } finally {
+        resetPaymentsEffectRuntimeForTests();
+      }
+    },
+    settle: (input: Omit<SettleCashoutInput, "actionId" | "operator">) =>
+      compensation(all, (service) =>
+        service.settle({ ...input, actionId: cashout.actionId, operator: "operator:test" })
+      ),
     confirmAction: confirm,
     /** Changes the saved record, for example to move it back in time. */
     edit: async (change: (record: PendingActionRecord) => PendingActionRecord) =>
@@ -184,7 +216,416 @@ export const PAY_ONCE_CASES: Record<string, Case> = {
   },
 };
 
+const paidThen =
+  (status: 401 | 403): Case =>
+  async (env, stripe) => {
+    const { confirm, credits, load, expectPaidOnce } = await setUp(env, stripe);
+    stripe.state.mode = `lose_answer_then_${status}`;
+    await expect(confirm()).rejects.toBeDefined();
+    expect(stripe.state.creates).toBeGreaterThan(1);
+    expect([stripe.transfers.length, await credits()]).toEqual([1, 30]);
+    expect((await load()).status).toBe("executing");
+    stripe.state.mode = "ok";
+    await confirm();
+    await expectPaidOnce();
+  };
+
+/** Audit entries of one cash-out, or of one deposit, by kind. */
+async function auditOf(env: Env, resources: readonly string[]) {
+  const entries = await listPaymentAuditEntries(1_000, env);
+  return entries.filter((entry) => resources.includes(entry.payload.resource ?? ""));
+}
+const actionsOf = async (env: Env, resources: readonly string[]) =>
+  (await auditOf(env, resources)).map((entry) => entry.action).sort();
+
+/** As an earlier version saved a cash-out: it did not say whether every step is saved. */
+const fromEarlierVersion = ({
+  stepsAreSaved: _new,
+  ...record
+}: PendingActionRecord): PendingActionRecord => record;
+
 export const RECOVERY_CASES: Record<string, Case> = {
+  "does not take a 401 for a refusal after Stripe paid": paidThen(401),
+  "does not take a 403 for a refusal after Stripe paid": paidThen(403),
+
+  "after an unclear try, gives the money back only when Stripe refuses": async (env, stripe) => {
+    const { confirm, confirmWith, credits, load } = await setUp(env, stripe);
+    stripe.state.mode = "lose_request";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    stripe.state.mode = "ok";
+    for (const setting of [{ CLAWQL_PAYOUTS_ENABLED: "0" }, { CLAWQL_PAYOUTS_DRY_RUN: "1" }]) {
+      await expect(confirmWith(setting)).rejects.toMatchObject({ outcomeUnknown: true });
+      expect([await credits(), (await load()).status]).toEqual([30, "executing"]);
+    }
+    stripe.state.mode = "refuse";
+    await expect(confirm()).rejects.toMatchObject({ notPaid: true });
+    expect([await credits(), (await load()).status]).toEqual([50, "pending"]);
+  },
+
+  "stops when the transfer was reversed": async (env, stripe) => {
+    const { confirm, credits, settle, load } = await setUp(env, stripe);
+    stripe.state.mode = "lose_answer";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    stripe.state.mode = "ok";
+    stripe.transfers[0]!.reversed = true;
+    await expect(confirm()).rejects.toMatchObject({
+      outcomeUnknown: true,
+      reason: expect.stringContaining("tr_1 was made and then reversed"),
+    });
+    expect(await credits()).toBe(30);
+    await settle({ outcome: "not_paid", reason: "reversed in the dashboard" });
+    expect([await credits(), (await load()).status]).toEqual([50, "pending"]);
+  },
+
+  "an operator settles an unknown cash-out as paid": async (env, stripe) => {
+    const { confirm, settle, credits, load, cashout, env: all } = await setUp(env, stripe);
+    stripe.state.mode = "lose_answer";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    stripe.state.listWorks = false;
+    await expect(settle({ outcome: "paid", reason: "seen" })).rejects.toMatchObject({
+      reason: expect.stringContaining("id of the Stripe transfer"),
+    });
+    await expect(settle({ outcome: "not_paid", reason: " " })).rejects.toMatchObject({
+      reason: expect.stringContaining("reason"),
+    });
+    await settle({ outcome: "paid", reason: "seen in the dashboard", payoutId: "tr_1" });
+    expect([stripe.state.creates > 0, await credits()]).toEqual([true, 30]);
+    expect((await load()).status).toBe("executed");
+    expect(await confirm()).toMatchObject({ payout: { id: "tr_1", status: "paid" } });
+    expect(await actionsOf(all, ["tr_1"])).toEqual([
+      "COMPENSATION_CASHOUT_COMPLETED",
+      "PAYOUT_INITIATED",
+      "PAYOUT_PAID",
+    ]);
+    const settled = (await auditOf(all, [cashout.actionId])).find(
+      (entry) => entry.action === "COMPENSATION_CASHOUT_SETTLED"
+    );
+    expect(settled?.summary).toMatch(/paid \(tr_1\) by operator:test: seen in the dashboard/);
+    await expect(settle({ outcome: "not_paid", reason: "wrong" })).rejects.toMatchObject({
+      reason: expect.stringContaining("nothing to settle"),
+    });
+  },
+
+  "an operator settles an unknown cash-out as not paid": async (env, stripe) => {
+    const {
+      confirm,
+      settle,
+      credits,
+      load,
+      expectPaidOnce,
+      cashout,
+      env: all,
+    } = await setUp(env, stripe);
+    await expect(settle({ outcome: "not_paid", reason: "early" })).rejects.toMatchObject({
+      reason: expect.stringContaining("nothing to settle"),
+    });
+    stripe.state.mode = "lose_request";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    expect(
+      (await compensation(all, (service) => service.listUnsettled())).map((one) => one.actionId)
+    ).toEqual([cashout.actionId]);
+    await settle({ outcome: "not_paid", reason: "Stripe support says no" });
+    expect([await credits(), (await load()).status]).toEqual([50, "pending"]);
+    expect(await actionsOf(all, [cashout.actionId])).toContain("COMPENSATION_CASHOUT_SETTLED");
+    stripe.state.mode = "ok";
+    await confirm();
+    await expectPaidOnce();
+  },
+
+  "an operator cannot settle a paid cash-out as not paid": async (env, stripe) => {
+    const { confirm, settle, expectPaidOnce } = await setUp(env, stripe);
+    stripe.state.mode = "lose_answer";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    stripe.state.mode = "ok";
+    await expect(settle({ outcome: "not_paid", reason: "guess" })).rejects.toMatchObject({
+      reason: "This cash-out was paid: tr_1",
+    });
+    await confirm();
+    await expectPaidOnce();
+  },
+
+  "a process that lost its lease does not reset the action": async (env, stripe) => {
+    const {
+      confirm,
+      edit,
+      credits,
+      load,
+      cashout,
+      env: all,
+      expectPaidOnce,
+    } = await setUp(env, stripe);
+    let slowOnes = 0;
+    // This process stops right after it gave the money back, until others have gone on.
+    const slowAccounts = Layer.effect(
+      CompensationAccountsService,
+      Effect.map(CompensationAccountsService, (service) =>
+        CompensationAccountsService.of({
+          ...service,
+          changeOnce: (input) =>
+            service.changeOnce(input).pipe(
+              Effect.tap(() =>
+                input.key.endsWith(":return") && slowOnes++ === 0
+                  ? Effect.promise(async () => {
+                      await edit(leaseIsOver);
+                      await expect(confirm()).rejects.toMatchObject({
+                        reason: "The payout was refused",
+                      });
+                      stripe.state.mode = "lose_answer";
+                      stripe.state.listWorks = false;
+                      await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+                    })
+                  : Effect.void
+              )
+            ),
+        })
+      )
+    ).pipe(Layer.provide(paymentsServicesLiveLayer(all)));
+    const slow = agentCompensationLiveLayer(all).pipe(
+      Layer.provide(Layer.merge(paymentsServicesLiveLayer(all), slowAccounts))
+    );
+    stripe.state.mode = "refuse";
+    await expect(
+      Effect.runPromise(
+        Effect.gen(function* () {
+          const service = yield* AgentCompensationService;
+          yield* service.confirm({ actionId: cashout.actionId, code: cashout.confirmationCode });
+        }).pipe(Effect.provide(slow))
+      )
+    ).rejects.toMatchObject({ outcomeUnknown: true });
+    expect(slowOnes).toBeGreaterThan(0);
+    expect([(await load()).status, await credits()]).toEqual(["executing", 30]);
+    stripe.state.mode = "ok";
+    stripe.state.listWorks = true;
+    await confirm();
+    await expectPaidOnce();
+  },
+
+  "refuses a cash-out from an earlier version, until it is settled": async (env, stripe) => {
+    const { confirm, edit, settle, credits, load, cashout, env: all } = await setUp(env, stripe);
+    await edit(fromEarlierVersion);
+    await expect(confirm()).rejects.toMatchObject({
+      reason: expect.stringMatching(/earlier version.*settle --action-id/),
+    });
+    expect([stripe.state.creates, await credits(), (await load()).status]).toEqual([
+      0,
+      50,
+      "pending",
+    ]);
+    expect(
+      (await compensation(all, (service) => service.listUnsettled())).map((one) => one.actionId)
+    ).toEqual([cashout.actionId]);
+    // It has expired by the time that somebody looks.
+    await edit((record) => ({ ...record, expiresAt: new Date(0).toISOString() }));
+    const paid = { outcome: "paid" as const, reason: "seen in Stripe", payoutId: "tr_old" };
+    await expect(settle(paid)).rejects.toMatchObject({
+      reason: expect.stringContaining("--balance-taken"),
+    });
+    await settle({ ...paid, balanceTaken: false });
+    expect([await credits(), (await load()).status]).toEqual([30, "executed"]);
+    expect(await actionsOf(all, ["tr_old"])).toContain("COMPENSATION_CASHOUT_COMPLETED");
+  },
+
+  "gives back what an earlier version took for a payout that was not made": async (env, stripe) => {
+    const { edit, settle, credits, confirm, load } = await setUp(env, stripe);
+    await edit(fromEarlierVersion);
+    await settle({ outcome: "not_paid", reason: "not in Stripe", balanceTaken: false });
+    expect([await credits(), (await load()).status]).toEqual([50, "pending"]);
+    await edit(fromEarlierVersion);
+    await settle({ outcome: "not_paid", reason: "not in Stripe", balanceTaken: true });
+    expect(await credits()).toBe(70);
+    await confirm();
+    expect([stripe.transfers.length, await credits()]).toEqual([1, 50]);
+  },
+
+  "stores a new action so that an earlier version cannot run it": async (env, stripe) => {
+    const { cashout, env: all } = await setUp(env, stripe);
+    const file = join(resolvePendingActionsDir(all), `${cashout.actionId}.json`);
+    const { status } = (await readJsonObjectFile(file, all))!;
+    // What an earlier version does when it confirms.
+    expect(() =>
+      transitionPendingActionSync(status as PendingActionStatus, { _tag: "Confirm" })
+    ).toThrow();
+  },
+
+  "an earlier version keeps the marks of what was already done": async (env, stripe) => {
+    const { env: all, deposit, confirmAction, credits } = await setUp(env, stripe);
+    await earlier.creditAgentAccountImpl({ agentId: "agent", creditsUsd: 7 }, all);
+    await earlier.debitAgentAccountImpl({ agentId: "agent", creditsUsd: 5 }, all);
+    await earlier.setAgentAccountPreferenceImpl({ agentId: "agent", email: "a@b.test" }, all);
+    await earlier.ensureAgentAccountImpl("agent", all);
+    await earlier.ensureAgentAccountImpl("other", all);
+    const saved = (await loadPendingAction(deposit.actionId, all))!;
+    await savePendingAction(leaseIsOver({ ...saved, status: "executing", result: undefined }), all);
+    await confirmAction(deposit);
+    expect(await credits()).toBe(52);
+    expect(await getAgentAccount("agent", all)).not.toHaveProperty("applied");
+  },
+
+  "writes the audit entries of a cash-out that a crash lost": async (env, stripe) => {
+    const { cashout, env: all, confirm, edit } = await setUp(env, stripe);
+    const worker = await startWorker(cashout, all);
+    stripe.state.onCreate = () => worker.kill();
+    expect((await worker.confirm()).signal).toBe("SIGKILL");
+    stripe.state.onCreate = undefined;
+    const lastYear = new Date().getUTCFullYear() - 1;
+    await edit(leaseIsOver);
+    await edit((record) => ({
+      ...record,
+      execution: {
+        ...record.execution!,
+        sent: { ...record.execution!.sent!, sentAt: `${lastYear}-12-31T23:59:00.000Z` },
+      },
+    }));
+    await confirm();
+    const expected = ["COMPENSATION_CASHOUT_COMPLETED", "PAYOUT_INITIATED"];
+    expect(await actionsOf(all, ["tr_1"])).toEqual(expected);
+    // It counts in the year in which it was paid.
+    const evidence = await buildTaxEvidencePack({ taxYear: lastYear, env: all, skipVerify: true });
+    expect(evidence.rows.map((row) => [row.eventKind, row.amount])).toEqual([
+      ["COMPENSATION_CASHOUT_COMPLETED", 20],
+    ]);
+    // A crash after they were written: they are not written again.
+    await edit((record) => leaseIsOver({ ...record, status: "executing", result: undefined }));
+    await confirm();
+    expect(await actionsOf(all, ["tr_1"])).toEqual(expected);
+  },
+
+  "writes the audit entry of a deposit that a crash lost": async (env, stripe) => {
+    const { deposit, env: all, confirmAction } = await setUp(env, stripe);
+    const crash = async () => {
+      const saved = (await loadPendingAction(deposit.actionId, all))!;
+      await savePendingAction(
+        leaseIsOver({ ...saved, status: "executing", result: undefined }),
+        all
+      );
+    };
+    const confirmed = async () =>
+      (await actionsOf(all, [deposit.actionId])).filter((kind) => kind.endsWith("_CONFIRMED"));
+    await resetPaymentAuditStoreForTests(all);
+    await crash();
+    await confirmAction(deposit);
+    expect(await confirmed()).toEqual(["COMPENSATION_DEPOSIT_CONFIRMED"]);
+    await crash();
+    await confirmAction(deposit);
+    expect(await confirmed()).toEqual(["COMPENSATION_DEPOSIT_CONFIRMED"]);
+  },
+
+  "writes the audit entries later when the audit log did not work": async (env, stripe) => {
+    const { cashout, env: all, confirm, credits } = await setUp(env, stripe);
+    const audit = Layer.effect(
+      PaymentAuditService,
+      Effect.map(PaymentAuditService, (service) =>
+        PaymentAuditService.of({
+          ...service,
+          appendEntry: () => Effect.fail(new PaymentError({ reason: "the disk is full" })),
+        })
+      )
+    ).pipe(Layer.provide(paymentsServicesLiveLayer(all)));
+    const broken = agentCompensationLiveLayer(all).pipe(
+      Layer.provide(Layer.merge(paymentsServicesLiveLayer(all), audit))
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* AgentCompensationService;
+        yield* service.confirm({ actionId: cashout.actionId, code: cashout.confirmationCode });
+      }).pipe(Effect.provide(broken))
+    );
+    expect(await actionsOf(all, ["tr_1"])).toEqual([]);
+    for (let i = 0; i < 2; i += 1) {
+      await confirm();
+      expect(await actionsOf(all, ["tr_1"])).toEqual([
+        "COMPENSATION_CASHOUT_COMPLETED",
+        "PAYOUT_INITIATED",
+      ]);
+    }
+    expect([stripe.transfers.length, await credits()]).toEqual([1, 30]);
+  },
+
+  "writes the lost audit entry of a direct deposit when it is repeated": async (env, stripe) => {
+    const { env: all } = await setUp(env, stripe);
+    const deposit = () =>
+      compensation(all, (service) =>
+        service.depositDirect({
+          agentId: "recruit",
+          amountUsd: 7,
+          asset: "funds",
+          recruitmentId: "spot-2",
+        })
+      );
+    await deposit();
+    await resetPaymentAuditStoreForTests(all);
+    for (let i = 0; i < 2; i += 1) {
+      await expect(deposit()).rejects.toMatchObject({
+        reason: expect.stringContaining("Already done by action direct_"),
+      });
+      const entries = await listPaymentAuditEntries(1_000, all);
+      expect(entries.map((entry) => [entry.action, entry.payload.amount_usd])).toEqual([
+        ["COMPENSATION_DEPOSIT_CONFIRMED", 7],
+      ]);
+    }
+  },
+
+  "takes whole cents only": async (env, stripe) => {
+    const { env: all, credits, edit, confirm, confirmAction } = await setUp(env, stripe);
+    for (const amountUsd of [0.004, 0.001, 10.005, 0, -1, Number.NaN]) {
+      const about = { agentId: "agent", amountUsd, asset: "credits" as const };
+      for (const run of [
+        (service: AgentCompensationService["Service"]) => service.stageDeposit(about),
+        (service: AgentCompensationService["Service"]) => service.depositDirect(about),
+        (service: AgentCompensationService["Service"]) => service.stageCashout(about),
+      ]) {
+        await expect(compensation<unknown, unknown>(all, run)).rejects.toMatchObject({
+          reason: expect.stringContaining("whole cents"),
+        });
+      }
+    }
+    // 0.1 + 0.2 is not exactly 0.3.
+    await confirmAction(
+      await compensation(all, (service) =>
+        service.stageDeposit({ agentId: "agent", amountUsd: 0.1 + 0.2, asset: "credits" })
+      )
+    );
+    expect(await credits()).toBe(50.3);
+    // An action that was already staged.
+    await edit((record) => ({ ...record, args: { ...record.args, amountUsd: 0.004 } }));
+    await expect(confirm()).rejects.toMatchObject({
+      reason: expect.stringContaining("whole cents"),
+    });
+    expect([stripe.state.creates, await credits()]).toEqual([0, 50.3]);
+  },
+
+  "tells two recruitments with a colon apart": async (env, stripe) => {
+    const { env: all } = await setUp(env, stripe);
+    const deposit = (recruitmentId: string, agentId: string) =>
+      compensation(all, (service) =>
+        service.depositDirect({ agentId, amountUsd: 7, asset: "credits", recruitmentId })
+      );
+    await deposit("a", "b:c");
+    await deposit("a:b", "c");
+    expect((await getAgentAccount("c", all))?.creditsUsd).toBe(7);
+  },
+
+  "does not run a credits transfer": async (env, stripe) => {
+    const { env: all } = await setUp(env, stripe);
+    const transfer = await stagePendingAction(
+      {
+        tool: "payments_credits_transfer_stage",
+        kind: "credits_transfer",
+        classification: "financial",
+        args: {},
+        agentId: "agent",
+      },
+      all
+    );
+    await expect(
+      compensation(all, (service) =>
+        service.confirm({ actionId: transfer.actionId, code: transfer.confirmationCode })
+      )
+    ).rejects.toMatchObject({ reason: expect.stringContaining("credits transfer") });
+    expect((await loadPendingAction(transfer.actionId, all))?.status).toBe("pending");
+    expect((await getAgentAccount("agent", all))?.creditsUsd).toBe(50);
+  },
+
   "sends again when the first request never reached Stripe": async (env, stripe) => {
     const { cashout, env: all, confirm, edit, expectPaidOnce } = await setUp(env, stripe);
     const worker = await startWorker(cashout, all);
@@ -231,21 +672,44 @@ export const RECOVERY_CASES: Record<string, Case> = {
     expect([stripe.transfers.length, await credits()]).toEqual([0, 50]);
   },
 
-  "stops when it was sent with another Stripe key": async (env, stripe) => {
-    const { confirm, edit, credits } = await setUp(env, stripe);
+  "sends again with a new key of the same Stripe account": async (env, stripe) => {
+    const { confirm, confirmWith, expectPaidOnce } = await setUp(env, stripe);
     stripe.state.mode = "lose_request";
     await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
     stripe.state.mode = "ok";
+    await confirmWith({ STRIPE_SECRET_KEY: "sk_test_rolled" });
+    await expectPaidOnce();
+  },
+
+  "stops with a key of another Stripe account": async (env, stripe) => {
+    const { confirm, confirmWith, credits, edit } = await setUp(env, stripe);
+    stripe.state.mode = "lose_answer";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    stripe.state.mode = "ok";
+    stripe.state.account = "acct_other";
+    await edit(sentLongAgo);
+    await expect(confirmWith({ STRIPE_SECRET_KEY: "sk_test_other" })).rejects.toMatchObject({
+      outcomeUnknown: true,
+      reason: expect.stringContaining("account acct_platform:test"),
+    });
+    expect([stripe.transfers.length, await credits()]).toEqual([1, 30]);
+  },
+
+  "stops with a test key when it was sent with a live key": async (env, stripe) => {
+    const { confirm, confirmWith, credits, edit } = await setUp(env, stripe);
+    stripe.state.mode = "lose_request";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    stripe.state.mode = "ok";
+    await edit(sentLongAgo);
     await edit((record) => ({
       ...record,
       execution: {
         ...record.execution!,
-        sent: { ...record.execution!.sent!, stripeKeyId: "other" },
+        sent: { ...record.execution!.sent!, stripeAccount: "acct_platform:live" },
       },
     }));
-    await expect(confirm()).rejects.toMatchObject({
+    await expect(confirmWith({ STRIPE_SECRET_KEY: "sk_test_rolled" })).rejects.toMatchObject({
       outcomeUnknown: true,
-      reason: expect.stringContaining("another Stripe key"),
     });
     expect([stripe.transfers.length, await credits()]).toEqual([0, 30]);
   },
@@ -309,6 +773,7 @@ export const RECOVERY_CASES: Record<string, Case> = {
 
 export async function runWithFakeStripe(run: Case, env: Env): Promise<void> {
   const stripe = await startFakeStripe();
+  await resetPaymentAuditStoreForTests(env);
   try {
     await run(env, stripe);
   } finally {

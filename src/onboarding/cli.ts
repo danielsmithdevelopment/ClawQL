@@ -169,6 +169,7 @@ import {
   runPaymentsCompensationApproveCmd,
   runPaymentsCompensationConfirmCmd,
   runPaymentsCompensationCancelCmd,
+  runPaymentsCompensationSettleCmd,
   runPaymentsAccountingExportCmd,
   runPaymentsTaxEvidenceCmd,
   runPaymentsTaxProfileSetCmd,
@@ -412,6 +413,9 @@ function parse(argv: string[]): {
     else if (a === "--handle") flags.handle = argv[++i] ?? "";
     else if (a === "--interval") flags.interval = argv[++i] ?? "";
     else if (a === "--action-id") flags.actionId = argv[++i] ?? "";
+    else if (a === "--outcome") flags.outcome = argv[++i] ?? "";
+    else if (a === "--payout-id") flags.payoutId = argv[++i] ?? "";
+    else if (a === "--balance-taken") flags.balanceTaken = argv[++i] ?? "";
     else if (a === "--code") flags.code = argv[++i] ?? "";
     else if (a === "--reason") flags.reason = argv[++i] ?? "";
     else if (a === "--session-id") flags.sessionId = argv[++i] ?? "";
@@ -576,7 +580,7 @@ Usage:
   ontologiql payments cloudflare-wallet virtual-wallet create --agent A --allowance 50 [--max-tx 10]
   ontologiql payments offramp session --amount 25 --wallet 0x… [--provider moonpay|transak]
   ontologiql payments offramp webhook --provider moonpay --payload ./body.json --signature t=…,s=… --process
-  ontologiql payments compensation balance|deposit|cashout|approve|confirm|cancel --agent ID …
+  ontologiql payments compensation balance|deposit|cashout|approve|confirm|cancel|settle --agent ID …
   ontologiql payments spend report [--group-by provider|tenant|plan] | audit [--correlation-id ID]
   ontologiql payments accounting export --date-from|--from YYYY-MM-DD --date-to|--to YYYY-MM-DD [--format csv|json|qb-csv|xero-csv]
   ontologiql payments accounting tax-evidence --tax-year YYYY [--format pack|json|markdown]
@@ -1568,6 +1572,9 @@ async function main(): Promise<void> {
       paymentMethodId:
         typeof flags.paymentMethodId === "string" ? flags.paymentMethodId : undefined,
       actionId: typeof flags.actionId === "string" ? flags.actionId : undefined,
+      outcome: typeof flags.outcome === "string" ? flags.outcome : undefined,
+      payoutId: typeof flags.payoutId === "string" ? flags.payoutId : undefined,
+      balanceTaken: typeof flags.balanceTaken === "string" ? flags.balanceTaken : undefined,
       code: typeof flags.code === "string" ? flags.code : undefined,
       reason:
         typeof flags.reason === "string" &&
@@ -2113,8 +2120,16 @@ async function main(): Promise<void> {
         process.exitCode = await runPaymentsCompensationCancelCmd(paymentsOpts);
         return;
       }
+      if (action === "settle") {
+        process.exitCode = await runPaymentsCompensationSettleCmd({
+          ...paymentsOpts,
+          // paymentsOpts.reason only has the fixed reasons of a deposit.
+          reasonText: typeof flags.reason === "string" ? flags.reason : undefined,
+        });
+        return;
+      }
       console.error(
-        "Usage: ontologiql payments compensation balance|deposit|cashout|approve|confirm|cancel"
+        "Usage: ontologiql payments compensation balance|deposit|cashout|approve|confirm|cancel|settle"
       );
       process.exitCode = 1;
       return;
@@ -2357,6 +2372,9 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error("[clawql]", err instanceof Error ? err.message : err);
+  // The errors of the packages have their text in `reason`, and an empty message.
+  const { reason } = (err ?? {}) as { reason?: unknown };
+  const text = err instanceof Error ? err.message || reason : err;
+  console.error("[clawql]", text);
   process.exit(1);
 });

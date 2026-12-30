@@ -110,7 +110,9 @@ export class JsonlPaymentAuditStore implements PaymentAuditStore {
   ) {}
 
   private loadRecords(): PaymentWormRecord[] {
-    if (!this.cache) {
+    // Another process can have written since. The meta file has the newest number.
+    const newest = readMetaFile(this.metaPath)?.seq;
+    if (!this.cache || (newest !== undefined && this.cache.at(-1)?.seq !== newest)) {
       this.cache = loadRecordsFromJsonl(this.jsonlPath);
     }
     return this.cache;

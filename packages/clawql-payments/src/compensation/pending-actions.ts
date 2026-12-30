@@ -11,6 +11,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Context, Data, Effect, Layer } from "effect";
 import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
 import { resolvePendingActionsDir } from "../config/paths.js";
+import type { PaymentWormEntry } from "../audit/events.js";
+import type { SignedUsdcTransfer } from "../payouts/usdc-send.js";
 import { compensationActionTtlSec, compensationApprovalBaseUrl } from "./config.js";
 import type { HighImpactClassification } from "./high-impact.js";
 import {
@@ -35,14 +37,23 @@ export type SentPayout = {
   readonly account: string;
   readonly amountCents: number;
   readonly sentAt: string;
-  /** Tells two Stripe keys apart without storing them. "Not found" means nothing with another key. */
+  /** Tells two Stripe keys apart without storing them. */
   readonly stripeKeyId?: string;
-  readonly usdc?: {
-    readonly txHash: string;
-    readonly from: string;
-    readonly nonce: number;
-    readonly chainId: number;
-  };
+  /** Account and mode. "Not found" means nothing when Stripe is asked for another account. */
+  readonly stripeAccount?: string;
+  readonly usdc?: SignedUsdcTransfer;
+};
+
+/** An operator found out by hand what happened to a cash-out. */
+export type CashoutSettlement = {
+  readonly outcome: "paid" | "not_paid";
+  readonly reason: string;
+  readonly operator: string;
+  readonly at: string;
+  /** Stripe transfer or transaction, when it was paid. */
+  readonly payoutId?: string;
+  /** Only for cash-outs of earlier versions: whether the agent's balance is already lower. */
+  readonly balanceTaken?: boolean;
 };
 
 export type PendingActionExecution = {
@@ -53,6 +64,7 @@ export type PendingActionExecution = {
   readonly sent?: SentPayout;
   /** The payout was refused and the agent's money is on its way back. It must not be sent again. */
   readonly givingBack?: boolean;
+  readonly settled?: CashoutSettlement;
 };
 
 export type PendingActionRecord = {
@@ -73,7 +85,31 @@ export type PendingActionRecord = {
   readonly cancelledAt?: string;
   readonly result?: Record<string, unknown>;
   readonly execution?: PendingActionExecution;
+  /**
+   * Set when every step of this action is saved before the next one. Actions that were staged by
+   * an earlier version do not have it: they can have been tried without any trace.
+   */
+  readonly stepsAreSaved?: true;
+  /** It was executed, but not all of these audit entries could be written yet. */
+  readonly auditMissing?: readonly PaymentWormEntry[];
 };
+
+/**
+ * How a pending action with saved steps is stored. Earlier versions refuse a status that they do
+ * not know, so they cannot run such an action without saving its steps.
+ */
+const STORED_PENDING = "staged";
+
+function toStored(record: PendingActionRecord): Record<string, unknown> {
+  return record.stepsAreSaved && record.status === "pending"
+    ? { ...record, status: STORED_PENDING }
+    : { ...record };
+}
+
+function fromStored(stored: Record<string, unknown>): PendingActionRecord {
+  const record = stored as unknown as PendingActionRecord;
+  return stored.status === STORED_PENDING ? { ...record, status: "pending" } : record;
+}
 
 function actionPath(actionId: string, env: NodeJS.ProcessEnv): string {
   return join(resolvePendingActionsDir(env), `${actionId}.json`);
@@ -145,8 +181,13 @@ async function stagePendingActionImpl(
     createdAt: new Date(now).toISOString(),
     expiresAt: new Date(now + ttlMs).toISOString(),
     status: "pending",
+    // The credits service runs its transfers itself.
+    ...(input.kind === "credits_transfer" ? {} : { stepsAreSaved: true as const }),
   };
-  await writeJsonObjectFileAtomic(actionPath(actionId, env), record, { mode: 0o600, env });
+  await writeJsonObjectFileAtomic(actionPath(actionId, env), toStored(record), {
+    mode: 0o600,
+    env,
+  });
   return record;
 }
 
@@ -192,7 +233,7 @@ async function loadPendingActionImpl(
   const path = actionPath(actionId.trim(), env);
   const parsed = await readJsonObjectFile(path, env);
   if (!parsed) return undefined;
-  return parsed as unknown as PendingActionRecord;
+  return fromStored(parsed);
 }
 
 export function loadPendingActionEffect(
@@ -218,11 +259,7 @@ async function savePendingActionImpl(
   record: PendingActionRecord,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<void> {
-  await updateJsonObject(
-    actionPath(record.actionId, env),
-    () => record as unknown as Record<string, unknown>,
-    env
-  );
+  await updateJsonObject(actionPath(record.actionId, env), () => toStored(record), env);
 }
 
 export function savePendingActionEffect(
@@ -253,13 +290,11 @@ export async function updatePendingAction(
     actionPath(actionId.trim(), env),
     (current) => {
       if (!current) throw new Error(`Unknown pending action: ${actionId}`);
-      return change(
-        materializeExpiry(current as unknown as PendingActionRecord)
-      ) as unknown as Record<string, unknown>;
+      return toStored(change(materializeExpiry(fromStored(current))));
     },
     env
   );
-  return updated as unknown as PendingActionRecord;
+  return fromStored(updated);
 }
 
 /** Mark expired in-place when past TTL and still pending. */

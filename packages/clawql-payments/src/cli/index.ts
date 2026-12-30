@@ -134,6 +134,8 @@ export {
   runPaymentsCompensationApprove,
   runPaymentsCompensationConfirm,
   runPaymentsCompensationCancel,
+  runPaymentsCompensationSettle,
+  type PaymentsCompensationSettleOptions,
   type PaymentsCompensationBalanceOptions,
   type PaymentsCompensationDepositOptions,
   type PaymentsCompensationCashoutOptions,

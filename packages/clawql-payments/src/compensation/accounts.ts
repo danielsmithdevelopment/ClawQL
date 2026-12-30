@@ -5,6 +5,7 @@
 import { Context, Data, Effect, Layer } from "effect";
 import { readJsonObjectFile, updateJsonObject } from "clawql-core";
 import { resolveAgentAccountsPath } from "../config/paths.js";
+import { toWholeCents } from "../payouts/config.js";
 import type { PayoutMethod } from "../payouts/preferences.js";
 
 /** How an agent prefers to receive / hold value. */
@@ -25,21 +26,34 @@ export type AgentAccount = {
   readonly updatedAt: string;
 };
 
-type AccountsFile = {
-  agents: Record<string, AgentAccount>;
-  /** Changes that were already made: key → the action that made it. */
-  applied: Record<string, string>;
+/** A change that was made to the balance. */
+export type AppliedChange = {
+  readonly actionId: string;
+  readonly at: string;
+  readonly creditsUsd: number;
+  readonly fundsUsd: number;
 };
 
+/**
+ * The marks are inside the account, because earlier versions copy every field of an account but
+ * drop fields of the file that they do not know.
+ */
+type StoredAccount = AgentAccount & { readonly applied?: Record<string, AppliedChange> };
+
+type AccountsFile = {
+  agents: Record<string, StoredAccount>;
+};
+
+function withoutMarks({ applied: _applied, ...account }: StoredAccount): AgentAccount {
+  return account;
+}
+
 function parseAccountsFile(parsed: Record<string, unknown> | null, path: string): AccountsFile {
-  if (!parsed) return { agents: {}, applied: {} };
+  if (!parsed) return { agents: {} };
   if (!parsed.agents || typeof parsed.agents !== "object" || Array.isArray(parsed.agents)) {
     throw new Error(`corrupt agent accounts store (expected agents object): ${path}`);
   }
-  return {
-    agents: { ...(parsed.agents as AccountsFile["agents"]) },
-    applied: { ...(parsed.applied as AccountsFile["applied"] | undefined) },
-  };
+  return { agents: { ...(parsed.agents as AccountsFile["agents"]) } };
 }
 
 async function loadFile(env: NodeJS.ProcessEnv): Promise<AccountsFile> {
@@ -81,7 +95,7 @@ async function listAgentAccountsImpl(
   filter?: { tenantId?: string }
 ): Promise<AgentAccount[]> {
   const file = await loadFile(env);
-  const all = Object.values(file.agents);
+  const all = Object.values(file.agents).map(withoutMarks);
   const tenant = filter?.tenantId?.trim();
   if (!tenant) return all.sort((a, b) => a.agentId.localeCompare(b.agentId));
   return all
@@ -112,8 +126,8 @@ async function getAgentAccountImpl(
   agentId: string,
   env: NodeJS.ProcessEnv = process.env
 ): Promise<AgentAccount | undefined> {
-  const file = await loadFile(env);
-  return file.agents[agentId.trim()];
+  const account = (await loadFile(env)).agents[agentId.trim()];
+  return account && withoutMarks(account);
 }
 
 export function getAgentAccountEffect(
@@ -144,7 +158,7 @@ async function ensureAgentAccountImpl(
   if (!id) throw new Error("agentId required");
   return mutateAccountsFile(env, (file) => {
     const existing = file.agents[id];
-    if (existing) return existing;
+    if (existing) return withoutMarks(existing);
     const created = emptyAccount(id, tenantId?.trim() || undefined);
     file.agents[id] = created;
     return created;
@@ -186,7 +200,7 @@ async function setAgentAccountPreferenceImpl(
   const id = input.agentId.trim();
   return mutateAccountsFile(env, (file) => {
     const prev = file.agents[id] ?? emptyAccount(id, input.tenantId);
-    const next: AgentAccount = {
+    const next: StoredAccount = {
       ...prev,
       cashoutMethod: input.cashoutMethod ?? prev.cashoutMethod,
       connectAccountId: input.connectAccountId?.trim() || prev.connectAccountId,
@@ -196,7 +210,7 @@ async function setAgentAccountPreferenceImpl(
       updatedAt: new Date().toISOString(),
     };
     file.agents[id] = next;
-    return next;
+    return withoutMarks(next);
   });
 }
 
@@ -248,7 +262,7 @@ async function creditAgentAccountImpl(
   if (creditsAdd < 0 || fundsAdd < 0) throw new Error("credit amounts must be >= 0");
   return mutateAccountsFile(env, (file) => {
     const prev = file.agents[id] ?? emptyAccount(id, input.tenantId);
-    const next: AgentAccount = {
+    const next: StoredAccount = {
       ...prev,
       creditsUsd: roundMoney(prev.creditsUsd + creditsAdd),
       fundsUsd: roundMoney(prev.fundsUsd + fundsAdd),
@@ -256,7 +270,7 @@ async function creditAgentAccountImpl(
       updatedAt: new Date().toISOString(),
     };
     file.agents[id] = next;
-    return next;
+    return withoutMarks(next);
   });
 }
 
@@ -310,14 +324,14 @@ async function debitAgentAccountImpl(
     if (prev.fundsUsd + 1e-9 < fundsDebit) {
       throw new Error(`Insufficient funds: have ${prev.fundsUsd}, need ${fundsDebit}`);
     }
-    const next: AgentAccount = {
+    const next: StoredAccount = {
       ...prev,
       creditsUsd: roundMoney(prev.creditsUsd - creditsDebit),
       fundsUsd: roundMoney(prev.fundsUsd - fundsDebit),
       updatedAt: new Date().toISOString(),
     };
     file.agents[id] = next;
-    return next;
+    return withoutMarks(next);
   });
 }
 
@@ -348,7 +362,15 @@ export async function debitAgentAccount(
 }
 
 /** The change was refused, so it is certain that nothing was changed. */
-export class AgentAccountRefusal extends Error {}
+export class AgentAccountRefusal extends Error {
+  constructor(
+    message: string,
+    /** The earlier change with the same key, when that is why. */
+    readonly earlier?: AppliedChange
+  ) {
+    super(message);
+  }
+}
 
 /**
  * Add to (or, with negative amounts, take from) an agent account once per key.
@@ -357,7 +379,7 @@ export class AgentAccountRefusal extends Error {}
 export async function changeAgentAccountOnce(
   input: {
     agentId: string;
-    /** In US dollars. Negative to take money out. */
+    /** In US dollars, whole cents only. Negative to take money out. */
     creditsUsd?: number;
     fundsUsd?: number;
     tenantId?: string;
@@ -365,15 +387,23 @@ export async function changeAgentAccountOnce(
     actionId: string;
   },
   env: NodeJS.ProcessEnv = process.env
-): Promise<{ account: AgentAccount; alreadyApplied: boolean }> {
+): Promise<{ account: AgentAccount; applied: AppliedChange }> {
   const id = input.agentId.trim();
   const credits = input.creditsUsd ?? 0;
   const funds = input.fundsUsd ?? 0;
+  if ([credits, funds].some((amount) => amount !== 0 && !toWholeCents(Math.abs(amount)))) {
+    // The balance is kept in cents, so a part of a cent would not be taken from it.
+    throw new AgentAccountRefusal("Amounts must be in whole cents");
+  }
   return mutateAccountsFile(env, (file) => {
-    const prev = file.agents[id] ?? emptyAccount(id, input.tenantId);
-    const appliedBy = file.applied[input.key];
-    if (appliedBy === input.actionId) return { account: prev, alreadyApplied: true };
-    if (appliedBy) throw new AgentAccountRefusal(`Already done by action ${appliedBy}`);
+    const prev: StoredAccount = file.agents[id] ?? emptyAccount(id, input.tenantId);
+    const earlier = prev.applied?.[input.key];
+    if (earlier?.actionId === input.actionId) {
+      return { account: withoutMarks(prev), applied: earlier };
+    }
+    if (earlier) {
+      throw new AgentAccountRefusal(`Already done by action ${earlier.actionId}`, earlier);
+    }
     if (prev.creditsUsd + credits < -1e-9) {
       throw new AgentAccountRefusal(
         `Insufficient credits: have ${prev.creditsUsd}, need ${-credits}`
@@ -382,16 +412,22 @@ export async function changeAgentAccountOnce(
     if (prev.fundsUsd + funds < -1e-9) {
       throw new AgentAccountRefusal(`Insufficient funds: have ${prev.fundsUsd}, need ${-funds}`);
     }
-    const account: AgentAccount = {
+    const applied = {
+      actionId: input.actionId,
+      at: new Date().toISOString(),
+      creditsUsd: credits,
+      fundsUsd: funds,
+    };
+    const account: StoredAccount = {
       ...prev,
       creditsUsd: roundMoney(prev.creditsUsd + credits),
       fundsUsd: roundMoney(prev.fundsUsd + funds),
       tenantId: input.tenantId?.trim() || prev.tenantId,
-      updatedAt: new Date().toISOString(),
+      updatedAt: applied.at,
+      applied: { ...prev.applied, [input.key]: applied },
     };
     file.agents[id] = account;
-    file.applied[input.key] = input.actionId;
-    return { account, alreadyApplied: false };
+    return { account: withoutMarks(account), applied };
   });
 }
 
@@ -435,7 +471,7 @@ export class CompensationAccountsService extends Context.Service<
     readonly changeOnce: (
       input: Parameters<typeof changeAgentAccountOnce>[0]
     ) => Effect.Effect<
-      { account: AgentAccount; alreadyApplied: boolean },
+      { account: AgentAccount; applied: AppliedChange },
       CompensationAccountsError
     >;
   }

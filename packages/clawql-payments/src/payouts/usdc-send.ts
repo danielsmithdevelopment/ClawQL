@@ -12,7 +12,7 @@ export class UsdcSendError extends Data.TaggedError("UsdcSendError")<{
   readonly cause?: unknown;
   /** True when the transaction was sent and can still go through. */
   readonly maybeSent?: boolean;
-  /** True when the chain refused it, so no money moved. */
+  /** True when the chain refused it. That is certain only when `maybeSent` is not set as well. */
   readonly reverted?: boolean;
 }> {}
 
@@ -21,6 +21,8 @@ export type SignedUsdcTransfer = {
   readonly from: string;
   readonly nonce: number;
   readonly chainId: number;
+  /** The signed transaction. Sending exactly this one again cannot pay twice. */
+  readonly raw: string;
 };
 
 export type UsdcSendResult = {
@@ -155,6 +157,8 @@ export function waitForUsdcReceiptEffect(
           hash: input.txHash as `0x${string}`,
           confirmations: Math.max(1, confirmations),
           timeout,
+          // Otherwise viem can return the receipt of another transaction with the same number.
+          checkReplacement: false,
         });
         if (receipt.status !== "success") {
           throw new UsdcSendError({
@@ -185,16 +189,26 @@ export function waitForUsdcReceiptEffect(
   });
 }
 
+export type FoundUsdcTransfer =
+  | { readonly status: "paid" }
+  | { readonly status: "not_paid" }
+  /** It can still go through. Sending it again only helps it along. */
+  | { readonly status: "send_again" }
+  | { readonly status: "unknown"; readonly reason: string };
+
 /** What happened to a transfer that was signed and may have been sent. */
 export function findUsdcTransferEffect(
   signed: SignedUsdcTransfer,
   env: NodeJS.ProcessEnv = process.env
-): Effect.Effect<"paid" | "not_paid" | "unknown", UsdcSendError> {
+): Effect.Effect<FoundUsdcTransfer, UsdcSendError> {
   return Effect.tryPromise({
-    try: async () => {
+    try: async (): Promise<FoundUsdcTransfer> => {
       const viem = await import("viem");
       const client = viem.createPublicClient({ transport: viem.http(usdcPayoutRpcUrl(env)) });
-      if ((await client.getChainId()) !== signed.chainId) return "unknown" as const;
+      const unknown = (reason: string) => ({ status: "unknown" as const, reason });
+      if ((await client.getChainId()) !== signed.chainId) {
+        return unknown(`transaction ${signed.txHash} was sent on chain ${signed.chainId}`);
+      }
       const receipt = () =>
         client
           .getTransactionReceipt({ hash: signed.txHash as `0x${string}` })
@@ -209,8 +223,18 @@ export function findUsdcTransferEffect(
         blockTag: "finalized",
       });
       const found = await receipt();
-      if (found) return found.status === "success" ? ("paid" as const) : ("not_paid" as const);
-      return usedNonces > signed.nonce ? ("not_paid" as const) : ("unknown" as const);
+      if (!found) return { status: usedNonces > signed.nonce ? "not_paid" : "send_again" };
+      if (found.status === "success") {
+        const confirmations = (await client.getBlockNumber()) - found.blockNumber + 1n;
+        return {
+          status: confirmations >= usdcReceiptConfirmations(env) ? "paid" : "send_again",
+        };
+      }
+      // Until the block is final, the chain can still replace it by one where this succeeds.
+      const final = await client.getBlock({ blockTag: "finalized" });
+      return final.number !== null && final.number >= found.blockNumber
+        ? { status: "not_paid" }
+        : unknown(`transaction ${signed.txHash} failed, but that is not final yet`);
     },
     catch: (cause) =>
       new UsdcSendError({
@@ -224,8 +248,10 @@ export type SendUsdcPayoutInput = {
   to: string;
   amountUsd: number;
   correlationId?: string;
-  /** Called with the final transaction hash before the transaction is sent. */
+  /** Called with the signed transaction before it is sent. */
   beforeSend?: (signed: SignedUsdcTransfer) => Promise<void>;
+  /** Sends exactly this transaction instead of a new one. */
+  again?: SignedUsdcTransfer;
 };
 
 /**
@@ -253,7 +279,12 @@ export function sendUsdcPayoutEffect(
     const dryFlag = env.CLAWQL_PAYOUTS_USDC_DRY_RUN?.trim().toLowerCase();
     const forceDry = dryFlag === "1" || dryFlag === "true" || dryFlag === "yes" || dryFlag === "on";
 
-    if (forceDry || !isUsdcPayoutConfigured(env)) {
+    if (input.again && forceDry) {
+      return yield* Effect.fail(
+        new UsdcSendError({ reason: "Dry-run is on, so nothing is sent again", maybeSent: true })
+      );
+    }
+    if (!input.again && (forceDry || !isUsdcPayoutConfigured(env))) {
       return {
         txHash: `0xdry${Date.now().toString(16)}`,
         from: "0x0000000000000000000000000000000000000000",
@@ -267,8 +298,8 @@ export function sendUsdcPayoutEffect(
       };
     }
 
-    const pk = env.CLAWQL_PAYOUTS_USDC_PRIVATE_KEY!.trim();
-    const txHash = yield* Effect.tryPromise({
+    const pk = env.CLAWQL_PAYOUTS_USDC_PRIVATE_KEY?.trim() ?? "";
+    const { signed, sendError } = yield* Effect.tryPromise({
       try: async () => {
         let viem: typeof import("viem");
         let accounts: typeof import("viem/accounts");
@@ -285,19 +316,37 @@ export function sendUsdcPayoutEffect(
         }
 
         const chain = chainId === 8453 ? chains.base : chains.baseSepolia;
-        const account = accounts.privateKeyToAccount(
-          pk.startsWith("0x") ? (pk as `0x${string}`) : `0x${pk}`
-        );
-        const client = viem.createWalletClient({
-          account,
-          chain,
-          transport: viem.http(usdcPayoutRpcUrl(env)),
-        });
+        const transport = viem.http(usdcPayoutRpcUrl(env));
+        const send = (raw: string) =>
+          viem
+            .createWalletClient({ chain, transport })
+            .sendRawTransaction({ serializedTransaction: raw as `0x${string}` });
 
-        // Sign first: the hash is then known and saved before anything is sent.
-        let raw: `0x${string}`;
+        if (input.again) {
+          try {
+            await input.beforeSend?.(input.again);
+          } catch (cause) {
+            throw new UsdcSendError({
+              reason: cause instanceof Error ? cause.message : "USDC transfer failed",
+              cause,
+              maybeSent: true,
+            });
+          }
+          // An error is normal when the chain already has it. Only the receipt counts.
+          const sendError = await send(input.again.raw).then(
+            () => undefined,
+            (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
+          );
+          return { signed: input.again, sendError };
+        }
+
+        // Sign and save first, so that exactly this transaction can be found or sent again.
         let signed: SignedUsdcTransfer;
         try {
+          const account = accounts.privateKeyToAccount(
+            pk.startsWith("0x") ? (pk as `0x${string}`) : `0x${pk}`
+          );
+          const client = viem.createWalletClient({ account, chain, transport });
           const request = await client.prepareTransactionRequest({
             to: usdcAsset as `0x${string}`,
             data: viem.encodeFunctionData({
@@ -306,7 +355,7 @@ export function sendUsdcPayoutEffect(
               args: [to as `0x${string}`, amountAtomic],
             }),
           });
-          raw = await client.signTransaction(
+          const raw = await client.signTransaction(
             request as Parameters<typeof client.signTransaction>[0]
           );
           signed = {
@@ -314,6 +363,7 @@ export function sendUsdcPayoutEffect(
             from: account.address,
             nonce: request.nonce,
             chainId,
+            raw,
           };
           await input.beforeSend?.(signed);
         } catch (cause) {
@@ -323,7 +373,7 @@ export function sendUsdcPayoutEffect(
           });
         }
         try {
-          await client.sendRawTransaction({ serializedTransaction: raw });
+          await send(signed.raw);
         } catch (cause) {
           throw new UsdcSendError({
             reason: cause instanceof Error ? cause.message : "USDC transfer failed",
@@ -331,7 +381,7 @@ export function sendUsdcPayoutEffect(
             maybeSent: true,
           });
         }
-        return { hash: signed.txHash, from: signed.from };
+        return { signed, sendError: undefined };
       },
       catch: (cause) =>
         cause instanceof UsdcSendError
@@ -342,32 +392,45 @@ export function sendUsdcPayoutEffect(
             }),
     });
 
-    if (usdcSkipReceipt(env)) {
+    const sent = {
+      txHash: signed.txHash,
+      from: signed.from,
+      to,
+      amountAtomic,
+      chainId: signed.chainId,
+      usdcAsset,
+      dryRun: false,
+    };
+    if (usdcSkipReceipt(env) && !sendError) {
       return {
-        txHash: txHash.hash,
-        from: txHash.from,
-        to,
-        amountAtomic,
-        chainId,
-        usdcAsset,
-        dryRun: false,
+        ...sent,
         confirmed: false,
       };
     }
-
-    const receipt = yield* waitForUsdcReceiptEffect({ txHash: txHash.hash, chainId }, env).pipe(
-      Effect.mapError((error) =>
-        error.reverted ? error : new UsdcSendError({ ...error, maybeSent: true })
+    const unconfirmed = (error: UsdcSendError) =>
+      new UsdcSendError({
+        ...error,
+        reason: sendError ? `${error.reason} (sending it said: ${sendError})` : error.reason,
+        maybeSent: true,
+      });
+    const receipt = yield* waitForUsdcReceiptEffect(
+      { txHash: signed.txHash, chainId: signed.chainId },
+      env
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const isFinal =
+            error.reverted &&
+            (yield* findUsdcTransferEffect(signed, env).pipe(
+              Effect.map((found) => found.status === "not_paid"),
+              Effect.orElseSucceed(() => false)
+            ));
+          return yield* Effect.fail(isFinal ? error : unconfirmed(error));
+        })
       )
     );
     return {
-      txHash: txHash.hash,
-      from: txHash.from,
-      to,
-      amountAtomic,
-      chainId,
-      usdcAsset,
-      dryRun: false,
+      ...sent,
       confirmed: true,
       blockNumber: receipt.blockNumber,
       confirmations: receipt.confirmations,

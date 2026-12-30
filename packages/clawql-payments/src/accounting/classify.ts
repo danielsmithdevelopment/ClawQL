@@ -334,6 +334,12 @@ const KIND_MAP: Record<PaymentEventKind, Classified> = {
     taxTreatment: "non_taxable",
     counterpartyKind: "agent",
   },
+  COMPENSATION_CASHOUT_SETTLED: {
+    direction: "internal",
+    category: "other",
+    taxTreatment: "non_taxable",
+    counterpartyKind: "agent",
+  },
   COMPENSATION_CANCELLED: {
     direction: "internal",
     category: "other",

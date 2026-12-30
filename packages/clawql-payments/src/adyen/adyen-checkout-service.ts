@@ -89,6 +89,15 @@ export class AdyenCheckoutService extends Context.Service<
   }
 >()("clawql/AdyenCheckoutService") {}
 
+/** The same content gives the same text, whatever the order of the fields. */
+function sortKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (!value || typeof value !== "object") return value;
+  return Object.entries(value)
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([key, inner]) => [key, sortKeys(inner)]);
+}
+
 function toMinorUnits(amountUsd: number, currency: string): number {
   const decimals = currency.toUpperCase() === "JPY" || currency.toUpperCase() === "KRW" ? 0 : 2;
   return Math.round(amountUsd * 10 ** decimals);
@@ -228,8 +237,19 @@ export function adyenCheckoutLiveLayer(
                   shopperEmail: input.shopperEmail,
                   channel: "Web",
                 },
-                // Adyen charges again for the same reference, but not for the same key.
-                createHash("sha256").update(reference).digest("hex")
+                // Adyen charges again for the same reference, but not for the same key. Everything
+                // that makes it another payment is in the key, or Adyen gives the old answer.
+                createHash("sha256")
+                  .update(
+                    JSON.stringify([
+                      merchant,
+                      reference,
+                      value,
+                      currency,
+                      sortKeys(input.paymentMethod),
+                    ])
+                  )
+                  .digest("hex")
               ),
             catch: (cause) =>
               cause instanceof AdyenError

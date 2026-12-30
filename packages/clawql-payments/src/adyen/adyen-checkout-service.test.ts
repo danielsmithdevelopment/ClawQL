@@ -86,6 +86,50 @@ describe("AdyenCheckoutService", () => {
     expect(new Set(keys).size).toBe(3);
   });
 
+  it("uses another idempotency key for another merchant, amount or payment method", async () => {
+    process.env.CLAWQL_HOME = "/tmp/clawql-adyen-test";
+    process.env.CLAWQL_PAYMENTS_AUDIT_STORE = "memory";
+    process.env.CLAWQL_ADYEN_ENABLED = "1";
+    process.env.ADYEN_API_KEY = "AQEyhmfx...";
+    const keys: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      keys.push(new Headers(init.headers).get("idempotency-key"));
+      return new Response(JSON.stringify({ resultCode: "Refused" }));
+    });
+    const card = { type: "scheme", encryptedCardNumber: "a", holder: { first: "A", last: "B" } };
+    const pay = async (
+      more: { amountUsd?: number; currency?: string; paymentMethod?: Record<string, unknown> } = {},
+      merchant = "ClawQLCOM"
+    ) => {
+      process.env.ADYEN_MERCHANT_ACCOUNT = merchant;
+      resetPaymentsEffectRuntimeForTests();
+      await runPaymentsEffect(
+        Effect.gen(function* () {
+          const adyen = yield* AdyenCheckoutService;
+          return yield* adyen.createPayment({
+            amountUsd: 29,
+            reference: "ord_1",
+            paymentMethod: card,
+            ...more,
+          });
+        })
+      );
+      return keys.at(-1);
+    };
+    const first = await pay();
+    const others = [
+      await pay({ amountUsd: 30 }),
+      await pay({ currency: "EUR" }),
+      await pay({ paymentMethod: { ...card, encryptedCardNumber: "b" } }),
+      await pay({ paymentMethod: { ...card, holder: { first: "A", last: "C" } } }),
+      await pay({}, "OtherMerchant"),
+    ];
+    expect(new Set([first, ...others]).size).toBe(6);
+    // The order of the fields does not make it another payment.
+    const { type, ...rest } = card;
+    expect(await pay({ paymentMethod: { ...rest, type } })).toBe(first);
+  });
+
   it("processes AUTHORISATION webhook with valid HMAC", async () => {
     const keyHex = "44782DEF547AAA06C910C43932B1EB0C71FC68D9D0C057550C48EC2ACF6BA056";
     process.env.CLAWQL_HOME = "/tmp/clawql-adyen-webhook";

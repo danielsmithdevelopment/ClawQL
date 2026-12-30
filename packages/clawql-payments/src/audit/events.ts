@@ -60,6 +60,7 @@ export type PaymentEventKind =
   | "COMPENSATION_CASHOUT_STAGED"
   | "COMPENSATION_CASHOUT_COMPLETED"
   | "COMPENSATION_CASHOUT_FAILED"
+  | "COMPENSATION_CASHOUT_SETTLED"
   | "COMPENSATION_CANCELLED"
   | "ORG_PROVISIONED"
   | "ORG_MEMBER_ADDED"
@@ -1225,6 +1226,32 @@ export function buildCompensationCashoutFailedEntry(input: {
       plan: input.destination,
       reason: input.failureReason.slice(0, 120),
       recruitment_id: input.recruitmentId,
+    },
+  });
+}
+
+/** An operator decided what happened to a cash-out with an unknown outcome. */
+export function buildCompensationCashoutSettledEntry(input: {
+  tenantId: string;
+  actionId: string;
+  agentId: string;
+  outcome: "paid" | "not_paid";
+  payoutId?: string;
+  operator: string;
+  reason: string;
+}): PaymentWormEntry {
+  return buildPaymentWormEntry({
+    eventKind: "COMPENSATION_CASHOUT_SETTLED",
+    summary: `Compensation cash-out ${input.actionId} settled as ${
+      input.outcome === "paid" ? `paid (${input.payoutId})` : "not paid"
+    } by ${input.operator}: ${input.reason}`,
+    correlationId: input.actionId,
+    payload: {
+      provider: "compensation",
+      tenant_id: input.tenantId,
+      resource: input.actionId,
+      agent_id: input.agentId,
+      reason: input.reason,
     },
   });
 }

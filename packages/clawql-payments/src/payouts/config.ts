@@ -34,3 +34,10 @@ export function payoutsDefaultReturnUrl(env: NodeJS.ProcessEnv = process.env): s
 export function payoutsDefaultRefreshUrl(env: NodeJS.ProcessEnv = process.env): string {
   return env.CLAWQL_PAYOUTS_REFRESH_URL?.trim() || "https://clawql.local/payouts/refresh";
 }
+
+/** The amount in cents, or undefined when it is not a positive number of whole cents. */
+export function toWholeCents(amountUsd: number): number | undefined {
+  const cents = Math.round(amountUsd * 100);
+  // The small difference is for amounts such as 0.1 + 0.2.
+  return cents >= 1 && Math.abs(amountUsd * 100 - cents) < 1e-4 ? cents : undefined;
+}
