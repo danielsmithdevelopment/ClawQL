@@ -4,18 +4,9 @@
  */
 
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { appendToAuditFile, missingSavedHead, readAuditFile } from "clawql-core";
 import type { WebAuditEvent } from "../audit-types.js";
 import { Effect } from "effect";
 
@@ -165,65 +156,41 @@ function resolveWebAuditMetaPath(env: NodeJS.ProcessEnv): string {
   return join(resolveWebAuditDir(env), "audit.meta.json");
 }
 
-type Meta = { seq: number; last_hash: string; updated_at: string };
-
 export class JsonlWebWormStore implements WebWormStore {
   constructor(private readonly env: NodeJS.ProcessEnv = process.env) {}
 
-  private loadRecords(): WebWormRecord[] {
-    const path = resolveWebAuditJsonlPath(this.env);
-    if (!existsSync(path)) return [];
-    return readFileSync(path, "utf8")
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .map((l) => JSON.parse(l) as WebWormRecord);
-  }
-
-  private readMeta(): Meta | null {
-    try {
-      return JSON.parse(readFileSync(resolveWebAuditMetaPath(this.env), "utf8")) as Meta;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw err;
-    }
-  }
-
   async append(event: WebAuditEvent): Promise<WebWormRecord> {
-    const jsonl = resolveWebAuditJsonlPath(this.env);
-    const metaPath = resolveWebAuditMetaPath(this.env);
-    mkdirSync(dirname(jsonl), { recursive: true, mode: 0o700 });
-    const meta = this.readMeta();
-    const prev_hash = meta?.last_hash ?? WEB_AUDIT_GENESIS_HASH;
-    const seq = (meta?.seq ?? 0) + 1;
-    const record = sealWebWormRecord({ event, seq, prev_hash });
-    if (!existsSync(jsonl)) writeFileSync(jsonl, "", { mode: 0o600 });
-    const fd = openSync(jsonl, "a");
-    try {
-      writeSync(fd, `${JSON.stringify(record)}\n`);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    const nextMeta: Meta = {
-      seq,
-      last_hash: record.hash,
-      updated_at: new Date().toISOString(),
-    };
-    const tmp = `${metaPath}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(nextMeta, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, metaPath);
-    return record;
+    return appendToAuditFile<WebWormRecord>({
+      path: resolveWebAuditJsonlPath(this.env),
+      headPath: resolveWebAuditMetaPath(this.env),
+      fsync: true,
+      ownerOnly: true,
+      seal: (head) => sealWebWormRecord({ event, seq: head.seq + 1, prev_hash: head.hash }),
+    });
   }
 
+  /** Readable entries only. `verify` reports the ones that cannot be read. */
   async list(limit = 100): Promise<WebWormRecord[]> {
-    const records = this.loadRecords();
     if (limit <= 0) return [];
-    return records.slice(-limit);
+    const { records } = await readAuditFile(resolveWebAuditJsonlPath(this.env));
+    return (records as readonly WebWormRecord[]).slice(-limit);
   }
 
   async verify(): Promise<WebAuditVerifyResult> {
-    return verifyWebAuditChain(this.loadRecords());
+    const { records, unreadable } = await readAuditFile(resolveWebAuditJsonlPath(this.env));
+    const result = verifyWebAuditChain([...(records as readonly WebWormRecord[])]);
+    const missing = await missingSavedHead(resolveWebAuditMetaPath(this.env), records);
+    const issues = [
+      ...result.issues,
+      ...unreadable.map((position) => ({
+        seq: position,
+        reason: `entry number ${position} is damaged or was only partly written`,
+      })),
+      ...(missing
+        ? [{ seq: missing.seq, reason: `entry ${missing.seq} was saved but is missing or changed` }]
+        : []),
+    ];
+    return { ...result, ok: issues.length === 0, issues };
   }
 
   async reset(): Promise<void> {
