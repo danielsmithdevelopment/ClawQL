@@ -233,6 +233,39 @@ else
   exit 1
 fi
 
+# Without a digest the backup CronJob falls back to an image tag that no workflow publishes,
+# so scheduled backups would silently stop. Helm resolves the value so the merge matches the upgrade.
+backups_enabled() {
+  local probe_chart="${TMP_DIR}/backups-probe"
+  local -a probe_values
+  if [[ -n "${ENV_VALUES_FILE}" ]]; then
+    probe_values=(-f "${CHART_DIR}/values.yaml" -f "${BASE_VALUES_FILE}" -f "${ENV_VALUES_FILE}")
+  else
+    helm get values "${HELM_RELEASE}" -n "${KUBE_NAMESPACE}" --all -o yaml >"${TMP_DIR}/values-release.yaml" || return 1
+    probe_values=(-f "${TMP_DIR}/values-release.yaml")
+  fi
+  mkdir -p "${probe_chart}/templates"
+  printf 'apiVersion: v2\nname: backups-probe\nversion: 0.0.0\n' >"${probe_chart}/Chart.yaml"
+  printf '%s\n' 'backupsEnabled: {{ if (.Values.backups | default dict).enabled }}true{{ else }}false{{ end }}' \
+    >"${probe_chart}/templates/probe.yaml"
+  helm template backups-probe "${probe_chart}" "${probe_values[@]}" | sed -n 's/^backupsEnabled: //p'
+}
+
+if [[ -z "${BACKUP_DIGEST}" ]]; then
+  BACKUPS_ENABLED="$(backups_enabled)" || BACKUPS_ENABLED=""
+  case "${BACKUPS_ENABLED}" in
+    false) ;;
+    true)
+      echo "::error::Backups are enabled in the ${DEPLOY_ENV} Helm values, but no backup image digest was given. Nothing was deployed to ${DEPLOY_ENV}. Run the workflow again with backup_image_digest=sha256:... from the same release as the console and gateway digests." >&2
+      exit 1
+      ;;
+    *)
+      echo "::error::Could not tell whether backups are enabled in the ${DEPLOY_ENV} Helm values, and no backup image digest was given. Nothing was deployed to ${DEPLOY_ENV}." >&2
+      exit 1
+      ;;
+  esac
+fi
+
 HELM_ARGS+=(
   --set-string "dashboard.image.repository=${DASHBOARD_IMAGE_NAME}"
   --set-string "dashboard.image.digest=${DEPLOY_DIGEST}"
