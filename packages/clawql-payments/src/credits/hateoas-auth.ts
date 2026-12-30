@@ -1,5 +1,5 @@
 /**
- * Gateway auth gate for hosted `/credits/*` HATEOAS/HTMX surfaces.
+ * Gateway auth gate for `/credits/*` HATEOAS surfaces.
  *
  * When CLAWQL_AUTH_MODE is apiKey|oidc (or CLAWQL_CREDITS_HATEOAS_REQUIRE_AUTH=1),
  * money-moving and account surfaces require ATR claims. Shareable pay/QR/invite

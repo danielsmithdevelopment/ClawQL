@@ -82,7 +82,7 @@ import {
   buildNonMcpGatewayAuthConfig,
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
-import { applySecurityHeadersMiddleware } from "./security-headers.js";
+import { applySecurityHeadersMiddleware, securityHeadersWithCsp } from "./security-headers.js";
 import { writeGatewayAuthHttpFailure } from "./gateway-auth-failure.js";
 import {
   grpcBillingClaimsFromAuthContext,
@@ -531,12 +531,14 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
   if (!skipPaymentsAndNetworkRoutes()) {
     const { attachPaymentsWellKnownRoutes } = await import("clawql-payments/discovery");
-    const { attachCreditsHateoasRoutes, attachProvisioningRoutes } =
+    const { attachCreditsHateoasRoutes, attachProvisioningRoutes, CREDITS_PAGE_CSP } =
       await import("clawql-payments");
     const { attachMppOpenApiRoutes, isMppOpenApiEnabled } = await import("clawql-payments/mpp");
     const { attachGatewayRegistryRoutes } = await import("clawql-network");
     attachPaymentsWellKnownRoutes(app, { serverName: "ClawQL MCP" });
-    // HTMX forms on /credits/* (invite claim / accept / decline)
+    // The strict policy blocks forms and styles. `/credits/org` keeps it: a new API key is
+    // still put in its page address.
+    app.use("/credits", securityHeadersWithCsp(CREDITS_PAGE_CSP, { except: /^\/org(?:\/|$)/i }));
     app.use("/credits", express.urlencoded({ extended: false }));
     attachCreditsHateoasRoutes(app, { authConfig: nonMcpAuthConfig });
     // Gap A gateway registry HTTP (Bearer CLAWQL_NETWORK_REGISTRY_TOKEN or PUBLIC=1)
