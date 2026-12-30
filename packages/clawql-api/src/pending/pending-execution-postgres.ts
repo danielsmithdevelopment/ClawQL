@@ -25,8 +25,6 @@ export type PendingPgPoolClient = {
     params?: unknown[]
   ) => Promise<{ rows: unknown[]; rowCount: number | null }>;
   release: () => void;
-  on?: (event: "error", listener: (error: Error) => void) => unknown;
-  off?: (event: "error", listener: (error: Error) => void) => unknown;
 };
 
 export type PendingPgPool = {
@@ -317,10 +315,6 @@ export const decideOncePostgresEffect = (
       const orgId = resolvePendingOrgId({ ...scope, env });
       const p = await ensureSchema(env);
       const client = await p.connect();
-      // The connection is idle while `beforeCommit` runs. Losing it then must fail this decision
-      // at COMMIT, not end the process with an unhandled error event.
-      const ignoreIdleError = () => undefined;
-      client.on?.("error", ignoreIdleError);
       try {
         await client.query("BEGIN");
         const updated = await client.query(POSTGRES_DECIDE_SQL, [
@@ -344,7 +338,6 @@ export const decideOncePostgresEffect = (
         await client.query("ROLLBACK").catch(() => undefined);
         throw e;
       } finally {
-        client.off?.("error", ignoreIdleError);
         client.release();
       }
     },
