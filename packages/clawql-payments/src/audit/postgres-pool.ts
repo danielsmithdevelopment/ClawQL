@@ -7,6 +7,7 @@
  * public Effect surface.
  */
 import pg from "pg";
+import { onProcessStopOrSignal } from "clawql-core";
 import { runPaymentsAuditPostgresMigrations } from "./postgres-migrations.js";
 import { Effect } from "effect";
 
@@ -119,11 +120,7 @@ export async function closePaymentsAuditPgPool(): Promise<void> {
 export function registerPaymentsAuditPoolShutdownHooks(): void {
   if (shutdownHooksRegistered) return;
   shutdownHooksRegistered = true;
-  const onSignal = (): void => {
-    void closePaymentsAuditPgPool().catch(() => {});
-  };
-  process.once("SIGINT", onSignal);
-  process.once("SIGTERM", onSignal);
+  onProcessStopOrSignal("close", "payments audit database", closePaymentsAuditPgPool);
 }
 
 export const __testUtils = {

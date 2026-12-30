@@ -1,5 +1,14 @@
 export * from "./sha256.js";
 export {
+  finishBeforeProcessStop,
+  onProcessStop,
+  onProcessStopOrSignal,
+  resetProcessStopForTests,
+  runProcessStopPhaseEffect,
+  takeOverProcessStop,
+  type ProcessStopPhase,
+} from "./process-stop.js";
+export {
   deleteJsonObjectFile,
   jsonObjectFileReadCountForTests,
   readJsonObjectFile,
