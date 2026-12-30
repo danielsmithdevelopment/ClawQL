@@ -286,7 +286,8 @@ export const stopProcessWormEffect = (): Effect.Effect<void> =>
       });
       yield* sem
         .withPermits(1)(svc.append(body))
-        .pipe(Effect.catch(() => Effect.void));
+        // A store that does not answer must not keep the process from stopping.
+        .pipe(Effect.timeoutOption("5 seconds"), Effect.ignore);
     }
     trailSvc = null;
     appendSem = null;
