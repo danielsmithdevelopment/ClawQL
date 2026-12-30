@@ -29,7 +29,6 @@ afterEach(async () => {
 const baseEnv = () => ({
   ...process.env,
   CLAWQL_HOME: home,
-  CLAWQL_STATE_DATABASE_URL: undefined,
   CLAWQL_COMPENSATION_ENABLED: "1",
   CLAWQL_PAYMENTS_AUDIT_STORE: "memory",
 });

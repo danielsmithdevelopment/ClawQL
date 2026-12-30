@@ -8,16 +8,14 @@ import { Effect } from "effect";
 import { runPaymentsEffect } from "../runtime/payments-effect-runtime.js";
 import { AgentCompensationService } from "./agent-compensation-service.js";
 
+const [actionId = "", code = ""] = process.argv.slice(2);
 process.stdout.write("ready\n");
 await once(process.stdin, "data");
 process.stdin.destroy();
 const result = await runPaymentsEffect(
   Effect.gen(function* () {
     const service = yield* AgentCompensationService;
-    return yield* service.confirm({
-      actionId: process.env.CLAWQL_CONFIRM_ACTION ?? "",
-      code: process.env.CLAWQL_CONFIRM_CODE ?? "",
-    });
+    return yield* service.confirm({ actionId, code });
   })
 );
 process.stdout.write(`${"payout" in result ? result.payout.id : result.balance.creditsUsd}\n`);

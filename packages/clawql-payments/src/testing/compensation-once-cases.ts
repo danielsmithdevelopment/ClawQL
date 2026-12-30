@@ -73,14 +73,14 @@ async function setUp(env: Env, stripe: FakeStripe) {
 }
 
 async function startWorker(staged: StagedCompensation, env: Env) {
-  const child = spawn(process.execPath, ["--import", "tsx", WORKER], {
-    env: {
-      ...env,
-      CLAWQL_CONFIRM_ACTION: staged.actionId,
-      CLAWQL_CONFIRM_CODE: staged.confirmationCode,
-    },
-    stdio: ["pipe", "pipe", "inherit"],
-  });
+  const child = spawn(
+    process.execPath,
+    ["--import", "tsx", WORKER, staged.actionId, staged.confirmationCode],
+    {
+      env,
+      stdio: ["pipe", "pipe", "inherit"],
+    }
+  );
   const exit = once(child, "exit");
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   expect((await lines.next()).value).toBe("ready");
