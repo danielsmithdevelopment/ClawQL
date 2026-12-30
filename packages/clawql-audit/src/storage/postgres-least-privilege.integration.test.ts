@@ -136,6 +136,13 @@ describe.skipIf(!ownerUrl)("PostgresBackend on an empty database (real Postgres)
         expect(servers.map((s) => s.getAppendOnlyTriggersStatus())).toEqual(
           servers.map(() => "present")
         );
+        const outbox = () => Effect.runPromise(servers[0]!.outboxStats());
+        expect(await outbox()).toEqual({ waiting: 0, oldestAt: null });
+        await admin.query(
+          `INSERT INTO ${schema}.worm_outbox (id, entry_json, enqueued_at)
+           VALUES ('a', '{}', '2026-12-30T10:00:00Z'), ('b', '{}', '2026-12-30T09:00:00Z')`
+        );
+        expect(await outbox()).toEqual({ waiting: 2, oldestAt: "2026-12-30T09:00:00.000Z" });
       } finally {
         for (const server of servers) await Effect.runPromise(server.close());
         await admin.query(`DROP SCHEMA ${schema} CASCADE`);
