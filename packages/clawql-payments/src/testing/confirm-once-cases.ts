@@ -15,15 +15,11 @@ const WORKER = fileURLToPath(new URL("../credits/confirm-worker.ts", import.meta
 type Staged = { readonly actionId: string; readonly confirmationCode: string };
 
 async function startWorker(staged: Staged, env: NodeJS.ProcessEnv, die = false) {
-  const child = spawn(process.execPath, ["--import", "tsx", WORKER], {
-    env: {
-      ...env,
-      CLAWQL_CONFIRM_ACTION: staged.actionId,
-      CLAWQL_CONFIRM_CODE: staged.confirmationCode,
-      CLAWQL_CONFIRM_DIE: die ? "1" : "",
-    },
-    stdio: ["pipe", "pipe", "inherit"],
-  });
+  const child = spawn(
+    process.execPath,
+    ["--import", "tsx", WORKER, staged.actionId, staged.confirmationCode, die ? "die" : ""],
+    { env, stdio: ["pipe", "pipe", "inherit"] }
+  );
   const exit = once(child, "exit");
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   expect((await lines.next()).value).toBe("ready");
