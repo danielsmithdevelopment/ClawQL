@@ -330,10 +330,10 @@
     "@kubernetes/client-node": {
       "undici": "8.12.3"
     },
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.25",
     "cross-spawn": "7.1.2",
     "glob": "14.0.6",
-    "tar": "8.1.6",
+    "tar": "8.2.2",
     "terser": "5.51.4",
     "node-forge": "1.4.4",
     "css-what": "8.1.0",
