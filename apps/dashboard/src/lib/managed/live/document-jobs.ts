@@ -1664,6 +1664,11 @@ export function scheduleDocumentJobDrain(input: {
   activeDrains.set(key, task);
 }
 
+/** Await an org's background document work, including a drain queued behind it (for tests). */
+export async function waitForDocumentJobDrainForTests(orgId: string): Promise<void> {
+  for (let task = activeDrains.get(orgId); task; task = activeDrains.get(orgId)) await task;
+}
+
 /**
  * Item #6 — Discover all orgs with waiting or expired-lease `reading` jobs on server boot,
  * recover expired leases, and kick the background worker immediately without waiting for a
