@@ -117,3 +117,30 @@ describe.skipIf(!ownerUrl)("PostgresBackend least-privilege app role (real Postg
     expect(rows).toEqual([{ hash: "h0" }]);
   }, 60_000);
 });
+
+describe.skipIf(!ownerUrl)("PostgresBackend on an empty database (real Postgres)", () => {
+  it("lets several servers start at the same moment", async () => {
+    const admin = loadPool(ownerUrl!);
+    for (let round = 0; round < 5; round += 1) {
+      const schema = `worm_first_start_${round}`;
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.query(`CREATE SCHEMA ${schema}`);
+      const url = new URL(ownerUrl!);
+      url.searchParams.set("options", `-c search_path=${schema}`);
+      const servers = Array.from(
+        { length: 6 },
+        () => new PostgresBackend({ connectionString: url.href })
+      );
+      try {
+        await Promise.all(servers.map((s) => Effect.runPromise(s.ensureSchemaReady())));
+        expect(servers.map((s) => s.getAppendOnlyTriggersStatus())).toEqual(
+          servers.map(() => "present")
+        );
+      } finally {
+        for (const server of servers) await Effect.runPromise(server.close());
+        await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+      }
+    }
+    await admin.end();
+  }, 60_000);
+});

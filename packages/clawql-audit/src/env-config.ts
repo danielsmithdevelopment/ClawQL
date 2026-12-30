@@ -250,6 +250,7 @@ export const createWormTrailConfigFromEnvEffect = (
     const httpPort = parseIntEnv(env, "CLAWQL_WORM_HTTP_PORT");
     const orgCrypto: WormOrgCryptoConfig = {
       env,
+      reuseKeyMs: 30_000,
       ...(options?.orgCrypto ?? {}),
     };
     return {

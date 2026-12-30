@@ -24,7 +24,6 @@ import {
   hasSensitiveWormMetadata,
   isHostedMultiTenantWormMode,
   isHostedProductionWormVaultRequired,
-  isWormEntryEncrypted,
   isWormVaultConfigured,
   type WormOrgCryptoConfig,
 } from "./org-crypto.js";
@@ -234,6 +233,12 @@ const makeWORMAuditTrailLayerWithMeta = (
         stop: () =>
           Effect.gen(function* () {
             if (reconciler) yield* reconciler.stop();
+            // What is not delivered in time stays in the outbox for the next start.
+            if (config.remote.deliverInBackground) {
+              yield* replicator
+                .drainOutbox()
+                .pipe(Effect.timeoutOption("5 seconds"), Effect.ignore);
+            }
             if (http) yield* http.close();
           }),
         append: (input, options) =>
@@ -317,16 +322,14 @@ const makeWORMAuditTrailLayerWithMeta = (
                     metadata: baseMetadata,
                     env: cryptoEnv,
                     isOrgDeleted: config.orgCrypto?.isOrgDeleted,
+                    reuseKeyMs: config.orgCrypto?.reuseKeyMs,
                     hasExistingEncryptedEntries: async (targetOrgId) => {
                       if (config.orgCrypto?.hasExistingEncryptedEntries) {
                         if (await config.orgCrypto.hasExistingEncryptedEntries(targetOrgId)) {
                           return true;
                         }
                       }
-                      const localEntries = await Effect.runPromise(config.local.all());
-                      return localEntries.some(
-                        (row) => isWormEntryEncrypted(row) && row.metadata?.orgId === targetOrgId
-                      );
+                      return Effect.runPromise(config.local.hasEncryptedEntriesFor(targetOrgId));
                     },
                   })
                 : baseMetadata;
@@ -410,9 +413,7 @@ const makeWORMAuditTrailLayerWithMeta = (
               );
               sinceLastRoot += 1;
               if (batchSize > 0 && sinceLastRoot >= batchSize) {
-                const from = lastRootToIndex + 1;
-                const all = yield* replicator.all();
-                const slice = all.filter((e) => e.chainIndex >= from);
+                const slice = yield* replicator.entriesFrom(lastRootToIndex + 1);
                 if (slice.length) yield* sealMerkleBatch(slice);
               }
               return final;
@@ -474,8 +475,8 @@ const makeWORMAuditTrailLayerWithMeta = (
       // Append is idempotent under the write lock (returnExistingOfType) so concurrent
       // MCP / CLI / inference boots sharing CLAWQL_HOME treat "already exists" as success.
       if (config.writeDialectFixedOnBoot !== false) {
-        const existing = yield* replicator.all();
-        const sessionId = existing[existing.length - 1]?.sessionId || "worm-dialect";
+        const newest = yield* config.local.latestEntry();
+        const sessionId = newest?.sessionId || "worm-dialect";
         yield* service.append(
           {
             type: WORM_DIALECT_FIXED,

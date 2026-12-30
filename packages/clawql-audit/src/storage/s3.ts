@@ -141,6 +141,7 @@ async function readBodyString(body: unknown): Promise<string> {
 }
 
 export class S3Backend implements StorageBackend {
+  readonly deliverInBackground = true;
   private readonly client: S3Sender;
   private readonly bucket: string;
   private readonly prefix: string;
@@ -189,10 +190,23 @@ export class S3Backend implements StorageBackend {
           input.ObjectLockMode = this.objectLock.mode;
           input.ObjectLockRetainUntilDate = objectLockRetainUntilDate(this.objectLock.retainDays);
         }
-        await this.client.send(new PutObjectCommand(input));
+        try {
+          await this.client.send(new PutObjectCommand(input));
+        } catch (cause) {
+          // Two processes that share one outbox can both deliver an entry. The second put is
+          // refused, and that is success when the stored object is this very entry.
+          if (!isPreconditionFailed(cause) || !(await this.holds(key, body))) throw cause;
+        }
       },
       catch: (cause) => new AuditError({ reason: "S3 write failed", cause }),
     });
+
+  private async holds(key: string, body: string): Promise<boolean> {
+    const stored = (await this.client.send(
+      new GetObjectCommand({ Bucket: this.bucket, Key: key })
+    )) as { Body?: unknown };
+    return (await readBodyString(stored.Body)) === body;
+  }
 
   /**
    * Confirm the bucket has Object Lock enabled (versioning implied).

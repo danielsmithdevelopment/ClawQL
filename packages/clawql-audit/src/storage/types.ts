@@ -5,6 +5,11 @@ import type { MerkleRoot } from "../merkle.js";
 
 /** Remote-capable backend (S3 write-primary; query may fail). */
 export type StorageBackend = {
+  /**
+   * True for a store reached over the network. Appends then return once the entry is saved
+   * locally, and the outbox delivers it, so a slow or unreachable store does not hold them up.
+   */
+  readonly deliverInBackground?: boolean;
   readonly write: (entry: WORMEntry) => Effect.Effect<void, AuditError>;
   readonly query: (filter: WORMFilter) => Effect.Effect<WORMEntry[], AuditError>;
   readonly all: () => Effect.Effect<WORMEntry[], AuditError>;
@@ -47,8 +52,13 @@ export type LocalStorageBackend = StorageBackend & {
     seal: (tip: WORMEntry | null) => Omit<WORMEntry, "backendAcks">,
     options?: AppendSealedFromTipOptions
   ) => Effect.Effect<AppendSealedFromTipResult, AuditError>;
-  readonly outboxList: () => Effect.Effect<WORMEntry[], AuditError>;
+  /** Oldest first. With `limit`, at most that many, so a long backlog is not loaded at once. */
+  readonly outboxList: (limit?: number) => Effect.Effect<WORMEntry[], AuditError>;
   readonly outboxDelete: (id: string) => Effect.Effect<void, AuditError>;
   readonly storeMerkleRoot: (root: MerkleRoot) => Effect.Effect<void, AuditError>;
   readonly listMerkleRoots: () => Effect.Effect<MerkleRoot[], AuditError>;
+  /** Entries at or after `chainIndex`, oldest first. */
+  readonly entriesFrom: (chainIndex: number) => Effect.Effect<WORMEntry[], AuditError>;
+  /** Whether a company already has entries encrypted with its key. */
+  readonly hasEncryptedEntriesFor: (orgId: string) => Effect.Effect<boolean, AuditError>;
 };

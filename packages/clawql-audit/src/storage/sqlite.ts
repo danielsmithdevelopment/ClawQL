@@ -11,6 +11,7 @@ import { dirname } from "node:path";
 import { Effect, Schedule, Semaphore } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
+import { WORM_CRYPTO_VERSION } from "../org-crypto.js";
 import type { MerkleRoot } from "../merkle.js";
 import type {
   AppendSealedFromTipOptions,
@@ -352,12 +353,33 @@ export class SQLiteBackend implements LocalStorageBackend {
       }
     });
 
-  outboxList = (): Effect.Effect<WORMEntry[], AuditError> =>
+  outboxList = (limit?: number): Effect.Effect<WORMEntry[], AuditError> =>
     this.withGate("outboxList", () => {
       const rows = this.db
-        .prepare(`SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC`)
-        .all() as { entry_json: string }[];
+        .prepare(`SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC LIMIT ?`)
+        .all(limit ?? -1) as { entry_json: string }[];
       return rows.map((r) => JSON.parse(r.entry_json) as WORMEntry);
+    });
+
+  entriesFrom = (chainIndex: number): Effect.Effect<WORMEntry[], AuditError> =>
+    this.withGate("entriesFrom", () => {
+      const rows = this.db
+        .prepare(`SELECT entry_json FROM worm_entries WHERE chain_index >= ? ORDER BY chain_index`)
+        .all(chainIndex) as { entry_json: string }[];
+      return rows.map((r) => JSON.parse(r.entry_json) as WORMEntry);
+    });
+
+  hasEncryptedEntriesFor = (orgId: string): Effect.Effect<boolean, AuditError> =>
+    this.withGate("hasEncryptedEntriesFor", () => {
+      const row = this.db
+        .prepare(
+          `SELECT 1 AS ok FROM worm_entries
+           WHERE json_extract(entry_json, '$.metadata.orgId') = ?
+             AND json_extract(entry_json, '$.metadata.cryptoVersion') = ?
+           LIMIT 1`
+        )
+        .get(orgId, WORM_CRYPTO_VERSION);
+      return row !== undefined;
     });
 
   outboxDelete = (id: string): Effect.Effect<void, AuditError> =>
