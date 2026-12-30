@@ -306,6 +306,33 @@ describe("claims on public pages", () => {
   });
 });
 
+describe("other hosts contacted by the website", () => {
+  const bad = {
+    "a font stylesheet": '<link rel="stylesheet" href="https://fonts.example.com/css">',
+    "a font named in a style": `<style>@font-face{font-family:F;src:url(https://fonts.example.com/f.woff2)}
+      p{font-family:F}</style><p>Text</p>`,
+    "a script": '<script src="https://fonts.example.com/a.js"></script>',
+    "a picture that loads on scroll":
+      '<p style="height:9000px">Tall</p><img loading="lazy" src="https://fonts.example.com/a.png">',
+    "a request made by the page": '<script>fetch("https://fonts.example.com/count")</script>',
+  };
+  for (const [name, body] of Object.entries(bad)) {
+    it(`fails on ${name}`, () => {
+      const result = run("check-outside-hosts.mjs", repoWith(home(body)));
+      assert.equal(result.code, 1, result.output);
+      assert.match(result.output, /Not allowed: fonts\.example\.com/);
+    });
+  }
+
+  it("passes on a link nobody clicked, and on a host in the list", () => {
+    const body = `<a href="https://example.com/">Link</a>
+      <script>fetch("https://gateway.clawql.app/status").catch(() => {})</script>`;
+    const result = run("check-outside-hosts.mjs", repoWith(home(body)));
+    assert.equal(result.code, 0, result.output);
+    assert.match(result.output, /gateway\.clawql\.app: 1 page/);
+  });
+});
+
 describe("known-issues.json", () => {
   it("has every section and no other", () => {
     const issues = JSON.parse(readFileSync(join(here, "known-issues.json"), "utf8"));
