@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { pathToFileURL } from "node:url";
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../paths.mjs";
-import { listenerPid, tool } from "../matrix-lib.mjs";
+import { issuedKeySecret, listenerPid, tool } from "../matrix-lib.mjs";
 /** Follow-up live witness after hung VLT wait. Redacted evidence only. */
 import { writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -197,12 +197,8 @@ const issued = await consoleReq("/api/managed/keys", session.tok, {
   method: "POST",
   body: JSON.stringify({ name: `rewitness-followup-${Date.now()}`, scope: ["execute", "search", "memory", "inference"] }),
 });
-const KEY = issued.json?.secret || "";
-out.keyIssue = { status: issued.status, hasSecret: Boolean(KEY) };
-if (!KEY) {
-  writeFileSync(`${evidenceDir + '/witness-reports'}/rewitness-four-followup-state.json`, JSON.stringify(out, null, 2));
-  process.exit(3);
-}
+const KEY = issuedKeySecret("rewitness-followup", issued.status, issued.json);
+out.keyIssue = { status: issued.status, hasSecret: true };
 
 // GW-10 activity surfaces
 const auditHtml = await consoleReq("/audit", session.tok);
