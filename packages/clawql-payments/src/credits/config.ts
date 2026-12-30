@@ -25,36 +25,26 @@ function falsey(value: string | undefined): boolean {
 export const isCreditsEnabled = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<boolean> =>
   Effect.sync(() => truthy(env.CLAWQL_CREDITS_ENABLED));
 
-/** Managed / hosted ClawQL SaaS — peer P2P and agent compensation stay off. */
+/**
+ * A gateway or console that serves several companies. Person-to-person credits and agent
+ * compensation stay off there, whatever else is set.
+ *
+ * The hosted chart sets the first two. `CLAWQL_MANAGED_ORG_ID` alone does not count: a
+ * self-hosted console can set that org id.
+ */
 export const isManagedHosting = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<boolean> =>
   Effect.sync(
     () =>
+      truthy(env.CLAWQL_MANAGED_MULTI_TENANT) ||
+      truthy(env.CLAWQL_HOSTED_BILLING) ||
       truthy(env.CLAWQL_MANAGED_HOSTING) ||
       truthy(env.CLAWQL_HOSTED_MODE) ||
       truthy(env.CLAWQL_GATEWAY_MANAGED)
   );
 
-/**
- * Hosted billing rules. ClawQL Cloud turns these on for managed hosting
- * flags, `CLAWQL_MANAGED_MULTI_TENANT`, or `CLAWQL_HOSTED_BILLING`.
- * `CLAWQL_MANAGED_ORG_ID` alone does not enable billing rules: a self-hosted
- * console can set that org id. ClawQL Local (`CLAWQL_LOCAL_ONLY`) never
- * applies billing rules.
- */
+/** Hosted billing rules. ClawQL Local (`CLAWQL_LOCAL_ONLY`) never applies them. */
 export const billingRulesEnabled = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<boolean> =>
-  Effect.sync(() => {
-    if (truthy(env.CLAWQL_LOCAL_ONLY)) return false;
-    /** Primary hosted-billing switch (ClawQL Cloud). Legacy flags below still enable rules. */
-    if (truthy(env.CLAWQL_HOSTED_BILLING)) return true;
-    if (
-      truthy(env.CLAWQL_MANAGED_HOSTING) ||
-      truthy(env.CLAWQL_HOSTED_MODE) ||
-      truthy(env.CLAWQL_GATEWAY_MANAGED)
-    ) {
-      return true;
-    }
-    return truthy(env.CLAWQL_MANAGED_MULTI_TENANT);
-  });
+  Effect.map(isManagedHosting(env), (hosted) => hosted && !truthy(env.CLAWQL_LOCAL_ONLY));
 
 /**
  * Cross-tenant Venmo-like P2P. Default off; forced off on managed hosting.
@@ -68,14 +58,8 @@ export const isCreditsP2pEnabled = (env: NodeJS.ProcessEnv = process.env): Effec
 
 /** Sync assert for Effect.gen try/catch edges (throws Error). */
 export function assertCreditsP2pEnabled(env: NodeJS.ProcessEnv = process.env): void {
-  const managed =
-    truthy(env.CLAWQL_MANAGED_HOSTING) ||
-    truthy(env.CLAWQL_HOSTED_MODE) ||
-    truthy(env.CLAWQL_GATEWAY_MANAGED);
-  if (managed) {
-    throw new Error(
-      "Cross-tenant credits P2P is disabled on managed hosting (CLAWQL_MANAGED_HOSTING)"
-    );
+  if (Effect.runSync(isManagedHosting(env))) {
+    throw new Error("Cross-tenant credits P2P is disabled on managed hosting");
   }
   if (!truthy(env.CLAWQL_CREDITS_P2P_ENABLED)) {
     throw new Error("Credits P2P disabled — set CLAWQL_CREDITS_P2P_ENABLED=1");
