@@ -8,6 +8,7 @@ import type { WORMEntry } from "./entry.js";
 import { MemoryBackend } from "./storage/memory.js";
 import { SQLiteBackend } from "./storage/sqlite.js";
 import { S3Backend } from "./storage/s3.js";
+import { DualAckReplicator } from "./replication/dual-ack.js";
 import { ObjectLockS3Simulator } from "./storage/s3-object-lock-sim.js";
 import { createWORMAuditTrailEffect } from "./trail.js";
 
@@ -117,6 +118,97 @@ describe("WORM with a remote store", () => {
     expect(new Set(bucket.versions())).toEqual(new Set([1]));
     expect((await Effect.runPromise(a.trail.verify())).valid).toBe(true);
   }, 30_000);
+
+  it("delivers newer entries behind 250 that are always refused, and those once they are accepted", async () => {
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const store = { refusesOld: true };
+    const bucket = newBucket(async (key) => {
+      if (
+        store.refusesOld &&
+        /\/0000000000\d\d\/|\/0000000001\d\d\/|\/0000000002[0-4]\d\//.test(key)
+      ) {
+        throw new Error("refused");
+      }
+    });
+    const { append, undelivered, trail } = await newTrail(newPath(), bucket.remote);
+    for (let i = 0; i < 300; i += 1) await append(`t${i}`);
+    await vi.waitFor(async () => expect(await undelivered()).toBe(250), 20_000);
+    await append("new");
+    await vi.waitFor(() => expect(bucket.keys()).toHaveLength(51), 20_000);
+    await sleep(300);
+    const status = await Effect.runPromise(trail.uploadStatus());
+    expect(status?.lastFailure?.reason).toContain("refused");
+    // Uploads that work in between are not reported as "all is well again".
+    expect(stderr.mock.calls.flat().join("")).not.toContain("work again");
+
+    store.refusesOld = false;
+    await vi.waitFor(async () => expect(await undelivered()).toBe(0), 20_000);
+    expect(bucket.keys()).toHaveLength(301);
+    vi.restoreAllMocks();
+  }, 60_000);
+
+  it("tries one batch at a time while the store is down, not the whole backlog", async () => {
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const store = { down: false };
+    const tried = new Set<string>();
+    const bucket = newBucket(async (key) => {
+      tried.add(key);
+      if (store.down) throw new Error("connect ECONNREFUSED");
+    });
+    const { local, append } = await newTrail(newPath(), bucket.remote);
+    store.down = true;
+    for (let i = 0; i < 450; i += 1) await append(`t${i}`);
+    const replicator = new DualAckReplicator(local, bucket.remote, {
+      maxAttempts: 1,
+      backoffMs: 1,
+      backoffMultiplier: 1,
+    });
+    await cleanups.pop()!();
+    for (const expected of [200, 400, 450]) {
+      if (expected === 200) tried.clear();
+      await expect(Effect.runPromise(replicator.drainOutbox())).rejects.toThrow();
+      expect(tried.size).toBe(expected);
+    }
+    store.down = false;
+    await Effect.runPromise(replicator.drainOutbox());
+    expect(await Effect.runPromise(local.outboxList())).toEqual([]);
+    vi.restoreAllMocks();
+  }, 60_000);
+
+  it("gives up on an upload that gets no answer, says so, and delivers later", async () => {
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const store = { silent: true };
+    const aborted: boolean[] = [];
+    const remote = new S3Backend({
+      bucket: "worm",
+      uploadLimitMs: 100,
+      client: {
+        send: (_command, options) => {
+          options?.abortSignal?.addEventListener("abort", () => aborted.push(true));
+          return store.silent ? new Promise(() => undefined) : Promise.resolve({});
+        },
+      },
+    });
+    const { append, undelivered, trail } = await newTrail(newPath(), remote);
+    await append("t");
+    await vi.waitFor(async () => {
+      const status = await Effect.runPromise(trail.uploadStatus());
+      expect(status?.lastFailure?.reason).toContain("no answer within 0.1 seconds");
+    }, 5_000);
+    expect(aborted.length).toBeGreaterThan(0);
+    store.silent = false;
+    await vi.waitFor(async () => expect(await undelivered()).toBe(0), 5_000);
+    vi.restoreAllMocks();
+  }, 20_000);
+
+  it("accepts the stored entry when only the order of its keys differs", async () => {
+    const { remote, versions } = newBucket();
+    const entry = { id: "e", chainIndex: 0, metadata: { a: 1, b: { c: 1, d: 2 } } };
+    const reordered = { metadata: { b: { d: 2, c: 1 }, a: 1 }, chainIndex: 0, id: "e" };
+    await Effect.runPromise(remote.write(entry as unknown as WORMEntry));
+    await Effect.runPromise(remote.write(reordered as unknown as WORMEntry));
+    expect(versions()).toEqual([1]);
+  });
 
   it("still refuses a different object at the key of an entry", async () => {
     const { remote } = newBucket();

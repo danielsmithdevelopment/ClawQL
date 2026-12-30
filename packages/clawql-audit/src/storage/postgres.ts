@@ -431,11 +431,11 @@ export class PostgresBackend implements LocalStorageBackend {
     });
   }
 
-  outboxList(limit?: number): Effect.Effect<WORMEntry[], AuditError> {
+  outboxList(limit?: number, skip = 0): Effect.Effect<WORMEntry[], AuditError> {
     return this.entriesOf(
       "outboxList",
-      `SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC LIMIT $1`,
-      [limit ?? null]
+      `SELECT entry_json FROM worm_outbox ORDER BY enqueued_at ASC, id ASC LIMIT $1 OFFSET $2`,
+      [limit ?? null, skip]
     );
   }
 
