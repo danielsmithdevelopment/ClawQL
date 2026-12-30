@@ -47,6 +47,7 @@ import {
   buildApprovalUrl,
   buildCancelUrl,
   buildConfirmUrl,
+  CASHOUT_GROUP,
   type CashoutSettlement,
   type PendingActionExecution,
   type PendingActionRecord,
@@ -70,6 +71,8 @@ export class CompensationError extends Data.TaggedError("CompensationError")<{
 class LeaseLost extends Error {
   override readonly message = "Another process has taken over this action. Confirm it again";
 }
+
+const NOT_CHECKED = "could not be checked";
 
 /** The action id of a deposit without a staged action starts with this. */
 const DIRECT = "direct_";
@@ -646,6 +649,7 @@ export function agentCompensationLiveLayer(
           ? "cancelled"
           : transitionPendingActionSync(record.status, { _tag: "GiveBack" }).status,
         execution: { attempt: record.execution?.attempt ?? 1 },
+        lastSettlement: record.execution?.settled ?? record.lastSettlement,
         // From here on it is certain where the money is.
         stepsAreSaved: true,
       });
@@ -655,6 +659,15 @@ export function agentCompensationLiveLayer(
         error.cause instanceof AgentAccountRefusal
           ? updateOwn(actionId, owner, giveBack).pipe(Effect.catch(() => Effect.void))
           : Effect.void;
+
+      const payoutAmountOf = ({ args, execution }: PendingActionRecord): number => {
+        // The rate can have changed since it was sent. The amount of one payout must not.
+        if (execution?.sent) return execution.sent.amountCents / 100;
+        const amountUsd = Number(args.amountUsd);
+        return args.source === "funds"
+          ? amountUsd
+          : Math.round(amountUsd * compensationCreditUsdRate(env) * 100) / 100;
+      };
 
       /**
        * Pays one cash-out. The caller holds the lease, so no other process does this now.
@@ -670,14 +683,8 @@ export function agentCompensationLiveLayer(
           const destination = (
             record.args.destination === "usdc" ? "usdc" : "bank"
           ) as PayoutMethod;
-          const rate = compensationCreditUsdRate(env);
-          // The rate can have changed since it was sent. The amount of one payout must not.
-          const payoutAmount = execution.sent
-            ? execution.sent.amountCents / 100
-            : source === "credits"
-              ? Math.round(amountUsd * rate * 100) / 100
-              : amountUsd;
-          const key = `clawql-agent-cashout:${actionId}:${execution.attempt}`;
+          const payoutAmount = payoutAmountOf(record);
+          const key = `${CASHOUT_GROUP}${actionId}:${execution.attempt}`;
           const change = (step: "take" | "return") =>
             accounts
               .changeOnce({
@@ -1007,7 +1014,7 @@ export function agentCompensationLiveLayer(
           )
         );
 
-      /** Refuses an id that did not pay this cash-out. Returns true when nobody could look. */
+      /** Refuses an id that did not pay this cash-out. Returns a remark when nobody could look. */
       const checkPaid = (
         record: PendingActionRecord,
         id: string,
@@ -1028,25 +1035,38 @@ export function agentCompensationLiveLayer(
           if (sent?.usdc && sent.usdc.txHash !== id) {
             return yield* refuse(`This cash-out was sent as transaction ${sent.usdc.txHash}`);
           }
-          if (noAccess && destination === "bank") return true;
-          const { connectAccountId } = record.args;
+          const other = (yield* pending.list().pipe(Effect.mapError(toCompensationError))).find(
+            ({ actionId, result }) =>
+              actionId !== record.actionId &&
+              (result?.payout as PayoutResult | undefined)?.id === id
+          );
+          if (other) return yield* refuse(`${id} paid another cash-out: ${other.actionId}`);
+          if (noAccess && destination === "bank") return NOT_CHECKED;
+          const to = record.args[destination === "usdc" ? "usdcWallet" : "connectAccountId"];
+          // The rate can have changed since an earlier version paid. A bank transfer still has its
+          // account to compare. On the chain, the amount is part of what makes it this payout.
+          const amountCents =
+            sent?.amountCents ??
+            (destination === "usdc" ? Math.round(payoutAmountOf(record) * 100) : undefined);
           const checked = yield* payouts.checkPayoutId({
             id,
             destination,
-            account:
-              sent?.account ??
-              (typeof connectAccountId === "string" ? connectAccountId : undefined),
-            amountCents: sent?.amountCents,
-            chainId: sent?.usdc?.chainId,
+            account: sent?.account ?? (typeof to === "string" ? to : undefined),
+            amountCents,
+            actionId: record.actionId,
+            ownChainId: sent?.usdc?.chainId,
           });
           if (checked === "not_paid") {
             return yield* refuse(
-              destination === "usdc"
+              sent?.usdc
                 ? `Transaction ${id} did not succeed on this chain`
-                : `The Stripe account of the current key has no transfer ${id} that paid this cash-out`
+                : destination === "usdc"
+                  ? `Transaction ${id} did not send $${((amountCents ?? 0) / 100).toFixed(2)} in USDC to ${String(to)}. ` +
+                    "When the credit rate has changed since, set CLAWQL_COMPENSATION_CREDIT_USD_RATE to the old rate for this command"
+                  : `The Stripe account of the current key has no transfer ${id} that paid this cash-out`
             );
           }
-          return checked === "unknown" ? (true as const) : undefined;
+          return checked === "unknown" ? NOT_CHECKED : undefined;
         });
 
       const settle = (input: SettleCashoutInput) =>
@@ -1104,10 +1124,22 @@ export function agentCompensationLiveLayer(
               );
             }
             const noAccess = found?.status === "unknown" ? found.noAccess : undefined;
-            const unchecked =
-              input.outcome === "paid" && found?.status !== "paid"
-                ? yield* checkPaid(record, payoutId!, found?.status === "not_paid", noAccess)
-                : undefined;
+            const keptCents = found?.status === "unknown" ? (found.keptCents ?? 0) : 0;
+            let remark: string | undefined;
+            if (input.outcome === "paid") {
+              if (found?.status !== "paid") {
+                remark = yield* checkPaid(
+                  record,
+                  payoutId!,
+                  found?.status === "not_paid",
+                  noAccess
+                );
+              }
+            } else if (!found || noAccess) {
+              remark = NOT_CHECKED;
+            } else if (keptCents > 0) {
+              remark = `the agent kept $${(keptCents / 100).toFixed(2)} and got the full amount back`;
+            }
             // The payment may be under way. If it is, giving the money back would pay twice.
             if (input.outcome === "not_paid" && sent?.usdc && found?.status === "send_again") {
               return yield* refuse(
@@ -1121,9 +1153,11 @@ export function agentCompensationLiveLayer(
               (sent?.usdc || noAccess === "lookup_failed")
             ) {
               return yield* refuse(
-                `It is not certain that this was not paid: ${found.reason}. Try again when ${
-                  sent?.usdc ? "the chain" : "Stripe"
-                } can answer`
+                `It is not certain that this was not paid: ${found.reason}. Try again when ` +
+                  (sent?.usdc
+                    ? "the chain can answer"
+                    : "Stripe can answer. If the key does not work any more, use any valid Stripe key. With " +
+                      "a key of another account this is accepted, and marked as not checked")
               );
             }
             yield* audit
@@ -1134,7 +1168,7 @@ export function agentCompensationLiveLayer(
                   agentId: record.agentId,
                   outcome: input.outcome,
                   payoutId,
-                  unchecked,
+                  remark,
                   operator,
                   reason,
                 })
@@ -1159,7 +1193,7 @@ export function agentCompensationLiveLayer(
                   operator,
                   at: new Date().toISOString(),
                   payoutId,
-                  unchecked,
+                  remark,
                   ...(mayHaveBeenTried(record) ? { balanceTaken: input.balanceTaken } : {}),
                 },
               },

@@ -9,7 +9,7 @@ import { Data } from "effect";
 import { createHash, randomUUID } from "node:crypto";
 import StripeSdk from "stripe";
 import type Stripe from "stripe";
-import type { SentPayout } from "../compensation/pending-actions.js";
+import { CASHOUT_GROUP, type SentPayout } from "../compensation/pending-actions.js";
 import { PaymentAuditService } from "../plugin/payment-audit-service.js";
 import { TaxProfileError, TaxProfileService } from "../accounting/tax-profile.js";
 import {
@@ -75,6 +75,8 @@ export type FoundPayout =
       readonly reason: string;
       /** Why nobody could look, when that is the reason. */
       readonly noAccess?: "lookup_failed" | "other_stripe_account";
+      /** Of a transfer that was partly reversed: what the receiver still has. */
+      readonly keptCents?: number;
     };
 
 const STRIPE_CALL = { timeout: 20_000, maxNetworkRetries: 2 } as const;
@@ -226,7 +228,10 @@ export class PayoutService extends Context.Service<
       destination: PayoutMethod;
       account?: string;
       amountCents?: number;
-      chainId?: number;
+      /** The cash-out that it should have paid. */
+      actionId: string;
+      /** Of a transaction that we signed ourselves, so its receiver and amount are known. */
+      ownChainId?: number;
     }) => Effect.Effect<"paid" | "not_paid" | "unknown">;
     readonly setPreference: (input: {
       creatorId: string;
@@ -624,7 +629,17 @@ export function payoutLiveLayer(
           const unknown = (reason: string) => ({ status: "unknown" as const, reason });
           const transfer = found.data[0];
           if (transfer?.reversed || transfer?.amount_reversed) {
-            return unknown(`transfer ${transfer.id} was made and then reversed`);
+            const keptCents = transfer.reversed ? 0 : transfer.amount - transfer.amount_reversed;
+            const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+            return {
+              ...unknown(
+                keptCents === 0
+                  ? `transfer ${transfer.id} was made and then reversed`
+                  : `transfer ${transfer.id} of ${usd(transfer.amount)} was made, and ${usd(transfer.amount_reversed)} of it was reversed. ` +
+                      `Settling it as not paid gives back the full amount, although the agent kept ${usd(keptCents)}`
+              ),
+              keptCents,
+            };
           }
           if (transfer) return { status: "paid" as const, payout: bankPayout(transfer) };
           if (sent.stripeKeyId !== stripeKeyId(env)) {
@@ -683,7 +698,20 @@ export function payoutLiveLayer(
       const checkPayoutId: PayoutService["Service"]["checkPayoutId"] = (input) =>
         Effect.gen(function* () {
           if (input.destination === "usdc") {
-            return yield* usdcTransactionSucceededEffect(input.id, input.chainId, env);
+            const { account: to, amountCents, ownChainId } = input;
+            const succeeded = yield* usdcTransactionSucceededEffect(
+              {
+                txHash: input.id,
+                chainId: ownChainId,
+                expected:
+                  !ownChainId && to && amountCents !== undefined ? { to, amountCents } : undefined,
+              },
+              env
+            );
+            // Without a wallet nobody can tell who got it.
+            return succeeded && !ownChainId && !to
+              ? yield* Effect.fail(new PayoutError({ reason: "The wallet is not known" }))
+              : succeeded;
           }
           const stripe = yield* stripeClient.getClient();
           const transfer = yield* stripeTryPromise("Stripe could not be asked", () =>
@@ -695,6 +723,13 @@ export function payoutLiveLayer(
             })
           );
           if (!transfer || transfer.reversed) return false;
+          const group = transfer.transfer_group ?? "";
+          if (
+            group.startsWith(CASHOUT_GROUP) &&
+            !group.startsWith(`${CASHOUT_GROUP}${input.actionId}:`)
+          ) {
+            return false;
+          }
           return (
             (input.account ?? bankPayout(transfer).connectAccountId) ===
               bankPayout(transfer).connectAccountId &&
