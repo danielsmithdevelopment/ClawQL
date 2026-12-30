@@ -24,6 +24,7 @@ import {
   type CpcDashboardModel,
 } from "./dashboard-html.js";
 import type { ClawqlPlanId } from "../plans/tiers.js";
+import { claimForm } from "./one-time-form.js";
 
 const runHtmlSync = <A>(program: Effect.Effect<A>): A => Effect.runSync(program);
 
@@ -124,6 +125,13 @@ async function buildDashboardModel(
   };
 }
 
+function sendError(res: Response, status: number, title: string, message: string): void {
+  res
+    .status(status)
+    .type("html")
+    .send(runHtmlSync(renderCpcDashboardErrorHtml({ title, message })));
+}
+
 /**
  * Mount CPC dashboard under `/credits/org` (caller should already apply credits auth).
  */
@@ -151,10 +159,7 @@ export function attachCpcDashboardRoutes(
           );
         return;
       }
-      const model = await buildDashboardModel(resolved.orgId, resolved.actorTenantId, env, {
-        message: typeof req.query.flash === "string" ? req.query.flash : undefined,
-        secret: typeof req.query.key === "string" ? req.query.key : undefined,
-      });
+      const model = await buildDashboardModel(resolved.orgId, resolved.actorTenantId, env);
       res.type("html").send(runHtmlSync(renderCpcDashboardHtml(model)));
     } catch (e) {
       res
@@ -217,13 +222,27 @@ export function attachCpcDashboardRoutes(
       res.status(403).type("text/plain").send("Actor is not a billing admin");
       return;
     }
+    const formId = String(req.body?.formId ?? "").trim();
+    // A program that calls this without the page has no form ID.
+    const form = formId ? await claimForm(formId, env) : "claimed";
+    if (form !== "claimed") {
+      sendError(
+        res,
+        409,
+        form === "used" ? "This form was already used" : "This page is too old",
+        form === "used"
+          ? "No other key was made. The new key was shown once, on the page after the form. If you did not save it, open the dashboard and rotate it."
+          : "No key was made. Open the dashboard again and repeat the step there."
+      );
+      return;
+    }
     const planId = (org.planId ?? "team") as ClawqlPlanId;
     const result = await runPaymentsEffect(
       Effect.gen(function* () {
         const store = yield* IssuedApiKeyStoreService;
         if (opts.revokeKeyId) {
           const replaced = yield* store.findById(opts.revokeKeyId);
-          if (replaced?.orgId !== orgId) return null;
+          if (replaced?.orgId !== orgId || replaced.revokedAt) return null;
           yield* store.revoke(opts.revokeKeyId);
         }
         const issueInput = {
@@ -255,17 +274,39 @@ export function attachCpcDashboardRoutes(
       res.status(404).type("text/plain").send("Unknown key");
       return;
     }
-    const flash = new URLSearchParams({
-      orgId,
-      tenant: actorTenantId,
-      flash: opts.revokeKeyId ? "Key rotated — new secret below" : "New API key issued",
-      key: result.secret,
+    // The key is only in this reply. An address ends up in browser history and in proxy logs.
+    const message = opts.revokeKeyId ? "Key rotated — new secret below" : "New API key issued";
+    const page = await buildDashboardModel(orgId, actorTenantId, env, {
+      message,
+      secret: result.secret,
+    }).then(
+      (model) => runHtmlSync(renderCpcDashboardHtml(model)),
+      // The key exists now and cannot be read again, so show it even without the dashboard.
+      () =>
+        runHtmlSync(
+          renderCpcDashboardErrorHtml({
+            title: message,
+            message: `Copy this API key now. It is shown once: ${result.secret}`,
+          })
+        )
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.type("html").send(page);
+  };
+
+  const answer = (req: Request, res: Response, opts: { revokeKeyId?: string }): void => {
+    void issueOrRotate(req, res, opts).catch((cause: unknown) => {
+      sendError(
+        res,
+        500,
+        "Dashboard error",
+        cause instanceof Error ? cause.message : String(cause)
+      );
     });
-    res.redirect(303, `/credits/org?${flash.toString()}#keys`);
   };
 
   app.post("/credits/org/keys/issue", (req, res) => {
-    void issueOrRotate(req, res, {});
+    answer(req, res, {});
   });
 
   app.post("/credits/org/keys/rotate", (req, res) => {
@@ -274,6 +315,6 @@ export function attachCpcDashboardRoutes(
       res.status(400).type("text/plain").send("keyId required");
       return;
     }
-    void issueOrRotate(req, res, { revokeKeyId: keyId });
+    answer(req, res, { revokeKeyId: keyId });
   });
 }

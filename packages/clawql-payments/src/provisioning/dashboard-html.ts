@@ -11,6 +11,7 @@ import type { OrgRecord } from "../credits/org.js";
 import type { OrgUnifiedSpendSummary } from "../credits/org-spend.js";
 import type { PaymentWormEntry } from "../audit/events.js";
 import type { AgentNode, GatewayNode, TopologyTree } from "../dashboard/topology-types.js";
+import { newFormId } from "./one-time-form.js";
 
 function esc(s: string): string {
   return s
@@ -336,6 +337,7 @@ function renderKeysTable(keys: IssuedApiKeyRecord[], orgId: string, actor: strin
             <input type="hidden" name="orgId" value="${esc(orgId)}" />
             <input type="hidden" name="actorTenantId" value="${esc(actor)}" />
             <input type="hidden" name="keyId" value="${esc(k.id)}" />
+            <input type="hidden" name="formId" value="${esc(newFormId())}" />
             <button class="btn ghost" type="submit">Rotate</button>
           </form>
         </td>
@@ -557,6 +559,7 @@ function renderCpcDashboardDoc(model: CpcDashboardModel): string {
         <form method="post" action="/credits/org/keys/issue">
           <input type="hidden" name="orgId" value="${esc(org.orgId)}" />
           <input type="hidden" name="actorTenantId" value="${esc(actorTenantId)}" />
+          <input type="hidden" name="formId" value="${esc(newFormId())}" />
           <button class="btn" type="submit">Issue new key</button>
         </form>
       </div>

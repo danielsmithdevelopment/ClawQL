@@ -85,6 +85,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 ### Fixed
 
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).
+- **Org dashboard: a new API key was put in the page address.** `/credits/org` now shows it once, in the reply to the form, and a refresh cannot make a second key. A `key` in the address is no longer shown. Rotate any key that was made on this page before.
 
 ### Added
 
