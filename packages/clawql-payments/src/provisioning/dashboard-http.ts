@@ -24,7 +24,7 @@ import {
   type CpcDashboardModel,
 } from "./dashboard-html.js";
 import type { ClawqlPlanId } from "../plans/tiers.js";
-import { claimForm } from "./one-time-form.js";
+import { claimForm, forgetOldFormsEveryHour } from "./one-time-form.js";
 
 const runHtmlSync = <A>(program: Effect.Effect<A>): A => Effect.runSync(program);
 
@@ -140,6 +140,7 @@ export function attachCpcDashboardRoutes(
   options: { env?: NodeJS.ProcessEnv } = {}
 ): void {
   const env = options.env ?? process.env;
+  forgetOldFormsEveryHour(env);
 
   app.get("/credits/org", async (req: Request, res: Response) => {
     try {
