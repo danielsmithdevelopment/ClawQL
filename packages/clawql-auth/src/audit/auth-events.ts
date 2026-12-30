@@ -6,7 +6,7 @@
  * Absolute host boundaries may `Effect.runPromise(emitAuthEventEffect(...))`.
  */
 
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 
 export type AuthEvent =
   | {
@@ -152,6 +152,15 @@ export type AuthEvent =
       type: "DOMAIN_TXT_VERIFIED";
       domain: string;
       timestamp: string;
+    }
+  | {
+      /** Failed tokens that were answered with 429. They have no entries of their own. */
+      type: "AUTH_FAILURES_LIMITED";
+      count: number;
+      /** From how many client addresses. */
+      clients: number;
+      since: string;
+      timestamp: string;
     };
 
 /** Effect-primary sink — hosts inject WORM / logging without Promise domain APIs. */
@@ -179,6 +188,27 @@ export function composeAuthEventSinks(...sinks: AuthEventSink[]): AuthEventSink 
     });
 }
 
+/**
+ * When a host sets this, events about a failed token are added to the list instead of the
+ * audit log. The host then decides whether they get entries of their own.
+ */
+export const CollectedAuthFailures = Context.Reference<AuthEvent[] | undefined>(
+  "clawql/CollectedAuthFailures",
+  { defaultValue: () => undefined }
+);
+
+/** True when the host collects this event, see {@link CollectedAuthFailures}. */
+export function collectAuthFailureEffect(event: AuthEvent): Effect.Effect<boolean> {
+  return Effect.gen(function* () {
+    if (event.type !== "API_KEY_INVALID" && event.type !== "MCP_TOKEN_VALIDATION_FAILED") {
+      return false;
+    }
+    const collected = yield* CollectedAuthFailures;
+    collected?.push(event);
+    return collected !== undefined;
+  });
+}
+
 /** Append an auth event through the injected sink (no-op when unset). */
 export function emitAuthEventEffect(
   sink: AuthEventSink | undefined,
@@ -186,6 +216,7 @@ export function emitAuthEventEffect(
 ): Effect.Effect<void> {
   if (!sink) return Effect.void;
   return Effect.gen(function* () {
+    if (yield* collectAuthFailureEffect(event)) return;
     const result = sink(event);
     // Effect-primary sinks return Effect; sync push-style test sinks return void.
     if (result != null && Effect.isEffect(result)) {

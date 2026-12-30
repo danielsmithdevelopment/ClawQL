@@ -214,6 +214,7 @@ type LiveLaunchRegistry = {
   readonly backupLastSuccessTimestampSeconds: Gauge;
   readonly backupAgeSeconds: Gauge;
   readonly crossOrgRefusalsTotal: Counter;
+  readonly authFailuresLimitedTotal: Counter;
 };
 
 let liveLaunch: LiveLaunchRegistry | null = null;
@@ -440,6 +441,13 @@ function ensureLaunchRegistry(): LiveLaunchRegistry {
     registers: [registry],
   });
 
+  const authFailuresLimitedTotal = new prom.Counter({
+    name: "clawql_auth_failures_limited_total",
+    help: "Requests with a failed token answered with 429, by the limit they met (client: one address, overall: all addresses).",
+    labelNames: ["limit"],
+    registers: [registry],
+  });
+
   liveLaunch = {
     registry,
     httpRequestsTotal,
@@ -473,6 +481,7 @@ function ensureLaunchRegistry(): LiveLaunchRegistry {
     backupLastSuccessTimestampSeconds,
     backupAgeSeconds,
     crossOrgRefusalsTotal,
+    authFailuresLimitedTotal,
   };
   return liveLaunch;
 }
@@ -671,6 +680,10 @@ export function recordCrossOrgRefusalMetric(surface: LaunchCrossOrgSurface | str
   const m = ensureLaunchRegistry();
   const safeSurface = allowlistLabel(surface, ALLOWED_CROSS_ORG_SURFACES, "other");
   m.crossOrgRefusalsTotal.inc({ surface: safeSurface });
+}
+
+export function recordAuthFailureLimitedMetric(limit: "client" | "overall"): void {
+  ensureLaunchRegistry().authFailuresLimitedTotal.inc({ limit });
 }
 
 export function renderLaunchPrometheusMetricsEffect(): Effect.Effect<

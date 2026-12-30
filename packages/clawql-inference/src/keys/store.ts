@@ -1,6 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { Context, Effect, Layer } from "effect";
-import { readJsonObjectFile, updateJsonObject, writeJsonObjectFileAtomic } from "clawql-core";
+import {
+  readJsonObjectFile,
+  readJsonObjectFileShared,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 import { loadKeysConfig, resolveVirtualKeysPath } from "./config.js";
 import { parseRateLimit } from "./rate-limit.js";
 import type { RateLimitSpec, VirtualKey, VirtualKeyStoreFile } from "./types.js";
@@ -25,7 +30,9 @@ function asError(e: unknown): Error {
   return e instanceof Error ? e : new Error(String(e));
 }
 
-function parseVirtualKeyStore(parsed: Record<string, unknown> | null): VirtualKeyStoreFile {
+function parseVirtualKeyStore(
+  parsed: Readonly<Record<string, unknown>> | null
+): VirtualKeyStoreFile {
   if (!parsed) return emptyStore();
   const keys = Array.isArray(parsed.keys) ? ([...parsed.keys] as VirtualKey[]) : [];
   return { keys };
@@ -37,6 +44,13 @@ export async function loadVirtualKeyStore(
   const path = resolveVirtualKeysPath(env);
   const parsed = await readJsonObjectFile(path, env);
   return parseVirtualKeyStore(parsed);
+}
+
+/** For checking a key: requests that wait at the same time share one read. Do not change it. */
+export async function loadVirtualKeyStoreForCheck(
+  env: NodeJS.ProcessEnv = process.env
+): Promise<VirtualKeyStoreFile> {
+  return parseVirtualKeyStore(await readJsonObjectFileShared(resolveVirtualKeysPath(env), env));
 }
 
 /** @deprecated Use {@link loadVirtualKeyStore}. Kept for older tests that still import the name. */

@@ -6,6 +6,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { Data, Effect } from "effect";
 
+import { CollectedAuthFailures, type AuthEvent } from "./audit/auth-events.js";
 import {
   loadOidcAuthConfig,
   resolveOidcAtrClaimsFromHeadersEffect,
@@ -22,6 +23,8 @@ export class GatewayAuthError extends Data.TaggedError("GatewayAuthError")<{
   readonly reason: string;
   readonly cause?: unknown;
   readonly status?: 401 | 503;
+  /** The key is valid, but may not be used now (budget or rate limit). */
+  readonly validKey?: boolean;
 }> {}
 
 export function isGatewayAuthUnavailable(error: unknown): boolean {
@@ -115,8 +118,9 @@ export type AtrClaims = {
   sessionIfcLabels?: string[];
 };
 
-export type ApiKeyClaimsResolveResult =
-  { ok: true; claims: AtrClaims } | { ok: false; error: string; unavailable?: boolean } | null;
+type AuthRefusal = { ok: false; error: string; unavailable?: boolean; validKey?: boolean };
+
+export type ApiKeyClaimsResolveResult = { ok: true; claims: AtrClaims } | AuthRefusal | null;
 
 /**
  * Resolver for presented API keys that are not the static
@@ -126,7 +130,9 @@ export type ApiKeyClaimsResolveResult =
  */
 export type ApiKeyClaimsResolver = (
   presented: string,
-  headers: AuthHeaderSource
+  headers: AuthHeaderSource,
+  /** Events about a failed key go here instead of the audit log when the caller collects them. */
+  failures?: AuthEvent[]
 ) => ApiKeyClaimsResolveResult | Promise<ApiKeyClaimsResolveResult>;
 
 export type GatewayAuthConfig = {
@@ -241,8 +247,9 @@ function headerValue(headers: AuthHeaderSource, name: string): string | undefine
  */
 export async function resolveAtrClaimsFromHeaders(
   headers: AuthHeaderSource = {},
-  config: GatewayAuthConfig = Effect.runSync(loadGatewayAuthConfig())
-): Promise<{ ok: true; claims: AtrClaims } | { ok: false; error: string; unavailable?: boolean }> {
+  config: GatewayAuthConfig = Effect.runSync(loadGatewayAuthConfig()),
+  failures?: AuthEvent[]
+): Promise<{ ok: true; claims: AtrClaims } | AuthRefusal> {
   if (config.mode === "oidc" || config.mode === "mcpOAuth") {
     return {
       ok: false,
@@ -275,7 +282,7 @@ export async function resolveAtrClaimsFromHeaders(
   // same secret still get tenant claims (not spoofable client headers).
   if (config.apiKeyClaimsResolver) {
     try {
-      const resolved = await config.apiKeyClaimsResolver(presented, headers);
+      const resolved = await config.apiKeyClaimsResolver(presented, headers, failures);
       if (resolved) {
         if (resolved.ok === false && isGatewayAuthUnavailable(resolved)) {
           console.error("[clawql-auth] issued API key store unavailable:", resolved.error);
@@ -339,8 +346,9 @@ export function resolveAtrClaimsFromHeadersEffect(
       );
     }
 
+    const failures = yield* CollectedAuthFailures;
     const result = yield* Effect.tryPromise({
-      try: () => resolveAtrClaimsFromHeaders(headers, config),
+      try: () => resolveAtrClaimsFromHeaders(headers, config, failures),
       catch: (cause) => {
         console.error("[clawql-auth] gateway auth store unavailable:", cause);
         return new GatewayAuthError({
@@ -359,7 +367,9 @@ export function resolveAtrClaimsFromHeadersEffect(
         })
       );
     }
-    return yield* Effect.fail(new GatewayAuthError({ reason: result.error, status: 401 }));
+    return yield* Effect.fail(
+      new GatewayAuthError({ reason: result.error, status: 401, validKey: result.validKey })
+    );
   });
 }
 

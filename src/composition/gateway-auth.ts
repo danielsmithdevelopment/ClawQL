@@ -15,9 +15,9 @@ import {
 import {
   createAgentChatTurnBearerValidator,
   commitIssuedApiKeyOrgIndexRebuildEffect,
+  findIssuedApiKeyStoreEffect,
   issuedApiKeyOrgIndexIsComplete,
   issuedApiKeyOrgIndexPath,
-  lookupIssuedApiKeyStorePathEffect,
   parseApiKeySecretEffect,
   type IssuedApiKeyOrgIndexEntry,
 } from "clawql-auth";
@@ -51,7 +51,7 @@ export function createInferenceVirtualKeyClaimsResolver(
     const result = await validateVirtualKey(presented, env);
     if (!result.ok) {
       if (result.status === 402 || result.status === 429) {
-        return { ok: false, error: result.message };
+        return { ok: false, error: result.message, validKey: true };
       }
       return null;
     }
@@ -260,6 +260,7 @@ async function claimsFromIssuedStore(
   path: string,
   presented: string,
   headers: Parameters<ApiKeyClaimsResolver>[1],
+  failures: Parameters<ApiKeyClaimsResolver>[2],
   env: NodeJS.ProcessEnv
 ): Promise<Awaited<ReturnType<ApiKeyClaimsResolver>>> {
   let auth = issuedStores.get(path);
@@ -267,7 +268,7 @@ async function claimsFromIssuedStore(
     auth = createIssuedStoreAuth(path, env);
     issuedStores.set(path, auth);
   }
-  return (await auth.apiKeys?.asClaimsResolver()(presented, headers)) ?? null;
+  return (await auth.apiKeys?.asClaimsResolver()(presented, headers, failures)) ?? null;
 }
 
 /** Process-wide gateway auth (issued keys + WORM sink when configured). */
@@ -312,7 +313,7 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
       oidc: base.oidc,
       // Custom resolver walks every org store. Do not bind a single store here —
       // a not_found on the first file would otherwise fail closed before later orgs.
-      apiKeyClaimsResolver: async (presented, headers) => {
+      apiKeyClaimsResolver: async (presented, headers, failures) => {
         const parsed = await Effect.runPromise(parseApiKeySecretEffect(presented));
         if (!parsed) return inference(presented, headers);
 
@@ -320,20 +321,36 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
           issuedStoreEnv.CLAWQL_AUTH_API_KEY_STORE_PATH?.trim() ??
           issuedStoreEnv.CLAWQL_API_KEYS_PATH?.trim();
         if (explicit) {
-          const hit = await claimsFromIssuedStore(explicit, presented, headers, issuedStoreEnv);
+          const hit = await claimsFromIssuedStore(
+            explicit,
+            presented,
+            headers,
+            failures,
+            issuedStoreEnv
+          );
           if (hit?.ok) return hit;
           if (hit && hit.ok === false) return { ok: false, error: "Issued API key rejected" };
           return inference(presented, headers);
         }
 
-        await ensureIssuedKeyIndex(issuedStoreEnv);
-        const storePath = await Effect.runPromise(
-          lookupIssuedApiKeyStorePathEffect(parsed.id, issuedStoreEnv)
-        );
+        const find = () =>
+          Effect.runPromise(findIssuedApiKeyStoreEffect(parsed.id, issuedStoreEnv));
+        let found = await find();
+        if (!found.complete) {
+          await ensureIssuedKeyIndex(issuedStoreEnv);
+          found = await find();
+        }
+        const storePath = found.path;
         if (!storePath) {
           return { ok: false, error: "Issued API key rejected" };
         }
-        const hit = await claimsFromIssuedStore(storePath, presented, headers, issuedStoreEnv);
+        const hit = await claimsFromIssuedStore(
+          storePath,
+          presented,
+          headers,
+          failures,
+          issuedStoreEnv
+        );
         if (gatewayAuth) attachFirstIssuedStoreApiKeys(gatewayAuth);
         if (hit?.ok) return hit;
         if (hit && hit.ok === false) return { ok: false, error: "Issued API key rejected" };

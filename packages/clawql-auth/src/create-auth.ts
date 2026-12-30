@@ -117,10 +117,10 @@ function composeApiKeyClaimsResolver(
   if (issued && !explicit) return issued.asClaimsResolver();
   if (!issued && explicit) return explicit;
   const issuedResolver = issued!.asClaimsResolver();
-  return async (presented, headers) => {
-    const fromIssued = await issuedResolver(presented, headers);
+  return async (presented, headers, failures) => {
+    const fromIssued = await issuedResolver(presented, headers, failures);
     if (fromIssued !== null) return fromIssued;
-    return explicit!(presented, headers);
+    return explicit!(presented, headers, failures);
   };
 }
 

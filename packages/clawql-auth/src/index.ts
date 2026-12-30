@@ -130,6 +130,7 @@ export {
   type AwsSignableRequestInit,
 } from "./aws-sigv4.js";
 export {
+  CollectedAuthFailures,
   emitAuthEventEffect,
   noopAuthEventSink,
   authEventSinkFromPromise,

@@ -54,6 +54,7 @@ export {
 } from "../policy.js";
 export { createClawQLAuth, type ClawQLAuth, type CreateClawQLAuthOptions } from "../create-auth.js";
 export {
+  CollectedAuthFailures,
   emitAuthEventEffect,
   noopAuthEventSink,
   authEventSinkFromPromise,
