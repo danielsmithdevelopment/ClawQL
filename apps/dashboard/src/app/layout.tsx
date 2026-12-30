@@ -115,6 +115,16 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
       lang="en"
       className={cn(managedSurface ? "managed" : "dark", "h-full", "font-sans", geist.variable)}
     >
+      <head>
+        <link rel="preload" as="image" href="/brand/clawql-wordmark-dark.png" />
+        <link rel="preload" as="image" href="/brand/clawql-wordmark-dark@2x.png" />
+        {managedSurface ? (
+          <>
+            <link rel="preload" as="image" href="/brand/clawql-wordmark-light.png" />
+            <link rel="preload" as="image" href="/brand/clawql-wordmark-light@2x.png" />
+          </>
+        ) : null}
+      </head>
       <body
         className={cn(
           "min-h-dvh antialiased",

@@ -8,16 +8,16 @@ export function ClawQLHeroLogo({ className, ...props }: ComponentProps<'div'>) {
       <Image
         src="/brand/clawql-wordmark-light.png"
         alt="ClawQL"
-        width={426}
-        height={105}
+        width={1005}
+        height={342}
         className="h-auto w-full dark:hidden"
         priority
       />
       <Image
         src="/brand/clawql-wordmark-dark.png"
         alt=""
-        width={426}
-        height={105}
+        width={1005}
+        height={342}
         className="hidden h-auto w-full dark:block"
         aria-hidden="true"
         priority

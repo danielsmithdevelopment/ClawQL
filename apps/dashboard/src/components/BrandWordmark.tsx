@@ -1,8 +1,6 @@
-import { BRAND_WORDMARK_DARK, BRAND_WORDMARK_LIGHT } from "@/lib/brand-wordmarks";
-
 /**
- * Console wordmark. The image bytes ship with the page so a refresh does not
- * wait on a separate request before the mark can paint.
+ * Console wordmark. Files stay in public/brand so the page code does not
+ * carry the image bytes. Width and height reserve the slot while the image loads.
  */
 export function BrandWordmark({
   tone,
@@ -13,13 +11,16 @@ export function BrandWordmark({
   alt: string;
   className?: string;
 }) {
+  const base = tone === "dark" ? "/brand/clawql-wordmark-dark" : "/brand/clawql-wordmark-light";
   return (
     <img
-      src={tone === "dark" ? BRAND_WORDMARK_DARK : BRAND_WORDMARK_LIGHT}
+      src={`${base}.png`}
+      srcSet={`${base}.png 1x, ${base}@2x.png 2x`}
       alt={alt}
       width={426}
       height={105}
-      decoding="sync"
+      decoding="async"
+      fetchPriority="high"
       className={className}
     />
   );
