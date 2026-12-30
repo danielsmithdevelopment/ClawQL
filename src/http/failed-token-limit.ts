@@ -13,7 +13,11 @@
 import type { IncomingMessage } from "node:http";
 import { recordAuthFailureLimitedMetric } from "clawql-api";
 import { emitAuthEventEffect, type AuthEventSink } from "clawql-auth/gateway";
-import { consumePostgresRateLimit, trustedClientIpFromHeaders } from "clawql-core";
+import {
+  consumePostgresRateLimit,
+  hashInProcessRateLimitKey,
+  trustedClientIpFromHeaders,
+} from "clawql-core";
 import { Effect } from "effect";
 import { ipKeyGenerator } from "express-rate-limit";
 
@@ -21,6 +25,7 @@ import {
   RateLimitBuckets,
   rateLimitBucketKey,
   type RateLimitBucket,
+  type RateLimitBucketKey,
 } from "./rate-limit-buckets.js";
 
 const WINDOW_MS = 60_000;
@@ -62,6 +67,15 @@ function clientAddress(req: IncomingMessage, env: NodeJS.ProcessEnv): string {
   return address ? ipKeyGenerator(address) : "unknown";
 }
 
+/** A hosted gateway without the HMAC secret does not start, so this only counts here then. */
+function bucketKey(address: string, env: NodeJS.ProcessEnv): RateLimitBucketKey {
+  try {
+    return rateLimitBucketKey(address, env, SCOPE);
+  } catch {
+    return { key: hashInProcessRateLimitKey(address), shared: false };
+  }
+}
+
 export function createFailedTokenLimit(
   sink: AuthEventSink,
   env: NodeJS.ProcessEnv = process.env
@@ -79,7 +93,7 @@ export function createFailedTokenLimit(
   let limited: { count: number; clients: Set<string>; since: string } | undefined;
 
   const bucketOf = (address: string): { key: string; bucket: FailureBucket } => {
-    const { key, shared } = rateLimitBucketKey(address, env, SCOPE);
+    const { key, shared } = bucketKey(address, env);
     const bucket = buckets.current(key, Date.now(), MAX_BUCKETS);
     bucket.shared = shared;
     return { key, bucket };

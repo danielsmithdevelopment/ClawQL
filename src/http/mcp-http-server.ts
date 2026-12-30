@@ -676,7 +676,9 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         return;
       }
       accept(result.claims);
-    })();
+    })().catch((err: unknown) => {
+      sendGenericClientError(res, 500, "clawql-mcp-http token check", err, "token check failed");
+    });
   }
 
   function acceptGatewayAuth(

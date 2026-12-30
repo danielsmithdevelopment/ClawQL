@@ -59,6 +59,16 @@ describe("failed token limit", () => {
     expect(trusted.fail(forwarded("192.0.2.77, 192.0.2.1"))).toBeDefined();
   });
 
+  it("still answers in hosted mode without the secret for shared counts", () => {
+    const limit = create({
+      CLAWQL_MANAGED_MULTI_TENANT: "1",
+      CLAWQL_STATE_DATABASE_URL: "postgres://127.0.0.1:1/none",
+      CLAWQL_STATE_SYSTEM_DATABASE_URL: "postgres://127.0.0.1:1/none",
+    });
+    for (let i = 0; i < 3; i += 1) expect(limit.fail(from("192.0.2.1"))).toBeUndefined();
+    expect(limit.fail(from("192.0.2.1"))).toBeDefined();
+  });
+
   it("writes one summary entry a minute, without any address", async () => {
     const limit = create();
     const since = new Date().toISOString();
