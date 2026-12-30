@@ -2,11 +2,18 @@
  * Bridge {@link AuthEvent} emissions to the hash-chained auth WORM store.
  */
 
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 
-import type { AuthEventSink } from "./auth-events.js";
+import type { AuthEvent, AuthEventSink } from "./auth-events.js";
 import { noopAuthEventSink } from "./auth-events.js";
 import { AuthWormService, authWormLayerFromEnv, resolveAuthAuditStoreMode } from "./auth-worm.js";
+
+/**
+ * How long a sign-in waits for its audit entry. Usually that is under a millisecond. When
+ * another process holds the log, the person is let in after this and the entry keeps its
+ * place in the queue. If it still cannot be saved, the error is printed.
+ */
+const SIGN_IN_AUDIT_WAIT = "2 seconds";
 
 let cachedSink: AuthEventSink | null = null;
 let cachedSinkKey: string | null = null;
@@ -32,7 +39,7 @@ export function createAuthEventSinkFromEnv(env: NodeJS.ProcessEnv = process.env)
   }
 
   const layer = authWormLayerFromEnv(env);
-  const sink: AuthEventSink = (event) =>
+  const save = (event: AuthEvent) =>
     Effect.gen(function* () {
       const worm = yield* AuthWormService;
       yield* worm.append(event);
@@ -46,6 +53,12 @@ export function createAuthEventSinkFromEnv(env: NodeJS.ProcessEnv = process.env)
         })
       )
     );
+  const sink: AuthEventSink = (event) =>
+    Effect.gen(function* () {
+      // On its own fiber: a caller that stops waiting, or goes away, does not cancel the entry.
+      const saving = yield* Effect.forkDetach(save(event));
+      yield* Fiber.join(saving).pipe(Effect.timeoutOption(SIGN_IN_AUDIT_WAIT));
+    });
   cachedSink = sink;
   cachedSinkKey = key;
   return sink;

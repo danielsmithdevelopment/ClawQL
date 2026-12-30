@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { createRequire } from "node:module";
-import { Context, Data, Effect, Layer, Schedule } from "effect";
+import { Context, Data, Effect, Layer, Schedule, Semaphore } from "effect";
 
 import type { AuthEvent } from "./auth-events.js";
 
@@ -179,13 +179,12 @@ function memoryAuthWormBackend(): Context.Service.Shape<typeof AuthWormService> 
 }
 
 /**
- * One wait for another process to finish writing. SQLite waits without yielding, so a
- * writer waits several times and lets this process work in between. On a slow disk one
- * wait is not enough: waiting writers get no fixed order. After the last one the failure
- * is reported.
+ * SQLite waits for a lock without yielding, which stops every request on this server.
+ * So one try waits only briefly, and the tries are spread out with real pauses.
  */
-const AUTH_WORM_BUSY_TIMEOUT_MS = 5_000;
-const AUTH_WORM_BUSY_ATTEMPTS = 6;
+const AUTH_WORM_BUSY_TIMEOUT_MS = 20;
+/** How long an entry waits for other processes before its failure is reported. */
+const AUTH_WORM_WAIT_LIMIT_MS = 30_000;
 
 function isSqliteBusy(cause: unknown): boolean {
   const code = (cause as { errcode?: unknown } | null)?.errcode;
@@ -194,7 +193,10 @@ function isSqliteBusy(cause: unknown): boolean {
 
 type AuthWormHead = { seq: number; last_hash: string };
 
-function sqliteAuthWormBackend(path: string): Context.Service.Shape<typeof AuthWormService> {
+function sqliteAuthWormBackend(
+  path: string,
+  waitLimitMs = AUTH_WORM_WAIT_LIMIT_MS
+): Context.Service.Shape<typeof AuthWormService> {
   mkdirSync(dirname(path), { recursive: true });
   const DatabaseSync = loadDatabaseSync();
   const db = new DatabaseSync(path);
@@ -240,14 +242,42 @@ function sqliteAuthWormBackend(path: string): Context.Service.Shape<typeof AuthW
     INSERT OR IGNORE INTO auth_worm_meta (id, seq, last_hash) VALUES (1, 0, '${AUTH_WORM_GENESIS_HASH}');
   `)
     );
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      createTables();
-      break;
-    } catch (cause) {
-      if (!isSqliteBusy(cause) || attempt === AUTH_WORM_BUSY_ATTEMPTS) throw cause;
-    }
+  let tablesReady = false;
+  const ensureTables = (): void => {
+    if (tablesReady) return;
+    createTables();
+    tablesReady = true;
+  };
+  try {
+    ensureTables();
+  } catch (cause) {
+    // Another process is writing: the first use creates them. Anything else stops the start.
+    if (!isSqliteBusy(cause)) throw cause;
   }
+
+  /** One use at a time, in the order they were asked for, so this process never competes with itself. */
+  const queue = Semaphore.makeUnsafe(1);
+
+  const use = <A>(reason: string, body: () => A): Effect.Effect<A, AuthWormError> =>
+    Effect.suspend(() => {
+      // Counted from the request, so a long queue behind one lock fails together, not one by one.
+      const deadline = Date.now() + waitLimitMs;
+      const attempt = Effect.try({
+        try: () => {
+          ensureTables();
+          return body();
+        },
+        catch: (cause) => new AuthWormError({ reason, cause }),
+      });
+      return queue.withPermits(1)(
+        attempt.pipe(
+          Effect.retry({
+            while: (error) => isSqliteBusy(error.cause) && Date.now() < deadline,
+            schedule: Schedule.spaced("25 millis").pipe(Schedule.jittered),
+          })
+        )
+      );
+    });
 
   /**
    * Earlier versions saved the entry and the head separately. A kill between the
@@ -291,65 +321,51 @@ function sqliteAuthWormBackend(path: string): Context.Service.Shape<typeof AuthW
 
   return AuthWormService.of({
     append: (event) =>
-      Effect.try({
-        try: () =>
-          inWriteTransaction(() => {
-            const head = readHead();
-            const record = sealAuthWormRecord({
-              event,
-              seq: head.seq + 1,
-              prev_hash: head.last_hash,
-            });
-            db.prepare(
-              `INSERT INTO auth_worm_entries (seq, prev_hash, hash, event_json, created_at)
-               VALUES (?, ?, ?, ?, ?)`
-            ).run(
-              record.seq,
-              record.prev_hash,
-              record.hash,
-              JSON.stringify(record.event),
-              record.created_at
-            );
-            db.prepare("UPDATE auth_worm_meta SET seq = ?, last_hash = ? WHERE id = 1").run(
-              record.seq,
-              record.hash
-            );
-            return record;
-          }),
-        catch: (cause) => new AuthWormError({ reason: "append_failed", cause }),
-      }).pipe(
-        Effect.retry({
-          while: (error) => isSqliteBusy(error.cause),
-          times: AUTH_WORM_BUSY_ATTEMPTS - 1,
-          schedule: Schedule.spaced("20 millis"),
+      use("append_failed", () =>
+        inWriteTransaction(() => {
+          const head = readHead();
+          const record = sealAuthWormRecord({
+            event,
+            seq: head.seq + 1,
+            prev_hash: head.last_hash,
+          });
+          db.prepare(
+            `INSERT INTO auth_worm_entries (seq, prev_hash, hash, event_json, created_at)
+             VALUES (?, ?, ?, ?, ?)`
+          ).run(
+            record.seq,
+            record.prev_hash,
+            record.hash,
+            JSON.stringify(record.event),
+            record.created_at
+          );
+          db.prepare("UPDATE auth_worm_meta SET seq = ?, last_hash = ? WHERE id = 1").run(
+            record.seq,
+            record.hash
+          );
+          return record;
         })
       ),
-    list: (limit = 100) =>
-      Effect.try({
-        try: () => {
-          const records = loadAll();
-          if (limit <= 0) return [];
-          return records.slice(-limit);
-        },
-        catch: (cause) => new AuthWormError({ reason: "list_failed", cause }),
-      }),
-    verify: () =>
-      Effect.try({
-        try: () => verifyAuthWormChain(loadAll()),
-        catch: (cause) => new AuthWormError({ reason: "verify_failed", cause }),
-      }),
+    list: (limit = 100) => use("list_failed", () => (limit <= 0 ? [] : loadAll().slice(-limit))),
+    verify: () => use("verify_failed", () => verifyAuthWormChain(loadAll())),
     reset: () =>
-      Effect.try({
-        try: () =>
-          inWriteTransaction(() =>
-            db.exec(`
+      use("reset_failed", () =>
+        inWriteTransaction(() =>
+          db.exec(`
             DELETE FROM auth_worm_entries;
             UPDATE auth_worm_meta SET seq = 0, last_hash = '${AUTH_WORM_GENESIS_HASH}' WHERE id = 1;
           `)
-          ),
-        catch: (cause) => new AuthWormError({ reason: "reset_failed", cause }),
-      }),
+        )
+      ),
   });
+}
+
+/** A log at a given path, with its own limit for waiting on other processes. */
+export function authWormLayerForPath(
+  path: string,
+  options: { readonly waitLimitMs?: number } = {}
+): Layer.Layer<AuthWormService> {
+  return Layer.succeed(AuthWormService, sqliteAuthWormBackend(path, options.waitLimitMs));
 }
 
 let defaultLayer: Layer.Layer<AuthWormService> | null = null;

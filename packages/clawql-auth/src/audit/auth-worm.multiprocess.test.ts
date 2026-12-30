@@ -5,11 +5,13 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync } from "node:fs";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -21,6 +23,7 @@ import { createAuthEventSinkFromEnv } from "./auth-worm-sink.js";
 import {
   AUTH_WORM_GENESIS_HASH,
   AuthWormService,
+  authWormLayerForPath,
   authWormLayerFromEnv,
   sealAuthWormRecord,
 } from "./auth-worm.js";
@@ -124,19 +127,82 @@ describe("sign-in audit log with several processes", () => {
   }, 180_000);
 });
 
-describe("sign-in audit log behind a slow writer", () => {
-  it("saves the entry when another process writes for longer than one wait", async () => {
+/** Another process that keeps the log locked for `ms`. Resolves once it holds the lock. */
+async function lockFromAnotherProcess(dbPath: string, ms: number) {
+  const holder = spawn(process.execPath, [
+    "-e",
+    `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(dbPath)});
+     db.exec("BEGIN IMMEDIATE"); console.log("held"); setTimeout(() => db.exec("COMMIT"), ${ms});`,
+  ]);
+  await once(holder.stdout, "data");
+  return { released: once(holder, "exit") };
+}
+
+describe("sign-in audit log while another process holds it", () => {
+  it("keeps the server answering, lets people in, and saves every entry in order", async () => {
     const { env, dbPath } = newHome();
-    await withLog(env, (log) => log.append(event("one")));
-    const holder = spawn(process.execPath, [
-      "-e",
-      `const db = new (require("node:sqlite").DatabaseSync)(${JSON.stringify(dbPath)});
-       db.exec("BEGIN IMMEDIATE"); console.log("held"); setTimeout(() => db.exec("COMMIT"), 6000);`,
-    ]);
-    await once(holder.stdout, "data");
-    await withLog(env, (log) => log.append(event("two")));
-    expect(await savedReasons(env)).toEqual(["one", "two"]);
+    await withLog(env, (log) => log.append(event("first")));
+    const sink = createAuthEventSinkFromEnv(env);
+    const server = createServer((req, res) => {
+      const reason = req.url!.slice(1);
+      const work = reason === "health" ? Promise.resolve() : Effect.runPromise(sink(event(reason)));
+      void work.then(() => res.end("ok"));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const timed = async (path: string) => {
+      const start = performance.now();
+      await (await fetch(`http://127.0.0.1:${port}/${path}`)).text();
+      return performance.now() - start;
+    };
+    const { released } = await lockFromAnotherProcess(dbPath, 6_000);
+
+    const names = Array.from({ length: 20 }, (_, i) => `sign-in-${String(i).padStart(2, "0")}`);
+    const signIns: Promise<number>[] = [];
+    for (const name of names) {
+      signIns.push(timed(name));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const health: number[] = [];
+    const locked = { still: true };
+    void released.then(() => (locked.still = false));
+    while (locked.still) {
+      health.push(await timed("health"));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(health.length).toBeGreaterThan(50);
+    expect(Math.max(...health)).toBeLessThan(500);
+    // Nobody waits for the whole six seconds to be let in.
+    expect(Math.max(...(await Promise.all(signIns)))).toBeLessThan(4_000);
+
+    await withLog(env, (log) => log.append(event("last")));
+    expect(await savedReasons(env)).toEqual(["first", ...names, "last"]);
+    expect((await withLog(env, (log) => log.verify())).ok).toBe(true);
+    server.close();
   }, 40_000);
+
+  it("reports the entries when the lock outlasts the limit, all at that limit", async () => {
+    const { env, dbPath } = newHome();
+    await withLog(env, (log) => log.append(event("first")));
+    const layer = authWormLayerForPath(dbPath, { waitLimitMs: 700 });
+    const { released } = await lockFromAnotherProcess(dbPath, 2_500);
+    const start = performance.now();
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        Effect.runPromise(
+          Effect.gen(function* () {
+            return yield* (yield* AuthWormService).append(event(`late-${i}`));
+          }).pipe(Effect.provide(layer), Effect.result)
+        )
+      )
+    );
+    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(results.every((result) => Result.isFailure(result))).toBe(true);
+    await released;
+    await withLog(env, (log) => log.append(event("after")));
+    expect(await savedReasons(env)).toEqual(["first", "after"]);
+  }, 20_000);
 });
 
 describe("sign-in audit log left behind by an earlier version", () => {
