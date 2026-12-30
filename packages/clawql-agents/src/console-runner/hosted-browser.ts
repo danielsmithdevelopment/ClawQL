@@ -788,7 +788,6 @@ export class HostedBrowserSession {
         );
       });
       await cdp.send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
-      let attachChain = Promise.resolve();
       browserCdp.onEvent((method, params, sessionId) => {
         if (method === "Fetch.requestPaused") {
           continueOrBlockPausedRequest(
@@ -801,9 +800,11 @@ export class HostedBrowserSession {
           return;
         }
         if (method !== "Target.attachedToTarget") return;
-        attachChain = attachChain
-          .then(() => this.prepareAttachedTarget(browserCdp, params, primaryTargetId))
-          .catch(() => undefined);
+        // Shared-worker Fetch.enable intercepts only when it is sent as soon as
+        // the target attaches. Waiting on another target's setup lets the worker
+        // run without interception. The loopback proxy still drops a LAN request,
+        // and Chromium reports that failure as net::ERR_FAILED.
+        void this.prepareAttachedTarget(browserCdp, params, primaryTargetId).catch(() => undefined);
       });
       await browserCdp.send("Target.setAutoAttach", {
         autoAttach: true,
