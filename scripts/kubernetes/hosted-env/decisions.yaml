@@ -67,6 +67,11 @@ missing:
       is down, instead of refusing to start.
 
 not_needed:
+  - names: CLAWQL_AUTH_FAILURE_LIMIT_PER_MIN CLAWQL_AUTH_FAILURE_LIMIT_OVERALL_PER_MIN
+    pods: gateway
+    reason: >-
+      The defaults apply (120 failed tokens a minute per address, 3,000 over all).
+      extraEnv can change them.
   - reason: >-
       Set when the matching chart option is on (backups, NATS token login, metrics,
       Supabase JWT secret, Docling, TLS for gRPC).

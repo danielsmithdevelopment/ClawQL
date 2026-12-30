@@ -67,6 +67,8 @@ import { createWebhookRateLimiter } from "./webhooks/webhook-rate-limit.js";
 import { createMcpOAuthRateLimiter } from "./mcp-oauth-rate-limit.js";
 import rateLimit from "express-rate-limit";
 import {
+  CollectedAuthFailures,
+  emitAuthEventEffect,
   isMcpOAuthEnabledFromEnv,
   resolveAtrClaimsFromHeadersEffect,
   warnIfMcpOAuthAuditDisabled,
@@ -74,6 +76,8 @@ import {
   warnIfMcpOAuthAdminKeyMissing,
   GATEWAY_AUTH_UNAVAILABLE_MESSAGE,
   type AtrClaims,
+  type AuthEvent,
+  type AuthEventSink,
   type GatewayAuthError,
 } from "clawql-auth/gateway";
 import { Effect } from "effect";
@@ -83,7 +87,9 @@ import {
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
 import { applySecurityHeadersMiddleware } from "./security-headers.js";
+import { createFailedTokenLimit } from "./failed-token-limit.js";
 import { writeGatewayAuthHttpFailure } from "./gateway-auth-failure.js";
+import { resolveHostAuthEventSink } from "../composition/auth-process-worm-sink.js";
 import {
   grpcBillingClaimsFromAuthContext,
   hostedGrpcMetadataBillingAllows,
@@ -197,6 +203,11 @@ export { createInferenceVirtualKeyClaimsResolver };
 
 const PORT = Number.parseInt(process.env.PORT ?? process.env.MCP_PORT ?? "8080", 10);
 const DEFAULT_MCP_PATH = "/mcp";
+/**
+ * Connections that wait to be accepted. With Node's 511, a burst fills the queue, and
+ * clients try again only after 1, 3 and 7 seconds. The kernel caps it (somaxconn).
+ */
+const LISTEN_BACKLOG = 4_096;
 
 /**
  * When `CLAWQL_CORS_ALLOW_ORIGIN` is set (e.g. `*` for Gallery / mobile webviews),
@@ -233,6 +244,11 @@ function applyCorsIfConfigured(
   next();
 }
 
+/** A request without any token is the normal first step of an OAuth client, not a failed token. */
+function hasToken({ headers }: import("express").Request): boolean {
+  return Boolean(headers.authorization || headers["x-api-key"] || headers["x-clawql-api-key"]);
+}
+
 function jsonRpcError(res: import("express").Response, message: string, code = -32000): void {
   res.status(400).json({
     jsonrpc: "2.0",
@@ -242,8 +258,16 @@ function jsonRpcError(res: import("express").Response, message: string, code = -
 }
 
 /**
- * Same defaults as {@link createMcpExpressApp} from the MCP SDK, but with a higher
- * `express.json()` limit so `execute` can carry base64-encoded PDFs (SDK default is ~100kb).
+ * `express.json()` with a higher limit than the MCP SDK, so `execute` can carry
+ * base64-encoded PDFs (SDK default is ~100kb).
+ */
+function parseJsonBody(): express.RequestHandler {
+  return express.json({ limit: process.env.CLAWQL_MCP_JSON_BODY_LIMIT?.trim() || "32mb" });
+}
+
+/**
+ * Same defaults as {@link createMcpExpressApp} from the MCP SDK, without the body parser:
+ * the token is checked before the body of an MCP request is read.
  */
 function createClawqlMcpExpressApp(
   options: {
@@ -253,8 +277,6 @@ function createClawqlMcpExpressApp(
 ): Express {
   const { host = "127.0.0.1", allowedHosts } = options;
   const app = express();
-  const limit = process.env.CLAWQL_MCP_JSON_BODY_LIMIT?.trim() || "32mb";
-  app.use(express.json({ limit }));
   if (allowedHosts) {
     app.use(hostHeaderValidation(allowedHosts));
   } else {
@@ -398,6 +420,11 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     next();
   });
 
+  // Filled below, when the auth configuration is known. Nothing listens before that.
+  let checkMcpToken: express.RequestHandler = (_req, _res, next) => next();
+  app.use((req, res, next) => checkMcpToken(req, res, next));
+  app.use(parseJsonBody());
+
   app.use("/oauth/token", express.urlencoded({ extended: false }));
   app.use("/oauth/revoke", express.urlencoded({ extended: false }));
   app.use("/oauth/ema", express.json());
@@ -412,6 +439,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   app.use("/oauth/ema", mcpOAuthRateLimiter);
   app.use("/oauth/passkey", mcpOAuthRateLimiter);
 
+  // Opened by the first event: a gateway without authentication has no sign-in audit log.
+  const authEventSink: AuthEventSink = (event) => resolveHostAuthEventSink(process.env)(event);
   const injectedMcpOAuth = options.mcpOAuthRuntime != null;
   let mcpOAuthRuntime: McpOAuthRuntime | null = options.mcpOAuthRuntime ?? null;
   // Dynamic-import full clawql-auth (inbound OAuth / SIWE) only when AS env is on.
@@ -419,7 +448,6 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   if (!options.skipMcpOAuth && !mcpOAuthRuntime && mcpOAuthEnvLikelyEnabled(process.env)) {
     clawqlAuthInbound = await import("clawql-auth");
     if (Effect.runSync(clawqlAuthInbound.isMcpOAuthEnabled(process.env))) {
-      const { resolveHostAuthEventSink } = await import("../composition/auth-process-worm-sink.js");
       mcpOAuthRuntime = await Effect.runPromise(
         clawqlAuthInbound.createMcpOAuthFromEnv({
           eventSink: resolveHostAuthEventSink(process.env),
@@ -432,7 +460,6 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   if (!idJagIssuer && idJagIssuerEnvLikelyEnabled(process.env)) {
     clawqlAuthInbound ??= await import("clawql-auth");
     if (Effect.runSync(clawqlAuthInbound.isIdJagIssuerEnabled(process.env))) {
-      const { resolveHostAuthEventSink } = await import("../composition/auth-process-worm-sink.js");
       idJagIssuer = await Effect.runPromise(
         clawqlAuthInbound.createIdJagIssuerFromEnv({
           secretStore: clawqlAuthInbound.resolveSecretStore(),
@@ -555,27 +582,71 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   // Any other route, or none, gets the config that refuses hosted turn tokens.
   const turnTokenRoutes = new Set<unknown>([mcpPath, `${mcpPath}/discover`]);
 
+  const failedTokenLimit = createFailedTokenLimit(authEventSink);
+  type CheckedToken = {
+    readonly config: GatewayAuthConfig;
+    readonly claims: AtrClaims;
+  };
+  const checkedTokens = new WeakMap<express.Request, CheckedToken>();
+
+  // The token of an MCP request is checked first, before its body is read.
+  checkMcpToken = (req, res, next) => {
+    if (!turnTokenRoutes.has(req.path) || req.method === "OPTIONS") {
+      next();
+      return;
+    }
+    checkGatewayAuth(req, res, gatewayAuthConfig, (claims) => {
+      checkedTokens.set(req, { config: gatewayAuthConfig, claims });
+      next();
+    });
+  };
+
   function applyGatewayAuth(
     req: import("express").Request,
     res: import("express").Response,
     next: import("express").NextFunction
   ): void {
+    const authConfig = turnTokenRoutes.has(req.route?.path) ? gatewayAuthConfig : nonMcpAuthConfig;
+    const checked = checkedTokens.get(req);
+    if (checked?.config === authConfig) {
+      acceptGatewayAuth(req, res, checked.claims, next);
+      return;
+    }
+    checkGatewayAuth(req, res, authConfig, (claims) => acceptGatewayAuth(req, res, claims, next));
+  }
+
+  function checkGatewayAuth(
+    req: import("express").Request,
+    res: import("express").Response,
+    authConfig: GatewayAuthConfig,
+    accept: (claims: AtrClaims) => void
+  ): void {
     void (async () => {
-      const authConfig = turnTokenRoutes.has(req.route?.path)
-        ? gatewayAuthConfig
-        : nonMcpAuthConfig;
+      const failures: AuthEvent[] = [];
       const result = await Effect.runPromise(
         resolveAtrClaimsFromHeadersEffect(req.headers, authConfig).pipe(
+          Effect.provideService(CollectedAuthFailures, failures),
           Effect.map((claims) => ({ ok: true, claims }) as const),
           Effect.catch((err: GatewayAuthError) =>
             Effect.succeed({
               ok: false,
               error: err.status === 503 ? GATEWAY_AUTH_UNAVAILABLE_MESSAGE : err.reason,
               unavailable: err.status === 503,
+              validKey: err.validKey === true,
             } as const)
           )
         )
       );
+      const failedToken = !result.ok && !result.unavailable && !result.validKey && hasToken(req);
+      const tooMany = failedToken ? failedTokenLimit.fail(req) : undefined;
+      if (tooMany) {
+        res.setHeader("Retry-After", String(tooMany.retryAfterSeconds));
+        res.status(429).json({ error: "Too many requests with an invalid token" });
+        return;
+      }
+      for (const event of failures) {
+        Effect.runFork(emitAuthEventEffect(authEventSink, event));
+      }
       if (!result.ok) {
         if (result.unavailable) {
           writeGatewayAuthHttpFailure(res, result);
@@ -604,28 +675,34 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         res.status(401).json({ error: result.error });
         return;
       }
-      const trustedOrg = result.claims.orgId?.trim() || result.claims.tenantId?.trim() || "";
-      if (trustedOrg) {
-        const claimedOrg =
-          (typeof req.headers["x-clawql-org-id"] === "string"
-            ? req.headers["x-clawql-org-id"].trim()
-            : "") ||
-          (typeof req.headers["x-clawql-tenant-id"] === "string"
-            ? req.headers["x-clawql-tenant-id"].trim()
-            : "") ||
-          (typeof req.query?.orgId === "string" ? req.query.orgId.trim() : "");
-        if (claimedOrg && claimedOrg !== trustedOrg) {
-          recordCrossOrgRefusalMetric("gateway");
-          res
-            .status(403)
-            .json({ error: "Cross-organization access refused", code: "org_mismatch" });
-          return;
-        }
-      }
-      (req as import("express").Request & { clawqlClaims?: typeof result.claims }).clawqlClaims =
-        result.claims;
-      next();
+      accept(result.claims);
     })();
+  }
+
+  function acceptGatewayAuth(
+    req: import("express").Request,
+    res: import("express").Response,
+    claims: AtrClaims,
+    next: import("express").NextFunction
+  ): void {
+    const trustedOrg = claims.orgId?.trim() || claims.tenantId?.trim() || "";
+    if (trustedOrg) {
+      const claimedOrg =
+        (typeof req.headers["x-clawql-org-id"] === "string"
+          ? req.headers["x-clawql-org-id"].trim()
+          : "") ||
+        (typeof req.headers["x-clawql-tenant-id"] === "string"
+          ? req.headers["x-clawql-tenant-id"].trim()
+          : "") ||
+        (typeof req.query?.orgId === "string" ? req.query.orgId.trim() : "");
+      if (claimedOrg && claimedOrg !== trustedOrg) {
+        recordCrossOrgRefusalMetric("gateway");
+        res.status(403).json({ error: "Cross-organization access refused", code: "org_mismatch" });
+        return;
+      }
+    }
+    (req as import("express").Request & { clawqlClaims?: AtrClaims }).clawqlClaims = claims;
+    next();
   }
 
   // GraphQL is opt-in (audit 2.02). Legacy CLAWQL_HTTP_SKIP_GRAPHQL=1 still skips.
@@ -1516,7 +1593,7 @@ export async function startMcpHttpServer(): Promise<void> {
     runWithAuthContext: (ctx, fn) => runWithMcpRequestContext(ctx, () => fn()),
   });
 
-  app.listen(PORT, listenHost, () => {
+  app.listen(PORT, listenHost, LISTEN_BACKLOG, () => {
     const path = process.env.MCP_PATH?.trim() || DEFAULT_MCP_PATH;
     console.error(
       `[clawql-mcp-http] Streamable HTTP MCP listening on http://${listenHost}:${PORT}${path}`
