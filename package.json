@@ -321,7 +321,7 @@
     "body-parser": "2.4.0",
     "@opentelemetry/propagator-jaeger": "2.9.0",
     "sharp": "0.35.5",
-    "brace-expansion": "5.0.12",
+    "brace-expansion": "5.1.6",
     "browserslist": "4.28.7",
     "effect": "4.0.0",
     "@aws-sdk/credential-provider-login": "3.972.73",
@@ -330,10 +330,10 @@
     "@kubernetes/client-node": {
       "undici": "8.12.3"
     },
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.25",
     "cross-spawn": "7.1.2",
     "glob": "14.0.6",
-    "tar": "8.0.5",
+    "tar": "8.2.2",
     "terser": "5.51.4",
     "node-forge": "1.4.4",
     "css-what": "8.1.0",
