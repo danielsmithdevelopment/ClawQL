@@ -13,7 +13,7 @@
  * `clawql-audit` preserves its standalone package dependency boundary (`check:standalone`).
  */
 
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -748,6 +748,39 @@ export function getOrCreateWormOrgAuditKeyEffect(
 
 function wormAadBytes(entryId: string, orgId: string, type: string): Buffer {
   return Buffer.from(JSON.stringify({ entryId, orgId, type, v: WORM_CRYPTO_VERSION }), "utf8");
+}
+
+type OrgKeyOptions = {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly isOrgDeleted?: (orgId: string) => Promise<boolean> | boolean;
+  readonly hasExistingEncryptedEntries?: (orgId: string) => Promise<boolean> | boolean;
+  readonly reuseKeyMs?: number;
+};
+
+/** gRPC has no session of its own, so its session id is `grpc:` and the id of the person. */
+export function isPersonalSessionId(
+  sessionId: string,
+  metadata: Readonly<Record<string, unknown>>
+): boolean {
+  if (/(^|::)grpc:./.test(sessionId)) return true;
+  const { sub } = metadata;
+  return typeof sub === "string" && sub !== "" && sessionId.includes(sub);
+}
+
+/**
+ * The session id of an entry stays readable, so one that names a person is replaced. The same
+ * session keeps the same id. Only the company's key can link it to the person: without the key,
+ * a plain hash could be found by trying user ids.
+ */
+export function pseudonymousSessionIdEffect(
+  input: { readonly orgId: string; readonly sessionId: string } & OrgKeyOptions
+): Effect.Effect<string, AuditError> {
+  return getOrCreateWormOrgAuditKeyEffect(input.orgId, input.env ?? process.env, input).pipe(
+    Effect.map((key) => {
+      const hash = createHmac("sha256", key).update(`worm-session-id:v1:${input.sessionId}`);
+      return `session-hmac:${hash.digest("hex").slice(0, 32)}`;
+    })
+  );
 }
 
 export function encryptWormMetadataForOrgEffect(input: {

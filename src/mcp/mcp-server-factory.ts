@@ -1,4 +1,4 @@
-import { auditToolCall } from "clawql-api";
+import { auditToolCall, rememberToolNames } from "clawql-api";
 import type { Implementation } from "@modelcontextprotocol/sdk/types.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ensureClawqlApi } from "../composition/clawql-api-adapters.js";
@@ -31,9 +31,14 @@ function auditEveryToolCall(server: McpServer): void {
   )._requestHandlers;
   const handle = handlers.get("tools/call");
   if (!handle) throw new Error("The MCP server has no tools/call handler to audit");
+  const { _registeredTools: registered } = server as unknown as {
+    readonly _registeredTools: Readonly<Record<string, unknown>>;
+  };
+  rememberToolNames(Object.keys(registered));
   handlers.set("tools/call", (request, extra) =>
     auditToolCall(request.params.name, request.params.arguments, () => handle(request, extra), {
       from: "server",
+      isTool: Object.hasOwn(registered, request.params.name),
     })
   );
 }

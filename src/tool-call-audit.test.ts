@@ -351,6 +351,64 @@ describe("every way a call is refused or held", () => {
     });
   });
 
+  it("does not keep a tool or operation name that does not exist", async () => {
+    await start();
+    const typed = `dana@example.test ${SECRET_ARGUMENT}`;
+    const allText = async (work: () => Promise<unknown>) => {
+      const { calls, text } = await recordsOf(work);
+      expect(calls).toHaveLength(1);
+      expect(text).not.toContain(SECRET_ARGUMENT);
+      return calls[0]!.metadata!;
+    };
+    const plan = (name: string, args: unknown) => () =>
+      recordRefusedToolCalls(
+        { method: "tools/call", params: { name, arguments: args } },
+        session(),
+        "The plan is read-only"
+      );
+    const scoped = session({ atrScopeTokens: ["search"] });
+    for (const [work, names] of [
+      [() => call(typed), { toolName: "unknown" }],
+      [() => call("execute", { operationId: typed, args: {} }), { operationId: "unknown" }],
+      [() => call("proxy_call", { operationId: typed, args: {} }), { operationId: "unknown" }],
+      [() => call("execute", { operationId: typed, args: {} }, scoped), { operationId: "unknown" }],
+      [plan(typed, {}), { toolName: "unknown" }],
+      [plan("execute", { operationId: typed }), { toolName: "execute", operationId: "unknown" }],
+      // Names that exist are kept, also for a refused call.
+      [
+        () => call("execute", { operationId: "listPets", args: {} }, scoped),
+        { operationId: "listPets" },
+      ],
+      [plan("get_contract", {}), { toolName: "get_contract" }],
+      [plan("memory_ingest", {}), { toolName: "memory_ingest", reason: "The plan is read-only" }],
+    ] as const) {
+      expect(await allText(work)).toMatchObject({ decision: "refused", ...names });
+    }
+  });
+
+  it("saves a call whose text WORM or Postgres would refuse", async () => {
+    await start();
+    const halfEmoji = "\ud83d";
+    for (const text of [`a\u0000b${halfEmoji}c`, `${"x".repeat(299)}\u{1f600}`]) {
+      const { metadata } = await only(() =>
+        recordRefusedToolCalls(
+          {
+            method: "tools/call",
+            params: { name: text, arguments: { approvedExecutionId: text, title: text } },
+          },
+          session(),
+          text
+        )
+      );
+      for (const saved of [metadata.reason, metadata.executionId] as string[]) {
+        expect(saved.isWellFormed()).toBe(true);
+        expect(saved).not.toMatch(/\p{Cc}/u);
+      }
+    }
+    await only(() => call("execute", { operationId: `list\u0000Pets${halfEmoji}`, args: {} }));
+    expect(toolCallAuditHealth()).toMatchObject({ status: "ok", unsaved: 0 });
+  });
+
   it("follows an operation that is held, approved, run, and refused the second time", async () => {
     await start();
     const input = { operationId: "createPet", args: { name: "rex" } };
@@ -501,6 +559,31 @@ describe("a record that cannot be saved", () => {
     });
     expect(vi.mocked(console.error).mock.calls.flat().join()).toContain("record was not saved");
   });
+
+  it("does not hold up calls when the trail gives no answer", async () => {
+    await start();
+    breakTrail();
+    (getProcessWormService()! as { append: unknown }).append = () => Effect.never;
+    const startedAt = performance.now();
+    const answers = await Promise.all(
+      [1, 2, 3].map(() => call("execute", { operationId: "listPets", args: {} }))
+    );
+    // One limit for the decision and one for the outcome, not one after the other per call.
+    expect(performance.now() - startedAt).toBeLessThan(12_000);
+    expect(answers.every((answer) => answer.includes("pets"))).toBe(true);
+    expect(toolCallAuditHealth()).toMatchObject({
+      unsaved: 6,
+      lastFailure: { store: "worm", reason: expect.stringContaining("within 5 seconds") },
+    });
+  }, 20_000);
+
+  it("stops the call when entries are required and the trail gives no answer", async () => {
+    await start({ CLAWQL_WORM_REQUIRED: "1" });
+    breakTrail();
+    (getProcessWormService()! as { append: unknown }).append = () => Effect.never;
+    expect(await call("execute", { operationId: "listPets", args: {} })).toContain("did not run");
+    expect(ran).toEqual([]);
+  }, 20_000);
 
   it("is reported when the trail is not running at all", async () => {
     await start();

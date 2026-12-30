@@ -27,10 +27,14 @@ import {
   type PutObjectCommandInput,
 } from "@aws-sdk/client-s3";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { Effect } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
 import type { StorageBackend } from "./types.js";
+
+/** A bucket that takes an upload and never answers must not hold up the ones behind it. */
+const UPLOAD_LIMIT_MS = 10_000;
 
 export type S3ObjectLockMode = "COMPLIANCE" | "GOVERNANCE";
 
@@ -56,13 +60,13 @@ export type S3BackendConfig = {
    */
   objectLock?: S3ObjectLockConfig;
   /** Inject for tests (versioning + Object Lock simulator or AWS SDK client). */
-  client?: {
-    send: (command: unknown) => Promise<unknown>;
-  };
+  client?: S3Sender;
+  /** How long one upload may take. */
+  uploadLimitMs?: number;
 };
 
 type S3Sender = {
-  send: (command: unknown) => Promise<unknown>;
+  send: (command: unknown, options?: { abortSignal?: AbortSignal }) => Promise<unknown>;
 };
 
 export type ObjectLockProtectionResult = {
@@ -145,11 +149,13 @@ export class S3Backend implements StorageBackend {
   private readonly client: S3Sender;
   private readonly bucket: string;
   private readonly prefix: string;
+  private readonly uploadLimitMs: number;
   readonly objectLock: S3ObjectLockConfig | undefined;
 
   constructor(config: S3BackendConfig) {
     this.bucket = config.bucket;
     this.prefix = config.prefix ?? "worm/";
+    this.uploadLimitMs = config.uploadLimitMs ?? UPLOAD_LIMIT_MS;
     this.objectLock = config.objectLock;
     if (config.objectLock && config.objectLock.retainDays < 1) {
       throw new Error("S3 Object Lock retainDays must be >= 1");
@@ -171,7 +177,7 @@ export class S3Backend implements StorageBackend {
 
   write = (entry: WORMEntry): Effect.Effect<void, AuditError> =>
     Effect.tryPromise({
-      try: async () => {
+      try: async (abortSignal) => {
         const key = entryObjectKey(this.prefix, entry);
         const body = JSON.stringify(entry);
         const input: PutObjectCommandInput = {
@@ -191,21 +197,40 @@ export class S3Backend implements StorageBackend {
           input.ObjectLockRetainUntilDate = objectLockRetainUntilDate(this.objectLock.retainDays);
         }
         try {
-          await this.client.send(new PutObjectCommand(input));
+          await this.client.send(new PutObjectCommand(input), { abortSignal });
         } catch (cause) {
           // Two processes that share one outbox can both deliver an entry. The second put is
           // refused, and that is success when the stored object is this very entry.
-          if (!isPreconditionFailed(cause) || !(await this.holds(key, body))) throw cause;
+          if (!isPreconditionFailed(cause) || !(await this.holds(key, body, abortSignal))) {
+            throw cause;
+          }
         }
       },
       catch: (cause) => new AuditError({ reason: "S3 write failed", cause }),
-    });
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: `${this.uploadLimitMs} millis`,
+        orElse: () =>
+          Effect.fail(
+            new AuditError({
+              reason: `S3 write failed: no answer within ${this.uploadLimitMs / 1000} seconds`,
+            })
+          ),
+      })
+    );
 
-  private async holds(key: string, body: string): Promise<boolean> {
+  /** Postgres returns the keys of an entry in another order, so the text can differ. */
+  private async holds(key: string, body: string, abortSignal: AbortSignal): Promise<boolean> {
     const stored = (await this.client.send(
-      new GetObjectCommand({ Bucket: this.bucket, Key: key })
+      new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+      { abortSignal }
     )) as { Body?: unknown };
-    return (await readBodyString(stored.Body)) === body;
+    const text = await readBodyString(stored.Body);
+    try {
+      return isDeepStrictEqual(JSON.parse(text), JSON.parse(body));
+    } catch {
+      return false;
+    }
   }
 
   /**

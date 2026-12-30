@@ -8,6 +8,7 @@
  * Env: CLAWQL_PENDING_DATABASE_URL
  */
 
+import { surviveLostPgConnections } from "clawql-core";
 import { createRequire } from "node:module";
 import { Effect } from "effect";
 import {
@@ -128,7 +129,7 @@ function getPool(env: NodeJS.ProcessEnv = process.env): PendingPgPool {
     );
   }
   const pg = loadPg();
-  pool = new pg.Pool({ connectionString: url, max: 8 });
+  pool = surviveLostPgConnections(new pg.Pool({ connectionString: url, max: 8 }), "approvals");
   return pool;
 }
 
