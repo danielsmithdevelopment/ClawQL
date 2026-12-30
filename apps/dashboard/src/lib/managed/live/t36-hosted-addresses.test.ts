@@ -152,7 +152,7 @@ describe("T36 — addresses given to the hosted console", () => {
       Effect.runPromise(issueManagedKeyEffect({ name: "k", subjectId: "u", orgId: ORG, scope }));
     for (const scope of ["*", "sources_propose", "ema:admin"]) {
       await expect(issue(["search", scope])).rejects.toMatchObject({
-        reason: "Unknown key permission",
+        reason: expect.stringContaining(`cannot give a key this permission: ${scope}.`),
       });
     }
     expect((await issue(["search", "memory", "models"])).key.canUse).toBe("Tools, Memory, Models");
