@@ -66,6 +66,10 @@ function tenantFromEvent(event: Stripe.Event, fallbackTenantId: string): string 
   return object.metadata?.tenant_id?.trim() || fallbackTenantId;
 }
 
+function reversedUsd(transfer: Stripe.Transfer): number | undefined {
+  return transfer.amount_reversed ? transfer.amount_reversed / 100 : undefined;
+}
+
 export function verifyStripeWebhookSignature(
   payload: string | Buffer,
   signature: string,
@@ -386,6 +390,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                     tenantId: payoutTenant,
                     payoutId: transfer.id,
                     reason: "transfer.reversed",
+                    amountReversedUsd: reversedUsd(transfer),
                     correlationId: options.correlationId ?? event.id,
                   })
                 );
@@ -411,6 +416,7 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                     transfer.metadata?.clawql_tenant?.trim() || tenantFromEvent(event, tenantId),
                   payoutId: transfer.id,
                   reason: "transfer.reversed",
+                  amountReversedUsd: reversedUsd(transfer),
                   correlationId: options.correlationId ?? event.id,
                 })
               );
