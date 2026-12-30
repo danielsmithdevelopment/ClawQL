@@ -115,8 +115,12 @@ export class DualAckReplicator {
   /**
    * Deliver everything in the outbox. Only one delivery runs at a time in a process; a
    * second caller waits for it. An entry that cannot be delivered stays in the outbox.
+   *
+   * The other remotes are written directly, so an in-memory trail can still start inside
+   * `Effect.runSync`.
    */
   drainOutbox(): Effect.Effect<void, AuditError> {
+    if (!this.remote.deliverInBackground) return this.deliverAll();
     return Effect.tryPromise({
       try: () => {
         this.delivering ??= Effect.runPromise(this.deliverAll()).finally(() => {
@@ -147,7 +151,7 @@ export class DualAckReplicator {
               Effect.andThen(this.local.outboxDelete(entry.id)),
               Effect.result
             ),
-          { concurrency: DELIVERY_CONCURRENCY }
+          { concurrency: this.remote.deliverInBackground ? DELIVERY_CONCURRENCY : 1 }
         );
         // One entry that cannot be delivered must not hold up the rest of its batch.
         const failed = results.find(Result.isFailure);

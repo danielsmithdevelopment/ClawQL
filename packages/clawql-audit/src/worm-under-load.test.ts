@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WORMEntry } from "./entry.js";
+import { MemoryBackend } from "./storage/memory.js";
 import { SQLiteBackend } from "./storage/sqlite.js";
 import { S3Backend } from "./storage/s3.js";
 import { ObjectLockS3Simulator } from "./storage/s3-object-lock-sim.js";
@@ -138,5 +139,16 @@ describe("WORM with a long log", () => {
     const roots = await Effect.runPromise(second.local.listMerkleRoots());
     expect(roots.at(-1)!.toChainIndex).toBeGreaterThanOrEqual(21);
     expect(roots.at(-1)!.entryCount).toBeLessThan(12);
+  });
+});
+
+describe("WORM in memory", () => {
+  it("still starts without waiting, as synchronous hosts need", () => {
+    const start = createWORMAuditTrailEffect({
+      local: new MemoryBackend(),
+      remote: new MemoryBackend(),
+      reconcileIntervalMs: 0,
+    });
+    expect(() => Effect.runSync(start)).not.toThrow();
   });
 });
