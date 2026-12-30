@@ -373,8 +373,6 @@ function getAgentMarkdownMap() {
     '/inference': `# Inference\n\nOpenAI-compatible /v1 control plane. See ${origin}/inference/.\n\nDocs: ${docs}/getting-started/inference\n`,
     '/enterprise': `# Enterprise\n\nRegulated-buyer overview. See ${origin}/enterprise/.\n`,
     '/idp': `# Intelligent Document Processing\n\nSee ${origin}/idp/.\n`,
-    '/inference/gtm': `# Inference-first GTM playbook\n\nSee ${origin}/inference/gtm/.\n`,
-    '/enterprise/gtm': `# Enterprise GTM playbook\n\nSee ${origin}/enterprise/gtm/.\n`,
     '/signup': `# Sign up\n\n${origin}/signup/\n`,
     '/privacy-policy': `# Privacy Policy\n\n${origin}/privacy-policy/\n\nContact: hello@clawql.com\n`,
     '/industries': `# Industries\n\n${origin}/industries/\n`,
@@ -921,8 +919,6 @@ writeText(
 - [Pricing](${origin}/pricing/) · [pricing.md](${origin}/pricing.md)
 - [Benchmarks](${origin}/benchmarks/)
 - [Contact](${origin}/contact/)
-- [Inference-first GTM playbook](${origin}/inference/gtm/)
-- [Enterprise GTM playbook](${origin}/enterprise/gtm/)
 - [index.md](${origin}/index.md)
 - [auth.md](${origin}/auth.md)
 - [MCP server card](${origin}/.well-known/mcp/server-card.json)

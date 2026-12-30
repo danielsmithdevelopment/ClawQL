@@ -71,8 +71,7 @@ export default function Page() {
       <h2>Talk to us</h2>
       <p>
         <Link href={site.urls.signup}>Request early access</Link> or email{' '}
-        <a href={site.urls.contactEmail}>hello@clawql.com</a>. Internal GTM playbooks stay off the public site (
-        <Link href="/enterprise/gtm">stub</Link>).
+        <a href={site.urls.contactEmail}>hello@clawql.com</a>.
       </p>
     </DocumentCentered>
   )
