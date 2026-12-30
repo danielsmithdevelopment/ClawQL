@@ -581,7 +581,9 @@ export const resetRunnerChannelTimersForTests = (): void => {
  * overdue commands even if the enqueueing replica died.
  */
 export const ensureRunnerExpirySweeperStarted = (env: NodeJS.ProcessEnv = process.env): void => {
-  sweeperEnv = env;
+  // Copy the values. A later test can put CLAWQL_HOME back, and a sweep that is
+  // still writing must keep the home and database URL it started with.
+  sweeperEnv = { ...env };
   if (expireTimer) return;
   expireTimer = setInterval(() => {
     const activeEnv = sweeperEnv ?? process.env;

@@ -214,31 +214,43 @@ export async function startPairedConsole(input: {
     }
   };
 
+  let activeRequests = 0;
+  const requestIdle: Array<() => void> = [];
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
-    const headers = new Headers();
-    for (const [key, value] of Object.entries(req.headers)) {
-      if (typeof value === "string") headers.set(key, value);
+    activeRequests += 1;
+    try {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (typeof value === "string") headers.set(key, value);
+      }
+      const request = new Request(url, {
+        method: req.method,
+        headers,
+        body: req.method === "GET" ? undefined : Buffer.concat(chunks),
+      });
+      let response: Response;
+      if (url.pathname === "/api/runner/v1/hello") response = await postHello(request);
+      else if (url.pathname === "/api/runner/v1/commands") {
+        response = await pollCommands(request);
+        await noteDelivery(response);
+      } else if (url.pathname === "/api/runner/v1/events") response = await postEvents(request);
+      else if (url.pathname === "/api/managed/agent-chat/env")
+        response = await postAgentEnv(request);
+      else if (url.pathname === "/api/managed/agent-chat") {
+        response = await (req.method === "GET" ? getAgentChat : postAgentChat)(request);
+      } else response = new Response("missing", { status: 404 });
+      res.writeHead(response.status, { "content-type": "application/json" });
+      res.end(Buffer.from(await response.arrayBuffer()));
+    } finally {
+      activeRequests -= 1;
+      if (activeRequests === 0) {
+        for (const wake of requestIdle) wake();
+        requestIdle.length = 0;
+      }
     }
-    const request = new Request(url, {
-      method: req.method,
-      headers,
-      body: req.method === "GET" ? undefined : Buffer.concat(chunks),
-    });
-    let response: Response;
-    if (url.pathname === "/api/runner/v1/hello") response = await postHello(request);
-    else if (url.pathname === "/api/runner/v1/commands") {
-      response = await pollCommands(request);
-      await noteDelivery(response);
-    } else if (url.pathname === "/api/runner/v1/events") response = await postEvents(request);
-    else if (url.pathname === "/api/managed/agent-chat/env") response = await postAgentEnv(request);
-    else if (url.pathname === "/api/managed/agent-chat") {
-      response = await (req.method === "GET" ? getAgentChat : postAgentChat)(request);
-    } else response = new Response("missing", { status: 404 });
-    res.writeHead(response.status, { "content-type": "application/json" });
-    res.end(Buffer.from(await response.arrayBuffer()));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -403,6 +415,9 @@ export async function startPairedConsole(input: {
         server.close(() => resolve());
         server.closeAllConnections();
       });
+      while (activeRequests > 0) {
+        await new Promise<void>((resolve) => requestIdle.push(resolve));
+      }
       await stub.close();
       resetRunnerChannelTimersForTests();
       for (const key of touched) {
