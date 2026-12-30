@@ -7,8 +7,11 @@ import {
   type PaymentAuditVerifyResult,
   type PaymentWormRecord,
 } from "./chain.js";
-import type { PaymentWormEntry } from "./events.js";
-import { runPaymentsAuditPostgresMigrations } from "./postgres-migrations.js";
+import type { PaymentWormEntry, PaymentWormPayload } from "./events.js";
+import {
+  lockPaymentsAuditTables,
+  runPaymentsAuditPostgresMigrations,
+} from "./postgres-migrations.js";
 import { getPaymentsAuditPgPool, registerPaymentsAuditPoolShutdownHooks } from "./postgres-pool.js";
 import type { PaymentAuditStore } from "./store.js";
 
@@ -19,6 +22,19 @@ type ChainHead = {
 
 function hydrateRecord(raw: unknown): PaymentWormRecord {
   return raw as PaymentWormRecord;
+}
+
+/**
+ * `jsonb` returns keys shortest first, then in byte order, whatever order they
+ * were written in. The hash covers the payload in key order, so seal it in the
+ * order it will be read back. Otherwise an untouched entry fails verification.
+ */
+function inJsonbKeyOrder(payload: PaymentWormPayload): PaymentWormPayload {
+  const keys = Object.entries(payload).sort(
+    ([a], [b]) =>
+      Buffer.byteLength(a) - Buffer.byteLength(b) || Buffer.compare(Buffer.from(a), Buffer.from(b))
+  );
+  return Object.fromEntries(keys) as PaymentWormPayload;
 }
 
 async function readChainHead(client: pg.PoolClient): Promise<ChainHead> {
@@ -79,11 +95,17 @@ export class PostgresPaymentAuditStore implements PaymentAuditStore {
   async append(entry: PaymentWormEntry): Promise<PaymentWormRecord> {
     await this.ensureSchema();
     const client = await this.pool.connect();
+    // Without a listener, a connection the server closes would end this process.
+    const ignoreClosed = (): void => undefined;
+    client.on("error", ignoreClosed);
+    let failure: Error | undefined;
     try {
-      await client.query("BEGIN");
+      // READ COMMITTED so the head is read after the lock is held, not before.
+      await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
+      await lockPaymentsAuditTables(client);
       const head = await readChainHead(client);
       const record = sealPaymentWormRecord({
-        entry,
+        entry: { ...entry, payload: inJsonbKeyOrder(entry.payload) },
         seq: head.seq + 1,
         prev_hash: head.last_hash,
       });
@@ -99,10 +121,14 @@ export class PostgresPaymentAuditStore implements PaymentAuditStore {
       await client.query("COMMIT");
       return record;
     } catch (error) {
-      await client.query("ROLLBACK");
+      await client.query("ROLLBACK").catch((cause: Error) => {
+        failure = cause;
+      });
       throw error;
     } finally {
-      client.release();
+      client.off("error", ignoreClosed);
+      // A connection that could not roll back is broken: close it, do not reuse it.
+      client.release(failure);
     }
   }
 
