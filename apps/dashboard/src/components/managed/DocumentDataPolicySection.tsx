@@ -19,7 +19,6 @@ type DocumentsChoice = DocumentDataPolicy["documents"];
 
 export function DocumentDataPolicySection(input: {
   readonly readOnly: boolean;
-  readonly compact?: boolean;
   readonly onSaved?: () => void;
   readonly className?: string;
 }) {
