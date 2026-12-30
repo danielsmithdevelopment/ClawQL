@@ -66,7 +66,7 @@ export function StatusProbeClient() {
         })
       }
       try {
-        const consoleHealth = await fetch(`${consoleOrigin.replace(/\/$/, '')}/api/k8s/health`, {
+        const consoleHealth = await fetch(`${consoleOrigin.replace(/\/$/, '')}/api/status`, {
           cache: 'no-store',
         })
         probes.push({

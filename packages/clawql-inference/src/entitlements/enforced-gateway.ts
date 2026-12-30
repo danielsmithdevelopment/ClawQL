@@ -35,6 +35,7 @@ export function withEntitlementEnforcement(
 export { EntitlementLimitError, isEntitlementLimitError } from "./errors.js";
 export {
   assertInferenceEntitlement,
+  claimInferenceCall,
   isInferenceEntitlementEnforcementActive,
   recordInferenceUsage,
   recordInferenceBilling,

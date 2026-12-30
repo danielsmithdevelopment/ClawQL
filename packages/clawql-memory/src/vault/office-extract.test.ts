@@ -164,6 +164,113 @@ describe("hardened OOXML extractor (T44)", () => {
     expect(res.markedText).toContain("PPTX_SLIDE2_OK");
   });
 
+  describe("text whose lower-case form has a different length (Turkish İ)", () => {
+    const TURKISH = "İstanbul İzmir İş Sözleşmesi İİİİ";
+    const MANY = `${"İ".repeat(500)} son`;
+
+    /** Marked text minus the location marker lines, so any stray XML or lost letter is visible. */
+    const plainLines = (markedText: string): string[] =>
+      markedText
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l && !(l.startsWith("<!-- ") && l.endsWith(" -->")));
+
+    it("keeps Word paragraphs, headings, and table cells exact", () => {
+      const docx = buildTestZip([
+        {
+          name: "word/document.xml",
+          data:
+            `<w:document><w:body>` +
+            `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>${TURKISH}</w:t></w:r></w:p>` +
+            `<w:p><w:r><w:t>${MANY}</w:t></w:r></w:p>` +
+            `<w:tbl><w:tr><w:tc><w:p><w:r><w:t>İlk ${TURKISH}</w:t></w:r></w:p></w:tc>` +
+            `<w:tc><w:p><w:r><w:t>İkinci</w:t></w:r></w:p></w:tc></w:tr></w:tbl>` +
+            `<W:P><W:R><W:T>UPPER ${TURKISH}</W:T></W:R></W:P>` +
+            `<w:p><w:r><w:t>Son paragraf İ</w:t></w:r></w:p>` +
+            `</w:body></w:document>`,
+        },
+      ]);
+      const res = extractOfficeDocumentSync({ ext: ".docx", bytes: docx });
+      expect(plainLines(res.markedText)).toEqual([
+        TURKISH,
+        MANY,
+        `İlk ${TURKISH} | İkinci`,
+        `UPPER ${TURKISH}`,
+        "Son paragraf İ",
+      ]);
+    });
+
+    it("keeps Excel shared strings, inline strings, and sheet rows exact", () => {
+      const xlsx = buildTestZip([
+        {
+          name: "xl/workbook.xml",
+          data: `<workbook><sheets><sheet name="İller" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+        },
+        {
+          name: "xl/_rels/workbook.xml.rels",
+          data: `<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>`,
+        },
+        {
+          name: "xl/sharedStrings.xml",
+          data: `<sst><si><t>${TURKISH}</t></si><si><t>${MANY}</t></si><si><t>İzmir</t></si></sst>`,
+        },
+        {
+          name: "xl/worksheets/sheet1.xml",
+          data:
+            `<worksheet><sheetData>` +
+            `<row r="1"><c t="s"><v>0</v></c><c t="inlineStr"><is><t>İç ${TURKISH}</t></is></c></row>` +
+            `<row r="2"><c t="s"><v>1</v></c><c><v>42</v></c></row>` +
+            `<row r="3"><c t="s"><v>2</v></c></row>` +
+            `</sheetData></worksheet>`,
+        },
+      ]);
+      const res = extractOfficeDocumentSync({ ext: ".xlsx", bytes: xlsx });
+      expect(res.markedText).toContain("<!-- sheet: İller; row: 3 -->");
+      expect(plainLines(res.markedText)).toEqual([
+        `${TURKISH} | İç ${TURKISH}`,
+        `${MANY} | 42`,
+        "İzmir",
+      ]);
+    });
+
+    it("keeps PowerPoint slide text exact", () => {
+      const pptx = buildTestZip([
+        {
+          name: "ppt/slides/slide1.xml",
+          data:
+            `<p:sld><a:p><a:r><a:t>${TURKISH}</a:t></a:r></a:p>` +
+            `<a:p><a:r><a:t>${MANY}</a:t></a:r><a:r><a:t> İ</a:t></a:r></a:p></p:sld>`,
+        },
+        {
+          name: "ppt/slides/slide2.xml",
+          data: `<p:sld><a:p><a:r><a:t>İkinci slayt ${TURKISH}</a:t></a:r></a:p></p:sld>`,
+        },
+      ]);
+      const res = extractOfficeDocumentSync({ ext: ".pptx", bytes: pptx });
+      expect(plainLines(res.markedText)).toEqual([TURKISH, `${MANY} İ`, `İkinci slayt ${TURKISH}`]);
+    });
+
+    it("stays linear and still honors the deadline on a large file full of İ", () => {
+      const paragraphs = 40_000;
+      const docx = buildTestZip([
+        {
+          name: "word/document.xml",
+          data: `<w:document><w:body>${`<w:p><w:r><w:t>İİ</w:t></w:r></w:p>`.repeat(paragraphs)}${"<w:p>".repeat(20_000)}</w:body></w:document>`,
+        },
+      ]);
+      const started = Date.now();
+      const res = extractOfficeDocumentSync({ ext: ".docx", bytes: docx });
+      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(plainLines(res.markedText)).toHaveLength(paragraphs);
+      try {
+        extractOfficeDocumentSync({ ext: ".docx", bytes: docx, options: { timeoutMs: -1 } });
+        expect.unreachable("expected the deadline to stop the scan");
+      } catch (err) {
+        expect((err as OfficeDocumentError).code).toBe("timeout");
+      }
+    });
+  });
+
   it("rejects damaged/corrupt files, password-protected files, XXE, and zip bombs cleanly", () => {
     expect(() =>
       extractOfficeDocumentSync({ ext: ".docx", bytes: Buffer.from("not a zip at all") })

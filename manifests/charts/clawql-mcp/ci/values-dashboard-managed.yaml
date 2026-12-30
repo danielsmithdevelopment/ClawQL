@@ -45,9 +45,18 @@ dashboard:
     supabaseAnonKeyExistingSecret:
       name: clawql-dashboard-hosted
       key: supabaseAnonKey
+    supabaseServiceRoleKeyExistingSecret:
+      name: clawql-dashboard-hosted
+      key: supabaseServiceRoleKey
     rateLimitHmacSecretExistingSecret:
       name: clawql-dashboard-hosted
       key: rateLimitHmacSecret
+    connectionSecretsKeyExistingSecret:
+      name: clawql-dashboard-hosted
+      key: connectionSecretsKey
+    mcpOAuthSigningSecretExistingSecret:
+      name: clawql-dashboard-hosted
+      key: mcpOAuthSigningSecret
     natsExistingSecret:
       name: clawql-dashboard-hosted
       userKey: natsUser

@@ -25,6 +25,25 @@ import { cn } from "@/lib/utils";
 
 type View = "log" | "incident";
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TIME_RANGES = [
+  { id: "all", label: "Any time", ms: null },
+  { id: "day", label: "Last 24 hours", ms: DAY_MS },
+  { id: "week", label: "Last 7 days", ms: 7 * DAY_MS },
+  { id: "month", label: "Last 30 days", ms: 30 * DAY_MS },
+] as const;
+type TimeRange = (typeof TIME_RANGES)[number]["id"];
+
+const actionName = (entry: ManagedAuditApiEntry) => entry.action.split(" ")[0] || entry.action;
+
+function entryTime(entry: ManagedAuditApiEntry): string {
+  if (!entry.writtenAt) return entry.time;
+  return new Date(entry.writtenAt).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  });
+}
+
 const UNVERIFIED_CHAIN: ManagedAuditApiChain = {
   status: "unverified",
   verifiedAt: null,
@@ -50,6 +69,9 @@ export function AuditPage() {
   const [query, setQuery] = useState("");
   const [actionFilter, setActionFilter] = useState("all");
   const [actorFilter, setActorFilter] = useState("all");
+  const [timeRange, setTimeRange] = useState<TimeRange>("all");
+  /** Set when the range is picked, so the list does not shift while someone reads it. */
+  const [rangeStart, setRangeStart] = useState<number | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
 
   const loadAudit = useCallback(() => {
@@ -140,10 +162,7 @@ export function AuditPage() {
     }
   }
 
-  const actionOptions = useMemo(
-    () => Array.from(new Set(entries.map((entry) => entry.action.split(" ")[0] || entry.action))),
-    [entries]
-  );
+  const actionOptions = useMemo(() => Array.from(new Set(entries.map(actionName))), [entries]);
   const actorOptions = useMemo(
     () => Array.from(new Set(entries.map((entry) => entry.actor))),
     [entries]
@@ -151,16 +170,19 @@ export function AuditPage() {
   const visibleEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
     return entries.filter((entry) => {
-      if (actionFilter !== "all" && !entry.action.startsWith(actionFilter)) return false;
+      if (actionFilter !== "all" && actionName(entry) !== actionFilter) return false;
       if (actorFilter !== "all" && entry.actor !== actorFilter) return false;
+      if (rangeStart !== null && entry.writtenAt && Date.parse(entry.writtenAt) < rangeStart) {
+        return false;
+      }
       if (q) {
-        return `${entry.id} ${entry.actor} ${entry.action} ${entry.outcome} ${entry.time}`
+        return `${entry.id} ${entry.actor} ${entry.action} ${entry.outcome} ${entryTime(entry)}`
           .toLowerCase()
           .includes(q);
       }
       return true;
     });
-  }, [actionFilter, actorFilter, entries, query]);
+  }, [actionFilter, actorFilter, entries, query, rangeStart]);
 
   const selected = visibleEntries.find((e) => e.id === selectedId) ?? visibleEntries[0] ?? null;
 
@@ -201,8 +223,8 @@ export function AuditPage() {
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="text-sm font-semibold text-slate-900">What changed</h3>
             <p className="mt-1 text-sm text-slate-500">
-              Compared with your offsite copy of the hourly roots, which no one at Ontologiql can write
-              to.
+              Compared with your offsite copy of the hourly roots, which no one at Ontologiql can
+              write to.
             </p>
             <table className="mt-4 w-full text-left text-sm">
               <thead className="text-xs text-slate-500">
@@ -458,16 +480,32 @@ export function AuditPage() {
         </select>
         <select
           aria-label="Filter audit by time range"
+          value={timeRange}
+          onChange={(event) => {
+            const picked = TIME_RANGES.find((range) => range.id === event.target.value);
+            if (!picked) return;
+            setTimeRange(picked.id);
+            setRangeStart(picked.ms === null ? null : Date.now() - picked.ms);
+          }}
           className="min-h-11 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700"
         >
-          <option>Last 24 hours</option>
+          {TIME_RANGES.map((range) => (
+            <option key={range.id} value={range.id}>
+              {range.label}
+            </option>
+          ))}
         </select>
       </div>
 
       {source === "loading" ? (
         <PageLoadingState label="Loading audit log…" testId="audit-loading" />
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm">
+        <div
+          className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm focus-visible:outline-2 focus-visible:outline-sky-600"
+          role="region"
+          aria-label="Audit entries"
+          tabIndex={0}
+        >
           <table className="w-full min-w-[38rem] text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
               <tr>
@@ -495,13 +533,14 @@ export function AuditPage() {
               {visibleEntries.map((entry) => (
                 <tr
                   key={entry.id}
+                  data-testid="audit-row"
                   className={cn(
                     "cursor-pointer hover:bg-slate-50/80",
                     selected?.id === entry.id && "bg-amber-50/50"
                   )}
                   onClick={() => setSelectedId(entry.id)}
                 >
-                  <td className="px-4 py-3 whitespace-nowrap text-slate-600">{entry.time}</td>
+                  <td className="px-4 py-3 whitespace-nowrap text-slate-600">{entryTime(entry)}</td>
                   <td className="px-4 py-3 text-slate-800">{entry.actor}</td>
                   <td className="px-4 py-3 text-slate-700">{entry.action}</td>
                   <td className="px-4 py-3">
@@ -526,7 +565,7 @@ export function AuditPage() {
                 {selected.action}, {selected.outcome.toLowerCase()}{" "}
                 <span className="font-mono text-sm font-normal text-sky-700">{selected.id}</span>
               </h2>
-              <p className="mt-1 text-sm text-slate-500">Today {selected.time}</p>
+              <p className="mt-1 text-sm text-slate-500">{entryTime(selected)}</p>
             </div>
           </div>
           <div className="mt-5 grid gap-6 sm:grid-cols-2">

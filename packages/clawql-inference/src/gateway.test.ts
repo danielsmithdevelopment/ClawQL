@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { seedState } from "../../../scripts/testing/postgres-state/state-store.mjs";
 import { ConfiguredInferenceGateway } from "./gateway.js";
 import { createOpenAiAdapter } from "./plugin/adapters/openai.js";
 
@@ -66,23 +68,23 @@ describe("ConfiguredInferenceGateway", () => {
   });
 
   it("loads the document policy for the request org", async () => {
-    const { mkdir, mkdtemp, writeFile } = await import("node:fs/promises");
+    const { mkdir, mkdtemp } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
     const { runWithMcpRequestContext } = await import("clawql-core");
     const home = await mkdtemp(join(tmpdir(), "clawql-gw-org-"));
     const dir = join(home, "orgs", "org-allow", "Dashboard");
     await mkdir(dir, { recursive: true });
-    await writeFile(
+    await seedState(
       join(dir, "data-policy.json"),
-      JSON.stringify({
+      {
         version: 1,
         documents: "cloud_allowed",
         allowedProviders: ["openai"],
         changedBy: "admin",
         changedAt: "2026-12-24T00:00:00.000Z",
-      }),
-      "utf8"
+      },
+      { CLAWQL_HOME: home }
     );
     const prevHome = process.env.CLAWQL_HOME;
     const prevMt = process.env.CLAWQL_MANAGED_MULTI_TENANT;

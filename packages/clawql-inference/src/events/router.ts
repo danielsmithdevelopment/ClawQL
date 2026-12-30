@@ -13,6 +13,8 @@ import {
   InvalidEventError,
   isMcpEventsEnabledSync,
   parseLastEventIdEffect,
+  servesManyOrgs,
+  tenantFilterAllowsEffect,
   UnauthorizedEventError,
   type DeliverableEvent,
   type EventStreamRecord,
@@ -60,11 +62,20 @@ function principalFromReq(req: VirtualKeyRequest): string {
   return "anonymous";
 }
 
+/** Org of the key that made the request. Never read from a header or the body. */
+function claimsTenantFromReq(req: VirtualKeyRequest): string | undefined {
+  return req.virtualKey?.team?.trim() || undefined;
+}
+
 function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 
-function parseSubscribeBody(body: unknown, principal: string): SubscribeParams | { error: string } {
+function parseSubscribeBody(
+  body: unknown,
+  principal: string,
+  claimsTenant: string | undefined
+): SubscribeParams | { error: string } {
   if (!body || typeof body !== "object") return { error: "JSON body required" };
   const b = body as Record<string, unknown>;
   const name = typeof b.name === "string" ? b.name.trim() : "";
@@ -86,12 +97,14 @@ function parseSubscribeBody(body: unknown, principal: string): SubscribeParams |
     cursor: b.cursor === null ? null : typeof b.cursor === "string" ? b.cursor : undefined,
     ttlMs: b.ttlMs === null ? null : typeof b.ttlMs === "number" ? b.ttlMs : undefined,
     principal,
+    claimsTenant,
   };
 }
 
 function parseUnsubscribeBody(
   body: unknown,
-  principal: string
+  principal: string,
+  claimsTenant: string | undefined
 ): UnsubscribeParams | { error: string } {
   if (!body || typeof body !== "object") return { error: "JSON body required" };
   const b = body as Record<string, unknown>;
@@ -105,6 +118,7 @@ function parseUnsubscribeBody(
     arguments: asRecord(b.arguments),
     delivery: { mode: "webhook", url },
     principal,
+    claimsTenant,
   };
 }
 
@@ -234,7 +248,7 @@ export function createEventsRouter(options: CreateEventsRouterOptions = {}): exp
 
   const handleSubscribe = async (req: VirtualKeyRequest, res: Response) => {
     if (!requireEventsEnabled(env, res)) return;
-    const parsed = parseSubscribeBody(req.body, principalFromReq(req));
+    const parsed = parseSubscribeBody(req.body, principalFromReq(req), claimsTenantFromReq(req));
     if ("error" in parsed) {
       sendOpenAiError(res, 400, parsed.error, "invalid_request_error");
       return;
@@ -308,7 +322,7 @@ export function createEventsRouter(options: CreateEventsRouterOptions = {}): exp
 
   router.post("/events/unsubscribe", async (req: VirtualKeyRequest, res: Response) => {
     if (!requireEventsEnabled(env, res)) return;
-    const parsed = parseUnsubscribeBody(req.body, principalFromReq(req));
+    const parsed = parseUnsubscribeBody(req.body, principalFromReq(req), claimsTenantFromReq(req));
     if ("error" in parsed) {
       sendOpenAiError(res, 400, parsed.error, "invalid_request_error");
       return;
@@ -352,17 +366,28 @@ export function createEventsRouter(options: CreateEventsRouterOptions = {}): exp
     };
     req.on("close", close);
 
+    const claimsTenant = claimsTenantFromReq(req);
+    const oneOrg = !req.virtualKey && !servesManyOrgs(env);
+    const send = (record: EventStreamRecord): void => {
+      if (closed || (name && record.event.name !== name)) return;
+      const { data, tenantId } = record.event;
+      const mayRead =
+        oneOrg || Effect.runSync(tenantFilterAllowsEffect({}, data, claimsTenant, tenantId, env));
+      if (mayRead) res.write(Effect.runSync(formatSseFrameEffect(record)));
+    };
+
     try {
-      const replayed = await replayStream(lastSeq, name);
-      for (const record of replayed) {
-        if (closed) return;
-        res.write(Effect.runSync(formatSseFrameEffect(record)));
-      }
+      // Listen before replaying. An event that arrives in between waits here instead of being lost.
+      let waiting: EventStreamRecord[] | null = [];
       unsubscribeLive = await subscribeStream((record) => {
-        if (closed) return;
-        if (name && record.event.name !== name) return;
-        res.write(Effect.runSync(formatSseFrameEffect(record)));
+        if (waiting) waiting.push(record);
+        else send(record);
       });
+      if (closed) return unsubscribeLive();
+      const replayed = await replayStream(lastSeq, name);
+      const seen = new Set(replayed.map((record) => record.seq));
+      for (const record of [...replayed, ...waiting.filter((r) => !seen.has(r.seq))]) send(record);
+      waiting = null;
     } catch (error) {
       close();
       if (!res.headersSent) mapEventsError(res, error);

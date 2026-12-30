@@ -5,7 +5,12 @@
 
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { type OutboundPaymentHitlApproval, OutboundPolicyError } from "clawql-core";
+import {
+  type OutboundPaymentHitlApproval,
+  OutboundPolicyError,
+  safeSourceFetch,
+  type SafeSourceFetchInit,
+} from "clawql-core";
 import { Effect, Layer } from "effect";
 import { X402Error } from "../../errors/payment-errors.js";
 import { resolveFacilitatorEndpoint } from "../x402-runtime-config-service.js";
@@ -158,6 +163,10 @@ export function runOutboundX402PayBatchEffect(
   return Effect.gen(function* () {
     const env = input.env ?? process.env;
     const fetchImpl = input.fetchImpl ?? fetch;
+    // The resource address comes from the caller. The facilitator's comes from the operator.
+    const fetchResource: typeof fetchImpl =
+      input.fetchImpl ??
+      ((url, init) => safeSourceFetch(url as string | URL, init as SafeSourceFetchInit));
     const method = (input.method ?? "GET").toUpperCase();
     const batchId = randomUUID();
     const startedAt = new Date().toISOString();
@@ -185,7 +194,7 @@ export function runOutboundX402PayBatchEffect(
     innerCallCount += 1;
     const probe = yield* Effect.tryPromise({
       try: () =>
-        fetchImpl(input.resourceUrl, {
+        fetchResource(input.resourceUrl, {
           method,
           headers: input.headers,
           body: method === "GET" || method === "HEAD" ? undefined : input.body,
@@ -422,7 +431,7 @@ export function runOutboundX402PayBatchEffect(
 
     const paid = yield* Effect.tryPromise({
       try: () =>
-        fetchImpl(input.resourceUrl, {
+        fetchResource(input.resourceUrl, {
           method,
           headers: paidHeaders,
           body: method === "GET" || method === "HEAD" ? undefined : input.body,

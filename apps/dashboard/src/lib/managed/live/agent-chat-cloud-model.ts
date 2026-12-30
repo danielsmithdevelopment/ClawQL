@@ -25,6 +25,7 @@ import {
   clearCloudTurnSignalEffect,
   CLOUD_TURN_HEARTBEAT_WRITE_MS,
   readCloudTurnSignalEffect,
+  startCloudTurnSignalEffect,
   touchCloudTurnHeartbeatEffect,
 } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import {
@@ -352,7 +353,7 @@ const readModelCacheEffect = (
   cachePathEffect(orgId, env).pipe(
     Effect.flatMap((path) =>
       Effect.tryPromise({
-        try: () => readJsonObjectFile(path),
+        try: () => readJsonObjectFile(path, env),
         catch: () => null,
       })
     ),
@@ -382,34 +383,38 @@ const writeModelCacheEffect = (input: {
     const now = new Date().toISOString();
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (raw) => {
-          const current =
-            raw && raw.version === 1 && raw.providers && typeof raw.providers === "object"
-              ? (raw as ModelListCache)
-              : ({ version: 1 as const, providers: {} } satisfies ModelListCache);
-          const prior = current.providers[input.providerId];
-          const nextEntry: ModelListCacheEntry = input.failed
-            ? {
-                models: prior?.models ?? [],
-                fetchedAt: prior?.fetchedAt ?? now,
-                failedAt: now,
-                contextTokensByModel: prior?.contextTokensByModel,
-                outputTokensByModel: prior?.outputTokensByModel,
-              }
-            : {
-                models: [...input.models],
-                fetchedAt: now,
-                contextTokensByModel: input.contextTokensByModel,
-                outputTokensByModel: input.outputTokensByModel,
-              };
-          return {
-            version: 1,
-            providers: {
-              ...current.providers,
-              [input.providerId]: nextEntry,
-            },
-          } satisfies ModelListCache;
-        }),
+        updateJsonObject(
+          path,
+          (raw) => {
+            const current =
+              raw && raw.version === 1 && raw.providers && typeof raw.providers === "object"
+                ? (raw as ModelListCache)
+                : ({ version: 1 as const, providers: {} } satisfies ModelListCache);
+            const prior = current.providers[input.providerId];
+            const nextEntry: ModelListCacheEntry = input.failed
+              ? {
+                  models: prior?.models ?? [],
+                  fetchedAt: prior?.fetchedAt ?? now,
+                  failedAt: now,
+                  contextTokensByModel: prior?.contextTokensByModel,
+                  outputTokensByModel: prior?.outputTokensByModel,
+                }
+              : {
+                  models: [...input.models],
+                  fetchedAt: now,
+                  contextTokensByModel: input.contextTokensByModel,
+                  outputTokensByModel: input.outputTokensByModel,
+                };
+            return {
+              version: 1,
+              providers: {
+                ...current.providers,
+                [input.providerId]: nextEntry,
+              },
+            } satisfies ModelListCache;
+          },
+          input.env
+        ),
       catch: () => undefined,
     }).pipe(Effect.orElseSucceed(() => undefined));
   });
@@ -812,12 +817,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       modelId: input.modelId,
       cacheEntry: modelCache.providers[spec.id],
     });
-    yield* clearCloudTurnSignalEffect({
-      orgId: input.orgId,
-      sessionId: session.id,
-      env: input.env,
-    });
-    yield* touchCloudTurnHeartbeatEffect({
+    yield* startCloudTurnSignalEffect({
       orgId: input.orgId,
       sessionId: session.id,
       env: input.env,

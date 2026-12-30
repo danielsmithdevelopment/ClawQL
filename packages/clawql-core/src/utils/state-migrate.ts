@@ -1,12 +1,17 @@
 /**
  * Copy JSON object stores from `$CLAWQL_HOME` files into `clawql_state`.
- * Safe to run twice. Leaves copied allowlisted files as a read-only copy.
- * Only paths on the Postgres allowlist are copied. Every other JSON file stays
- * on disk and writable.
+ * Leaves copied allowlisted files as a read-only copy. Only paths on the
+ * Postgres allowlist are copied. Every other JSON file stays on disk and writable.
+ *
+ * Safe to run again at any time, also after the app has used the database:
+ *  - a read-only file was copied by an earlier run, so its rows are current and
+ *    are left alone, including rows deleted since;
+ *  - deletion records are merged, never replaced, and their files stay writable;
+ *  - a file an earlier version made read-only by mistake becomes writable again.
  */
 
 import { createHash } from "node:crypto";
-import { chmod, readdir, readFile } from "node:fs/promises";
+import { chmod, readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 
 import {
@@ -21,13 +26,16 @@ import {
   canonicalStatePath,
   isDiskOnlySecretStatePath,
   isPostgresAllowlistedStatePath,
+  listPostgresJsonStatePaths,
   orgIdFromStatePath,
   readPostgresJsonObject,
   readPostgresJsonStateRow,
   resolveStateHome,
   stateDatabaseUrl,
+  wasWronglyMigratedToPostgres,
   writePostgresJsonObject,
 } from "./postgres-json-state.js";
+import { importVaultErasureRecordFile, isVaultErasureRecordPath } from "./vault-erasure-records.js";
 
 export type StateMigrateStoreResult = {
   readonly path: string;
@@ -35,12 +43,20 @@ export type StateMigrateStoreResult = {
   readonly count: number;
   readonly hash: string;
   readonly skipped?: string;
+  /** Copied by an earlier run. Postgres has the current data, so nothing was changed. */
+  readonly alreadyMigrated?: true;
 };
 
 export type StateMigrateResult = {
   readonly dryRun: boolean;
   readonly stores: readonly StateMigrateStoreResult[];
+  /** Files that were read-only by mistake and are writable again (or would be, in a dry run). */
+  readonly repaired: readonly string[];
 };
+
+async function isReadOnly(file: string): Promise<boolean> {
+  return ((await stat(file)).mode & 0o222) === 0;
+}
 
 const SKIP_DIR_NAMES = new Set(["agent-workspaces", "node_modules", ".git"]);
 
@@ -319,10 +335,31 @@ export async function migrateJsonStateFromFiles(options?: {
   await walkJsonFiles(home, home, files);
   files.sort();
 
+  // First, so that a conflict further down cannot keep these files locked.
+  const repaired: string[] = [];
+  for (const file of files) {
+    if (!isVaultErasureRecordPath(file) && !wasWronglyMigratedToPostgres(file, home)) continue;
+    if (!(await isReadOnly(file))) continue;
+    if (!dryRun) await chmod(file, 0o600);
+    repaired.push(resolve(file));
+  }
+
+  const migrated = new Set<string>();
+  for (const file of files) {
+    if (isVaultErasureRecordPath(file) || !(await isReadOnly(file))) continue;
+    const isStore =
+      ["org-credits.json", "agent-sessions.json"].includes(basename(file)) ||
+      isPostgresAllowlistedStatePath(file, home);
+    if (isStore) migrated.add(file);
+  }
+  // Read-only files with an empty database mean a new database: copy them again.
+  if (migrated.size > 0 && (await listPostgresJsonStatePaths(env)).length === 0) migrated.clear();
+
   // Pre-flight parse & validate every allowlisted file before writing any row or
   // marking any file read-only so a corrupt file aborts cleanly with zero partial writes.
   if (!dryRun) {
     for (const file of files) {
+      if (migrated.has(file)) continue;
       const name = basename(file);
       if (name === "org-credits.json") {
         await migrateOrgCreditsFile(file, home, env, true);
@@ -342,6 +379,17 @@ export async function migrateJsonStateFromFiles(options?: {
   for (const file of files) {
     const reportPath = resolve(file);
     const name = basename(file);
+    if (migrated.has(file)) {
+      const body = parseStoreObject(file, await readFile(file, "utf8"));
+      stores.push({
+        path: reportPath,
+        orgId: orgIdFromStatePath(file, home),
+        count: countTopLevel(body),
+        hash: hashJsonObject(body),
+        alreadyMigrated: true,
+      });
+      continue;
+    }
     if (name === "org-credits.json") {
       stores.push(await migrateOrgCreditsFile(file, home, env, dryRun));
       continue;
@@ -369,7 +417,9 @@ export async function migrateJsonStateFromFiles(options?: {
     const orgId = orgIdFromStatePath(file, home);
     const key = canonicalStatePath(file, home);
 
-    if (!dryRun) {
+    if (!dryRun && isVaultErasureRecordPath(file)) {
+      await importVaultErasureRecordFile(file, env);
+    } else if (!dryRun) {
       const existing = await readPostgresJsonStateRow(file, env);
       if (existing) {
         const existingHash = hashJsonObject(existing.body);
@@ -397,5 +447,5 @@ export async function migrateJsonStateFromFiles(options?: {
     stores.push({ path: reportPath, orgId, count, hash });
   }
 
-  return { dryRun, stores };
+  return { dryRun, stores, repaired };
 }

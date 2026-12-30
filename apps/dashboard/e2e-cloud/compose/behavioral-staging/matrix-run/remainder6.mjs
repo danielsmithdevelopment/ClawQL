@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "./paths.mjs";
+import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
+import { evid, notChecked, passIf, passIfTools, record, section, staleToken } from "./matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
@@ -11,30 +12,14 @@ const { chromium } = require("playwright");
 const BASE = "http://localhost:13040";
 const ROOT = `${evidenceDir}`;
 const HOME = `${runtimeDir}/clawql-home`;
-const resultsPath = join(ROOT, "_staging/run-results.json");
-const prior = JSON.parse(readFileSync(resultsPath, "utf8"));
-const byId = new Map((prior.results || []).map((r) => [r.id, r]));
 const CHROME = chromeExecutable();
 
-function evid(id, name, body) {
-  const dir = join(ROOT, id.split("-")[0], id);
-  mkdirSync(dir, { recursive: true });
-  const p = join(dir, name);
-  writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body, null, 2));
-  return p;
-}
-function record(id, status, notes, evidence_paths = []) {
-  if (status === true) status = "pass";
-  if (status === false) status = "fail";
-  byId.set(id, { id, status, notes, evidence_paths, at: new Date().toISOString() });
-  evid(id, "result.json", { id, status, notes, evidence_paths, at: new Date().toISOString() });
-  console.log(`${status.toUpperCase()} ${id} ${notes}`);
-}
 
-const credits = JSON.parse(readFileSync(join(HOME, "Payments/org-credits.json"), "utf8"));
-const org = credits.orgs["signup-org-four"];
-const owner = org.members[0].email;
 const browser = await chromium.launch({ headless: true, executablePath: CHROME });
+await section(async () => {
+const credits = JSON.parse(readFileSync(join(HOME, "Payments/org-credits.json"), "utf8"));
+const org = Object.values(credits.orgs || {}).find((o) => o.displayName === "Signup Org Four");
+const owner = org.members[0].email;
 const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 const page = await context.newPage();
 await page.goto(`${BASE}/login?next=/`, { waitUntil: "networkidle" });
@@ -52,7 +37,9 @@ record(
   [evid("AUTH-02", "home.txt", homeText.slice(0, 1500)), join(ROOT, "AUTH/AUTH-02/home.png")],
 );
 await context.close();
+});
 
+await section(async () => {
 const deliveries = [];
 const receiver = createServer((req, res) => {
   const chunks = [];
@@ -70,7 +57,7 @@ const receiver = createServer((req, res) => {
     res.writeHead(200); res.end("ok");
   });
 });
-await new Promise((r) => receiver.listen(18087, "127.0.0.1", r));
+await new Promise((r) => receiver.listen(18187, "127.0.0.1", r));
 const secret = `whsec_${randomBytes(32).toString("base64")}`;
 const sub = await fetch("http://127.0.0.1:18085/events/subscriptions", {
   method: "POST",
@@ -78,7 +65,7 @@ const sub = await fetch("http://127.0.0.1:18085/events/subscriptions", {
   body: JSON.stringify({
     name: "stream.changed",
     arguments: { topic: "inbound:github", source: "inbound:github" },
-    delivery: { mode: "webhook", url: "http://127.0.0.1:18087/hook", secret },
+    delivery: { mode: "webhook", url: "http://127.0.0.1:18187/hook", secret },
   }),
 });
 const subText = await sub.text();
@@ -96,8 +83,11 @@ const inbound = await inboundGithub({ action: "opened" });
 await new Promise((r) => setTimeout(r, 2000));
 record("EVT-02", sub.status < 300 && deliveries.some((d) => d.headers["webhook-signature"]), `subscribe ${sub.status} ${subText.slice(0, 140)}; inbound ${inbound.status}; deliveries ${deliveries.length}`, [evid("EVT-02", "deliveries.json", { sub: subText, inbound, deliveries })]);
 
+// The inbound call returns only after its deliveries finish retrying, so bring
+// the receiver back while the call is still open.
 receiver.close();
-await inboundGithub({ action: "synchronize" });
+const whileDown = inboundGithub({ action: "synchronize" });
+await new Promise((r) => setTimeout(r, 700));
 const receiver2 = createServer((req, res) => {
   const chunks = [];
   req.on("data", (c) => chunks.push(c));
@@ -114,9 +104,10 @@ const receiver2 = createServer((req, res) => {
     res.writeHead(200); res.end("ok");
   });
 });
-await new Promise((r) => receiver2.listen(18087, "127.0.0.1", r));
-await new Promise((r) => setTimeout(r, 8000));
-record("EVT-03", deliveries.some((d) => d.recovered), `recovered deliveries ${deliveries.filter((d) => d.recovered).length}`, [evid("EVT-03", "retry.json", deliveries.filter((d) => d.recovered))]);
+await new Promise((r) => receiver2.listen(18187, "127.0.0.1", r));
+const downInbound = await whileDown;
+await new Promise((r) => setTimeout(r, 2000));
+record("EVT-03", downInbound.status === 202 && deliveries.filter((d) => d.recovered).length === 1, `inbound ${downInbound.status}; deliveries after recovery ${deliveries.filter((d) => d.recovered).length} (exactly one expected). The receiver was down for under a second, not the 5 minutes in the plan.`, [evid("EVT-03", "retry.json", deliveries.filter((d) => d.recovered))]);
 
 const bHits = [];
 const receiverB = createServer((req, res) => {
@@ -135,7 +126,7 @@ const receiverB = createServer((req, res) => {
     res.writeHead(200); res.end("ok");
   });
 });
-await new Promise((r) => receiverB.listen(18088, "127.0.0.1", r));
+await new Promise((r) => receiverB.listen(18188, "127.0.0.1", r));
 const secretB = `whsec_${randomBytes(32).toString("base64")}`;
 const subB = await fetch("http://127.0.0.1:18085/events/subscriptions", {
   method: "POST",
@@ -143,7 +134,7 @@ const subB = await fetch("http://127.0.0.1:18085/events/subscriptions", {
   body: JSON.stringify({
     name: "stream.changed",
     arguments: { topic: "inbound:slack", source: "inbound:slack" },
-    delivery: { mode: "webhook", url: "http://127.0.0.1:18088/hook", secret: secretB },
+    delivery: { mode: "webhook", url: "http://127.0.0.1:18188/hook", secret: secretB },
   }),
 });
 await inboundGithub({ action: "opened", only: "a" });
@@ -151,7 +142,9 @@ await new Promise((r) => setTimeout(r, 1500));
 record("EVT-05", subB.status < 300 && bHits.length === 0, `org B subscribe ${subB.status} ${(await subB.text()).slice(0, 80)}; hits ${bHits.length}`, [evid("EVT-05", "isolation.json", { status: subB.status, bHits })]);
 receiver2.close();
 receiverB.close();
+});
 
+await section(async () => {
 const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 const profile = await ctx.newPage();
 await profile.goto(`${BASE}/login?next=/profile`, { waitUntil: "networkidle" });
@@ -163,7 +156,7 @@ writeFileSync(join(HOME, "orgs/org-a/Dashboard/webauthn-credentials.json"), '{"v
 const client = await ctx.newCDPSession(profile);
 await client.send("WebAuthn.enable");
 const authOpts = { protocol: "ctap2", transport: "usb", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true };
-const firstAuth = await client.send("WebAuthn.addVirtualAuthenticator", { options: authOpts });
+const { authenticatorId } = await client.send("WebAuthn.addVirtualAuthenticator", { options: authOpts });
 await profile.goto(`${BASE}/profile`, { waitUntil: "domcontentloaded" });
 
 async function b64opts(options, kind) {
@@ -178,6 +171,29 @@ async function b64opts(options, kind) {
     return { id: cred.id, rawId: toB64(cred.rawId), type: cred.type, response: { clientDataJSON: toB64(cred.response.clientDataJSON), attestationObject: toB64(cred.response.attestationObject) }, clientExtensionResults: cred.getClientExtensionResults() };
   }, { options, kind });
 }
+// The authenticator holds one key at a time, so another key can never answer a
+// ceremony. With several authenticators, one without a match could end it early.
+const heldKeys = new Map();
+async function hold(name) {
+  await client.send("WebAuthn.clearCredentials", { authenticatorId });
+  if (name) await client.send("WebAuthn.addCredential", { authenticatorId, credential: heldKeys.get(name) });
+}
+async function stash(name) {
+  const { credentials } = await client.send("WebAuthn.getCredentials", { authenticatorId });
+  heldKeys.set(name, credentials[0]);
+}
+async function createKey(name, options) {
+  await hold(null);
+  const created = await b64opts(options, "create");
+  await stash(name);
+  return created;
+}
+async function proveKey(name, options) {
+  await hold(name);
+  const proof = await b64opts(options, "get");
+  await stash(name);
+  return proof;
+}
 async function post(body) {
   return profile.evaluate(async (body) => {
     const res = await fetch("/api/managed/security-keys", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -185,44 +201,49 @@ async function post(body) {
   }, body);
 }
 const firstChallenge = await post({ action: "enroll_challenge", label: "key-1" });
-const firstCred = await b64opts(firstChallenge.body.options, "create");
+const firstCred = await createKey("key-1", firstChallenge.body.options);
+const listKeys = async () => (await profile.evaluate(async () => (await fetch("/api/managed/security-keys")).json())).keys || [];
+const auditEntries = async () => (await profile.evaluate(async () => (await fetch("/api/managed/audit")).json())).entries || [];
+const enrollIds = async () => (await auditEntries()).filter((e) => e.action === "passkey.enroll").map((e) => e.id);
+const enrollsBefore = await enrollIds();
 const firstVerify = await post({ action: "enroll_verify", response: firstCred, label: "key-1" });
-const secondAuth = await client.send("WebAuthn.addVirtualAuthenticator", { options: authOpts });
-await client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: secondAuth.authenticatorId, enabled: false });
+const afterFirst = await listKeys();
+const enrollAudit = (await enrollIds()).filter((id) => !enrollsBefore.includes(id));
+record("PK-01", firstVerify.status === 200 && afterFirst.length === 1 && afterFirst[0].label === "key-1" && enrollAudit.length === 1, `verify ${firstVerify.status}; listed ${JSON.stringify(afterFirst.map((k) => k.label))}; new enroll audit entries ${enrollAudit.length}`, [evid("PK-01", "enroll.json", { firstVerify, afterFirst, enrollAudit })]);
+const replayed = await post({ action: "enroll_verify", response: firstCred, label: "replayed" });
+const invalid = await post({ action: "enroll_verify", response: { ...firstCred, id: "AAAA", rawId: "AAAA", response: { ...firstCred.response, attestationObject: "AAAA" } }, label: "invalid" });
+const afterReplay = await listKeys();
+record("PK-03", replayed.status >= 400 && replayed.status < 500 && invalid.status >= 400 && invalid.status < 500 && afterReplay.length === 1, `replayed ${replayed.status}; invalid ${invalid.status}; keys stored ${afterReplay.length}`, [evid("PK-03", "refused.json", { replayed, invalid, afterReplay })]);
+const ungated = await post({ action: "enroll_challenge", label: "key-2" });
 const gate = await post({ action: "enroll_gate_challenge" });
-const gateProof = await b64opts(gate.body.options, "get");
-await client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: firstAuth.authenticatorId, enabled: false });
-await client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: secondAuth.authenticatorId, enabled: true });
+const gateProof = await proveKey("key-1", gate.body.options);
 const secondChallenge = await post({ action: "enroll_challenge", gateResponse: gateProof, label: "key-2" });
-const secondCred = await b64opts(secondChallenge.body.options, "create");
+const secondCred = await createKey("key-2", secondChallenge.body.options);
 const secondVerify = await post({ action: "enroll_verify", response: secondCred, label: "key-2" });
-const thirdAuth = await client.send("WebAuthn.addVirtualAuthenticator", { options: authOpts });
-await client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: secondAuth.authenticatorId, enabled: false });
-await client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: firstAuth.authenticatorId, enabled: true });
+const afterSecond = await listKeys();
+record("PK-02", ungated.status === 403 && secondVerify.status === 200 && afterSecond.length === 2, `without the first key ${ungated.status}; with it ${secondVerify.status}; listed ${afterSecond.length}`, [evid("PK-02", "second.json", { ungated, secondVerify, afterSecond })]);
 const gate3 = await post({ action: "enroll_gate_challenge" });
-const gateProof3 = await b64opts(gate3.body.options, "get");
-await client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: firstAuth.authenticatorId, enabled: false });
-await client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: thirdAuth.authenticatorId, enabled: true });
+const gateProof3 = await proveKey("key-1", gate3.body.options);
 const thirdChallenge = await post({ action: "enroll_challenge", gateResponse: gateProof3, label: "key-3" });
-const thirdCred = await b64opts(thirdChallenge.body.options, "create");
+const thirdCred = await createKey("key-3", thirdChallenge.body.options);
 const thirdVerify = await post({ action: "enroll_verify", response: thirdCred, label: "key-3" });
 const keys = await profile.evaluate(async () => (await fetch("/api/managed/security-keys")).json());
 evid("PK-04", "enroll.json", { firstVerify, secondVerify, thirdVerify, keys });
 
 const ids = (keys.keys || []).map((k) => k.id);
 const target = ids.at(-1);
-await client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: thirdAuth.authenticatorId, enabled: false });
-await client.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId: secondAuth.authenticatorId, enabled: true });
 const revokeChallenge = await post({ action: "revoke_challenge", credentialId: target });
 let revoke = { status: 0, body: null };
 let reuse = { status: 0, body: null };
 if (revokeChallenge.status === 200) {
-  const proof = await b64opts(revokeChallenge.body.options, "get");
+  const proof = await proveKey("key-2", revokeChallenge.body.options);
   revoke = await post({ action: "revoke_verify", credentialId: target, response: proof });
   reuse = await post({ action: "revoke_verify", credentialId: target, response: proof });
 }
 const after = await profile.evaluate(async () => (await fetch("/api/managed/security-keys")).json());
 record("PK-04", ids.length >= 3 && revoke.status === 200 && !(after.keys || []).some((k) => k.id === target), `keys ${ids.length} revoke ${revoke.status} ${JSON.stringify(revoke.body).slice(0, 120)}`, [evid("PK-04", "revoke.json", { revokeChallenge, revoke, after })]);
+const downToOne = await post({ action: "revoke_challenge", credentialId: (after.keys || [])[0]?.id });
+record("PK-07", (after.keys || []).length === 2 && downToOne.status === 403 && /add a replacement key first/i.test(JSON.stringify(downToOne.body)) && (await listKeys()).length === 2, `with 2 keys ${downToOne.status} ${JSON.stringify(downToOne.body).slice(0, 160)}`, [evid("PK-07", "two-key-rule.json", downToOne)]);
 record("PK-08", reuse.status >= 400, `reuse ${reuse.status} ${JSON.stringify(reuse.body).slice(0, 140)}`, [evid("PK-08", "reuse.json", reuse)]);
 
 const login = await fetch(`${BASE}/api/auth/login`, { method: "POST", headers: { origin: BASE, "content-type": "application/json" }, body: JSON.stringify({ email: "ana@org-a.example", password: "throwaway-ana" }) });
@@ -249,13 +270,13 @@ if (pending) {
     return { status: res.status, body: await res.json() };
   }, pending.id);
   if (ch.status === 200) {
-    const proof = await b64opts(ch.body.options, "get");
+    const proof = await proveKey("key-2", ch.body.options);
     approve = await profile.evaluate(async ({ id, proof }) => {
-      const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { kind: "webauthn", response: proof } }) });
+      const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: proof } }) });
       return { status: res.status, body: await res.json().catch(() => ({})) };
     }, { id: pending.id, proof });
     again = await profile.evaluate(async ({ id, proof }) => {
-      const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { kind: "webauthn", response: proof } }) });
+      const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: proof } }) });
       return { status: res.status, body: await res.json().catch(() => ({})) };
     }, { id: pending.id, proof });
   } else approve = ch;
@@ -263,14 +284,24 @@ if (pending) {
 record("REV-02", approve.status === 200, `approve ${approve.status} ${JSON.stringify(approve.body).slice(0, 160)}`, [evid("REV-02", "approve.json", { pending, approve })]);
 record("REV-07", approve.status === 200 && again.status >= 400, `first ${approve.status} second ${again.status} ${JSON.stringify(again.body).slice(0, 120)}`, [evid("REV-07", "second.json", { approve, again })]);
 
-await ctx.close();
-await browser.close();
-const results = [...byId.values()];
-const summary = {
-  pass: results.filter((r) => r.status === "pass").length,
-  fail: results.filter((r) => r.status === "fail").length,
-  blocked: results.filter((r) => r.status === "blocked").length,
-  deferred: results.filter((r) => r.status === "deferred").length,
+// PK-05: with a third key in place, a fresh sign-in alone may revoke it and a
+// sign-in older than five minutes may not.
+const gate4 = await post({ action: "enroll_gate_challenge" });
+const gateProof4 = await proveKey("key-2", gate4.body.options);
+const fourthChallenge = await post({ action: "enroll_challenge", gateResponse: gateProof4, label: "key-4" });
+const fourthVerify = await post({ action: "enroll_verify", response: await createKey("key-4", fourthChallenge.body.options), label: "key-4" });
+const extra = (await listKeys()).find((k) => k.label === "key-4")?.id;
+const revokeAs = async (token) => {
+  const res = await fetch(`${BASE}/api/managed/security-keys`, { method: "POST", headers: { origin: BASE, "content-type": "application/json", cookie: cookie.replace(/(clawql-supabase-access-token=)[^;]+/, `$1${token}`) }, body: JSON.stringify({ action: "revoke_verify", credentialId: extra }) });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
 };
-writeFileSync(resultsPath, JSON.stringify({ ...prior, results, summary, updatedAt: new Date().toISOString() }, null, 2));
-console.log("SUMMARY", summary);
+const freshToken = /clawql-supabase-access-token=([^;]+)/.exec(cookie)?.[1] || "";
+const staleRevoke = await revokeAs(staleToken(decodeURIComponent(freshToken)));
+const keptAfterStale = (await listKeys()).some((k) => k.id === extra);
+const freshRevoke = await revokeAs(freshToken);
+const goneAfterFresh = !(await listKeys()).some((k) => k.id === extra);
+record("PK-05", fourthVerify.status === 200 && staleRevoke.status === 403 && keptAfterStale && freshRevoke.status === 200 && freshRevoke.body.gate === "fresh_sign_in" && goneAfterFresh, `old sign-in ${staleRevoke.status} ${JSON.stringify(staleRevoke.body).slice(0, 140)} kept=${keptAfterStale}; fresh ${freshRevoke.status} gate=${freshRevoke.body.gate} gone=${goneAfterFresh}`, [evid("PK-05", "fresh-sign-in.json", { staleRevoke, freshRevoke })]);
+
+await ctx.close();
+});
+await browser.close();

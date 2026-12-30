@@ -12,6 +12,7 @@ import {
 } from "@/lib/managed/live/hosted-execution-guard";
 import { normalizeRepositoryInput } from "@/lib/managed/live/agent-chat-provision";
 import { sendAgentChatTurnEffect } from "@/lib/managed/live/agent-chat-turn";
+import { RunnerStoreError } from "@/lib/managed/live/runners";
 import { peekBrowserLocalCompleteOrNullEffect } from "@/lib/managed/live/agent-chat-browser-local";
 
 import { authorizeActionSession } from "./session-auth";
@@ -67,6 +68,9 @@ export async function handleSendAgentChatTurn(ctx: AgentChatActionContext): Prom
       return NextResponse.json(hostedExecutionBlockedBody(), { status: 409 });
     }
     const message = effectExitFailureMessage(exit, "Could not send message");
+    if (first instanceof RunnerStoreError && first.reason === "unavailable") {
+      return NextResponse.json({ error: message }, { status: 503 });
+    }
     if (
       isAgentChatSessionForbiddenError(first) ||
       /Only the owner can run coding agents/.test(message)

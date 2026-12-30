@@ -1,7 +1,15 @@
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 
+import { updateJsonObject } from "clawql-core";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  agentSessionPath,
+  damageState,
+  readStateText,
+  stateRevision,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { GET as pollCommands } from "@/app/api/runner/v1/commands/route";
 import { POST as postEvents } from "@/app/api/runner/v1/events/route";
@@ -23,11 +31,7 @@ import {
   resetAgentChatPartialsForTests,
 } from "@/lib/managed/live/runner-channel-partials";
 import { resolveManagedStorePathEffect } from "@/lib/managed/org-home";
-import {
-  canonicalStatePath,
-  queryStateAsRoleForTests,
-  resetStatePostgresPoolForTests,
-} from "../../../../../../packages/clawql-core/src/utils/postgres-json-state";
+import { resetStatePostgresPoolForTests } from "../../../../../../packages/clawql-core/src/utils/postgres-json-state";
 import { resetManagedRateLimitBucketsForTests } from "@/lib/managed/rate-limit";
 import { GET as readThread } from "@/app/api/managed/agent-chat/route";
 import {
@@ -39,9 +43,11 @@ import {
 } from "@/lib/managed/live/agent-session-journal";
 import {
   consumePairingCodeEffect,
+  getRunnerRecordEffect,
   issuePairingCodeEffect,
   revokeRunnerEffect,
 } from "@/lib/managed/live/runners";
+import type { RunnerRecord } from "@/lib/managed/live/runner-types";
 import { removeManagedTeamMemberEffect } from "@/lib/managed/live/team";
 import type { ManagedSession } from "@/lib/managed/session";
 import {
@@ -396,8 +402,9 @@ describe("T08 runner channel", () => {
     const paired = await pair(ORG_A, "user-a");
     const session = await thread(ORG_A, "user-a", paired.runnerId);
     const journal = await Effect.runPromise(resolveAgentSessionJournalPathEffect({ orgId: ORG_A }));
-    const before = await readFile(journal, "utf8");
-    const beforeStat = await stat(journal);
+    const stored = agentSessionPath(journal, session.id);
+    const before = await readStateText(stored);
+    const beforeRevision = await stateRevision(stored);
     for (let seq = 1; seq <= 500; seq += 1) {
       const res = await postEvents(
         runnerRequest(paired.token, "/api/runner/v1/events", {
@@ -415,10 +422,8 @@ describe("T08 runner channel", () => {
       );
       expect(res.status).toBe(200);
     }
-    const after = await readFile(journal, "utf8");
-    const afterStat = await stat(journal);
-    expect(after).toBe(before);
-    expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs);
+    expect(await readStateText(stored)).toBe(before);
+    expect(await stateRevision(stored)).toBe(beforeRevision);
   }, 60_000);
 
   it("closes the stream after the member is removed", async () => {
@@ -616,25 +621,42 @@ describe("T08 runner channel", () => {
         segments: ["Dashboard", "runner-channel", paired.runnerId, "commands.json"],
       })
     );
-    const commandWrites = async (): Promise<string> => {
-      if (!process.env.CLAWQL_STATE_DATABASE_URL) {
-        return String((await stat(commandsPath)).mtimeMs);
-      }
-      const row = await queryStateAsRoleForTests({
-        role: "system",
-        sql: "SELECT version FROM clawql_state WHERE home = $1 AND path = $2",
-        params: [process.env.CLAWQL_HOME, canonicalStatePath(commandsPath)],
-      });
-      return String((row.rows[0] as { version: string } | undefined)?.version ?? "");
-    };
-    const before = await commandWrites();
+    const before = await stateRevision(commandsPath);
     await new Promise((resolve) => setTimeout(resolve, 20));
     const idle = await Effect.runPromise(
       waitForRunnerCommandsEffect({ token: paired.token, ack: 2, waitMs: 25_000 })
     );
     expect(idle).toEqual([]);
-    expect(await commandWrites()).toBe(before);
+    expect(await stateRevision(commandsPath)).toBe(before);
   }, 40_000);
+
+  it("does not mark a computer as seen when it stopped during the poll", async () => {
+    const paired = await pair(ORG_A, "user-a");
+    const session = await thread(ORG_A, "user-a", paired.runnerId);
+    await queueStart(ORG_A, paired.runnerId, session.id);
+    const runnersPath = await Effect.runPromise(
+      resolveManagedStorePathEffect({ orgId: ORG_A, segments: ["Dashboard", "runners.json"] })
+    );
+    const oldSeen = new Date(Date.now() - 40_000).toISOString();
+    await updateJsonObject(runnersPath, (current) => ({
+      ...current,
+      runners: (current?.runners as RunnerRecord[]).map((row) => ({ ...row, lastSeenAt: oldSeen })),
+    }));
+    const lastSeen = async () =>
+      (await Effect.runPromise(getRunnerRecordEffect({ orgId: ORG_A, runnerId: paired.runnerId })))
+        ?.lastSeenAt;
+
+    const stopped = new AbortController();
+    setTimeout(() => stopped.abort(), 50);
+    const poll = { token: paired.token, ack: 2, waitMs: 400 };
+    await Effect.runPromise(waitForRunnerCommandsEffect({ ...poll, signal: stopped.signal }));
+    expect(await lastSeen()).toBe(oldSeen);
+
+    await Effect.runPromise(
+      waitForRunnerCommandsEffect({ ...poll, signal: new AbortController().signal })
+    );
+    expect(await lastSeen()).not.toBe(oldSeen);
+  });
 
   it("does not repeat an event after a crash before the cursor is saved", async () => {
     const paired = await pair(ORG_A, "user-a");
@@ -786,7 +808,7 @@ describe("T08 runner channel", () => {
     const paired = await pair(ORG_A, "user-a");
     const session = await thread(ORG_A, "user-a", paired.runnerId);
     const journal = await Effect.runPromise(resolveAgentSessionJournalPathEffect({ orgId: ORG_A }));
-    await writeFile(journal, "{", "utf8");
+    await damageState(agentSessionPath(journal, session.id));
     const res = await postEvents(
       runnerRequest(paired.token, "/api/runner/v1/events", {
         method: "POST",
@@ -815,17 +837,7 @@ describe("T08 runner channel", () => {
         segments: ["Dashboard", "runner-channel", paired.runnerId, "commands.json"],
       })
     );
-    if (process.env.CLAWQL_STATE_DATABASE_URL) {
-      const updated = await queryStateAsRoleForTests({
-        role: "tenant",
-        orgId: ORG_A,
-        sql: "UPDATE clawql_state SET body = '[]'::jsonb WHERE path = $1",
-        params: [`orgs/${ORG_A}/Dashboard/runner-channel/${paired.runnerId}/commands.json`],
-      });
-      expect(updated.rowCount).toBe(1);
-    } else {
-      await writeFile(commands, "{", "utf8");
-    }
+    await damageState(commands);
     const res = await pollCommands(runnerRequest(paired.token, "/api/runner/v1/commands"));
     expect(res.status).toBe(503);
   });

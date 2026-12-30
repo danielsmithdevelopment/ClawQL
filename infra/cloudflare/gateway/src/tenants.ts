@@ -43,6 +43,16 @@ CREATE TABLE IF NOT EXISTS demo_sessions (
   created_at TEXT NOT NULL,
   expires_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS stripe_deliveries (
+  delivery_key TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL,
+  event_type TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempts INTEGER NOT NULL,
+  lease_until INTEGER NOT NULL,
+  last_error TEXT,
+  updated_at TEXT NOT NULL
+);
 `;
 
 let schemaReady = false;

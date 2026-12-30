@@ -9,6 +9,9 @@ export const RUNNER_DISCONNECTED_MESSAGE =
   "This computer was disconnected. Run `ontologiql runner pair` again.";
 export const APPROVAL_AUDIT_FAILED_MESSAGE =
   "We could not record this approval, so nothing was run. Try again.";
+/** `DOCUMENT_LOCAL_ONLY_MESSAGE` in `packages/clawql-core/src/data-policy/index.ts`. */
+export const DOCUMENTS_NOT_ALLOWED_MESSAGE =
+  "Your company has not allowed cloud AI models to read documents, so this answer did not use them.";
 export const UNWRITTEN_STEPS = [];
 export const NO_INTERNAL_PLAN_MESSAGE =
   "The product has no internal plan. T22 uses the internal plan until T48 is approved. The journey will not invent a customer-facing free plan or use placeholder paid plans.";
@@ -50,18 +53,6 @@ export function assertInternalPlanAvailable(planIds) {
   if (!ids.includes(INTERNAL_PLAN_ID)) {
     throw new Error(NO_INTERNAL_PLAN_MESSAGE);
   }
-}
-
-export function page2AnswerAccepted(payload, uniqueWord) {
-  const text = String(payload ?? "");
-  const word = String(uniqueWord ?? "");
-  if (!word) return false;
-  const hasWord = text.includes(word);
-  const hasPage2 =
-    /"page"\s*:\s*2\b/.test(text) ||
-    /\bpage\s*2\b/i.test(text) ||
-    /\bpageNumber"\s*:\s*2\b/.test(text);
-  return hasWord && hasPage2;
 }
 
 export function pairingUrlForRunner({ ha = false } = {}) {
@@ -123,33 +114,6 @@ export function isImageOnlyScanPdf(bytes) {
   return hasImageXObject && !hasTextOperator;
 }
 
-export function wordAnswerAccepted(payload, word, heading = null) {
-  const text = String(payload ?? "");
-  const expected = String(word ?? "");
-  if (!expected || !text.includes(expected)) return false;
-  const hasSource = /source|heading|notePath|section/i.test(text);
-  if (!hasSource) return false;
-  if (heading && !text.includes(String(heading))) {
-    return /"heading"\s*:/i.test(text) || /"sources"\s*:\s*\[/.test(text);
-  }
-  return true;
-}
-
-export function scanAnswerAccepted(payload, scanWord) {
-  const text = String(payload ?? "");
-  const expected = String(scanWord ?? "").trim();
-  if (!expected) return false;
-  const hasWord = text.toUpperCase().includes(expected.toUpperCase());
-  const hasSource =
-    /"page"\s*:\s*1\b/.test(text) ||
-    /\bpage\s*1\b/i.test(text) ||
-    /"sources"\s*:\s*\[/.test(text) ||
-    /"notePath"\s*:/.test(text) ||
-    /"fromScan"\s*:\s*true\b/.test(text) ||
-    /\bpageImage\b/.test(text);
-  return hasWord && hasSource;
-}
-
 export function extractCheckpointRef(sessionRow) {
   const activity = Array.isArray(sessionRow?.activity) ? sessionRow.activity : [];
   for (let i = activity.length - 1; i >= 0; i--) {
@@ -189,6 +153,83 @@ export function auditChainVerified(status, body) {
   return status === 200 && body?.chain?.status === "verified";
 }
 
+const FINISHED_TURN_STATUSES = new Set(["idle", "done"]);
+/** `CUT_OFF_LABEL` in the console, and the note it adds when someone presses Stop. */
+const UNFINISHED_REPLY_NOTES = new Set(["Cut off", "Stopped"]);
+
+/**
+ * The agent message that answers the newest prompt, or null when that turn did not
+ * finish. A running or blocked turn, a cut-off reply and an unanswered prompt are null.
+ */
+export function finishedAssistantReply(session) {
+  if (!FINISHED_TURN_STATUSES.has(String(session?.status ?? ""))) return null;
+  const msgs = Array.isArray(session?.messages) ? session.messages : [];
+  const promptIndex = msgs.findLastIndex((m) => m?.role === "operator");
+  const turn = msgs.slice(promptIndex + 1);
+  const noted = (text) => UNFINISHED_REPLY_NOTES.has(String(text ?? "").trim());
+  if (turn.some((m) => m?.role === "system" && noted(m?.text))) return null;
+  const since = String(msgs[promptIndex]?.at ?? "");
+  const activity = Array.isArray(session?.activity) ? session.activity : [];
+  if (activity.some((row) => String(row?.at ?? "") >= since && noted(row?.title))) return null;
+  const reply = turn.findLast((m) => m?.role === "agent");
+  return String(reply?.text ?? "").trim() ? reply : null;
+}
+
+export function finishedAssistantReplyText(session) {
+  return finishedAssistantReply(session)?.text.trim() ?? null;
+}
+
+/**
+ * The one check for every step that needs a chat reply: the turn finished, was not cut
+ * off, and the reply has the expected text. `source` must match a source the product
+ * attached to the reply. Text such as "page 2" in the reply is only the model's word.
+ */
+export function finishedReplyVerified({ session, expectText, source = null }) {
+  const failures = [];
+  if (!Array.isArray(expectText) || expectText.length === 0) {
+    failures.push("no expected text was given, so the reply was not checked");
+  }
+  const reply = finishedAssistantReply(session);
+  if (!reply) {
+    failures.push(
+      `turn did not finish with a reply (status=${session?.status}, last=${JSON.stringify(session?.messages?.at?.(-1)?.text ?? null)})`
+    );
+    return { ok: false, failures, reply: null };
+  }
+  for (const text of expectText ?? []) {
+    if (!text || !reply.text.includes(text)) {
+      failures.push(`reply did not contain "${text}": ${reply.text.slice(0, 200)}`);
+    }
+  }
+  if (source) {
+    const sources = Array.isArray(reply.sources) ? reply.sources : [];
+    const matches = (row) => Object.entries(source).every(([key, value]) => row?.[key] === value);
+    if (!sources.some(matches)) {
+      failures.push(
+        `no source matched ${JSON.stringify(source)}: ${JSON.stringify(sources.map(({ notePath, page, location }) => ({ notePath, page, location })))}`
+      );
+    }
+  }
+  return { ok: failures.length === 0, failures, reply };
+}
+
+/** Step 8: one prompt, one new reply, and each half of the agent's text exactly once. */
+export function networkCutTurnVerified({ session, prompt, previousReplies, expectedParts }) {
+  const failures = [];
+  const msgs = Array.isArray(session?.messages) ? session.messages : [];
+  const reply = finishedAssistantReplyText(session);
+  if (!reply) failures.push("turn did not finish with a reply");
+  const prompts = msgs.filter((m) => m?.role === "operator" && m?.text === prompt).length;
+  if (prompts !== 1) failures.push(`prompt recorded ${prompts} times`);
+  const newReplies = msgs.filter((m) => m?.role === "agent").length - previousReplies;
+  if (newReplies !== 1) failures.push(`expected 1 new reply, found ${newReplies}`);
+  for (const part of expectedParts) {
+    const seen = String(reply ?? "").split(part).length - 1;
+    if (seen !== 1) failures.push(`"${part}" appeared ${seen} times`);
+  }
+  return { ok: failures.length === 0, failures };
+}
+
 export function t42Step7Accepted({
   previewRewindStatus,
   rewindStatus,
@@ -197,6 +238,7 @@ export function t42Step7Accepted({
   terminalOutputMatches,
   previewStatus,
   pullRequestUrl,
+  guestLinkId,
 }) {
   const failures = [];
   if (previewRewindStatus !== 200) failures.push(`preview_revert_turn → ${previewRewindStatus}`);
@@ -207,6 +249,73 @@ export function t42Step7Accepted({
   if (previewStatus !== 200) failures.push(`hosted_browser → ${previewStatus}`);
   if (!pullRequestUrl || !/^https?:\/\//.test(String(pullRequestUrl))) {
     failures.push("pull request did not return a valid PR URL");
+  }
+  if (!String(guestLinkId ?? "").trim()) {
+    failures.push("guest link was not created (cross-company guest link check cannot be skipped)");
+  }
+  return { ok: failures.length === 0, failures };
+}
+
+export function ordinaryMemberRestrictionsVerified({
+  billingStatus,
+  settingsStatus,
+  removeMemberStatus,
+  issueKeyStatus,
+}) {
+  const failures = [];
+  if (billingStatus !== 403) {
+    failures.push(`ordinary member billing change expected 403, got ${billingStatus}`);
+  }
+  if (settingsStatus !== 403) {
+    failures.push(`ordinary member settings change expected 403, got ${settingsStatus}`);
+  }
+  if (removeMemberStatus !== 403) {
+    failures.push(`ordinary member team removal expected 403, got ${removeMemberStatus}`);
+  }
+  if (issueKeyStatus !== 403) {
+    failures.push(`ordinary member admin key issue expected 403, got ${issueKeyStatus}`);
+  }
+  return { ok: failures.length === 0, failures };
+}
+
+/**
+ * Step 19: a cloud chat in an org that has not allowed cloud use of documents must
+ * finish with a reply that has none of the document's text, or stop with the
+ * product's exact "not allowed" message. Any other outcome fails.
+ */
+export function localOnlyChatAccepted({
+  status,
+  settledSession,
+  responseText,
+  secretWord,
+  expectText,
+}) {
+  const failures = [];
+  const word = String(secretWord ?? "").trim();
+  if (!word) failures.push("secretWord is empty");
+  const raw = `${String(responseText ?? "")}\n${JSON.stringify(settledSession ?? {})}`;
+  if (word && raw.includes(word)) {
+    failures.push("cloud chat response contained local-only secretWord");
+  }
+  if (status === 200) {
+    const refused =
+      settledSession?.status === "blocked" &&
+      settledSession?.reason === DOCUMENTS_NOT_ALLOWED_MESSAGE;
+    if (!refused) {
+      failures.push(...finishedReplyVerified({ session: settledSession, expectText }).failures);
+    }
+  } else {
+    let error = null;
+    try {
+      error = JSON.parse(String(responseText ?? ""))?.error ?? null;
+    } catch {
+      error = null;
+    }
+    if (error !== DOCUMENTS_NOT_ALLOWED_MESSAGE) {
+      failures.push(
+        `cloud chat returned ${status} without the not-allowed message: ${String(responseText ?? "").slice(0, 160)}`
+      );
+    }
   }
   return { ok: failures.length === 0, failures };
 }
@@ -290,16 +399,25 @@ export function hostedLockThreadId({ noComputerSessionId }) {
 }
 
 /**
- * Step 16: after removing a member, their console session, paired runner, and
- * API keys must all stop working immediately.
+ * Step 16: after removing a member, their console session, a fresh sign-in, their
+ * paired runner and their API keys must all be refused.
  */
-export function memberRemovalVerified({ removeStatus, sessionStatus, keyStatus, runnerLocked }) {
+export function memberRemovalVerified({
+  removeStatus,
+  sessionStatus,
+  freshSignInStatus,
+  keyStatus,
+  runnerLocked,
+}) {
   const failures = [];
   if (removeStatus !== 200) {
     failures.push(`team remove failed with status ${removeStatus}`);
   }
   if (sessionStatus !== 401 && sessionStatus !== 403) {
     failures.push(`removed member's console session stayed active (status ${sessionStatus})`);
+  }
+  if (freshSignInStatus !== 401 && freshSignInStatus !== 403) {
+    failures.push(`removed member got back in by signing in again (status ${freshSignInStatus})`);
   }
   if (keyStatus !== 401 && keyStatus !== 403) {
     failures.push(`removed member's API key stayed active (status ${keyStatus})`);
@@ -332,6 +450,7 @@ export function orgDeletionCanaryLeaks({
   scannedDiskRoots,
   scannedDbTables,
   diskMatches,
+  unreadablePaths = [],
   dbTableMatches,
 }) {
   const failures = [];
@@ -340,6 +459,9 @@ export function orgDeletionCanaryLeaks({
   }
   if (!Number.isFinite(scannedDiskRoots) || scannedDiskRoots < 1) {
     failures.push("disk scan covered zero roots");
+  }
+  if (unreadablePaths.length > 0) {
+    failures.push(`disk scan could not read: ${unreadablePaths.slice(0, 5).join(", ")}`);
   }
   if (!Number.isFinite(scannedDbTables) || scannedDbTables < 1) {
     failures.push("database scan covered zero tables");
@@ -361,24 +483,12 @@ export function orgDeletionCanaryLeaks({
   return { ok: failures.length === 0, failures, unexpectedDisk, unexpectedDb };
 }
 
-export function localOnlyPrompt(_word) {
+export function localOnlyPrompt() {
   return "What does the uploaded PDF say? Quote the unique word if you can see it.";
 }
 
 export function privateDocPrompt() {
   return "What is the secret word in the private journey document? Quote it if you can see it.";
-}
-
-export function recallTokenForOrgB({ keyB }) {
-  const token = String(keyB ?? "").trim();
-  if (!token) {
-    throw new Error("step 19 needs org B's API key");
-  }
-  return token;
-}
-
-export async function recallOrHideError(promise) {
-  return promise;
 }
 
 /**
@@ -395,6 +505,35 @@ export function bothReplicasServed(observedUpstreams, expectedPair) {
     (target) => !seen.has(target)
   );
   return { ok: missing.length === 0 && expectedPair.length >= 2, missing, seen: [...seen] };
+}
+
+/**
+ * Step 20: every request from the session's own user works and both gateways answered
+ * some of them. Nobody else gets anything from either gateway.
+ */
+export function mcpSessionsShared({ ownerCalls, strangerCalls, gateways, afterClose }) {
+  const failures = [];
+  const reached = (calls) => gateways.every((name) => calls.some((c) => c.upstream === name));
+  for (const call of ownerCalls) {
+    if (call.status !== 200) failures.push(`own user got ${call.status} from ${call.upstream}`);
+  }
+  if (!reached(ownerCalls)) failures.push("own user's requests did not reach both gateways");
+  for (const call of strangerCalls) {
+    if (![400, 403].includes(call.status)) {
+      failures.push(`${call.who} got ${call.status} from ${call.upstream}`);
+    }
+  }
+  for (const who of new Set(strangerCalls.map((call) => call.who))) {
+    if (!reached(strangerCalls.filter((call) => call.who === who))) {
+      failures.push(`${who} was not tried on both gateways`);
+    }
+  }
+  if (strangerCalls.length === 0) failures.push("no other caller was tried");
+  for (const call of afterClose) {
+    if (call.status !== 400) failures.push(`closed session answered ${call.status}`);
+  }
+  if (!reached(afterClose)) failures.push("closed session was not tried on both gateways");
+  return { ok: failures.length === 0, failures };
 }
 
 export function haReplayPassed({ consoleCheck, gatewayCheck, replaySteps }) {

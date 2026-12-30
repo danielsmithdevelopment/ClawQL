@@ -9,6 +9,11 @@ import { unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  readAuditLogText,
+  rewriteAuditLog,
+} from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
+import {
   appendManagedAuditChainEntryEffect,
   loadManagedAuditChainRecordsEffect,
   resetOrgAuditKeyCacheForTests,
@@ -300,7 +305,6 @@ describe("GET /org/audit/export wire", () => {
   });
 
   it("reports 'Could not be decrypted' and decryptionFailureCount when Vault key exists but an entry is corrupt", async () => {
-    const { readFileSync, writeFileSync } = await import("node:fs");
     const { resolveManagedAuditChainPathEffect } = await import("@/lib/managed/live/audit-chain");
     const token = mintAccessTokenJwt({
       sub: "user-audit-corrupt",
@@ -322,14 +326,14 @@ describe("GET /org/audit/export wire", () => {
     );
 
     const chainPath = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId: ORG }));
-    const lines = readFileSync(chainPath, "utf8").trim().split("\n");
+    const lines = (await readAuditLogText({ path: chainPath, orgId: ORG })).trim().split("\n");
     const rec = JSON.parse(lines.at(-1)!) as Record<string, unknown>;
     rec.encryptedDetails = {
       ...(rec.encryptedDetails as Record<string, unknown>),
       ciphertext: "YmFkX2NpcGhlcnRleHQ=",
     };
     lines[lines.length - 1] = JSON.stringify(rec);
-    writeFileSync(chainPath, `${lines.join("\n")}\n`, "utf8");
+    await rewriteAuditLog({ path: chainPath, orgId: ORG }, `${lines.join("\n")}\n`);
 
     const { GET } = await import("./route");
     const res = await GET(

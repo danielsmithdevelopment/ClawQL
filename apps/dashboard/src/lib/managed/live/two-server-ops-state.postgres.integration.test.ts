@@ -575,6 +575,13 @@ describe.skipIf(!dbUrl)(
           }),
         ]);
         expect(rlRowsBeforePrune.rows.length).toBeGreaterThanOrEqual(12);
+        // Console and webhook rows: no IP address or user id is stored in readable form.
+        const scopes = rlRowsBeforePrune.rows.map((r) => String(r.scope));
+        expect(scopes).toContain("webhook");
+        expect(scopes.some((scope) => scope.startsWith("console:"))).toBe(true);
+        for (const row of rlRowsBeforePrune.rows) {
+          expect(String(row.bucket_key)).toMatch(/^hmac_v1:[0-9a-f]{64}$/);
+        }
         expect(legacyJsonRows.rows).toEqual([]);
 
         const prunedCount = await serverA.call<number>({

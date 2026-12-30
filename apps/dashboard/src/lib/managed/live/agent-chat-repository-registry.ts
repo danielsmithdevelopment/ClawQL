@@ -346,13 +346,16 @@ export const addAgentChatRegisteredRepositoryEffect = (input: {
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
     if (outcome.created) {
-      yield* appendManagedAuditRuntimeEffect({
-        orgId: input.orgId,
-        actor: input.actor,
-        action: "agent_chat.repository.add",
-        outcome: `Registered ${outcome.repo.fullName}`,
-        tone: "ok",
-      }).pipe(Effect.ignore);
+      yield* appendManagedAuditRuntimeEffect(
+        {
+          orgId: input.orgId,
+          actor: input.actor,
+          action: "agent_chat.repository.add",
+          outcome: `Registered ${outcome.repo.fullName}`,
+          tone: "ok",
+        },
+        input.env
+      ).pipe(Effect.ignore);
     }
     return outcome.repo;
   });
@@ -446,13 +449,16 @@ export const removeAgentChatRegisteredRepositoryEffect = (input: {
       }
     });
 
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.actor,
-      action: "agent_chat.repository.remove",
-      outcome: `Removed ${existing.fullName} from registry (base not deleted; marked ${markedSessionIds.length} session(s))`,
-      tone: "ok",
-    }).pipe(Effect.ignore);
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.actor,
+        action: "agent_chat.repository.remove",
+        outcome: `Removed ${existing.fullName} from registry (base not deleted; marked ${markedSessionIds.length} session(s))`,
+        tone: "ok",
+      },
+      input.env
+    ).pipe(Effect.ignore);
     return {
       repository: existing,
       markedSessionIds,
@@ -512,13 +518,16 @@ export const updateAgentChatRepositoryCommandsEffect = (input: {
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.actor,
-      action: "agent_chat.repository.commands",
-      outcome: `Stored commands for ${next.fullName}`,
-      tone: "ok",
-    }).pipe(Effect.ignore);
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.actor,
+        action: "agent_chat.repository.commands",
+        outcome: `Stored commands for ${next.fullName}`,
+        tone: "ok",
+      },
+      input.env
+    ).pipe(Effect.ignore);
     return next;
   });
 
@@ -565,13 +574,16 @@ export const updateAgentChatRepositoryIncludePathsEffect = (input: {
         }),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
     });
-    yield* appendManagedAuditRuntimeEffect({
-      orgId: input.orgId,
-      actor: input.actor,
-      action: "agent_chat.repository.include_paths",
-      outcome: `Stored ${includePaths.length} include path(s) for ${next.fullName}`,
-      tone: "ok",
-    }).pipe(Effect.ignore);
+    yield* appendManagedAuditRuntimeEffect(
+      {
+        orgId: input.orgId,
+        actor: input.actor,
+        action: "agent_chat.repository.include_paths",
+        outcome: `Stored ${includePaths.length} include path(s) for ${next.fullName}`,
+        tone: "ok",
+      },
+      input.env
+    ).pipe(Effect.ignore);
     return next;
   });
 

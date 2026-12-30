@@ -21,6 +21,7 @@ import {
   deleteManagedDocumentEffect,
   listManagedDocumentsEffect,
 } from "@/lib/managed/live/documents";
+import { documentUploadRefusalMessage } from "@/lib/managed/document-upload-types";
 import { getMemoryConsoleUploadMaxBytes } from "@/lib/managed/live/memory-upload";
 import { refuseCrossOrgRequestParam } from "@/lib/managed/org-scope";
 import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
@@ -108,10 +109,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "file_required" }, { status: 400 });
     }
 
-    const visibility = String(form.get("visibility") ?? "org").trim() === "private" ? "private" : "org";
+    const visibility =
+      String(form.get("visibility") ?? "org").trim() === "private" ? "private" : "org";
     const localOnly =
       String(form.get("localOnly") ?? "").trim() === "1" ||
-      String(form.get("localOnly") ?? "").trim().toLowerCase() === "true";
+      String(form.get("localOnly") ?? "")
+        .trim()
+        .toLowerCase() === "true";
 
     const jobs: DocumentConversionJob[] = [];
     const rejected: Array<{ readonly filename: string; readonly error: string }> = [];
@@ -120,7 +124,7 @@ export async function POST(req: Request) {
       if (file.size > maxBytes) {
         rejected.push({
           filename: file.name || "upload",
-          error: `File exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB limit.`,
+          error: documentUploadRefusalMessage("file_too_large", maxBytes),
         });
         continue;
       }
@@ -140,7 +144,10 @@ export async function POST(req: Request) {
       } else {
         rejected.push({
           filename: file.name || "upload",
-          error: res.failure instanceof Error ? res.failure.message : String(res.failure),
+          error: documentUploadRefusalMessage(
+            res.failure instanceof Error ? res.failure.message : String(res.failure),
+            maxBytes
+          ),
         });
       }
     }
@@ -194,7 +201,12 @@ export async function DELETE(req: Request) {
     return NextResponse.json(deleted);
   } catch (cause: unknown) {
     const msg = cause instanceof Error ? cause.message : String(cause);
-    const status = msg.includes("not_authorized") || msg.includes("not_billing_admin") ? 403 : 400;
+    const status =
+      msg.includes("erase_forbidden") ||
+      msg.includes("not_authorized") ||
+      msg.includes("not_billing_admin")
+        ? 403
+        : 400;
     return NextResponse.json({ error: msg }, { status });
   }
 }

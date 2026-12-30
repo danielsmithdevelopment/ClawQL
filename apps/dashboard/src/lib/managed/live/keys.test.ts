@@ -6,6 +6,12 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
+  breakAuditLog,
+  readAuditLogText,
+  readStateText,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
+import {
   issueManagedKeyEffect,
   listManagedKeysEffect,
   mapIssuedKeyToUi,
@@ -122,7 +128,6 @@ describe("managed keys live layer", () => {
   });
 
   it("writes the aiProvider audit record before the key changes", async () => {
-    const { readFile } = await import("node:fs/promises");
     const dir = mkdtempSync(join(tmpdir(), "clawql-managed-keys-audit-"));
     const env = {
       CLAWQL_MANAGED_DATA_SOURCE: "live",
@@ -147,15 +152,15 @@ describe("managed keys live layer", () => {
       })
     );
     expect(updated.aiProvider).toBe("anthropic");
-    const audit = await readFile(
-      join(dir, "orgs", "org_test", "Dashboard", "audit-chain.jsonl"),
-      "utf8"
-    );
+    const audit = await readAuditLogText({
+      path: join(dir, "orgs", "org_test", "Dashboard", "audit-chain.jsonl"),
+      orgId: "org_test",
+      env,
+    });
     expect(audit).toContain("api_key.ai_provider");
   });
 
   it("does not change aiProvider when the durable audit record fails", async () => {
-    const { mkdir, readFile, rm } = await import("node:fs/promises");
     const dir = mkdtempSync(join(tmpdir(), "clawql-managed-keys-audit-fail-"));
     const env = {
       CLAWQL_MANAGED_DATA_SOURCE: "live",
@@ -170,9 +175,10 @@ describe("managed keys live layer", () => {
         env,
       })
     );
-    await rm(join(dir, "orgs", "org_test", "Dashboard", "audit-chain.jsonl"), { force: true });
-    await mkdir(join(dir, "orgs", "org_test", "Dashboard", "audit-chain.jsonl"), {
-      recursive: true,
+    await breakAuditLog({
+      path: join(dir, "orgs", "org_test", "Dashboard", "audit-chain.jsonl"),
+      orgId: "org_test",
+      env,
     });
     await expect(
       Effect.runPromise(
@@ -185,7 +191,7 @@ describe("managed keys live layer", () => {
         })
       )
     ).rejects.toThrow();
-    const store = await readFile(join(dir, "orgs", "org_test", "Auth", "api-keys.json"), "utf8");
+    const store = await readStateText(join(dir, "orgs", "org_test", "Auth", "api-keys.json"), env);
     expect(store).not.toContain("anthropic");
   });
 });

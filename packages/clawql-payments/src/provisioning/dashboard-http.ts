@@ -222,6 +222,8 @@ export function attachCpcDashboardRoutes(
       Effect.gen(function* () {
         const store = yield* IssuedApiKeyStoreService;
         if (opts.revokeKeyId) {
+          const replaced = yield* store.findById(opts.revokeKeyId);
+          if (replaced?.orgId !== orgId) return null;
           yield* store.revoke(opts.revokeKeyId);
         }
         const issueInput = {
@@ -249,6 +251,10 @@ export function attachCpcDashboardRoutes(
       }),
       env
     );
+    if (!result) {
+      res.status(404).type("text/plain").send("Unknown key");
+      return;
+    }
     const flash = new URLSearchParams({
       orgId,
       tenant: actorTenantId,

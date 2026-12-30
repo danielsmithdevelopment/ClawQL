@@ -1,12 +1,16 @@
-import { execFileSync } from "node:child_process";
-import { createReadStream } from "node:fs";
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { readPostgresAuditChainTipEffect, stateDatabaseUrl } from "clawql-core";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import {
+  holdAuditAppendLock,
+  readAuditLogText,
+  rewriteAuditLog,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   appendManagedAuditChainEntryEffect,
@@ -100,14 +104,13 @@ describe("managed audit hash chain", () => {
     );
 
     const path = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId, env }));
-    const raw = readFileSync(path, "utf8");
+    const raw = await readAuditLogText({ path, orgId, env });
     const line = JSON.parse(raw.trim()) as Record<string, unknown>;
     line.encryptedDetails = {
       ...(line.encryptedDetails as Record<string, unknown>),
       ciphertext: "dGFtcGVyZWQ=",
     };
-    mkdirSync(join(path, ".."), { recursive: true });
-    writeFileSync(path, `${JSON.stringify(line)}\n`, "utf8");
+    await rewriteAuditLog({ path, orgId, env }, `${JSON.stringify(line)}\n`);
 
     const chain = await Effect.runPromise(
       verifyManagedAuditChainEffect({
@@ -229,11 +232,17 @@ describe("managed audit hash chain", () => {
     );
 
     const path = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId, env }));
-    const lastLine = await readLastJsonlLine(path);
+    const lastLine = stateDatabaseUrl(env)
+      ? (await readAuditLogText({ path, orgId, env })).trimEnd().split("\n").at(-1)
+      : await readLastJsonlLine(path);
     expect(lastLine).toBeTruthy();
     expect(JSON.parse(lastLine!).id).toBe("aud_tip_2");
 
-    const tip = await Effect.runPromise(readManagedAuditChainTipEffect({ path }));
+    const tip = await Effect.runPromise(
+      stateDatabaseUrl(env)
+        ? readPostgresAuditChainTipEffect({ orgId, env })
+        : readManagedAuditChainTipEffect({ path })
+    );
     expect(tip.seq).toBe(second.seq);
     expect(tip.hash).toBe(second.hash);
   });
@@ -313,7 +322,10 @@ describe("managed audit hash chain", () => {
       CLAWQL_MANAGED_MULTI_TENANT: "1",
     };
     const orgId = "org_pending_write";
-    const release = holdManagedAuditChainAppendForTests();
+    const inPostgres = Boolean(stateDatabaseUrl(env));
+    const release = inPostgres
+      ? await holdAuditAppendLock({ path: "", orgId, env })
+      : holdManagedAuditChainAppendForTests();
     const first = Effect.runPromiseExit(
       appendManagedAuditChainEntryEffect({
         env,
@@ -332,25 +344,31 @@ describe("managed audit hash chain", () => {
     expect((await first)._tag).toBe("Failure");
 
     const started = Date.now();
-    await expect(
-      Effect.runPromise(
-        appendManagedAuditChainEntryEffect({
-          env,
-          entry: {
-            id: "aud_next",
-            orgId,
-            time: "12:00:01",
-            actor: "dana@example.com",
-            action: "audit.append",
-            outcome: "next",
-            tone: "ok",
-          },
-        })
-      )
-    ).rejects.toThrow(/still pending/);
-    expect(Date.now() - started).toBeLessThan(1000);
+    const next = Effect.runPromise(
+      appendManagedAuditChainEntryEffect({
+        env,
+        entry: {
+          id: "aud_next",
+          orgId,
+          time: "12:00:01",
+          actor: "dana@example.com",
+          action: "audit.append",
+          outcome: "next",
+          tone: "ok",
+        },
+      })
+    );
+    if (inPostgres) {
+      // The database makes the second write wait its turn instead of refusing it.
+      const waited = new Promise((resolve) => setTimeout(resolve, 500, "still waiting"));
+      expect(await Promise.race([next, waited])).toBe("still waiting");
+    } else {
+      await expect(next).rejects.toThrow(/still pending/);
+      expect(Date.now() - started).toBeLessThan(1000);
+    }
 
-    release();
+    await release();
+    if (inPostgres) await next;
     await new Promise((resolve) => setTimeout(resolve, 200));
 
     await Effect.runPromise(
@@ -370,7 +388,8 @@ describe("managed audit hash chain", () => {
     );
 
     const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
-    expect(records.filter((row) => row.id === "aud_slow")).toHaveLength(1);
+    // A file write cannot be taken back once started. The database one is cancelled.
+    expect(records.filter((row) => row.id === "aud_slow")).toHaveLength(inPostgres ? 0 : 1);
     expect(records.filter((row) => row.id === "aud_next")).toHaveLength(1);
     expect(new Set(records.map((row) => row.seq)).size).toBe(records.length);
     const verified = await Effect.runPromise(verifyManagedAuditChainEffect({ orgId, env }));

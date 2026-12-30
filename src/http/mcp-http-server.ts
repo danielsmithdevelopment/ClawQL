@@ -21,6 +21,12 @@ import {
   resolveSessionMax,
   startSessionIdleWatcher,
 } from "./mcp-session-idle.js";
+import {
+  createMcpSessionOwners,
+  MCP_SESSION_FORBIDDEN_MESSAGE,
+  type McpSessionClaims,
+} from "./mcp-session-owner.js";
+import { createMcpSharedSessions, restoreSessionLabels } from "./mcp-shared-sessions.js";
 import { createRegisteredMcpServer } from "../mcp/mcp-server-factory.js";
 import { runWithMcpRequestContext, tenantScopedSessionId } from "../mcp/mcp-request-context.js";
 import { runWithAgentChatTurnContext } from "../mcp/agent-chat-turn-context.js";
@@ -61,6 +67,7 @@ import { createWebhookRateLimiter } from "./webhooks/webhook-rate-limit.js";
 import { createMcpOAuthRateLimiter } from "./mcp-oauth-rate-limit.js";
 import rateLimit from "express-rate-limit";
 import {
+  isMcpOAuthEnabledFromEnv,
   resolveAtrClaimsFromHeadersEffect,
   warnIfMcpOAuthAuditDisabled,
   warnIfMcpOAuthHs256Only,
@@ -72,6 +79,7 @@ import {
 import { Effect } from "effect";
 import {
   buildGatewayAuthConfig,
+  buildNonMcpGatewayAuthConfig,
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
 import { applySecurityHeadersMiddleware } from "./security-headers.js";
@@ -129,21 +137,12 @@ async function maybeConfigureMcpEventsProcessEmitter(): Promise<void> {
 }
 
 /**
- * Cheap Ready gate for MCP OAuth AS (mirrors clawql-auth isMcpOAuthEnabled env flags).
- * Full config (incl. signing-material auto-enable) loads only after dynamic import.
+ * Cheap Ready gate for MCP OAuth AS. Shares one rule with clawql-auth isMcpOAuthEnabled:
+ * in hosted multi-tenant mode the signing secret alone does not start the server.
+ * Full config loads only after dynamic import.
  */
 function mcpOAuthEnvLikelyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = (name: string) => {
-    const raw = env[name]?.trim().toLowerCase();
-    return raw === "1" || raw === "true" || raw === "yes";
-  };
-  return (
-    v("CLAWQL_MCP_OAUTH_ENABLED") ||
-    v("CLAWQL_MCP_OAUTH") ||
-    Boolean(env.CLAWQL_MCP_OAUTH_SIGNING_SECRET?.trim()) ||
-    Boolean(env.CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM?.trim()) ||
-    Boolean(env.CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM_PATH?.trim())
-  );
+  return isMcpOAuthEnabledFromEnv(env);
 }
 
 function idJagIssuerEnvLikelyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -334,9 +333,50 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
   const mcpPath = options.mcpPath?.trim() || process.env.MCP_PATH?.trim() || DEFAULT_MCP_PATH;
   const transports = new Map<string, StreamableHTTPServerTransport>();
+  const sessionOwners = createMcpSessionOwners();
+  const refuseForeignMcpSession = (res: import("express").Response): void => {
+    res.status(403).json({
+      jsonrpc: "2.0",
+      error: { code: -32000, message: MCP_SESSION_FORBIDDEN_MESSAGE },
+      id: null,
+    });
+  };
   const sessionIdleMs = Effect.runSync(resolveSessionIdleMs());
   const sessionMax = Effect.runSync(resolveSessionMax());
   const sessionIdle = Effect.runSync(startSessionIdleWatcher(transports, sessionIdleMs));
+  const sharedSessions = createMcpSharedSessions(sessionIdleMs);
+  /**
+   * The labels of a session that this caller opened on any gateway. Undefined when the
+   * caller may not use it; the refusal has then been sent.
+   */
+  const requireSharedSession = async (
+    res: import("express").Response,
+    sessionId: string,
+    claims: McpSessionClaims | undefined
+  ): Promise<readonly string[] | undefined> => {
+    const found = await sharedSessions!.lookup(sessionId, claims).catch((cause: unknown) => {
+      console.error("[clawql-mcp-http] could not read MCP sessions:", cause);
+      return null;
+    });
+    if (!found) {
+      res.status(503).json({
+        jsonrpc: "2.0",
+        error: { code: -32000, message: "MCP sessions are temporarily unavailable. Try again." },
+        id: null,
+      });
+      return undefined;
+    }
+    if (found.status === "owner") return found.labels;
+    const local = transports.get(sessionId);
+    if (found.status === "foreign" || (local && !sessionOwners.allows(sessionId, claims))) {
+      refuseForeignMcpSession(res);
+      return undefined;
+    }
+    // Expired, or closed through another gateway.
+    await local?.close().catch(() => undefined);
+    jsonRpcError(res, "Bad Request: invalid mcp-session-id.");
+    return undefined;
+  };
 
   const app = createClawqlMcpExpressApp({
     host: options.host || process.env.MCP_HOST?.trim() || "127.0.0.1",
@@ -408,10 +448,14 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
    * from `/oauth/token` are also accepted in hybrid mode alongside apiKey/oidc.
    */
   const gatewayAuthConfig = buildGatewayAuthConfig(process.env, mcpOAuthRuntime?.validateBearer);
-  lastHttpGatewayAuthConfig = gatewayAuthConfig;
+  const nonMcpAuthConfig = buildNonMcpGatewayAuthConfig(
+    process.env,
+    mcpOAuthRuntime?.validateBearer
+  );
+  lastHttpGatewayAuthConfig = nonMcpAuthConfig;
 
   const resolveEmaAdminClaims = (req: import("express").Request) =>
-    resolveAtrClaimsFromHeadersEffect(req.headers, gatewayAuthConfig).pipe(
+    resolveAtrClaimsFromHeadersEffect(req.headers, nonMcpAuthConfig).pipe(
       Effect.map((claims) => claims),
       Effect.catch(() => Effect.succeed(null as AtrClaims | null))
     );
@@ -446,7 +490,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       jwks: mcpOAuthRuntime?.jwks,
       resolveAuthorizeClaims: mcpOAuthRuntime
         ? async (req) =>
-            Effect.runPromise(resolveAtrClaimsFromHeadersEffect(req.headers, gatewayAuthConfig))
+            Effect.runPromise(resolveAtrClaimsFromHeadersEffect(req.headers, nonMcpAuthConfig))
         : undefined,
       emaAdmin:
         mcpOAuthRuntime && emaAdminConfigured
@@ -494,7 +538,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     attachPaymentsWellKnownRoutes(app, { serverName: "ClawQL MCP" });
     // HTMX forms on /credits/* (invite claim / accept / decline)
     app.use("/credits", express.urlencoded({ extended: false }));
-    attachCreditsHateoasRoutes(app, { authConfig: gatewayAuthConfig });
+    attachCreditsHateoasRoutes(app, { authConfig: nonMcpAuthConfig });
     // Gap A gateway registry HTTP (Bearer CLAWQL_NETWORK_REGISTRY_TOKEN or PUBLIC=1)
     attachGatewayRegistryRoutes(app, {
       env: process.env,
@@ -507,14 +551,21 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     }
   }
 
+  // Express sets req.route.path to the registered pattern, so a client cannot forge it.
+  // Any other route, or none, gets the config that refuses hosted turn tokens.
+  const turnTokenRoutes = new Set<unknown>([mcpPath, `${mcpPath}/discover`]);
+
   function applyGatewayAuth(
     req: import("express").Request,
     res: import("express").Response,
     next: import("express").NextFunction
   ): void {
     void (async () => {
+      const authConfig = turnTokenRoutes.has(req.route?.path)
+        ? gatewayAuthConfig
+        : nonMcpAuthConfig;
       const result = await Effect.runPromise(
-        resolveAtrClaimsFromHeadersEffect(req.headers, gatewayAuthConfig).pipe(
+        resolveAtrClaimsFromHeadersEffect(req.headers, authConfig).pipe(
           Effect.map((claims) => ({ ok: true, claims }) as const),
           Effect.catch((err: GatewayAuthError) =>
             Effect.succeed({
@@ -788,7 +839,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
   const attachOptionalGatewayClaims = (req: import("express").Request): Promise<void> =>
     Effect.runPromise(
-      resolveAtrClaimsFromHeadersEffect(req.headers, gatewayAuthConfig).pipe(
+      resolveAtrClaimsFromHeadersEffect(req.headers, nonMcpAuthConfig).pipe(
         Effect.map((claims) => {
           (req as import("express").Request & { clawqlClaims?: typeof claims }).clawqlClaims =
             claims;
@@ -946,11 +997,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     const protocolVersion = resolveHttpMcpProtocolVersion(req.header("mcp-protocol-version"));
     res.setHeader("mcp-protocol-version", protocolVersion);
 
-    const billingClaims = (
-      req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; orgId?: string };
-      }
-    ).clawqlClaims;
+    const billingClaims = (req as import("express").Request & { clawqlClaims?: McpSessionClaims })
+      .clawqlClaims;
     if (await refuseMcpBilling(req, res, billingClaims)) return;
 
     // MCP 2026-07-28 capability discovery — no session required.
@@ -1041,12 +1089,21 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     let closeTransportAfter = false;
     try {
       let transport: StreamableHTTPServerTransport | undefined;
+      let sharedLabels: readonly string[] | undefined;
+      if (sharedSessions && sessionId && !useStateless) {
+        sharedLabels = await requireSharedSession(res, sessionId, billingClaims);
+        if (!sharedLabels) return;
+      }
 
       if (!useStateless && sessionId && transports.has(sessionId)) {
+        if (!sessionOwners.allows(sessionId, billingClaims)) {
+          refuseForeignMcpSession(res);
+          return;
+        }
         transport = transports.get(sessionId);
         if (sessionId) sessionIdle?.touch(sessionId);
-      } else if (useStateless) {
-        // Per-request transport — no session affinity (MCP 2026-07-28).
+      } else if (useStateless || sharedLabels) {
+        // Per-request transport: MCP 2026-07-28, or a session opened on another gateway.
         const streamableJson = ["1", "true", "yes"].includes(
           (process.env.CLAWQL_STREAMABLE_HTTP_JSON_RESPONSE ?? "").trim().toLowerCase()
         );
@@ -1056,8 +1113,15 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         });
         const server = createRegisteredMcpServer();
         await server.connect(transport);
+        if (sharedLabels) {
+          sharedSessions?.saveLabelsBeforeSending(transport, () => sessionId, billingClaims);
+        }
         closeTransportAfter = true;
       } else if (!sessionId && isInitializeRequest(req.body)) {
+        if (!sessionOwners.canOpen(billingClaims)) {
+          refuseForeignMcpSession(res);
+          return;
+        }
         sessionIdle?.sweep();
         if (transports.size >= sessionMax) {
           res.status(503).json({
@@ -1075,8 +1139,10 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         );
         transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
-          onsessioninitialized: (sid) => {
+          onsessioninitialized: async (sid) => {
+            await sharedSessions?.open(sid, billingClaims);
             transports.set(sid, transport!);
+            sessionOwners.record(sid, billingClaims);
             sessionIdle?.touch(sid);
             // 8.0 session-scope hooks (spec §5) — fire-and-forget; never block init.
             void import("../composition/clawql-api-adapters.js")
@@ -1097,6 +1163,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
           const sid = transport!.sessionId;
           if (sid) {
             transports.delete(sid);
+            sessionOwners.forget(sid);
             clearSessionLabelsSync(sid);
             void import("../composition/clawql-api-adapters.js")
               .then(({ getClawqlApi }) => {
@@ -1113,6 +1180,11 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
 
         const server = createRegisteredMcpServer();
         await server.connect(transport);
+        sharedSessions?.saveLabelsBeforeSending(
+          transport,
+          () => transport?.sessionId,
+          billingClaims
+        );
       } else {
         jsonRpcError(
           res,
@@ -1174,6 +1246,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         tokenUse: claimsForScope?.tokenUse,
         claimSessionId: claimsForScope?.sessionId,
       });
+      if (sharedLabels) restoreSessionLabels({ tenantId, sessionId: mcpSession }, sharedLabels);
       if (
         claimsForScope?.tokenUse === "agent-chat-turn" &&
         Array.isArray(claimsForScope.sessionIfcLabels) &&
@@ -1262,7 +1335,19 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       jsonRpcError(res, "Bad Request: missing mcp-session-id.");
       return;
     }
+    const getClaims = (
+      req as import("express").Request & {
+        clawqlClaims?: McpSessionClaims & { sessionId?: string; tokenUse?: string };
+      }
+    ).clawqlClaims;
+    if (sharedSessions && !(await requireSharedSession(res, sessionId, getClaims))) return;
     const transport = transports.get(sessionId);
+    if (!transport && sharedSessions) {
+      // The session was opened on another gateway, which has the stream. MCP clients
+      // carry on without the optional stream when they get a 405.
+      res.status(405).setHeader("Allow", "POST, DELETE").end();
+      return;
+    }
     if (!transport) {
       jsonRpcError(res, "Bad Request: invalid mcp-session-id.");
       return;
@@ -1275,12 +1360,11 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       res.status(405).setHeader("Allow", "POST, DELETE").end();
       return;
     }
+    if (!sessionOwners.allows(sessionId, getClaims)) {
+      refuseForeignMcpSession(res);
+      return;
+    }
     sessionIdle?.touch(sessionId);
-    const getClaims = (
-      req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; sessionId?: string; tokenUse?: string };
-      }
-    ).clawqlClaims;
     await prefetchOrgConnectionSecrets(getClaims?.tenantId);
     await runWithOptionalX402Context(req, () =>
       runWithMcpRequestContext(
@@ -1290,6 +1374,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
             tokenUse: getClaims?.tokenUse,
             claimSessionId: getClaims?.sessionId,
           }),
+          tenantId: getClaims?.tenantId?.trim() || undefined,
+          orgId: getClaims?.orgId?.trim() || getClaims?.tenantId?.trim() || undefined,
         },
         () => transport.handleRequest(req, res)
       )
@@ -1302,16 +1388,28 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       jsonRpcError(res, "Bad Request: missing mcp-session-id.");
       return;
     }
+    const deleteClaims = (
+      req as import("express").Request & {
+        clawqlClaims?: McpSessionClaims & { sessionId?: string; tokenUse?: string };
+      }
+    ).clawqlClaims;
+    if (sharedSessions) {
+      if (!(await requireSharedSession(res, sessionId, deleteClaims))) return;
+      await sharedSessions.close(sessionId, deleteClaims);
+      if (!transports.has(sessionId)) {
+        res.status(200).end();
+        return;
+      }
+    }
     const transport = transports.get(sessionId);
     if (!transport) {
       jsonRpcError(res, "Bad Request: invalid mcp-session-id.");
       return;
     }
-    const deleteClaims = (
-      req as import("express").Request & {
-        clawqlClaims?: { tenantId?: string; sessionId?: string; tokenUse?: string };
-      }
-    ).clawqlClaims;
+    if (!sessionOwners.allows(sessionId, deleteClaims)) {
+      refuseForeignMcpSession(res);
+      return;
+    }
     await prefetchOrgConnectionSecrets(deleteClaims?.tenantId);
     await runWithOptionalX402Context(req, () =>
       runWithMcpRequestContext(
@@ -1321,6 +1419,8 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
             tokenUse: deleteClaims?.tokenUse,
             claimSessionId: deleteClaims?.sessionId,
           }),
+          tenantId: deleteClaims?.tenantId?.trim() || undefined,
+          orgId: deleteClaims?.orgId?.trim() || deleteClaims?.tenantId?.trim() || undefined,
         },
         () => transport.handleRequest(req, res)
       )
@@ -1366,7 +1466,7 @@ export async function startMcpHttpServer(): Promise<void> {
   await logStartupSummary();
   const { maybeStartGrpcMcpServer } = await import("mcp-grpc-transport");
   // Same composition as HTTP (virtual keys + MCP OAuth), not bare loadGatewayAuthConfig.
-  const grpcAuthConfig = lastHttpGatewayAuthConfig ?? buildGatewayAuthConfig(process.env);
+  const grpcAuthConfig = lastHttpGatewayAuthConfig ?? buildNonMcpGatewayAuthConfig(process.env);
   const grpcPromise = maybeStartGrpcMcpServer({
     createMcpServer: () => createRegisteredMcpServer(),
     authorizeMetadata: async (metadata) => {

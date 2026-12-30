@@ -46,6 +46,7 @@ import {
   childRepositoryConflict,
 } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { isHostedExecutionBlocked } from "@/lib/managed/live/hosted-execution-guard";
+import { startCloudTurnSignalEffect } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import { assertActorMayRunCodingAgentOnRunnerEffect } from "@/lib/managed/live/runners";
 
 import { codingAgentPromptText } from "./coding-agent-prompt";
@@ -71,6 +72,7 @@ import {
   withheldTurnNotesNotice,
   type BuildTurnContextInput,
 } from "@/lib/managed/live/agent-chat-context";
+import { isStillOrgAdminEffect } from "@/lib/managed/org-role";
 import { audit, savedAuditId, saveSession } from "./save";
 
 export const sendAgentChatTurnEffect = (input: {
@@ -180,7 +182,7 @@ export const sendAgentChatTurnEffect = (input: {
         runnerId: requestedRunnerId,
         actorUserId,
         env,
-      }).pipe(Effect.mapError((err) => new Error(err.message)));
+      });
     }
     let existing = input.sessionId
       ? yield* getAgentChatSessionEffect({
@@ -486,7 +488,7 @@ export const sendAgentChatTurnEffect = (input: {
       const reason = provider.reason ?? `${provider.label} is not available on this server.`;
       const wormEntryId = savedAuditId(
         yield* Effect.promise(() =>
-          audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn")
+          audit(input.orgId, input.actor, "agent_chat.unavailable", reason, "warn", env)
         )
       );
       const blocked = {
@@ -525,6 +527,9 @@ export const sendAgentChatTurnEffect = (input: {
       // immediately; without this, orphanWorkingAfterRestart treats the turn
       // as a console restart and the provision error can be swallowed.
       beginLiveTurn(running.id);
+      if (providerKind === "cloud-model") {
+        yield* startCloudTurnSignalEffect({ orgId: input.orgId, sessionId: running.id, env });
+      }
       yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, env, running),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -705,6 +710,9 @@ export const sendAgentChatTurnEffect = (input: {
       });
     }
 
+    if (providerKind === "cloud-model") {
+      yield* startCloudTurnSignalEffect({ orgId: input.orgId, sessionId: session.id, env });
+    }
     session = {
       ...session,
       status: "working",
@@ -821,6 +829,14 @@ export function drainQueuedPrompt(
   }
   return Effect.gen(function* () {
     const cleared = { ...session, queued: session.queued.slice(1) };
+    const senderIsAdmin =
+      next.senderIsAdmin === true
+        ? yield* isStillOrgAdminEffect({
+            orgId: input.orgId,
+            userId: next.senderUserId,
+            env: input.env,
+          })
+        : undefined;
     yield* Effect.promise(() => saveSession(input.orgId, input.env ?? process.env, cleared, true));
     return yield* sendAgentChatTurnEffect({
       prompt: next.text,
@@ -830,7 +846,7 @@ export function drainQueuedPrompt(
       orgId: input.orgId,
       actor: input.actor,
       actorUserId: next.senderUserId?.trim() || null,
-      ...(next.senderIsAdmin === true ? { isAdmin: true } : {}),
+      ...(senderIsAdmin === undefined ? {} : { isAdmin: senderIsAdmin }),
       runnerId: session.runnerId,
       projectId: session.projectId,
       env: input.env,

@@ -30,7 +30,7 @@
 
 ## Post-Rollback Verification
 
-1. Check `/api/k8s/health`, `/api/status`, `/healthz`, `/api/metrics`, and `/metrics`.
+1. Check `/api/healthz`, `/api/status`, `/healthz`, `/api/metrics`, and `/metrics`.
 2. Verify HTTP 5xx error rate drops below `0.5%` and `ClawQLHighErrorRate` clears in Alertmanager.
 3. Verify two-replica alternating requests succeed (sign-in, chat turn, runner poll, audit append + verify).
 4. Update the independent Status Page back to **Operational**.

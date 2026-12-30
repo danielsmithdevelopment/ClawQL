@@ -149,5 +149,7 @@ export {
   inboundSourceLabel,
   isInboundEventData,
   matchesEventFiltersEffect,
+  servesManyOrgs,
+  tenantFilterAllowsEffect,
   subscriptionAllowsInboundEffect,
 } from "./subscription-match.js";

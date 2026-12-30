@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../../paths.mjs";
+import { activateSubscription } from "../../matrix-lib.mjs";
 /**
  * Honest Launch-matrix deletion witness against throwaway staging.
  * Evidence only. Does not write run-results.json or the git repo.
@@ -17,7 +18,6 @@ import {
   rmSync,
 } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 const { chromium } = require("playwright");
@@ -43,18 +43,7 @@ const AUTH_OPTS = {
 
 mkdirSync(REPORT_DIR, { recursive: true });
 
-function vaultToken() {
-  if (process.env.VAULT_TOKEN?.trim()) return process.env.VAULT_TOKEN.trim();
-  const pid = spawnSync("bash", ["-lc", "ss -ltnp | awk '/13040/ {print}'"], { encoding: "utf8" }).stdout;
-  const match = /pid=(\d+)/.exec(pid);
-  if (!match) throw new Error("console pid missing");
-  const env = readFileSync(`/proc/${match[1]}/environ`);
-  for (const part of env.toString("utf8").split("\0")) {
-    if (part.startsWith("VAULT_TOKEN=")) return part.slice("VAULT_TOKEN=".length);
-  }
-  throw new Error("VAULT_TOKEN missing from console process");
-}
-const VAULT_TOKEN = vaultToken();
+const VAULT_TOKEN = process.env.VAULT_TOKEN?.trim() || "behavioral-staging-root";
 
 function evidDir(id) {
   const dir = join(ROOT, id.split("-")[0], id);
@@ -129,25 +118,11 @@ async function api(path, login, opts = {}) {
   return { status: res.status, text, json };
 }
 
-function vaultGet(orgId) {
-  const res = spawnSync(
-    "curl",
-    [
-      "-sS",
-      "-o",
-      `${evidenceDir + '/witness-reports'}/deletion/vault-last.json`,
-      "-w",
-      "%{http_code}",
-      "-H",
-      `X-Vault-Token: ${VAULT_TOKEN}`,
-      `${VAULT}/v1/secret/data/clawql/orgs/${encodeURIComponent(orgId)}/connection-secrets`,
-    ],
-    { encoding: "utf8" },
-  );
-  const body = existsSync(`${evidenceDir + '/witness-reports'}/deletion/vault-last.json`)
-    ? readFileSync(`${evidenceDir + '/witness-reports'}/deletion/vault-last.json`, "utf8")
-    : "";
-  return { status: Number(res.stdout), body: redact(body).slice(0, 400) };
+async function vaultGet(orgId) {
+  const res = await fetch(`${VAULT}/v1/secret/data/clawql/orgs/${encodeURIComponent(orgId)}/connection-secrets`, {
+    headers: { "x-vault-token": VAULT_TOKEN },
+  });
+  return { status: res.status, body: redact(await res.text()).slice(0, 500) };
 }
 
 function walkFiles(root, acc = []) {
@@ -255,6 +230,7 @@ async function provisionOrg({ email, orgName, customer }) {
     body: payload,
   });
   const hookJson = await hook.json();
+  await activateSubscription(customer, "pro");
   const org = Object.values(credits().orgs || {}).find((o) =>
     (o.members || []).some((m) => String(m.email || "").toLowerCase() === email.toLowerCase()),
   );
@@ -375,7 +351,7 @@ const orgABBefore = {
 };
 evid("DEL-06", "org-ab-before.json", orgABBefore);
 
-const signup = credits().orgs["signup-org-four"];
+const signup = Object.values(credits().orgs || {}).find((o) => o.displayName === "Signup Org Four");
 const signupOwner = signup?.members?.[0]?.email;
 const signupLogin = signupOwner ? await loginCookies(signupOwner, "throwaway-signup") : { status: 0 };
 note(`signup-org-four present=${Boolean(signup)} ownerLogin=${signupLogin.status}`);
@@ -445,6 +421,7 @@ const dropHook = await fetch(`${CPC}/events/inbound/stripe`, {
   body: dropPayload,
 });
 const dropHookJson = await dropHook.json();
+await activateSubscription(`cus_del09d_${stamp}`, "pro");
 setup.del09 = {
   keep: { hook: del09keep.hookStatus, orgId: del09keep.org?.orgId },
   dropHook: dropHook.status,
@@ -480,7 +457,7 @@ async function prepareOwner(email, password, orgId, handle) {
     await page.screenshot({ path: join(evidDir("DEL-06"), `${orgId}-profile-keys.png`), fullPage: true });
     const login = await loginCookies(email, password);
     const seed = await seedConnection(login, handle);
-    const vault = vaultGet(orgId);
+    const vault = await vaultGet(orgId);
     const home = await api("/", login);
     return {
       enroll,
@@ -493,8 +470,8 @@ async function prepareOwner(email, password, orgId, handle) {
   });
 }
 
-const del06OrgId = credits().orgs["signup-org-four"] && users.del06 === signupOwner
-  ? "signup-org-four"
+const del06OrgId = signup && users.del06 === signupOwner
+  ? signup.orgId
   : Object.values(credits().orgs).find((o) => (o.members || []).some((m) => m.email === users.del06))?.orgId;
 
 const prep = {};

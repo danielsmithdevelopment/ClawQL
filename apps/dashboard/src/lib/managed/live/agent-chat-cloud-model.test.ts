@@ -7,7 +7,12 @@ import { fileURLToPath } from "node:url";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { shouldUsePostgresJsonState } from "clawql-core";
+import {
+  breakStateWrites,
+  stateRowsContaining,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
+import { shouldUsePostgresJsonState, stateDatabaseUrl } from "clawql-core";
 import {
   ADD_YOUR_API_KEY_MESSAGE,
   CUT_OFF_LABEL,
@@ -23,6 +28,8 @@ import {
   providerContextTokensFromModelRow,
 } from "@/lib/managed/live/agent-chat-cloud-model";
 import {
+  cloudTurnHeartbeatFresh,
+  readCloudTurnSignalEffect,
   setCloudTurnStopRequestedEffect,
   touchCloudTurnHeartbeatEffect,
 } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
@@ -40,6 +47,7 @@ import {
 import { readAgentChatUsage } from "@/lib/managed/live/agent-chat-usage";
 import {
   getAgentChatSessionEffect,
+  listAgentChatSessionsEffect,
   type AgentChatSession,
 } from "@/lib/managed/live/agent-session-journal";
 import {
@@ -93,10 +101,6 @@ function liveEnv(home: string, baseUrl: string, extra: NodeJS.ProcessEnv = {}): 
     CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS: extra.CLAWQL_AGENT_CHAT_CLOUD_TIMEOUT_MS ?? "8000",
     ...extra,
   };
-  delete env.CLAWQL_STATE_DATABASE_URL;
-  delete env.CLAWQL_STATE_DATABASE_ADMIN_URL;
-  delete env.CLAWQL_STATE_SYSTEM_DATABASE_URL;
-  return env;
 }
 
 type FakeMode =
@@ -348,6 +352,8 @@ describe("cloud-model turns", () => {
       const journal = await readTree(join(home, "orgs", ORG_A, "Dashboard"));
       expect(journal).not.toContain(ORG_A_KEY);
       expect(journal).not.toContain(SERVER_KEY);
+      expect(await stateRowsContaining(ORG_A_KEY, env)).toEqual([]);
+      expect(await stateRowsContaining(SERVER_KEY, env)).toEqual([]);
       expect(JSON.stringify(session)).not.toContain(ORG_A_KEY);
       expect(logs.join("\n")).not.toContain(ORG_A_KEY);
       const audit = await Effect.runPromise(listManagedAuditEffect({ orgId: ORG_A, env }));
@@ -514,9 +520,15 @@ describe("cloud-model turns", () => {
     try {
       const env = liveEnv(home, fake.baseUrl);
       await expect(sendCloud({ env, orgId: ORG_A, prompt: "Hello" })).rejects.toThrow(snippet);
-      const sessions = await readTree(join(home, "orgs", ORG_A, "Dashboard"));
+      // Postgres rows are encrypted, so read those threads back through the product.
+      const sessions = stateDatabaseUrl(env)
+        ? JSON.stringify(
+            await Effect.runPromise(listAgentChatSessionsEffect({ orgId: ORG_A, env }))
+          )
+        : await readTree(join(home, "orgs", ORG_A, "Dashboard"));
       expect(sessions).toContain(snippet);
       expect(sessions).not.toContain(ORG_A_KEY);
+      expect(await stateRowsContaining(ORG_A_KEY, env)).toEqual([]);
     } finally {
       await fake.close();
     }
@@ -905,6 +917,45 @@ describe("cloud-model turns", () => {
     }
   });
 
+  it("has a heartbeat as soon as the thread says working, so another server does not block it", async () => {
+    const home = await tempHome();
+    await writeOrgKey(home, ORG_A, ORG_A_KEY);
+    const fake = await startFakeProvider({ seen: [] });
+    try {
+      const env = liveEnv(home, fake.baseUrl);
+      const started = await Effect.runPromise(
+        sendAgentChatTurnEffect({
+          prompt: "Hello cloud",
+          providerId: "openai",
+          modelId: "cloud-test-model",
+          orgId: ORG_A,
+          actor: "dana@example.test",
+          env,
+          detach: true,
+        })
+      );
+      expect(started.status).toBe("working");
+      // The turn is still looking up notes here. It has not called the provider yet.
+      const signal = await Effect.runPromise(
+        readCloudTurnSignalEffect({ orgId: ORG_A, sessionId: started.id, env })
+      );
+      expect(cloudTurnHeartbeatFresh(signal)).toBe(true);
+      await expect
+        .poll(
+          async () =>
+            (
+              await Effect.runPromise(
+                getAgentChatSessionEffect({ id: started.id, orgId: ORG_A, env })
+              )
+            )?.status,
+          { timeout: 10_000 }
+        )
+        .toBe("idle");
+    } finally {
+      await fake.close();
+    }
+  });
+
   it("treats a fresh shared heartbeat as a live cloud turn on another server", async () => {
     const home = await tempHome();
     const env = liveEnv(home, "http://127.0.0.1:9");
@@ -1001,9 +1052,9 @@ describe("cloud-model turns", () => {
         error: new Error("max_tokens is not supported for this model"),
       })
     ).not.toMatch(/too long/i);
-    expect(conversationTooLongFromError(new Error("max_tokens is not supported for this model"))).toBe(
-      false
-    );
+    expect(
+      conversationTooLongFromError(new Error("max_tokens is not supported for this model"))
+    ).toBe(false);
     expect(conversationTooLongFromError(new Error("request exceed context limit"))).toBe(true);
     expect(
       cloudModelErrorMessage({
@@ -1060,7 +1111,9 @@ describe("cloud-model turns", () => {
       completionAttempts = 0;
       session = await sendCloud({ env, orgId: ORG_A, prompt: "four", sessionId: session.id });
       expect(completionAttempts).toBe(2);
-      expect(session.messages.some((message) => message.text === OLDER_MESSAGES_LEFT_OUT)).toBe(true);
+      expect(session.messages.some((message) => message.text === OLDER_MESSAGES_LEFT_OUT)).toBe(
+        true
+      );
     } finally {
       await fake.close();
     }
@@ -1072,6 +1125,9 @@ describe("cloud-model turns", () => {
     const turnDir = join(home, "orgs", ORG_A, "Dashboard", "agent-chat-cloud-turn");
     await mkdir(turnDir, { recursive: true });
     await chmod(turnDir, 0o444);
+    const repair = stateDatabaseUrl(env)
+      ? await breakStateWrites(join(turnDir, "sess-stop-fail.json"), env)
+      : null;
     try {
       await expect(
         Effect.runPromise(
@@ -1083,6 +1139,7 @@ describe("cloud-model turns", () => {
         )
       ).rejects.toThrow(/stop|record|write|EACCES/i);
     } finally {
+      await repair?.();
       await chmod(turnDir, 0o755);
     }
   });

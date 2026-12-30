@@ -10,11 +10,112 @@ Base chart values: `manifests/charts/clawql-mcp/values-managed-staging.yaml` (va
 - Dedicated staging `CLAWQL_STATE_DATABASE_URL`, `CLAWQL_STATE_SYSTEM_DATABASE_URL`, and `CLAWQL_PENDING_DATABASE_URL` (all via `secretKeyRef`, never plaintext values)
 - `CLAWQL_CONSOLE_ORIGIN=https://staging.ontologiql.com` and `CLAWQL_PASSKEY_RP_ID=staging.ontologiql.com`
 - Dedicated staging Supabase project (`dashboard.managed.supabaseUrl` + `supabaseAnonKeyExistingSecret`)
-- Dedicated staging `CLAWQL_RATE_LIMIT_HMAC_SECRET` via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, >=32-character dedicated secret used only for keyed HMAC auth/failed-login rate-limit bucket keys — never reuse connection or JWT secrets, and never share with production)
+- Dedicated staging `CLAWQL_RATE_LIMIT_HMAC_SECRET` via `dashboard.managed.rateLimitHmacSecretExistingSecret` (`secretKeyRef`, >=32-character dedicated secret set on the console and the gateway, and used only for keyed HMAC rate-limit bucket keys — never reuse connection or JWT secrets, and never share with production)
 - Dedicated staging Vault instance (`dashboard.managed.vaultAddr` + `gatewayVault.kubernetesAuth.role: clawql-gateway-staging`)
+- Staging project's `CLAWQL_SUPABASE_SERVICE_ROLE_KEY` via `dashboard.managed.supabaseServiceRoleKeyExistingSecret` (`secretKeyRef`, console only). Required before the next deploy. See [Supabase service role key](#supabase-service-role-key)
+- Dedicated staging `CLAWQL_CONNECTION_SECRETS_KEY` via `dashboard.managed.connectionSecretsKeyExistingSecret` (`secretKeyRef`). Required before the next deploy. See [Connection secrets key](#connection-secrets-key)
+- Dedicated staging `CLAWQL_MCP_OAUTH_SIGNING_SECRET` via `dashboard.managed.mcpOAuthSigningSecretExistingSecret` (`secretKeyRef`). Required before the next deploy. See [Coding-agent signing secret](#coding-agent-signing-secret)
+- The gateway uses the same approvals database as the console, from `dashboard.managed.pendingDatabaseUrlExistingSecret`. No new Secret is needed. See [Approvals database on the gateway](#approvals-database-on-the-gateway)
 - Shared persistent staging `CLAWQL_HOME` volume (`dashboard.home.existingClaim`) and out-of-band erasure tombstones RWX volume (`dashboard.managed.erasureTombstonesExistingClaim`) mountable by both console and gateway pods with matching UID/GID `1000`
 - NATS over TLS (`tls://` or `wss://`) with credentials via `secretKeyRef` (never plain `nats://` and never `CLAWQL_NATS_ALLOW_INSECURE=1`)
 - Stripe **test mode** keys (`sk_test_...`) and staging webhook secret injected via Vault/Secrets only (never live keys)
+
+## Connection secrets key
+
+`CLAWQL_CONNECTION_SECRETS_KEY` encrypts every saved connection, such as customers' model keys. The chart gives the same key to the console and the gateway from one Secret.
+
+- **Both staging and production need this Secret before their next deploy.** Helm refuses to render without `dashboard.managed.connectionSecretsKeyExistingSecret.name`.
+- **If the environment already has saved connections, reuse its current key.** A new key makes every saved connection unreadable, and customers would have to enter them again.
+- **Create a new key only for an environment with no saved connections.** Use a different key for staging and production, and keep a backup.
+- **Format:** 64 hex characters, or base64 of exactly 32 bytes. Any other value is refused when a connection is saved or read.
+
+To create the Secret with a new key, without printing the key:
+
+```bash
+openssl rand -hex 32 | tr -d '\n' | kubectl -n clawql create secret generic clawql-connection-secrets-key \
+  --from-file=connectionSecretsKey=/dev/stdin
+```
+
+Then set it in the environment's Helm values:
+
+```yaml
+dashboard:
+  managed:
+    connectionSecretsKeyExistingSecret:
+      name: clawql-connection-secrets-key
+      key: connectionSecretsKey
+```
+
+If the key was set before through `dashboard.extraEnv`, `extraEnv` or `extraEnvAppend`, remove it there. Helm refuses to render with both.
+
+## Supabase service role key
+
+The console uses `CLAWQL_SUPABASE_SERVICE_ROLE_KEY` to link invited people and buyers to their company, and to change or clear roles at the sign-in service. Copy it from the Supabase project's API settings.
+
+- **Both staging and production need this Secret before their next deploy.** Helm refuses to render without `dashboard.managed.supabaseServiceRoleKeyExistingSecret.name`, and the console refuses to start without the key.
+- **This key can read and change every account.** Only the console gets it. Helm refuses it in any `extraEnv`, and the console refuses to start if the same value is also set as a public setting, such as the anon key.
+- **Put it in its own Secret.** Helm refuses a Secret that other pods load through `envFromSecret`, `envFromSecrets` or the backup credentials.
+
+To create the Secret, paste the key when the command waits, then press Enter and Ctrl-D:
+
+```bash
+tr -d '\n' | kubectl -n clawql create secret generic clawql-supabase-service-role \
+  --from-file=supabaseServiceRoleKey=/dev/stdin
+```
+
+Then set it in the environment's Helm values:
+
+```yaml
+dashboard:
+  managed:
+    supabaseServiceRoleKeyExistingSecret:
+      name: clawql-supabase-service-role
+      key: supabaseServiceRoleKey
+```
+
+## Coding-agent signing secret
+
+When a coding agent runs on a paired computer, the console gives it a short-lived token signed with `CLAWQL_MCP_OAUTH_SIGNING_SECRET`. The gateway checks that token before it runs an Ontologiql tool. The chart gives the same secret to the console and the gateway from one Secret. The console mints the token when it sends a turn to the computer. The token lasts 15 minutes by default.
+
+- **Both staging and production need this Secret before their next deploy.** Helm refuses to render without `dashboard.managed.mcpOAuthSigningSecretExistingSecret.name`.
+- **Without the secret on the console**, the turn still runs, without Ontologiql tools. The chat's activity log gets the entry "Ontologiql tools not attached" with the reason.
+- **If the two pods have different secrets, or only the console has one**, the activity log still says "Ontologiql tools attached", because the console does not check with the gateway. The gateway then refuses the agent's token with `401`.
+- **Changing the secret:** use a different secret for each environment. Kubernetes does not reload a changed Secret into running pods, so restart both the console and the gateway after changing it. Until both pods have restarted, the gateway refuses the tokens the console mints. Once the gateway has the new secret, it refuses every token signed with the old one. This affects turns that are running and turns sent but not yet picked up by the computer. Changing the secret does not stop those turns, but their Ontologiql tool calls fail. Turns sent after both pods restart get a valid token. Paired computers stay connected and customers' API keys keep working.
+- Anyone who has this secret can make a token for any company, so treat it like the other hosted keys: a Kubernetes Secret, never a values file.
+
+To create the Secret, without printing the secret:
+
+```bash
+openssl rand -hex 32 | tr -d '\n' | kubectl -n clawql create secret generic clawql-mcp-signing-secret \
+  --from-file=mcpOAuthSigningSecret=/dev/stdin
+```
+
+Then set it in the environment's Helm values:
+
+```yaml
+dashboard:
+  managed:
+    mcpOAuthSigningSecretExistingSecret:
+      name: clawql-mcp-signing-secret
+      key: mcpOAuthSigningSecret
+```
+
+If the secret was set before through `dashboard.extraEnv`, `extraEnv` or `extraEnvAppend`, remove it there. Helm refuses to render with both.
+
+### What the signing secret turns on
+
+- **MCP endpoint:** in hosted multi-tenant mode (`CLAWQL_MANAGED_MULTI_TENANT=1`) the gateway accepts turn tokens only on the Streamable HTTP MCP endpoint (`/mcp` and `/mcp/discover`). Other gateway routes, such as `/credits`, `/health` and gRPC, refuse them.
+- **Child threads:** the console's `POST /api/managed/agent-chat/env` accepts the same token to list, start, prompt and wait on child threads of that turn. The gateway's `agent_chat_*` tools call this route only when `CLAWQL_AGENT_CHAT_CONSOLE_URL` or `CLAWQL_MANAGED_CONSOLE_URL` is set on the gateway. The chart sets neither.
+- **MCP OAuth server stays off.** On a self-hosted gateway this secret also starts the built-in MCP OAuth server. In hosted multi-tenant mode it does not, so the OAuth discovery routes and `/oauth/*` stay `404`. Leave it off: the EMA admin routes it serves accept any issued key whose scope is `ema:admin` or `*`, or whose role is `admin`. It starts only with `CLAWQL_MCP_OAUTH_ENABLED=1`, `CLAWQL_MCP_OAUTH=1`, or an RS256 key in `CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM` or `CLAWQL_MCP_OAUTH_SIGNING_PRIVATE_KEY_PEM_PATH`. If it is on, changing the secret also ends the OAuth access tokens signed with it.
+- **Other features do not borrow it.** In hosted multi-tenant mode, pairing a phone for local models needs `CLAWQL_LOCAL_INFERENCE_PAIRING_SECRET`, and the ID-JAG issuer does not sign with this secret while the OAuth server is off.
+
+## Approvals database on the gateway
+
+An approval requested through the gateway is kept in the approvals database, and the console's review list reads the same database. In managed mode the gateway now gets `CLAWQL_PENDING_DATABASE_URL` and `CLAWQL_PENDING_STORE=postgres` from `dashboard.managed.pendingDatabaseUrlExistingSecret`, the Secret the console already uses. The console also gets `CLAWQL_PENDING_STORE=postgres`.
+
+- **No new Secret is needed.** The approvals database Secret must already exist, because the console refuses to render without it.
+- Leave the top-level `pendingDatabaseUrlExistingSecret` empty, or set it to the same Secret name and key as the console's. Helm refuses to render if they differ, if `pendingDatabaseUrl` is set in plain text, or if `CLAWQL_PENDING_DATABASE_URL` is set in `extraEnv` or `extraEnvAppend`.
+- Before this change, a hosted gateway kept these requests in a file of its own, and they never appeared for review.
 
 ## GitHub Environments (`staging` and `production`)
 
@@ -41,7 +142,7 @@ Start `.github/workflows/deploy-console.yml` manually with `workflow_dispatch`:
    - Builds the console (`apps/dashboard/Dockerfile` -> `ghcr.io/danielsmithdevelopment/clawql-dashboard`), gateway (`docker/Dockerfile` `--target runtime` -> `ghcr.io/danielsmithdevelopment/clawql-mcp`), and backup (`docker/Dockerfile.backup` -> `ghcr.io/danielsmithdevelopment/clawql-backup`) from the exact same commit into local multi-arch OCI layouts (`linux/amd64,linux/arm64`), scans each with Trivy (`HIGH,CRITICAL`), pushes the exact scanned bytes via `skopeo`, signs each immutable digest with Cosign v2 keyless OIDC (`--recursive`), verifies signatures, and asserts matching `org.opencontainers.image.revision` labels via `scripts/deploy/verify-image-revisions.sh`.
    - If an operator supplies pre-built digests (`image_digest` and `gateway_image_digest`), both must be provided together so console and gateway stay aligned; both are passed strictly via `env:`, validated against `^sha256:[0-9a-f]{64}$`, and verified with `cosign verify` and `verify-image-revisions.sh` before any deploy step runs.
 2. **Deploy console and gateway together to `staging` by digest (`staging` job):**
-   - Runs `scripts/deploy/deploy-console-helm.sh` with `values-managed-staging.yaml` in one atomic Helm release with `dashboard.image.digest=sha256:...` and `image.digest=sha256:...`, waits for `kubectl rollout status` on both Deployments, verifies both live container image digests, and probes console `/api/k8s/health` (`200`, `syncAllowed: false`), `/api/status` (`200`, `console: true`, `ok: true`), `/api/e2e/{control,reset,scenario,audit}` (`404`), and gateway `/healthz` (`200`, `status: ok`).
+   - Runs `scripts/deploy/deploy-console-helm.sh` with `values-managed-staging.yaml` in one atomic Helm release with `dashboard.image.digest=sha256:...` and `image.digest=sha256:...`, waits for `kubectl rollout status` on both Deployments, verifies both live container image digests, and probes console `/api/healthz` (`200`), `/api/k8s/health` and `/api/runtime/dashboard` (`404`), `/api/k8s/secret-env` (`403`), `/api/status` (`200`, `console: true`, `ok: true`), `/api/e2e/{control,reset,scenario,audit}` (`404`), and gateway `/healthz` (`200`, `status: ok`).
    - Any failed upgrade, rollout, digest check, or health/`404` check on either workload automatically triggers `helm rollback` to the previous deployed revision.
 3. **Run live staging smoke & T22 Part 1 gate (`staging-gate` job):**
    - Runs `scripts/deploy/staging-smoke-gate.sh` against the live staging cluster (verifies exact live digests, zero forbidden harness/mock/insecure-NATS env vars, health endpoints, `/api/e2e/*` `404`, unauthenticated `POST /api/managed/agent-chat` refusal, and gateway `/healthz` + `/mcp`).

@@ -57,6 +57,33 @@ describe("page-markers Unicode and non-space language matching (T16)", () => {
   });
 });
 
+describe("a page named in the question", () => {
+  const body = formatPageMarkedText([
+    { page: 1, text: "Page one of the journey PDF." },
+    { page: 2, text: "The secret page two word is falcon." },
+    { page: 3, text: "Payment terms and the uploaded PDF appendix." },
+  ]);
+  const pages = (query: string) => [
+    selectBestMatchingPagesForBudget(body, query, 5000).page,
+    selectBestMatchingPagesForBudget(body, query, 60).page,
+    findMatchedPageAndSnippet(body, query).page,
+  ];
+
+  it("is the page cited, even when another page shares more words with the question", () => {
+    expect(pages("What is on page 2 of the uploaded PDF?")).toEqual([2, 2, 2]);
+    expect(pages("Quote p. 2 of the uploaded PDF")).toEqual([2, 2, 2]);
+  });
+
+  it("does not replace word matching when no such page exists or a number is not a page", () => {
+    expect(pages("What are the payment terms on page 9?")).toEqual([3, 3, 3]);
+    expect(pages("What payment terms start in 2 weeks?")).toEqual([3, 3, 3]);
+  });
+
+  it("chooses by words between several named pages", () => {
+    expect(pages("Do pages 2 and 3 mention payment terms?")).toEqual([3, 3, 3]);
+  });
+});
+
 describe("structured location markers for slides, sheets/rows, and headings (T44)", () => {
   it("matches PowerPoint slides, Excel sheet/row, and Word headings and strips all markers before model context", () => {
     const pptxBody = formatLocationMarkedText([

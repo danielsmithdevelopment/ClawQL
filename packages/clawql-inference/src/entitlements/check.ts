@@ -1,6 +1,7 @@
 import { runPaymentsEffect } from "clawql-payments/plugin";
 import {
   assertInferenceEntitlementEffect,
+  claimInferenceCallEffect,
   recordInferenceBillingEffect,
   recordInferenceUsageEffect,
   resolveInferenceTenantIdEffect,
@@ -22,6 +23,20 @@ export async function resolveInferenceTenantId(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string> {
   return runPaymentsEffect(resolveInferenceTenantIdEffect(context), env);
+}
+
+/** Claim one model call. Use `settle` when the model answered and `giveBack` when it did not. */
+export async function claimInferenceCall(input: {
+  readonly tenantId: string;
+  readonly model?: string;
+  readonly correlationId?: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<{ settle: () => Promise<void>; giveBack: () => Promise<void> }> {
+  const claim = await runPaymentsEffect(claimInferenceCallEffect(input), input.env);
+  return {
+    settle: () => runPaymentsEffect(claim.settle, input.env),
+    giveBack: () => runPaymentsEffect(claim.giveBack, input.env),
+  };
 }
 
 export async function assertInferenceEntitlement(

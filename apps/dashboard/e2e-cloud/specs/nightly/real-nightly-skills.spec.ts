@@ -2,10 +2,9 @@
  * Real Nightly E2E — honest witnesses via production-shaped /mcp + /api/e2e/skills arrange + UI.
  * Never uses POST /api/e2e/scenario, runScenario, or getWitness as pass criteria.
  */
-import { test, expect } from '@playwright/test'
+import { test, expect, type Page } from '@playwright/test'
 
 import { KEYS, mcpCallTool } from '../../harness/agent-driver.mjs'
-import { openManagedConsole } from '../../helpers/console'
 import { getAudit, listReview, resetWorld, skillsApi } from '../../helpers/harness'
 
 type SkillRow = {
@@ -26,6 +25,14 @@ async function listSkills(): Promise<SkillRow[]> {
   return res.body.skills as SkillRow[]
 }
 
+/** Launch hides the Skills page (test plan GW-14): the address says so and shows no skill controls. */
+async function expectSkillsPageUnavailable(page: Page): Promise<void> {
+  await page.goto('/skills')
+  await expect(page.getByTestId('launch-page-unavailable')).toHaveText('This page is not available')
+  await expect(page.locator('[data-testid^="skills-tab-"]')).toHaveCount(0)
+  await expect(page.locator('a[href="/skills"]')).toHaveCount(0)
+}
+
 test.beforeEach(async () => {
   await resetWorld()
 })
@@ -40,10 +47,7 @@ test('SK-01 Propose skill with session count', async ({ page }) => {
   const skill = (await listSkills()).find((s) => s.name === 'repeated-triage')
   expect(skill?.stage).toBe('proposed')
   expect(skill?.sessionCount).toBe(5)
-  await openManagedConsole(page)
-  await page.goto('/skills')
-  await page.getByTestId('skills-tab-proposed').click()
-  await expect(page.getByTestId('skills-proposed')).toBeVisible()
+  await expectSkillsPageUnavailable(page)
 })
 
 test('SK-02 Move to proving with five evidence kinds', async ({ page }) => {
@@ -55,9 +59,7 @@ test('SK-02 Move to proving with five evidence kinds', async ({ page }) => {
   expect(skill?.evidence).toEqual(
     expect.arrayContaining(['unit', 'integration', 'adversarial', 'trace', 'review']),
   )
-  await page.goto('/skills')
-  await page.getByTestId('skills-tab-proving').click()
-  await expect(page.getByTestId('skills-proving')).toBeVisible()
+  await expectSkillsPageUnavailable(page)
 })
 
 test('SK-06 Read-only auto-promote — Active, no Review, audit', async () => {
@@ -126,10 +128,7 @@ test('SK-09 Re-review lapse retires with reason', async ({ page }) => {
   })
   const skill = (await listSkills()).find((s) => s.id === 'lapse-skill')
   expect(skill?.retireReason).toMatch(/Re-review lapsed/)
-  await page.goto('/skills')
-  await page.getByTestId('skills-tab-retired').click()
-  await expect(page.getByTestId('skills-retired')).toBeVisible()
-  await expect(page.getByText(/Re-review lapsed|Retired/i).first()).toBeVisible()
+  await expectSkillsPageUnavailable(page)
 })
 
 test('SK-10 Manual retire with reason — cannot run', async () => {
@@ -164,9 +163,7 @@ test('SK-12 Prove disabled until Linear source approved', async ({ page }) => {
   const skill = (await listSkills()).find((s) => s.id === 'needs-linear')
   expect(skill?.needsConnection).toBe('linear')
   expect(skill?.canSendToReview).toBe(false)
-  await page.goto('/skills')
-  await page.getByTestId('skills-tab-proposed').click()
-  await expect(page.getByTestId('skills-proposed')).toBeVisible()
+  await expectSkillsPageUnavailable(page)
 })
 
 test('SK-13 Skill needing missing connection is blocked', async ({ page }) => {
@@ -180,9 +177,7 @@ test('SK-13 Skill needing missing connection is blocked', async ({ page }) => {
   const skill = (await listSkills()).find((s) => s.id === 'needs-notion')
   expect(skill?.needsConnection).toBe('notion')
   expect(skill?.canSendToReview).toBe(false)
-  await page.goto('/skills')
-  await page.getByTestId('skills-tab-proposed').click()
-  await expect(page.getByTestId('skills-proposed')).toBeVisible()
+  await expectSkillsPageUnavailable(page)
 })
 
 test('SK-14 Hand-added skill still goes through proving', async ({ page }) => {
@@ -192,9 +187,7 @@ test('SK-14 Hand-added skill still goes through proving', async ({ page }) => {
   const skill = (await listSkills()).find((s) => s.id === id)
   expect(skill?.stage).toBe('proving')
   expect(skill?.stage).not.toBe('active')
-  await page.goto('/skills')
-  await page.getByTestId('skills-tab-proving').click()
-  await expect(page.getByTestId('skills-proving')).toBeVisible()
+  await expectSkillsPageUnavailable(page)
 })
 
 test('SK-15 Injection scan flags skill; cannot promote', async () => {

@@ -1,9 +1,14 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import {
+  readState,
+  seedState,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { DEVICE_SESSION_COOKIE } from "./console-sessions";
 import {
@@ -186,15 +191,15 @@ describe("console device sessions + revocation", () => {
         env: process.env,
       })
     );
-    const raw = JSON.parse(await readFile(storePath, "utf8")) as {
+    const raw = await readState<{
       sessions: Array<{ id: string; ended: boolean; supabaseSessionId?: string }>;
-    };
+    }>(storePath);
     raw.sessions.unshift({
       ...raw.sessions[0],
       id: "sess_ended_sibling",
       ended: true,
     });
-    await writeFile(storePath, `${JSON.stringify(raw, null, 2)}\n`);
+    await seedState(storePath, raw);
 
     const stillOk = await Effect.runPromiseExit(
       assertConsoleDeviceSessionNotRevokedEffect({

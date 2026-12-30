@@ -12,6 +12,7 @@ describe("POST /api/auth/magic origin", () => {
     "CLAWQL_CONSOLE_ORIGIN",
     "CLAWQL_DASHBOARD_ALLOWED_HOSTS",
     "NODE_ENV",
+    "CLAWQL_RATE_LIMIT_HMAC_SECRET",
   ] as const;
   const prev: Record<string, string | undefined> = {};
   const originalFetch = globalThis.fetch;
@@ -26,6 +27,7 @@ describe("POST /api/auth/magic origin", () => {
     process.env.NEXT_PUBLIC_SUPABASE_URL = "https://proj.supabase.co";
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
     process.env.CLAWQL_CONSOLE_ORIGIN = "https://console.example.test";
+    process.env.CLAWQL_RATE_LIMIT_HMAC_SECRET = "0123456789abcdef".repeat(4);
     process.env.CLAWQL_DASHBOARD_ALLOWED_HOSTS = "127.0.0.1,localhost,evil.example";
   });
 
@@ -40,7 +42,9 @@ describe("POST /api/auth/magic origin", () => {
 
   it("sends the magic-link redirect from CLAWQL_CONSOLE_ORIGIN when the request host is forged", async () => {
     const bodies: unknown[] = [];
-    globalThis.fetch = vi.fn(async (_url, init) => {
+    const urls: URL[] = [];
+    globalThis.fetch = vi.fn(async (url, init) => {
+      urls.push(new URL(String(url)));
       bodies.push(JSON.parse(String(init?.body ?? "{}")));
       return new Response("{}", { status: 200 });
     }) as unknown as typeof fetch;
@@ -59,6 +63,10 @@ describe("POST /api/auth/magic origin", () => {
     );
     expect(res.status).toBe(200);
     expect(bodies).toHaveLength(1);
+    // Supabase Auth reads the return address from the query string, not the body.
+    expect(urls[0]?.searchParams.get("redirect_to")).toBe(
+      "https://console.example.test/auth/callback?next=%2Fmemory"
+    );
     expect(bodies[0]).toMatchObject({
       email: "member@example.com",
       options: {

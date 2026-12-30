@@ -13,6 +13,7 @@ import {
   sanitizeDocumentJobForApi,
   scheduleDocumentJobDrain,
 } from "@/lib/managed/live/document-jobs";
+import { readManagedMemoryUploadRecordsEffect } from "@/lib/managed/live/memory-upload";
 import { assertSessionBillingAdminEffect } from "@/lib/managed/live/team";
 import { enforceManagedRateLimitAsync } from "@/lib/managed/rate-limit";
 
@@ -31,12 +32,22 @@ export async function GET(req: Request) {
   const auth = await requireManagedOrgSession(req);
   if (!auth.ok) return auth.response;
 
-  const jobs = await Effect.runPromise(
-    readDocumentJobsEffect({ orgId: auth.session.orgId })
-  ).catch(() => []);
+  const jobs = await Effect.runPromise(readDocumentJobsEffect({ orgId: auth.session.orgId })).catch(
+    () => []
+  );
 
+  const uploads = await Effect.runPromise(
+    readManagedMemoryUploadRecordsEffect({ orgId: auth.session.orgId })
+  );
+  const uploadByNote = new Map(uploads.map((u) => [u.notePath, u]));
+  // Once a job has produced a document, the document's current setting is the one that counts.
   const visible = jobs
-    .filter((j) => j.visibility !== "private" || j.uploaderUserId === auth.session.userId)
+    .filter((j) => {
+      const upload = j.notePath ? uploadByNote.get(j.notePath) : undefined;
+      const visibility = upload?.visibility ?? j.visibility;
+      const owner = upload?.uploaderUserId ?? j.uploaderUserId;
+      return visibility !== "private" || owner === auth.session.userId;
+    })
     .map(sanitizeDocumentJobForApi);
   return NextResponse.json({ jobs: visible, source: "live" });
 }
@@ -101,7 +112,13 @@ export async function POST(req: Request) {
     const retried = [];
     for (const j of jobs) {
       if (j.status !== "failed" || !j.stagingRelPath) continue;
-      if (!isAdmin && j.uploaderUserId !== auth.session.userId) continue;
+      if (
+        j.visibility === "private"
+          ? j.uploaderUserId !== auth.session.userId
+          : !isAdmin && j.uploaderUserId !== auth.session.userId
+      ) {
+        continue;
+      }
       const next = await Effect.runPromise(
         retryDocumentJobEffect({
           orgId: auth.session.orgId,
