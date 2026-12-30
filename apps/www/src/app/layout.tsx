@@ -21,6 +21,7 @@ import { SiteStructuredData } from '@/components/SiteStructuredData'
 import { WebMcpRegister } from '@/components/WebMcpRegister'
 import { managedConsoleLoginUrl } from '@/lib/managed-console'
 import { DEFAULT_OG_IMAGE_ALT, DEFAULT_OG_IMAGE_HEIGHT, DEFAULT_OG_IMAGE_PATH, DEFAULT_OG_IMAGE_WIDTH } from '@/lib/seo'
+import { shouldShowSignupConsoleSignInLink } from '@/lib/signup-guard'
 import { site } from '@/lib/site'
 import { getSiteOrigin } from '@/lib/site-url'
 import type { Metadata, Viewport } from 'next'
@@ -108,6 +109,7 @@ export default function RootLayout({
 }: Readonly<{
   children: React.ReactNode
 }>) {
+  const showConsoleSignIn = shouldShowSignupConsoleSignInLink()
   return (
     <html lang="en">
       <head>
@@ -159,7 +161,7 @@ export default function RootLayout({
             }
             actions={
               <>
-                <PlainButtonLink href={managedConsoleLoginUrl()}>Sign in</PlainButtonLink>
+                {showConsoleSignIn ? <PlainButtonLink href={managedConsoleLoginUrl()}>Sign in</PlainButtonLink> : null}
                 <PlainButtonLink href={site.urls.github} className="max-sm:hidden">
                   GitHub
                 </PlainButtonLink>
@@ -204,7 +206,7 @@ export default function RootLayout({
                   <FooterLink href={site.urls.inference}>Inference</FooterLink>
                   <FooterLink href={site.urls.enterprise}>Enterprise</FooterLink>
                   <FooterLink href={site.urls.signup}>Sign up</FooterLink>
-                  <FooterLink href={managedConsoleLoginUrl()}>Sign in</FooterLink>
+                  {showConsoleSignIn ? <FooterLink href={managedConsoleLoginUrl()}>Sign in</FooterLink> : null}
                   <FooterLink href={site.urls.status}>Status</FooterLink>
                   <FooterLink href={site.urls.docs}>Documentation</FooterLink>
                 </FooterCategory>
@@ -237,7 +239,12 @@ export default function RootLayout({
                 </FooterCategory>
               </>
             }
-            fineprint={`© ${new Date().getFullYear()} ClawQL`}
+            fineprint={
+              <>
+                <p>© {new Date().getFullYear()} ClawQL</p>
+                <p className="max-w-2xl text-xs/5">{site.releaseNote}</p>
+              </>
+            }
             socialLinks={
               <>
                 <SocialLink href={site.urls.github} name="GitHub">

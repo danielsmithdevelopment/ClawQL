@@ -100,7 +100,7 @@ export const mcpToolTiers = {
   },
   automation: {
     label: 'Automation & ops',
-    tagline: 'Opt in via CLAWQL_ENABLE_* (with CLAWQL_INSTANCE_SPEC / CLAWQL_TIER composition in 8.0)',
+    tagline: 'Opt in via CLAWQL_ENABLE_* (with CLAWQL_INSTANCE_SPEC / CLAWQL_TIER composition in the upcoming 8.0 release)',
     tools: [
       {
         name: 'schedule',
@@ -166,17 +166,17 @@ export const idpPipelineStages = [
   {
     vendor: 'Docling / Tika',
     role: 'Parse & extract',
-    detail: 'Layout-aware OCR for forms and W-2s; Tika handles 1,000+ text formats.',
+    detail: 'Layout-aware OCR for forms and W-2s. Tika is optional and adds 1,000+ text formats.',
   },
   {
     vendor: 'Gotenberg',
     role: 'Normalize to PDF',
-    detail: 'Office and HTML sources become consistent PDFs for downstream redaction.',
+    detail: 'Optional. Turns Office and HTML sources into consistent PDFs.',
   },
   {
     vendor: 'Stirling',
     role: 'Redact & fix',
-    detail: 'PII redaction, split, and merge before documents enter the archive.',
+    detail: 'Optional. PII redaction, split, and merge before documents enter the archive. Off by default.',
   },
   {
     vendor: 'ClawQL Archive Layer',
@@ -214,7 +214,7 @@ export const homepageProofChips = [
   'Apache 2.0 core',
   'Event-driven, not prompt-driven',
   'OpenBench mini-firm proven',
-  'WORM trail on by default',
+  'Hash-chained audit trail',
 ] as const
 
 /**

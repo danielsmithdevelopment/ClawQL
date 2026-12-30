@@ -58,7 +58,8 @@ export default function Page() {
       </ul>
       <p>
         Most agent frameworks handle neither at the infrastructure level; they rely on each tool or developer to cope.
-        ClawQL handles both underneath every tool call.
+        ClawQL&apos;s durable programs are built to handle both. A single tool call outside a durable program is not journaled
+        this way.
       </p>
 
       <h2>How ClawQL prevents them</h2>

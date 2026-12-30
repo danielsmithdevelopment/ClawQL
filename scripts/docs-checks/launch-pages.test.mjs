@@ -63,13 +63,19 @@ export const badSentences = (text, claim, allowed) =>
   sentencesOf(text).filter((s) => claim.test(s) && !allowed.test(s));
 
 describe("WEB-01 sign in", () => {
-  it("WEB-01 Sign in on every website page goes to the console", () => {
+  // The console has no address yet while hosted sign-up is closed, so no page may link to it.
+  const signUpOpen = /export const hostedSelfServeCheckoutOpen = true/.test(
+    source("apps/www/src/lib/pricing.ts")
+  );
+
+  it("WEB-01 Sign in goes to the console, and is not shown while hosted sign-up is closed", () => {
     let checked = 0;
     for (const page of websitePages) {
       const html = htmlOf(page);
       if (!/<header\b/i.test(html)) continue;
       const links = signInLinks(html);
-      assert.ok(links.length > 0, `${page.page} has no Sign in link`);
+      if (signUpOpen) assert.ok(links.length > 0, `${page.page} has no Sign in link`);
+      else assert.deepEqual(links, [], page.page);
       for (const link of links) assert.match(link, CONSOLE_SIGN_IN, page.page);
       checked += 1;
     }
@@ -169,7 +175,10 @@ describe("WEB-05 data-handling page", () => {
   });
 
   it("WEB-05 the sign-in window on the page is the one that export and deletion use", () => {
-    const minutes = Number(/same (\d+)-minute window/.exec(textOfPage(DATA_PAGES[0]))?.[1]);
+    const page = textOfPage(DATA_PAGES[0]);
+    const minutes = Number(
+      /same (\d+)-minute window/.exec(page)?.[1] ?? /within the last (\d+) minutes/.exec(page)?.[1]
+    );
     const seconds = (code, name) => Number(new RegExp(`${name} = (\\d+);`).exec(code)?.[1]);
     assert.equal(seconds(exportCode, "ORG_EXPORT_FRESH_SIGN_IN_SECONDS"), minutes * 60);
     assert.equal(seconds(deleteCode, "ORG_DELETE_FRESH_SIGN_IN_SECONDS"), minutes * 60);

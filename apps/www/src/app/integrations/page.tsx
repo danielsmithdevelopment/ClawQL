@@ -42,7 +42,7 @@ export default function Page() {
 
       <h2>APIs and providers</h2>
       <p>
-        In 8.0 the provider catalog is <strong>empty by default</strong>. Opt in with <code>CLAWQL_PROVIDER</code>,{' '}
+        In the upcoming 8.0 release the provider catalog is <strong>empty by default</strong>. Opt in with <code>CLAWQL_PROVIDER</code>,{' '}
         <code>providers.pack</code>, or <code>CLAWQL_TIER</code>. Built-in and community packs cover common SaaS (for
         example Cloudflare, GitHub, Slack, Linear, Notion) and enterprise search via Onyx when enabled. Custom OpenAPI /
         HTTP sources are documented under custom sources.

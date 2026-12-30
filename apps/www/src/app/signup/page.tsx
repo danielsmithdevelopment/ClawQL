@@ -44,8 +44,7 @@ export default function Page() {
             ) : (
               <>
                 ClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI. Land with
-                OpenAI-compatible inference and MCP; expand into memory, Dedicated Virtual Gateway governance, and Edge
-                Gateways on every laptop. Self-host free on Apache 2.0, or join the managed waitlist for early access.
+                OpenAI-compatible inference and MCP; expand into memory and governance on the same gateway. Self-host free on Apache 2.0, or join the managed waitlist for early access.
                 Real estate teams: see the{' '}
                 <a href="/industries/real-estate#demo-pitch" className="underline">
                   one-paragraph pitch
@@ -145,6 +144,7 @@ export default function Page() {
             Want full control? Self-host with npm or Helm — every tool, every vendor, zero license fee.
           </p>
           <InstallCommand className="w-full max-w-lg" snippet={site.installCommand} />
+          <p className="max-w-lg text-xs/5 text-mist-600 dark:text-mist-400">{site.releaseNote}</p>
           <PlainButtonLink href={`${site.urls.docs}/deployment/clawql-idp-helm`} size="lg">
             IDP Helm guide <ArrowNarrowRightIcon />
           </PlainButtonLink>

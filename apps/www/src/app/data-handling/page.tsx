@@ -96,7 +96,10 @@ export default function Page() {
                 <strong>Memory and documents</strong>
               </td>
               <td>What you or your agents ingest, and documents processed on hosted plans</td>
-              <td>Your tenant&apos;s storage, under your tenant&apos;s key on paid tiers</td>
+              <td>
+                Storage kept separate for your organization by access checks (logical isolation). It is not under an
+                encryption key of your own today
+              </td>
               <td>Until you delete them</td>
             </tr>
             <tr>
@@ -109,8 +112,8 @@ export default function Page() {
                 regulated profile when configured
               </td>
               <td>
-                Retention window is not published as an SLA. Key destruction makes retained entries unreadable. See
-                Deletion.
+                Retention window is not published as an SLA. Deleting your organization destroys the key for the names
+                and details in kept entries. See Deletion.
               </td>
             </tr>
             <tr>
@@ -145,27 +148,29 @@ export default function Page() {
         When an agent calls a model through ClawQL using your own API key, that provider processes the request under its
         own terms. If your requests include protected health information, each provider that receives it needs its own
         business associate agreement with you; ClawQL can redact protected health information before it reaches any
-        provider without one. With sovereign inference on hosted plans, model calls stay inside your tenant boundary.
+        provider without one. Hosted ClawQL uses the model keys you bring. Model calls that stay inside your own
+        boundary are planned for hosted use.
       </p>
 
       <h2>Isolation</h2>
       <p>
-        On paid tiers, your data is stored under your own encryption key and read only by processes holding your
-        credentials, so a bug cannot expose it to another customer. Early-access hosted tiers use shared infrastructure
-        with logical isolation, say so, and do not accept regulated data. See{' '}
-        <Link href={site.urls.security}>/security</Link> and <Link href={site.urls.cloud}>/cloud</Link>.
+        Early-access hosting uses shared infrastructure with logical isolation and does not accept regulated data.
+        Access checks keep each organization&apos;s data separate. Your data is not stored under an encryption key of
+        your own today. The names and details in audit entries are encrypted with a separate key for each organization.
+        See <Link href={site.urls.security}>/security</Link> and <Link href={site.urls.cloud}>/cloud</Link>.
       </p>
 
       <h2>Deletion</h2>
       <p>
-        When you close your account or ask us to delete data, we disable your encryption key immediately, which blocks
-        all access at once; schedule the key&apos;s destruction; and delete your storage. Each step is recorded.
+        When you delete your organization, we delete its storage and destroy the key that encrypts the names and details
+        in its audit entries. Each step is recorded.
       </p>
       <p>
         Audit trails are designed to be write-once where remote Object Lock (or equivalent) is configured, which can
-        mean entries are retained for a set period even after you ask for deletion. Destroying your key makes those
-        retained entries unreadable, so they can no longer be used, while the integrity of the audit chain is preserved.
-        This approach will be reviewed against applicable deletion rights before it becomes a contractual commitment.
+        mean entries are retained for a set period even after you ask for deletion. Destroying the key makes the names
+        and details in those entries unreadable. The record that an action took place, and the integrity of the audit
+        chain, are kept. This approach will be reviewed against applicable deletion rights before it becomes a
+        contractual commitment.
       </p>
 
       <h2>Where your data lives</h2>
@@ -241,13 +246,18 @@ export default function Page() {
 
       <h2>How export works</h2>
       <p>
-        <strong>Self-serve (managed console):</strong> Billing admins use Settings → Data &amp; privacy → Export org
-        data after a fresh sign-in (same 5-minute window as org delete). The download is a zip of that org&apos;s home
-        folder with secret fields removed (API key metadata includes id, prefix, scopes, and timestamps only — never raw
-        secrets, secretHash, or salt), plus the console audit log view. Unparseable JSON is skipped and listed in the
-        export manifest rather than copied raw. Self-serve exports are capped at 5,000 files and 100 MiB uncompressed;
-        larger orgs use a support-assisted export. Path resolution uses the same org-id sanitization and containment
-        checks as deletion. Support-assisted export remains available by emailing{' '}
+        <strong>Self-serve (managed console):</strong> Any organization admin can use Settings → Data &amp; privacy →
+        Export org data. Any member can use Export my data on the same page to export their own private items and the
+        shared items they can read. Starting and downloading an export both require a sign-in within the last 5 minutes.
+        The organization export is a zip of an approved list of data, including notes, chat threads, documents,
+        settings, connection and API key details, and the console audit log view. It leaves out stored secrets, database
+        files, agent workspaces, terminal sessions, and other members&apos; private notes, chat threads, and documents.
+        Chat threads can still contain output from commands an agent ran, and the audit log view can still mention
+        private items, including who acted on them and when. API key details cover each key&apos;s ID, name, prefix,
+        role, scopes, and dates, and the related user, organization, and team IDs — never the key itself, its hash, or
+        its salt. A damaged settings, connection, or API key file, and a chat thread that cannot be decrypted, are left
+        out and listed in the export report. Path resolution uses the same org-id sanitization and containment checks as
+        deletion. Support-assisted export remains available by emailing{' '}
         <a href={site.urls.contactEmail}>hello@clawql.com</a>.
       </p>
 
