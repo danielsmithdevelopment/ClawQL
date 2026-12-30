@@ -67,6 +67,10 @@ missing:
       is down, instead of refusing to start.
 
 not_needed:
+  - names: NEXT_MANUAL_SIG_HANDLE
+    pods: console
+    reason: >-
+      The console image sets it, together with the code that then handles the signals.
   - reason: >-
       Set when the matching chart option is on (backups, NATS token login, metrics,
       Supabase JWT secret, Docling, TLS for gRPC).

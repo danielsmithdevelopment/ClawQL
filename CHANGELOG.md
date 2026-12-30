@@ -84,6 +84,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 
 ### Fixed
 
+- **Console stops within a limit.** One unfinished request kept the console running after `SIGTERM` until Kubernetes killed it, and nothing that waited in memory was saved. It now refuses new requests with 503, gives running ones a limit, saves queued audit entries, closes databases, and exits 0. A second signal exits at once. The limit follows `dashboard.terminationGracePeriodSeconds`.
 - **Gateway stops on SIGTERM.** The gateway kept running after `SIGTERM` until it was killed, and calls that ran at that moment failed. It now refuses new requests with 503, lets running ones finish, saves queued audit entries and events, closes databases, and exits 0. The limits follow the new chart value `terminationGracePeriodSeconds` (default 30) through `CLAWQL_SHUTDOWN_GRACE_SECONDS`. See [Stopping the gateway](docs/deployment/helm.md#stopping-the-gateway).
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).
 

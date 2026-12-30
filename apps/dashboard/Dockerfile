@@ -114,6 +114,8 @@ ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 # Default loopback for self-hosted / docker run (audit 8.04). Kubernetes chart sets HOSTNAME=0.0.0.0.
 ENV HOSTNAME=127.0.0.1
+# Next leaves SIGTERM to src/lib/managed/console-stop.ts, which waits only up to a limit.
+ENV NEXT_MANUAL_SIG_HANDLE=true
 ENV PORT=3040
 COPY --from=builder /app/dashboard/package*.json ./
 COPY --from=builder /app/dashboard/node_modules ./node_modules
