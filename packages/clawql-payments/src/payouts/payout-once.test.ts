@@ -10,6 +10,7 @@ import { keccak256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getAgentAccount } from "../compensation/accounts.js";
+import { loadPendingAction, savePendingAction } from "../compensation/pending-actions.js";
 import {
   resetPaymentsEffectRuntimeForTests,
   runPaymentsEffect,
@@ -17,6 +18,7 @@ import {
 import { compensation } from "../testing/compensation-once-cases.js";
 import { startFakeStripe, type FakeStripe } from "../testing/fake-stripe-server.js";
 import { PayoutService } from "./payout-service.js";
+import { USDC_BASE_SEPOLIA } from "./usdc-send.js";
 
 let home: string;
 beforeEach(async () => {
@@ -118,6 +120,8 @@ describe("a USDC cash-out", () => {
     head: 0x10,
     finalizedBlock: 0x10,
     finalizedNonce: 0,
+    /** Who got how much in USDC, in the logs of every receipt. */
+    paidTo: undefined as { to: string; usd: number } | undefined,
     /** Another transaction with the same number, which is mined instead. */
     replacement: undefined as { hash: string; from: string } | undefined,
   };
@@ -162,7 +166,19 @@ describe("a USDC cash-out", () => {
               status: chain.receiptStatus,
               blockNumber: "0x10",
               blockHash: block("latest").hash,
-              logs: [],
+              logs: chain.paidTo
+                ? [
+                    {
+                      address: USDC_BASE_SEPOLIA,
+                      topics: [
+                        "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef",
+                        `0x${"0".repeat(64)}`,
+                        `0x${"0".repeat(24)}${chain.paidTo.to.slice(2)}`,
+                      ],
+                      data: `0x${(chain.paidTo.usd * 1_000_000).toString(16).padStart(64, "0")}`,
+                    },
+                  ]
+                : [],
               gasUsed: "0x1",
               cumulativeGasUsed: "0x1",
               effectiveGasPrice: "0x1",
@@ -235,9 +251,19 @@ describe("a USDC cash-out", () => {
     return {
       confirm: () => confirm(cashout),
       credits: async () => (await getAgentAccount("agent", env))?.creditsUsd,
-      settle: (outcome: "paid" | "not_paid", payoutId = `0x${"9".repeat(64)}`) =>
+      /** As if an earlier version had staged it. */
+      makeOld: async () => {
+        const { stepsAreSaved: _new, ...old } = (await loadPendingAction(cashout.actionId, env))!;
+        await savePendingAction(old, env);
+      },
+      settle: (
+        outcome: "paid" | "not_paid",
+        payoutId = `0x${"9".repeat(64)}`,
+        balanceTaken?: boolean
+      ) =>
         compensation(env, (service) =>
           service.settle({
+            balanceTaken,
             actionId: cashout.actionId,
             outcome,
             payoutId: outcome === "paid" ? payoutId : undefined,
@@ -387,6 +413,27 @@ describe("a USDC cash-out", () => {
     });
     await expect(confirm()).rejects.toMatchObject({ notPaid: true });
     expect(await credits()).toBe(50);
+  });
+
+  it("of an earlier version is only paid by a transaction with its wallet and amount", async () => {
+    const { settle, credits, makeOld } = await stage();
+    await makeOld();
+    chain.sent.push("0xold");
+    const wallet = `0x${"3".repeat(40)}`;
+    for (const paidTo of [
+      undefined,
+      { to: `0x${"4".repeat(40)}`, usd: 20 },
+      { to: wallet, usd: 19 },
+    ]) {
+      chain.paidTo = paidTo;
+      await expect(settle("paid", undefined, false)).rejects.toMatchObject({
+        reason: expect.stringContaining(`did not send $20.00 in USDC to ${wallet}`),
+      });
+    }
+    expect(await credits()).toBe(50);
+    chain.paidTo = { to: wallet, usd: 20 };
+    await settle("paid", undefined, false);
+    expect(await credits()).toBe(30);
   });
 
   it("cannot be settled as not paid while the transaction can still go through", async () => {

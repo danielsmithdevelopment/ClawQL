@@ -29,6 +29,9 @@ export type CompensationPendingKind =
   /** Prepaid credit P2P transfer (CreditsService). */
   | "credits_transfer";
 
+/** Stripe transfer groups of cash-outs start with this, and then the action id. */
+export const CASHOUT_GROUP = "clawql-agent-cashout:";
+
 /** What was sent to Stripe or to the chain. Saved before sending, so that a retry can look it up. */
 export type SentPayout = {
   /** Stripe idempotency key and transfer group. */
@@ -52,8 +55,8 @@ export type CashoutSettlement = {
   readonly at: string;
   /** Stripe transfer or transaction, when it was paid. */
   readonly payoutId?: string;
-  /** Nobody could look the payout id up, so only the operator says that it was paid. */
-  readonly unchecked?: true;
+  /** What a reader must know, for example that nobody could check it. */
+  readonly remark?: string;
   /** Only for cash-outs of earlier versions: whether the agent's balance is already lower. */
   readonly balanceTaken?: boolean;
 };
@@ -92,6 +95,8 @@ export type PendingActionRecord = {
    * an earlier version do not have it: they can have been tried without any trace.
    */
   readonly stepsAreSaved?: true;
+  /** Kept when the money was given back, because `execution` starts anew then. */
+  readonly lastSettlement?: CashoutSettlement;
   /** It was executed, but not all of these audit entries could be written yet. */
   readonly auditMissing?: readonly PaymentWormEntry[];
 };

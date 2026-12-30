@@ -58,6 +58,18 @@ const ERC20_TRANSFER_ABI = [
   },
 ] as const;
 
+const ERC20_TRANSFER_EVENT = [
+  {
+    type: "event",
+    name: "Transfer",
+    inputs: [
+      { name: "from", type: "address", indexed: true },
+      { name: "to", type: "address", indexed: true },
+      { name: "value", type: "uint256", indexed: false },
+    ],
+  },
+] as const;
+
 /** Base mainnet USDC. */
 export const USDC_BASE_MAINNET = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 /** Base Sepolia USDC (matches x402 default). */
@@ -244,26 +256,42 @@ export function findUsdcTransferEffect(
   });
 }
 
-/** Whether a transaction succeeded. Fails when the chain cannot be asked, or is another one. */
+/**
+ * Whether a transaction succeeded and, with `expected`, sent that USDC to that wallet. Fails when
+ * the chain cannot be asked, or is another one.
+ */
 export function usdcTransactionSucceededEffect(
-  txHash: string,
-  chainId: number | undefined,
+  input: {
+    txHash: string;
+    chainId?: number;
+    expected?: { to: string; amountCents: number };
+  },
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<boolean, UsdcSendError> {
   return Effect.tryPromise({
     try: async () => {
       const viem = await import("viem");
       const client = viem.createPublicClient({ transport: viem.http(usdcPayoutRpcUrl(env)) });
-      if ((await client.getChainId()) !== (chainId ?? usdcPayoutChainId(env))) {
+      if ((await client.getChainId()) !== (input.chainId ?? usdcPayoutChainId(env))) {
         throw new Error("The RPC address is for another chain");
       }
       const receipt = await client
-        .getTransactionReceipt({ hash: txHash as `0x${string}` })
+        .getTransactionReceipt({ hash: input.txHash as `0x${string}` })
         .catch((cause: unknown) => {
           if (cause instanceof viem.TransactionReceiptNotFoundError) return null;
           throw cause;
         });
-      return receipt?.status === "success";
+      if (receipt?.status !== "success") return false;
+      const { expected } = input;
+      if (!expected) return true;
+      return viem
+        .parseEventLogs({ abi: ERC20_TRANSFER_EVENT, logs: receipt.logs })
+        .some(
+          ({ address, args }) =>
+            viem.isAddressEqual(address, usdcPayoutAsset(env) as `0x${string}`) &&
+            viem.isAddressEqual(args.to, expected.to as `0x${string}`) &&
+            args.value === toAtomicUsdc(expected.amountCents / 100)
+        );
     },
     catch: (cause) =>
       new UsdcSendError({

@@ -1,6 +1,7 @@
 /** Agent deposits and cash-outs happen once. The same cases run on files and on Postgres. */
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { rm } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -51,6 +52,18 @@ export function compensation<A, E>(
   );
 }
 
+async function withOtherSettings<A, E>(
+  env: Env,
+  use: (service: AgentCompensationService["Service"]) => Effect.Effect<A, E>
+): Promise<A> {
+  resetPaymentsEffectRuntimeForTests();
+  try {
+    return await compensation(env, use);
+  } finally {
+    resetPaymentsEffectRuntimeForTests();
+  }
+}
+
 /** An agent with $50 of credits, and a cash-out of $20 that waits for its confirm. */
 async function setUp(env: Env, stripe: FakeStripe) {
   const all = { ...env, ...stripe.env };
@@ -77,16 +90,14 @@ async function setUp(env: Env, stripe: FakeStripe) {
     load,
     confirm: () => confirm(cashout),
     /** As a process with other settings. */
-    confirmWith: async (more: Env) => {
-      resetPaymentsEffectRuntimeForTests();
-      try {
-        return await compensation({ ...all, ...more }, (service) =>
-          service.confirm({ actionId: cashout.actionId, code: cashout.confirmationCode })
-        );
-      } finally {
-        resetPaymentsEffectRuntimeForTests();
-      }
-    },
+    confirmWith: (more: Env) =>
+      withOtherSettings({ ...all, ...more }, (service) =>
+        service.confirm({ actionId: cashout.actionId, code: cashout.confirmationCode })
+      ),
+    settleWith: (more: Env, input: Omit<SettleCashoutInput, "actionId" | "operator">) =>
+      withOtherSettings({ ...all, ...more }, (service) =>
+        service.settle({ ...input, actionId: cashout.actionId, operator: "operator:test" })
+      ),
     settle: (input: Omit<SettleCashoutInput, "actionId" | "operator">) =>
       compensation(all, (service) =>
         service.settle({ ...input, actionId: cashout.actionId, operator: "operator:test" })
@@ -235,6 +246,9 @@ async function auditOf(env: Env, resources: readonly string[]) {
   const entries = await listPaymentAuditEntries(1_000, env);
   return entries.filter((entry) => resources.includes(entry.payload.resource ?? ""));
 }
+const settledAs = async (env: Env, actionId: string) =>
+  (await auditOf(env, [actionId])).find((entry) => entry.action === "COMPENSATION_CASHOUT_SETTLED")
+    ?.summary;
 const actionsOf = async (env: Env, resources: readonly string[]) =>
   (await auditOf(env, resources)).map((entry) => entry.action).sort();
 
@@ -351,7 +365,7 @@ export const RECOVERY_CASES: Record<string, Case> = {
   },
 
   "can be settled as not paid when the Stripe account was changed": async (env, stripe) => {
-    const { confirm, edit, settle, credits } = await setUp(env, stripe);
+    const { confirm, edit, settle, credits, cashout } = await setUp(env, stripe);
     stripe.state.mode = "lose_request";
     await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
     await edit((record) => ({
@@ -367,6 +381,72 @@ export const RECOVERY_CASES: Record<string, Case> = {
     }));
     await settle({ outcome: "not_paid", reason: "looked in the old account" });
     expect(await credits()).toBe(50);
+    expect(await settledAs(env, cashout.actionId)).toContain("as not paid (could not be checked)");
+  },
+
+  "needs any working Stripe key to be settled as not paid": async (env, stripe) => {
+    const { confirm, settle, settleWith, credits, cashout } = await setUp(env, stripe);
+    stripe.state.mode = "lose_request";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    stripe.state.listWorks = false;
+    const notPaid = { outcome: "not_paid" as const, reason: "looked in the closed account" };
+    await expect(settle(notPaid)).rejects.toMatchObject({
+      reason: expect.stringContaining("use any valid Stripe key"),
+    });
+    stripe.state.listWorks = true;
+    stripe.state.account = "acct_new";
+    await settleWith({ STRIPE_SECRET_KEY: "sk_test_new" }, notPaid);
+    expect(await credits()).toBe(50);
+    expect(await settledAs(env, cashout.actionId)).toContain("(could not be checked)");
+  },
+
+  "says what the agent kept of a transfer that was partly reversed": async (env, stripe) => {
+    const { confirm, settle, credits, cashout, load } = await setUp(env, stripe);
+    stripe.state.mode = "lose_answer";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    stripe.state.mode = "ok";
+    stripe.transfers[0]!.amount_reversed = 500;
+    await expect(confirm()).rejects.toMatchObject({
+      reason: expect.stringMatching(
+        /tr_1 of \$20\.00 was made, and \$5\.00 of it was reversed\. .*full amount, although the agent kept \$15\.00/
+      ),
+    });
+    await settle({ outcome: "not_paid", reason: "agreed with the agent" });
+    expect(await credits()).toBe(50);
+    expect(await settledAs(env, cashout.actionId)).toContain(
+      "as not paid (the agent kept $15.00 and got the full amount back)"
+    );
+    expect((await load()).lastSettlement?.remark).toContain("$15.00");
+  },
+
+  "does not take the transfer of another cash-out as proof": async (env, stripe) => {
+    const { edit, settle, credits, env: all, confirmAction } = await setUp(env, stripe);
+    await edit(fromEarlierVersion);
+    const other = await compensation(all, (service) =>
+      service.stageCashout({
+        agentId: "agent",
+        amountUsd: 20,
+        source: "credits",
+        destination: "bank",
+        connectAccountId: "acct_agent",
+      })
+    );
+    await confirmAction(other);
+    const paid = {
+      outcome: "paid" as const,
+      reason: "seen",
+      payoutId: "tr_1",
+      balanceTaken: false,
+    };
+    await expect(settle(paid)).rejects.toMatchObject({
+      reason: `tr_1 paid another cash-out: ${other.actionId}`,
+    });
+    // Also without the record of the other one: its transfer group names it.
+    await rm(join(resolvePendingActionsDir(all), `${other.actionId}.json`));
+    await expect(settle(paid)).rejects.toMatchObject({
+      reason: expect.stringContaining("no transfer tr_1 that paid this cash-out"),
+    });
+    expect(await credits()).toBe(30);
   },
 
   "checks the id of a cash-out that is settled as paid": async (env, stripe) => {

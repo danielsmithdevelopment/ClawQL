@@ -1,4 +1,6 @@
+import { join } from "node:path";
 import { Effect } from "effect";
+import { resolvePendingActionsDir } from "../config/paths.js";
 import { AgentCompensationService } from "../compensation/agent-compensation-service.js";
 import type { CompensationReason } from "../compensation/agent-compensation-service.js";
 import type { PayoutMethod } from "../payouts/preferences.js";
@@ -269,14 +271,22 @@ export async function runPaymentsCompensationSettle(
     }
     for (const action of open) {
       const { sent } = action.execution ?? {};
+      // The shell reads the code from the file, so it is not in this output.
+      const file = join(resolvePendingActionsDir(), `${action.actionId}.json`).replaceAll(
+        "'",
+        "'\\''"
+      );
+      const confirm =
+        `clawql payments compensation confirm --action-id ${action.actionId} ` +
+        `--code "$(sed -n 's/.*"confirmationCode": "\\([^"]*\\)".*/\\1/p' '${file}')"`;
       console.log(
         `${action.actionId}  ${action.createdAt}  ${action.agentId}  $${Number(action.args.amountUsd).toFixed(2)}  ` +
           (action.auditMissing
-            ? "done, but audit entries are missing: confirm it again to write them"
+            ? `done, but audit entries are missing. To write them: ${confirm}`
             : sent
               ? `look for ${sent.usdc ? `transaction ${sent.usdc.txHash}` : `transfer group ${sent.key} in Stripe`}`
               : action.stepsAreSaved
-                ? "confirm it again"
+                ? `started, but nothing was sent. To go on: ${confirm}`
                 : `earlier version, ${action.status}: it may have been tried`)
       );
     }
@@ -324,10 +334,9 @@ export async function runPaymentsCompensationSettle(
         : `Settled ${actionId} as not paid. The agent has the money, and the action is ${record.status}`
     );
   }
+  const { remark } = record.execution?.settled ?? record.lastSettlement ?? {};
+  if (remark && !options.json) console.log(`Please note: ${remark}.`);
   if (outcome === "paid" && !options.json) {
-    if (record.execution?.settled?.unchecked) {
-      console.log(`Nobody could look up ${options.payoutId}. Check the id yourself.`);
-    }
     if (!record.stepsAreSaved && record.args.source === "credits") {
       console.log(
         `The paid amount, $${Number(record.result?.amountUsd).toFixed(2)}, uses the current credit rate. Check it when the rate has changed since.`

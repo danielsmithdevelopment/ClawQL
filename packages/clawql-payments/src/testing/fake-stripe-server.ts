@@ -15,6 +15,7 @@ export type FakeTransfer = {
   /** Stripe account that it was made in. */
   readonly account: string;
   reversed: boolean;
+  amount_reversed?: number;
 };
 
 /** What happens to the next requests that create a transfer. */
