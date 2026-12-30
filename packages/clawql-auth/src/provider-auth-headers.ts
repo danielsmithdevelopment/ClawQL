@@ -129,7 +129,7 @@ export function isGoogleDiscoverySpecLabel(label: string): boolean {
   return /^[a-z0-9][a-z0-9-]*-v[a-z0-9]+$/i.test(s);
 }
 
-function envResolvedAuthHeaders(specLabel?: string): Record<string, string> {
+function envResolvedAuthHeaders(specLabel?: string, google = true): Record<string, string> {
   const label = specLabel?.trim().toLowerCase();
   const prov = process.env.CLAWQL_PROVIDER?.trim().toLowerCase();
   const effective = label || prov;
@@ -203,7 +203,8 @@ function envResolvedAuthHeaders(specLabel?: string): Record<string, string> {
     return bearer ? { Authorization: `Bearer ${bearer}` } : {};
   }
 
-  if ((label && isGoogleDiscoverySpecLabel(label)) || isGoogleDiscoverySpecLabel(effective)) {
+  if (isGoogleDiscoverySpecLabel(effective)) {
+    if (!google) return {};
     const bearer = trimEnv("CLAWQL_GOOGLE_ACCESS_TOKEN", "GOOGLE_ACCESS_TOKEN");
     return bearer ? { Authorization: `Bearer ${bearer}` } : {};
   }
@@ -272,12 +273,12 @@ function envResolvedAuthHeaders(specLabel?: string): Record<string, string> {
  * When the map is **unset** and **`CLAWQL_HTTP_HEADERS`** contains **`Authorization`**, that single value is used
  * for every call (legacy single-tenant mode).
  */
-export function mergedAuthHeaders(specLabel?: string): Record<string, string> {
+export function mergedAuthHeaders(specLabel?: string, google = true): Record<string, string> {
   // Shared multi-tenant gateway: provider credentials come only from the
   // caller's org connections (via ConnectionSecretsEnvLookup). Never overlay
   // process.env maps that may hold the gateway operator's own tokens.
   if (isManagedMultiTenant()) {
-    return collapseAuthorization({ ...envResolvedAuthHeaders(specLabel) });
+    return collapseAuthorization({ ...envResolvedAuthHeaders(specLabel, google) });
   }
 
   const http = parseJsonHeaders(process.env.CLAWQL_HTTP_HEADERS, "CLAWQL_HTTP_HEADERS");
@@ -291,7 +292,7 @@ export function mergedAuthHeaders(specLabel?: string): Record<string, string> {
     if (out.Authorization || out.authorization) {
       return collapseAuthorization(out);
     }
-    Object.assign(out, envResolvedAuthHeaders(specLabel));
+    Object.assign(out, envResolvedAuthHeaders(specLabel, google));
     return collapseAuthorization(out);
   }
 
@@ -300,11 +301,13 @@ export function mergedAuthHeaders(specLabel?: string): Record<string, string> {
     out[k] = v;
   }
 
-  Object.assign(out, envResolvedAuthHeaders(specLabel));
+  Object.assign(out, envResolvedAuthHeaders(specLabel, google));
 
   const exact = labelKey ? providerMap[labelKey] : undefined;
   const googleCatch =
-    !exact && labelKey && isGoogleDiscoverySpecLabel(labelKey) ? providerMap["google"] : undefined;
+    google && !exact && labelKey && isGoogleDiscoverySpecLabel(labelKey)
+      ? providerMap["google"]
+      : undefined;
   const awsCatch =
     !exact && !googleCatch && labelKey && isAwsSpecLabel(labelKey) ? providerMap["aws"] : undefined;
   const overlay = exact ?? googleCatch ?? awsCatch;
@@ -313,6 +316,63 @@ export function mergedAuthHeaders(specLabel?: string): Record<string, string> {
   }
 
   return collapseAuthorization(out);
+}
+
+function isGoogleAddress(address: string): boolean {
+  const host = URL.canParse(address) ? new URL(address).hostname.toLowerCase() : "";
+  return host === "googleapis.com" || host.endsWith(".googleapis.com");
+}
+
+/**
+ * {@link mergedAuthHeaders} for a request to `destination`. Google API names are recognised by
+ * their shape (`compute-v1`), which another company's API can have too (`billing-v2`), so the
+ * Google token goes only to Google, or to an address the operator set for every call.
+ */
+export function headersWithoutGoogleLookalike(
+  specLabel: string | undefined,
+  destination: string
+): Record<string, string> {
+  const lookalike =
+    specLabel !== undefined &&
+    isGoogleDiscoverySpecLabel(specLabel) &&
+    !process.env.CLAWQL_API_BASE_URL?.trim() &&
+    !isGoogleAddress(destination);
+  return mergedAuthHeaders(specLabel, !lookalike);
+}
+
+export type AddedSourceAuth =
+  | { readonly ok: true; readonly headers: Record<string, string> }
+  | { readonly ok: false; readonly reason: string };
+
+/**
+ * Credentials for a source that someone added. Its name was chosen freely, so a name never
+ * selects a built-in provider's token, and the global headers are not sent to it.
+ *
+ * `source:<id>` in **`CLAWQL_PROVIDER_AUTH_JSON`** always means the added source. A plain `<id>`
+ * is accepted only while no provider has that name; otherwise nobody can tell whose it is.
+ */
+export function addedSourceAuthHeaders(input: {
+  readonly id: string;
+  readonly sharesNameWithProvider: boolean;
+}): AddedSourceAuth {
+  // Hosted: a company's added sources have no credentials of their own yet.
+  if (isManagedMultiTenant()) return { ok: true, headers: {} };
+  const id = input.id.trim().toLowerCase();
+  const map = loadProviderAuthMap() ?? {};
+  const own = map[`source:${id}`];
+  if (own) return { ok: true, headers: collapseAuthorization({ ...own }) };
+  const plain = map[id];
+  if (!plain) return { ok: true, headers: {} };
+  if (input.sharesNameWithProvider) {
+    return {
+      ok: false,
+      reason:
+        `The added source "${id}" has the same name as a built-in or loaded provider, so it is ` +
+        `unclear whose credentials "${id}" in CLAWQL_PROVIDER_AUTH_JSON are. Nothing was sent. ` +
+        `Use the key "source:${id}" for the added source.`,
+    };
+  }
+  return { ok: true, headers: collapseAuthorization({ ...plain }) };
 }
 
 /** Effect: resolve upstream HTTP headers for **`execute`** / GraphQL→REST. */

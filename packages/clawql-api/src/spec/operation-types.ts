@@ -43,6 +43,8 @@ export interface Operation {
   protocolKind?: ProtocolKind;
   /** Added by someone as a source, so its address is not one of the bundled providers'. */
   customSource?: boolean;
+  /** An added source whose name a built-in or loaded provider also has. */
+  sharesNameWithProvider?: boolean;
   /** Native GraphQL root field (HTTP introspection + HTTP execute). */
   nativeGraphQL?: {
     sourceLabel: string;

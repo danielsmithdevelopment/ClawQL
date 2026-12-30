@@ -6,7 +6,7 @@ import { Effect } from "effect";
 import fetch from "node-fetch";
 import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
 import { customSourceFetch } from "./rest-operation.js";
-import { mergedAuthHeadersEffect } from "../auth/auth-headers.js";
+import { operationAuthHeaders } from "../auth/operation-auth.js";
 import { recordNativeGraphqlExecute } from "../spec/native-protocol-metrics.js";
 import { getGraphQLSource } from "../spec/native-protocol-registry.js";
 import type { Operation } from "../spec/operation-types.js";
@@ -29,8 +29,13 @@ async function executeNativeGraphQLImpl(
     return r;
   }
 
+  const auth = operationAuthHeaders(op, src.endpoint);
+  if (!auth.ok) {
+    recordNativeGraphqlExecute(false, meta.sourceLabel);
+    return { ok: false, error: auth.reason };
+  }
   const headers = {
-    ...Effect.runSync(mergedAuthHeadersEffect(meta.sourceLabel)),
+    ...auth.headers,
     ...src.headers,
   };
 

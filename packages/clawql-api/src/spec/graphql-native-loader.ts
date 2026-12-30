@@ -9,11 +9,11 @@ import { buildClientSchema, buildSchema, getIntrospectionQuery, isNonNullType } 
 import { Effect } from "effect";
 import fetch from "node-fetch";
 import type { Operation, ParameterInfo } from "./operation-types.js";
-import { mergedAuthHeadersEffect } from "../auth/auth-headers.js";
+import { operationAuthHeaders } from "../auth/operation-auth.js";
 import { normalizeOperationId } from "./spec-kind.js";
 import type { GraphQLSourceConfig } from "./native-protocol-env.js";
 import { parseGraphQLSourcesEnv } from "./native-protocol-env.js";
-import { registerGraphQLSource } from "./native-protocol-registry.js";
+import { nativeRegistryLabel, registerGraphQLSource } from "./native-protocol-registry.js";
 import { tryLoadableSourceId } from "./custom-sources-security.js";
 
 function graphQLArgsToParameters(args: readonly GraphQLArgument[]): Record<string, ParameterInfo> {
@@ -141,6 +141,7 @@ async function loadOne(cfg: GraphQLSourceConfig): Promise<Operation[]> {
   if (!label) {
     throw new Error(`GraphQL source "${cfg.name}" quarantined: reserved or invalid IFC source id`);
   }
+  const registryLabel = nativeRegistryLabel(label, cfg.addedSource);
 
   if (cfg.introspectionPath && (cfg.schemaPath || cfg.schemaContent)) {
     console.error(
@@ -161,16 +162,29 @@ async function loadOne(cfg: GraphQLSourceConfig): Promise<Operation[]> {
   } else if (cfg.schemaContent?.trim()) {
     schema = buildSchema(cfg.schemaContent);
   } else {
+    const auth = operationAuthHeaders(
+      {
+        specLabel: label,
+        customSource: cfg.addedSource !== undefined,
+        sharesNameWithProvider: cfg.addedSource?.sharesName,
+      },
+      cfg.endpoint
+    );
+    if (!auth.ok) throw new Error(auth.reason);
     const headerMerge = {
-      ...Effect.runSync(mergedAuthHeadersEffect(label)),
+      ...auth.headers,
       ...(cfg.headers ?? {}),
     };
     const introspectionData = await introspectRemote(cfg.endpoint, headerMerge);
     schema = buildClientSchema(introspectionData as IntrospectionQuery);
   }
 
-  registerGraphQLSource(label, cfg.endpoint, cfg.headers ?? {});
-  return operationsFromSchema(label, schema);
+  registerGraphQLSource(registryLabel, cfg.endpoint, cfg.headers ?? {});
+  return operationsFromSchema(label, schema).map((op) =>
+    op.nativeGraphQL
+      ? { ...op, nativeGraphQL: { ...op.nativeGraphQL, sourceLabel: registryLabel } }
+      : op
+  );
 }
 
 /** Exported for tests with injected configs. */

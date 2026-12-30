@@ -9,7 +9,7 @@ import { safeSourceFetch, type SafeSourceFetchInit } from "clawql-core";
 import baseFetch from "node-fetch";
 import { isHostedGatewayMode } from "../config/hosted-gateway-mode.js";
 import type { RequestInit as FetchRequestInit, Response } from "node-fetch";
-import { mergedAuthHeadersEffect } from "../auth/auth-headers.js";
+import { operationAuthHeaders } from "../auth/operation-auth.js";
 import { isAwsSpecLabelEffect } from "../auth/aws-auth.js";
 import { maybeSignAwsRequestEffect, normalizeAwsExecuteUrlEffect } from "../auth/aws-sigv4.js";
 import type { Operation } from "../spec/operation-types.js";
@@ -204,6 +204,8 @@ async function executeRestOperationImpl(
   openapi: OpenAPIDoc,
   options?: ExecuteRestOptions
 ): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
+  // An added source's name says nothing about which provider it is.
+  const providerLabel = op.customSource ? undefined : op.specLabel;
   let baseUrl: string;
   try {
     baseUrl = resolveApiBaseUrlForOperation(openapi, op);
@@ -227,7 +229,11 @@ async function executeRestOperationImpl(
     if (p?.location !== "query") continue;
     url.searchParams.append(k, String(v));
   }
-  Effect.runSync(normalizeAwsExecuteUrlEffect(url, pathTemplate, op.specLabel));
+  if (!op.customSource) {
+    Effect.runSync(normalizeAwsExecuteUrlEffect(url, pathTemplate, op.specLabel));
+  }
+  const auth = operationAuthHeaders(op, baseUrl);
+  if (!auth.ok) return { ok: false, error: auth.reason };
 
   const method = op.method.toUpperCase();
   const wantsBinary =
@@ -237,11 +243,13 @@ async function executeRestOperationImpl(
     op.requestBodyContentType === "application/x-www-form-urlencoded";
   const isTikaVersionGet =
     method === "GET" &&
-    op.specLabel === "tika" &&
+    providerLabel === "tika" &&
     (op.path === "/version" || op.flatPath === "/version");
   const isTikaPutParse =
-    op.specLabel === "tika" && method === "PUT" && (op.path === "/tika" || op.flatPath === "/tika");
-  const isNextcloudPropfind = method === "PROPFIND" && op.specLabel === "nextcloud";
+    providerLabel === "tika" &&
+    method === "PUT" &&
+    (op.path === "/tika" || op.flatPath === "/tika");
+  const isNextcloudPropfind = method === "PROPFIND" && providerLabel === "nextcloud";
   const headers: Record<string, string> = {
     Accept: isTikaVersionGet
       ? "text/plain"
@@ -252,7 +260,7 @@ async function executeRestOperationImpl(
           : wantsBinary
             ? "*/*"
             : "application/json",
-    ...Effect.runSync(mergedAuthHeadersEffect(op.specLabel)),
+    ...auth.headers,
   };
   const idempotencyKey = options?.idempotencyKey?.trim();
   if (idempotencyKey) {
@@ -316,28 +324,27 @@ async function executeRestOperationImpl(
   }
 
   try {
-    const awsSigned = await Effect.runPromise(
-      maybeSignAwsRequestEffect(
-        url,
-        pathTemplate,
-        {
-          method,
-          headers,
-          body:
-            init.body === undefined
-              ? undefined
-              : typeof init.body === "string"
+    const signAws = maybeSignAwsRequestEffect(
+      url,
+      pathTemplate,
+      {
+        method,
+        headers,
+        body:
+          init.body === undefined
+            ? undefined
+            : typeof init.body === "string"
+              ? init.body
+              : Buffer.isBuffer(init.body)
                 ? init.body
-                : Buffer.isBuffer(init.body)
-                  ? init.body
-                  : init.body instanceof Uint8Array
-                    ? Buffer.from(init.body)
-                    : undefined,
-        },
-        openapi,
-        op.specLabel
-      )
+                : init.body instanceof Uint8Array
+                  ? Buffer.from(init.body)
+                  : undefined,
+      },
+      openapi,
+      op.specLabel
     );
+    const awsSigned = op.customSource ? undefined : await Effect.runPromise(signAws);
     if (awsSigned) {
       Object.assign(headers, awsSigned.headers);
       init.headers = headers;
@@ -345,8 +352,11 @@ async function executeRestOperationImpl(
         init.body = awsSigned.body as never;
       }
     } else if (
-      Effect.runSync(isAwsSpecLabelEffect(op.specLabel ?? "")) ||
-      Effect.runSync(isAwsSpecLabelEffect(process.env.CLAWQL_PROVIDER?.trim().toLowerCase() ?? ""))
+      !op.customSource &&
+      (Effect.runSync(isAwsSpecLabelEffect(op.specLabel ?? "")) ||
+        Effect.runSync(
+          isAwsSpecLabelEffect(process.env.CLAWQL_PROVIDER?.trim().toLowerCase() ?? "")
+        ))
     ) {
       return {
         ok: false,
