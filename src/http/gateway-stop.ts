@@ -7,32 +7,12 @@
  */
 
 import type { IncomingMessage, RequestListener, Server, ServerResponse } from "node:http";
-import { runProcessStopPhaseEffect, takeOverProcessStop } from "clawql-core";
+import { processStopLimits, runProcessStopPhaseEffect, takeOverProcessStop } from "clawql-core";
 import { Effect } from "effect";
 
-/** The Kubernetes default. */
-const DEFAULT_GRACE_SECONDS = 30;
-/** The process has exited this long before it would be killed. */
-const EXIT_BEFORE_KILL_MS = 5_000;
-/** Kept free for saving and closing when requests use all their time. */
-const SAVE_AND_CLOSE_MS = 8_000;
 const POLL_MS = 50;
 const EXIT_CODES = { SIGINT: 130, SIGTERM: 143 } as const;
 type StopSignal = keyof typeof EXIT_CODES;
-
-export type GatewayStopLimits = {
-  /** How long running requests may take to finish. */
-  readonly requestsMs: number;
-  /** The process exits after this, whatever still runs. */
-  readonly totalMs: number;
-};
-
-export function gatewayStopLimits(env: NodeJS.ProcessEnv = process.env): GatewayStopLimits {
-  const parsed = Number(env.CLAWQL_SHUTDOWN_GRACE_SECONDS?.trim() || DEFAULT_GRACE_SECONDS);
-  const graceMs = (Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_GRACE_SECONDS) * 1_000;
-  const totalMs = Math.max(graceMs - EXIT_BEFORE_KILL_MS, graceMs / 2);
-  return { totalMs, requestsMs: Math.max(totalMs - SAVE_AND_CLOSE_MS, totalMs * 0.6) };
-}
 
 type RunningRequest = { readonly req: IncomingMessage; readonly res: ServerResponse };
 
@@ -64,7 +44,7 @@ export type GatewayStop = {
 };
 
 export function installGatewayStop(env: NodeJS.ProcessEnv = process.env): GatewayStop {
-  const limits = gatewayStopLimits(env);
+  const limits = processStopLimits(env);
   const running = new Set<RunningRequest>();
   let servers: Parameters<GatewayStop["attach"]>[0] | undefined;
   let stopping = false;
