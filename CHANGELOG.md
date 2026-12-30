@@ -84,6 +84,8 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 
 ### Fixed
 
+- **npm packaging** — `clawql-mcp` declares `clawql-chatgpt-extensions`, which it needs to start; `clawql-web` and `clawql-documents` declare `clawql-audit` and `clawql-mcp-events`. `clawql-ouroboros` is **0.2.0** (npm's 0.1.1 is older code). npm installs report the `clawql-mcp` version instead of the `clawql-providers` version.
+- **npm publish** — the release stops at the first package that fails, and no longer falls back to a bundled `clawql-mcp`.
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).
 
 ### Added
