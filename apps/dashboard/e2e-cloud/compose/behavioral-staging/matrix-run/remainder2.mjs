@@ -539,69 +539,10 @@ await section(() => withPage(async (page) => {
 
   // REV approve / decline / deep link using current review items
   const review = await page.evaluate(async () => (await fetch("/api/managed/review")).json());
-  const change = (review.items || []).find((i) => i.kind === "change" && (i.changeStatus === "pending" || i.status === "pending" || !i.changeStatus));
-  const source = (review.items || []).find((i) => i.kind === "source");
-  evid("REV-01", "ui-review.json", review);
-
-  if (change) {
-    const declined = await page.evaluate(async (id) => {
-      const res = await fetch("/api/managed/review", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ id, kind: "change", decision: "decline" }),
-      });
-      return { status: res.status, body: await res.json().catch(() => ({})) };
-    }, change.id);
-    record("REV-03", declined.status === 200 ? "pass" : "fail", `decline ${declined.status} ${JSON.stringify(declined.body).slice(0, 180)}`, [evid("REV-03", "decline.json", declined)]);
-  } else {
-    record("REV-03", "fail", "no pending change to decline", [evid("REV-03", "review.json", review)]);
-  }
-
-  // Park another change for approve
+  // REV-09 opens a held change from Home. REV-02, REV-03 and REV-07 are in remainder6.mjs.
   await mcp(KEY, "tools/call", { name: "clawql_settings_update", arguments: { set: { approvalTimeoutMinutes: 15 } } }, "chatgpt-sim");
   const reviewB = await page.evaluate(async () => (await fetch("/api/managed/review")).json());
-  const pending = (reviewB.items || []).find((i) => i.kind === "change" && i.id !== change?.id);
-  let approve = { status: 0, body: {} };
-  if (pending) {
-    const ch = await page.evaluate(async (id) => {
-      const res = await fetch("/api/managed/review", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "approve_challenge", id, kind: "change", decision: "approve" }),
-      });
-      return { status: res.status, body: await res.json() };
-    }, pending.id);
-    if (ch.status === 200 && ch.body?.options) {
-      try {
-        const assertion = await webauthnGet(page, ch.body.options);
-        approve = await page.evaluate(async ({ id, assertion }) => {
-          const res = await fetch("/api/managed/review", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: assertion } }),
-          });
-          return { status: res.status, body: await res.json().catch(() => ({})) };
-        }, { id: pending.id, assertion });
-        const again = await page.evaluate(async ({ id, assertion }) => {
-          const res = await fetch("/api/managed/review", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: assertion } }),
-          });
-          return { status: res.status, body: await res.json().catch(() => ({})) };
-        }, { id: pending.id, assertion });
-        record("REV-07", again.status >= 400 || again.body?.already || /already|closed|consumed/i.test(JSON.stringify(again.body)) ? "pass" : "fail", `second approve ${again.status} ${JSON.stringify(again.body).slice(0, 160)}`, [evid("REV-07", "second.json", again)]);
-      } catch (err) {
-        approve = { status: 0, body: { error: String(err?.message || err) } };
-      }
-    } else {
-      approve = ch;
-    }
-    record("REV-02", approve.status === 200 ? "pass" : "fail", `approve ${approve.status} ${JSON.stringify(approve.body).slice(0, 180)}`, [evid("REV-02", "approve.json", { pending, approve })]);
-  } else {
-    record("REV-02", "fail", "no second pending change", [evid("REV-02", "review.json", reviewB)]);
-    record("REV-07", "fail", "no approve item", []);
-  }
+  evid("REV-01", "ui-review.json", reviewB);
 
   const home = await page.goto(`${BASE}/`, { waitUntil: "networkidle" });
   const needs = await page.locator('a[href*="/review?item="]').first().getAttribute("href").catch(() => null);

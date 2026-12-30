@@ -299,35 +299,6 @@ const keysAfter = await page.evaluate(async () => (await fetch("/api/managed/sec
 record("PK-04", ids.length >= 3 && revoke.status === 200 && !(keysAfter.keys || []).some((k) => k.id === target), `keys ${ids.length} challenge ${challenge.status} revoke ${revoke.status} ${JSON.stringify(revoke.body).slice(0, 120)} errors=${enrollErrors.filter(Boolean).join("|")}`, [evid("PK-04", "revoke.json", { challenge, revoke, keysAfter })]);
 record("PK-08", reuse.status >= 400, `reuse ${reuse.status} ${JSON.stringify(reuse.body).slice(0, 140)}`, [evid("PK-08", "reuse.json", { revoke, reuse })]);
 
-await mcp(KEY, "tools/call", { name: "clawql_settings_update", arguments: { set: { evidenceDetail: "summary" } } });
-const review = await page.evaluate(async () => (await fetch("/api/managed/review")).json());
-const pending = (review.items || []).find((i) => i.kind === "change");
-let approve = { status: 0, body: {} };
-let again = { status: 0, body: {} };
-if (pending) {
-  const ch = await page.evaluate(async (id) => {
-    const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "approve_challenge", id, kind: "change", decision: "approve" }) });
-    return { status: res.status, body: await res.json() };
-  }, pending.id);
-  if (ch.status === 200 && ch.body?.options) {
-    try {
-      const proof = await assertion(ch.body.options);
-      approve = await page.evaluate(async ({ id, proof }) => {
-        const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: proof } }) });
-        return { status: res.status, body: await res.json().catch(() => ({})) };
-      }, { id: pending.id, proof });
-      again = await page.evaluate(async ({ id, proof }) => {
-        const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: proof } }) });
-        return { status: res.status, body: await res.json().catch(() => ({})) };
-      }, { id: pending.id, proof });
-    } catch (err) {
-      approve = { status: 0, body: { error: String(err?.message || err) } };
-    }
-  } else approve = ch;
-}
-record("REV-02", approve.status === 200, `approve ${approve.status} ${JSON.stringify(approve.body).slice(0, 160)}`, [evid("REV-02", "approve.json", { pending, approve })]);
-record("REV-07", approve.status === 200 && again.status >= 400, `first ${approve.status} second ${again.status}`, [evid("REV-07", "second.json", { approve, again })]);
-
 const pages = ["/", "/profile", "/team", "/connections", "/memory", "/audit", "/review", "/usage", "/settings"];
 const axeReport = [];
 for (const path of pages) {

@@ -518,43 +518,6 @@ await section(() => withPage(async (page) => {
     [evid("PK-04", "revoke.json", { challenge, revoke, keysAfter })],
   );
 
-  await mcp(KEY, "tools/call", { name: "clawql_settings_update", arguments: { set: { approvalTimeoutMinutes: 20 } } }, "chatgpt-sim");
-  const review = await page.evaluate(async () => (await fetch("/api/managed/review")).json());
-  const pending = (review.items || []).find((i) => i.kind === "change");
-  let approve = { status: 0, body: {} };
-  if (pending) {
-    const ch = await page.evaluate(async (id) => {
-      const res = await fetch("/api/managed/review", {
-        method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "approve_challenge", id, kind: "change", decision: "approve" }),
-      });
-      return { status: res.status, body: await res.json() };
-    }, pending.id);
-    if (ch.status === 200 && ch.body?.options) {
-      try {
-        const assertion = await webauthnGet(page, ch.body.options);
-        approve = await page.evaluate(async ({ id, assertion }) => {
-          const res = await fetch("/api/managed/review", {
-            method: "POST", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: assertion } }),
-          });
-          return { status: res.status, body: await res.json().catch(() => ({})) };
-        }, { id: pending.id, assertion });
-        const again = await page.evaluate(async ({ id, assertion }) => {
-          const res = await fetch("/api/managed/review", {
-            method: "POST", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: assertion } }),
-          });
-          return { status: res.status, body: await res.json().catch(() => ({})) };
-        }, { id: pending.id, assertion });
-        record("REV-07", approve.status === 200 && again.status >= 400, `first ${approve.status} second ${again.status} ${JSON.stringify(again.body).slice(0, 140)}`, [evid("REV-07", "second.json", { approve, again })]);
-      } catch (err) {
-        approve = { status: 0, body: { error: String(err?.message || err) } };
-      }
-    } else approve = ch;
-  }
-  record("REV-02", approve.status === 200, `approve ${approve.status} ${JSON.stringify(approve.body).slice(0, 180)}`, [evid("REV-02", "approve.json", { pending, approve })]);
-
   const pages = ["/", "/profile", "/team", "/connections", "/memory", "/audit", "/review", "/usage", "/settings"];
   const axeReport = [];
   for (const path of pages) {

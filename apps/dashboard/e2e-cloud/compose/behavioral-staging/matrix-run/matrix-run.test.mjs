@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { report } from "./diff-baseline.mjs";
 import { maskText } from "./mask-results.mjs";
 import { issuedKeySecret, rowsInSource } from "./matrix-lib.mjs";
+import { toolAnswer } from "./outside-write.mjs";
 import { SCRIPTS, unreachedRows } from "./run-scripts.mjs";
 
 const here = import.meta.dirname;
@@ -114,6 +115,23 @@ test("every listed script exists and none records a constant pass", () => {
     assert.doesNotMatch(source, /\brecord\(\s*"[A-Z]+-\d+",\s*(?:"pass"|true),/, script);
     assert.doesNotMatch(source, /\bpassIf\(\s*"[A-Z]+-\d+",\s*true,/, script);
   }
+});
+
+test("approve and decline rows are scored only from what the outside service received", () => {
+  for (const id of ["REV-02", "REV-03", "REV-07"]) {
+    const calls = SCRIPTS.flatMap((script) =>
+      readFileSync(join(here, script), "utf8").split("\n").filter((line) => line.includes(`record("${id}"`))
+    );
+    assert.equal(calls.length, 1, `${id} is recorded ${calls.length} times`);
+    assert.match(calls[0], /Writes\.length === [01]\b/, id);
+  }
+});
+
+test("a tool answer is read from plain JSON and from a server-sent event", () => {
+  const body = JSON.stringify({ result: { content: [{ text: '{"status":"declined"}' }] } });
+  assert.deepEqual(toolAnswer(body), { status: "declined" });
+  assert.deepEqual(toolAnswer(`event: message\ndata: ${body}\n\n`), { status: "declined" });
+  assert.match(toolAnswer("<html>502</html>").status, /no tool result: <html>502/);
 });
 
 test("the diff separates regressions, unchecked rows, and runner problems", () => {
