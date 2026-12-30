@@ -35,7 +35,7 @@ export function PrimaryNav({
   onSelect: (id: DashboardSection) => void
 }) {
   return (
-    <nav className="flex h-full min-h-0 flex-col border-r border-white/10 bg-zinc-950">
+    <nav className="flex h-full min-h-0 flex-col border-r border-white/10 bg-claw-bg">
       <div className="flex-1 space-y-0.5 overflow-y-auto p-2">
         {NAV.map(({ id, label, icon: Icon }) => {
           const isActive = active === id
@@ -48,11 +48,11 @@ export function PrimaryNav({
               className={cn(
                 'flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium transition-colors',
                 isActive
-                  ? 'bg-orange-500/15 text-orange-400'
+                  ? 'bg-copper-500/15 text-copper-400'
                   : 'text-zinc-400 hover:bg-white/5 hover:text-zinc-200',
               )}
             >
-              <Icon className={cn('size-4 shrink-0', isActive ? 'text-orange-500' : 'text-zinc-500')} aria-hidden />
+              <Icon className={cn('size-4 shrink-0', isActive ? 'text-copper-500' : 'text-zinc-500')} aria-hidden />
               {label}
             </button>
           )

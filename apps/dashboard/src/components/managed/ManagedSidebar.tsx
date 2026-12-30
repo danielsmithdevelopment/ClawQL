@@ -59,7 +59,7 @@ function NavLink({
       )}
     >
       <span className="flex items-center gap-2">
-        {active ? <span className="size-1.5 rounded-full bg-orange-400" aria-hidden /> : null}
+        {active ? <span className="size-1.5 rounded-full bg-copper-400" aria-hidden /> : null}
         {item.label}
       </span>
       {item.badge != null && item.badge > 0 ? (
@@ -146,8 +146,8 @@ export function ManagedSidebar({ onNavigate }: { readonly onNavigate?: () => voi
             src="/brand/clawql-wordmark-dark.png"
             srcSet="/brand/clawql-wordmark-dark.png 1x, /brand/clawql-wordmark-dark@2x.png 2x"
             alt=""
-            width={117}
-            height={40}
+            width={426}
+            height={105}
             className="h-7 w-auto"
           />
           <span className="text-sm font-normal text-slate-300">Cloud</span>

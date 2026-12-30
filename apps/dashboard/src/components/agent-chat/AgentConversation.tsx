@@ -32,7 +32,7 @@ export function AgentConversation({
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
         <div className="flex size-12 items-center justify-center rounded-2xl border border-white/10 bg-zinc-900/80">
-          <MessageCircleDashedIcon className="size-6 text-orange-400/80" />
+          <MessageCircleDashedIcon className="size-6 text-copper-400/80" />
         </div>
         <div>
           <p className="text-sm font-medium text-zinc-200">Start an IDP workflow</p>

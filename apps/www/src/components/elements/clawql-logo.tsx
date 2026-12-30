@@ -3,8 +3,8 @@ import Image from 'next/image'
 import type { ComponentProps } from 'react'
 
 const WORDMARK = {
-  width: 146,
-  height: 50,
+  width: 426,
+  height: 105,
 } as const
 
 export function ClawQLLogo({ className, ...props }: ComponentProps<'span'>) {
@@ -12,7 +12,7 @@ export function ClawQLLogo({ className, ...props }: ComponentProps<'span'>) {
     <span className={clsx('inline-flex shrink-0 items-center', className)} {...props}>
       <Image
         src="/brand/clawql-wordmark-light.png"
-        alt="ClawQL"
+        alt="Ontologiql"
         width={WORDMARK.width}
         height={WORDMARK.height}
         className="h-8 w-auto dark:hidden"

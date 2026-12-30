@@ -30,7 +30,7 @@ function kindBadgeClass(kind: LocalCustomSourceKind): string {
     case 'mcp':
       return 'bg-emerald-500/15 text-emerald-300'
     case 'cli':
-      return 'bg-orange-500/15 text-orange-300'
+      return 'bg-copper-500/15 text-copper-300'
     default:
       return 'bg-zinc-500/15 text-zinc-300'
   }
@@ -188,7 +188,7 @@ export function CustomSourcesForm() {
     <div className="space-y-8">
       <section className="rounded-xl border border-white/10 bg-claw-panel p-4 sm:p-6">
         <div className="flex items-start gap-3">
-          <Plug className="mt-0.5 size-5 shrink-0 text-orange-400" aria-hidden />
+          <Plug className="mt-0.5 size-5 shrink-0 text-copper-400" aria-hidden />
           <div>
             <h3 className="text-base font-semibold text-white">Custom integrations</h3>
             <p className="mt-2 max-w-2xl text-sm text-zinc-400">
@@ -256,7 +256,7 @@ export function CustomSourcesForm() {
             type="button"
             onClick={() => setAddMode('url')}
             className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
-              addMode === 'url' ? 'bg-orange-500/20 text-orange-300' : 'text-zinc-400 hover:bg-white/5'
+              addMode === 'url' ? 'bg-copper-500/20 text-copper-300' : 'text-zinc-400 hover:bg-white/5'
             }`}
           >
             From URL
@@ -265,7 +265,7 @@ export function CustomSourcesForm() {
             type="button"
             onClick={() => setAddMode('cli')}
             className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
-              addMode === 'cli' ? 'bg-orange-500/20 text-orange-300' : 'text-zinc-400 hover:bg-white/5'
+              addMode === 'cli' ? 'bg-copper-500/20 text-copper-300' : 'text-zinc-400 hover:bg-white/5'
             }`}
           >
             CLI command
@@ -360,7 +360,7 @@ export function CustomSourcesForm() {
             <button
               type="submit"
               disabled={saving}
-              className="rounded-lg bg-orange-500 px-4 py-2 text-sm font-medium text-white transition hover:bg-orange-600 disabled:opacity-50"
+              className="rounded-lg bg-copper-500 px-4 py-2 text-sm font-medium text-white transition hover:bg-copper-600 disabled:opacity-50"
             >
               {saving ? 'Adding…' : 'Add source'}
             </button>

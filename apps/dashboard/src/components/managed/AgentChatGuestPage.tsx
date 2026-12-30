@@ -105,16 +105,16 @@ export function AgentChatGuestPage() {
             src="/brand/clawql-wordmark-light.png"
             srcSet="/brand/clawql-wordmark-light.png 1x, /brand/clawql-wordmark-light@2x.png 2x"
             alt="Ontologiql"
-            width={117}
-            height={40}
+            width={426}
+            height={105}
             className="managed-wordmark-light h-7 w-auto"
           />
           <img
             src="/brand/clawql-wordmark-dark.png"
             srcSet="/brand/clawql-wordmark-dark.png 1x, /brand/clawql-wordmark-dark@2x.png 2x"
             alt="Ontologiql"
-            width={117}
-            height={40}
+            width={426}
+            height={105}
             className="managed-wordmark-dark h-7 w-auto"
           />
           <h1 className="mt-3 text-2xl font-semibold text-slate-900">Guest thread view</h1>

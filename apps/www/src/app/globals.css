@@ -22,12 +22,12 @@
   html {
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    background-color: var(--color-mist-100);
+    background-color: #f3f3f1;
     --scroll-padding-top: 0;
     scroll-padding-top: var(--scroll-padding-top);
 
     @variant dark {
-      background-color: var(--color-mist-950);
+      background-color: #131719;
     }
   }
 }
