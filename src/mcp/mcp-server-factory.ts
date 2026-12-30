@@ -1,3 +1,4 @@
+import { auditToolCall } from "clawql-api";
 import type { Implementation } from "@modelcontextprotocol/sdk/types.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ensureClawqlApi } from "../composition/clawql-api-adapters.js";
@@ -15,11 +16,34 @@ const DEFAULT_INFO: Implementation = {
  * Sync construction — Core tools only unless {@link wireOptionalToolDeps} already ran.
  * Prefer {@link createRegisteredMcpServerAsync} for production (loads optional packages lazily).
  */
+type CallToolHandler = (
+  request: { readonly params: { readonly name: string; readonly arguments?: unknown } },
+  extra: unknown
+) => Promise<unknown>;
+
+/**
+ * Open the audit record where the server receives a call. That also covers calls that never
+ * reach a handler: unknown tools, invalid arguments, and tools registered without a wrapper.
+ */
+function auditEveryToolCall(server: McpServer): void {
+  const handlers = (
+    server.server as unknown as { readonly _requestHandlers: Map<string, CallToolHandler> }
+  )._requestHandlers;
+  const handle = handlers.get("tools/call");
+  if (!handle) throw new Error("The MCP server has no tools/call handler to audit");
+  handlers.set("tools/call", (request, extra) =>
+    auditToolCall(request.params.name, request.params.arguments, () => handle(request, extra), {
+      from: "server",
+    })
+  );
+}
+
 export function createRegisteredMcpServer(serverInfo: Implementation = DEFAULT_INFO): McpServer {
   const server = new McpServer(serverInfo);
   registerTools(server);
   assertNonnegotiableMcpToolsRegistered(server);
   warnUnmatchedBlockingHooks(server);
+  auditEveryToolCall(server);
   return server;
 }
 

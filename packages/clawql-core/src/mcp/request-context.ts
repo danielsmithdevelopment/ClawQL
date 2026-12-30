@@ -14,6 +14,8 @@ export type McpRequestContext = {
   readonly orgId?: string;
   /** Verified subject from claims (`sub`). */
   readonly sub?: string;
+  /** Id (never the secret) of the verified API key or grant that made the request. */
+  readonly keyId?: string;
   /** Optional agent id when distinct from `sub`. */
   readonly agentId?: string;
   /** Scope list from claims (gRPC auth context). */

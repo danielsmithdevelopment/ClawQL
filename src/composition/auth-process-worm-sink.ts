@@ -1,9 +1,10 @@
 /**
  * Host wiring: auth SQLite WORM + optional clawql-audit process trail dual-write.
  *
- * `clawql-audit` is dynamic-imported only when `CLAWQL_WORM_ENABLED=1`.
+ * `clawql-audit` is dynamic-imported only when WORM is on.
  */
 
+import { isWormEnabled } from "clawql-audit/enabled";
 import {
   authEventSinkFromPromise,
   composeAuthEventSinks,
@@ -15,7 +16,7 @@ import {
 /** Auth audit sink for MCP OAuth / ID-JAG — composes process WORM when enabled. */
 export function resolveHostAuthEventSink(env: NodeJS.ProcessEnv = process.env): AuthEventSink {
   const primary = createAuthEventSinkFromEnv(env);
-  if (env.CLAWQL_WORM_ENABLED?.trim() !== "1") return primary;
+  if (!isWormEnabled(env)) return primary;
   let sinkPromise: Promise<(event: AuthEvent) => Promise<void>> | undefined;
   return composeAuthEventSinks(
     primary,

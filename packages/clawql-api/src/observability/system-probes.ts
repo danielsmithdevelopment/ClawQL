@@ -12,7 +12,8 @@ import { connect as netConnect } from "node:net";
 import { join } from "node:path";
 import { Effect } from "effect";
 
-import { loadClawqlAuditEffect, processWormEnvLikelyEnabled } from "../audit/clawql-audit-lazy.js";
+import { isWormEnabled } from "clawql-audit/enabled";
+import { loadClawqlAuditEffect } from "../audit/clawql-audit-lazy.js";
 import {
   setAuditUploadMetrics,
   setBackupAgeMetric,
@@ -303,7 +304,7 @@ export const collectAuditUploadMetricsEffect = (
   env: NodeJS.ProcessEnv = process.env
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
-    if (!processWormEnvLikelyEnabled(env)) return;
+    if (!isWormEnabled(env)) return;
     const audit = yield* loadClawqlAuditEffect();
     const status = yield* audit.processWormUploadStatusEffect();
     if (!status) return;

@@ -2,6 +2,7 @@
  * Hosted billing gate for MCP HTTP surfaces (MCP POST, GraphQL, bound execute).
  */
 import type { Request, Response } from "express";
+import { recordRefusedToolCalls } from "clawql-api";
 import { Effect } from "effect";
 import {
   billingRulesEnabled,
@@ -14,7 +15,24 @@ import type { GrpcAuthContext } from "mcp-grpc-transport";
 export type GatewayBillingClaims = {
   readonly orgId?: string;
   readonly tenantId?: string;
+  readonly sub?: string;
+  readonly virtualKeyId?: string;
+  readonly ownerUserId?: string;
+  readonly sessionId?: string;
 };
+
+/** The plan refuses the call before the MCP server sees it, so its record is written here. */
+async function recordPlanRefusal(
+  body: unknown,
+  claims: GatewayBillingClaims | undefined,
+  access: OrgBillingAccess
+): Promise<void> {
+  await recordRefusedToolCalls(
+    body,
+    { ...claims, keyId: claims?.virtualKeyId },
+    access.refused ? "The company has no plan" : "The company's plan is read-only"
+  );
+}
 
 export function gatewayOrgIdFromClaims(claims: GatewayBillingClaims | undefined): string {
   return claims?.orgId?.trim() || claims?.tenantId?.trim() || "";
@@ -66,6 +84,7 @@ export async function refuseMcpBilling(
   const orgId = gatewayOrgIdFromClaims(claims);
   const access = await loadAccess(orgId);
   if (!mcpBillingAllowsBody(req.body, access)) {
+    await recordPlanRefusal(req.body, claims, access);
     sendBillingRefusal(
       res,
       access,
@@ -127,21 +146,25 @@ export async function hostedGrpcToolCallBillingAllows(
   const orgId = gatewayOrgIdFromClaims(claims);
   if (!orgId) return false;
   const access = await loadOrgBillingAccess(orgId, env);
-  return mcpBillingAllowsBody(
-    {
-      jsonrpc: "2.0",
-      method: "tools/call",
-      params: {
-        name: toolName,
-        arguments: toolArguments ?? {},
-      },
-    },
-    access
-  );
+  const body = {
+    jsonrpc: "2.0",
+    method: "tools/call",
+    params: { name: toolName, arguments: toolArguments ?? {} },
+  };
+  const allowed = mcpBillingAllowsBody(body, access);
+  if (!allowed) await recordPlanRefusal(body, claims, access);
+  return allowed;
 }
 
 export function grpcBillingClaimsFromAuthContext(ctx: GrpcAuthContext): GatewayBillingClaims {
-  return { orgId: ctx.orgId, tenantId: ctx.tenantId };
+  return {
+    orgId: ctx.orgId,
+    tenantId: ctx.tenantId,
+    sub: ctx.sub,
+    virtualKeyId: ctx.keyId,
+    ownerUserId: ctx.ownerUserId,
+    sessionId: ctx.sessionId,
+  };
 }
 
 /** Session JSON-RPC line gate (single message or batch array). */
@@ -154,5 +177,7 @@ export async function hostedGrpcSessionJsonRpcAllows(
   const orgId = gatewayOrgIdFromClaims(claims);
   if (!orgId) return false;
   const access = await loadOrgBillingAccess(orgId, env);
-  return mcpBillingAllowsBody(body, access);
+  const allowed = mcpBillingAllowsBody(body, access);
+  if (!allowed) await recordPlanRefusal(body, claims, access);
+  return allowed;
 }

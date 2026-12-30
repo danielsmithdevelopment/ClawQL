@@ -5,6 +5,7 @@
 
 import { Context, Effect, Semaphore } from "effect";
 import type { WORMAppendInput, WORMEntry } from "./entry.js";
+import { isWormRequired } from "./enabled.js";
 import { AuditError } from "./errors.js";
 import {
   createWormTrailConfigFromEnvEffect,
@@ -60,19 +61,12 @@ let backendStatus: WormBackendStatus | null = null;
 /** Count of swallowed or required-failed appends (exposed on health). */
 let appendFailureCount = 0;
 
-function wormRequiredFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  const tier = env.CLAWQL_TIER?.trim().toLowerCase();
-  if (tier === "regulated") return true;
-  const raw = env.CLAWQL_WORM_REQUIRED?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
-}
-
 export function getProcessWormAppendFailureCount(): number {
   return appendFailureCount;
 }
 
 export function processWormRequiredFromEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  return wormRequiredFromEnv(env);
+  return isWormRequired(env);
 }
 
 export const processWormBootState = (): Effect.Effect<typeof bootState> =>
@@ -187,13 +181,13 @@ export const bootProcessWormFromEnvEffect = (
 /**
  * Append to the process trail.
  * - Default: best-effort (returns null on failure / not ready).
- * - When {@link wormRequiredFromEnv}: wait for boot if booting; refuse with AuditError on failure.
+ * - When {@link isWormRequired}: wait for boot if booting; refuse with AuditError on failure.
  */
 export const appendProcessWormEffect = (
   input: WORMAppendInput
 ): Effect.Effect<WORMEntry | null, AuditError> =>
   Effect.gen(function* () {
-    const required = wormRequiredFromEnv();
+    const required = isWormRequired();
 
     if (bootState === "booting" && bootFiber) {
       yield* Effect.tryPromise({

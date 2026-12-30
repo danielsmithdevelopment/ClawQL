@@ -17,6 +17,7 @@
  * CLAWQL_WORM_S3_VERIFY_OBJECT_LOCK=1 — boot-check bucket Object Lock Enabled.
  */
 
+import { isWormEnabled } from "./enabled.js";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { Effect } from "effect";
@@ -123,12 +124,7 @@ export const wormBackendStatusFromConfig = (config: WORMAuditTrailConfig): WormB
 
 /** True unless explicitly disabled (`0` / `false` / `off` / `no`). */
 export const wormEnabledFromEnv = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<boolean> =>
-  Effect.sync(() => {
-    const raw = envTrim(env, "CLAWQL_WORM_ENABLED")?.toLowerCase();
-    if (raw === undefined) return true;
-    if (raw === "0" || raw === "false" || raw === "off" || raw === "no") return false;
-    return true;
-  });
+  Effect.sync(() => isWormEnabled(env));
 
 export const defaultWormSessionId = (env: NodeJS.ProcessEnv = process.env): Effect.Effect<string> =>
   Effect.sync(

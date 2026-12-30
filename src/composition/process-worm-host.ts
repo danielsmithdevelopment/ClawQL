@@ -7,14 +7,8 @@
  * cbor/qrcode/raptorq/S3.
  */
 
-function wormEnabledFromEnvSync(env: NodeJS.ProcessEnv): boolean {
-  const raw = env.CLAWQL_WORM_ENABLED?.trim().toLowerCase();
-  if (!raw) return true;
-  if (raw === "0" || raw === "false" || raw === "off" || raw === "no") return false;
-  return true;
-}
-
 import { createRequire } from "node:module";
+import { isWormEnabled } from "clawql-audit/enabled";
 import { createConsoleAuditEncryptedEntriesChecker, readableErrorText } from "clawql-core";
 import { Effect } from "effect";
 
@@ -53,7 +47,7 @@ export function ensureProcessWormHostBootedEffect(
       yield* applyRegulatedProfileEnvEffect(env);
     }
 
-    if (!wormEnabledFromEnvSync(env)) {
+    if (!isWormEnabled(env)) {
       process.stderr.write(
         "[clawql] WARNING: process WORM disabled (CLAWQL_WORM_ENABLED=0). " +
           "Hash-chained audit trail is off for this process.\n"

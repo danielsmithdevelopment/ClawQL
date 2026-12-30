@@ -45,6 +45,7 @@ export const WORM_SAFE_METADATA_KEYS: ReadonlySet<string> = new Set([
   "provider",
   "tier",
   "category",
+  "decision",
   "latencyMs",
   "cacheHit",
   "inputTokens",

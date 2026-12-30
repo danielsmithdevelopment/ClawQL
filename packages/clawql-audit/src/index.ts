@@ -204,3 +204,5 @@ export {
 } from "./org-crypto.js";
 
 export type { WormUploadStatus } from "./replication/dual-ack.js";
+
+export { isWormEnabled, isWormRequired } from "./enabled.js";

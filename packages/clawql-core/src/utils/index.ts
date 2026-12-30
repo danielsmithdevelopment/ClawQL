@@ -28,6 +28,7 @@ export {
   acquireStatePostgresTestLock,
   appendPostgresAuditChainRecord,
   appendPostgresAuditChainRecordEffect,
+  appendPostgresAuditChainRecords,
   bootstrapStateSchemaAsAdmin,
   claimNextFairPostgresDocumentJob,
   consumePostgresRateLimit,
