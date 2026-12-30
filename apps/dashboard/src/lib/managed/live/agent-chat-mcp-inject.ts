@@ -10,6 +10,7 @@
  * material as MCP OAuth). Never hand a deployment-wide static gateway token
  * to the agent unless an explicit labs escape hatch is set.
  */
+import { stateDatabaseUrl } from "clawql-core";
 import { Effect } from "effect";
 
 import type { AcpMcpServerRef } from "clawql-agents";
@@ -293,6 +294,18 @@ export function gatewayTaintLabelsFromText(detail: string): readonly string[] | 
     }
   }
   return null;
+}
+
+/**
+ * The gateway records its own tool calls in the company log when that is in Postgres. What the
+ * agent reports about such a call would be a second entry for it. Agents name the server in the
+ * title, for example `mcp__clawql__search`.
+ */
+export function gatewayRecordsToolCall(
+  title: string,
+  env: NodeJS.ProcessEnv = process.env
+): boolean {
+  return Boolean(stateDatabaseUrl(env)) && /(^|[^a-z0-9])clawql([^a-z0-9]|$)/i.test(title);
 }
 
 /**

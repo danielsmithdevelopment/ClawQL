@@ -2217,6 +2217,9 @@ export async function appendPostgresAuditChainRecords(input: {
 export async function loadPostgresAuditChainRecords(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** Only entries after this one. */
+  readonly afterSeq?: number;
+  readonly limit?: number;
 }): Promise<Record<string, unknown>[]> {
   return runStatePromise(async () => {
     const env = input.env ?? process.env;
@@ -2225,9 +2228,9 @@ export async function loadPostgresAuditChainRecords(input: {
     return withRoleTransaction(env, orgId, async (client) => {
       const result = await client.query<{ record: unknown }>(
         `SELECT record FROM ${CLAWQL_AUDIT_CHAIN_TABLE}
-         WHERE home = $1 AND org_id = $2
-         ORDER BY seq ASC`,
-        [homeKey, orgId]
+         WHERE home = $1 AND org_id = $2 AND seq > $3
+         ORDER BY seq ASC LIMIT $4`,
+        [homeKey, orgId, input.afterSeq ?? 0, input.limit ?? null]
       );
       return result.rows.map((row, idx) =>
         parseAuditChainRecord(row.record, `${orgId}#${idx + 1}`)
@@ -2876,6 +2879,8 @@ export function appendPostgresAuditChainRecordEffect<
 export function loadPostgresAuditChainRecordsEffect(input: {
   readonly orgId: string;
   readonly env?: NodeJS.ProcessEnv;
+  readonly afterSeq?: number;
+  readonly limit?: number;
 }): Effect.Effect<readonly Record<string, unknown>[], StateDatabaseError> {
   return Effect.tryPromise({
     try: () => loadPostgresAuditChainRecords(input),

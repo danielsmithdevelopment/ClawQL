@@ -17,6 +17,20 @@ Every consequential action ClawQL takes — a tool call, an authentication event
 
 Anything with a consequence gets an entry: which tool was called, with what arguments, by which session, at what time, and what happened as a result. This includes actions that don't involve a model call at all — a scheduled job firing, a file write, a credential refresh, a scope enforcement decision blocking a request. If an action changed something or was denied, it's in the trail.
 
+### Tool calls
+
+The gateway records every tool call it receives, also the ones it refuses:
+
+- **Decision:** allowed, refused or held for approval, with the reason. The later outcome of a held call is a record of its own.
+- **Who:** company, person, key and session, taken from the verified session and never from the request.
+- **What:** the tool, the operation, and a SHA-256 hash of the arguments. The arguments themselves are not saved.
+
+The record is saved before an allowed call runs. If it cannot be saved, the call still runs by default, and the failure shows up in the metric `clawql_audit_record_unsaved_total`, in the detailed health answer and in the server log. With `CLAWQL_TIER=regulated` or `CLAWQL_WORM_REQUIRED=1` the call is refused instead.
+
+Requests without a valid token and requests above the rate limit are rejected before they are read as a tool call, so they leave no tool call record.
+
+On a hosted deployment the console Audit page shows these records from the company audit log. A single-company install without the state database keeps them in WORM only.
+
 Entries carry enough context to answer, after the fact: what was this session authorized to do, what did it actually do, and did those match.
 
 ---
