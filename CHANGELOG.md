@@ -89,6 +89,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 
 ### Fixed
 
+- **One decision per held call.** Approving or declining succeeds only while the call is still pending, also when two people decide at the same moment. The audit entry is written only for the decision that wins.
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).
 
 ### Added

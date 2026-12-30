@@ -465,7 +465,9 @@ export const decideManagedReviewEffect = (input: {
                 ? "review.change_mark_not_applied"
                 : "review.change_retry_with_key";
     const auditOutcome = `${input.id}:${input.decision}:by=${input.operatorId}`;
-    if (allowDecision) {
+    // A change is recorded together with its decision, below, so that a refused one is not.
+    const recordedWithDecision = input.kind === "change" && input.decision === "approve";
+    if (allowDecision && !recordedWithDecision) {
       yield* Effect.tryPromise({
         try: () => auditRequired(orgId, input.operatorId, auditAction, auditOutcome, "ok", env),
         catch: asReviewError,
@@ -508,26 +510,37 @@ export const decideManagedReviewEffect = (input: {
         });
       }
       const decision = input.decision;
+      const entry = { orgId, actor: input.operatorId, action: auditAction, env };
+      let approvalRecorded = false;
       const record = yield* Effect.tryPromise({
-        try: () =>
-          decidePendingExecution(input.id, decision, {
-            home,
-            approvedBy: { kind: "operator", id: input.operatorId },
-          }),
+        try: async () => {
+          try {
+            return await decidePendingExecution(input.id, decision, {
+              home,
+              approvedBy: { kind: "operator", id: input.operatorId },
+              record: async () => {
+                if (decision === "decline") {
+                  await auditOrKeep({ ...entry, outcome: auditOutcome, tone: "warn" });
+                  return;
+                }
+                await auditRequired(orgId, input.operatorId, auditAction, auditOutcome, "ok", env);
+                approvalRecorded = true;
+              },
+            });
+          } catch (cause) {
+            // The log is another database, so its entry stays when the approval cannot be saved.
+            if (approvalRecorded) {
+              await auditOrKeep({
+                ...entry,
+                outcome: `${input.id}:approve_not_saved:by=${input.operatorId}`,
+                tone: "danger",
+              });
+            }
+            throw cause;
+          }
+        },
         catch: asReviewError,
       });
-      if (decision === "decline") {
-        yield* Effect.promise(() =>
-          auditOrKeep({
-            orgId,
-            actor: input.operatorId,
-            action: auditAction,
-            outcome: auditOutcome,
-            tone: "warn",
-            env,
-          })
-        );
-      }
       return { ok: true as const, id: record.executionId, status: record.status };
     }
 

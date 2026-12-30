@@ -1213,6 +1213,7 @@ jobs:
         run: |
           npx vitest run \
             packages/clawql-api/src/pending/postgres-consume.integration.test.ts \
+            packages/clawql-api/src/pending/decide-once.test.ts \
             packages/clawql-api/src/pending/pending-store-backend.test.ts
 
   state-postgres-json:
