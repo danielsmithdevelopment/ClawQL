@@ -90,6 +90,11 @@ export function findKeyBySecret(
   return store.keys.find((k) => k.secretHash === hash && !k.revokedAt);
 }
 
+export function isRevokedSecret(store: VirtualKeyStoreFile, secret: string): boolean {
+  const hash = hashVirtualKeySecret(secret);
+  return store.keys.some((k) => k.secretHash === hash && Boolean(k.revokedAt));
+}
+
 export function findKeyById(store: VirtualKeyStoreFile, id: string): VirtualKey | undefined {
   return store.keys.find((k) => k.id === id);
 }

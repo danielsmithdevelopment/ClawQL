@@ -54,13 +54,14 @@ export {
 } from "../policy.js";
 export { createClawQLAuth, type ClawQLAuth, type CreateClawQLAuthOptions } from "../create-auth.js";
 export {
-  CollectedAuthFailures,
+  AuthFailureReportRef,
   emitAuthEventEffect,
   noopAuthEventSink,
   authEventSinkFromPromise,
   composeAuthEventSinks,
   type AuthEvent,
   type AuthEventSink,
+  type AuthFailureReport,
 } from "../audit/auth-events.js";
 export {
   createAuthEventSinkFromEnv,

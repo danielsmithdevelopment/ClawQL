@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createIssuedApiKeyStore } from "clawql-auth";
 import { Effect } from "effect";
+import { SignJWT } from "jose";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
@@ -20,7 +21,12 @@ import {
 const DISCOVER = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "server/discover" });
 const LIMIT = 5;
 
-type Answer = { status: number; retryAfter: string | undefined };
+type Answer = {
+  status: number;
+  retryAfter: string | undefined;
+  /** Where an OAuth client learns how to sign in again. */
+  signIn: string | undefined;
+};
 
 /** A request on its own connection, from the given local address. */
 function call(
@@ -40,7 +46,11 @@ function call(
       (res) => {
         res.resume();
         res.on("end", () =>
-          resolve({ status: res.statusCode!, retryAfter: res.headers["retry-after"] })
+          resolve({
+            status: res.statusCode!,
+            retryAfter: res.headers["retry-after"],
+            signIn: res.headers["www-authenticate"],
+          })
         );
       }
     );
@@ -106,6 +116,80 @@ describe("failed tokens on a real gateway", () => {
     db.close();
     const invalid = entries.filter((row) => String(row.event_json).includes("API_KEY_INVALID"));
     expect(invalid).toHaveLength(LIMIT);
+  }, 60_000);
+
+  it("get 401 when they were genuine until they expired, also above the limit", async () => {
+    const home = mkdtempSync(join(tmpdir(), "clawql-expired-token-"));
+    const path = join(home, "api-keys.json");
+    const store = createIssuedApiKeyStore({ path, env: { CLAWQL_HOME: home } });
+    const revoked = await Effect.runPromise(store.issue({ subjectId: "u1", orgId: "org-a" }));
+    await Effect.runPromise(store.revoke(revoked.record.id));
+    const issuer = "https://gateway.test";
+    const sign = (secret: string, expiresIn: number, iss = issuer) =>
+      new SignJWT({ atr: { sub: "u1", role: "operator", scope: ["search"] } })
+        .setProtectedHeader({ alg: "HS256" })
+        .setIssuer(iss)
+        .setExpirationTime(Math.floor(Date.now() / 1_000) + expiresIn)
+        .sign(new TextEncoder().encode(secret));
+    const secret = "test-signing-secret-0123456789abcdef";
+    gateway = await startGatewayProcess({
+      env: {
+        CLAWQL_HOME: home,
+        CLAWQL_AUTH_API_KEY_STORE_PATH: path,
+        CLAWQL_AUTH_FAILURE_LIMIT_PER_MIN: String(LIMIT),
+        CLAWQL_MCP_OAUTH_SIGNING_SECRET: secret,
+        CLAWQL_MCP_OAUTH_ISSUER: issuer,
+      },
+    });
+    const expired = await sign(secret, -60);
+    // Expired tokens do not use up the limit.
+    for (let i = 0; i < LIMIT * 4; i += 1) {
+      expect((await call(gateway, bearer(expired))).status).toBe(401);
+    }
+    for (let i = 0; i < LIMIT; i += 1) {
+      expect((await call(gateway, bearer(`wrong-${i}`))).status).toBe(401);
+    }
+    expect((await call(gateway, bearer("wrong"))).status).toBe(429);
+
+    const answer = await call(gateway, bearer(expired));
+    expect(answer).toMatchObject({ status: 401, retryAfter: undefined });
+    expect(answer.signIn).toContain("oauth-protected-resource");
+    expect((await call(gateway, bearer(await sign(secret, 60)))).status).toBe(200);
+    expect((await call(gateway, bearer(revoked.secret))).status).toBe(401);
+
+    // A key in its own header is judged by itself, whatever token comes with it.
+    const withKey = (key: string) => call(gateway!, { ...bearer(expired), "x-api-key": key });
+    expect((await withKey(gateway.apiKey)).status).toBe(200);
+    expect((await withKey("wrong")).status).toBe(429);
+
+    // Not genuine: another signature, another issuer, or a wrong secret for a revoked key.
+    const forged = [
+      await sign("another-signing-secret-0123456789", -60),
+      await sign(secret, -60, "https://other.test"),
+      `${revoked.secret}x`,
+    ];
+    for (const token of forged) expect((await call(gateway, bearer(token))).status).toBe(429);
+  }, 60_000);
+
+  it("count for the visitor that Cloudflare names, whatever else the request says", async () => {
+    gateway = await startGatewayProcess({
+      env: {
+        CLAWQL_AUTH_FAILURE_LIMIT_PER_MIN: String(LIMIT),
+        CLAWQL_CLIENT_IP_SOURCE: "cloudflare",
+      },
+    });
+    const [attacker, victim] = ["192.0.2.66", "192.0.2.10"];
+    const wrong = (visitor: string, forged: Record<string, string> = {}) =>
+      call(gateway!, { ...bearer("wrong"), "cf-connecting-ip": visitor, ...forged });
+    const forged = {
+      "x-forwarded-for": victim,
+      "x-real-ip": victim,
+      "true-client-ip": victim,
+      forwarded: `for=${victim}`,
+    };
+    for (let i = 0; i < LIMIT; i += 1) expect((await wrong(attacker, forged)).status).toBe(401);
+    expect((await wrong(attacker, forged)).status).toBe(429);
+    expect((await wrong(victim)).status).toBe(401);
   }, 60_000);
 
   it("are refused before the request body is read", async () => {

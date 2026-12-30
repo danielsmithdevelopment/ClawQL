@@ -21,10 +21,11 @@ import {
 import type { Named, OrgId, PrincipalId } from "clawql-gdp";
 
 import {
+  AuthFailureReportRef,
   collectAuthFailureEffect,
-  CollectedAuthFailures,
   emitAuthEventEffect,
   noopAuthEventSink,
+  reportGenuineTokenEffect,
   type AuthEvent,
   type AuthEventSink,
 } from "../audit/auth-events.js";
@@ -339,6 +340,12 @@ export class IssuedApiKeyStore {
         return { ok: false, reason: "not_found", keyId: parsed.id } as const;
       }
 
+      const hash = yield* hashApiKeySecretEffect(record.salt, parsed.raw);
+      const matches = yield* hashesEqualEffect(hash, record.secretHash);
+      const expired =
+        record.expiresAt !== undefined && Date.parse(record.expiresAt) <= this.now().getTime();
+      if (matches && (record.revokedAt || expired)) yield* reportGenuineTokenEffect;
+
       if (record.revokedAt) {
         yield* this.notify({
           type: "API_KEY_INVALID",
@@ -349,7 +356,7 @@ export class IssuedApiKeyStore {
         return { ok: false, reason: "revoked", keyId: record.id } as const;
       }
 
-      if (record.expiresAt && Date.parse(record.expiresAt) <= this.now().getTime()) {
+      if (expired) {
         yield* this.notify({
           type: "API_KEY_INVALID",
           reason: "expired",
@@ -359,8 +366,6 @@ export class IssuedApiKeyStore {
         return { ok: false, reason: "expired", keyId: record.id } as const;
       }
 
-      const hash = yield* hashApiKeySecretEffect(record.salt, parsed.raw);
-      const matches = yield* hashesEqualEffect(hash, record.secretHash);
       if (!matches) {
         yield* this.notify({
           type: "API_KEY_INVALID",
@@ -518,11 +523,11 @@ export class IssuedApiKeyStore {
    * (so static `CLAWQL_API_KEY` / other resolvers can still match).
    */
   asClaimsResolver(): ApiKeyClaimsResolver {
-    return async (presented, _headers, failures) => {
+    return async (presented, _headers, report) => {
       const parsed = await Effect.runPromise(parseApiKeySecretEffect(presented));
       if (!parsed) return null;
       const result = await Effect.runPromise(
-        this.validate(presented).pipe(Effect.provideService(CollectedAuthFailures, failures))
+        this.validate(presented).pipe(Effect.provideService(AuthFailureReportRef, report))
       );
       if (!result.ok) {
         if (result.reason === "store_unavailable") {

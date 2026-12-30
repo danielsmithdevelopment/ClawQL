@@ -55,4 +55,11 @@ export type VirtualKeyContext = {
 
 export type KeyValidationResult =
   | { ok: true; context: VirtualKeyContext }
-  | { ok: false; status: 401 | 402 | 429; message: string; type: string };
+  | {
+      ok: false;
+      status: 401 | 402 | 429;
+      message: string;
+      type: string;
+      /** The secret is right, but the key was revoked. */
+      revoked?: boolean;
+    };

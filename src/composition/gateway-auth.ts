@@ -5,6 +5,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
+  AuthFailureReportRef,
   createClawQLAuth,
   loadGatewayAuthConfig,
   type ApiKeyClaimsResolver,
@@ -47,11 +48,12 @@ let issuedStoreEnv: NodeJS.ProcessEnv = process.env;
 export function createInferenceVirtualKeyClaimsResolver(
   env: NodeJS.ProcessEnv = process.env
 ): ApiKeyClaimsResolver {
-  return async (presented) => {
+  return async (presented, _headers, report) => {
     const result = await validateVirtualKey(presented, env);
     if (!result.ok) {
+      if (report && (result.revoked || result.status !== 401)) report.genuine = true;
       if (result.status === 402 || result.status === 429) {
-        return { ok: false, error: result.message, validKey: true };
+        return { ok: false, error: result.message };
       }
       return null;
     }
@@ -260,7 +262,7 @@ async function claimsFromIssuedStore(
   path: string,
   presented: string,
   headers: Parameters<ApiKeyClaimsResolver>[1],
-  failures: Parameters<ApiKeyClaimsResolver>[2],
+  report: Parameters<ApiKeyClaimsResolver>[2],
   env: NodeJS.ProcessEnv
 ): Promise<Awaited<ReturnType<ApiKeyClaimsResolver>>> {
   let auth = issuedStores.get(path);
@@ -268,7 +270,7 @@ async function claimsFromIssuedStore(
     auth = createIssuedStoreAuth(path, env);
     issuedStores.set(path, auth);
   }
-  return (await auth.apiKeys?.asClaimsResolver()(presented, headers, failures)) ?? null;
+  return (await auth.apiKeys?.asClaimsResolver()(presented, headers, report)) ?? null;
 }
 
 /** Process-wide gateway auth (issued keys + WORM sink when configured). */
@@ -313,9 +315,9 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
       oidc: base.oidc,
       // Custom resolver walks every org store. Do not bind a single store here —
       // a not_found on the first file would otherwise fail closed before later orgs.
-      apiKeyClaimsResolver: async (presented, headers, failures) => {
+      apiKeyClaimsResolver: async (presented, headers, report) => {
         const parsed = await Effect.runPromise(parseApiKeySecretEffect(presented));
-        if (!parsed) return inference(presented, headers);
+        if (!parsed) return inference(presented, headers, report);
 
         const explicit =
           issuedStoreEnv.CLAWQL_AUTH_API_KEY_STORE_PATH?.trim() ??
@@ -325,12 +327,12 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
             explicit,
             presented,
             headers,
-            failures,
+            report,
             issuedStoreEnv
           );
           if (hit?.ok) return hit;
           if (hit && hit.ok === false) return { ok: false, error: "Issued API key rejected" };
-          return inference(presented, headers);
+          return inference(presented, headers, report);
         }
 
         const find = () =>
@@ -348,7 +350,7 @@ export function getClawqlGatewayAuth(env: NodeJS.ProcessEnv = process.env): Claw
           storePath,
           presented,
           headers,
-          failures,
+          report,
           issuedStoreEnv
         );
         if (gatewayAuth) attachFirstIssuedStoreApiKeys(gatewayAuth);
@@ -373,26 +375,32 @@ export function composeGatewayBearerValidators(
 ): ((bearer: string) => Effect.Effect<AtrClaims, unknown>) | undefined {
   const agentChat = createAgentChatTurnBearerValidator(env);
   if (!agentChat && !mcpOAuthValidator) return undefined;
+  const tryNext = (bearer: string, err: unknown): Effect.Effect<AtrClaims, unknown> => {
+    const reason =
+      err && typeof err === "object" && "reason" in err
+        ? String((err as { reason?: unknown }).reason ?? "")
+        : String(err ?? "");
+    // Strict agent-chat failures stay closed. Only fall through when the
+    // bearer is not an agent-chat turn JWT (or cannot be checked as one).
+    const fallthrough =
+      reason === "not_agent_chat_turn_token" ||
+      reason === "signing_not_configured" ||
+      /unexpected .+ claim|issuer|audience|signature verification|JWSInvalid|Invalid Compact JWS|JWTExpired|exp.+claim|claim timestamp/i.test(
+        reason
+      );
+    if (fallthrough && mcpOAuthValidator) return mcpOAuthValidator(bearer);
+    if (fallthrough && !mcpOAuthValidator) return Effect.fail(err);
+    return Effect.fail(err);
+  };
   return (bearer) => {
     if (agentChat) {
       return agentChat(bearer).pipe(
-        Effect.catch((err) => {
-          const reason =
-            err && typeof err === "object" && "reason" in err
-              ? String((err as { reason?: unknown }).reason ?? "")
-              : String(err ?? "");
-          // Strict agent-chat failures stay closed. Only fall through when the
-          // bearer is not an agent-chat turn JWT (or cannot be checked as one).
-          const fallthrough =
-            reason === "not_agent_chat_turn_token" ||
-            reason === "signing_not_configured" ||
-            /unexpected .+ claim|issuer|audience|signature verification|JWSInvalid|Invalid Compact JWS|JWTExpired|exp.+claim|claim timestamp/i.test(
-              reason
-            );
-          if (fallthrough && mcpOAuthValidator) return mcpOAuthValidator(bearer);
-          if (fallthrough && !mcpOAuthValidator) return Effect.fail(err);
-          return Effect.fail(err);
-        })
+        Effect.catch((err) =>
+          // Signed by us and expired. The other checks could only say the same again.
+          Effect.flatMap(AuthFailureReportRef, (report) =>
+            report?.genuine ? Effect.fail(err) : tryNext(bearer, err)
+          )
+        )
       );
     }
     return mcpOAuthValidator!(bearer);

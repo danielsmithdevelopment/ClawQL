@@ -4,7 +4,7 @@
  * Every token is still checked. Many customers can share one address, so a valid token
  * must work whatever else comes from there. Only the answer to a failed one changes, from
  * 401 to 429, and it no longer gets an audit entry of its own. One entry per minute says
- * how many there were.
+ * how many there were. An expired token still gets 401, because clients renew it then.
  *
  * With the shared Postgres state, the gateways count together. A failed token must stay
  * cheap, so they exchange their counts once per second and not for each request.
@@ -48,6 +48,11 @@ export type FailedTokenAnswer = { readonly retryAfterSeconds: number };
 export type FailedTokenLimit = {
   /** Count one failed token. Returns how to refuse it when that was one too many. */
   readonly fail: (req: IncomingMessage) => FailedTokenAnswer | undefined;
+  /**
+   * For a genuine token that has expired or was revoked. Its answer stays 401 and it does
+   * not count as failed. False when there were so many that this one gets no audit entry.
+   */
+  readonly recordGenuine: (req: IncomingMessage) => boolean;
   /** Write the summary entry now. Call it before the audit log closes. */
   readonly flushSummaryEffect: () => Effect.Effect<void>;
 };
@@ -82,25 +87,29 @@ export function createFailedTokenLimit(
 ): FailedTokenLimit {
   const perClient = positiveInt(env.CLAWQL_AUTH_FAILURE_LIMIT_PER_MIN, 120);
   const overall = positiveInt(env.CLAWQL_AUTH_FAILURE_LIMIT_OVERALL_PER_MIN, 3_000);
-  const buckets = new RateLimitBuckets<FailureBucket>(WINDOW_MS, (resetAt) => ({
+  const newBucket = (resetAt: number): FailureBucket => ({
     count: 0,
     unsent: 0,
     shared: false,
     resetAt,
-  }));
+  });
+  const failedBuckets = new RateLimitBuckets(WINDOW_MS, newBucket);
+  const genuineBuckets = new RateLimitBuckets(WINDOW_MS, newBucket);
   let exchangeTimer: NodeJS.Timeout | undefined;
   let exchangeFailedAt = Number.NEGATIVE_INFINITY;
-  let limited: { count: number; clients: Set<string>; since: string } | undefined;
+  let limited: { failed: number; genuine: number; clients: Set<string>; since: string } | undefined;
 
-  const bucketOf = (address: string): { key: string; bucket: FailureBucket } => {
+  const bucketOf = (kind: "failed" | "genuine", address: string) => {
     const { key, shared } = bucketKey(address, env);
+    const buckets = kind === "failed" ? failedBuckets : genuineBuckets;
     const bucket = buckets.current(key, Date.now(), MAX_BUCKETS);
-    bucket.shared = shared;
+    // Genuine ones are only counted to save audit entries, so each gateway does that alone.
+    bucket.shared = shared && kind === "failed";
     return { key, bucket };
   };
 
   const exchange = async (): Promise<void> => {
-    const changed = [...buckets.entries()]
+    const changed = [...failedBuckets.entries()]
       .filter(([, bucket]) => bucket.shared && bucket.unsent > 0)
       .sort(([, a], [, b]) => b.unsent - a.unsent)
       .slice(0, MAX_EXCHANGED);
@@ -133,7 +142,7 @@ export function createFailedTokenLimit(
     exchangeTimer ??= setTimeout(() => {
       void exchange().finally(() => {
         exchangeTimer = undefined;
-        const waiting = [...buckets.entries()].some(
+        const waiting = [...failedBuckets.entries()].some(
           ([, bucket]) => bucket.shared && bucket.unsent > 0 && Date.now() < bucket.resetAt
         );
         if (waiting) exchangeSoon();
@@ -151,45 +160,59 @@ export function createFailedTokenLimit(
   const flushSummaryEffect = (): Effect.Effect<void> =>
     Effect.suspend(() => {
       if (!limited) return Effect.void;
-      const { count, clients, since } = limited;
+      const { failed, genuine, clients, since } = limited;
       limited = undefined;
       console.warn(
-        `[clawql-mcp-http] ${count} failed tokens from ${clients.size} address(es) got 429 since ${since}`
+        `[clawql-mcp-http] above the limit since ${since}, from ${clients.size} address(es): ${failed} failed tokens (429), ${genuine} expired or revoked ones (401)`
       );
       return emitAuthEventEffect(sink, {
         type: "AUTH_FAILURES_LIMITED",
-        count,
+        count: failed,
+        genuine,
         clients: clients.size,
         since,
         timestamp: new Date().toISOString(),
       });
     });
 
-  const refuse = (
-    limit: "client" | "overall",
-    clientKey: string,
-    bucket: FailureBucket
-  ): FailedTokenAnswer => {
-    recordAuthFailureLimitedMetric(limit);
+  /** Counts the request, unless a limit is reached. Then returns that limit. */
+  const countUnlessLimited = (kind: "failed" | "genuine", req: IncomingMessage) => {
+    const client = bucketOf(kind, clientAddress(req, env));
+    if (client.bucket.count >= perClient) {
+      return { limit: "client", clientKey: client.key, bucket: client.bucket } as const;
+    }
+    // One flooding address stops here, and so cannot use up what all others may fail.
+    const all = bucketOf(kind, ALL_CLIENTS);
+    if (all.bucket.count >= overall) {
+      return { limit: "overall", clientKey: client.key, bucket: all.bucket } as const;
+    }
+    count(client.bucket);
+    count(all.bucket);
+    return undefined;
+  };
+
+  const addToSummary = (kind: "failed" | "genuine", clientKey: string): void => {
     if (!limited) {
-      limited = { count: 0, clients: new Set(), since: new Date().toISOString() };
+      limited = { failed: 0, genuine: 0, clients: new Set(), since: new Date().toISOString() };
       setTimeout(() => void Effect.runPromise(flushSummaryEffect()), WINDOW_MS).unref();
     }
-    limited.count += 1;
+    limited[kind] += 1;
     if (limited.clients.size < MAX_BUCKETS) limited.clients.add(clientKey);
-    return { retryAfterSeconds: Math.max(1, Math.ceil((bucket.resetAt - Date.now()) / 1_000)) };
   };
 
   return {
     fail: (req) => {
-      const client = bucketOf(clientAddress(req, env));
-      if (client.bucket.count >= perClient) return refuse("client", client.key, client.bucket);
-      // One flooding address stops here, and so cannot use up what all others may fail.
-      const all = bucketOf(ALL_CLIENTS);
-      if (all.bucket.count >= overall) return refuse("overall", client.key, all.bucket);
-      count(client.bucket);
-      count(all.bucket);
-      return undefined;
+      const reached = countUnlessLimited("failed", req);
+      if (!reached) return undefined;
+      recordAuthFailureLimitedMetric(reached.limit);
+      addToSummary("failed", reached.clientKey);
+      const waitMs = reached.bucket.resetAt - Date.now();
+      return { retryAfterSeconds: Math.max(1, Math.ceil(waitMs / 1_000)) };
+    },
+    recordGenuine: (req) => {
+      const reached = countUnlessLimited("genuine", req);
+      if (reached) addToSummary("genuine", reached.clientKey);
+      return !reached;
     },
     flushSummaryEffect,
   };

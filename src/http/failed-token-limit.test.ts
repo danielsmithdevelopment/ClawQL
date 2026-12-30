@@ -45,6 +45,17 @@ describe("failed token limit", () => {
     expect(limit.fail(from("192.0.2.4"))).toBeDefined();
   });
 
+  it("reads the visitor behind Cloudflare from its own header, and no other", () => {
+    const limit = create({ CLAWQL_CLIENT_IP_SOURCE: "cloudflare" });
+    const visitor = (address: string, forged: Record<string, string> = {}) =>
+      from("10.0.0.1", { "cf-connecting-ip": address, ...forged });
+    for (let i = 0; i < 3; i += 1) limit.fail(visitor("192.0.2.1", { "x-real-ip": "192.0.2.2" }));
+    for (const name of ["x-forwarded-for", "x-real-ip", "true-client-ip", "forwarded"]) {
+      expect(limit.fail(visitor("192.0.2.1", { [name]: "192.0.2.9" }))).toBeDefined();
+    }
+    expect(limit.fail(visitor("192.0.2.2"))).toBeUndefined();
+  });
+
   it("believes a forwarded address only from the header the operator names", () => {
     const forwarded = (client: string) => from("10.0.0.1", { "x-forwarded-for": client });
     const untrusted = create();
@@ -80,6 +91,7 @@ describe("failed token limit", () => {
       {
         type: "AUTH_FAILURES_LIMITED",
         count: 55,
+        genuine: 0,
         clients: 2,
         since,
         timestamp: new Date().toISOString(),
@@ -87,6 +99,15 @@ describe("failed token limit", () => {
     ]);
     await vi.advanceTimersByTimeAsync(120_000);
     expect(events).toHaveLength(1);
+  });
+
+  it("counts expired tokens apart, only to save audit entries", async () => {
+    const limit = create();
+    const recorded = Array.from({ length: 10 }, () => limit.recordGenuine(from("192.0.2.1")));
+    expect(recorded.filter(Boolean)).toHaveLength(3);
+    for (let i = 0; i < 3; i += 1) expect(limit.fail(from("192.0.2.1"))).toBeUndefined();
+    await Effect.runPromise(limit.flushSummaryEffect());
+    expect(events).toMatchObject([{ count: 0, genuine: 7, clients: 1 }]);
   });
 
   it("writes the summary early when asked, once", async () => {

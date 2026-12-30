@@ -67,7 +67,7 @@ import { createWebhookRateLimiter } from "./webhooks/webhook-rate-limit.js";
 import { createMcpOAuthRateLimiter } from "./mcp-oauth-rate-limit.js";
 import rateLimit from "express-rate-limit";
 import {
-  CollectedAuthFailures,
+  AuthFailureReportRef,
   emitAuthEventEffect,
   isMcpOAuthEnabledFromEnv,
   resolveAtrClaimsFromHeadersEffect,
@@ -76,7 +76,7 @@ import {
   warnIfMcpOAuthAdminKeyMissing,
   GATEWAY_AUTH_UNAVAILABLE_MESSAGE,
   type AtrClaims,
-  type AuthEvent,
+  type AuthFailureReport,
   type AuthEventSink,
   type GatewayAuthError,
 } from "clawql-auth/gateway";
@@ -87,6 +87,7 @@ import {
   createInferenceVirtualKeyClaimsResolver,
 } from "../composition/gateway-auth.js";
 import { applySecurityHeadersMiddleware } from "./security-headers.js";
+import { ExpiredTokens } from "./expired-tokens.js";
 import { createFailedTokenLimit } from "./failed-token-limit.js";
 import { writeGatewayAuthHttpFailure } from "./gateway-auth-failure.js";
 import { resolveHostAuthEventSink } from "../composition/auth-process-worm-sink.js";
@@ -583,6 +584,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
   const turnTokenRoutes = new Set<unknown>([mcpPath, `${mcpPath}/discover`]);
 
   const failedTokenLimit = createFailedTokenLimit(authEventSink);
+  const expiredTokens = new ExpiredTokens();
   type CheckedToken = {
     readonly config: GatewayAuthConfig;
     readonly claims: AtrClaims;
@@ -595,7 +597,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
       next();
       return;
     }
-    checkGatewayAuth(req, res, gatewayAuthConfig, (claims) => {
+    checkRequestToken(req, res, gatewayAuthConfig, (claims) => {
       checkedTokens.set(req, { config: gatewayAuthConfig, claims });
       next();
     });
@@ -609,43 +611,59 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     const authConfig = turnTokenRoutes.has(req.route?.path) ? gatewayAuthConfig : nonMcpAuthConfig;
     const checked = checkedTokens.get(req);
     if (checked?.config === authConfig) {
-      acceptGatewayAuth(req, res, checked.claims, next);
+      acceptClaims(req, res, checked.claims, next);
       return;
     }
-    checkGatewayAuth(req, res, authConfig, (claims) => acceptGatewayAuth(req, res, claims, next));
+    checkRequestToken(req, res, authConfig, (claims) => acceptClaims(req, res, claims, next));
   }
 
-  function checkGatewayAuth(
+  const resolveToken = (
+    req: import("express").Request,
+    authConfig: GatewayAuthConfig,
+    report: AuthFailureReport
+  ) =>
+    Effect.runPromise(
+      resolveAtrClaimsFromHeadersEffect(req.headers, authConfig).pipe(
+        Effect.provideService(AuthFailureReportRef, report),
+        Effect.map((claims) => ({ ok: true, claims }) as const),
+        Effect.catch((err: GatewayAuthError) =>
+          Effect.succeed({
+            ok: false,
+            error: err.status === 503 ? GATEWAY_AUTH_UNAVAILABLE_MESSAGE : err.reason,
+            unavailable: err.status === 503,
+          } as const)
+        )
+      )
+    );
+
+  function checkRequestToken(
     req: import("express").Request,
     res: import("express").Response,
     authConfig: GatewayAuthConfig,
     accept: (claims: AtrClaims) => void
   ): void {
     void (async () => {
-      const failures: AuthEvent[] = [];
-      const result = await Effect.runPromise(
-        resolveAtrClaimsFromHeadersEffect(req.headers, authConfig).pipe(
-          Effect.provideService(CollectedAuthFailures, failures),
-          Effect.map((claims) => ({ ok: true, claims }) as const),
-          Effect.catch((err: GatewayAuthError) =>
-            Effect.succeed({
-              ok: false,
-              error: err.status === 503 ? GATEWAY_AUTH_UNAVAILABLE_MESSAGE : err.reason,
-              unavailable: err.status === 503,
-              validKey: err.validKey === true,
-            } as const)
-          )
-        )
-      );
-      const failedToken = !result.ok && !result.unavailable && !result.validKey && hasToken(req);
-      const tooMany = failedToken ? failedTokenLimit.fail(req) : undefined;
+      const known = expiredTokens.find(req);
+      const report: AuthFailureReport = known?.report ?? {
+        events: [],
+        genuine: false,
+        expired: false,
+      };
+      const result = known
+        ? ({ ok: false, error: known.error, unavailable: false } as const)
+        : await resolveToken(req, authConfig, report);
+      if (!result.ok && report.expired && !known) expiredTokens.remember(req, result.error, report);
+      const failed = !result.ok && !result.unavailable && hasToken(req);
+      const tooMany = failed && !report.genuine ? failedTokenLimit.fail(req) : undefined;
       if (tooMany) {
         res.setHeader("Retry-After", String(tooMany.retryAfterSeconds));
         res.status(429).json({ error: "Too many requests with an invalid token" });
         return;
       }
-      for (const event of failures) {
-        Effect.runFork(emitAuthEventEffect(authEventSink, event));
+      if (!failed || !report.genuine || failedTokenLimit.recordGenuine(req)) {
+        for (const event of report.events) {
+          Effect.runFork(emitAuthEventEffect(authEventSink, event));
+        }
       }
       if (!result.ok) {
         if (result.unavailable) {
@@ -655,8 +673,9 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
         // MCP OAuth discovery challenge (RFC 9728): clients follow resource_metadata
         // to the protected-resource doc on this MCP origin.
         if (mcpOAuthRuntime) {
+          clawqlAuthInbound ??= await import("clawql-auth");
           const { buildMcpWwwAuthenticateHeaderEffect, resolvePublicOriginEffect } =
-            await import("clawql-auth");
+            clawqlAuthInbound;
           const origin = await Effect.runPromise(
             resolvePublicOriginEffect({
               proto: req.get("x-forwarded-proto") ?? req.protocol,
@@ -681,7 +700,7 @@ export async function createMcpHttpApp(options: CreateMcpHttpAppOptions = {}): P
     });
   }
 
-  function acceptGatewayAuth(
+  function acceptClaims(
     req: import("express").Request,
     res: import("express").Response,
     claims: AtrClaims,
