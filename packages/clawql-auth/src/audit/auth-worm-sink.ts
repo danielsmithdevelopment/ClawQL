@@ -36,7 +36,16 @@ export function createAuthEventSinkFromEnv(env: NodeJS.ProcessEnv = process.env)
     Effect.gen(function* () {
       const worm = yield* AuthWormService;
       yield* worm.append(event);
-    }).pipe(Effect.provide(layer));
+    }).pipe(
+      Effect.provide(layer),
+      // Hosts let sign-in continue when this fails, so the lost entry must be visible here.
+      Effect.tapError((error) =>
+        Effect.sync(() => {
+          const cause = error.cause instanceof Error ? error.cause.message : error.reason;
+          console.error(`[clawql-auth-audit] ${event.type} entry was not saved: ${cause}`);
+        })
+      )
+    );
   cachedSink = sink;
   cachedSinkKey = key;
   return sink;

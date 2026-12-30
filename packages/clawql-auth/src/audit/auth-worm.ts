@@ -178,11 +178,41 @@ function memoryAuthWormBackend(): Context.Service.Shape<typeof AuthWormService> 
   });
 }
 
+/** How long one process waits for another to finish writing before it reports a failure. */
+const AUTH_WORM_BUSY_TIMEOUT_MS = 5_000;
+
+type AuthWormHead = { seq: number; last_hash: string };
+
 function sqliteAuthWormBackend(path: string): Context.Service.Shape<typeof AuthWormService> {
   mkdirSync(dirname(path), { recursive: true });
   const DatabaseSync = loadDatabaseSync();
   const db = new DatabaseSync(path);
-  db.exec(`
+  db.exec(`PRAGMA busy_timeout = ${AUTH_WORM_BUSY_TIMEOUT_MS}`);
+
+  /**
+   * IMMEDIATE takes the write lock before the first read, so no other process
+   * can append between reading the head and writing the entry. The body is
+   * synchronous: the lock is never held across an await.
+   */
+  const inWriteTransaction = <A>(body: () => A): A => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = body();
+      db.exec("COMMIT");
+      return result;
+    } catch (cause) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        /* SQLite already rolled back; the first error is the one to report */
+      }
+      throw cause;
+    }
+  };
+
+  // In one transaction, so two processes starting on an empty database take turns.
+  inWriteTransaction(() =>
+    db.exec(`
     CREATE TABLE IF NOT EXISTS auth_worm_meta (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       seq INTEGER NOT NULL DEFAULT 0,
@@ -196,12 +226,26 @@ function sqliteAuthWormBackend(path: string): Context.Service.Shape<typeof AuthW
       created_at TEXT NOT NULL
     );
     INSERT OR IGNORE INTO auth_worm_meta (id, seq, last_hash) VALUES (1, 0, '${AUTH_WORM_GENESIS_HASH}');
-  `);
+  `)
+  );
 
-  const readMeta = (): { seq: number; last_hash: string } => {
-    const row = db.prepare("SELECT seq, last_hash FROM auth_worm_meta WHERE id = 1").get() as
-      { seq: number; last_hash: string } | undefined;
-    return row ?? { seq: 0, last_hash: AUTH_WORM_GENESIS_HASH };
+  /**
+   * Earlier versions saved the entry and the head separately. A kill between the
+   * two left the head one entry behind, and every later append then collided with
+   * that entry. When the entries are ahead, continue from the newest entry.
+   *
+   * Otherwise the saved head decides. A head that is ahead of the entries, or that
+   * names a different hash, means entries were removed or changed. Continuing from
+   * the newest entry would hide that from verification.
+   */
+  const readHead = (): AuthWormHead => {
+    const saved = db.prepare("SELECT seq, last_hash FROM auth_worm_meta WHERE id = 1").get() as
+      AuthWormHead | undefined;
+    const newest = db
+      .prepare("SELECT seq, hash AS last_hash FROM auth_worm_entries ORDER BY seq DESC LIMIT 1")
+      .get() as AuthWormHead | undefined;
+    const head = saved ?? { seq: 0, last_hash: AUTH_WORM_GENESIS_HASH };
+    return newest && newest.seq > head.seq ? newest : head;
   };
 
   const loadAll = (): AuthWormRecord[] => {
@@ -228,30 +272,30 @@ function sqliteAuthWormBackend(path: string): Context.Service.Shape<typeof AuthW
   return AuthWormService.of({
     append: (event) =>
       Effect.try({
-        try: () => {
-          const meta = readMeta();
-          const seq = meta.seq + 1;
-          const record = sealAuthWormRecord({
-            event,
-            seq,
-            prev_hash: meta.last_hash,
-          });
-          db.prepare(
-            `INSERT INTO auth_worm_entries (seq, prev_hash, hash, event_json, created_at)
-             VALUES (?, ?, ?, ?, ?)`
-          ).run(
-            record.seq,
-            record.prev_hash,
-            record.hash,
-            JSON.stringify(record.event),
-            record.created_at
-          );
-          db.prepare("UPDATE auth_worm_meta SET seq = ?, last_hash = ? WHERE id = 1").run(
-            record.seq,
-            record.hash
-          );
-          return record;
-        },
+        try: () =>
+          inWriteTransaction(() => {
+            const head = readHead();
+            const record = sealAuthWormRecord({
+              event,
+              seq: head.seq + 1,
+              prev_hash: head.last_hash,
+            });
+            db.prepare(
+              `INSERT INTO auth_worm_entries (seq, prev_hash, hash, event_json, created_at)
+               VALUES (?, ?, ?, ?, ?)`
+            ).run(
+              record.seq,
+              record.prev_hash,
+              record.hash,
+              JSON.stringify(record.event),
+              record.created_at
+            );
+            db.prepare("UPDATE auth_worm_meta SET seq = ?, last_hash = ? WHERE id = 1").run(
+              record.seq,
+              record.hash
+            );
+            return record;
+          }),
         catch: (cause) => new AuthWormError({ reason: "append_failed", cause }),
       }),
     list: (limit = 100) =>
@@ -270,12 +314,13 @@ function sqliteAuthWormBackend(path: string): Context.Service.Shape<typeof AuthW
       }),
     reset: () =>
       Effect.try({
-        try: () => {
-          db.exec(`
+        try: () =>
+          inWriteTransaction(() =>
+            db.exec(`
             DELETE FROM auth_worm_entries;
             UPDATE auth_worm_meta SET seq = 0, last_hash = '${AUTH_WORM_GENESIS_HASH}' WHERE id = 1;
-          `);
-        },
+          `)
+          ),
         catch: (cause) => new AuthWormError({ reason: "reset_failed", cause }),
       }),
   });
