@@ -138,18 +138,22 @@ describe.skipIf(!databaseUrl)("Postgres payments audit log with several processe
       }
     };
     const working = { now: true };
-    const earlier = (async () => {
+    // Two of them without a pause, so that one always has the next number ready.
+    const earlier = ["a", "b"].map(async (server) => {
       const saved: string[] = [];
       for (let i = 0; working.now; i += 1) {
-        const id = await appendWithoutLock(`earlier-${i}`);
+        const id = await appendWithoutLock(`earlier-${server}${i}`);
         if (id) saved.push(id);
       }
       return saved;
-    })();
+    });
     const ours = Array.from({ length: 300 }, (_, i) => `ours-${i}`);
-    for (const id of ours) await store.append(paid(id));
-    working.now = false;
-    const theirs = await earlier;
+    try {
+      for (const id of ours) await store.append(paid(id));
+    } finally {
+      working.now = false;
+    }
+    const theirs = (await Promise.all(earlier)).flat();
     expect(theirs.length).toBeGreaterThan(0);
     expect((await savedIds(store)).sort()).toEqual(["first", ...ours, ...theirs].sort());
     const check = await store.verify();

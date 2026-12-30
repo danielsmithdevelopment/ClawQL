@@ -73,12 +73,6 @@ async function writeChainHead(
   );
 }
 
-/**
- * Servers on an earlier version do not take the lock, so during an upgrade one of them can
- * save the next number first. Nothing of ours was saved then, and the head has moved on.
- */
-const MAX_APPEND_ATTEMPTS = 20;
-
 function isTakenSequence(error: unknown): boolean {
   const { code, table } = (error ?? {}) as { code?: unknown; table?: unknown };
   return code === "23505" && table === "clawql_payments_audit";
@@ -111,15 +105,23 @@ export class PostgresPaymentAuditStore implements PaymentAuditStore {
     client.on("error", ignoreClosed);
     let failure: Error | undefined;
     try {
-      for (let attempt = 1; ; attempt += 1) {
-        try {
-          return await this.appendInTransaction(client, entry);
-        } catch (error) {
-          await client.query("ROLLBACK").catch((cause: Error) => {
-            failure = cause;
-          });
-          if (failure || !isTakenSequence(error) || attempt >= MAX_APPEND_ATTEMPTS) throw error;
-        }
+      const rollback = () =>
+        client.query("ROLLBACK").catch((cause: Error) => {
+          failure = cause;
+        });
+      try {
+        return await this.appendInTransaction(client, entry);
+      } catch (error) {
+        await rollback();
+        // A server on an earlier version does not take the lock, so during an upgrade it can
+        // save the same number first. Nothing of ours was saved then.
+        if (failure || !isTakenSequence(error)) throw error;
+      }
+      try {
+        return await this.appendInTransaction(client, entry, { stopOtherInserts: true });
+      } catch (error) {
+        await rollback();
+        throw error;
       }
     } finally {
       client.off("error", ignoreClosed);
@@ -130,11 +132,17 @@ export class PostgresPaymentAuditStore implements PaymentAuditStore {
 
   private async appendInTransaction(
     client: pg.PoolClient,
-    entry: PaymentWormEntry
+    entry: PaymentWormEntry,
+    options: { readonly stopOtherInserts?: boolean } = {}
   ): Promise<PaymentWormRecord> {
     // READ COMMITTED so the head is read after the lock is held, not before.
     await client.query("BEGIN ISOLATION LEVEL READ COMMITTED");
     await lockPaymentsAuditTables(client);
+    if (options.stopOtherInserts) {
+      // Waits for inserts that are not committed yet and holds back new ones, also from
+      // writers that do not know the advisory lock. They hold no lock while they wait.
+      await client.query("LOCK TABLE clawql_payments_audit IN SHARE ROW EXCLUSIVE MODE");
+    }
     const head = await readChainHead(client);
     const record = sealPaymentWormRecord({
       entry: { ...entry, payload: inJsonbKeyOrder(entry.payload) },
