@@ -189,6 +189,8 @@ export {
   decryptWormEntryDetailsEffect,
   emitWormCryptoCriticalAlert,
   encryptWormMetadataForOrgEffect,
+  isPersonalSessionId,
+  pseudonymousSessionIdEffect,
   getOrCreateWormOrgAuditKeyEffect,
   hasSensitiveWormMetadata,
   isHostedMultiTenantWormMode,

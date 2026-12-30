@@ -21,6 +21,8 @@ import {
 import { DualAckReplicator, type WormUploadStatus } from "./replication/dual-ack.js";
 import {
   encryptWormMetadataForOrgEffect,
+  isPersonalSessionId,
+  pseudonymousSessionIdEffect,
   hasSensitiveWormMetadata,
   isHostedMultiTenantWormMode,
   isHostedProductionWormVaultRequired,
@@ -323,27 +325,43 @@ const makeWORMAuditTrailLayerWithMeta = (
                 Boolean(orgIdRaw) &&
                 config.orgCrypto?.enabled !== false &&
                 (config.orgCrypto?.enabled === true || vaultConfigured);
+              const orgKeyOptions = {
+                env: cryptoEnv,
+                isOrgDeleted: config.orgCrypto?.isOrgDeleted,
+                reuseKeyMs: config.orgCrypto?.reuseKeyMs,
+                hasExistingEncryptedEntries: async (targetOrgId: string) => {
+                  if (await config.orgCrypto?.hasExistingEncryptedEntries?.(targetOrgId)) {
+                    return true;
+                  }
+                  return Effect.runPromise(config.local.hasEncryptedEntriesFor(targetOrgId));
+                },
+              };
+              const { sessionId } = input;
+              const hideSession =
+                (shouldEncryptOrg || isHostedProductionWormVaultRequired(cryptoEnv)) &&
+                isPersonalSessionId(sessionId, baseMetadata);
               const finalMetadata = shouldEncryptOrg
                 ? yield* encryptWormMetadataForOrgEffect({
                     entryId,
                     orgId: orgIdRaw,
                     type: input.type,
-                    metadata: baseMetadata,
-                    env: cryptoEnv,
-                    isOrgDeleted: config.orgCrypto?.isOrgDeleted,
-                    reuseKeyMs: config.orgCrypto?.reuseKeyMs,
-                    hasExistingEncryptedEntries: async (targetOrgId) => {
-                      if (config.orgCrypto?.hasExistingEncryptedEntries) {
-                        if (await config.orgCrypto.hasExistingEncryptedEntries(targetOrgId)) {
-                          return true;
-                        }
-                      }
-                      return Effect.runPromise(config.local.hasEncryptedEntriesFor(targetOrgId));
-                    },
+                    metadata: hideSession ? { ...baseMetadata, sessionId } : baseMetadata,
+                    ...orgKeyOptions,
                   })
                 : baseMetadata;
               const stampedInput: WORMAppendInput = {
                 ...input,
+                ...(hideSession
+                  ? {
+                      sessionId: shouldEncryptOrg
+                        ? yield* pseudonymousSessionIdEffect({
+                            orgId: orgIdRaw,
+                            sessionId,
+                            ...orgKeyOptions,
+                          })
+                        : "hidden",
+                    }
+                  : {}),
                 metadata: finalMetadata,
               };
               // C3/C4: reject non-plain objects and ill-formed Unicode before seal.

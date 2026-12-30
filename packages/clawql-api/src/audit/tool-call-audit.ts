@@ -1,3 +1,4 @@
+/// <reference lib="es2024.string" />
 /**
  * One durable record for every agent tool call: allowed, refused or held for approval.
  *
@@ -24,7 +25,9 @@ import {
 } from "clawql-core";
 import { Effect } from "effect";
 import { hashPendingArgs } from "../pending/args-hash.js";
+import { isExecutePathTool, NATIVE_TOOL_POLICY } from "../governance/native-tool-policy.js";
 import { scrubTextWithEnvSecretsSync } from "../redaction/secret-value-scrub.js";
+import { loadSpec } from "../spec/spec-loader.js";
 import { loadClawqlAuditEffect } from "./clawql-audit-lazy.js";
 import { appendToolCallToCompanyChain } from "./tool-call-chain.js";
 import { reportUnsavedToolCall } from "./tool-call-audit-health.js";
@@ -56,7 +59,11 @@ export type ToolCallRecord = {
 export type ToolCall = {
   readonly callId: string;
   readonly toolName: string;
-  readonly operationId?: string;
+  operationId?: string;
+  /** Set when the operation was found, before it runs. */
+  operationExists?: boolean;
+  /** What the agent typed, to keep it out of the reason. */
+  unknownOperation?: string;
   readonly argsHash: string;
   readonly identity: ToolCallIdentity;
   /** From an approved call: the id of the approval it uses. */
@@ -75,6 +82,9 @@ const calls = new AsyncLocalStorage<ToolCall>();
 const REASON_MAX = 300;
 const NAME_MAX = 200;
 
+/** A WORM store that does not answer must not hold up the calls of every company. */
+const WORM_LIMIT_MS = 5_000;
+
 const FAILED_BEFORE = "The call failed before it ran";
 const NOT_SAVED =
   "This call did not run because its audit entry could not be saved. Try again later.";
@@ -87,8 +97,41 @@ export class ToolCallAuditError extends Error {
   }
 }
 
+/** WORM and Postgres refuse text with NUL or with half of a surrogate pair. */
 const clean = (text: string, max: number): string =>
-  scrubTextWithEnvSecretsSync(text).replace(/\s+/g, " ").trim().slice(0, max);
+  scrubTextWithEnvSecretsSync(text.toWellFormed())
+    .replace(/[\s\p{Cc}]+/gu, " ")
+    .trim()
+    .slice(0, max)
+    .toWellFormed();
+
+/**
+ * Tool and operation names stay readable after a company is deleted. An agent can type anything
+ * there, so a name is only kept when it exists.
+ */
+const UNKNOWN = "unknown";
+
+const registeredTools = new Set<string>();
+
+/** For calls that are refused before an MCP server sees them. */
+export function rememberToolNames(names: readonly string[]): void {
+  for (const name of names) registeredTools.add(name);
+}
+
+const isTool = (name: string): boolean =>
+  registeredTools.has(name) || isExecutePathTool(name) || Object.hasOwn(NATIVE_TOOL_POLICY, name);
+
+async function checkOperationName(call: ToolCall): Promise<void> {
+  const typed = call.operationId;
+  if (!typed || call.operationExists) return;
+  const exists = await loadSpec().then(
+    ({ operations }) => operations.some(({ id }) => id === typed),
+    () => false
+  );
+  if (exists) return;
+  call.operationId = UNKNOWN;
+  call.unknownOperation = typed;
+}
 
 function argsRecord(args: unknown): Record<string, unknown> {
   return args && typeof args === "object" && !Array.isArray(args)
@@ -140,7 +183,11 @@ function openCall(
 
 function toRecord(call: ToolCall, decision: ToolCallDecision, reason?: string): ToolCallRecord {
   const { identity } = call;
-  const text = call.reason ?? reason;
+  const given = call.reason ?? reason;
+  const text =
+    call.unknownOperation && given && clean(given, Infinity).includes(call.unknownOperation)
+      ? "Unknown operation"
+      : given;
   return {
     callId: call.callId,
     toolName: call.toolName,
@@ -214,7 +261,17 @@ const appendWorm = (
         new Error("the WORM trail is not running or refused the entry (see the server log)")
       );
     }
-  });
+  }).pipe(
+    Effect.timeoutOrElse({
+      duration: `${WORM_LIMIT_MS} millis`,
+      orElse: () =>
+        Effect.fail(
+          new Error(
+            `the WORM trail did not confirm the entry within ${WORM_LIMIT_MS / 1000} seconds`
+          )
+        ),
+    })
+  );
 
 const appendChain = (record: ToolCallRecord): Effect.Effect<void, Error> =>
   record.orgId && stateDatabaseUrl()
@@ -290,7 +347,9 @@ const saveEffect = (record: ToolCallRecord): Effect.Effect<void, ToolCallAuditEr
   });
 
 function save(call: ToolCall, decision: ToolCallDecision, reason?: string): Promise<void> {
-  call.recorded ??= Effect.runPromise(saveEffect(toRecord(call, decision, reason)));
+  call.recorded ??= checkOperationName(call).then(() =>
+    Effect.runPromise(saveEffect(toRecord(call, decision, reason)))
+  );
   return call.recorded;
 }
 
@@ -300,6 +359,7 @@ function save(call: ToolCall, decision: ToolCallDecision, reason?: string): Prom
  */
 export async function recordToolCallAllowed(call = calls.getStore()): Promise<void> {
   if (!call) return;
+  call.operationExists = true;
   await save(call, "allowed");
   call.allowed = true;
 }
@@ -393,7 +453,9 @@ export async function auditToolCall<T>(
   toolName: string,
   args: unknown,
   run: () => Promise<T>,
-  options: { readonly from: "server" | "wrapper" } = { from: "wrapper" }
+  options: { readonly from: "wrapper" } | { readonly from: "server"; readonly isTool: boolean } = {
+    from: "wrapper",
+  }
 ): Promise<T> {
   const current = calls.getStore();
   if (current && !current.entered && current.toolName === clean(toolName, NAME_MAX)) {
@@ -406,7 +468,8 @@ export async function auditToolCall<T>(
       throw error;
     }
   }
-  const call = openCall(toolName, args);
+  const exists = options.from === "wrapper" || options.isTool;
+  const call = openCall(exists ? toolName : UNKNOWN, args);
   call.entered = options.from === "wrapper";
   return calls.run(call, async () => {
     let result: T;
@@ -459,8 +522,9 @@ export async function recordRefusedToolCalls(
     const { method, params } = argsRecord(message);
     if (method !== "tools/call") continue;
     const { name, arguments: args } = argsRecord(params);
+    const toolName = typeof name === "string" && isTool(name) ? name : UNKNOWN;
     // The call is refused either way, so a failed save is only reported.
-    await save(openCall(String(name ?? ""), args, identity), "refused", reason).catch(() => {});
+    await save(openCall(toolName, args, identity), "refused", reason).catch(() => {});
   }
 }
 
