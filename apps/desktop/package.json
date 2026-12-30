@@ -97,7 +97,7 @@
     "electron-builder": "^26.15.3"
   },
   "overrides": {
-    "tar": "8.0.5",
+    "tar": "8.1.6",
     "builder-util-runtime": "9.7.0",
     "fast-uri": "3.1.9",
     "zod": "4.6.7",
