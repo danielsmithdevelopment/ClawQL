@@ -1237,13 +1237,16 @@ export function buildCompensationCashoutSettledEntry(input: {
   agentId: string;
   outcome: "paid" | "not_paid";
   payoutId?: string;
+  unchecked?: boolean;
   operator: string;
   reason: string;
 }): PaymentWormEntry {
   return buildPaymentWormEntry({
     eventKind: "COMPENSATION_CASHOUT_SETTLED",
     summary: `Compensation cash-out ${input.actionId} settled as ${
-      input.outcome === "paid" ? `paid (${input.payoutId})` : "not paid"
+      input.outcome === "paid"
+        ? `paid (${input.payoutId}${input.unchecked ? ", could not be checked" : ""})`
+        : "not paid"
     } by ${input.operator}: ${input.reason}`,
     correlationId: input.actionId,
     payload: {

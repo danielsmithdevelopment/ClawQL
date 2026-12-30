@@ -52,6 +52,8 @@ export type CashoutSettlement = {
   readonly at: string;
   /** Stripe transfer or transaction, when it was paid. */
   readonly payoutId?: string;
+  /** Nobody could look the payout id up, so only the operator says that it was paid. */
+  readonly unchecked?: true;
   /** Only for cash-outs of earlier versions: whether the agent's balance is already lower. */
   readonly balanceTaken?: boolean;
 };

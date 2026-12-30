@@ -52,6 +52,16 @@ export async function startFakeStripe() {
     if (url.pathname === "/v1/account") {
       return reply(200, { id: state.account, object: "account" });
     }
+    const id = /^\/v1\/transfers\/(\w+)$/.exec(url.pathname)?.[1];
+    if (id) {
+      if (!state.listWorks) return reply(500, { error: { type: "api_error", message: "down" } });
+      const transfer = transfers.find((one) => one.id === id && one.account === state.account);
+      return transfer
+        ? reply(200, { object: "transfer", ...transfer })
+        : reply(404, {
+            error: { type: "invalid_request_error", message: `No such transfer: ${id}` },
+          });
+    }
     if (url.pathname !== "/v1/transfers") {
       return reply(404, { error: { type: "invalid_request_error", message: url.pathname } });
     }

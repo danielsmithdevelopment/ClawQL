@@ -247,7 +247,7 @@ export type PaymentsCompensationSettleOptions = {
   json?: boolean;
 };
 
-/** Without an action id it lists the cash-outs with an unknown outcome. */
+/** Without an action id it lists what still needs attention. */
 export async function runPaymentsCompensationSettle(
   options: PaymentsCompensationSettleOptions = {}
 ): Promise<number> {
@@ -264,16 +264,20 @@ export async function runPaymentsCompensationSettle(
       console.log(JSON.stringify({ actions }, null, 2));
       return 0;
     }
-    if (open.length === 0) console.log("No cash-out has an unknown outcome.");
+    if (open.length === 0) {
+      console.log("No cash-out has an unknown outcome, and no audit entry is missing.");
+    }
     for (const action of open) {
       const { sent } = action.execution ?? {};
       console.log(
         `${action.actionId}  ${action.createdAt}  ${action.agentId}  $${Number(action.args.amountUsd).toFixed(2)}  ` +
-          (sent
-            ? `look for ${sent.usdc ? `transaction ${sent.usdc.txHash}` : `transfer group ${sent.key} in Stripe`}`
-            : action.stepsAreSaved
-              ? "confirm it again"
-              : `earlier version, ${action.status}: it may have been tried`)
+          (action.auditMissing
+            ? "done, but audit entries are missing: confirm it again to write them"
+            : sent
+              ? `look for ${sent.usdc ? `transaction ${sent.usdc.txHash}` : `transfer group ${sent.key} in Stripe`}`
+              : action.stepsAreSaved
+                ? "confirm it again"
+                : `earlier version, ${action.status}: it may have been tried`)
       );
     }
     return 0;
@@ -288,7 +292,7 @@ export async function runPaymentsCompensationSettle(
     (options.balanceTaken !== undefined && balanceTaken === undefined)
   ) {
     console.error(
-      "Usage: clawql payments compensation settle  (lists the cash-outs with an unknown outcome)\n" +
+      "Usage: clawql payments compensation settle  (lists cash-outs with an unknown outcome, and missing audit entries)\n" +
         "       clawql payments compensation settle --action-id ID --outcome paid --payout-id tr_… --reason TEXT [--principal operator:name]\n" +
         "       clawql payments compensation settle --action-id ID --outcome not-paid --reason TEXT [--principal operator:name]\n" +
         "Look in Stripe or on the chain first. For a cash-out from an earlier version, also say whether the amount\n" +
@@ -319,6 +323,16 @@ export async function runPaymentsCompensationSettle(
         ? `Settled ${actionId} as paid (${options.payoutId})`
         : `Settled ${actionId} as not paid. The agent has the money, and the action is ${record.status}`
     );
+  }
+  if (outcome === "paid" && !options.json) {
+    if (record.execution?.settled?.unchecked) {
+      console.log(`Nobody could look up ${options.payoutId}. Check the id yourself.`);
+    }
+    if (!record.stepsAreSaved && record.args.source === "credits") {
+      console.log(
+        `The paid amount, $${Number(record.result?.amountUsd).toFixed(2)}, uses the current credit rate. Check it when the rate has changed since.`
+      );
+    }
   }
   return 0;
 }

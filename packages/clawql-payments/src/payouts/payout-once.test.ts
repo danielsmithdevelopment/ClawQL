@@ -109,6 +109,9 @@ describe("a USDC cash-out", () => {
     mined: true,
     /** The network takes the transaction, but the answer is lost. */
     loseAnswer: false,
+    /** The RPC server does not answer. */
+    down: false,
+    chainId: 84_532,
     /** The transaction does not even arrive. */
     loseRequest: false,
     receiptStatus: "0x1",
@@ -142,7 +145,7 @@ describe("a USDC cash-out", () => {
     const isMined = (hash: unknown) =>
       chain.replacement ? hash === chain.replacement.hash : chain.mined && chain.sent.length > 0;
     const answers: Partial<Record<string, (params: unknown[]) => unknown>> = {
-      eth_chainId: () => "0x14a34",
+      eth_chainId: () => hex(chain.chainId),
       eth_blockNumber: () => hex(chain.head),
       eth_getBlockByNumber: ([tag, full]) => block(tag, full),
       eth_maxPriorityFeePerGas: () => "0x1",
@@ -174,6 +177,7 @@ describe("a USDC cash-out", () => {
       let body = "";
       for await (const chunk of req) body += String(chunk);
       const call = JSON.parse(body) as { id: number; method: string; params: unknown[] };
+      if (chain.down) return req.socket.destroy();
       const answer = answers[call.method];
       const result = answer?.(call.params ?? []);
       if (call.method === "eth_sendRawTransaction" && (chain.loseAnswer || chain.loseRequest)) {
@@ -231,12 +235,12 @@ describe("a USDC cash-out", () => {
     return {
       confirm: () => confirm(cashout),
       credits: async () => (await getAgentAccount("agent", env))?.creditsUsd,
-      settle: (outcome: "paid" | "not_paid") =>
+      settle: (outcome: "paid" | "not_paid", payoutId = `0x${"9".repeat(64)}`) =>
         compensation(env, (service) =>
           service.settle({
             actionId: cashout.actionId,
             outcome,
-            payoutId: outcome === "paid" ? `0x${"9".repeat(64)}` : undefined,
+            payoutId: outcome === "paid" ? payoutId : undefined,
             reason: "looked at the chain",
             operator: "operator:test",
           })
@@ -343,6 +347,46 @@ describe("a USDC cash-out", () => {
     const paid = await confirm();
     expect("payout" in paid && paid.payout.status).toBe("paid");
     expect(new Set(chain.sent).size).toBe(1);
+  });
+
+  it.each([
+    ["the chain cannot be asked", { down: true }],
+    ["the RPC address is for another chain", { chainId: 8_453 }],
+    ["a failed transaction is not final", { mined: true, receiptStatus: "0x0", finalizedBlock: 1 }],
+  ])("cannot be settled as not paid while %s", async (_when, problem) => {
+    const { confirm, credits, settle } = await stage();
+    chain.mined = false;
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    const working = { ...chain };
+    Object.assign(chain, problem);
+    await expect(settle("not_paid")).rejects.toMatchObject({
+      reason: expect.stringContaining("not certain that this was not paid"),
+    });
+    expect(await credits()).toBe(30);
+    // The payment that was waiting goes through after all.
+    Object.assign(chain, working, { mined: true });
+    await confirm();
+    expect([new Set(chain.sent).size, await credits()]).toEqual([1, 30]);
+  });
+
+  it("cannot be settled as paid with another transaction, or when the chain says no", async () => {
+    const { confirm, credits, settle } = await stage();
+    chain.mined = false;
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    const own = keccak256(chain.sent[0] as `0x${string}`);
+    await expect(settle("paid", own)).rejects.toMatchObject({
+      reason: expect.stringContaining("not confirmed yet"),
+    });
+    chain.down = true;
+    await expect(settle("paid")).rejects.toMatchObject({
+      reason: expect.stringContaining(`was sent as transaction ${own}`),
+    });
+    Object.assign(chain, { down: false, finalizedNonce: 1 });
+    await expect(settle("paid", own)).rejects.toMatchObject({
+      reason: expect.stringContaining("was not paid"),
+    });
+    await expect(confirm()).rejects.toMatchObject({ notPaid: true });
+    expect(await credits()).toBe(50);
   });
 
   it("cannot be settled as not paid while the transaction can still go through", async () => {

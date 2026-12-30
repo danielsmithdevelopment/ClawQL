@@ -35,7 +35,12 @@ import {
   type CreatorPayoutPreference,
   type PayoutMethod,
 } from "./preferences.js";
-import { findUsdcTransferEffect, sendUsdcPayoutEffect, usdcReceiptTimeoutMs } from "./usdc-send.js";
+import {
+  findUsdcTransferEffect,
+  sendUsdcPayoutEffect,
+  usdcReceiptTimeoutMs,
+  usdcTransactionSucceededEffect,
+} from "./usdc-send.js";
 
 export class PayoutError extends Data.TaggedError("PayoutError")<{
   readonly reason: string;
@@ -65,7 +70,12 @@ export type FoundPayout =
   | { readonly status: "not_paid" }
   /** There is no trace of it, and sending the same payout again cannot pay twice. */
   | { readonly status: "send_again" }
-  | { readonly status: "unknown"; readonly reason: string };
+  | {
+      readonly status: "unknown";
+      readonly reason: string;
+      /** Why nobody could look, when that is the reason. */
+      readonly noAccess?: "lookup_failed" | "other_stripe_account";
+    };
 
 const STRIPE_CALL = { timeout: 20_000, maxNetworkRetries: 2 } as const;
 const HOUR = 60 * 60_000;
@@ -210,6 +220,14 @@ export class PayoutService extends Context.Service<
     ) => Effect.Effect<PayoutResult, PayoutError | StripeNotConfigured | StripeApiError>;
     /** Finds out what happened to a payout that was sent. Never sends anything. */
     readonly findPayout: (sent: SentPayout) => Effect.Effect<FoundPayout>;
+    /** Whether this transfer or transaction paid this account. "unknown" when nobody can look. */
+    readonly checkPayoutId: (input: {
+      id: string;
+      destination: PayoutMethod;
+      account?: string;
+      amountCents?: number;
+      chainId?: number;
+    }) => Effect.Effect<"paid" | "not_paid" | "unknown">;
     readonly setPreference: (input: {
       creatorId: string;
       method: PayoutMethod;
@@ -612,11 +630,14 @@ export function payoutLiveLayer(
           if (sent.stripeKeyId !== stripeKeyId(env)) {
             const account = sent.stripeAccount && (yield* stripeAccountOf(stripe, env));
             if (!account || account !== sent.stripeAccount) {
-              return unknown(
-                `Stripe has no trace of it, but it was sent with another Stripe key${
-                  sent.stripeAccount ? ` (account ${sent.stripeAccount})` : ""
-                }`
-              );
+              return {
+                ...unknown(
+                  `Stripe has no trace of it, but it was sent with another Stripe key${
+                    sent.stripeAccount ? ` (account ${sent.stripeAccount})` : ""
+                  }`
+                ),
+                noAccess: "other_stripe_account" as const,
+              };
             }
           }
           const age = Date.now() - Date.parse(sent.sentAt);
@@ -651,8 +672,37 @@ export function payoutLiveLayer(
           sent.destination === "bank" ? findBankPayout(sent) : findUsdcPayout(sent)
         ).pipe(
           Effect.catch((cause) =>
-            Effect.succeed({ status: "unknown" as const, reason: cause.reason ?? "lookup failed" })
+            Effect.succeed({
+              status: "unknown" as const,
+              reason: cause.reason ?? "lookup failed",
+              noAccess: "lookup_failed" as const,
+            })
           )
+        );
+
+      const checkPayoutId: PayoutService["Service"]["checkPayoutId"] = (input) =>
+        Effect.gen(function* () {
+          if (input.destination === "usdc") {
+            return yield* usdcTransactionSucceededEffect(input.id, input.chainId, env);
+          }
+          const stripe = yield* stripeClient.getClient();
+          const transfer = yield* stripeTryPromise("Stripe could not be asked", () =>
+            stripe.transfers.retrieve(input.id, undefined, STRIPE_CALL).catch((cause: unknown) => {
+              if (cause instanceof StripeSdk.errors.StripeError && cause.statusCode === 404) {
+                return null;
+              }
+              throw cause;
+            })
+          );
+          if (!transfer || transfer.reversed) return false;
+          return (
+            (input.account ?? bankPayout(transfer).connectAccountId) ===
+              bankPayout(transfer).connectAccountId &&
+            (input.amountCents ?? transfer.amount) === transfer.amount
+          );
+        }).pipe(
+          Effect.map((isPaid) => (isPaid ? ("paid" as const) : ("not_paid" as const))),
+          Effect.orElseSucceed(() => "unknown" as const)
         );
 
       const createPayout = (input: CreatePayoutInput & { idempotencyKey?: string }) =>
@@ -698,7 +748,7 @@ export function payoutLiveLayer(
                     reason:
                       `${error.reason}. This payout may have gone through. Before you try again, look for ${error.unconfirmed}` +
                       (error.unconfirmed.startsWith("transfer group")
-                        ? `, or repeat it with idempotency key ${id}, which cannot pay twice.`
+                        ? `, or repeat it with idempotency key ${id}, which cannot pay twice in the same Stripe account.`
                         : "."),
                   })
                 : error
@@ -727,6 +777,7 @@ export function payoutLiveLayer(
         createPayout,
         sendRecordedPayout: sendPayout,
         findPayout,
+        checkPayoutId,
         setPreference,
         getPreference,
       });

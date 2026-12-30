@@ -196,7 +196,10 @@ export class AgentCompensationService extends Context.Service<
       actionId: string;
       code: string;
     }) => Effect.Effect<{ actionId: string; status: "cancelled" }, CompensationError>;
-    /** Cash-outs that only an operator can finish when a new confirm does not help. */
+    /**
+     * What still needs attention: cash-outs with an unknown outcome, and executed actions with
+     * audit entries that could not be written.
+     */
     readonly listUnsettled: () => Effect.Effect<PendingActionRecord[], CompensationError>;
     /** For operators: says what happened to a cash-out with an unknown outcome. Never pays. */
     readonly settle: (
@@ -531,14 +534,23 @@ export function agentCompensationLiveLayer(
       const writeEntries = (entries: readonly PaymentWormEntry[], check: boolean) =>
         Effect.gen(function* () {
           const written = check ? yield* audit.list(Number.MAX_SAFE_INTEGER) : [];
+          let allWritten = true;
           for (const entry of entries) {
             const isWritten = written.some(
               (one) =>
                 one.action === entry.action && one.payload.resource === entry.payload.resource
             );
-            if (!isWritten) yield* audit.appendEntry(entry);
+            if (isWritten) continue;
+            // One that fails must not keep the others out.
+            yield* audit.appendEntry(entry).pipe(
+              Effect.catch(() =>
+                Effect.sync(() => {
+                  allWritten = false;
+                })
+              )
+            );
           }
-          return true;
+          return allWritten;
         }).pipe(Effect.orElseSucceed(() => false));
 
       type DepositAbout = {
@@ -988,10 +1000,54 @@ export function agentCompensationLiveLayer(
           Effect.map((all) =>
             all.filter(
               (one) =>
-                (one.kind === "cashout" && one.status === "executing") || mayHaveBeenTried(one)
+                (one.kind === "cashout" && one.status === "executing") ||
+                mayHaveBeenTried(one) ||
+                one.auditMissing
             )
           )
         );
+
+      /** Refuses an id that did not pay this cash-out. Returns true when nobody could look. */
+      const checkPaid = (
+        record: PendingActionRecord,
+        id: string,
+        isCertainlyNotPaid: boolean,
+        noAccess: "lookup_failed" | "other_stripe_account" | undefined
+      ) =>
+        Effect.gen(function* () {
+          const refuse = (reason: string) => Effect.fail(new CompensationError({ reason }));
+          const { sent } = record.execution!;
+          const destination =
+            (sent?.destination ?? record.args.destination) === "usdc" ? "usdc" : "bank";
+          if (isCertainlyNotPaid) {
+            return yield* refuse("This cash-out was not paid. Confirm it to give the money back");
+          }
+          if (!(destination === "usdc" ? /^0x[0-9a-f]{64}$/i : /^tr_\w+$/).test(id)) {
+            return yield* refuse(`${id} is not the id of a Stripe transfer or a transaction`);
+          }
+          if (sent?.usdc && sent.usdc.txHash !== id) {
+            return yield* refuse(`This cash-out was sent as transaction ${sent.usdc.txHash}`);
+          }
+          if (noAccess && destination === "bank") return true;
+          const { connectAccountId } = record.args;
+          const checked = yield* payouts.checkPayoutId({
+            id,
+            destination,
+            account:
+              sent?.account ??
+              (typeof connectAccountId === "string" ? connectAccountId : undefined),
+            amountCents: sent?.amountCents,
+            chainId: sent?.usdc?.chainId,
+          });
+          if (checked === "not_paid") {
+            return yield* refuse(
+              destination === "usdc"
+                ? `Transaction ${id} did not succeed on this chain`
+                : `The Stripe account of the current key has no transfer ${id} that paid this cash-out`
+            );
+          }
+          return checked === "unknown" ? (true as const) : undefined;
+        });
 
       const settle = (input: SettleCashoutInput) =>
         Effect.gen(function* () {
@@ -1042,10 +1098,32 @@ export function agentCompensationLiveLayer(
             if (found?.status === "paid" && payoutId !== found.payout.id) {
               return yield* refuse(`This cash-out was paid: ${found.payout.id}`);
             }
+            if (input.outcome === "paid" && sent?.usdc && found?.status === "send_again") {
+              return yield* refuse(
+                `Transaction ${sent.usdc.txHash} is not confirmed yet. Confirm this action again later`
+              );
+            }
+            const noAccess = found?.status === "unknown" ? found.noAccess : undefined;
+            const unchecked =
+              input.outcome === "paid" && found?.status !== "paid"
+                ? yield* checkPaid(record, payoutId!, found?.status === "not_paid", noAccess)
+                : undefined;
+            // The payment may be under way. If it is, giving the money back would pay twice.
             if (input.outcome === "not_paid" && sent?.usdc && found?.status === "send_again") {
               return yield* refuse(
                 `Transaction ${sent.usdc.txHash} can still go through. Send another transaction with ` +
                   `number ${sent.usdc.nonce} from ${sent.usdc.from}. When that is final, confirm this action again`
+              );
+            }
+            if (
+              input.outcome === "not_paid" &&
+              found?.status === "unknown" &&
+              (sent?.usdc || noAccess === "lookup_failed")
+            ) {
+              return yield* refuse(
+                `It is not certain that this was not paid: ${found.reason}. Try again when ${
+                  sent?.usdc ? "the chain" : "Stripe"
+                } can answer`
               );
             }
             yield* audit
@@ -1056,6 +1134,7 @@ export function agentCompensationLiveLayer(
                   agentId: record.agentId,
                   outcome: input.outcome,
                   payoutId,
+                  unchecked,
                   operator,
                   reason,
                 })
@@ -1080,6 +1159,7 @@ export function agentCompensationLiveLayer(
                   operator,
                   at: new Date().toISOString(),
                   payoutId,
+                  unchecked,
                   ...(mayHaveBeenTried(record) ? { balanceTaken: input.balanceTaken } : {}),
                 },
               },

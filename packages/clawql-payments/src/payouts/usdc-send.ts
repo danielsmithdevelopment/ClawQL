@@ -244,6 +244,35 @@ export function findUsdcTransferEffect(
   });
 }
 
+/** Whether a transaction succeeded. Fails when the chain cannot be asked, or is another one. */
+export function usdcTransactionSucceededEffect(
+  txHash: string,
+  chainId: number | undefined,
+  env: NodeJS.ProcessEnv = process.env
+): Effect.Effect<boolean, UsdcSendError> {
+  return Effect.tryPromise({
+    try: async () => {
+      const viem = await import("viem");
+      const client = viem.createPublicClient({ transport: viem.http(usdcPayoutRpcUrl(env)) });
+      if ((await client.getChainId()) !== (chainId ?? usdcPayoutChainId(env))) {
+        throw new Error("The RPC address is for another chain");
+      }
+      const receipt = await client
+        .getTransactionReceipt({ hash: txHash as `0x${string}` })
+        .catch((cause: unknown) => {
+          if (cause instanceof viem.TransactionReceiptNotFoundError) return null;
+          throw cause;
+        });
+      return receipt?.status === "success";
+    },
+    catch: (cause) =>
+      new UsdcSendError({
+        reason: cause instanceof Error ? cause.message : "USDC lookup failed",
+        cause,
+      }),
+  });
+}
+
 export type SendUsdcPayoutInput = {
   to: string;
   amountUsd: number;

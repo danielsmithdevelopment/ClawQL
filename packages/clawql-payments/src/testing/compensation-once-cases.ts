@@ -300,7 +300,10 @@ export const RECOVERY_CASES: Record<string, Case> = {
     const settled = (await auditOf(all, [cashout.actionId])).find(
       (entry) => entry.action === "COMPENSATION_CASHOUT_SETTLED"
     );
-    expect(settled?.summary).toMatch(/paid \(tr_1\) by operator:test: seen in the dashboard/);
+    // Stripe could not be asked, so this is only what the operator says.
+    expect(settled?.summary).toMatch(
+      /paid \(tr_1, could not be checked\) by operator:test: seen in the dashboard/
+    );
     await expect(settle({ outcome: "not_paid", reason: "wrong" })).rejects.toMatchObject({
       reason: expect.stringContaining("nothing to settle"),
     });
@@ -328,6 +331,73 @@ export const RECOVERY_CASES: Record<string, Case> = {
     expect([await credits(), (await load()).status]).toEqual([50, "pending"]);
     expect(await actionsOf(all, [cashout.actionId])).toContain("COMPENSATION_CASHOUT_SETTLED");
     stripe.state.mode = "ok";
+    await confirm();
+    await expectPaidOnce();
+  },
+
+  "cannot be settled as not paid while Stripe cannot be asked": async (env, stripe) => {
+    const { confirm, settle, credits, load, expectPaidOnce } = await setUp(env, stripe);
+    stripe.state.mode = "lose_answer";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    stripe.state.listWorks = false;
+    await expect(settle({ outcome: "not_paid", reason: "guess" })).rejects.toMatchObject({
+      reason: expect.stringMatching(/not certain that this was not paid.*when Stripe can answer/),
+    });
+    expect([await credits(), (await load()).status]).toEqual([30, "executing"]);
+    stripe.state.mode = "ok";
+    stripe.state.listWorks = true;
+    await confirm();
+    await expectPaidOnce();
+  },
+
+  "can be settled as not paid when the Stripe account was changed": async (env, stripe) => {
+    const { confirm, edit, settle, credits } = await setUp(env, stripe);
+    stripe.state.mode = "lose_request";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    await edit((record) => ({
+      ...record,
+      execution: {
+        ...record.execution!,
+        sent: {
+          ...record.execution!.sent!,
+          stripeKeyId: "other",
+          stripeAccount: "acct_closed:test",
+        },
+      },
+    }));
+    await settle({ outcome: "not_paid", reason: "looked in the old account" });
+    expect(await credits()).toBe(50);
+  },
+
+  "checks the id of a cash-out that is settled as paid": async (env, stripe) => {
+    const { confirm, edit, settle, credits, load, expectPaidOnce } = await setUp(env, stripe);
+    stripe.state.mode = "lose_request";
+    await expect(confirm()).rejects.toMatchObject({ outcomeUnknown: true });
+    const other = { transfer_group: undefined, idempotencyKey: undefined, reversed: false };
+    stripe.transfers.push(
+      { ...other, id: "tr_else", amount: 2_000, destination: "acct_x", account: "acct_platform" },
+      {
+        ...other,
+        id: "tr_less",
+        amount: 1_900,
+        destination: "acct_agent",
+        account: "acct_platform",
+      }
+    );
+    for (const payoutId of ["tr_typo", "tr_else", "tr_less", "pi_1"]) {
+      await expect(settle({ outcome: "paid", reason: "seen", payoutId })).rejects.toMatchObject({
+        reason: expect.stringContaining(payoutId),
+      });
+    }
+    stripe.transfers.length = 0;
+    stripe.state.mode = "ok";
+    const { execution } = await load();
+    await edit(sentLongAgo);
+    await expect(
+      settle({ outcome: "paid", reason: "seen", payoutId: "tr_1" })
+    ).rejects.toMatchObject({ reason: expect.stringContaining("was not paid") });
+    expect([await credits(), (await load()).status]).toEqual([30, "executing"]);
+    await edit((record) => ({ ...record, execution }));
     await confirm();
     await expectPaidOnce();
   },
@@ -417,6 +487,18 @@ export const RECOVERY_CASES: Record<string, Case> = {
     // It has expired by the time that somebody looks.
     await edit((record) => ({ ...record, expiresAt: new Date(0).toISOString() }));
     const paid = { outcome: "paid" as const, reason: "seen in Stripe", payoutId: "tr_old" };
+    await expect(settle({ ...paid, balanceTaken: false })).rejects.toMatchObject({
+      reason: expect.stringContaining("no transfer tr_old"),
+    });
+    stripe.transfers.push({
+      id: "tr_old",
+      amount: 2_000,
+      destination: "acct_agent",
+      transfer_group: undefined,
+      idempotencyKey: undefined,
+      account: "acct_platform",
+      reversed: false,
+    });
     await expect(settle(paid)).rejects.toMatchObject({
       reason: expect.stringContaining("--balance-taken"),
     });
@@ -539,6 +621,42 @@ export const RECOVERY_CASES: Record<string, Case> = {
       ]);
     }
     expect([stripe.transfers.length, await credits()]).toEqual([1, 30]);
+  },
+
+  "one audit entry that fails does not keep the others out": async (env, stripe) => {
+    const { cashout, env: all, confirm } = await setUp(env, stripe);
+    let writes = 0;
+    const audit = Layer.effect(
+      PaymentAuditService,
+      Effect.map(PaymentAuditService, (service) =>
+        PaymentAuditService.of({
+          ...service,
+          appendEntry: (entry) =>
+            writes++ === 0
+              ? Effect.fail(new PaymentError({ reason: "the disk is full" }))
+              : service.appendEntry(entry),
+        })
+      )
+    ).pipe(Layer.provide(paymentsServicesLiveLayer(all)));
+    const flaky = agentCompensationLiveLayer(all).pipe(
+      Layer.provide(Layer.merge(paymentsServicesLiveLayer(all), audit))
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* AgentCompensationService;
+        yield* service.confirm({ actionId: cashout.actionId, code: cashout.confirmationCode });
+      }).pipe(Effect.provide(flaky))
+    );
+    expect(await actionsOf(all, ["tr_1"])).toEqual(["COMPENSATION_CASHOUT_COMPLETED"]);
+    const open = async () =>
+      (await compensation(all, (service) => service.listUnsettled())).map((one) => one.actionId);
+    expect(await open()).toEqual([cashout.actionId]);
+    await confirm();
+    expect(await actionsOf(all, ["tr_1"])).toEqual([
+      "COMPENSATION_CASHOUT_COMPLETED",
+      "PAYOUT_INITIATED",
+    ]);
+    expect(await open()).toEqual([]);
   },
 
   "writes the lost audit entry of a direct deposit when it is repeated": async (env, stripe) => {
