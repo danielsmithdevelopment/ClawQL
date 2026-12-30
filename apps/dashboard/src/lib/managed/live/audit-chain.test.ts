@@ -17,7 +17,6 @@ import {
   holdManagedAuditChainAppendForTests,
   setManagedAuditChainAppendDelayForTests,
   loadManagedAuditChainRecordsEffect,
-  readLastJsonlLine,
   readManagedAuditChainTipEffect,
   resolveManagedAuditChainPathEffect,
   resetManagedAuditChainAppendGatesForTests,
@@ -194,7 +193,7 @@ describe("managed audit hash chain", () => {
     expect(chain.entries).toBe(parallel);
   });
 
-  it("reads only the last JSONL line for the append tip", async () => {
+  it("takes the append tip from the last entry", async () => {
     const home = mkdtempSync(join(tmpdir(), "clawql-audit-chain-tip-"));
     const env = {
       CLAWQL_HOME: home,
@@ -232,9 +231,7 @@ describe("managed audit hash chain", () => {
     );
 
     const path = await Effect.runPromise(resolveManagedAuditChainPathEffect({ orgId, env }));
-    const lastLine = stateDatabaseUrl(env)
-      ? (await readAuditLogText({ path, orgId, env })).trimEnd().split("\n").at(-1)
-      : await readLastJsonlLine(path);
+    const lastLine = (await readAuditLogText({ path, orgId, env })).trimEnd().split("\n").at(-1);
     expect(lastLine).toBeTruthy();
     expect(JSON.parse(lastLine!).id).toBe("aud_tip_2");
 
@@ -388,8 +385,8 @@ describe("managed audit hash chain", () => {
     );
 
     const records = await Effect.runPromise(loadManagedAuditChainRecordsEffect({ orgId, env }));
-    // A file write cannot be taken back once started. The database one is cancelled.
-    expect(records.filter((row) => row.id === "aud_slow")).toHaveLength(inPostgres ? 0 : 1);
+    // Its caller was told that it failed, so it must not appear later.
+    expect(records.filter((row) => row.id === "aud_slow")).toHaveLength(0);
     expect(records.filter((row) => row.id === "aud_next")).toHaveLength(1);
     expect(new Set(records.map((row) => row.seq)).size).toBe(records.length);
     const verified = await Effect.runPromise(verifyManagedAuditChainEffect({ orgId, env }));

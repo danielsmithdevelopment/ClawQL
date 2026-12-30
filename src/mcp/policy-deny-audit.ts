@@ -3,11 +3,10 @@
  * Audit can show the refusal reason. Fail soft: a disk blip must not hide the
  * tool error the caller already received.
  */
-import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import {
-  HASH_CHAIN_GENESIS,
   appendPostgresAuditChainRecord,
+  appendToAuditFile,
   getOrCreateOrgAuditKeyEffect,
   sealEncryptedAuditChainRecord,
   stateDatabaseUrl,
@@ -26,28 +25,6 @@ function chainPath(orgId: string, env: NodeJS.ProcessEnv): string | null {
   if (!home) return null;
   if (multiTenant(env)) return join(home, "orgs", orgId, "Dashboard", "audit-chain.jsonl");
   return join(home, "Dashboard", "audit-chain.jsonl");
-}
-
-async function readTip(path: string): Promise<{ seq: number; hash: string }> {
-  try {
-    const raw = await readFile(path, "utf8");
-    const lines = raw
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const last = lines.at(-1);
-    if (!last) return { seq: 0, hash: HASH_CHAIN_GENESIS };
-    const parsed = JSON.parse(last) as { seq?: unknown; hash?: unknown };
-    if (typeof parsed.seq !== "number" || typeof parsed.hash !== "string") {
-      throw new Error("corrupt audit-chain tip");
-    }
-    return { seq: parsed.seq, hash: parsed.hash };
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return { seq: 0, hash: HASH_CHAIN_GENESIS };
-    }
-    throw err;
-  }
 }
 
 export async function appendPolicyDenyAudit(input: {
@@ -89,26 +66,28 @@ export async function appendPolicyDenyAudit(input: {
   const path = chainPath(orgId, env);
   if (!path) return;
   const key = await Effect.runPromise(getOrCreateOrgAuditKeyEffect(orgId, env));
-  const tip = await readTip(path);
   const now = new Date();
   const recordId = `aud_policy_${now.getTime().toString(16)}`;
   const writtenAt = now.toISOString();
-  const sealed = sealEncryptedAuditChainRecord({
-    id: recordId,
-    orgId,
-    time: writtenAt.slice(11, 19),
-    actor: "gateway",
-    action: "policy.deny",
-    outcome: input.reason,
-    tone: "warn",
-    details: { toolName: input.toolName },
-    writtenAt,
-    seq: tip.seq + 1,
-    prevHash: tip.hash,
-    key,
+  // The console writes this file too, from its own process, under the same lock.
+  await appendToAuditFile({
+    path,
+    seal: (head) =>
+      sealEncryptedAuditChainRecord({
+        id: recordId,
+        orgId,
+        time: writtenAt.slice(11, 19),
+        actor: "gateway",
+        action: "policy.deny",
+        outcome: input.reason,
+        tone: "warn",
+        details: { toolName: input.toolName },
+        writtenAt,
+        seq: head.seq + 1,
+        prevHash: head.hash,
+        key,
+      }),
   });
-  await mkdir(dirname(path), { recursive: true });
-  await appendFile(path, `${JSON.stringify(sealed)}\n`, { encoding: "utf8", flag: "a" });
 }
 
 /** Best-effort append. Never throws to the tool caller. */
