@@ -120,6 +120,38 @@ describe("credits P2P transfer", () => {
     expect(bal.b.balanceCents).toBe(400);
   });
 
+  it("pays once when the same transfer is confirmed several times at once", async () => {
+    await seedTopup("a", 1000);
+    const stage = () =>
+      runPaymentsEffect(
+        Effect.gen(function* () {
+          const credits = yield* CreditsService;
+          return yield* credits.stageTransfer({
+            fromTenantId: "a",
+            toTenantId: "b",
+            amountCents: 100,
+          });
+        })
+      );
+    const confirm = (staged: { actionId: string; confirmationCode: string }) =>
+      runPaymentsEffect(
+        Effect.gen(function* () {
+          const credits = yield* CreditsService;
+          yield* credits.confirmTransfer({
+            actionId: staged.actionId,
+            code: staged.confirmationCode,
+          });
+          return (yield* credits.getBalance("a")).balanceCents;
+        })
+      );
+
+    const first = await stage();
+    await Promise.all(Array.from({ length: 8 }, () => confirm(first)));
+    expect(await confirm(first)).toBe(900);
+    // Two payments with the same people and amount are still two payments.
+    expect(await confirm(await stage())).toBe(800);
+  });
+
   it("rejects same-tenant and overdraft", async () => {
     await seedTopup("solo", 100);
 
