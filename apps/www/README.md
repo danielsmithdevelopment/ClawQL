@@ -33,9 +33,9 @@ Open [http://localhost:3000](http://localhost:3000).
 - `src/app/layout.tsx` — Global nav, footer, metadata
 - `src/lib/site.ts` — URLs, install command, shared copy constants
 - `src/components/elements/clawql-logo.tsx` — Brand wordmark
-- `public/brand/clawql-wordmark-light.png` — Navy wordmark for light backgrounds
-- `public/brand/clawql-wordmark-dark.png` — Cream wordmark for dark backgrounds
-- `public/brand/clawql-mark.png` — Orange Q mark used for icons
+- `public/brand/clawql-wordmark-light.png` — Ink wordmark for light backgrounds
+- `public/brand/clawql-wordmark-dark.png` — Gray wordmark for dark backgrounds
+- `public/brand/clawql-mark.png` — Copper mark used for icons
 - `functions/_middleware.ts` — Cloudflare Pages Link headers + markdown negotiation
 
 ## Content model

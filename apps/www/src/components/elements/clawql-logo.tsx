@@ -3,8 +3,8 @@ import Image from 'next/image'
 import type { ComponentProps } from 'react'
 
 const WORDMARK = {
-  width: 146,
-  height: 50,
+  width: 426,
+  height: 105,
 } as const
 
 export function ClawQLLogo({ className, ...props }: ComponentProps<'span'>) {
