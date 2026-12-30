@@ -332,32 +332,25 @@ describe("sign-in audit log while another process holds it", () => {
     const { env, dbPath } = newHome();
     await withLog(env, (log) => log.append(event("first")));
     const layer = authWormLayerForPath(dbPath);
-    const working = { now: true };
-    // A server under load: every turn of the event loop has other work to do.
-    const otherWork = (async () => {
-      while (working.now) {
-        const until = performance.now() + 2;
-        while (performance.now() < until);
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-    })();
-    const results: Promise<Result.Result<unknown, unknown>>[] = [];
-    for (let second = 0; second < 30; second += 1) {
-      for (let i = 0; i < 200; i += 1) {
-        results.push(
-          Effect.runPromise(
-            Effect.gen(function* () {
-              return yield* (yield* AuthWormService).append(event(`bad-${second}-${i}`));
-            }).pipe(Effect.provide(layer), Effect.result)
-          )
-        );
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
+    const entries = 3_000;
+    const saving = Array.from({ length: entries }, (_, i) =>
+      Effect.runPromise(
+        Effect.gen(function* () {
+          return yield* (yield* AuthWormService).append(event(`bad-${i}`));
+        }).pipe(Effect.provide(layer), Effect.result)
+      )
+    );
+    const waiting = { now: true };
+    const results = Promise.all(saving).finally(() => (waiting.now = false));
+    // Counts turns, not time, so the speed of the disk does not decide the result.
+    let turnsForOtherWork = 0;
+    while (waiting.now) {
+      turnsForOtherWork += 1;
+      await new Promise((resolve) => setImmediate(resolve));
     }
-    const saved = (await Promise.all(results)).filter(Result.isSuccess);
-    working.now = false;
-    await otherWork;
-    expect(saved).toHaveLength(6_000);
+    expect((await results).filter(Result.isSuccess)).toHaveLength(entries);
+    expect(turnsForOtherWork).toBeGreaterThan(1);
+    expect(turnsForOtherWork).toBeLessThan(entries / 2);
   }, 60_000);
 
   it("dates the summary from the first lost request, not from when it was given up", async () => {
