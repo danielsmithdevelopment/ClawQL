@@ -217,6 +217,7 @@ const POSTGRES_STATE_FILES = new Set([
   "Dashboard/managed-audit-runtime.json",
   "Dashboard/local-inference.json",
   "Dashboard/onboarding-dismissed.json",
+  "Dashboard/chatgpt-settings.json",
   "Dashboard/passkey-recovery.json",
   "Dashboard/webauthn-credentials.json",
   "Connections/accounts.json",
