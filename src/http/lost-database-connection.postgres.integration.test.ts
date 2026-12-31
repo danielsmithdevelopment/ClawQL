@@ -4,11 +4,16 @@
  * Skips when `CLAWQL_STATE_DATABASE_BOOTSTRAP_URL` is unset.
  */
 import { randomUUID } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { connect, createServer, type Socket } from "node:net";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   bootProcessWormFromEnvEffect,
+  getOrCreateWormOrgAuditKeyEffect,
   getProcessWormService,
   PostgresBackend,
   processWormBootState,
@@ -20,17 +25,20 @@ import {
   resetPendingPostgresPoolForTests,
 } from "clawql-api";
 import {
+  getOrCreateOrgAuditKeyEffect,
   loadPostgresAuditChainRecords,
+  readableErrorText,
   resetStatePostgresPoolForTests,
   stateDatabaseUrl,
 } from "clawql-core";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   disposeProcessWormHostEffect,
   ensureProcessWormHostBootedEffect,
 } from "../composition/process-worm-host.js";
+import { createMcpHttpApp } from "./mcp-http-server.js";
 
 const adminUrl = process.env.CLAWQL_STATE_DATABASE_BOOTSTRAP_URL?.trim();
 const APP = "clawql-lost-connection-test";
@@ -72,6 +80,25 @@ describe.skipIf(!adminUrl || !stateDatabaseUrl())("lost database connections", (
     for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key];
     Object.assign(process.env, savedEnv);
   });
+
+  /** The detailed health answer of a gateway in this process. */
+  async function health() {
+    const app = await createMcpHttpApp({
+      host: "127.0.0.1",
+      skipSpecPreload: true,
+      skipGraphqlAttach: true,
+      skipMcpOAuth: true,
+    });
+    const server = createHttpServer(app).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const response = await fetch(`http://127.0.0.1:${port}/health`);
+    const body = (await response.json()) as { status: string; worm: Record<string, unknown> };
+    server.closeAllConnections();
+    server.close();
+    expect(response.status).toBe(200);
+    return body;
+  }
 
   /** Breaks every connection again and again while `use` runs, then uses the pool once more. */
   async function breakWhile(use: () => Promise<unknown>): Promise<void> {
@@ -133,6 +160,68 @@ describe.skipIf(!adminUrl || !stateDatabaseUrl())("lost database connections", (
     await breakWhile(() => loadPostgresAuditChainRecords({ orgId: "org-a" }));
   }, 60_000);
 
+  describe("before a company gets a new audit key", () => {
+    const lookups = [
+      [
+        "entries of the company (console)",
+        getOrCreateOrgAuditKeyEffect,
+        "CLAWQL_WORM_POSTGRES_URL",
+      ],
+      ["entries of the company", getOrCreateWormOrgAuditKeyEffect, "CLAWQL_WORM_POSTGRES_URL"],
+      ["its deletion", getOrCreateWormOrgAuditKeyEffect, "CLAWQL_STATE_SYSTEM_DATABASE_URL"],
+    ] as const;
+    const cuts = [
+      ["reset", (socket: Socket) => socket.resetAndDestroy()],
+      ["closed", (socket: Socket) => socket.end()],
+    ] as const;
+
+    it.each(lookups.flatMap((lookup) => cuts.map((cut) => [...lookup, ...cut] as const)))(
+      "fails the lookup of %s when its connection is lost",
+      async (_name, getKey, urlSetting, _cutName, cut) => {
+        const keysCreated: string[] = [];
+        const vault = createHttpServer((req, res) => {
+          if (req.method !== "GET") keysCreated.push(String(req.url));
+          res.writeHead(404).end("{}");
+        }).listen(0, "127.0.0.1");
+        await once(vault, "listening");
+        let lookupsCut = 0;
+        const target = new URL(ownUrl);
+        const proxy = createServer((client) => {
+          const server = connect(Number(target.port || 5432), target.hostname);
+          for (const socket of [client, server]) socket.on("error", () => undefined);
+          client.on("data", (data) => {
+            if (!data.includes("SELECT 1 FROM")) return void server.write(data);
+            lookupsCut += 1;
+            cut(client);
+          });
+          client.on("close", () => server.destroy());
+          server.pipe(client);
+        }).listen(0, "127.0.0.1");
+        await once(proxy, "listening");
+        const url = new URL(ownUrl);
+        url.host = `127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+        const env = {
+          CLAWQL_HOME: mkdtempSync(join(tmpdir(), "clawql-lost-lookup-")),
+          VAULT_ADDR: `http://127.0.0.1:${(vault.address() as AddressInfo).port}`,
+          VAULT_TOKEN: "test",
+          [urlSetting]: url.href,
+        };
+        const result = await Effect.runPromise(
+          (getKey("org-lookup", env) as Effect.Effect<Buffer, Error>).pipe(Effect.result)
+        );
+        expect(lookupsCut).toBe(1);
+        expect(Result.isFailure(result) && readableErrorText(result.failure)).toMatch(
+          /Failed to (check|query) .*(ECONNRESET|Connection terminated)/
+        );
+        expect(keysCreated).toEqual([]);
+        // Time for an error event after the lookup. Without a listener it ends the process.
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        proxy.close();
+        vault.close();
+      }
+    );
+  });
+
   it("starts while the WORM database is down, and saves entries once it is back", async () => {
     // A port that refuses connections until the "database" is started on it.
     const target = new URL(ownUrl);
@@ -163,12 +252,19 @@ describe.skipIf(!adminUrl || !stateDatabaseUrl())("lost database connections", (
     expect(getProcessWormService()).toBeNull();
     expect(await Effect.runPromise(processWormBootState())).toBe("failed");
     expect(await Effect.runPromise(bootProcessWormFromEnvEffect())).toBeNull();
+    expect(await health()).toMatchObject({
+      status: "degraded",
+      worm: { enabled: true, running: false, problem: expect.stringContaining("not running yet") },
+    });
 
     proxy.listen(port, "127.0.0.1");
     await once(proxy, "listening");
     await Promise.all([1, 2].map(() => Effect.runPromise(retryProcessWormBootEffect())));
     expect(getProcessWormService()).not.toBeNull();
     expect(await Effect.runPromise(processWormBootState())).toBe("ready");
+    const healthy = await health();
+    expect(healthy).toMatchObject({ status: "ok", worm: { running: true, local: "postgres" } });
+    expect(healthy.worm).not.toHaveProperty("problem");
     await Effect.runPromise(disposeProcessWormHostEffect());
     for (const socket of open) socket.destroy();
     proxy.close();

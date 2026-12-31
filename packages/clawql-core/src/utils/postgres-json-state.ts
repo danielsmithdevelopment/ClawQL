@@ -9,7 +9,7 @@
  * system role. A query made for an org never returns those rows.
  */
 
-import { surviveLostPgConnections } from "./pg-pool-errors.js";
+import { surviveLostPgConnection, surviveLostPgConnections } from "./pg-pool-errors.js";
 import { createHmac, randomBytes } from "node:crypto";
 import { access } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -1979,7 +1979,7 @@ export async function acquireStatePostgresTestLock(
       reason: "CLAWQL_STATE_DATABASE_ADMIN_URL is required for schema admin",
     });
   }
-  const client = new pg.Client({ connectionString: url });
+  const client = surviveLostPgConnection(new pg.Client({ connectionString: url }), "state");
   await client.connect();
   try {
     await client.query("SELECT pg_advisory_lock($1::bigint)", [TEST_SUITE_LOCK_KEY]);

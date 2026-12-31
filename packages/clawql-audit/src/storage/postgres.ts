@@ -10,6 +10,7 @@ import { Effect } from "effect";
 import type { WORMEntry, WORMFilter } from "../entry.js";
 import { AuditError } from "../errors.js";
 import type { MerkleRoot } from "../merkle.js";
+import { surviveLostPoolConnections, type PgPoolEvents } from "./lost-connection.js";
 import type { LocalStorageBackend } from "./types.js";
 
 type PgPoolClient = {
@@ -21,11 +22,7 @@ type PgPool = {
   connect: () => Promise<PgPoolClient>;
   query: (text: string, params?: unknown[]) => Promise<{ rows: unknown[] }>;
   end: () => Promise<void>;
-  on(event: "error", listener: (error: Error) => void): unknown;
-  on(event: "connect", listener: (client: PgClientEvents) => void): unknown;
-};
-
-type PgClientEvents = { on(event: "error", listener: (error: Error) => void): unknown };
+} & PgPoolEvents;
 
 type PgModule = {
   Pool: new (config: {
@@ -184,27 +181,6 @@ export type PostgresAppendOnlyTriggersStatus = "present" | "missing" | "unknown"
 
 /** A database that does not answer must not hold up the start or an append for ever. */
 const CONNECTION_TIMEOUT_MS = 5_000;
-const LOST_CONNECTION_MESSAGE_EVERY_MS = 10_000;
-
-/**
- * Node ends the process when a broken connection has no `error` listener: the pool reports it for
- * an idle connection, the client for one in use. The query still fails, and the pool opens a new
- * connection. Only the error code is printed, because the message can contain the address.
- * (`clawql-core` has the same function. This package does not depend on it.)
- */
-function surviveLostConnections(pool: PgPool): void {
-  let printedAt = Number.NEGATIVE_INFINITY;
-  const report = (error: Error): void => {
-    if (Date.now() - printedAt < LOST_CONNECTION_MESSAGE_EVERY_MS) return;
-    printedAt = Date.now();
-    const code = (error as { code?: unknown }).code;
-    const detail = typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? ` (${code})` : "";
-    process.stderr.write(`[clawql-audit] lost a connection to the WORM database${detail}\n`);
-  };
-  pool.on("error", report);
-  pool.on("connect", (client) => void client.on("error", report));
-}
-
 const UNREACHABLE =
   /^(ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|08...|57P0[123]|53300)$/;
 
@@ -236,7 +212,7 @@ export class PostgresBackend implements LocalStorageBackend {
       max: options.max ?? 4,
       connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
     });
-    surviveLostConnections(this.pool);
+    surviveLostPoolConnections(this.pool);
   }
 
   /** Whether both abort UPDATE/DELETE triggers are installed (after schema init). */
