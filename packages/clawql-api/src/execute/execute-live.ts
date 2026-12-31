@@ -1,3 +1,4 @@
+import { getMcpRequestContext, tenantScopedSessionId } from "clawql-core";
 import { Effect, Layer } from "effect";
 import {
   closeFailedToolCall,
@@ -21,8 +22,14 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
   return Layer.succeed(
     ExecuteService,
     ExecuteService.of({
-      execute: (input) =>
-        Effect.gen(function* () {
+      execute: (input) => {
+        // Read before the first step: after a wait, another request's context can be current. A host
+        // that passes its own context wins, and `{}` means the host saw none.
+        const seen = input.requestContext ?? getMcpRequestContext();
+        const requestContext = seen ?? {};
+        const tenantId = input.tenantId ?? seen?.tenantId?.trim();
+        const sessionId = input.sessionId ?? tenantScopedSessionId(seen);
+        return Effect.gen(function* () {
           const { call, own } = operationCall(input);
           const content = yield* executeClawqlOperationEffect(
             {
@@ -31,8 +38,8 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
               fields: input.fields,
               where: input.where,
               approvedExecutionId: input.approvedExecutionId,
-              sessionId: input.sessionId,
-              tenantId: input.tenantId,
+              sessionId,
+              tenantId,
               requester: input.requester,
               // Regulated / CLAWQL_WORM_REQUIRED: rejects when the entry cannot be saved.
               beforeRun: () => recordToolCallAllowed(call),
@@ -44,7 +51,8 @@ export function makeExecuteLive(loadSpecFn: LoadSpecFn = loadSpec): Layer.Layer<
           );
           if (own) yield* saved(() => closeToolCall(call, { content }));
           return { content };
-        }),
+        });
+      },
     })
   );
 }

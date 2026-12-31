@@ -359,10 +359,13 @@ export function executeClawqlOperationEffect(
         const selectedFields = outputFields?.length
           ? outputFields.join("\n        ")
           : "__typename";
-        const exec = yield* fromPromise(async () => {
-          const { executeNativeGraphQL } = await import("./native-graphql.js");
-          return executeNativeGraphQL(op as Operation, args, selectedFields);
-        });
+        // The provider key is looked up from the request context, which another request's can be here.
+        const exec = yield* fromPromise(() =>
+          withExecuteRequestContext(params, async () => {
+            const { executeNativeGraphQL } = await import("./native-graphql.js");
+            return executeNativeGraphQL(op as Operation, args, selectedFields);
+          })
+        );
         if (!exec.ok) {
           return yield* textContentEffect(
             JSON.stringify({
@@ -381,10 +384,12 @@ export function executeClawqlOperationEffect(
       }
 
       if (op.protocolKind === "grpc" && op.nativeGrpc) {
-        const exec = yield* fromPromise(async () => {
-          const { executeNativeGrpc } = await import("./native-grpc.js");
-          return executeNativeGrpc(op as Operation, args);
-        });
+        const exec = yield* fromPromise(() =>
+          withExecuteRequestContext(params, async () => {
+            const { executeNativeGrpc } = await import("./native-grpc.js");
+            return executeNativeGrpc(op as Operation, args);
+          })
+        );
         if (!exec.ok) {
           return yield* textContentEffect(
             JSON.stringify({
