@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { COMPANY_DATA_REGISTRY_VERSION } from "clawql-core";
 
+import { KEPT_AFTER_ORG_DELETE } from "@/lib/managed/org-delete-kept-copy";
+
 import {
   getOrgDeleteDisclosureItems,
   ORG_DELETE_CHANGE_HASH,
@@ -47,5 +49,18 @@ describe("org-delete constants", () => {
         expect(item.containsDocText).toBe(false);
       }
     }
+  });
+
+  it("DEL-13: the delete screen covers every kept store once and names the only ones with document text", () => {
+    const kept = getOrgDeleteDisclosureItems();
+    const shown = KEPT_AFTER_ORG_DELETE.flatMap((item) => item.storeIds);
+    expect([...shown].sort()).toEqual(kept.map((item) => item.id).sort());
+
+    const withText = kept.filter((item) => item.containsDocText).map((item) => item.id);
+    const lines = KEPT_AFTER_ORG_DELETE.filter((item) =>
+      item.storeIds.some((id) => withText.includes(id))
+    );
+    expect(lines.map((item) => item.id)).toEqual(["backups"]);
+    expect([...lines[0]!.storeIds].sort()).toEqual([...withText].sort());
   });
 });

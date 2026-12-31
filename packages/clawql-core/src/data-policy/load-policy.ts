@@ -50,7 +50,7 @@ export const loadDocumentDataPolicyEffect = (input: {
     const path = yield* resolveDocumentDataPolicyPathEffect(input);
     if (!path) return LOCAL_ONLY_DOCUMENT_POLICY;
     const parsed = yield* Effect.tryPromise({
-      try: () => readJsonObjectFile(path),
+      try: () => readJsonObjectFile(path, input.env),
       catch: () => null,
     }).pipe(Effect.catch(() => Effect.succeed(null)));
     if (!parsed) return LOCAL_ONLY_DOCUMENT_POLICY;

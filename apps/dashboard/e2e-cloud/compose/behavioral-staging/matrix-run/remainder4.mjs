@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "./paths.mjs";
+import { repoRoot, runtimeDir, evidenceDir, chromeExecutable } from "./paths.mjs";
+import { activateSubscription, evid, notChecked, passIf, passIfTools, record, section, tool } from "./matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac } from "node:crypto";
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:http";
-import { spawnSync } from "node:child_process";
 
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 const { chromium } = require("playwright");
@@ -14,25 +14,8 @@ const BASE = "http://localhost:13040";
 const GW = "http://127.0.0.1:18080";
 const ROOT = `${evidenceDir}`;
 const HOME = `${runtimeDir}/clawql-home`;
-const resultsPath = join(ROOT, "_staging/run-results.json");
-const prior = JSON.parse(readFileSync(resultsPath, "utf8"));
-const byId = new Map((prior.results || []).map((r) => [r.id, r]));
 const CHROME = chromeExecutable();
 
-function evid(id, name, body) {
-  const dir = join(ROOT, id.split("-")[0], id);
-  mkdirSync(dir, { recursive: true });
-  const p = join(dir, name);
-  writeFileSync(p, typeof body === "string" ? body : JSON.stringify(body, null, 2));
-  return p;
-}
-function record(id, status, notes, evidence_paths = []) {
-  if (status === true) status = "pass";
-  if (status === false) status = "fail";
-  byId.set(id, { id, status, notes, evidence_paths, at: new Date().toISOString() });
-  evid(id, "result.json", { id, status, notes, evidence_paths, at: new Date().toISOString() });
-  console.log(`${status.toUpperCase()} ${id} ${notes}`);
-}
 async function loginCookies(email, password) {
   const res = await fetch(`${BASE}/api/auth/login`, {
     method: "POST",
@@ -126,6 +109,7 @@ const hook = await fetch("http://127.0.0.1:18086/events/inbound/stripe", {
   method: "POST", headers: { "content-type": "application/json", "stripe-signature": `t=${ts},v1=${sig}` }, body: payload,
 });
 const hookJson = await hook.json();
+await activateSubscription("cus_signup4", "pro");
 const credits = JSON.parse(readFileSync(join(HOME, "Payments/org-credits.json"), "utf8"));
 const provisioned = Object.values(credits.orgs || {}).find((o) => (o.members || []).some((m) => m.email === owner));
 // Bind the new IdP user to the provisioned org so sign-in lands in that org.
@@ -139,14 +123,17 @@ const signed = await loginCookies(owner, "throwaway-signup");
 const home = signed.status === 200 ? await api("/", signed) : { status: 0, text: "" };
 const auditPath = provisioned ? join(HOME, "orgs", provisioned.orgId, "Dashboard/audit-chain.jsonl") : "";
 const audit = auditPath && existsSync(auditPath) ? readFileSync(auditPath, "utf8") : "";
-const worm = spawnSync("bash", ["-lc", `rg -n "ORG_PROVISIONED" ${runtimeDir}/clawql-home -g '*.jsonl' | head`], { encoding: "utf8" });
+const provisionedRows = readdirSync(HOME, { recursive: true })
+  .filter((name) => String(name).endsWith(".jsonl"))
+  .flatMap((name) => readFileSync(join(HOME, String(name)), "utf8").split("\n").filter((line) => line.includes("ORG_PROVISIONED")));
 record(
   "AUTH-02",
   hook.status === 200 && Boolean(provisioned) && signed.status === 200 && home.status === 200,
   `hook ${hook.status} org=${provisioned?.orgId} login ${signed.status} home ${home.status} provisionedOrgId=${hookJson.provisionedOrgId}`,
-  [evid("AUTH-02", "provision.json", { checkout: checkoutJson, hook: hookJson, org: provisioned, home: home.status, worm: (worm.stdout || "").slice(0, 400), auditHas: /ORG_PROVISIONED|provision/i.test(audit) })],
+  [evid("AUTH-02", "provision.json", { checkout: checkoutJson, hook: hookJson, org: provisioned, home: home.status, worm: provisionedRows.join("\n").slice(0, 400), auditHas: /ORG_PROVISIONED|provision/i.test(audit) })],
 );
 
+await section(async () => {
 // Events
 const deliveries = [];
 const receiver = createServer((req, res) => {
@@ -157,14 +144,14 @@ const receiver = createServer((req, res) => {
     res.writeHead(200); res.end("ok");
   });
 });
-await new Promise((r) => receiver.listen(18087, "127.0.0.1", r));
+await new Promise((r) => receiver.listen(18187, "127.0.0.1", r));
 const sub = await fetch("http://127.0.0.1:18085/events/subscriptions", {
   method: "POST",
   headers: { "content-type": "application/json" },
   body: JSON.stringify({
     name: "stream.changed",
     arguments: { source: "inbound:*" },
-    delivery: { mode: "webhook", url: "http://127.0.0.1:18087/hook", secret: "whsec_events_throwaway_secret" },
+    delivery: { mode: "webhook", url: "http://127.0.0.1:18187/hook", secret: "whsec_events_throwaway_secret" },
   }),
 });
 const subText = await sub.text();
@@ -190,7 +177,7 @@ const receiver2 = createServer((req, res) => {
     res.writeHead(200); res.end("ok");
   });
 });
-await new Promise((r) => receiver2.listen(18087, "127.0.0.1", r));
+await new Promise((r) => receiver2.listen(18187, "127.0.0.1", r));
 await new Promise((r) => setTimeout(r, 6000));
 record("EVT-03", deliveries.some((d) => d.recovered), `before ${beforeDown} during ${during} after ${deliveries.length}`, [evid("EVT-03", "retry.json", { beforeDown, during, after: deliveries.length, recovered: deliveries.filter((d) => d.recovered).length })]);
 
@@ -219,17 +206,18 @@ const receiverB = createServer((req, res) => {
   req.on("data", (c) => chunks.push(c));
   req.on("end", () => { bDeliveries.push(Buffer.concat(chunks).toString("utf8")); res.writeHead(200); res.end("ok"); });
 });
-await new Promise((r) => receiverB.listen(18088, "127.0.0.1", r));
+await new Promise((r) => receiverB.listen(18188, "127.0.0.1", r));
 const subB = await fetch("http://127.0.0.1:18085/events/subscriptions", {
   method: "POST",
   headers: { "content-type": "application/json", "x-clawql-principal": "org-b-events" },
-  body: JSON.stringify({ name: "stream.changed", arguments: { source: "inbound:slack" }, delivery: { mode: "webhook", url: "http://127.0.0.1:18088/hook", secret: "whsec_events_org_b_secretxx" } }),
+  body: JSON.stringify({ name: "stream.changed", arguments: { source: "inbound:slack" }, delivery: { mode: "webhook", url: "http://127.0.0.1:18188/hook", secret: "whsec_events_org_b_secretxx" } }),
 });
 await fetch("http://127.0.0.1:18085/events/inbound/github", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "opened", org: "org-a-only" }) });
 await new Promise((r) => setTimeout(r, 1500));
 record("EVT-05", subB.status < 300 && bDeliveries.length === 0, `org B subscribe ${subB.status}; org B deliveries ${bDeliveries.length}`, [evid("EVT-05", "isolation.json", { subB: subB.status, bDeliveries })]);
 receiver2.close();
 receiverB.close();
+});
 
 // rate limit recovery
 const issued = await api("/api/managed/keys", ana, { method: "POST", body: JSON.stringify({ name: "rate4", scope: ["search"] }) });
@@ -244,6 +232,7 @@ await new Promise((r) => setTimeout(r, (waitSec + 1) * 1000));
 const after = KEY ? await mcp(KEY, "tools/list", {}) : { status: 0 };
 record("GW-11", limited.length > 0 && Boolean(limited[0]?.retryAfter) && after.status === 200, `429=${limited.length} retry=${limited[0]?.retryAfter} after wait ${after.status}`, [evid("GW-11", "rate.json", { limited: limited.length, retry: limited[0]?.retryAfter, after: after.status })]);
 
+await section(async () => {
 // passkeys and review
 const browser = await chromium.launch({ headless: true, executablePath: CHROME });
 const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -327,11 +316,11 @@ if (pending) {
     try {
       const proof = await assertion(ch.body.options);
       approve = await page.evaluate(async ({ id, proof }) => {
-        const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { kind: "webauthn", response: proof } }) });
+        const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: proof } }) });
         return { status: res.status, body: await res.json().catch(() => ({})) };
       }, { id: pending.id, proof });
       again = await page.evaluate(async ({ id, proof }) => {
-        const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { kind: "webauthn", response: proof } }) });
+        const res = await fetch("/api/managed/review", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, kind: "change", decision: "approve", approvalProof: { method: "webauthn", response: proof } }) });
         return { status: res.status, body: await res.json().catch(() => ({})) };
       }, { id: pending.id, proof });
     } catch (err) {
@@ -359,17 +348,9 @@ const serious = axeReport.flatMap((p) => p.violations.map((v) => `${p.path}:${v.
 record("UX-05", serious.length === 0 ? "pass" : "fail", `serious/critical=${serious.length} ${serious.slice(0, 12).join(", ")}`, [evid("UX-05", "axe.json", axeReport)]);
 await context.close();
 await browser.close();
+});
 
 // Vault audit log lives inside the Vault container.
-const auditCopy = spawnSync("docker", ["exec", "clawql-staging-vault", "sh", "-c", "wc -c /tmp/vault-audit.log; grep -c connection-secrets /tmp/vault-audit.log || true"], { encoding: "utf8" });
-record("VLT-18", /connection-secrets|[1-9]/.test(auditCopy.stdout || "") && Number((auditCopy.stdout || "0").split("\n")[1] || 0) > 0, `audit ${(auditCopy.stdout || "").trim()}`, [evid("VLT-18", "audit.txt", auditCopy.stdout || auditCopy.stderr || "")]);
+const auditCopy = tool("docker", ["exec", "clawql-staging-vault", "sh", "-c", "wc -c /tmp/vault-audit.log; grep -c connection-secrets /tmp/vault-audit.log || true"], { encoding: "utf8" });
+passIfTools("VLT-18", [auditCopy], /connection-secrets|[1-9]/.test(auditCopy.stdout || "") && Number((auditCopy.stdout || "0").split("\n")[1] || 0) > 0, `audit ${(auditCopy.stdout || "").trim()}`, [evid("VLT-18", "audit.txt", auditCopy.stdout || auditCopy.stderr || "")]);
 
-const results = [...byId.values()];
-const summary = {
-  pass: results.filter((r) => r.status === "pass").length,
-  fail: results.filter((r) => r.status === "fail").length,
-  blocked: results.filter((r) => r.status === "blocked").length,
-  deferred: results.filter((r) => r.status === "deferred").length,
-};
-writeFileSync(resultsPath, JSON.stringify({ ...prior, results, summary, updatedAt: new Date().toISOString() }, null, 2));
-console.log("SUMMARY", summary);

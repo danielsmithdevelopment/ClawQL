@@ -19,7 +19,6 @@ type DocumentsChoice = DocumentDataPolicy["documents"];
 
 export function DocumentDataPolicySection(input: {
   readonly readOnly: boolean;
-  readonly compact?: boolean;
   readonly onSaved?: () => void;
   readonly className?: string;
 }) {
@@ -36,9 +35,7 @@ export function DocumentDataPolicySection(input: {
       .then((bundle) => {
         if (bundle.policyLoadFailed) {
           setPolicy(null);
-          setError(
-            "Could not load the document policy. Check your connection and try again."
-          );
+          setError("Could not load the document policy. Check your connection and try again.");
           return;
         }
         setError(null);
@@ -121,9 +118,7 @@ export function DocumentDataPolicySection(input: {
                         checked={checked}
                         onChange={() => {
                           setProviders((current) =>
-                            checked
-                              ? current.filter((id) => id !== row.id)
-                              : [...current, row.id]
+                            checked ? current.filter((id) => id !== row.id) : [...current, row.id]
                           );
                         }}
                       />
@@ -178,12 +173,10 @@ export function DocumentDataPolicySection(input: {
         </div>
       )}
 
-      {input.compact ? null : (
-        <p className="mt-4 text-xs text-slate-500">
-          Uploaded files are stored on Ontologiql&apos;s servers. &quot;Keep them on our computers&quot;
-          means Ontologiql does not send document text to cloud AI providers.
-        </p>
-      )}
+      <p className="mt-4 text-xs text-slate-500" data-testid="document-data-policy-storage">
+        Uploaded files are stored on Ontologiql&apos;s servers. &quot;Keep them on our
+        computers&quot; means Ontologiql does not send document text to cloud AI providers.
+      </p>
     </section>
   );
 }

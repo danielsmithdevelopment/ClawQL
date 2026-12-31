@@ -10,13 +10,14 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { cspConnectSrc } from './csp-connect-src.mjs'
 import { scriptSrcFromBodies, wwwJsonLdScriptBodies } from './csp-script-hashes.mjs'
+import { PUBLISHED_VERSION } from './published-version.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const publicDir = path.join(__dirname, '../public')
 const repoRoot = path.resolve(__dirname, '../../..')
 const origin = (process.env.NEXT_PUBLIC_SITE_URL || 'https://clawql.com').replace(/\/$/, '')
 const docs = 'https://docs.clawql.com'
-const VERSION = '8.0.0'
+const VERSION = PUBLISHED_VERSION
 const NPM_PKG = 'clawql-mcp'
 const MCP_NAME = 'io.github.danielsmithdevelopment/clawql-mcp'
 
@@ -360,7 +361,7 @@ function getAgentMarkdownMap() {
     '/index': home,
     '/pricing': pricing,
     '/contact': contact,
-    '/about': `# About · ClawQL\n\nClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI — Regional Hubs, Dedicated Virtual Gateways, and Edge swarm.\n\nSee ${origin}/about/.\n\nContact: ${origin}/contact/ · hello@clawql.com\n`,
+    '/about': `# About · ClawQL\n\nClawQL provides the Agentic Gateway as the Foundational Platform for Auditable Production AI . Self-host it today; the multi-gateway fabric is planned.\n\nSee ${origin}/about/.\n\nContact: ${origin}/contact/ · hello@clawql.com\n`,
     '/benchmarks': `# Benchmarks · ClawQL\n\nEqual-arm multi-gateway and Cloudflare multiturn boards live at ${origin}/benchmarks/.\n\nDurability and kill-mid-write evidence: ${docs}/benchmarks/durability-proof/STATUS\n`,
     '/agents': `# Agentic Platform · ClawQL\n\nStreams + ontology + /mcp-ui + TEE. See ${origin}/agents/.\n`,
     '/streams': `# ClawQL Streams\n\nEvent-driven agents + Protocol Fabric (Core + mcp-api-adapter). Fabric: ${origin}/streams/#fabric\n\nDocs: ${docs}/streams/clawql-streams · ${docs}/mcp/protocol-fabric\n`,
@@ -828,7 +829,7 @@ writeText(
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
   Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
-  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://formsubmit.co; img-src 'self' data: https:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; ${scriptSrc}; ${cspConnectSrc(process.env)}; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self' https://formsubmit.co; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; ${scriptSrc}; ${cspConnectSrc(process.env)}; upgrade-insecure-requests
   Link: ${linkHeader}
 
 /index.md

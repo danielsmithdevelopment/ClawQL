@@ -14,13 +14,18 @@
  */
 import { existsSync } from "node:fs";
 import { fork } from "node:child_process";
-import { mkdtemp, open, readFile, rm, truncate } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import { Effect } from "effect";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+
+import {
+  readStateText,
+  tearState,
+} from "../../../../scripts/testing/postgres-state/state-store.mjs";
 import type Stripe from "stripe";
 import {
   decidePostTtlPaymentIntentAction,
@@ -206,14 +211,9 @@ describe("P4 payment idempotency properties (fast-check)", () => {
             env
           );
           const path = achTopupIntentsPath(env);
-          const raw = await readFile(path);
+          const raw = await readStateText(path, env);
           const at = Math.min(cut, Math.max(1, raw.length - 1));
-          await truncate(path, at);
-          if (at > 8) {
-            const fh = await open(path, "a");
-            await fh.writeFile("{");
-            await fh.close();
-          }
+          await tearState(path, at, at > 8 ? "{" : "", env);
 
           const stripe = fakeStripeClientLayer(env, {
             lookupMode: "search_unavailable",
@@ -478,7 +478,7 @@ describe("P4 payment idempotency properties (fast-check)", () => {
           const piIds = new Set(ok.map((w) => w.paymentIntentId));
           expect(piIds.size).toBe(1);
           expect(await countFakeStripeCreates(env)).toBe(1);
-          const raw = await readFile(acpCheckoutSessionsPath(env), "utf8");
+          const raw = await readStateText(acpCheckoutSessionsPath(env), env);
           const store = JSON.parse(raw) as Record<string, { payment_intent_id?: string }>;
           expect(store[created.id]?.payment_intent_id).toBe([...piIds][0]);
           return true;

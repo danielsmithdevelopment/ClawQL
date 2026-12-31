@@ -17,6 +17,7 @@ import {
   markPendingCompleted,
   mayAutoRetryOutcomeUnknown,
   parkMandateExecute,
+  explainUnusableMandate,
   tryConsumeApprovedMandate,
 } from "../pending/pending-execution-service.js";
 import { mandateIdempotencyKey } from "../pending/pending-execution-types.js";
@@ -232,11 +233,13 @@ export function executeClawqlOperationEffect(
             })
           );
           if (!consumed) {
+            const refusal = yield* fromPromise(() =>
+              explainUnusableMandate({ executionId: approvedId, argsHash, home: params.home })
+            );
             return yield* textContentEffect(
               JSON.stringify({
                 ok: false,
-                status: "mandate_required",
-                reason: `No consumable approved mandate for ${approvedId} (already used, digest mismatch, or expired)`,
+                ...refusal,
                 operationId,
                 risk,
                 executionId: approvedId,

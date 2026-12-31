@@ -2,6 +2,7 @@ import { Effect } from "effect";
 
 import { requireManagedOrgSession, sessionIsAdmin } from "@/lib/api-auth";
 import { isManagedConsole } from "@/lib/console-surface";
+import { isStillOrgAdminEffect } from "@/lib/managed/org-role";
 import { assertCanAccessAgentChatSessionEffect } from "@/lib/managed/live/agent-chat-session-lifecycle";
 import { expireRunnerCommandsForSessionEffect } from "@/lib/managed/live/runner-channel";
 import { readAgentChatPartialEffect } from "@/lib/managed/live/runner-channel-partials";
@@ -85,6 +86,23 @@ export async function GET(req: Request) {
   if (initialAccess._tag === "Failure") {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
+  const openWithoutAdmin = await Effect.runPromiseExit(
+    assertCanAccessAgentChatSessionEffect({
+      session: loaded,
+      orgId: auth.session.orgId,
+      actorUserId: auth.session.userId,
+      isAdmin: false,
+    })
+  );
+  // Someone else's thread, open only because the viewer is an admin. Confirm that again
+  // before each new piece of it, not just on the slower recheck.
+  const viewerMustBeAdmin = openWithoutAdmin._tag === "Failure";
+  const viewerStillAllowed = () =>
+    viewerMustBeAdmin
+      ? Effect.runPromise(
+          isStillOrgAdminEffect({ orgId: auth.session.orgId, userId: auth.session.userId })
+        )
+      : Promise.resolve(true);
 
   const encoder = new TextEncoder();
   const commentMs = streamInterval(process.env, "CLAWQL_AGENT_CHAT_STREAM_COMMENT_MS", COMMENT_MS);
@@ -171,6 +189,10 @@ export async function GET(req: Request) {
         if (!previous) {
           previous = current;
           send(`data: ${JSON.stringify({ kind: "snapshot", ...current })}\n\n`);
+          return;
+        }
+        if (JSON.stringify(current) !== JSON.stringify(previous) && !(await viewerStillAllowed())) {
+          close();
           return;
         }
         const messages = changedRows(previous.messages, current.messages);

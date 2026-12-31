@@ -10,6 +10,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   assertProjectFolderAllowed,
+  assertProjectIsGitRepository,
+  clearRunnerCheckpoints,
   clearRunnerCredentials,
   newProjectId,
   projectDisplayName,
@@ -198,6 +200,8 @@ export async function runRunnerCli(input: {
       console.error("Pairing failed");
       return 1;
     }
+    // Threads of an earlier pairing cannot reach this computer again.
+    clearRunnerCheckpoints(env);
     writeRunnerCredentials({ runnerId: body.runnerId, token: body.token, url, label }, env);
     console.log(`Paired this computer as ${label}.`);
     return 0;
@@ -232,6 +236,7 @@ export async function runRunnerCli(input: {
       }
       try {
         const real = assertProjectFolderAllowed(folder, env);
+        assertProjectIsGitRepository(real);
         const id = newProjectId();
         writeRunnerProjects([...projects, { id, folder: real }], env);
         console.log(`${id}  ${projectDisplayName(real)}`);
@@ -262,6 +267,7 @@ export async function runRunnerCli(input: {
     removeLaunchAgent(env);
     stopRunningRunner(env);
     clearRunnerCredentials(env);
+    clearRunnerCheckpoints(env);
     console.log("This computer is no longer paired.");
     return 0;
   }

@@ -48,6 +48,7 @@ export type RunSafeGitOptions = {
   readonly timeout?: number;
   readonly env?: NodeJS.ProcessEnv;
   readonly configScope?: SafeGitConfigScope;
+  readonly input?: string | Buffer;
 };
 
 export type SafeGitErrorDetails = {
@@ -563,9 +564,60 @@ export function runSafeGit(
       GIT_CONFIG_KEY_1: "core.fsmonitor",
       GIT_CONFIG_VALUE_1: "false",
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    ...(options?.input === undefined
+      ? { stdio: ["ignore", "pipe", "pipe"] as const }
+      : { stdio: ["pipe", "pipe", "pipe"] as const, input: options.input }),
     maxBuffer: options?.maxBuffer,
     timeout: options?.timeout,
+  });
+}
+
+const CHECKPOINT_STORE_MAX_BUFFER = 1024 * 1024 * 1024;
+
+export type RunCheckpointStoreGitOptions = {
+  readonly input?: string;
+  /** Another object directory git may read from, never write to. */
+  readonly alternateObjects?: string;
+};
+
+/**
+ * Run git in a thread's private checkpoint repository. It reads no config from
+ * the customer's repository, home folder or system.
+ */
+export function runCheckpointStoreGit(
+  storeDir: string,
+  args: readonly string[],
+  options?: RunCheckpointStoreGitOptions & { readonly binary?: false }
+): string;
+export function runCheckpointStoreGit(
+  storeDir: string,
+  args: readonly string[],
+  options: RunCheckpointStoreGitOptions & { readonly binary: true }
+): Buffer;
+export function runCheckpointStoreGit(
+  storeDir: string,
+  args: readonly string[],
+  options?: RunCheckpointStoreGitOptions & { readonly binary?: boolean }
+): string | Buffer {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))
+  );
+  return execFileSync("git", [...SAFE_ARGS, ...args], {
+    cwd: storeDir,
+    ...(options?.binary ? {} : { encoding: "utf8" as const }),
+    env: {
+      ...env,
+      GIT_DIR: storeDir,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: NULL_DEVICE,
+      GIT_TERMINAL_PROMPT: "0",
+      ...(options?.alternateObjects
+        ? { GIT_ALTERNATE_OBJECT_DIRECTORIES: options.alternateObjects }
+        : {}),
+    },
+    input: Buffer.from(options?.input ?? ""),
+    stdio: ["pipe", "pipe", "pipe"],
+    maxBuffer: CHECKPOINT_STORE_MAX_BUFFER,
   });
 }
 

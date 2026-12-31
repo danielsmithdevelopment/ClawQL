@@ -15,6 +15,10 @@ import {
   evaluateSessionContinuityEffect,
 } from "@/lib/managed/live/agent-chat-continuity";
 import { AGENT_CHAT_RULE } from "@/lib/managed/live/agent-chat-governance";
+import {
+  gatewayTaintLabelsFromText,
+  policyDecisionForAcpToolActivity,
+} from "@/lib/managed/live/agent-chat-mcp-inject";
 import { setCloudTurnStopRequestedEffect } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import { hasLiveTurn, requestLiveStop } from "@/lib/managed/live/agent-chat-runtime";
 import {
@@ -43,6 +47,31 @@ export function withRunnerHost(
   };
 }
 
+/**
+ * A computer cannot say that a rule allowed or refused something, or that an
+ * audit record exists. Only what the gateway wrote in the tool result counts.
+ */
+function gatewayGovernanceForRunnerRow(
+  session: AgentChatSession,
+  event: { readonly kind: string; readonly detail: string }
+): Pick<AgentChatSession["activity"][number], "policyDecision" | "taintLabels" | "wormEntryId"> {
+  const attached = session.activity.findLast((row) =>
+    /^Ontologiql (tools|MCP) (attached|not attached|skipped)$/.test(row.title)
+  );
+  const mcpAttached =
+    event.kind === "tool" && /^Ontologiql (tools|MCP) attached$/.test(attached?.title ?? "");
+  return {
+    policyDecision: policyDecisionForAcpToolActivity({ mcpAttached, detail: event.detail }),
+    taintLabels: mcpAttached ? gatewayTaintLabelsFromText(event.detail) : null,
+    wormEntryId: null,
+  };
+}
+
+/** Older runners sent the full path. A customer's folder locations are never kept. */
+function folderNameOnly(value: string): string | null {
+  return value.split(/[\\/]/).filter(Boolean).at(-1) ?? null;
+}
+
 export function applyRunnerEnvelopeToSession(
   session: AgentChatSession,
   envelope: SessionEnvelope
@@ -56,7 +85,9 @@ export function applyRunnerEnvelopeToSession(
         runnerKind: event.runnerKind,
         hostLabel: event.hostLabel,
         codingAgent: event.codingAgent ?? session.codingAgent,
-        workspaceLabel: session.workspaceLabel ?? event.workspaceRoot,
+        workspaceLabel: session.runnerId
+          ? folderNameOnly(session.workspaceLabel ?? event.workspaceRoot)
+          : (session.workspaceLabel ?? event.workspaceRoot),
         updatedAt: envelope.at,
       };
     case "session.status":
@@ -98,9 +129,7 @@ export function applyRunnerEnvelopeToSession(
     case "activity.append":
       return {
         ...appendAgentChatActivity(session, event.kind, event.title, event.detail, {
-          policyDecision: event.policyDecision,
-          taintLabels: event.taintLabels,
-          wormEntryId: event.wormEntryId,
+          ...gatewayGovernanceForRunnerRow(session, event),
           checkpointRef: event.checkpointRef,
         }),
         updatedAt: envelope.at,
@@ -217,6 +246,19 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
         fetchImpl: input.fetchImpl,
       });
       if (!continuity.needed || !continuity.reason) continue;
+      // The turn may have finished since this row was read. Its result wins.
+      const saveIfUnchanged = (next: AgentChatSession) =>
+        Effect.tryPromise({
+          try: () =>
+            saveSession(input.orgId, env, next, false, undefined, (current) =>
+              current.status === session.status &&
+              current.updatedAt === session.updatedAt &&
+              !hasLiveTurn(session.id)
+                ? next
+                : current
+            ),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
       if (continuity.keepWorking) {
         if (continuityJournalAlreadyRecorded(session, continuity.reason)) continue;
         let next = appendAgentChatMessage(session, "system", continuity.reason);
@@ -232,10 +274,7 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
             reason: next.status === "waiting_approval" ? next.reason : null,
           };
         }
-        yield* Effect.tryPromise({
-          try: () => saveSession(input.orgId, env, next),
-          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-        });
+        yield* saveIfUnchanged(next);
         continue;
       }
       const already = continuityJournalAlreadyRecorded(session, continuity.reason);
@@ -248,10 +287,7 @@ export const reconcileOrphanAgentChatSessionsEffect = (input: {
         reason: session.reason ?? continuity.reason,
         updatedAt: new Date().toISOString(),
       };
-      yield* Effect.tryPromise({
-        try: () => saveSession(input.orgId, env, next),
-        catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-      });
+      yield* saveIfUnchanged(next);
     }
   });
 

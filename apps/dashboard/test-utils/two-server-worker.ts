@@ -383,6 +383,14 @@ export type TwoServerWorkerCall =
       readonly orgId: string;
       readonly nowMs?: number;
     }
+  | {
+      /** One HTTP request, answered by this server's real Next route handler. */
+      readonly op: "route";
+      readonly method: "GET" | "POST";
+      readonly path: string;
+      readonly headers: Readonly<Record<string, string>>;
+      readonly body?: string;
+    }
   | { readonly op: "shutdown" };
 
 export type WorkerRpcRequest = {
@@ -394,6 +402,18 @@ export type WorkerRpcResponse =
   | { readonly id: number; readonly ok: true; readonly value: unknown }
   | { readonly id: number; readonly ok: false; readonly error: string; readonly status?: number };
 
+const ROUTES: Readonly<
+  Record<
+    string,
+    () => Promise<Partial<Record<"GET" | "POST", (req: Request) => Response | Promise<Response>>>>
+  >
+> = {
+  "/api/managed/agent-chat": () => import("@/app/api/managed/agent-chat/route"),
+  "/api/runner/v1/hello": () => import("@/app/api/runner/v1/hello/route"),
+  "/api/runner/v1/commands": () => import("@/app/api/runner/v1/commands/route"),
+  "/api/runner/v1/events": () => import("@/app/api/runner/v1/events/route"),
+};
+
 async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
   const env = process.env;
   switch (call.op) {
@@ -403,6 +423,16 @@ async function handleCall(call: TwoServerWorkerCall): Promise<unknown> {
         home: env.CLAWQL_HOME ?? "",
         homeKey: resolveStateNamespace(env),
       };
+
+    case "route": {
+      const url = new URL(call.path, "http://127.0.0.1:3040");
+      const handler = (await ROUTES[url.pathname]?.())?.[call.method];
+      if (!handler) throw new Error(`no route for ${call.method} ${url.pathname}`);
+      const response = await handler(
+        new Request(url, { method: call.method, headers: call.headers, body: call.body })
+      );
+      return { status: response.status, body: await response.text() };
+    }
 
     case "createChatSession": {
       let created: AgentChatSession = createAgentChatSession({

@@ -8,6 +8,7 @@ import {
   findOrgByStripeSubscriptionId,
   getOrg,
   patchOrgBilling,
+  type OrgRecord,
 } from "../credits/org.js";
 import { planIdFromStripePriceId } from "../plans/stripe-prices.js";
 import {
@@ -120,6 +121,33 @@ export function isVerifiedSubscriptionReplacement(input: {
   return false;
 }
 
+/** Statuses that end a subscription for good. */
+function subscriptionIsFinal(status: string | undefined): boolean {
+  return /^(canceled|cancelled|incomplete_expired)$/i.test(status?.trim() ?? "");
+}
+
+function subscriptionEventStillApplies(
+  org: OrgRecord,
+  event: {
+    readonly subscriptionId: string;
+    readonly customerId?: string;
+    readonly status: string;
+    readonly eventCreatedUnix: number;
+  }
+): boolean {
+  const current = org.stripeSubscriptionId?.trim() || "";
+  if (!event.subscriptionId || !current) return true;
+  if (current !== event.subscriptionId) {
+    return isVerifiedSubscriptionReplacement({ org, ...event });
+  }
+  const lastApplied = org.stripeSubscriptionEventUnix ?? 0;
+  // Two events can carry the same second. When one of them ended the subscription, it was last.
+  if (subscriptionIsFinal(org.stripeSubscriptionStatus) && !subscriptionIsFinal(event.status)) {
+    return event.eventCreatedUnix > lastApplied;
+  }
+  return event.eventCreatedUnix >= lastApplied;
+}
+
 export async function applyStripeSubscriptionBilling(input: {
   readonly subscriptionId?: string | null;
   readonly customerId?: unknown;
@@ -195,9 +223,22 @@ export async function applyStripeSubscriptionBilling(input: {
         : (billingReadOnlySinceUnix ?? input.eventCreatedUnix);
   }
 
+  let applied = false;
   await patchOrgBilling(
     {
       orgId: org.orgId,
+      // Events arrive together and in any order, so the record may have moved on since it was
+      // read above.
+      onlyIf: (current) => {
+        applied = subscriptionEventStillApplies(current, {
+          subscriptionId,
+          customerId,
+          status: input.status,
+          eventCreatedUnix: input.eventCreatedUnix,
+        });
+        return applied;
+      },
+      stripeSubscriptionEventUnix: input.eventCreatedUnix,
       stripeSubscriptionStatus: input.status,
       ...(subscriptionId ? { stripeSubscriptionId: subscriptionId } : {}),
       ...(customerId ? { stripeCustomerId: customerId } : {}),
@@ -214,6 +255,7 @@ export async function applyStripeSubscriptionBilling(input: {
     },
     env
   );
+  if (!applied) return { applied: false, orgId: org.orgId };
   if (subscriptionId) {
     await markSubscriptionEventApplied(subscriptionId, input.eventCreatedUnix, env);
   }

@@ -1,3 +1,4 @@
+import { safeSourceFetch } from "clawql-core";
 import { Effect } from "effect";
 import { CallbackEndpointError } from "./errors.js";
 import {
@@ -15,16 +16,15 @@ export type WebhookFetch = (
  * SSRF-hardened webhook fetch: re-validates URL, forces redirect: "error",
  * default 10s timeout. Inject `fetch` for tests.
  */
-export function makeWebhookFetch(
-  fetchFn: typeof fetch = fetch,
-  policy?: CallbackUrlPolicy
-): WebhookFetch {
+export function makeWebhookFetch(fetchFn?: typeof fetch, policy?: CallbackUrlPolicy): WebhookFetch {
   return async (url, init) => {
     const pol = policy ?? (await Effect.runPromise(readCallbackUrlPolicy()));
     await Effect.runPromise(assertSafeCallbackUrl(url, pol));
     const signal = init.signal ?? AbortSignal.timeout(10_000);
     // codeql[js/request-forgery]: URL validated by assertSafeCallbackUrl (HTTPS + public hosts).
-    return fetchFn(url, { ...init, redirect: "error", signal });
+    const send =
+      fetchFn ?? (pol.allowLocalhost ? fetch : (safeSourceFetch as unknown as typeof fetch)); // Checks again when connecting.
+    return send(url, { ...init, redirect: "error", signal });
   };
 }
 

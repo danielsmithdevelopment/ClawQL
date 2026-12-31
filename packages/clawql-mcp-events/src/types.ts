@@ -44,6 +44,8 @@ export type UnsubscribeParams = {
   arguments?: Record<string, unknown>;
   delivery: Pick<WebhookDelivery, "mode" | "url">;
   principal: string;
+  /** Same verified tenant as on subscribe. It is part of the subscription id. */
+  claimsTenant?: string;
 };
 
 export type SubscribeResult = {
@@ -70,6 +72,8 @@ export type DeliverableEvent = {
   timestamp: string;
   data: Record<string, unknown>;
   cursor?: string | null;
+  /** Org the event belongs to. Decides who may receive it and is never sent to a receiver. */
+  tenantId?: string;
 };
 
 export type StoredSubscription = {

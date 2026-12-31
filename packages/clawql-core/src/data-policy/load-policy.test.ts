@@ -1,8 +1,10 @@
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import { damageState, seedState } from "../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import { loadDocumentDataPolicyEffect } from "./load-policy.js";
 
@@ -22,7 +24,7 @@ describe("loadDocumentDataPolicyEffect", () => {
     const home = await mkdtemp(join(tmpdir(), "clawql-policy-broken-"));
     const dir = join(home, "orgs", "org-a", "Dashboard");
     await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, "data-policy.json"), "{not-json", "utf8");
+    await damageState(join(dir, "data-policy.json"), { CLAWQL_HOME: home }, "{not-json");
     const policy = await Effect.runPromise(
       loadDocumentDataPolicyEffect({
         orgId: "org-a",
@@ -40,16 +42,16 @@ describe("loadDocumentDataPolicyEffect", () => {
     ] as const) {
       const dir = join(home, "orgs", org, "Dashboard");
       await mkdir(dir, { recursive: true });
-      await writeFile(
+      await seedState(
         join(dir, "data-policy.json"),
-        JSON.stringify({
+        {
           version: 1,
           documents,
           allowedProviders: documents === "cloud_allowed" ? ["openai"] : [],
           changedBy: "admin",
           changedAt: "2026-12-24T00:00:00.000Z",
-        }),
-        "utf8"
+        },
+        { CLAWQL_HOME: home }
       );
     }
     const env = { CLAWQL_HOME: home, CLAWQL_MANAGED_MULTI_TENANT: "1" };

@@ -165,6 +165,7 @@
     "report:all-providers-benchmark": "npm run build && node scripts/workflows/report-all-providers-workflow-benchmark.mjs",
     "pretest": "npm run build",
     "test": "vitest run",
+    "test:postgres-state": "vitest run --config vitest.postgres.config.mjs",
     "test:coverage": "npm run build && vitest run --coverage",
     "lint": "eslint \"src/**/*.ts\" \"packages/clawql-merkle/src/**/*.ts\" \"packages/clawql-gdp/src/**/*.ts\" \"packages/clawql-audit/src/**/*.ts\" \"packages/clawql-analytics/src/**/*.ts\" \"packages/clawql-observability/src/**/*.ts\" \"packages/clawql-auth/src/**/*.ts\" \"packages/clawql-tee/src/**/*.ts\" \"packages/clawql-network/src/**/*.ts\" \"packages/clawql-mcp-events/src/**/*.ts\" \"packages/clawql-agents/src/**/*.ts\" \"packages/clawql-harness/src/**/*.ts\" \"packages/clawql-harness/plugins/**/*.ts\" \"packages/clawql-harness/bench/**/*.ts\" \"packages/clawql-core/src/**/*.ts\" \"packages/clawql-api/src/**/*.ts\" \"packages/clawql-memory/src/**/*.ts\" \"packages/clawql-ontology/src/**/*.ts\" \"packages/clawql-web/src/**/*.ts\" \"packages/clawql-chatgpt-extensions/src/**/*.ts\" \"packages/clawql-documents/src/**/*.ts\" \"packages/clawql-automation/src/**/*.ts\" \"packages/clawql-sandbox/src/**/*.ts\" \"packages/clawql-supabase/src/**/*.ts\" \"packages/clawql-data/src/**/*.ts\" \"packages/mcp-grpc-transport/src/**/*.ts\" \"packages/clawql-inference/src/**/*.ts\" \"packages/clawql-payments/src/**/*.ts\" \"packages/clawql-ouroboros/src/**/*.ts\" \"packages/panguard-mcp-bridge/src/**/*.ts\" \"packages/clawql-operator/src/**/*.ts\" \"packages/clawql-release/src/**/*.ts\" \"vitest.config.ts\" --max-warnings 0 --cache --cache-location .eslintcache",
     "check:effect-every-package": "node scripts/check-effect-every-package.mjs",
@@ -174,7 +175,7 @@
     "check:pricing-catalog": "node scripts/check-pricing-catalog.mjs && node scripts/check-pricing-catalog.test.mjs",
     "check:skills-mirror": "node scripts/check-skills-mirror.mjs",
     "check:secure-defaults": "node scripts/check-secure-defaults.mjs",
-    "check:state-direct-reads": "node scripts/check-state-direct-reads.mjs",
+    "check:state-direct-reads": "node scripts/check-state-direct-reads.mjs && node --test scripts/check-state-direct-reads.test.mjs",
     "check:postgres-tests-in-workflows": "node scripts/ci/check-postgres-tests-in-workflows.mjs && node --test scripts/ci/check-postgres-tests-in-workflows.test.mjs",
     "check:unfinished-console-controls": "node scripts/check-unfinished-console-controls.mjs && node scripts/check-unfinished-console-controls.mjs --self-test",
     "lint:fix": "eslint \"src/**/*.ts\" \"packages/clawql-merkle/src/**/*.ts\" \"packages/clawql-gdp/src/**/*.ts\" \"packages/clawql-audit/src/**/*.ts\" \"packages/clawql-analytics/src/**/*.ts\" \"packages/clawql-observability/src/**/*.ts\" \"packages/clawql-auth/src/**/*.ts\" \"packages/clawql-tee/src/**/*.ts\" \"packages/clawql-network/src/**/*.ts\" \"packages/clawql-agents/src/**/*.ts\" \"packages/clawql-core/src/**/*.ts\" \"packages/clawql-api/src/**/*.ts\" \"packages/clawql-memory/src/**/*.ts\" \"packages/clawql-ontology/src/**/*.ts\" \"packages/clawql-web/src/**/*.ts\" \"packages/clawql-chatgpt-extensions/src/**/*.ts\" \"packages/clawql-documents/src/**/*.ts\" \"packages/clawql-automation/src/**/*.ts\" \"packages/clawql-sandbox/src/**/*.ts\" \"packages/clawql-supabase/src/**/*.ts\" \"packages/clawql-data/src/**/*.ts\" \"packages/mcp-grpc-transport/src/**/*.ts\" \"packages/clawql-inference/src/**/*.ts\" \"packages/clawql-payments/src/**/*.ts\" \"packages/clawql-ouroboros/src/**/*.ts\" \"packages/panguard-mcp-bridge/src/**/*.ts\" \"packages/clawql-operator/src/**/*.ts\" \"packages/clawql-release/src/**/*.ts\" \"vitest.config.ts\" --fix --cache --cache-location .eslintcache",
@@ -286,7 +287,7 @@
     "@fastify/busboy": "3.2.2",
     "esbuild": "0.28.1",
     "hono": "4.13.28",
-    "js-yaml": "4.3.2",
+    "js-yaml": "4.3.3",
     "path-to-regexp": "8.4.0",
     "picomatch": "4.0.4",
     "postcss": "8.5.23",
@@ -311,7 +312,7 @@
         "protobufjs": "8.8.1"
       }
     },
-    "ws": "8.23.1",
+    "ws": "8.23.4",
     "vite": "8.3.7",
     "tsup": {
       "esbuild": "0.28.1"
@@ -320,7 +321,7 @@
     "body-parser": "2.4.0",
     "@opentelemetry/propagator-jaeger": "2.9.0",
     "sharp": "0.35.5",
-    "brace-expansion": "5.0.12",
+    "brace-expansion": "5.1.6",
     "browserslist": "4.28.7",
     "effect": "4.0.0",
     "@aws-sdk/credential-provider-login": "3.972.73",
@@ -329,10 +330,10 @@
     "@kubernetes/client-node": {
       "undici": "8.12.3"
     },
-    "minimatch": "11.0.10",
+    "minimatch": "11.0.25",
     "cross-spawn": "7.1.2",
-    "glob": "14.0.6",
-    "tar": "8.0.5",
+    "glob": "15.0.14",
+    "tar": "8.2.2",
     "terser": "5.51.4",
     "node-forge": "1.4.4",
     "css-what": "8.1.0",

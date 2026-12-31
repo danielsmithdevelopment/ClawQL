@@ -76,9 +76,12 @@ export function emitBudgetExhausted(input: {
   budget_id: string;
   exhausted_at?: string;
   scope?: string;
+  /** Org that owns the key. The check runs before any request context exists. */
+  tenantId?: string;
 }): void {
   emitMcpEventBestEffort({
     name: "budget.exhausted",
+    tenantId: input.tenantId,
     data: {
       budget_id: input.budget_id,
       exhausted_at: input.exhausted_at ?? new Date().toISOString(),
@@ -153,7 +156,7 @@ async function emitStreamChangedAwaitImpl(input: {
   };
   watch_fields?: string[];
   projection_tool?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return emitMcpEvent({
     name: "stream.changed",
     data: {
@@ -202,7 +205,7 @@ export async function emitStreamChangedAwait(input: {
   };
   watch_fields?: string[];
   projection_tool?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return Effect.runPromise(emitStreamChangedAwaitEffect(input));
 }
 
@@ -211,7 +214,7 @@ async function emitDocumentProcessedAwaitImpl(input: {
   status: string;
   summary?: string;
   url?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return emitMcpEvent({
     name: "document.processed",
     data: {
@@ -241,7 +244,7 @@ export async function emitDocumentProcessedAwait(input: {
   status: string;
   summary?: string;
   url?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return Effect.runPromise(emitDocumentProcessedAwaitEffect(input));
 }
 
@@ -249,7 +252,7 @@ async function emitHookBlockedAwaitImpl(input: {
   tool: string;
   reason: string;
   session_id?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return emitMcpEvent({
     name: "hook.blocked",
     data: {
@@ -276,7 +279,7 @@ export async function emitHookBlockedAwait(input: {
   tool: string;
   reason: string;
   session_id?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return Effect.runPromise(emitHookBlockedAwaitEffect(input));
 }
 
@@ -284,7 +287,7 @@ async function emitBudgetExhaustedAwaitImpl(input: {
   budget_id: string;
   exhausted_at?: string;
   scope?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return emitMcpEvent({
     name: "budget.exhausted",
     data: {
@@ -311,7 +314,7 @@ export async function emitBudgetExhaustedAwait(input: {
   budget_id: string;
   exhausted_at?: string;
   scope?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return Effect.runPromise(emitBudgetExhaustedAwaitEffect(input));
 }
 
@@ -319,7 +322,7 @@ async function emitScheduleCompletedAwaitImpl(input: {
   schedule_id: string;
   status: string;
   summary?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return emitMcpEvent({
     name: "schedule.completed",
     data: {
@@ -346,7 +349,7 @@ export async function emitScheduleCompletedAwait(input: {
   schedule_id: string;
   status: string;
   summary?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return Effect.runPromise(emitScheduleCompletedAwaitEffect(input));
 }
 
@@ -357,7 +360,7 @@ async function emitSchedulePausedAwaitImpl(input: {
   name?: string;
   auth_failure_count?: number;
   paused_at?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return emitMcpEvent({
     name: "schedule.paused",
     data: {
@@ -394,7 +397,7 @@ export async function emitSchedulePausedAwait(input: {
   name?: string;
   auth_failure_count?: number;
   paused_at?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return Effect.runPromise(emitSchedulePausedAwaitEffect(input));
 }
 
@@ -402,7 +405,7 @@ async function emitNotificationSentAwaitImpl(input: {
   text: string;
   channel?: string;
   url?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return emitMcpEvent({
     name: "notification.sent",
     data: {
@@ -429,6 +432,6 @@ export async function emitNotificationSentAwait(input: {
   text: string;
   channel?: string;
   url?: string;
-}): Promise<readonly DeliveryOutcome[]>  {
+}): Promise<readonly DeliveryOutcome[]> {
   return Effect.runPromise(emitNotificationSentAwaitEffect(input));
 }

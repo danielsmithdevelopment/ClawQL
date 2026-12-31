@@ -98,7 +98,7 @@ test('AUD-04 JSON validates against OCSF-shaped fields', async () => {
   expect(row.class_uid).toBeGreaterThan(0)
   expect(row.time).toMatch(/T/)
   expect(row.actor.user.name).toBeTruthy()
-  expect(row.metadata.product.name).toBe('ClawQL Cloud')
+  expect(row.metadata.product.name).toBe('Ontologiql Cloud')
   expect(row.metadata.uid).toBeTruthy()
   expect(row.metadata.action).toBeTruthy()
 })

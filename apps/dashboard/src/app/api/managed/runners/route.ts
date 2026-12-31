@@ -28,6 +28,9 @@ function guard() {
 function runnerErrorResponse(cause: unknown): NextResponse {
   const first = firstEffectFailureError(cause);
   if (first instanceof RunnerStoreError) {
+    if (first.reason === "unavailable") {
+      return NextResponse.json({ error: first.message }, { status: 503 });
+    }
     if (first.reason === "forbidden") {
       return NextResponse.json({ error: first.message }, { status: 403 });
     }

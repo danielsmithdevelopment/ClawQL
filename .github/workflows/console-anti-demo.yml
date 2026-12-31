@@ -97,7 +97,7 @@ jobs:
 
           run=false
           for f in "${files[@]+"${files[@]}"}"; do
-            if [[ "$f" =~ ^(apps/dashboard/|packages/|\.github/workflows/console-anti-demo\.yml$) ]]; then
+            if [[ "$f" =~ ^(apps/dashboard/|apps/mobile/(app|src)/|packages/|\.github/workflows/console-anti-demo\.yml$) ]]; then
               run=true
               break
             fi
@@ -141,8 +141,11 @@ jobs:
         run: npx playwright install chromium --with-deps
         working-directory: apps/dashboard
 
-      - name: Pairing screen at 380 px
-        run: npx vitest run src/lib/managed/live/agent-chat-computers-380.test.ts
+      - name: Pairing screen at 380 px and Agent Chat on the phone
+        run: >-
+          npx vitest run
+          src/lib/managed/live/agent-chat-computers-380.test.ts
+          src/lib/managed/live/phone-agent-chat.test.ts
         working-directory: apps/dashboard
 
       - name: Production empty-org anti-demo

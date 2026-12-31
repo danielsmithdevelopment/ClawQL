@@ -1,9 +1,17 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
+
+import {
+  damageState,
+  isStatePrivate,
+  readState,
+  seedState,
+  stateRevision,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import type { ManagedSession } from "@/lib/managed/session";
 
@@ -55,9 +63,8 @@ describe("managed usage limits", () => {
     const path = await Effect.runPromise(
       resolveUsageLimitsPathEffect({ orgId: session.orgId, env })
     );
-    const mode = statSync(path).mode & 0o777;
-    expect(mode).toBe(0o600);
-    const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    expect(await isStatePrivate(path, env)).toBe(true);
+    const raw = await readState<Record<string, unknown>>(path, env);
     expect(raw.monthBudget).toBe(4200);
     expect(raw).not.toHaveProperty("hardStop");
     expect(raw).not.toHaveProperty("teamBudgets");
@@ -84,8 +91,8 @@ describe("managed usage limits", () => {
       resolveUsageLimitsPathEffect({ orgId: session.orgId, env })
     );
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, "{not-json\n", "utf8");
-    chmodSync(path, 0o600);
+    await damageState(path, env, "{not-json\n");
+    const damaged = await stateRevision(path, env);
 
     await expect(
       Effect.runPromise(loadManagedUsageLimitsEffect({ orgId: session.orgId, env }))
@@ -102,7 +109,7 @@ describe("managed usage limits", () => {
     ).rejects.toThrow(/corrupt JSON|Unexpected|JSON/i);
 
     // Must not overwrite the corrupt file as if it were empty.
-    expect(readFileSync(path, "utf8")).toBe("{not-json\n");
+    expect(await stateRevision(path, env)).toBe(damaged);
   });
 
   it("fails closed on unsupported version instead of treating as empty", async () => {
@@ -118,10 +125,10 @@ describe("managed usage limits", () => {
       resolveUsageLimitsPathEffect({ orgId: session.orgId, env })
     );
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(
+    await seedState(
       path,
-      `${JSON.stringify({ version: 99, monthBudget: 1, updatedAt: "2020-01-01T00:00:00.000Z" }, null, 2)}\n`,
-      "utf8"
+      { version: 99, monthBudget: 1, updatedAt: "2020-01-01T00:00:00.000Z" },
+      env
     );
 
     await expect(
@@ -138,7 +145,7 @@ describe("managed usage limits", () => {
       )
     ).rejects.toThrow(/unsupported version/i);
 
-    const still = JSON.parse(readFileSync(path, "utf8")) as { version: number };
+    const still = await readState<{ version: number }>(path, env);
     expect(still.version).toBe(99);
   });
 
@@ -155,20 +162,16 @@ describe("managed usage limits", () => {
       resolveUsageLimitsPathEffect({ orgId: session.orgId, env })
     );
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(
+    await seedState(
       path,
-      `${JSON.stringify(
-        {
-          version: 1,
-          monthBudget: 900,
-          hardStop: true,
-          teamBudgets: [{ team: "Ops", amount: 50 }],
-          updatedAt: "2020-01-01T00:00:00.000Z",
-        },
-        null,
-        2
-      )}\n`,
-      "utf8"
+      {
+        version: 1,
+        monthBudget: 900,
+        hardStop: true,
+        teamBudgets: [{ team: "Ops", amount: 50 }],
+        updatedAt: "2020-01-01T00:00:00.000Z",
+      },
+      env
     );
 
     const loaded = await Effect.runPromise(
@@ -185,7 +188,7 @@ describe("managed usage limits", () => {
         env,
       })
     );
-    const rewritten = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    const rewritten = await readState<Record<string, unknown>>(path, env);
     expect(rewritten.monthBudget).toBe(950);
     expect(rewritten).not.toHaveProperty("hardStop");
     expect(rewritten).not.toHaveProperty("teamBudgets");

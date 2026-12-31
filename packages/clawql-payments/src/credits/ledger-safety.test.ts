@@ -1,10 +1,18 @@
 /**
  * Credits ledger safety: transfer ids, history scan cost, started-transfer recovery.
  */
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import {
+  damageState,
+  listState,
+  readState,
+  readStateText,
+  removeState,
+  seedState,
+} from "../../../../scripts/testing/postgres-state/state-store.mjs";
 import {
   resolveCreditsBalancesDir,
   resolveCreditsHistoryDir,
@@ -105,8 +113,6 @@ describe("credits ledger safety", () => {
     const tenantId = "bulk";
     const historyDir = join(resolveCreditsHistoryDir(env), tenantId);
     const balancesDir = resolveCreditsBalancesDir(env);
-    await mkdir(historyDir, { recursive: true });
-    await mkdir(balancesDir, { recursive: true });
 
     const historyIds: string[] = [];
     const repeatMarks: Array<{ id: string; kind: string }> = [];
@@ -118,26 +124,26 @@ describe("credits ledger safety", () => {
         historyIds.push(id);
         repeatMarks.push({ id, kind: "debit" });
         writes.push(
-          writeFile(
+          seedState(
             join(historyDir, `${id}.json`),
-            JSON.stringify({
+            {
               id,
               ts: "2026-01-01T00:00:00.000Z",
               tenantId,
               kind: "debit",
               deltaCents: -1,
               balanceAfterCents: 20_000 - i,
-            }),
-            "utf8"
+            },
+            env
           )
         );
       }
       await Promise.all(writes);
     }
 
-    await writeFile(
+    await seedState(
       join(balancesDir, `${tenantId}.json`),
-      JSON.stringify({
+      {
         tenantId,
         balanceCents: 10_000,
         updatedAt: "2026-01-01T00:00:00.000Z",
@@ -153,8 +159,8 @@ describe("credits ledger safety", () => {
         historyIds,
         pendingHistory: [],
         repeatMarks,
-      }),
-      "utf8"
+      },
+      env
     );
 
     resetCreditsHistoryRowReadCountForTests();
@@ -227,8 +233,8 @@ describe("credits ledger safety", () => {
     expect((await getCreditAccount("to", env)).balanceCents).toBe(300);
 
     const transferDir = resolveCreditsTransfersDir(env);
-    const names = (await readdir(transferDir)).filter((name) => name !== "_started.json");
-    const raw = await readFile(join(transferDir, names[0]!), "utf8");
+    const names = (await listState(transferDir, env)).filter((name) => name !== "_started.json");
+    const raw = await readStateText(join(transferDir, names[0]!), env);
     expect(raw).toContain('"state": "done"');
     expect((await getCreditHistory("to", env)).entries.some((e) => e.kind === "transfer_in")).toBe(
       true
@@ -256,7 +262,12 @@ describe("credits ledger safety", () => {
     await holdCredits({ tenantId: "payer", amountCents: 50, idempotencyKey: "hold-once" }, env);
     expect((await getCreditAccount("payer", env)).balanceCents).toBe(5850);
 
-    await rm(join(resolveCreditsHistoryDir(env), "payer"), { recursive: true, force: true });
+    const payerHistory = join(resolveCreditsHistoryDir(env), "payer");
+    const removed = await Promise.all(
+      (await listState(payerHistory, env)).map((name) => removeState(join(payerHistory, name), env))
+    );
+    expect(removed.length).toBeGreaterThan(0);
+    expect(removed.every(Boolean)).toBe(true);
 
     const settleAgain = await settleTopupByPaymentIntent(
       { tenantId: "payer", paymentIntentId: "pi_missing_hist", amountCents: 5000 },
@@ -291,7 +302,7 @@ describe("credits ledger safety", () => {
     }
     await holdCredits({ tenantId, amountCents: 10, idempotencyKey: "keep-mark" }, env);
 
-    const raw = await readFile(join(resolveCreditsBalancesDir(env), `${tenantId}.json`), "utf8");
+    const raw = await readStateText(join(resolveCreditsBalancesDir(env), `${tenantId}.json`), env);
     const parsed = JSON.parse(raw) as {
       historyIds?: unknown;
       repeatMarks?: Array<{
@@ -344,15 +355,16 @@ describe("credits ledger safety", () => {
     }
 
     const transferDir = resolveCreditsTransfersDir(env);
-    const startedList = JSON.parse(await readFile(join(transferDir, "_started.json"), "utf8")) as {
-      transferIds: string[];
-    };
+    const startedList = await readState<{ transferIds: string[] }>(
+      join(transferDir, "_started.json"),
+      env
+    );
     expect(startedList.transferIds).toEqual([]);
 
-    const names = await readdir(transferDir);
+    const names = await listState(transferDir, env);
     for (const name of names) {
       if (name === "_started.json") continue;
-      await writeFile(join(transferDir, name), "{not-json", "utf8");
+      await damageState(join(transferDir, name), env);
     }
 
     crashCreditsLedgerAfterWriteForTests("sender");
@@ -368,9 +380,10 @@ describe("credits ledger safety", () => {
       )
     ).rejects.toThrow(/crash after sender/);
 
-    const afterCrash = JSON.parse(await readFile(join(transferDir, "_started.json"), "utf8")) as {
-      transferIds: string[];
-    };
+    const afterCrash = await readState<{ transferIds: string[] }>(
+      join(transferDir, "_started.json"),
+      env
+    );
     expect(afterCrash.transferIds).toHaveLength(1);
 
     resetCreditsTransferRecordReadCountForTests();
@@ -382,9 +395,10 @@ describe("credits ledger safety", () => {
     expect((await getCreditAccount("from", env)).balanceCents).toBe(4_200);
     expect((await getCreditAccount("to", env)).balanceCents).toBe(800);
 
-    const afterDone = JSON.parse(await readFile(join(transferDir, "_started.json"), "utf8")) as {
-      transferIds: string[];
-    };
+    const afterDone = await readState<{ transferIds: string[] }>(
+      join(transferDir, "_started.json"),
+      env
+    );
     expect(afterDone.transferIds).toEqual([]);
 
     resetCreditsTransferRecordReadCountForTests();

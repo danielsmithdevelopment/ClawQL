@@ -1,0 +1,150 @@
+# T37: links, commands and claims on the public website and docs site.
+# Problems already found are in scripts/docs-checks/known-issues.json. That file can only shrink.
+# Kept out of ci.yml, and limited by path, because the command check takes several minutes.
+# Also runs on draft pull requests, so that a large page change is checked before it is ready.
+name: Public page checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "apps/www/**"
+      # Changes to published files under docs/ always change the synced copy in here too.
+      - "apps/docs-astro/**"
+      - "docs/launch/claims-list.md"
+      - "bin/**"
+      - "src/onboarding/**"
+      # The data-handling page describes these two.
+      - "apps/dashboard/src/lib/managed/live/org-export.ts"
+      - "apps/dashboard/src/lib/managed/live/org-delete.ts"
+      - "scripts/docs-checks/**"
+      - "scripts/check-launch-claims.mjs"
+      - "scripts/launch-claims-limits.mjs"
+      - ".github/workflows/public-page-checks.yml"
+  schedule:
+    # Mondays 05:20 UTC. Also finds breakage from changes outside the paths above.
+    - cron: "20 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: public-page-checks-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PUBLIC_SITE_URL: https://docs.clawql.com
+  NEXT_PUBLIC_SITE_URL: https://clawql.com
+  NEXT_PUBLIC_MCP_STREAMABLE_HTTP_URL: https://clawql.com/mcp
+
+jobs:
+  pages:
+    name: Links, commands and claims
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # actions/checkout@v7.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/www/package-lock.json
+            apps/docs-astro/package-lock.json
+
+      - name: Each checker fails on a bad example
+        run: |
+          node --test scripts/docs-checks/docs-checks.test.mjs
+          node scripts/check-launch-claims.mjs --self-test
+
+      - name: Build the website and docs site
+        run: |
+          npm ci --prefix apps/www
+          npm run build --prefix apps/www
+          npm ci --prefix apps/docs-astro
+          npm run build --prefix apps/docs-astro
+
+      - name: Links inside the website, docs site and repository
+        run: node scripts/docs-checks/check-links.mjs
+
+      - name: Other hosts contacted by the website
+        if: ${{ !cancelled() }}
+        run: node scripts/docs-checks/check-outside-hosts.mjs
+
+      - name: Claims list
+        if: ${{ !cancelled() }}
+        run: node scripts/check-launch-claims.mjs
+
+      - name: Claims on the built pages
+        if: ${{ !cancelled() }}
+        run: node scripts/docs-checks/check-page-claims.mjs
+
+      # The commands run against this checkout, so build it. Same cache key as ci.yml.
+      - name: Restore node_modules cache
+        if: ${{ !cancelled() }}
+        id: nm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            node_modules
+            packages/*/node_modules
+            infra/pulumi/node_modules
+          key: node-modules-${{ runner.os }}-node-25-${{ hashFiles('package-lock.json') }}
+
+      - name: Build the command line program
+        if: ${{ !cancelled() }}
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+          CACHE_HIT: ${{ steps.nm-cache.outputs.cache-hit }}
+        run: |
+          [ "$CACHE_HIT" = "true" ] || npm ci
+          npm run build
+
+      - name: Website rows of the launch test plan
+        if: ${{ !cancelled() }}
+        run: node --test scripts/docs-checks/launch-pages.test.mjs
+
+      - name: Commands, in containers with no network and no credentials
+        if: ${{ !cancelled() }}
+        run: node scripts/docs-checks/check-commands.mjs --report "$RUNNER_TEMP/commands.md"
+
+      - name: Show which commands ran, and which did not and why
+        if: ${{ !cancelled() }}
+        run: |
+          [ ! -f "$RUNNER_TEMP/commands.md" ] || cat "$RUNNER_TEMP/commands.md" >> "$GITHUB_STEP_SUMMARY"
+
+  external-links:
+    name: Links to other sites
+    # Never on a pull request: another site being down must not block work.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "25"
+          cache: npm
+          cache-dependency-path: |
+            apps/www/package-lock.json
+            apps/docs-astro/package-lock.json
+
+      - name: Build the website and docs site
+        run: |
+          npm ci --prefix apps/www
+          npm run build --prefix apps/www
+          npm ci --prefix apps/docs-astro
+          npm run build --prefix apps/docs-astro
+
+      - name: Links to other sites
+        run: node scripts/docs-checks/check-links.mjs --external

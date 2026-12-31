@@ -16,13 +16,14 @@ const pipelineStages = [
   },
   {
     name: 'Convert',
-    stack: 'Gotenberg · Tika',
-    detail: 'Office, HTML, and 1,000+ formats normalize to processable PDFs and text.',
+    stack: 'Gotenberg · Tika (optional)',
+    detail: 'Optional converters turn Office, HTML, and 1,000+ formats into processable PDFs and text.',
   },
   {
     name: 'Process',
-    stack: 'Stirling · OCR',
-    detail: 'Classify, extract, OCR, and redact PII before anything hits the archive.',
+    stack: 'Docling OCR',
+    detail:
+      'Layout-aware OCR and text extraction. Classification and Stirling PII redaction are optional and off by default.',
   },
   {
     name: 'Archive',
@@ -70,7 +71,7 @@ const differentiators = [
   },
   {
     title: 'Close the VDR loop',
-    body: 'Incumbent IDPs stop at the archive. ConeShare VDR is in the same subscription: trackable rooms for legal teams, counterparties, and auditors — not a second six-figure contract.',
+    body: 'Incumbent IDPs stop at the archive. ConeShare VDR is part of the same pipeline: trackable rooms for legal teams, counterparties, and auditors.',
   },
   {
     title: 'Prove it cryptographically',
@@ -130,11 +131,11 @@ const securityPoints = [
   },
   {
     title: 'PII redaction in-pipeline',
-    body: 'Stirling redaction before archive and search.',
+    body: 'Optional Stirling redaction before archive and search. Off by default.',
   },
   {
     title: 'Istio mTLS mesh',
-    body: 'Service-to-service encryption and egress control for regulated tenants.',
+    body: 'Optional service-to-service encryption and egress control when you deploy Istio.',
   },
 ] as const
 
@@ -145,11 +146,11 @@ function TrustAnchors() {
       <li aria-hidden className="text-mist-300 dark:text-mist-600">
         ·
       </li>
-      <li>1,000+ formats</li>
+      <li>1,000+ formats with optional converters</li>
       <li aria-hidden className="text-mist-300 dark:text-mist-600">
         ·
       </li>
-      <li>Deploys in hours</li>
+      <li>Deploys with one Helm chart</li>
       <li aria-hidden className="text-mist-300 dark:text-mist-600">
         ·
       </li>
@@ -175,8 +176,7 @@ export function IdpLanding() {
         subheadline={
           <p>
             ClawQL is the document processing platform that closes the full lifecycle — ingest, convert, OCR, redact,
-            archive, semantic search, and secure distribution — in a single system, orchestrated by AI agents, at a
-            price no incumbent can match.
+            archive, semantic search, and secure distribution — in a single system, orchestrated by AI agents.
           </p>
         }
         cta={
@@ -224,7 +224,7 @@ export function IdpLanding() {
       <Section
         id="pricing-compare"
         eyebrow="Total cost of ownership"
-        headline="The pricing chasm is the product"
+        headline="What document processing costs today"
         subheadline={
           <p>
             Extraction accuracy has converged across vendors. The battleground is deployment speed, pipeline depth, and
@@ -284,8 +284,8 @@ export function IdpLanding() {
           </table>
         </div>
         <p className="mt-4 text-xs text-mist-500">
-          Enterprise platforms typically require 3–12 months and dedicated implementation teams. ClawQL: one Helm chart,
-          hours.
+          Enterprise platforms typically require 3–12 months and dedicated implementation teams. ClawQL installs from
+          one Helm chart.
         </p>
       </Section>
 
@@ -416,10 +416,7 @@ export function IdpLanding() {
         eyebrow="Security & compliance"
         headline="Built for Examiners"
         subheadline={
-          <p>
-            Sovereignty and auditability are product defaults for hosted IDP — not a separate add-on you negotiate after
-            the pilot.
-          </p>
+          <p>Self-host the pipeline to keep documents on your own infrastructure. Hosted IDP is early access.</p>
         }
       >
         <ul className="grid gap-8 sm:grid-cols-2">
@@ -453,7 +450,7 @@ export function IdpLanding() {
         <ul className="grid gap-3 text-sm/7 text-mist-800 sm:grid-cols-2 dark:text-mist-200">
           {[
             'Full document lifecycle (ingest → distribute)',
-            'ConeShare VDR — unlimited rooms, no per-page meter',
+            'ConeShare VDR',
             'MCP-native agent orchestration',
             'Merkle audit trail per pipeline step',
             'Onyx semantic search over the archive',

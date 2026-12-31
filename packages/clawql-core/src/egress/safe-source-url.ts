@@ -26,7 +26,11 @@ import { Agent, fetch as undiciFetch, type Dispatcher } from "undici";
 
 const BLOCKED_HOSTNAMES = new Set(["localhost", "metadata.google.internal", "metadata.google"]);
 
-/** IPv4 ranges refused for egress (RFC1918, loopback, link-local, CGNAT, "this" network). */
+/**
+ * IPv4 ranges refused for egress: RFC1918, loopback, link-local, CGNAT, "this" network,
+ * and the special-purpose ranges that no public service answers on. 198.18.0.0/15 is left
+ * out: VPN and sandbox resolvers hand it out for ordinary public names.
+ */
 function buildIpv4BlockList(): BlockList {
   const b = new BlockList();
   b.addSubnet("0.0.0.0", 8, "ipv4");
@@ -36,6 +40,11 @@ function buildIpv4BlockList(): BlockList {
   b.addSubnet("172.16.0.0", 12, "ipv4");
   b.addSubnet("192.168.0.0", 16, "ipv4");
   b.addSubnet("100.64.0.0", 10, "ipv4");
+  b.addSubnet("192.0.0.0", 24, "ipv4");
+  b.addSubnet("224.0.0.0", 4, "ipv4");
+  b.addSubnet("240.0.0.0", 4, "ipv4");
+  // Azure's host service has a public-looking address that only a virtual machine reaches.
+  b.addAddress("168.63.129.16", "ipv4");
   return b;
 }
 
@@ -49,6 +58,10 @@ function buildIpv6NativeBlockList(): BlockList {
   b.addSubnet("::", 128, "ipv6");
   b.addSubnet("fc00::", 7, "ipv6");
   b.addSubnet("fe80::", 10, "ipv6");
+  b.addSubnet("fec0::", 10, "ipv6");
+  b.addSubnet("ff00::", 8, "ipv6");
+  // Teredo hides an IPv4 address that this module does not decode.
+  b.addSubnet("2001::", 32, "ipv6");
   return b;
 }
 
@@ -412,21 +425,40 @@ export type SafeSourceFetchInit = {
   method?: string;
   headers?: HeadersInit;
   body?: string | Uint8Array | null;
-  redirect?: RequestRedirect;
+  /** Never "follow": a redirect to a literal private address would not be checked. */
+  redirect?: "manual" | "error";
   signal?: AbortSignal;
   dispatcher?: Dispatcher;
 };
 
-/** undici fetch through the SSRF-guarded dispatcher (override `dispatcher` in tests). */
-export function safeSourceFetch(
+/**
+ * undici fetch through the SSRF-guarded dispatcher (override `dispatcher` in tests).
+ *
+ * Refuses a private address however it is written: by name when connecting, and as a
+ * literal here, because a literal is never looked up. Redirects are refused unless the
+ * caller asks for "manual" and sends the next address through here again.
+ */
+export async function safeSourceFetch(
   input: string | URL,
   init: SafeSourceFetchInit = {}
 ): Promise<Response> {
   const { dispatcher, ...rest } = init;
+  assertPublicHost(new URL(String(input)));
   return undiciFetch(String(input), {
+    redirect: "error",
     ...rest,
     dispatcher: dispatcher ?? getSafeSourceDispatcher(),
   }) as unknown as Promise<Response>;
+}
+
+function assertPublicHost(url: URL): void {
+  const host = normalizeIpHost(url.hostname);
+  if (!host || BLOCKED_HOSTNAMES.has(host) || host.endsWith(".localhost")) {
+    throw new Error("Source URL host is not allowed.");
+  }
+  if (isPrivateOrLoopbackIp(host)) {
+    throw new Error("Source URL must not target private or loopback addresses.");
+  }
 }
 
 /** Allow HTTPS (and optional HTTP) fetches to public hosts only — blocks SSRF to private networks. */
@@ -444,18 +476,7 @@ export function assertSafeSourceFetchUrl(raw: string): URL {
     throw new Error("Source URL must use HTTPS.");
   }
 
-  let host = parsed.hostname.toLowerCase();
-  if (host.startsWith("[") && host.endsWith("]")) {
-    host = host.slice(1, -1);
-  }
-  host = stripTrailingDnsDots(host);
-  if (!host || BLOCKED_HOSTNAMES.has(host) || host.endsWith(".localhost")) {
-    throw new Error("Source URL host is not allowed.");
-  }
-  if (isPrivateOrLoopbackIp(host)) {
-    throw new Error("Source URL must not target private or loopback addresses.");
-  }
-
+  assertPublicHost(parsed);
   return parsed;
 }
 
@@ -496,7 +517,37 @@ export function assertSafeSourceFetchUrlResolvedEffect(
   });
 }
 
+/**
+ * Read at most `maxBytes` of a response, then stop the download. `Content-Length` can be
+ * missing or wrong, so a cap checked after reading everything is no cap.
+ */
+export async function readBodyUpTo(
+  response: Response,
+  maxBytes: number
+): Promise<{ readonly bytes: Uint8Array; readonly truncated: boolean }> {
+  if (!response.body) {
+    const all = new Uint8Array(await response.arrayBuffer());
+    return { bytes: all.subarray(0, maxBytes), truncated: all.byteLength > maxBytes };
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      break;
+    }
+  }
+  const bytes = Buffer.concat(chunks).subarray(0, maxBytes);
+  return { bytes: new Uint8Array(bytes), truncated: size > maxBytes };
+}
+
 const MAX_SAFE_SOURCE_REDIRECTS = 5;
+const SAFE_SOURCE_TIMEOUT_MS = 60_000;
 
 export type FetchSafeSourceUrlOptions = {
   /**
@@ -528,9 +579,11 @@ export async function fetchSafeSourceUrlImpl(
     ((input: string, init?: SafeSourceFetchInit) =>
       safeSourceFetch(input, { ...init, dispatcher }));
 
+  // One limit for the whole chain, so a slow server cannot hold a request open for ever.
+  const signal = AbortSignal.timeout(SAFE_SOURCE_TIMEOUT_MS);
   const url = await assertSafeSourceFetchUrlResolved(raw, { lookup });
   // codeql[js/request-forgery]: href validated; connect.lookup refuses private IPs.
-  let response = await fetchFn(url.href, { redirect: "manual", dispatcher });
+  let response = await fetchFn(url.href, { redirect: "manual", dispatcher, signal });
   let hops = 0;
   let current = url;
   while (
@@ -542,7 +595,7 @@ export async function fetchSafeSourceUrlImpl(
     hops += 1;
     const nextRaw = new URL(response.headers.get("location")!, current).href;
     current = await assertSafeSourceFetchUrlResolved(nextRaw, { lookup });
-    response = await fetchFn(current.href, { redirect: "manual", dispatcher });
+    response = await fetchFn(current.href, { redirect: "manual", dispatcher, signal });
   }
   if (response.status >= 300 && response.status < 400) {
     throw new Error("Source URL redirect limit exceeded.");

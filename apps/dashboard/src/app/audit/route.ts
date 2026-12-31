@@ -20,7 +20,11 @@ async function liveAuditGet(req: Request): Promise<NextResponse> {
     return NextResponse.json({ error: "Authentication required" }, { status: 401 });
   }
   const result = await Effect.runPromise(
-    listManagedAuditEffect({ orgId: auth.session.orgId }),
+    // The requester decides which private documents and threads are left out.
+    listManagedAuditEffect({
+      orgId: auth.session.orgId,
+      requesterUserId: auth.session.userId,
+    })
   );
   return NextResponse.json({
     entries: result.entries,

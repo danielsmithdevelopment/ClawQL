@@ -48,8 +48,9 @@ import {
   sessionTaintLabelsFromSession,
   withheldTurnNotesNotice,
 } from "@/lib/managed/live/agent-chat-context";
+import { isStillOrgAdminEffect } from "@/lib/managed/org-role";
 import { titleFromPrompt } from "./providers";
-import { saveSession } from "./save";
+import { queueAgentChatPrompt, saveSession } from "./save";
 
 export const RUNNER_OFFLINE_MESSAGE =
   "Your computer is offline. This will not run until it is back.";
@@ -207,22 +208,17 @@ export const sendHostedCodingAgentTurnEffect = (input: {
     }
     if (existing && !input.resume) {
       if (existing.status === "working" || existing.status === "waiting_approval") {
-        const queued = {
-          ...existing,
-          queued: [
-            ...(existing.queued ?? []),
-            {
-              id: `q_${Date.now().toString(16)}`,
-              text: input.prompt,
-              at: new Date().toISOString(),
-              senderUserId: input.actorUserId?.trim() || null,
-              ...(input.isAdmin === true ? { senderIsAdmin: true } : {}),
-            },
-          ],
-          updatedAt: new Date().toISOString(),
-        };
+        const { id: sessionId } = existing;
         return yield* Effect.tryPromise({
-          try: () => saveSession(input.orgId, input.env, queued),
+          try: () =>
+            queueAgentChatPrompt({
+              orgId: input.orgId,
+              env: input.env,
+              sessionId,
+              prompt: input.prompt,
+              senderUserId: input.actorUserId,
+              senderIsAdmin: input.isAdmin,
+            }),
           catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
         });
       }
@@ -472,6 +468,40 @@ export const drainHostedQueuedPromptEffect = (input: {
     if (!session?.providerId || !session.modelId) {
       return session;
     }
+    const senderIsAdmin =
+      claimed.senderIsAdmin === true
+        ? yield* isStillOrgAdminEffect({
+            orgId: input.orgId,
+            userId: claimed.senderUserId,
+            env,
+          })
+        : undefined;
+    if (senderIsAdmin === false) {
+      const access = yield* Effect.exit(
+        assertCanAccessAgentChatSessionEffect({
+          session,
+          orgId: input.orgId,
+          actorUserId: claimed.senderUserId,
+          isAdmin: false,
+          env,
+        })
+      );
+      if (access._tag === "Failure") {
+        const reason =
+          "Queued message did not start: the person who sent it can no longer use this thread.";
+        return yield* Effect.tryPromise({
+          try: () =>
+            saveSession(input.orgId, env, {
+              ...appendAgentChatMessage(session, "system", reason),
+              status: "blocked" as const,
+              reason,
+              pendingPermission: null,
+              updatedAt: new Date().toISOString(),
+            }),
+          catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+        });
+      }
+    }
     return yield* sendHostedCodingAgentTurnEffect({
       prompt: claimed.text,
       sessionId: input.sessionId,
@@ -486,7 +516,7 @@ export const drainHostedQueuedPromptEffect = (input: {
       modelId: session.modelId,
       orgId: input.orgId,
       actorUserId: claimed.senderUserId?.trim() || null,
-      ...(claimed.senderIsAdmin === true ? { isAdmin: true } : {}),
+      ...(senderIsAdmin === undefined ? {} : { isAdmin: senderIsAdmin }),
       env,
       resume: true,
       runnerId: session.runnerId,

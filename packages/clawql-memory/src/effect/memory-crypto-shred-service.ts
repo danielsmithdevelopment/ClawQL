@@ -7,7 +7,7 @@ import {
   appendErasureDenyEffect,
   deletePathMapEntryEffect,
   destroyNoteKeyEffect,
-  loadErasureDenyHashesEffectInner,
+  loadErasureDenyHashesEffect,
   loadOrCreateNoteKeyEffect,
   lookupPathMapByPathEffect,
   maybeDecryptVaultReadEffect,
@@ -90,7 +90,7 @@ export function memoryCryptoShredLiveService() {
       vaultRoot: string,
       entry: Omit<ErasureDenyEntry, "erasedAt"> & { erasedAt?: string }
     ) => mapError(appendErasureDenyEffect(vaultRoot, entry).pipe(Effect.asVoid)),
-    loadDenyHashes: (vaultRoot: string) => mapError(loadErasureDenyHashesEffectInner(vaultRoot)),
+    loadDenyHashes: (vaultRoot: string) => mapError(loadErasureDenyHashesEffect(vaultRoot)),
   });
 }
 

@@ -72,6 +72,23 @@ export const DOCUMENT_AI_PROVIDER_UNSET_MESSAGE =
 export const DOCUMENT_LOCAL_ONLY_MESSAGE =
   "Your company has not allowed cloud AI models to read documents, so this answer did not use them.";
 
+type WithheldReason = Extract<DocumentReleaseDecision, { release: false }>["reason"];
+
+const WITHHELD_MESSAGES: Readonly<Record<WithheldReason, string>> = {
+  local_only: DOCUMENT_LOCAL_ONLY_MESSAGE,
+  provider_not_allowed:
+    "Documents were withheld because this key's AI provider is not one your company allows to read documents. An admin can allow it in Settings.",
+  restricted_label:
+    'Documents were withheld because they are marked "Keep on our computers only", so cloud AI models cannot read them.',
+  unknown_label:
+    "Documents were withheld because they carry a label Ontologiql does not recognize, so they are treated as restricted.",
+};
+
+/** Why a document was held back, in words a person can act on. */
+export function documentWithheldMessage(reason: string): string {
+  return WITHHELD_MESSAGES[reason as WithheldReason] ?? DOCUMENT_LOCAL_ONLY_MESSAGE;
+}
+
 function normalizeLabel(label: string): string {
   return label.trim().toLowerCase();
 }

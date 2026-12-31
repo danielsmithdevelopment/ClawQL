@@ -15,6 +15,11 @@ import { Effect } from "effect";
 import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import {
+  damageState,
+  plantFile,
+} from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
+
 import { MOCK_MANAGED_SESSION, type ManagedSession } from "@/lib/managed/session";
 
 import {
@@ -337,7 +342,6 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
   }
 
   beforeEach(() => {
-    delete process.env.CLAWQL_STATE_DATABASE_URL;
     process.env.CLAWQL_CONNECTION_SECRETS_KEY = "a".repeat(64);
   });
 
@@ -373,12 +377,12 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
     const orgId = "org_export_priv_err";
     const orgRoot = join(home, "orgs", orgId);
     await mkdir(join(orgRoot, "Dashboard"), { recursive: true });
-    await writeFile(
+    await damageState(
       join(orgRoot, "Dashboard", "agent-chat-private-threads.json"),
-      "{ corrupt json !!!",
-      "utf8"
+      process.env,
+      "{ corrupt json !!!"
     );
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Dashboard", "agent-sessions.json"),
       JSON.stringify({
         version: 2,
@@ -390,8 +394,7 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
             messages: [{ id: "m1", role: "agent", text: "TOP-SECRET-THREAD", at: "now" }],
           },
         ],
-      }),
-      "utf8"
+      })
     );
 
     const session = makeSession({ userId: "user-admin", orgId, role: "Org admin" });
@@ -503,15 +506,13 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
       { ...process.env, CLAWQL_CONNECTION_SECRETS_KEY: "b".repeat(64) }
     );
 
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Dashboard", "agent-sessions", "acs_good_thread.json"),
-      JSON.stringify(goodEncrypted),
-      "utf8"
+      JSON.stringify(goodEncrypted)
     );
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Dashboard", "agent-sessions", "acs_bad_thread.json"),
-      JSON.stringify(badEncrypted),
-      "utf8"
+      JSON.stringify(badEncrypted)
     );
 
     const session = makeSession({ userId: "user-admin", orgId, role: "Org admin" });
@@ -554,15 +555,14 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
       "# Secret Note\n\nUNIQUE_PLAINTEXT_SENTINEL_448822\n",
       "utf8"
     );
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Dashboard", "agent-sessions", "acs_enc_1.json"),
       JSON.stringify({
         id: "acs_enc_1",
         title: "Encrypted Export Thread",
         createdByUserId: "user-admin",
         messages: [{ id: "m1", role: "agent", text: "UNIQUE_THREAD_SENTINEL_559933", at: "now" }],
-      }),
-      "utf8"
+      })
     );
 
     const session = makeSession({ userId: "user-admin", orgId, role: "Org admin" });
@@ -670,7 +670,7 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
       expiresAt: new Date(nowMs + 23 * 60 * 60 * 1000).toISOString(),
       filename: "clawql-org-export-org_sweep_b.zip",
     };
-    await writeFile(join(jobsDirB, `${stuckId}.json`), JSON.stringify(stuckJob, null, 2), "utf8");
+    await plantFile(join(jobsDirB, `${stuckId}.json`), JSON.stringify(stuckJob, null, 2));
     const stuckTmpFile = join(exportsDirB, `${stuckId}.zip.enc.tmp-9999-deadbeef`);
     await writeFile(stuckTmpFile, "partial-crashed-temp-bytes", "utf8");
 
@@ -721,8 +721,7 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
 
     const writeRel = async (rel: string, content: string | Buffer) => {
       const abs = join(orgRoot, rel);
-      await mkdir(join(abs, ".."), { recursive: true });
-      await writeFile(abs, content);
+      await plantFile(abs, content);
     };
 
     // Populate EVERY exportable (allow + allow_cleaned) entry in COMPANY_DATA_REGISTRY
@@ -936,7 +935,7 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
       "utf8"
     );
 
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Auth", "memory-uploads.json"),
       JSON.stringify({
         version: 1,
@@ -960,11 +959,10 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
             visibility: "org",
           },
         ],
-      }),
-      "utf8"
+      })
     );
 
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Auth", "document-jobs", "docjob_alice.json"),
       JSON.stringify({
         id: "docjob_alice",
@@ -984,10 +982,9 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
         createdAt: "2026-12-26T00:00:00.000Z",
         updatedAt: "2026-12-26T00:00:00.000Z",
         notePath: "Memory/uploads/alice-secret.md",
-      }),
-      "utf8"
+      })
     );
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Auth", "document-jobs", "docjob_shared.json"),
       JSON.stringify({
         id: "docjob_shared",
@@ -1007,11 +1004,10 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
         createdAt: "2026-12-26T00:00:00.000Z",
         updatedAt: "2026-12-26T00:00:00.000Z",
         notePath: "Memory/uploads/company-handbook.md",
-      }),
-      "utf8"
+      })
     );
 
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Dashboard", "agent-sessions.json"),
       JSON.stringify({
         version: 2,
@@ -1031,13 +1027,24 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
             messages: [{ id: "m2", role: "agent", text: "Shared team answer.", at: "2026-12-26T00:00:00.000Z" }],
           },
         ],
-      }),
-      "utf8"
+      })
     );
 
-    await writeFile(join(orgRoot, "Dashboard", "settings.json"), JSON.stringify({ name: "T43 Org", securityContact: "sec@example.com" }), "utf8");
-    await writeFile(join(orgRoot, "Connections", "accounts.json"), JSON.stringify({ version: 1, accounts: [{ id: "acc_1", providerId: "github", label: "Org GitHub", status: "connected" }] }), "utf8");
-    await writeFile(join(orgRoot, "Payments", "org-credits.json"), JSON.stringify({ version: 1, orgs: { [orgId]: { planId: "team" } } }), "utf8");
+    await plantFile(
+      join(orgRoot, "Dashboard", "settings.json"),
+      JSON.stringify({ name: "T43 Org", securityContact: "sec@example.com" })
+    );
+    await plantFile(
+      join(orgRoot, "Connections", "accounts.json"),
+      JSON.stringify({
+        version: 1,
+        accounts: [{ id: "acc_1", providerId: "github", label: "Org GitHub", status: "connected" }],
+      })
+    );
+    await plantFile(
+      join(orgRoot, "Payments", "org-credits.json"),
+      JSON.stringify({ version: 1, orgs: { [orgId]: { planId: "team" } } })
+    );
 
     const adminSession = makeSession({ userId: "user-admin", orgId, role: "Billing admin" });
     const adminExport = await Effect.runPromise(
@@ -1145,7 +1152,7 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
       "utf8"
     );
 
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Auth", "memory-uploads.json"),
       JSON.stringify({
         version: 1,
@@ -1154,8 +1161,7 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
           { id: "upl_b1", file: "dup.pdf", uploaderUserId: "user-bob", notePath: "Memory/uploads/bob-dup.md", originalPath: `Documents/${sharedHash}.pdf`, sha256: sharedHash, visibility: "org" },
           { id: "upl_a2", file: "only.pdf", uploaderUserId: "user-alice", notePath: "Memory/uploads/alice-only.md", originalPath: `Documents/${privateOnlyHash}.pdf`, sha256: privateOnlyHash, visibility: "private" },
         ],
-      }),
-      "utf8"
+      })
     );
 
     const adminSession = makeSession({ userId: "user-admin", orgId, role: "Billing admin" });
@@ -1381,7 +1387,7 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
       recursive: true,
     });
 
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Dashboard", "chats", "index.json"),
       JSON.stringify({
         threads: [
@@ -1389,23 +1395,19 @@ describe("buildOrgDataExportZipEffect — all 7 review fixes, allow-list, T43 pr
           { id: "alice_owned", title: "Alice Legacy Chat", ownerUserId: "user-alice" },
           { id: "bob_owned", title: "Bob Legacy Chat", ownerUserId: "user-bob" },
         ],
-      }),
-      "utf8"
+      })
     );
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Dashboard", "chats", "threads", "legacy_ownerless", "meta.json"),
-      JSON.stringify({ id: "legacy_ownerless", title: "OWNERLESS_LEGACY_CHAT_SECRET" }),
-      "utf8"
+      JSON.stringify({ id: "legacy_ownerless", title: "OWNERLESS_LEGACY_CHAT_SECRET" })
     );
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Dashboard", "chats", "threads", "alice_owned", "meta.json"),
-      JSON.stringify({ id: "alice_owned", title: "Alice Legacy Chat", ownerUserId: "user-alice" }),
-      "utf8"
+      JSON.stringify({ id: "alice_owned", title: "Alice Legacy Chat", ownerUserId: "user-alice" })
     );
-    await writeFile(
+    await plantFile(
       join(orgRoot, "Dashboard", "chats", "threads", "bob_owned", "meta.json"),
-      JSON.stringify({ id: "bob_owned", title: "Bob Legacy Chat", ownerUserId: "user-bob" }),
-      "utf8"
+      JSON.stringify({ id: "bob_owned", title: "Bob Legacy Chat", ownerUserId: "user-bob" })
     );
 
     // 1. Alice member self-export: excludes ownerless legacy chat + Bob's chat, includes only Alice's, and counts omittedOwnerlessLegacyChats!

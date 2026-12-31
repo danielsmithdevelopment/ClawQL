@@ -1,4 +1,4 @@
-import { site } from '@/lib/site'
+import { publishedVersion, site } from '@/lib/site'
 import { getSiteOriginString } from '@/lib/site-url'
 
 const LOGO = '/brand/clawql-wordmark-light.png'
@@ -61,7 +61,7 @@ export function SiteStructuredData() {
     },
     downloadUrl: site.urls.npm,
     installUrl: `${origin}/install`,
-    softwareVersion: '8.0.0',
+    softwareVersion: publishedVersion,
     url: origin,
     codeRepository: site.urls.github,
   }

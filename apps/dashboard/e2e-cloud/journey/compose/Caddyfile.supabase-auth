@@ -1,0 +1,9 @@
+{
+	auto_https off
+}
+
+:9999 {
+	handle_path /auth/v1/* {
+		reverse_proxy gotrue:9999
+	}
+}

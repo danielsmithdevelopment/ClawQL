@@ -5,6 +5,8 @@ import { mkdtemp, readFile, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { readState } from "../../scripts/testing/postgres-state/state-store.mjs";
 import { Effect } from "effect";
 import { resolveContainedOrgHomeEffect, runWithMcpRequestContext } from "clawql-core";
 import {
@@ -480,9 +482,9 @@ describe("note visibility isolation (T43)", () => {
       }
     );
 
-    const marks = JSON.parse(
-      await readFile(join(vault, "Dashboard", "agent-chat-private-threads.json"), "utf8")
-    ) as { sessions?: Record<string, { usedPrivateNote?: boolean }> };
+    const marks = await readState<{ sessions?: Record<string, { usedPrivateNote?: boolean }> }>(
+      join(vault, "Dashboard", "agent-chat-private-threads.json")
+    );
     expect(marks.sessions?.acs_warm?.usedPrivateNote).toBe(true);
   });
 });

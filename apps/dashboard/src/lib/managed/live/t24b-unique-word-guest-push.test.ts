@@ -1,11 +1,13 @@
 /**
  * T24b unique-word coverage for guest links and phone alerts.
  */
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { seedState } from "../../../../../../scripts/testing/postgres-state/state-store.mjs";
 import { LOCAL_ONLY_DOCUMENT_POLICY } from "clawql-core/data-policy";
 
 import {
@@ -49,16 +51,16 @@ describe("T24b unique-word guest links and phone alerts", () => {
     const setup = await liveEnv();
     env = setup.env;
     await mkdir(join(setup.home, "Dashboard"), { recursive: true });
-    await writeFile(
+    await seedState(
       join(setup.home, "Dashboard", "data-policy.json"),
-      JSON.stringify({
+      {
         version: 1,
         documents: "local_only",
         allowedProviders: [],
         changedBy: "admin",
         changedAt: "2026-12-25T00:00:00.000Z",
-      }),
-      "utf8"
+      },
+      env
     );
   });
 

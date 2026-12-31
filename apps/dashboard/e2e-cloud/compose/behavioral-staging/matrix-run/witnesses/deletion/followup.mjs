@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../../paths.mjs";
+import { activateSubscription } from "../../matrix-lib.mjs";
 import { createRequire } from "node:module";
 import { createHmac, randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
 
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 const { chromium } = require("playwright");
@@ -72,6 +72,7 @@ async function provision(email, orgName, customer) {
   const sig = createHmac("sha256", "whsec_throwaway").update(`${ts}.${payload}`).digest("hex");
   const hook = await fetch(`${CPC}/events/inbound/stripe`, { method: "POST", headers: { "content-type": "application/json", "stripe-signature": `t=${ts},v1=${sig}` }, body: payload });
   const hookJson = await hook.json();
+  await activateSubscription(customer, "pro");
   const org = credits().orgs[hookJson.provisionedOrgId];
   await upsertUser(email, { role: "Org admin", org_id: org.orgId, org_name: org.displayName, plan_label: "Pro plan" });
   return org;

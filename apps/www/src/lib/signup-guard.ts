@@ -123,7 +123,7 @@ export function validateWebsiteSignupEnv(
 }
 
 /**
- * Only show the console "Sign in" link on the public /signup page when real
+ * Only show a console "Sign in" link on the website when real
  * hosted sign-up is open — never link prospects to an unlaunched console while
  * hosted sign-up is still closed (waitlist mode).
  */

@@ -1,7 +1,12 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { DomainAdapterRecord, DomainAdapterTierMap } from "./types.js";
 import { Effect } from "effect";
+import {
+  readJsonObjectFile,
+  shouldUsePostgresJsonState,
+  updateJsonObject,
+  writeJsonObjectFileAtomic,
+} from "clawql-core";
 
 const FILE_NAME = "tier-map.adapters.json";
 
@@ -13,10 +18,12 @@ export function resolveDomainAdapterMapPath(env: NodeJS.ProcessEnv = process.env
 async function loadDomainAdapterMapImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<DomainAdapterTierMap> {
+  const path = resolveDomainAdapterMapPath(env);
   try {
-    const raw = await readFile(resolveDomainAdapterMapPath(env), "utf8");
-    return (JSON.parse(raw) as DomainAdapterTierMap) ?? {};
-  } catch {
+    return ((await readJsonObjectFile(path, env)) ?? {}) as DomainAdapterTierMap;
+  } catch (cause) {
+    // A damaged file means no adapters. A database failure must not.
+    if (shouldUsePostgresJsonState(path, env)) throw cause;
     return {};
   }
 }
@@ -42,8 +49,7 @@ async function saveDomainAdapterMapImpl(
   env: NodeJS.ProcessEnv = process.env
 ): Promise<string> {
   const path = resolveDomainAdapterMapPath(env);
-  await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify(map, null, 2)}\n`, "utf8");
+  await writeJsonObjectFileAtomic(path, map, { env });
   return path;
 }
 
@@ -79,20 +85,27 @@ async function promoteDomainAdapterImpl(
 ): Promise<{ path: string; map: DomainAdapterTierMap }> {
   const env = input.env ?? process.env;
   const tier = input.tier ?? "frugal";
-  const map = await loadDomainAdapterMap(env);
-  const tierBlock = map[tier] ?? { base: undefined, adapters: {} };
-  const adapters = { ...(tierBlock.adapters ?? {}) };
-  const existing = adapters[input.domain];
-  const next: DomainAdapterRecord = {
-    ...input.adapter,
-    previousPath:
-      existing && typeof existing === "object" ? existing.path : input.adapter.previousPath,
-    promotedAt: input.adapter.promotedAt ?? new Date().toISOString(),
-  };
-  adapters[input.domain] = next;
-  map[tier] = { ...tierBlock, adapters };
-  const path = await saveDomainAdapterMap(map, env);
-  return { path, map };
+  const path = resolveDomainAdapterMapPath(env);
+  const map = await updateJsonObject(
+    path,
+    (current) => {
+      const stored = (current ?? {}) as DomainAdapterTierMap;
+      const tierBlock = stored[tier] ?? { base: undefined, adapters: {} };
+      const existing = tierBlock.adapters?.[input.domain];
+      const next: DomainAdapterRecord = {
+        ...input.adapter,
+        previousPath:
+          existing && typeof existing === "object" ? existing.path : input.adapter.previousPath,
+        promotedAt: input.adapter.promotedAt ?? new Date().toISOString(),
+      };
+      return {
+        ...stored,
+        [tier]: { ...tierBlock, adapters: { ...tierBlock.adapters, [input.domain]: next } },
+      };
+    },
+    env
+  );
+  return { path, map: map as DomainAdapterTierMap };
 }
 
 export function promoteDomainAdapterEffect(
@@ -117,21 +130,35 @@ async function rollbackDomainAdapterImpl(
 ): Promise<{ path: string; map: DomainAdapterTierMap; rolledBack: boolean }> {
   const env = options?.env ?? process.env;
   const tier = options?.tier ?? "frugal";
-  const map = await loadDomainAdapterMap(env);
-  const adapters = { ...(map[tier]?.adapters ?? {}) };
-  const current = adapters[domain];
-  if (!current || typeof current !== "object" || !current.previousPath) {
-    return { path: resolveDomainAdapterMapPath(env), map, rolledBack: false };
-  }
-  adapters[domain] = {
-    ...current,
-    path: current.previousPath,
-    previousPath: current.path,
-    promotedAt: new Date().toISOString(),
+  const path = resolveDomainAdapterMapPath(env);
+  const previousOf = (map: DomainAdapterTierMap) => {
+    const adapter = map[tier]?.adapters?.[domain];
+    return adapter && typeof adapter === "object" && adapter.previousPath ? adapter : null;
   };
-  map[tier] = { ...(map[tier] ?? {}), adapters };
-  const path = await saveDomainAdapterMap(map, env);
-  return { path, map, rolledBack: true };
+  const before = await loadDomainAdapterMap(env);
+  if (!previousOf(before)) return { path, map: before, rolledBack: false };
+  let rolledBack = false;
+  const map = await updateJsonObject(
+    path,
+    (current) => {
+      const stored = (current ?? {}) as DomainAdapterTierMap;
+      const adapter = previousOf(stored);
+      rolledBack = adapter !== null;
+      if (!adapter) return { ...stored };
+      const restored: DomainAdapterRecord = {
+        ...adapter,
+        path: adapter.previousPath!,
+        previousPath: adapter.path,
+        promotedAt: new Date().toISOString(),
+      };
+      return {
+        ...stored,
+        [tier]: { ...stored[tier], adapters: { ...stored[tier]?.adapters, [domain]: restored } },
+      };
+    },
+    env
+  );
+  return { path, map: map as DomainAdapterTierMap, rolledBack };
 }
 
 export function rollbackDomainAdapterEffect(

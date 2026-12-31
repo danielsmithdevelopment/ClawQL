@@ -335,8 +335,32 @@ spec:
             - name: CLAWQL_OUROBOROS_DATABASE_URL
               value: {{ .Values.ouroborosDatabaseUrl | quote }}
             {{- end }}
+            {{- /* Managed mode: the approvals database the console already requires, so a
+                 request parked by the gateway shows up on the console's review list. */}}
+            {{- $pendingManaged := (.Values.dashboard.managed | default dict) }}
+            {{- $pendingManagedOn := and .Values.dashboard.enabled ($pendingManaged.enabled | default false) }}
+            {{- $pendingConsoleSecret := $pendingManaged.pendingDatabaseUrlExistingSecret | default dict }}
             {{- $pendingUrlSecret := .Values.pendingDatabaseUrlExistingSecret | default dict }}
-            {{- if $pendingUrlSecret.name }}
+            {{- if and $pendingManagedOn (trim ($pendingUrlSecret.name | default "")) (or (ne (trim $pendingUrlSecret.name) (trim ($pendingConsoleSecret.name | default ""))) (ne ($pendingUrlSecret.key | default "url") ($pendingConsoleSecret.key | default "pendingDatabaseUrl"))) }}
+            {{- fail "dashboard managed profile refuses a gateway approvals database that differs from the console's: pendingDatabaseUrlExistingSecret must name the same Secret and key as dashboard.managed.pendingDatabaseUrlExistingSecret, or be left empty" }}
+            {{- end }}
+            {{- if and $pendingManagedOn .Values.pendingDatabaseUrl }}
+            {{- fail "dashboard managed profile refuses plaintext pendingDatabaseUrl; the gateway uses dashboard.managed.pendingDatabaseUrlExistingSecret" }}
+            {{- end }}
+            {{- range concat (.Values.extraEnv | default list) (.Values.extraEnvAppend | default list) }}
+            {{- if and $pendingManagedOn (eq .name "CLAWQL_PENDING_DATABASE_URL") }}
+            {{- fail "dashboard managed profile refuses CLAWQL_PENDING_DATABASE_URL in extraEnv or extraEnvAppend; the gateway uses dashboard.managed.pendingDatabaseUrlExistingSecret, the same Secret as the console" }}
+            {{- end }}
+            {{- end }}
+            {{- if $pendingManagedOn }}
+            - name: CLAWQL_PENDING_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pendingConsoleSecret.name | quote }}
+                  key: {{ $pendingConsoleSecret.key | default "pendingDatabaseUrl" | quote }}
+            - name: CLAWQL_PENDING_STORE
+              value: "postgres"
+            {{- else if $pendingUrlSecret.name }}
             - name: CLAWQL_PENDING_DATABASE_URL
               valueFrom:
                 secretKeyRef:
@@ -574,6 +598,8 @@ spec:
                   name: {{ $gwBackupEncSecret.name | quote }}
                   key: {{ ($gwBackupEncSecret.key | default "backupEncryptionKey") | quote }}
             {{- end }}
+            {{- include "clawql-mcp.connectionSecretsKeyEnv" . | nindent 12 }}
+            {{- include "clawql-mcp.mcpOAuthSigningSecretEnv" . | nindent 12 }}
             - name: CLAWQL_HOSTED_BILLING
               value: "1"
             {{- $gwNatsUrl := trim ($dashManaged.natsUrl | default "") }}
@@ -607,6 +633,9 @@ spec:
                   key: {{ $gwNatsSecret.tokenKey | quote }}
             {{- end }}
             {{- end }}
+            {{- /* Without this, every visitor behind the proxy shares one OAuth rate limit. */}}
+            - name: CLAWQL_CLIENT_IP_SOURCE
+              value: {{ ($dashManaged.clientIpSource | default "cloudflare") | quote }}
             {{- /* The webhook limiter hashes client IPs before storing them; hosted startup refuses without this. */}}
             {{- $gwRateLimitHmacSecret := $dashManaged.rateLimitHmacSecretExistingSecret | default dict }}
             - name: CLAWQL_RATE_LIMIT_HMAC_SECRET
@@ -686,7 +715,9 @@ spec:
             {{- if and .Values.dashboard.enabled ($dashManagedMount.enabled | default false) $gwTombClaimMount }}
             - name: erasure-tombstones
               mountPath: {{ ($dashManagedMount.erasureTombstonesMountPath | default ((.Values.backups | default dict).erasureTombstonesMountPath | default "/var/lib/clawql-tombstones")) | quote }}
-            - name: backup-status
+            # The same volume again: a pod that references one claim through two
+            # volumes never starts (the kubelet waits for the second mount).
+            - name: erasure-tombstones
               mountPath: "/var/lib/clawql-backup-status"
               subPath: backup-status
               readOnly: true
@@ -747,9 +778,6 @@ spec:
         {{- $gwTombClaimVol := trim ($dashManagedVol.erasureTombstonesExistingClaim | default ((.Values.backups | default dict).erasureTombstonesExistingClaim | default "")) }}
         {{- if and .Values.dashboard.enabled ($dashManagedVol.enabled | default false) $gwTombClaimVol }}
         - name: erasure-tombstones
-          persistentVolumeClaim:
-            claimName: {{ $gwTombClaimVol | quote }}
-        - name: backup-status
           persistentVolumeClaim:
             claimName: {{ $gwTombClaimVol | quote }}
         {{- end }}

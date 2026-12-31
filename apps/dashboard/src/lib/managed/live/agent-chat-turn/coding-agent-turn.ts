@@ -4,6 +4,7 @@
 import {
   AgentClientProtocol,
   applyAcpSessionModelEffect,
+  gatewayRefusalText,
   makeAgentClientProtocolLayer,
 } from "clawql-agents";
 import { recordAgentTurnMetric } from "clawql-api";
@@ -194,14 +195,15 @@ export const runCodingAgentTurnEffect = (input: {
           getAgentChatSessionEffect({ id: sessionIdForPermission, orgId: input.orgId, env })
         );
         if (!current) return;
-        const detail = text || title;
+        const detail = gatewayRefusalText(update) ?? (text || title);
         const wormEntryId = savedAuditId(
           await audit(
             input.orgId,
             input.actor,
             kind === "thought" ? "agent_chat.thought" : "agent_chat.tool",
             `${title}: ${detail.slice(0, 200)}`,
-            "ok"
+            "ok",
+            env
           )
         );
         const gatewayTaint = mcpAttached ? gatewayTaintLabelsFromText(detail) : null;
@@ -429,7 +431,6 @@ export const runCodingAgentTurnEffect = (input: {
     const changes = diff.changes;
     const changesTruncated = diff.truncated;
     const stopped = liveTurnStopped(session.id);
-    endLiveTurn(session.id);
 
     const latest =
       (yield* getAgentChatSessionEffect({
@@ -547,7 +548,7 @@ export const runCodingAgentTurnEffect = (input: {
       diffFallbackNote: diff.fallbackNote,
     });
     yield* Effect.promise(() =>
-      audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok")
+      audit(input.orgId, input.actor, "agent_chat.turn", finished.id, "ok", env)
     );
     const saved = yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, env, finished),
@@ -566,4 +567,6 @@ export const runCodingAgentTurnEffect = (input: {
       env,
     });
     return { session: metered, drain: true };
-  });
+    // The turn stays live until its result is saved. A list refresh in between
+    // would otherwise report it as lost in a console restart.
+  }).pipe(Effect.ensuring(Effect.sync(() => endLiveTurn(input.session.id))));

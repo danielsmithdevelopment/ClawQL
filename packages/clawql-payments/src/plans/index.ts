@@ -14,6 +14,8 @@ export {
 export { createUsageStore, type MonthlyUsage, type UsageMetric, type UsageStore } from "./usage.js";
 export {
   checkEntitlementLimit,
+  limitForResource,
+  limitReachedReason,
   enforceEntitlementLimit,
   type LimitCheckResult,
   type LimitEnforcementInput,
@@ -42,5 +44,10 @@ export {
   CANCELLED_ORG_DELETION_ENABLED,
   type OrgBillingAccess,
 } from "./org-billing-access.js";
-export { enforceOrgPlanResource, recordOrgPlanUsage, releaseOrgMemory } from "./org-plan-limits.js";
+export {
+  enforceOrgPlanResource,
+  recordOrgPlanUsage,
+  releaseOrgMemory,
+  reserveOrgDocument,
+} from "./org-plan-limits.js";
 export { clawqlPlans } from "./tiers.js";

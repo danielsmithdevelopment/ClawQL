@@ -10,6 +10,7 @@ import { readableErrorText } from "clawql-core";
 import { Effect } from "effect";
 
 import { AgentClientProtocol, makeAgentClientProtocolLayer } from "../acp/client.js";
+import { gatewayRefusalText } from "../acp/gateway-refusal.js";
 import { applyAcpSessionModelEffect } from "../acp/session-model.js";
 import type { AcpInitializeResult, AcpMcpServerRef, AcpPermissionOutcome } from "../acp/types.js";
 import { randomBytes } from "node:crypto";
@@ -17,6 +18,7 @@ import { randomBytes } from "node:crypto";
 import {
   ensureProjectWorktree,
   CustomerWorkspaceError,
+  projectDisplayName,
   readSessionWorktreeRecord,
   rememberSessionWorktree,
   removeSessionWorktree,
@@ -33,6 +35,8 @@ import {
   type RunnerControlEnvelopeMeta,
   type RunnerControlGitConfigRefusal,
 } from "./runner-session-control.js";
+import { stopWorkspaceListenServers } from "./hosted-browser-http.js";
+import { discoverSessionListenPorts } from "./port-discovery.js";
 import { createRunnerPreviewManager, type PreviewBrowserSessionLike } from "./runner-preview.js";
 import type { PreviewBrowserSandboxWrapper } from "./preview-sandbox.js";
 import { createRunnerTerminalManager } from "./runner-terminal.js";
@@ -134,6 +138,8 @@ export type LiveSession = {
   acpSessionId: string | null;
   closeAcp: (() => Promise<void>) | null;
   cancelAcp: (() => Promise<void>) | null;
+  /** Agent programs that finished their turn but still host a server the person can preview. */
+  keptAgents: Set<() => Promise<void>>;
   parked: ParkedPermission | null;
   promptChain: Promise<void>;
   sink: (envelope: SessionEnvelope) => void;
@@ -196,6 +202,8 @@ export type ConsoleRunnerCore = {
   closeAllTerminals(reason?: string): void;
   /** True when at least one (or the given) session has an active terminal PTY. */
   hasActiveTerminal(sessionId?: string): boolean;
+  /** End every coding agent this runner started (e.g. on disconnect or shutdown). */
+  closeAllAgents(): Promise<void>;
   /** Close every active preview browser and managed dev server on this runner. */
   closeAllPreviews(reason?: string): Promise<void>;
   /** Extend the 10-second watcher heartbeat and resume paused screenshot capture. */
@@ -281,6 +289,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
   const mode = options.workspaceMode ?? "hosted";
   const timeoutMs = options.permissionTimeoutMs ?? permissionTimeoutMs(env);
   const deltaFlushMs = options.deltaFlushMs ?? 200;
+  let runnerStopping = false;
 
   const emitTo = (
     session: LiveSession,
@@ -449,6 +458,13 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     return workspaceRoot;
   };
 
+  /** A customer's computer reports the project's folder name, never where it is on disk. */
+  const reportedWorkspace = (sessionId: string, workspaceRoot: string): string => {
+    if (mode !== "customer") return workspaceRoot;
+    const projectFolder = readSessionWorktreeRecord({ sessionId, env })?.projectFolder;
+    return projectFolder ? projectDisplayName(projectFolder) : "";
+  };
+
   async function runPrompt(session: LiveSession, text: string): Promise<void> {
     clearCancelForce(session);
     session.turnWorking = true;
@@ -479,6 +495,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     let deltaTimer: ReturnType<typeof setTimeout> | null = null;
     let acceptAcpUpdates = true;
     let turnIdleEmitted = false;
+    let turnStopped = false;
     let turnProgressSaved = false;
     const finalizeTurnProgress = (): void => {
       if (turnProgressSaved) return;
@@ -595,6 +612,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     const emitTurnIdle = (reason: string | null) => {
       if (turnIdleEmitted) return;
       turnIdleEmitted = true;
+      turnStopped = reason !== null;
       clearCancelForce(session);
       session.promptFinishIdle = null;
       finalizeTurnProgress();
@@ -644,7 +662,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
             id: `act_${session.seq + 1}`,
             kind: kindName === "agent_thought_chunk" ? "thought" : "tool",
             title,
-            detail: chunk || title,
+            detail: gatewayRefusalText(update) ?? (chunk || title),
             policyDecision: null,
             taintLabels: null,
             wormEntryId: null,
@@ -814,6 +832,14 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       emitTurnIdle(idleReason);
       session.cancelReason = null;
     } catch (error) {
+      if (runnerStopping && !turnIdleEmitted) {
+        // The runner closed the agent itself, so `error` is only that. The next start
+        // reports `runner_restarted`. An idle status here would say that the turn
+        // finished, and the console would send the next queued message.
+        turnIdleEmitted = true;
+        finalizeTurnProgress();
+        return;
+      }
       if (!turnIdleEmitted) {
         emitTo(session, {
           type: "session.error",
@@ -829,7 +855,46 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       session.turnWorking = false;
       session.promptFinishIdle = null;
       clearCancelForce(session);
+      const closeAcp = session.closeAcp;
+      session.closeAcp = null;
+      session.cancelAcp = null;
+      if (closeAcp) await endTurnAgent(session, closeAcp, turnStopped);
     }
+  }
+
+  /**
+   * Every turn starts its own agent program, so each one has to end with its turn.
+   * An agent that started a server is kept until the thread closes, because
+   * ending it would also end the server the person is about to preview.
+   */
+  async function endTurnAgent(
+    session: LiveSession,
+    closeAcp: () => Promise<void>,
+    stopped: boolean
+  ): Promise<void> {
+    if (!stopped) {
+      const servers = await discoverSessionListenPorts({
+        workspaceRoot: session.workspaceRoot,
+      }).catch(() => []);
+      if (servers.length > 0) {
+        session.keptAgents.add(closeAcp);
+        return;
+      }
+    }
+    void closeAcp();
+  }
+
+  /** The worktree is about to go, so nothing may keep listening from inside it. */
+  async function stopThreadServers(workspaceRoot: string): Promise<void> {
+    await stopWorkspaceListenServers({ workspaceRoot }).catch(() => []);
+  }
+
+  async function closeSessionAgents(session: LiveSession): Promise<void> {
+    const closers = [...session.keptAgents, ...(session.closeAcp ? [session.closeAcp] : [])];
+    session.keptAgents.clear();
+    session.closeAcp = null;
+    session.cancelAcp = null;
+    await Promise.all(closers.map((close) => close().catch(() => undefined)));
   }
 
   return {
@@ -843,6 +908,20 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
     },
     hasActiveTerminal(sessionId) {
       return terminal.hasActive(sessionId);
+    },
+    async closeAllAgents() {
+      runnerStopping = true;
+      await Promise.all(
+        [...sessions.values()].map(async (session) => {
+          if (session.parked) {
+            clearTimeout(session.parked.timer);
+            session.parked.resolve({ outcome: "selected", optionId: "reject-once" });
+            session.parked = null;
+          }
+          clearCancelForce(session);
+          await closeSessionAgents(session);
+        })
+      );
     },
     closeAllPreviews(reason) {
       return preview.closeAll(reason);
@@ -884,9 +963,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
           live.parked = null;
         }
         clearCancelForce(live);
-        if (live.closeAcp) {
-          await live.closeAcp().catch(() => undefined);
-        }
+        await closeSessionAgents(live);
         sessions.delete(id);
       }
       purgeRunnerLocalOrgCopies({
@@ -956,13 +1033,13 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         emitTo(existing, {
           type: "session.started",
           hostLabel,
-          workspaceRoot: existing.workspaceRoot,
+          workspaceRoot: reportedWorkspace(existing.sessionId, existing.workspaceRoot),
           codingAgent: event.codingAgent,
           runnerKind: "remote",
         });
         return;
       }
-      if (existing?.closeAcp) await existing.closeAcp();
+      if (existing) await closeSessionAgents(existing);
       let workspaceRoot: string;
       try {
         workspaceRoot = resolveWorkspace(event, envelope.sessionId, orgId);
@@ -1010,6 +1087,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
         acpSessionId: readThreadAcpSessionId(envelope.sessionId, env),
         closeAcp: null,
         cancelAcp: null,
+        keptAgents: new Set(),
         parked: null,
         promptChain: Promise.resolve(),
         sink,
@@ -1024,7 +1102,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       emitTo(session, {
         type: "session.started",
         hostLabel,
-        workspaceRoot,
+        workspaceRoot: reportedWorkspace(session.sessionId, workspaceRoot),
         codingAgent: event.codingAgent,
         runnerKind: "remote",
       });
@@ -1093,6 +1171,7 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
               acpSessionId: readThreadAcpSessionId(envelope.sessionId, env),
               closeAcp: null,
               cancelAcp: null,
+              keptAgents: new Set(),
               parked: null,
               promptChain: Promise.resolve(),
               sink,
@@ -1142,6 +1221,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       if (event.type === "session.close" && mode === "customer") {
         terminal.close({ sessionId: envelope.sessionId, reason: "Thread closed." });
         await preview.close({ sessionId: envelope.sessionId, reason: "Thread closed." });
+        const saved = readSessionWorktreeRecord({ sessionId: envelope.sessionId, env });
+        if (saved) await stopThreadServers(saved.worktree);
         forgetThreadMemory(envelope.sessionId, env);
         const cleaned = removeSessionWorktree({ sessionId: envelope.sessionId, env });
         const remembered = options.readLastSeq?.(envelope.sessionId) ?? 0;
@@ -1204,7 +1285,8 @@ export function createConsoleRunnerCore(options: ConsoleRunnerCoreOptions): Cons
       }
       terminal.close({ sessionId: session.sessionId, reason: "Thread closed." });
       await preview.close({ sessionId: session.sessionId, reason: "Thread closed." });
-      if (session.closeAcp) await session.closeAcp();
+      await closeSessionAgents(session);
+      if (mode === "customer") await stopThreadServers(session.workspaceRoot);
       sessions.delete(session.sessionId);
       forgetThreadMemory(session.sessionId, env);
       if (mode === "customer") {

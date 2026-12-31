@@ -25,6 +25,7 @@ import {
   clearCloudTurnSignalEffect,
   CLOUD_TURN_HEARTBEAT_WRITE_MS,
   readCloudTurnSignalEffect,
+  startCloudTurnSignalEffect,
   touchCloudTurnHeartbeatEffect,
 } from "@/lib/managed/live/agent-chat-cloud-turn-signals";
 import {
@@ -352,7 +353,7 @@ const readModelCacheEffect = (
   cachePathEffect(orgId, env).pipe(
     Effect.flatMap((path) =>
       Effect.tryPromise({
-        try: () => readJsonObjectFile(path),
+        try: () => readJsonObjectFile(path, env),
         catch: () => null,
       })
     ),
@@ -382,34 +383,38 @@ const writeModelCacheEffect = (input: {
     const now = new Date().toISOString();
     yield* Effect.tryPromise({
       try: () =>
-        updateJsonObject(path, (raw) => {
-          const current =
-            raw && raw.version === 1 && raw.providers && typeof raw.providers === "object"
-              ? (raw as ModelListCache)
-              : ({ version: 1 as const, providers: {} } satisfies ModelListCache);
-          const prior = current.providers[input.providerId];
-          const nextEntry: ModelListCacheEntry = input.failed
-            ? {
-                models: prior?.models ?? [],
-                fetchedAt: prior?.fetchedAt ?? now,
-                failedAt: now,
-                contextTokensByModel: prior?.contextTokensByModel,
-                outputTokensByModel: prior?.outputTokensByModel,
-              }
-            : {
-                models: [...input.models],
-                fetchedAt: now,
-                contextTokensByModel: input.contextTokensByModel,
-                outputTokensByModel: input.outputTokensByModel,
-              };
-          return {
-            version: 1,
-            providers: {
-              ...current.providers,
-              [input.providerId]: nextEntry,
-            },
-          } satisfies ModelListCache;
-        }),
+        updateJsonObject(
+          path,
+          (raw) => {
+            const current =
+              raw && raw.version === 1 && raw.providers && typeof raw.providers === "object"
+                ? (raw as ModelListCache)
+                : ({ version: 1 as const, providers: {} } satisfies ModelListCache);
+            const prior = current.providers[input.providerId];
+            const nextEntry: ModelListCacheEntry = input.failed
+              ? {
+                  models: prior?.models ?? [],
+                  fetchedAt: prior?.fetchedAt ?? now,
+                  failedAt: now,
+                  contextTokensByModel: prior?.contextTokensByModel,
+                  outputTokensByModel: prior?.outputTokensByModel,
+                }
+              : {
+                  models: [...input.models],
+                  fetchedAt: now,
+                  contextTokensByModel: input.contextTokensByModel,
+                  outputTokensByModel: input.outputTokensByModel,
+                };
+            return {
+              version: 1,
+              providers: {
+                ...current.providers,
+                [input.providerId]: nextEntry,
+              },
+            } satisfies ModelListCache;
+          },
+          input.env
+        ),
       catch: () => undefined,
     }).pipe(Effect.orElseSucceed(() => undefined));
   });
@@ -772,7 +777,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
     const spec = specFor(input.provider.id);
     let session = input.session;
     if (!spec) {
-      endLiveTurn(session.id);
       return yield* Effect.fail(new Error("Unknown cloud model provider"));
     }
     const orgKey = yield* resolveOrgCloudModelKeyEffect({
@@ -781,7 +785,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       env: input.env,
     });
     if (!orgKey) {
-      endLiveTurn(session.id);
       const reason = ADD_YOUR_API_KEY_MESSAGE;
       const blocked = {
         ...appendAgentChatActivity(
@@ -812,12 +815,7 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       modelId: input.modelId,
       cacheEntry: modelCache.providers[spec.id],
     });
-    yield* clearCloudTurnSignalEffect({
-      orgId: input.orgId,
-      sessionId: session.id,
-      env: input.env,
-    });
-    yield* touchCloudTurnHeartbeatEffect({
+    yield* startCloudTurnSignalEffect({
       orgId: input.orgId,
       sessionId: session.id,
       env: input.env,
@@ -829,7 +827,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
     );
     const secretBlock = inferenceSecretPolicyBlock(secretMessages);
     if (secretBlock) {
-      endLiveTurn(session.id);
       const blocked = {
         ...appendAgentChatActivity(
           appendAgentChatMessage(session, "system", secretBlock),
@@ -1096,12 +1093,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
           sessionId: session.id,
           env: input.env,
         }).pipe(Effect.orElseSucceed(() => undefined));
-        endLiveTurn(session.id);
-        yield* clearCloudTurnSignalEffect({
-          orgId: input.orgId,
-          sessionId: session.id,
-          env: input.env,
-        });
         const reason = cloudModelErrorMessage({
           error,
           secrets: [orgKey.key],
@@ -1151,12 +1142,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
           sessionId: session.id,
           env: input.env,
         }).pipe(Effect.orElseSucceed(() => undefined));
-        endLiveTurn(session.id);
-        yield* clearCloudTurnSignalEffect({
-          orgId: input.orgId,
-          sessionId: session.id,
-          env: input.env,
-        });
         const reason = cloudModelErrorMessage({
           error,
           secrets: [orgKey.key],
@@ -1218,12 +1203,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         turnStopRequestedAt: null,
         updatedAt: new Date().toISOString(),
       };
-      endLiveTurn(session.id);
-      yield* clearCloudTurnSignalEffect({
-        orgId: input.orgId,
-        sessionId: session.id,
-        env: input.env,
-      });
       return yield* Effect.tryPromise({
         try: () => saveSession(input.orgId, input.env, stoppedSession),
         catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -1232,12 +1211,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
 
     if (!reply) {
       recordAgentTurnMetric({ turnType: "cloud_model", outcome: "error" });
-      endLiveTurn(session.id);
-      yield* clearCloudTurnSignalEffect({
-        orgId: input.orgId,
-        sessionId: session.id,
-        env: input.env,
-      });
       const reason = "The model provider returned an empty reply.";
       const blocked = {
         ...appendAgentChatMessage(current, "system", reason),
@@ -1298,12 +1271,6 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
       turnStopRequestedAt: null,
       updatedAt: new Date().toISOString(),
     };
-    endLiveTurn(session.id);
-    yield* clearCloudTurnSignalEffect({
-      orgId: input.orgId,
-      sessionId: session.id,
-      env: input.env,
-    });
     const saved = yield* Effect.tryPromise({
       try: () => saveSession(input.orgId, input.env, finished),
       catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
@@ -1318,4 +1285,14 @@ export const completeCloudModelAgentChatTurnEffect = (input: {
         completionTokens,
       })
     );
-  });
+    // The turn stays live until its result is saved. A list refresh here or on
+    // another server would otherwise report it as lost in a console restart.
+  }).pipe(
+    Effect.ensuring(
+      clearCloudTurnSignalEffect({
+        orgId: input.orgId,
+        sessionId: input.session.id,
+        env: input.env,
+      }).pipe(Effect.andThen(Effect.sync(() => endLiveTurn(input.session.id))))
+    )
+  );

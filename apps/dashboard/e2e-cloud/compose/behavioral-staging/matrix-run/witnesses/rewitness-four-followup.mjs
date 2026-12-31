@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { pathToFileURL } from "node:url";
 import { repoRoot, runtimeDir, evidenceDir, dashboardPackageJson, chromeExecutable } from "../paths.mjs";
+import { listenerPid, tool } from "../matrix-lib.mjs";
 /** Follow-up live witness after hung VLT wait. Redacted evidence only. */
 import { writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { execFileSync } from "node:child_process";
 const { decryptConnectionSecret } = await import(pathToFileURL(join(repoRoot, "packages/clawql-auth/dist/index.js")).href);
 
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const GW = "http://127.0.0.1:18080";
 const VAULT = "http://127.0.0.1:18200";
 const HOME = `${runtimeDir}/clawql-home`;
@@ -33,17 +33,6 @@ function redact(text) {
     .replace(/Bearer [A-Za-z0-9._-]+/g, "Bearer <redacted>")
     .replace(/FAKE_STAGING_SECRET_[A-Za-z0-9_]+/g, "FAKE_STAGING_SECRET_<redacted>");
 }
-function consolePid() {
-  const line = execFileSync("bash", ["-lc", "ss -lntp | awk '/:13040/{print}'"], { encoding: "utf8" });
-  return Number(line.match(/pid=(\d+)/)?.[1] || 0);
-}
-function vaultToken() {
-  const pid = consolePid();
-  const env = execFileSync("bash", ["-lc", `tr '\\0' '\\n' < /proc/${pid}/environ`], { encoding: "utf8" });
-  const line = env.split("\n").find((l) => l.startsWith("VAULT_TOKEN="));
-  if (!line) throw new Error("VAULT_TOKEN missing");
-  return line.slice("VAULT_TOKEN=".length);
-}
 function cookieList(headers) {
   if (typeof headers.getSetCookie === "function") {
     const got = headers.getSetCookie();
@@ -56,7 +45,7 @@ function cookieList(headers) {
 async function login() {
   const res = await fetch(`${BASE}/api/auth/login`, {
     method: "POST",
-    headers: { origin: BASE, host: "127.0.0.1:13040", "content-type": "application/json" },
+    headers: { origin: BASE, host: "localhost:13040", "content-type": "application/json" },
     body: JSON.stringify({ email: "ana@org-a.example", password: "throwaway-ana", next: "/home" }),
     redirect: "manual",
   });
@@ -78,13 +67,11 @@ async function consoleReq(path, tok, opts = {}) {
   try { json = JSON.parse(text); } catch {}
   return { status: res.status, text, json, location: res.headers.get("location") };
 }
-function vaultMeta() {
-  const raw = execFileSync(
-    "curl",
-    ["-sS", "-H", `X-Vault-Token: ${vaultToken()}`, `${VAULT}/v1/secret/data/clawql/orgs/org-a/connection-secrets`],
-    { encoding: "utf8" }
-  );
-  const body = JSON.parse(raw);
+async function vaultMeta() {
+  const res = await fetch(`${VAULT}/v1/secret/data/clawql/orgs/org-a/connection-secrets`, {
+    headers: { "x-vault-token": process.env.VAULT_TOKEN?.trim() || "behavioral-staging-root" },
+  });
+  const body = await res.json();
   return {
     version: body.data?.metadata?.version ?? null,
     created_time: body.data?.metadata?.created_time ?? null,
@@ -92,9 +79,9 @@ function vaultMeta() {
     rawSecrets: body.data?.data?.secrets || {},
   };
 }
-function inspectOAuthAccounts() {
+async function inspectOAuthAccounts() {
   const accounts = JSON.parse(readFileSync(join(HOME, "orgs/org-a/Connections/accounts.json"), "utf8"));
-  const meta = vaultMeta();
+  const meta = await vaultMeta();
   const env = { ...process.env, CLAWQL_CONNECTION_SECRETS_KEY: CONN_KEY };
   const rows = [];
   for (const account of accounts.accounts || []) {
@@ -189,19 +176,17 @@ async function mcpSession(key, sessionName) {
   };
 }
 function wormSince(iso) {
-  const raw = execFileSync(
-    "docker",
-    ["exec", "-e", "PGPASSWORD=clawql_worm_app_pw", "clawql-staging-postgres", "psql", "-U", "clawql_worm_app", "-d", "clawql_staging", "-At", "-c",
-      `select chain_index || '|' || coalesce(entry_json->>'timestamp','') || '|' || coalesce(entry_json->>'type','') || '|' || coalesce(entry_json->'metadata'->>'toolName','') || '|' || coalesce(entry_json->'metadata'->>'operationId','') || '|' || coalesce(entry_json->'metadata'->>'ok','') || '|' || replace(coalesce(entry_json->'metadata'->>'detail',''), E'\\n', ' ') from worm_entries where entry_json->>'timestamp' >= '${iso}' order by chain_index;`],
-    { encoding: "utf8" }
-  ).trim();
+  const raw = tool("docker", [
+    "exec", "-e", "PGPASSWORD=clawql_worm_app_pw", "clawql-staging-postgres", "psql", "-U", "clawql_worm_app", "-d", "clawql_staging", "-At", "-c",
+    `select chain_index || '|' || coalesce(entry_json->>'timestamp','') || '|' || coalesce(entry_json->>'type','') || '|' || coalesce(entry_json->'metadata'->>'toolName','') || '|' || coalesce(entry_json->'metadata'->>'operationId','') || '|' || coalesce(entry_json->'metadata'->>'ok','') || '|' || replace(coalesce(entry_json->'metadata'->>'detail',''), E'\\n', ' ') from worm_entries where entry_json->>'timestamp' >= '${iso}' order by chain_index;`,
+  ]).stdout.trim();
   return raw.split("\n").filter(Boolean).map((line) => {
     const [chain, ts, type, toolName, operationId, ok, ...rest] = line.split("|");
     return { chain: Number(chain), timestamp: ts, type, toolName: toolName || null, operationId: operationId || null, ok: ok === "" ? null : ok, detail: redact(rest.join("|")).slice(0, 1200) };
   });
 }
 
-const out = { at: new Date().toISOString(), consolePid: consolePid() };
+const out = { at: new Date().toISOString(), consolePid: listenerPid(13040) };
 const session = await login();
 out.login = { status: session.status, hasSession: Boolean(session.tok), email: session.json?.email };
 if (!session.tok) {
@@ -253,7 +238,7 @@ evid(ART.gw, "rewitness-live-activity-followup.json", {
 });
 
 // INF-12 audit follow-up: 403s after 06:46
-const infWorm = wormSince("2026-12-16T06:46:33.000Z").filter((r) => String(r.type).startsWith("INFERENCE"));
+const infWorm = wormSince(new Date(Date.now() - 15 * 60_000).toISOString()).filter((r) => String(r.type).startsWith("INFERENCE"));
 evid(ART.inf, "rewitness-live-audit-followup.json", {
   inferenceWormAfterSecretPrompts: infWorm,
   note: "Blocked prompts returned 403 before provider; only the clean prompt produced INFERENCE_CALL/RESULT.",
@@ -298,10 +283,10 @@ out.sec11Followup = {
   agentDemo: /OpenClaw proxy is not configured|static demo/i.test(agentChat.text),
 };
 
-// VLT-08: new account da53 should already be expired; wait 16s cache if needed then execute
-const before = inspectOAuthAccounts();
+// VLT-08: the newest account should already be expired; wait 16s cache if needed then execute
+const before = await inspectOAuthAccounts();
 evid(ART.vlt, "rewitness-live-stored-before-refresh-call.json", { at: new Date().toISOString(), ...before });
-const newAcct = before.accounts.find((a) => a.lastFour === "da53") || before.accounts.find((a) => a.accessKind === "initial");
+const newAcct = before.accounts.find((a) => a.accessKind === "initial");
 out.vltBefore = before;
 if (newAcct && newAcct.expired !== true) {
   const waitMs = Math.max(0, (newAcct.expiresAtMs || Date.now()) - Date.now() + 1500);
@@ -309,16 +294,16 @@ if (newAcct && newAcct.expired !== true) {
 }
 // ensure cache window
 await new Promise((r) => setTimeout(r, 16_000));
-const afterWait = inspectOAuthAccounts();
+const afterWait = await inspectOAuthAccounts();
 evid(ART.vlt, "rewitness-live-stored-after-expiry-wait.json", { at: new Date().toISOString(), ...afterWait });
-const vaultBefore = vaultMeta();
+const vaultBefore = await vaultMeta();
 const execAt = new Date().toISOString();
 const post = await mcpCall(KEY, "tools/call", {
   name: "execute",
-  arguments: { provider: "google", operationId: "compute.networkProfiles.list", args: { project: "staging" } },
+  arguments: { provider: "slack", operationId: "conversations_list", args: {} },
 }, "vlt08-refresh");
-const vaultAfter = vaultMeta();
-const afterCall = inspectOAuthAccounts();
+const vaultAfter = await vaultMeta();
+const afterCall = await inspectOAuthAccounts();
 const connections = await consoleReq("/api/managed/connections", session.tok);
 await new Promise((r) => setTimeout(r, 400));
 const vltWorm = wormSince(execAt);
@@ -338,14 +323,14 @@ evid(ART.vlt, "rewitness-live-connections-after-fresh.json", {
 });
 evid(ART.vlt, "rewitness-live-worm-refresh.json", vltWorm);
 out.vltAfter = {
-  expiredBeforeCall: afterWait.accounts.some((a) => a.lastFour === "da53" && a.expired === true),
+  expiredBeforeCall: afterWait.accounts.some((a) => a.id === newAcct?.id && a.expired === true),
   versionBefore: vaultBefore.version,
   versionAfter: vaultAfter.version,
   bumped: (vaultAfter.version ?? 0) > (vaultBefore.version ?? 0),
-  da53: afterCall.accounts.find((a) => a.lastFour === "da53") || null,
-  postOk: /"ok":true/.test(post.text) && /networkProfiles/.test(post.text),
+  account: afterCall.accounts.find((a) => a.id === newAcct?.id) || null,
+  postOk: /\\?"ok\\?":\s*true/.test(post.text) && /general/.test(post.text),
   tokenSuffix: (/tokenSuffix":"([^"]+)"/.exec(post.text) || [])[1] || null,
-  wormOk: vltWorm.some((r) => r.operationId === "compute.networkProfiles.list" && r.ok === "true"),
+  wormOk: vltWorm.some((r) => r.operationId === "conversations_list" && r.ok === "true"),
 };
 
 writeFileSync(`${evidenceDir + '/witness-reports'}/rewitness-four-followup-state.json`, JSON.stringify(out, null, 2));

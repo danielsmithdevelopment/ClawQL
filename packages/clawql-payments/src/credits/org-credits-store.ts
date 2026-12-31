@@ -91,7 +91,7 @@ export async function loadOrgCreditsStore(
 ): Promise<OrgCreditsFile> {
   if (!usesPostgres(env)) {
     const path = resolveOrgCreditsPath(env);
-    const parsed = await readJsonObjectFile(path);
+    const parsed = await readJsonObjectFile(path, env);
     if (!parsed) return emptyFile();
     return parseFile(path, decryptFile(parsed, env));
   }
@@ -115,7 +115,7 @@ export async function loadOrgCreditsRecord(
     return file.orgs[key];
   }
   const path = orgRowPath(env, key);
-  const parsed = await readJsonObjectFile(path);
+  const parsed = await readJsonObjectFile(path, env);
   return orgFromParsed(key, path, parsed, env);
 }
 
@@ -126,11 +126,11 @@ async function writeOrgRow(
 ): Promise<void> {
   const path = orgRowPath(env, orgId);
   if (!org) {
-    await updateJsonObject(path, () => ({ version: 1, orgs: {}, deleted: true, orgId }));
+    await updateJsonObject(path, () => ({ version: 1, orgs: {}, deleted: true, orgId }), env);
     return;
   }
   const body = encryptFile({ version: 1, orgs: { [orgId]: org } }, env, true);
-  await updateJsonObject(path, () => body);
+  await updateJsonObject(path, () => body, env);
 }
 
 export async function saveOrgCreditsStore(
@@ -139,7 +139,7 @@ export async function saveOrgCreditsStore(
 ): Promise<void> {
   if (!usesPostgres(env)) {
     const path = resolveOrgCreditsPath(env);
-    await writeJsonObjectFileAtomic(path, encryptFile(file, env, false), { mode: 0o600 });
+    await writeJsonObjectFileAtomic(path, encryptFile(file, env, false), { mode: 0o600, env });
     return;
   }
   const previous = await listOrgIdsFromRows(env);
@@ -177,14 +177,18 @@ export async function mutateOrgCreditsRecord<T>(
     const changed = await change(working);
     const path = orgRowPath(env, key);
     try {
-      await updateJsonObject(path, async (current) => {
-        const latest = orgFromParsed(key, path, current, env);
-        if (JSON.stringify(latest ?? null) !== JSON.stringify(before ?? null)) {
-          throw new Error("org-credits conflict");
-        }
-        if (!changed.next) return { version: 1, orgs: {}, deleted: true, orgId: key };
-        return encryptFile({ version: 1, orgs: { [key]: changed.next } }, env, true);
-      });
+      await updateJsonObject(
+        path,
+        async (current) => {
+          const latest = orgFromParsed(key, path, current, env);
+          if (JSON.stringify(latest ?? null) !== JSON.stringify(before ?? null)) {
+            throw new Error("org-credits conflict");
+          }
+          if (!changed.next) return { version: 1, orgs: {}, deleted: true, orgId: key };
+          return encryptFile({ version: 1, orgs: { [key]: changed.next } }, env, true);
+        },
+        env
+      );
       return changed.result;
     } catch (cause) {
       if (cause instanceof Error && cause.message === "org-credits conflict") continue;
@@ -201,11 +205,15 @@ export async function mutateOrgCreditsStore<T>(
   if (!usesPostgres(env)) {
     const path = resolveOrgCreditsPath(env);
     let result!: T;
-    await updateJsonObject(path, async (current) => {
-      const file = current ? parseFile(path, decryptFile(current, env)) : emptyFile();
-      result = await change(file);
-      return encryptFile(file, env, false);
-    });
+    await updateJsonObject(
+      path,
+      async (current) => {
+        const file = current ? parseFile(path, decryptFile(current, env)) : emptyFile();
+        result = await change(file);
+        return encryptFile(file, env, false);
+      },
+      env
+    );
     return result;
   }
 
@@ -221,14 +229,18 @@ export async function mutateOrgCreditsStore<T>(
       if (JSON.stringify(beforeOrg ?? null) === JSON.stringify(nextOrg ?? null)) continue;
       const path = orgRowPath(env, orgId);
       try {
-        await updateJsonObject(path, async (current) => {
-          const latest = orgFromParsed(orgId, path, current, env);
-          if (JSON.stringify(latest ?? null) !== JSON.stringify(beforeOrg ?? null)) {
-            throw new Error("org-credits conflict");
-          }
-          if (!nextOrg) return { version: 1, orgs: {}, deleted: true, orgId };
-          return encryptFile({ version: 1, orgs: { [orgId]: nextOrg } }, env, true);
-        });
+        await updateJsonObject(
+          path,
+          async (current) => {
+            const latest = orgFromParsed(orgId, path, current, env);
+            if (JSON.stringify(latest ?? null) !== JSON.stringify(beforeOrg ?? null)) {
+              throw new Error("org-credits conflict");
+            }
+            if (!nextOrg) return { version: 1, orgs: {}, deleted: true, orgId };
+            return encryptFile({ version: 1, orgs: { [orgId]: nextOrg } }, env, true);
+          },
+          env
+        );
       } catch (cause) {
         if (cause instanceof Error && cause.message === "org-credits conflict") {
           conflict = true;

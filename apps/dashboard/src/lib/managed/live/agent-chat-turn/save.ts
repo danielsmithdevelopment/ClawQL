@@ -81,12 +81,51 @@ export async function recordAgentChatUsageOrNote(input: {
   }
 }
 
+/**
+ * Add a follow-up message to the thread as it is now. Saving a copy read earlier
+ * would drop an approval request or another message that arrived in between.
+ */
+export async function queueAgentChatPrompt(input: {
+  readonly orgId: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly sessionId: string;
+  readonly prompt: string;
+  readonly senderUserId?: string | null;
+  readonly senderIsAdmin?: boolean;
+}): Promise<AgentChatSession> {
+  const at = new Date().toISOString();
+  const item: AgentChatSession["queued"][number] = {
+    id: `q_${Date.now().toString(16)}${randomBytes(3).toString("hex")}`,
+    text: input.prompt,
+    at,
+    senderUserId: input.senderUserId?.trim() || null,
+    ...(input.senderIsAdmin === true ? { senderIsAdmin: true } : {}),
+  };
+  return Effect.runPromise(
+    mutateAgentChatJournalEffect({
+      orgId: input.orgId,
+      env: input.env,
+      mutate: (sessions) => {
+        const current = sessions.find((row) => row.id === input.sessionId);
+        if (!current) throw new Error("Session not found");
+        const next = { ...current, queued: [...(current.queued ?? []), item], updatedAt: at };
+        return { sessions: replaceAgentChatSession(sessions, next), result: next };
+      },
+    })
+  );
+}
+
+/**
+ * `rebase` applies the change to the saved row at write time. Pass it when
+ * another request may change the thread while this one is being prepared.
+ */
 export async function saveSession(
   orgId: string | null | undefined,
   env: NodeJS.ProcessEnv,
-  session: AgentChatSession,
+  prepared: AgentChatSession,
   replaceQueue = false,
-  runnerEventSeq?: number
+  runnerEventSeq?: number,
+  rebase?: (current: AgentChatSession) => AgentChatSession
 ): Promise<AgentChatSession> {
   const policy = orgId?.trim()
     ? await Effect.runPromise(loadManagedDocumentDataPolicyEffect({ orgId, env }))
@@ -96,6 +135,7 @@ export async function saveSession(
     if (runnerEventSeq != null && current && (current.runnerEventSeq ?? 0) >= runnerEventSeq) {
       return null;
     }
+    const session = current && rebase ? rebase(current) : prepared;
     const seen = new Set((current?.messages ?? []).map((message) => message.id));
     const messages = [
       ...(current?.messages ?? []),
@@ -160,7 +200,7 @@ export async function saveSession(
   if (shouldUsePostgresJsonState(journalPath, env)) {
     for (let attempt = 0; attempt < 50; attempt++) {
       const current = await Effect.runPromise(
-        readAgentChatSessionRowEffect({ id: session.id, orgId, env })
+        readAgentChatSessionRowEffect({ id: prepared.id, orgId, env })
       );
       const next = merge(current ?? undefined);
       if (!next) return current!;
@@ -187,7 +227,7 @@ export async function saveSession(
       orgId,
       env,
       mutate: (sessions) => {
-        const current = sessions.find((row) => row.id === session.id);
+        const current = sessions.find((row) => row.id === prepared.id);
         const next = merge(current);
         if (!next) return { sessions, result: current! };
         return {
@@ -346,7 +386,7 @@ async function flushMissedAgentChatAuditUnlocked(input: {
   readonly deadlineMs?: number;
 }): Promise<void> {
   const path = await missedAuditPath(input.orgId, input.env);
-  const pending = asMissedRecords(await readJsonObjectFile(path));
+  const pending = asMissedRecords(await readJsonObjectFile(path, input.env));
   if (pending.length === 0) return;
   await waitIfFlushHoldRequested(input.env);
   const savedIds = new Set<string>();
@@ -376,9 +416,13 @@ async function flushMissedAgentChatAuditUnlocked(input: {
     }
   }
   if (savedIds.size === 0) return;
-  await updateJsonObject(path, (current) => ({
-    records: asMissedRecords(current).filter((record) => !savedIds.has(record.id)),
-  }));
+  await updateJsonObject(
+    path,
+    (current) => ({
+      records: asMissedRecords(current).filter((record) => !savedIds.has(record.id)),
+    }),
+    input.env
+  );
 }
 
 export async function flushMissedAgentChatAudit(input: {
@@ -436,22 +480,26 @@ export async function keepMissedAgentChatAudit(input: {
   try {
     const path = await missedAuditPath(orgId, input.env);
     const attempt = allocateAuditAttempt({ ...input, orgId });
-    await updateJsonObject(path, (current) => {
-      const records = asMissedRecords(current);
-      if (records.some((record) => record.id === attempt.id)) {
+    await updateJsonObject(
+      path,
+      (current) => {
+        const records = asMissedRecords(current);
+        if (records.some((record) => record.id === attempt.id)) {
+          return { records };
+        }
+        records.push({
+          id: attempt.id,
+          orgId,
+          actor: input.actor,
+          action: input.action,
+          outcome: input.outcome,
+          tone: input.tone,
+          time: input.time ?? attempt.time,
+        });
         return { records };
-      }
-      records.push({
-        id: attempt.id,
-        orgId,
-        actor: input.actor,
-        action: input.action,
-        outcome: input.outcome,
-        tone: input.tone,
-        time: input.time ?? attempt.time,
-      });
-      return { records };
-    });
+      },
+      input.env
+    );
   } catch {
     captureManagedServerError(new Error("Missed Agent Chat audit record could not be queued"), {
       route: "agent-chat-audit",

@@ -141,6 +141,8 @@ export async function resolveClawqlCheckpointRefName(
 /**
  * Anchor `beforeGitRef` under a clawql checkpoint ref so the object stays
  * reachable past `gc.pruneExpire` / `gc --auto` (L2 defect on shared bases).
+ * A gc started in the shared base does not look at a worktree's own refs, so
+ * `ensureBaseCheckout` also sets `gc.pruneExpire=never` there.
  */
 export async function anchorGitCheckpointRef(
   root: string,

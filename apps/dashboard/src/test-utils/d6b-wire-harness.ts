@@ -59,6 +59,9 @@ export async function startSupabaseStub(): Promise<SupabaseStub> {
     res.writeHead(404, { "content-type": "application/json" });
     res.end(JSON.stringify({ error: "not found" }));
   });
+  // Tests that block this process for a few seconds would otherwise reuse a
+  // connection the server has just closed, and sign-in would fail.
+  server.keepAliveTimeout = 120_000;
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const addr = server.address();
   if (!addr || typeof addr === "string") throw new Error("no listen address");
@@ -69,6 +72,7 @@ export async function startSupabaseStub(): Promise<SupabaseStub> {
     close: () =>
       new Promise((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
+        server.closeIdleConnections();
       }),
   };
 }
@@ -163,10 +167,7 @@ export function applyManagedEnv(input: {
   }
 }
 
-export function managedRequest(
-  token: string,
-  init: RequestInit & { host?: string } = {}
-): Request {
+export function managedRequest(token: string, init: RequestInit & { host?: string } = {}): Request {
   const headers = new Headers(init.headers);
   headers.set("authorization", `Bearer ${token}`);
   headers.set("content-type", "application/json");

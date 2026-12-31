@@ -211,6 +211,7 @@ export type {
   RunnerControlGitConfigRefusal,
   RunnerControlSessionView,
 } from "./runner-session-control.js";
+export { CHECKPOINT_FILES_MISSING, moveLegacyCheckpoints } from "./checkpoint-store.js";
 export {
   GIT_DIFF_MAX_CHANGES,
   RUNNER_CHECKPOINT_UNTRACKED_MAX_BYTES,
@@ -364,6 +365,7 @@ export { RUNNER_DISCONNECTED, RunnerDisconnectedError, runCloudClient } from "./
 export {
   acceptSessionWorktreeGitConfig,
   assertProjectFolderAllowed,
+  assertProjectIsGitRepository,
   assertWorktreeMatchesStoredRecord,
   ensureProjectWorktree,
   ensureStandaloneSessionRepo,
@@ -433,6 +435,7 @@ export type {
   RunnerWorktreeDiffResult,
 } from "./worktree-diff.js";
 export {
+  clearRunnerCheckpoints,
   clearRunnerCredentials,
   newProjectId,
   purgeRunnerLocalOrgCopies,

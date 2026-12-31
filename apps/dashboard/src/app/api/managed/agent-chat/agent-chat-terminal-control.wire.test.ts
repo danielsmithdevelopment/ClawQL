@@ -16,7 +16,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -32,6 +32,12 @@ import {
 import { CONNECTION_SECRETS_ENC_PREFIX } from "clawql-core";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import {
+  listState,
+  readState,
+  readStateText,
+} from "../../../../../../../scripts/testing/postgres-state/state-store.mjs";
 
 import {
   HOSTED_EXECUTION_BLOCKED_CODE,
@@ -547,9 +553,8 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       expect(scrollback).not.toContain(leakedSecret);
 
       // Stored terminal metadata AND chunk files on disk must be encrypted (no plaintext!).
-      const rawDisk = await readFile(
-        join(home, "orgs", ORG, "Dashboard", "agent-chat-terminals", `${sessionId}.json`),
-        "utf8"
+      const rawDisk = await readStateText(
+        join(home, "orgs", ORG, "Dashboard", "agent-chat-terminals", `${sessionId}.json`)
       );
       expect(rawDisk).toContain(CONNECTION_SECRETS_ENC_PREFIX);
       expect(rawDisk).not.toContain("hello-t42");
@@ -562,10 +567,10 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
         "agent-chat-terminal-chunks",
         sessionId
       );
-      const chunkFiles = await readdir(chunksDir);
+      const chunkFiles = await listState(chunksDir);
       expect(chunkFiles.length).toBeGreaterThanOrEqual(1);
       for (const file of chunkFiles) {
-        const rawChunk = await readFile(join(chunksDir, file), "utf8");
+        const rawChunk = await readStateText(join(chunksDir, file));
         expect(rawChunk).toContain(CONNECTION_SECRETS_ENC_PREFIX);
         expect(rawChunk).not.toContain("hello-t42");
         expect(rawChunk).not.toContain(leakedSecret);
@@ -759,7 +764,7 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       let chunksBeforeDelete: string[] = [];
       while (Date.now() < chunkWaitDeadline) {
         try {
-          chunksBeforeDelete = await readdir(delChunksDir);
+          chunksBeforeDelete = await listState(delChunksDir);
           if (chunksBeforeDelete.length > 0) break;
         } catch {
           // wait for chunk flush
@@ -767,7 +772,7 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
       expect(chunksBeforeDelete.length).toBeGreaterThanOrEqual(1);
-      expect(await readFile(delMetaPath, "utf8")).toContain(delSession);
+      expect(await readStateText(delMetaPath)).toContain(delSession);
 
       const archRes = await POST(
         makeReq("tok-owner", { action: "archive_session", sessionId: archSession })
@@ -795,8 +800,8 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
           readHostedTerminalStateEffect({ orgId: ORG, sessionId: delSession, env: process.env })
         )
       ).toBeNull();
-      await expect(readdir(delChunksDir)).rejects.toThrow();
-      await expect(readFile(delMetaPath, "utf8")).rejects.toThrow();
+      await expect(listState(delChunksDir)).rejects.toThrow();
+      await expect(readStateText(delMetaPath)).rejects.toThrow();
     } finally {
       await stop2();
     }
@@ -1296,7 +1301,7 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       runner.id,
       "commands.json"
     );
-    const rawCommandsJson = await readFile(commandsPath, "utf8");
+    const rawCommandsJson = await readStateText(commandsPath);
     expect(rawCommandsJson).toContain(CONNECTION_SECRETS_ENC_PREFIX);
     expect(rawCommandsJson).not.toContain("SuperSecretTypedPassword_987654321!");
     expect(rawCommandsJson).not.toContain("PRIVATE_FILE_PAYLOAD_XYZ_12345");
@@ -1350,9 +1355,9 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       "commands.json"
     );
     const readActiveExpiryMs = async (): Promise<number> => {
-      const raw = JSON.parse(await readFile(commandsPath, "utf8")) as {
+      const raw = await readState<{
         activeTerminals?: Record<string, string>;
-      };
+      }>(commandsPath);
       const iso = raw.activeTerminals?.[sessionId];
       return iso ? Date.parse(iso) : 0;
     };
@@ -1444,10 +1449,12 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       )
     ).toBeNull();
     await expect(
-      readdir(join(home, "orgs", ORG, "Dashboard", "agent-chat-terminal-chunks", raceSession))
+      listState(join(home, "orgs", ORG, "Dashboard", "agent-chat-terminal-chunks", raceSession))
     ).rejects.toThrow();
     await expect(
-      readFile(join(home, "orgs", ORG, "Dashboard", "agent-chat-terminals", `${raceSession}.json`))
+      readStateText(
+        join(home, "orgs", ORG, "Dashboard", "agent-chat-terminals", `${raceSession}.json`)
+      )
     ).rejects.toThrow();
 
     // 2. Failed cleanup during delete_session keeps durable marker -> regular sweep retries and finishes cleanup!
@@ -1496,15 +1503,15 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
     );
     expect(delRetryRes.status).toBe(200);
     // Marker stays in place and orphaned chunk still exists until sweep retries!
-    expect(await readFile(cleanupMarkerPath, "utf8")).toContain(retrySession);
-    expect((await readdir(retryChunksDir)).length).toBeGreaterThanOrEqual(1);
+    expect(await readStateText(cleanupMarkerPath)).toContain(retrySession);
+    expect((await listState(retryChunksDir)).length).toBeGreaterThanOrEqual(1);
 
     // Regular sweep retries cleanup, deletes all chunks + state, and removes the marker!
     const swept = await Effect.runPromise(sweepExpiredRunnerCommandsEffect({ env: process.env }));
     expect(swept.cleanedUpTerminals).toBeGreaterThanOrEqual(1);
-    await expect(readdir(retryChunksDir)).rejects.toThrow();
-    await expect(readFile(retryMetaPath, "utf8")).rejects.toThrow();
-    await expect(readFile(cleanupMarkerPath, "utf8")).rejects.toThrow();
+    await expect(listState(retryChunksDir)).rejects.toThrow();
+    await expect(readStateText(retryMetaPath)).rejects.toThrow();
+    await expect(readStateText(cleanupMarkerPath)).rejects.toThrow();
   });
 
   it("ignores an orphan cleanup marker on a live thread after a failed delete save and drops only the stale marker after 5 minutes", async () => {
@@ -1542,7 +1549,7 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
     expect(failedDelete.ok).toBe(false);
 
     // Orphan cleanup marker exists, while the thread itself stayed alive.
-    expect(await readFile(markerPath, "utf8")).toContain(aliveSession);
+    expect(await readStateText(markerPath)).toContain(aliveSession);
 
     // New terminal output MUST NOT be dropped just because the orphan marker exists!
     const appended = await Effect.runPromise(
@@ -1581,7 +1588,7 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       })
     );
     expect(earlySweep).toBe(0);
-    expect(await readFile(markerPath, "utf8")).toContain(aliveSession);
+    expect(await readStateText(markerPath)).toContain(aliveSession);
     const stillIntactEarly = await Effect.runPromise(
       readHostedTerminalChunksAfterEffect({
         orgId: ORG,
@@ -1600,7 +1607,7 @@ describe("T42 hosted Terminal over runner channel (wire)", () => {
       })
     );
     expect(lateSweep).toBe(0);
-    await expect(readFile(markerPath, "utf8")).rejects.toThrow();
+    await expect(readStateText(markerPath)).rejects.toThrow();
     const stillIntactLate = await Effect.runPromise(
       readHostedTerminalChunksAfterEffect({
         orgId: ORG,

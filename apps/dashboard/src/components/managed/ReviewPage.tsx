@@ -22,9 +22,11 @@ import { isHighTierPermissionPrompt } from "@/lib/managed/agent-chat-high-tier";
 import {
   APPROVAL_POLICY_DETAIL,
   type ApprovalPolicyRow,
+  type ReviewChangeDetail,
   type ReviewItem,
   type ReviewKind,
 } from "@/lib/managed/fixtures-ops";
+import { NEEDS_YOU_EMPTY } from "@/lib/managed/home-model";
 import { cn } from "@/lib/utils";
 
 type Section = "queue" | "policies";
@@ -248,7 +250,9 @@ export function ReviewPage() {
             <PageLoadingState label="Loading review queue…" testId="review-loading" />
           ) : !selected ? (
             <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-              <p className="text-sm font-medium text-slate-800">Nothing waiting</p>
+              <p className="text-sm font-medium text-slate-800" data-testid="review-empty">
+                {NEEDS_YOU_EMPTY}
+              </p>
               <p className="mt-1 text-sm text-slate-500">
                 New pending changes and sources will show up here.
               </p>
@@ -347,7 +351,7 @@ function ApprovalPoliciesPanel({
         className="rounded-xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-sm text-slate-500"
         data-testid="review-policies-empty"
       >
-        No approval rules for this organization yet.
+        Could not read the approval rules. Reload the page to try again.
       </p>
     );
   }
@@ -465,6 +469,45 @@ function ApprovalPoliciesPanel({
         </div>
       ) : null}
     </div>
+  );
+}
+
+function LiveChangeDetail({ change }: { change: ReviewChangeDetail }) {
+  return (
+    <section className="mt-5" data-testid="review-change-detail">
+      <h3 className="text-sm font-semibold text-slate-900">The exact call</h3>
+      <dl className="mt-2 space-y-3 text-sm">
+        <div>
+          <dt className="text-xs text-slate-500">Tool</dt>
+          <dd className="font-mono text-xs text-slate-900" data-testid="review-change-tool">
+            {change.tool}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-slate-500">Risk</dt>
+          <dd className="text-slate-700" data-testid="review-change-risk">
+            {change.riskLevel}. {change.riskReason}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-slate-500">Arguments</dt>
+          <dd>
+            {change.argumentsJson === null ? (
+              <p className="text-slate-700">Only an approver can see the arguments.</p>
+            ) : (
+              <pre
+                tabIndex={0}
+                aria-label="Arguments"
+                className="mt-1 max-h-96 overflow-auto rounded-lg bg-slate-50 p-3 font-mono text-xs text-slate-900"
+                data-testid="review-change-arguments"
+              >
+                {change.argumentsJson}
+              </pre>
+            )}
+          </dd>
+        </div>
+      </dl>
+    </section>
   );
 }
 
@@ -603,27 +646,31 @@ function ReviewDetail({
             </p>
           </section>
         ) : (
-          <section className="mt-5 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
-            Approving resumes the parked execution; declining rejects it. Two-party rules still
-            apply on the gateway.
-          </section>
+          <>
+            {item.change ? <LiveChangeDetail change={item.change} /> : null}
+            <section className="mt-5 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">
+              Approving lets the agent run exactly this call, once. Declining refuses it.
+            </section>
+          </>
         )}
-        <section className="mt-5">
-          <h3 className="text-sm font-semibold text-slate-900">Checks</h3>
-          <ul className="mt-2 space-y-1.5 text-sm text-slate-600">
-            <li className="flex gap-2">
-              <StatusDot tone="ok" className="mt-1.5" /> Panguard: no known attack patterns
-            </li>
-            <li className="flex gap-2">
-              <StatusDot tone="ok" className="mt-1.5" /> Information flow: internal data to CRM,
-              allowed
-            </li>
-            <li className="flex gap-2">
-              <StatusDot tone="warn" className="mt-1.5" /> Policy: 1 approver with a security key,
-              never the requester
-            </li>
-          </ul>
-        </section>
+        {source === "fixture" ? (
+          <section className="mt-5">
+            <h3 className="text-sm font-semibold text-slate-900">Checks</h3>
+            <ul className="mt-2 space-y-1.5 text-sm text-slate-600">
+              <li className="flex gap-2">
+                <StatusDot tone="ok" className="mt-1.5" /> Panguard: no known attack patterns
+              </li>
+              <li className="flex gap-2">
+                <StatusDot tone="ok" className="mt-1.5" /> Information flow: internal data to CRM,
+                allowed
+              </li>
+              <li className="flex gap-2">
+                <StatusDot tone="warn" className="mt-1.5" /> Policy: 1 approver with a security key,
+                never the requester
+              </li>
+            </ul>
+          </section>
+        ) : null}
         {item.changeStatus === "outcome_unknown" ? (
           <div className="mt-5 space-y-3">
             <p className="text-sm text-slate-600">
@@ -714,18 +761,20 @@ function ReviewDetail({
           </>
         ) : (
           <>
-            support-bot proposed adding Linear after a ticket needed fields Ontologiql can&apos;t reach
-            yet. Spec scanned by Panguard with no known attack patterns.
+            support-bot proposed adding Linear after a ticket needed fields Ontologiql can&apos;t
+            reach yet. Spec scanned by Panguard with no known attack patterns.
           </>
         )}
       </p>
       <ul className="mt-4 space-y-1.5 text-sm text-slate-600">
+        {source === "fixture" ? (
+          <li className="flex gap-2">
+            <StatusDot tone="ok" className="mt-1.5" /> Spec scanned — no known attack patterns
+          </li>
+        ) : null}
         <li className="flex gap-2">
-          <StatusDot tone="ok" className="mt-1.5" /> Spec scanned — no known attack patterns
-        </li>
-        <li className="flex gap-2">
-          <StatusDot tone="ok" className="mt-1.5" /> Domain will be added to allowed outbound domains
-          on approve
+          <StatusDot tone="ok" className="mt-1.5" /> Domain will be added to allowed outbound
+          domains on approve
         </li>
         <li className="flex gap-2">
           <StatusDot tone="warn" className="mt-1.5" /> Needs a source approver with a security key
@@ -753,4 +802,3 @@ function ReviewDetail({
     </>
   );
 }
-

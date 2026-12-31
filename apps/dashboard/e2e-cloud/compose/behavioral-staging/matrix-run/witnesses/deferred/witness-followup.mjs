@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 const require = createRequire(`${repoRoot}/apps/dashboard/package.json`);
 const { chromium } = require("playwright");
-const BASE = "http://127.0.0.1:13040";
+const BASE = "http://localhost:13040";
 const CHROME = chromeExecutable();
 
 function dir(id) {
@@ -17,7 +17,7 @@ function dir(id) {
 
 const loginRes = await fetch(`${BASE}/api/auth/login`, {
   method: "POST",
-  headers: { origin: BASE, host: "127.0.0.1:13040", "content-type": "application/json" },
+  headers: { origin: BASE, host: "localhost:13040", "content-type": "application/json" },
   body: JSON.stringify({ email: "ana@org-a.example", password: "throwaway-ana", next: "/" }),
 });
 if (!loginRes.ok) throw new Error(`login ${loginRes.status} ${await loginRes.text()}`);

@@ -1,4 +1,14 @@
-import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -8,6 +18,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import {
   anchorGitCheckpointRef,
+  applyGitBeforeRef,
   captureGitBeforeRef,
   listClawqlWorktreeCheckpointIds,
 } from "./agent-chat-git-checkpoint";
@@ -194,6 +205,62 @@ describe("agent-chat-repo-materialize", () => {
     );
     expect(marked?.beforeGitRef).toBeNull();
     expect(marked?.unrevertibleReason).toMatch(/worktree teardown/);
+  });
+
+  it("keeps a thread's old checkpoint when git gc runs in the shared base", async () => {
+    const { cloneUrl, root } = await makeBareSource();
+    const home = await mkdtemp(join(tmpdir(), "clawql-mat-gc-"));
+    cleanups.push(root, home);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      CLAWQL_HOME: home,
+      CLAWQL_MANAGED_MULTI_TENANT: "0",
+      NODE_ENV: "test",
+      CLAWQL_E2E_HARNESS: "1",
+    };
+    const orgId = "org_mat_gc";
+    const registered = await Effect.runPromise(
+      addAgentChatRegisteredRepositoryEffect({
+        orgId,
+        fullName: "acme/widgets",
+        defaultRef: "main",
+        actor: "tester",
+        env,
+      })
+    );
+    const materialize = (workspace: string) =>
+      Effect.runPromise(
+        ensureAndMaterializeAgentChatRepositoryEffect({
+          orgId,
+          registered,
+          workspace,
+          env,
+          cloneUrlOverride: cloneUrl,
+        })
+      );
+    const leaf = join(home, "leaf");
+    await mkdir(leaf);
+    expect((await materialize(leaf)).strategy).toBe("worktree");
+    await writeFile(join(leaf, "README.md"), "edited before the turn\n", "utf8");
+    const before = await captureGitBeforeRef(leaf, env);
+    await anchorGitCheckpointRef(leaf, "ckpt_0123456789ab", before!, env);
+    await writeFile(join(leaf, "README.md"), "edited by the turn\n", "utf8");
+
+    const base = await Effect.runPromise(
+      resolveAgentChatRepoBaseDirEffect({ orgId, repositoryId: registered.id, env })
+    );
+    const objects = join(base, ".git", "objects");
+    const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
+    for (const dir of (await readdir(objects)).filter((name) => /^[0-9a-f]{2}$/.test(name))) {
+      for (const name of await readdir(join(objects, dir))) {
+        await utimes(join(objects, dir, name), old, old);
+      }
+    }
+    // The same as the automatic gc after a fetch: it deletes what is older than two weeks.
+    await run(base, ["gc", "--quiet"]);
+
+    await applyGitBeforeRef(leaf, before!, { env });
+    expect(await readFile(join(leaf, "README.md"), "utf8")).toBe("edited before the turn\n");
   });
 
   it("materializes two leaves in parallel on the same ref (ACR-08)", async () => {

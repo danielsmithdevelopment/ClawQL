@@ -39,6 +39,11 @@ import {
   recordStripeWebhookFailure,
 } from "./webhook-event-store.js";
 
+/** Test payments are free, so a server on live keys must not act on them. */
+function usesLiveStripeKey(env: NodeJS.ProcessEnv): boolean {
+  return /^[a-z]+_live_/.test(env.STRIPE_SECRET_KEY?.trim() ?? "");
+}
+
 export type StripeWebhookVerifyResult =
   { ok: true; event: Stripe.Event } | { ok: false; reason: string };
 
@@ -136,6 +141,9 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
           const config = yield* configService.load();
           const tenantId = options.tenantId ?? config.tenantId ?? "default";
           const runEnv = options.env ?? process.env;
+          if (event.livemode === false && usesLiveStripeKey(runEnv)) {
+            return { handled: false, eventType: event.type, eventId: event.id };
+          }
           const already = yield* Effect.promise(() => hasProcessedStripeEvent(event.id, runEnv));
           if (already) {
             return { handled: true, eventType: event.type, eventId: event.id };
@@ -269,9 +277,11 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                   })
                 );
                 if (session.mode === "subscription") {
-                  yield* Effect.promise(() =>
-                    applyBillingFromCheckoutSession(session, event.created, runEnv)
-                  );
+                  yield* Effect.tryPromise({
+                    try: () => applyBillingFromCheckoutSession(session, event.created, runEnv),
+                    catch: (cause) =>
+                      new PaymentError({ reason: "could not read the subscription", cause }),
+                  });
                 }
                 break;
               }
@@ -291,9 +301,11 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
                       })
                   )
                 );
-              yield* Effect.promise(() =>
-                applyBillingFromCheckoutSession(session, event.created, runEnv)
-              );
+              yield* Effect.tryPromise({
+                try: () => applyBillingFromCheckoutSession(session, event.created, runEnv),
+                catch: (cause) =>
+                  new PaymentError({ reason: "could not read the subscription", cause }),
+              });
               yield* Effect.promise(() => markStripeEventProcessed(event.id, runEnv));
               return {
                 handled: true,
@@ -436,6 +448,20 @@ export function stripeWebhookLiveLayer(): Layer.Layer<
               }
               const topupTenant = tenantFromEvent(event, tenantId);
               const amountCents = pi.amount_received || pi.amount || 0;
+              const currency = (pi.currency ?? "usd").toLowerCase();
+              if (currency !== "usd" || !Number.isInteger(amountCents) || amountCents <= 0) {
+                // Credits are dollars. 500 yen is not five of them.
+                yield* audit.appendEntry(
+                  buildCreditTopupFailedEntry({
+                    tenantId: topupTenant,
+                    amountUsd: 0,
+                    paymentIntentId: pi.id,
+                    reason: `not a whole number of US cents (${currency})`,
+                    correlationId: options.correlationId ?? event.id,
+                  })
+                );
+                break;
+              }
               const settled = yield* ledger
                 .settleTopup({
                   tenantId: topupTenant,
