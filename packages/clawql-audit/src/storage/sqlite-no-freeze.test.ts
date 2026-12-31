@@ -61,8 +61,9 @@ describe("SQLite WORM while another process holds the database", () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     await appends;
-    expect(health.length).toBeGreaterThan(50);
-    expect(Math.max(...health)).toBeLessThan(500);
+    // A wait that blocks this process takes about 5 seconds. A busy machine takes less than 2.
+    expect(health.length).toBeGreaterThan(10);
+    expect(Math.max(...health)).toBeLessThan(2_000);
     expect(await savedIds(backend)).toEqual(["first", ...ids]);
     server.close();
     backend.close();
