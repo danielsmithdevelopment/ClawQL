@@ -23,6 +23,8 @@ const PNG = Buffer.from(
 
 let live: LiveConsole;
 let ana: LivePerson;
+/** The 10,000-file org. Files left by other tests, listed or hidden, would change its total. */
+let bulk: LiveConsole | undefined;
 
 test.beforeAll(async () => {
   live = await startLiveConsole("org_live_work");
@@ -36,6 +38,7 @@ test.beforeAll(async () => {
 
 test.afterAll(async () => {
   await live?.close();
+  await bulk?.close();
 });
 
 async function pdf(pages: readonly string[]): Promise<Buffer> {
@@ -291,6 +294,8 @@ test("documents, from the first upload to an answer with its source", async ({ b
     if (item.file === "scan.pdf") {
       const picture = page.getByTestId("memory-scan-page-image");
       await expect(picture).toBeVisible();
+      // `complete` is also true for a broken picture, whose width then stays 0.
+      await expect(picture).toHaveJSProperty("complete", true);
       expect(await picture.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(
         0
       );
@@ -546,8 +551,10 @@ test("removing a member asks what happens to their private items, then hands the
 
 // DOC-11
 test("Documents stays usable with 10,000 files", async ({ browser }) => {
-  const { page } = await live.open(browser, ana);
-  live.readings.set("supplier.docx", {
+  bulk = await startLiveConsole("org_live_bulk");
+  const admin = await bulk.addPerson({ userId: "user-bulk", name: "Bo Admin", role: "Org admin" });
+  const { page } = await bulk.open(browser, admin);
+  bulk.readings.set("supplier.docx", {
     content: { pages: {}, texts: [read("The supplier ships on Fridays.", 1)] },
   });
   await page.goto("/documents");
@@ -557,7 +564,7 @@ test("Documents stays usable with 10,000 files", async ({ browser }) => {
     buffer: Buffer.from("PK word"),
   });
   await expect(row(page, "supplier.docx")).toContainText("Ready");
-  const file = path.join(live.orgHome, "Auth", "memory-uploads.json");
+  const file = path.join(bulk.orgHome, "Auth", "memory-uploads.json");
   const saved = JSON.parse(await readFile(file, "utf8")) as { uploads: Record<string, unknown>[] };
   const real = saved.uploads.find((upload) => upload.file === "supplier.docx")!;
   const filler = Array.from({ length: 10_000 - saved.uploads.length }, (_, i) => ({

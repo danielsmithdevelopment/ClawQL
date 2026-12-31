@@ -439,15 +439,21 @@ export async function orgStateRowsText(orgId, env = process.env) {
       sql,
       params: [resolveStateNamespace(env), orgId],
     }).then((result) => result.rows);
-  return JSON.stringify([
-    await read("SELECT path, body FROM clawql_state WHERE home = $1 AND org_id = $2 ORDER BY path"),
-    await read(
-      "SELECT record FROM clawql_audit_chain WHERE home = $1 AND org_id = $2 ORDER BY seq"
-    ),
-    await read(
-      "SELECT payload FROM clawql_document_jobs WHERE home = $1 AND org_id = $2 ORDER BY job_id"
-    ),
-  ]);
+  const from = "WHERE home = $1 AND org_id = $2";
+  const rows = [
+    ...(await read(
+      `SELECT 'clawql_state ' || path AS name, body AS value FROM clawql_state ${from} ORDER BY path`
+    )),
+    ...(await read(
+      `SELECT 'clawql_audit_chain seq ' || seq AS name, record AS value
+       FROM clawql_audit_chain ${from} ORDER BY seq`
+    )),
+    ...(await read(
+      `SELECT 'clawql_document_jobs ' || job_id AS name, payload AS value
+       FROM clawql_document_jobs ${from} ORDER BY job_id`
+    )),
+  ];
+  return rows.map((row) => `${row.name}\t${JSON.stringify(row.value)}`).join("\n");
 }
 
 /**
