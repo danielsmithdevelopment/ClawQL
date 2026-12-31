@@ -64,7 +64,21 @@ WHERE execution_id = ?
 RETURNING execution_id
 `.trim();
 
+/**
+ * The one open database. Every operation here is synchronous and finishes its statements and
+ * transaction before it returns, so the handle is never in use when another home needs a turn.
+ */
 let cached: { home: string; db: DatabaseSyncInstance } | null = null;
+
+function closeCachedDb(): void {
+  const open = cached;
+  cached = null;
+  try {
+    open?.db.close();
+  } catch {
+    /* The next home must not fail because of this one. */
+  }
+}
 
 export function pendingSqlitePath(home = resolveClawqlHome()): string {
   return join(home, "pending-executions.sqlite");
@@ -81,6 +95,9 @@ function isSqliteBusy(cause: unknown): boolean {
 
 function openDb(home: string): DatabaseSyncInstance {
   if (cached?.home === home) return cached.db;
+  // A dropped handle stays open until garbage collection, and SQLite then rewrites the old
+  // home's files at a moment nobody chose.
+  closeCachedDb();
   let last: unknown;
   for (let attempt = 0; attempt < 8; attempt++) {
     try {
@@ -141,14 +158,7 @@ function openDbOnce(home: string): DatabaseSyncInstance {
 
 /** Test helper — close cached handle so a new home can open. */
 export function resetPendingSqliteCacheForTests(): void {
-  if (cached) {
-    try {
-      cached.db.close();
-    } catch {
-      /* ignore */
-    }
-    cached = null;
-  }
+  closeCachedDb();
 }
 
 function rowToRecord(payloadJson: string): PendingExecutionRecord {
