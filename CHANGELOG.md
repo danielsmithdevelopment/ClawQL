@@ -84,6 +84,7 @@ helm upgrade --install clawql ./manifests/charts/clawql-mcp \
 
 ### Fixed
 
+- **ChatGPT app settings are saved.** They were kept in the memory of one gateway, so a restart or another gateway did not know them. They are now in the shared state database, or in a file when there is none.
 - **Pulumi edge CI 401 on account-scoped Cloudflare tokens** — `/user/tokens/verify` often returns 401 for Workers account tokens after R2 bucket create succeeds. Accept `CLOUDFLARE_API_TOKEN_ID` (or explicit `CLAWQL_R2_*` S3 keys) when deriving R2 credentials for the Pulumi state backend ([`scripts/pulumi/ensure-r2-state-backend.sh`](scripts/pulumi/ensure-r2-state-backend.sh)).
 
 ### Added
